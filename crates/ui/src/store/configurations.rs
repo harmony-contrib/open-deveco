@@ -214,7 +214,9 @@ pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
         target_name: c.target_name.clone(),
         target: Some(c.target),
         build_mode: c.build_mode.clone(),
-        sign: c.sign || product(s).is_some_and(|p| p.sign_on_build),
+        sign: c.sign
+            || (!matches!(c.target, BuildTarget::ArkUiX(_))
+                && product(s).is_some_and(|p| p.sign_on_build)),
         extra_args: c.extra_args.clone(),
         toolchain: open_deveco_core::ToolchainSettings {
             build_backend: c.build_backend.unwrap_or(s.toolchain.build_backend),

@@ -51,6 +51,14 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
         ],
         Inspections => &["settings.inspections"],
         Mcp => &["mcp.enable", "mcp.exposed", "mcp.port", "mcp.audit"],
+        ArkUiX => &[
+            "cross.location",
+            "cross.ace",
+            "cross.android_sdk",
+            "cross.adb",
+            "cross.xcode",
+            "cross.xcrun",
+        ],
         Assistant => &[
             "ai.enable",
             "ai.inline",

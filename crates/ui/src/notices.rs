@@ -22,6 +22,7 @@ fn action(n: &Notice, transient: bool) -> Option<AnyElement> {
                 store::select_bottom_stripe_tab(BottomTab::BuildOutput);
             }
         }),
+        Action::ArkUiX => ("cross.title", store::arkui_x::open_settings),
         Action::Toolchain => ("interaction.tools", store::open_toolchain_settings),
         Action::Git => ("vcs.open", || crate::plugins::vcs::graph::open(None)),
     };

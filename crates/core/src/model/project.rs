@@ -241,6 +241,7 @@ pub struct OutlineSymbol {
 /// SDK 与工具链路径配置（持久化至本地 SQLite settings 表）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolchainSettings {
+    pub arkui_x: crate::arkui_x::ArkUiXToolchainSettings,
     pub sdk_path: Option<String>,
     pub arkdown_path: Option<String>,
     /// Optional ohpm-rs executable for standalone Rust native builds only.

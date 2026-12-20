@@ -242,6 +242,9 @@ fn table(report: &Report) -> View {
             let action = item.action;
             let page = match item.name.as_str() {
                 "Git" => store::SettingsPage::Git,
+                "ArkUI-X SDK" | "ace" | "Android SDK" | "adb" | "Xcode" | "simctl" => {
+                    store::SettingsPage::ArkUiX
+                }
                 "Rust" | "Cangjie" | "NDK" => store::SettingsPage::Languages,
                 _ => store::SettingsPage::Toolchains,
             };

@@ -6,6 +6,7 @@
 pub mod ai;
 #[cfg(feature = "ide")]
 mod analysis;
+pub mod arkui_x;
 pub mod cloud;
 #[cfg(feature = "ide")]
 pub mod cpp;

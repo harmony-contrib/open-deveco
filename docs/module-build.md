@@ -156,3 +156,7 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 | `cloud-review-status` | `app` | `{"status":"…"}` |
 
 “上传产品”复核发布签名、包摘要和签名类型后，由 `AppDistributionProvider` 执行 `paccheck` 并调用适配器的 `distribute` 操作。缺少分发提供者时操作失败。进度显示开始、包预检通过和上传完成三个阶段。关闭窗口可取消本地进程，无法撤回已由远端接受的包。
+
+## ArkUI-X 构建
+
+跨平台构建使用外部 ACE，并按 Android 或 iOS 桥接目录检查目标。支持 APK、AAB、模拟器应用、设备应用和 Framework。构建服务解析编译诊断和产物位置。模拟器应用禁用签名，iOS 设备签名由 Xcode 工程及构建配置决定。跨平台目标不使用 HAP 签名流程。

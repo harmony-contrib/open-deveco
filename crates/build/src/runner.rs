@@ -50,6 +50,24 @@ pub(crate) fn push_stream_line(buf: &Arc<Mutex<Vec<String>>>, line: impl Into<St
     }
 }
 
+pub(crate) fn extend_environment(
+    extra_env: &mut Vec<(String, String)>,
+    environment: &[(String, String)],
+) -> CoreResult<()> {
+    for (key, value) in environment {
+        if key.is_empty()
+            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || value.contains('\0')
+        {
+            return Err(CoreError::InvalidInput(
+                "Invalid environment variable".into(),
+            ));
+        }
+        extra_env.push((key.clone(), value.clone()));
+    }
+    Ok(())
+}
+
 pub(crate) fn toolchain_env_and_paths(
     toolchain: &ToolchainSettings,
 ) -> (Vec<(String, String)>, Vec<PathBuf>) {

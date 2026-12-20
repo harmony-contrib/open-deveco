@@ -8381,6 +8381,7 @@ dependencies = [
  "image",
  "imara-diff",
  "json5 1.3.8",
+ "libc",
  "log",
  "notify",
  "open-deveco-core",

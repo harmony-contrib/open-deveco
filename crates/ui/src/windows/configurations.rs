@@ -467,11 +467,12 @@ fn picker(key: &'static str, field: Field) -> View {
 fn artifact_picker() -> impl IntoElement {
     view()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap_1p5()
-        .children(BuildTarget::ALL.map(|target| {
+        .children(store::arkui_x::targets().into_iter().map(|target| {
             crate::controls::scope_chip(
-                target.as_str().to_uppercase(),
+                store::arkui_x::label(target),
                 move || profiles::draft().config.target == target,
                 move || profiles::update(|d| d.config.target = target),
             )

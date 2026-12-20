@@ -163,6 +163,10 @@ pub fn trigger_debug() {
 }
 
 pub(super) fn deploy(debug: bool) {
+    if super::arkui_x::running() {
+        set_status_custom(nsh_core::t!("cross.stop_first"));
+        return;
+    }
     if build_busy() || run_output::stopping() || (debug && debug_active()) {
         return;
     }
@@ -175,6 +179,10 @@ pub(super) fn deploy(debug: bool) {
             configurations::active_bundle(s),
         )
     });
+    if let BuildTarget::ArkUiX(target) = config.target {
+        super::arkui_x::run(req, config, target, debug);
+        return;
+    }
     let ability_name = if config.specified_ability {
         config.ability_name.clone()
     } else {

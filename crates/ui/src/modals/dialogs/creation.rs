@@ -6,7 +6,12 @@ use open_deveco_core::{
     ProjectTemplateMeta,
 };
 use std::path::Path;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
+mod cross;
 mod gallery;
 mod settings;
 
@@ -21,6 +26,9 @@ struct Draft {
     location: Option<String>,
     sdk_open: bool,
     bundle_linked: bool,
+    original: Option<(String, Vec<ProjectDevice>)>,
+    cancel: Arc<AtomicBool>,
+    creating: bool,
 }
 
 fn builtin(kind: ProjectTemplateKind) -> ProjectTemplateMeta {
@@ -63,6 +71,7 @@ fn plugin_preset(ext: &open_deveco_core::plugin::Extension) -> Option<ProjectTem
 fn supports_fa(preset: &ProjectTemplateMeta) -> bool {
     preset.template == ProjectTemplateKind::EmptyAbility
         && !preset.source.starts_with(PLUGIN_SOURCE)
+        && !cross::is_cross(preset)
 }
 
 impl Default for Draft {
@@ -84,6 +93,9 @@ impl Default for Draft {
             location: None,
             sdk_open: false,
             bundle_linked: true,
+            original: None,
+            cancel: Arc::default(),
+            creating: false,
         }
     }
 }
@@ -144,6 +156,7 @@ impl Draft {
     }
 
     fn select(&mut self, preset: ProjectTemplateMeta) {
+        cross::select(self, &preset);
         self.config.template = preset.template;
         let options = &mut self.config.options;
         if !supports_fa(&preset) {
@@ -163,19 +176,24 @@ impl Draft {
 
     fn issue(&self) -> Option<&'static str> {
         use ProjectInputError::*;
-        Some(
-            match app_services().project.project_input_error(&self.config)? {
-                Name => "wizard.invalid_name",
-                Bundle => "wizard.invalid_bundle",
-                Location => "wizard.invalid_location",
-                Occupied => "wizard.occupied",
-                Module => "wizard.invalid_module",
-                Sdk => "wizard.invalid_sdk",
-                Devices => "wizard.invalid_devices",
-                Model => "wizard.invalid_model",
-                Version => "wizard.invalid_version",
-            },
-        )
+        let issue = app_services().project.project_input_error(&self.config)?;
+        let cross = self.config.options.arkui_x;
+        let ace_template = cross
+            .is_some_and(|p| p.library || self.config.template == ProjectTemplateKind::NativeCpp);
+        Some(match issue {
+            Name if ace_template => "scaffold.invalid_name",
+            Bundle if ace_template => "cross_wizard.invalid_bundle",
+            Sdk if cross.is_some() => "cross_wizard.invalid_sdk",
+            Name => "wizard.invalid_name",
+            Bundle => "wizard.invalid_bundle",
+            Location => "wizard.invalid_location",
+            Occupied => "wizard.occupied",
+            Module => "wizard.invalid_module",
+            Sdk => "wizard.invalid_sdk",
+            Devices => "wizard.invalid_devices",
+            Model => "wizard.invalid_model",
+            Version => "wizard.invalid_version",
+        })
     }
 }
 
@@ -218,10 +236,25 @@ fn set_location(raw: &str) {
     });
 }
 
+fn cancel_wizard() {
+    if !store::show_settings_modal() {
+        draft().with_untracked(|s| s.cancel.store(true, Ordering::Release));
+        store::close_new_project_modal();
+    }
+}
+
 fn submit() {
     let d = draft().get_untracked();
-    if d.sdk_open || d.issue().is_some() {
+    if d.creating
+        || d.sdk_open
+        || store::show_settings_modal()
+        || cross::requires_sdk()
+        || d.issue().is_some()
+    {
         return;
+    }
+    if d.config.options.arkui_x.is_some() {
+        return cross::create(d);
     }
     let services = app_services();
     let result = if let Some(owner) = d.selected.source.strip_prefix(PLUGIN_SOURCE) {
@@ -253,9 +286,13 @@ fn submit() {
 }
 
 fn content() -> impl IntoElement {
-    crate::modals::dismiss_on_escape(store::close_new_project_modal);
+    crate::modals::dismiss_on_escape(cancel_wizard);
     let state = draft();
-    state.set(Draft::initialize());
+    let initial = Draft::initialize();
+    let cancel = initial.cancel.clone();
+    cleanup(move || cancel.store(true, Ordering::Release));
+    state.set(initial);
+    store::arkui_x::probe();
     let configure = signal(false);
     let help = signal(false);
     let query = signal(String::new());
@@ -265,6 +302,7 @@ fn content() -> impl IntoElement {
             ProjectTemplateKind::ALL
                 .into_iter()
                 .map(builtin)
+                .chain(cross::templates())
                 .chain(
                     crate::plugins::catalog()
                         .extensions
@@ -281,8 +319,11 @@ fn content() -> impl IntoElement {
                 .collect::<Vec<_>>()
         })
     });
-    let invalid = move || state.with(|s| s.issue().is_some());
-    dialog_surface(Lucide::FolderPlus, "modals.new_project_title")
+    let creating = move || state.with(|s| s.creating);
+    let invalid =
+        move || creating() || cross::requires_sdk() || state.with(|s| s.issue().is_some());
+    let previous_disabled = move || !configure.get() || creating();
+    let dialog = dialog_surface(Lucide::FolderPlus, "modals.new_project_title")
         .child(
             view()
                 .flex_1()
@@ -313,7 +354,11 @@ fn content() -> impl IntoElement {
                     },
                 ))
                 .child(
-                    when(move || configure.get(), settings::form).otherwise(move || {
+                    when(
+                        move || configure.get(),
+                        move || when(creating, cross::progress).otherwise(settings::form),
+                    )
+                    .otherwise(move || {
                         crate::controls::viewport::horizontal(
                             584.,
                             gallery::gallery(query, matches),
@@ -330,15 +375,12 @@ fn content() -> impl IntoElement {
                     move || help.update(|v| *v = !*v),
                 ))
                 .child(view().flex_1())
-                .child(
-                    secondary_button(tr("modals.cancel"), store::close_new_project_modal)
-                        .min_w(px(80.)),
-                )
+                .child(secondary_button(tr("modals.cancel"), cancel_wizard).min_w(px(80.)))
                 .child(
                     secondary_button(tr("modals.previous"), move || configure.set(false))
                         .min_w(px(80.))
-                        .disabled(move || !configure.get())
-                        .style_when(move || !configure.get(), |s| s.opacity(0.48)),
+                        .disabled(previous_disabled)
+                        .style_when(previous_disabled, |s| s.opacity(0.48)),
                 )
                 .child(
                     when(
@@ -359,7 +401,8 @@ fn content() -> impl IntoElement {
                             .style_when(move || matches.with(Vec::is_empty), |s| s.opacity(0.48))
                     }),
                 ),
-        )
+        );
+    crate::windows::modal_background(store::show_settings_modal).child(dialog)
 }
 
 pub fn new_project_modal() -> impl IntoElement {
@@ -371,7 +414,7 @@ pub fn new_project_modal() -> impl IntoElement {
         store::show_new_project_modal,
         |open| {
             if !open {
-                store::close_new_project_modal()
+                cancel_wizard()
             }
         },
         content,

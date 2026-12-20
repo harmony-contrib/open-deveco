@@ -20,6 +20,7 @@ use crate::services::app_services;
 
 pub(crate) mod ai;
 pub(crate) mod analysis;
+pub(crate) mod arkui_x;
 mod build;
 pub(crate) mod build_output;
 pub(crate) mod cloud;

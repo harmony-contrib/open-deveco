@@ -42,6 +42,7 @@ impl ProjectDevice {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectOptions {
+    pub arkui_x: Option<crate::arkui_x::ArkUiXPlatforms>,
     /// Optional final path component for a custom save location.
     pub directory_name: Option<String>,
     pub module_name: String,
@@ -59,6 +60,7 @@ pub struct ProjectOptions {
 impl Default for ProjectOptions {
     fn default() -> Self {
         Self {
+            arkui_x: None,
             directory_name: None,
             module_name: "entry".into(),
             compile_sdk: "5.0.0(12)".into(),

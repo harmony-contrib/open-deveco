@@ -13,7 +13,7 @@ use crate::{
     plugins,
     store::{self, AppScreen, BottomTab, LeftToolTab, RightPanelTab, SplitDirection},
 };
-use open_deveco_core::{BuildMode, BuildTarget};
+use open_deveco_core::BuildMode;
 
 mod model;
 pub(crate) use model::Item;
@@ -348,8 +348,8 @@ fn build_menu(busy: bool) -> Item {
         action_if(!busy, "menu.sync_project", store::trigger_sync),
         menu(
             "run_config.build_as",
-            BuildTarget::ALL.map(|target| {
-                command(target.as_str().to_uppercase(), !busy, move || {
+            store::arkui_x::targets().into_iter().map(|target| {
+                command(store::arkui_x::label(target), !busy, move || {
                     store::build_as(target)
                 })
             }),
@@ -532,7 +532,11 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
     }
     let run_item = |key, run: fn()| {
         with_shortcut(
-            command(store::run_action_label(key).to_string(), !busy, run),
+            command(
+                store::run_action_label(key).to_string(),
+                !busy && store::arkui_x::allows_run(),
+                run,
+            ),
             key,
         )
     };
@@ -688,7 +692,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                 with_shortcut(
                     command(
                         store::run_action_label("toolbar.debug").to_string(),
-                        !busy && !store::debug_active(),
+                        !busy && !store::debug_active() && store::arkui_x::allows_debug(),
                         store::trigger_debug,
                     ),
                     "toolbar.debug",
@@ -870,7 +874,13 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 ),
             ),
             store::split_mode().is_some(),
-            (store::selected_module_label(), profiles::sign_action()),
+            (
+                store::selected_module_label(),
+                profiles::sign_action(),
+                store::arkui_x::targets(),
+                store::arkui_x::allows_run(),
+                store::arkui_x::allows_debug(),
+            ),
             store::native::projects(),
             (
                 workspace && store::refactor::available(),

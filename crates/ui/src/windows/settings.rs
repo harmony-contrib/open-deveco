@@ -1,4 +1,5 @@
 //! 全局设置窗口，按分类切换，SDK 草稿只在保存时提交。
+mod arkui_x;
 pub(crate) mod mcp;
 mod navigation;
 mod options;
@@ -30,7 +31,7 @@ fn open_field_picker(
     kind: PathPickerKind,
     title_text: String,
     initial_value: String,
-    set_val: fn(String),
+    set_val: impl Fn(String) + 'static,
 ) {
     let confirm_label = nsh_core::t!("interaction.pick_confirm_label");
     spawn(async move {
@@ -160,7 +161,15 @@ pub fn settings_window() -> impl IntoElement {
 
 fn settings_window_content() -> impl IntoElement {
     let query = signal(String::new());
-    crate::modals::dismiss_on_escape(store::close_settings_modal);
+    let setup = signal(false);
+    crate::modals::dismiss_on_escape(move || {
+        if setup.get_untracked() {
+            setup.set(false);
+            store::arkui_x::probe_tools(store::arkui_x::draft());
+        } else {
+            store::close_settings_modal()
+        }
+    });
     view()
         .flex_1()
         .w_full()
@@ -198,6 +207,10 @@ fn settings_window_content() -> impl IntoElement {
                             .child(when(
                                 || store::settings_page() != SettingsPage::Plugins,
                                 navigation::heading,
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::ArkUiX,
+                                move || page(arkui_x::content(setup)),
                             ))
                             .child(when(
                                 || store::settings_page() == SettingsPage::Appearance,
@@ -291,6 +304,7 @@ fn settings_window_content() -> impl IntoElement {
                 ),
         ))
         .child(settings_footer())
+        .child(when(move || setup.get(), move || arkui_x::setup(setup)))
 }
 
 fn page(body: impl IntoElement) -> impl IntoElement {
@@ -1271,6 +1285,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn arkui_x_search_opens_the_sdk_page_and_cancel_discards_the_path() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(px(1120.), px(800.)),
+            ..EngineConfig::new(Root::of::<crate::App>())
+        })
+        .expect("settings");
+        app.wait_for("Open-DevEco")?;
+        for first in [true, false] {
+            app.press_key("mod+,")?;
+            app.wait_for("id:settings-search")?;
+            app.type_text("id:settings-search", "ArkUI-X")?;
+            app.wait_for("id:cross.location")?;
+            if first {
+                app.type_text("id:cross.location", "discarded-sdk-path")?;
+                app.wait_for("discarded-sdk-path")?;
+            } else {
+                app.wait_for_gone("discarded-sdk-path", std::time::Duration::from_secs(1))?;
+            }
+            app.press("取消")?;
+            app.wait_for_gone("id:cross.location", std::time::Duration::from_secs(1))?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn mcp_settings_search_preserves_the_tools_hierarchy() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig {
             viewport: Size::new(px(1120.), px(800.)),
@@ -1372,19 +1411,22 @@ mod tests {
         app.wait_for("id:settings-search")?;
         app.type_text("id:settings-search", "Zoom IDE")?;
         app.wait_for("id:appearance.zoom")?;
-        app.press("id:appearance.zoom")?;
-        app.press("150%")?;
-        app.wait_for("150%")?;
-        app.press("id:appearance.zoom")?;
-        app.press("100%")?;
-        app.wait_for("100%")?;
-        app.press("id:appearance.zoom")?;
-        app.press("125%")?;
+        // The selected value is also a menu item. Wait for the popup to
+        // leave the hit-test tree before checking the trigger or the footer.
+        let choose = |app: &mut Headless, value: &str| -> Result<(), String> {
+            app.press("id:appearance.zoom")?;
+            app.wait_for("80%")?;
+            app.press(value)?;
+            app.wait_for_gone("80%", std::time::Duration::from_secs(1))?;
+            app.wait_for(value)
+        };
+        choose(&mut app, "150%")?;
+        choose(&mut app, "100%")?;
+        choose(&mut app, "125%")?;
         app.press("取消")?;
         app.press_key("mod+,")?;
         app.wait_for("100%")?;
-        app.press("id:appearance.zoom")?;
-        app.press("125%")?;
+        choose(&mut app, "125%")?;
         app.press("id:settings-ok")?;
         app.press("自定义")?;
         app.wait_for("125%")?;

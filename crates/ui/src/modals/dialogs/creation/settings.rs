@@ -21,6 +21,9 @@ fn devices() -> impl IntoElement {
             move |checked| {
                 edit(|c| {
                     let values = &mut c.options.device_types;
+                    if c.options.arkui_x.is_some() {
+                        return;
+                    }
                     values.retain(|d| *d != device);
                     if checked {
                         values.push(device);
@@ -62,9 +65,11 @@ fn sdk_menu(compile: bool) -> impl IntoElement {
                 .iter()
                 .filter(|v| {
                     if compile {
-                        v.installed || s.missing.contains(&"SDK")
+                        (v.installed || s.missing.contains(&"SDK"))
+                            && (o.arkui_x.is_none() || v.api >= 10)
                     } else {
-                        v.api >= 9 && v.api <= target
+                        let floor = if o.arkui_x.is_some() { 10 } else { 9 };
+                        v.api >= floor && v.api <= target
                     }
                 })
                 .map(|v| SelectItem::new(v.version.clone(), v.version.clone()))
@@ -316,13 +321,19 @@ pub(super) fn form() -> impl IntoElement {
             );
         },
     );
+    let summary = state.get_untracked();
+    let cross = summary.config.options.arkui_x.is_some();
     let module = styled_modal_input(
         move || state.with(|s| s.config.options.module_name.clone()),
-        |v| edit(|c| c.options.module_name = v.to_owned()),
+        move |v| {
+            if !cross {
+                edit(|c| c.options.module_name = v.to_owned())
+            }
+        },
         |_| submit(),
         "wizard.module",
-    );
-    let summary = state.get_untracked();
+    )
+    .disabled(cross);
     let missing = summary.missing.join(", ");
     let fields = view()
         .w_full()
@@ -341,71 +352,84 @@ pub(super) fn form() -> impl IntoElement {
         ))
         .child(form_row("wizard.compatible", sdk_menu(false)))
         .child(form_row("wizard.module", module))
-        .child(form_row("wizard.device", devices()))
-        .child(
-            button()
-                .h(px(26.))
-                .px_1p5()
-                .rounded(px(4.))
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .hover(|s| s.bg(|| theme().accent))
-                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                .on_press(move || advanced_open.update(|v| *v = !*v))
-                .child(
-                    when(
-                        move || advanced_open.get(),
-                        || lucide_icon(Lucide::ChevronDown, 14., || color(theme().foreground)),
-                    )
-                    .otherwise(|| {
-                        lucide_icon(Lucide::ChevronRight, 14., || color(theme().foreground))
-                    }),
-                )
-                .child(text(tr("wizard.advanced")).text_size(px(13.))),
-        )
-        .child(when(move || advanced_open.get(), advanced))
-        .child({
-            let has_missing = !missing.is_empty();
-            let sdk_missing = summary.missing.contains(&"SDK");
-            when(
-                move || has_missing,
-                move || {
-                    let missing = missing.clone();
-                    view()
-                        .w_full()
-                        .flex_row()
-                        .items_center()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(
-                            text(format!("{} {missing}", nsh_core::t!("wizard.missing")))
-                                .text_size(px(12.))
-                                .text_color(|| theme().muted_foreground),
+        .child(form_row("wizard.device", devices()));
+    let fields = if cross {
+        let fields = if summary.config.template == ProjectTemplateKind::NativeCpp {
+            fields.child(form_row(
+                "wizard.cpp_std",
+                crate::controls::field_frame()
+                    .w_full()
+                    .child(text(tr("cross_wizard.cpp_default")).text_size(px(13.))),
+            ))
+        } else {
+            fields
+        };
+        fields.child(cross::platforms())
+    } else {
+        fields
+            .child(
+                button()
+                    .h(px(26.))
+                    .px_1p5()
+                    .rounded(px(4.))
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .hover(|s| s.bg(|| theme().accent))
+                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                    .on_press(move || advanced_open.update(|v| *v = !*v))
+                    .child(
+                        when(
+                            move || advanced_open.get(),
+                            || lucide_icon(Lucide::ChevronDown, 14., || color(theme().foreground)),
                         )
-                        .child(when(
-                            move || sdk_missing,
-                            || {
-                                button()
-                                    .test_id("wizard-open-sdk-manager")
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded(px(4.))
-                                    .hover(|s| s.bg(|| theme().accent))
-                                    .focus_visible(|s| {
-                                        s.outline(px(2.)).outline_color(|| theme().ring)
-                                    })
-                                    .on_press(store::open_sdk_settings)
-                                    .child(
-                                        text(tr("menu.sdk_manager"))
-                                            .text_size(px(12.))
-                                            .text_color(|| theme().primary),
-                                    )
-                            },
-                        ))
-                },
+                        .otherwise(|| {
+                            lucide_icon(Lucide::ChevronRight, 14., || color(theme().foreground))
+                        }),
+                    )
+                    .child(text(tr("wizard.advanced")).text_size(px(13.))),
             )
-        });
+            .child(when(move || advanced_open.get(), advanced))
+    };
+    let fields = fields.child({
+        let has_missing = !missing.is_empty();
+        let sdk_missing = summary.missing.contains(&"SDK");
+        when(
+            move || has_missing,
+            move || {
+                let missing = missing.clone();
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        text(format!("{} {missing}", nsh_core::t!("wizard.missing")))
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(when(
+                        move || sdk_missing,
+                        || {
+                            button()
+                                .test_id("wizard-open-sdk-manager")
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(4.))
+                                .hover(|s| s.bg(|| theme().accent))
+                                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                                .on_press(store::open_sdk_settings)
+                                .child(
+                                    text(tr("menu.sdk_manager"))
+                                        .text_size(px(12.))
+                                        .text_color(|| theme().primary),
+                                )
+                        },
+                    ))
+            },
+        )
+    });
     let compact = signal(false);
     view()
         .on_layout(move |b: &Bounds<Points>| {
@@ -423,6 +447,7 @@ pub(super) fn form() -> impl IntoElement {
                 .min_w(px(0.))
                 .flex_col()
                 .child(scroll().w_full().flex_1().min_h(px(0.)).child(fields))
+                .child(when(cross::requires_sdk, cross::sdk_hint))
                 .child(
                     text(move || {
                         state.with(|s| {
@@ -447,10 +472,12 @@ pub(super) fn form() -> impl IntoElement {
                 .child(gallery::preview(
                     summary.config.template,
                     true,
+                    cross,
                     summary
                         .selected
                         .greeting
                         .unwrap_or_else(|| match summary.config.template {
+                            _ if cross => "Hello World".into(),
                             ProjectTemplateKind::EmptyAbility | ProjectTemplateKind::WebAbility => {
                                 "Hello World".into()
                             }

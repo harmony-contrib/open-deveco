@@ -1,5 +1,6 @@
 //! `open-deveco-project` 独立工程、SQLite 历史记录、配置持久化、资源索引与磁盘监听模块。
 
+mod arkui_x;
 mod catalog;
 mod cloud;
 mod db;
@@ -118,6 +119,33 @@ impl ProjectManager {
 }
 
 impl ProjectService for ProjectManager {
+    fn arkui_x_health(
+        &self,
+        tools: &open_deveco_core::arkui_x::ArkUiXToolchainSettings,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::arkui_x::ArkUiXHealth> {
+        arkui_x::health(tools, cancel)
+    }
+    fn create_arkui_x(
+        &self,
+        config: &NewProjectConfig,
+        tools: &open_deveco_core::arkui_x::ArkUiXToolchainSettings,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<ProjectInfo> {
+        let project = arkui_x::create(config, tools, cancel)?;
+        self.db.upsert_project(&project)?;
+        Ok(project)
+    }
+    fn convert_arkui_x(
+        &self,
+        root: &Path,
+        module: &str,
+        tools: &open_deveco_core::arkui_x::ArkUiXToolchainSettings,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<()> {
+        arkui_x::convert(root, module, tools, cancel)
+    }
+
     fn cloud_project(&self) -> Option<&dyn open_deveco_core::cloud::CloudProject> {
         Some(self)
     }
@@ -845,7 +873,11 @@ impl ProjectService for ProjectManager {
         &self,
         config: &NewProjectConfig,
     ) -> Option<open_deveco_core::ProjectInputError> {
-        scanner::validate_project(config).err()
+        if config.options.arkui_x.is_some() {
+            arkui_x::validate(config).err()
+        } else {
+            scanner::validate_project(config).err()
+        }
     }
 
     fn project_templates(

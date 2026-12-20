@@ -302,3 +302,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ## 桌面维护接口
 
 `AppMaintenanceService` 供桌面宿主提供更新检查、最近错误、诊断包导出、上次崩溃报告和进程内存采样。`AppUpdateInfo` 传递版本、说明与发布页地址，`DiagnosticBundle` 返回文件路径、条目数和字节数。`IdePreferences.maintenance` 持久化更新通道、自动检查、忽略版本、内存显示与提醒阈值。`PluginService::diagnostics` 按当前安装实例返回 `PluginDiagnostic`，缺省实现返回空列表。
+
+## ArkUI-X 服务边界
+
+`arkui_x` 模块定义目标平台、SDK 路径、工具检测结果及部署请求。工程服务负责探测与桥接生成，构建服务接收 `BuildTarget::ArkUiX`，设备服务只接收对应平台的产物和已选设备。调用方通过取消标记终止探测或部署。

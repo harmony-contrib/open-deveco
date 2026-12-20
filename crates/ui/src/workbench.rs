@@ -234,8 +234,8 @@ actions! {
         "panels.build_cancel", "", "", store::can_cancel, store::cancel_active_build;
     }
     "menu.run" {
-        "toolbar.run", "shift+f10", "ctrl+f5", idle, store::trigger_run;
-        "toolbar.debug", "shift+f9", "f5", || idle() && !store::debug_active(), store::trigger_debug;
+        "toolbar.run", "shift+f10", "ctrl+f5", || idle() && store::arkui_x::allows_run(), store::trigger_run;
+        "toolbar.debug", "shift+f9", "f5", || idle() && !store::debug_active() && store::arkui_x::allows_debug(), store::trigger_debug;
         "run_config.edit", "", "", always, store::configurations::open;
         "panels.debug_stop", "ctrl+f2", "shift+f5", store::can_stop_debugging, store::stop_debugging;
         "panels.debug_step_over", "f8", "f10", store::can_resume, store::debug_step_over;

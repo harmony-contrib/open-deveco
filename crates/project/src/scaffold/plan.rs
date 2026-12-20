@@ -13,11 +13,12 @@ use super::{invalid, scanner};
 
 struct Change {
     path: PathBuf,
-    before: Option<String>,
-    after: String,
+    before: Option<Vec<u8>>,
+    after: Vec<u8>,
+    executable: bool,
 }
 
-pub(super) struct Plan {
+pub(crate) struct Plan {
     root: PathBuf,
     changes: Vec<Change>,
 }
@@ -26,7 +27,7 @@ fn io_error(e: io::Error) -> CoreError {
     CoreError::ProcessFailed(e.to_string())
 }
 
-fn check(root: &Path, path: &Path) -> CoreResult<()> {
+pub(crate) fn check(root: &Path, path: &Path) -> CoreResult<()> {
     let relative = path
         .strip_prefix(root)
         .map_err(|_| invalid("Path outside project"))?;
@@ -51,16 +52,34 @@ fn check(root: &Path, path: &Path) -> CoreResult<()> {
     Ok(())
 }
 
-fn replace(path: &Path, expected: Option<&str>, content: Option<&str>) -> CoreResult<()> {
+fn replace(
+    path: &Path,
+    expected: Option<&[u8]>,
+    content: Option<&[u8]>,
+    executable: bool,
+) -> CoreResult<()> {
     let mut tmp = if let Some(text) = content {
         let mut file = NamedTempFile::new_in(path.parent().unwrap()).map_err(io_error)?;
-        file.write_all(text.as_bytes()).map_err(io_error)?;
+        file.write_all(text).map_err(io_error)?;
+        if executable {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.as_file()
+                    .set_permissions(fs::Permissions::from_mode(0o755))
+                    .map_err(io_error)?;
+            }
+        }
         Some(file)
     } else {
         None
     };
     if let Some(before) = expected {
-        if scanner::read_project_file(path)? != before {
+        let meta = path.symlink_metadata().map_err(io_error)?;
+        if !meta.is_file()
+            || meta.len() != before.len() as u64
+            || fs::read(path).map_err(io_error)? != before
+        {
             return Err(invalid(format!("File changed: {}", path.display())));
         }
         if let Some(file) = tmp.take() {
@@ -80,7 +99,7 @@ fn replace(path: &Path, expected: Option<&str>, content: Option<&str>) -> CoreRe
 }
 
 impl Plan {
-    pub(super) fn new(root: &Path) -> Self {
+    pub(crate) fn new(root: &Path) -> Self {
         Self {
             root: root.to_owned(),
             changes: Vec::new(),
@@ -100,7 +119,8 @@ impl Plan {
         self.changes.push(Change {
             path,
             before: None,
-            after: content.into(),
+            after: content.into().into_bytes(),
+            executable: false,
         });
         Ok(())
     }
@@ -140,14 +160,45 @@ impl Plan {
             }
             self.changes.push(Change {
                 path,
-                before: Some(text),
-                after,
+                before: Some(text.into_bytes()),
+                after: after.into_bytes(),
+                executable: false,
             });
         }
         Ok(())
     }
 
-    pub(super) fn commit(mut self, file: PathBuf) -> CoreResult<ScaffoldResult> {
+    /// Stage an isolated generator's output, including binary resources and launchers.
+    pub(crate) fn stage(
+        &mut self,
+        path: PathBuf,
+        before: Option<Vec<u8>>,
+        after: Vec<u8>,
+        executable: bool,
+    ) -> CoreResult<()> {
+        if before.is_none() {
+            self.ensure_new(&path)?;
+        } else {
+            check(&self.root, &path)?;
+        }
+        self.changes.push(Change {
+            path,
+            before,
+            after,
+            executable,
+        });
+        Ok(())
+    }
+
+    pub(super) fn commit(self, file: PathBuf) -> CoreResult<ScaffoldResult> {
+        self.commit_checked(file, || Ok(()))
+    }
+
+    pub(crate) fn commit_checked(
+        mut self,
+        file: PathBuf,
+        validate: impl Fn() -> CoreResult<()>,
+    ) -> CoreResult<ScaffoldResult> {
         static WRITER: Mutex<()> = Mutex::new(());
         let _guard = WRITER
             .lock()
@@ -162,7 +213,9 @@ impl Plan {
         let mut dirs = vec![];
         let mut written = 0;
         let result = (|| {
+            validate()?;
             for c in &self.changes {
+                validate()?;
                 check(&self.root, &c.path)?;
                 let missing: Vec<_> = c
                     .path
@@ -175,15 +228,16 @@ impl Plan {
                     fs::create_dir(dir).map_err(io_error)?;
                     dirs.push(dir);
                 }
-                replace(&c.path, c.before.as_deref(), Some(&c.after))?;
+                replace(&c.path, c.before.as_deref(), Some(&c.after), c.executable)?;
                 written += 1;
             }
+            validate()?;
             scanner::detect_project(&self.root)
         })();
         let project = result.inspect_err(|_| {
             for c in self.changes[..written].iter().rev() {
                 if let Err(e) = check(&self.root, &c.path)
-                    .and_then(|_| replace(&c.path, Some(&c.after), c.before.as_deref()))
+                    .and_then(|_| replace(&c.path, Some(&c.after), c.before.as_deref(), false))
                 {
                     log::error!("Rollback failed for {}: {e}", c.path.display());
                 }

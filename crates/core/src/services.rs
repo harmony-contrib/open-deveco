@@ -408,6 +408,33 @@ pub trait LspService: Send + Sync {
 
 /// 工程识别、持久化与文件树加载抽象接口（由 `crates/project` 实现）。
 pub trait ProjectService: Send + Sync {
+    fn arkui_x_health(
+        &self,
+        _tools: &crate::arkui_x::ArkUiXToolchainSettings,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::arkui_x::ArkUiXHealth> {
+        Err(crate::CoreError::NotImplemented("arkui_x_health"))
+    }
+
+    fn create_arkui_x(
+        &self,
+        _config: &NewProjectConfig,
+        _tools: &crate::arkui_x::ArkUiXToolchainSettings,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<ProjectInfo> {
+        Err(crate::CoreError::NotImplemented("create_arkui_x"))
+    }
+
+    fn convert_arkui_x(
+        &self,
+        _root: &Path,
+        _module: &str,
+        _tools: &crate::arkui_x::ArkUiXToolchainSettings,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("convert_arkui_x"))
+    }
+
     fn cloud_project(&self) -> Option<&dyn crate::cloud::CloudProject> {
         None
     }
@@ -1385,6 +1412,24 @@ pub trait EmulatorService: Send + Sync {
 
 /// 设备与模拟器管理抽象接口（由 `crates/device` 实现）。
 pub trait DeviceService: Send + Sync {
+    fn arkui_x_devices(
+        &self,
+        _target: crate::arkui_x::ArkUiXTarget,
+        _tools: &crate::arkui_x::ArkUiXToolchainSettings,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<Vec<DeviceInfo>> {
+        Err(crate::CoreError::NotImplemented("arkui_x_devices"))
+    }
+
+    fn run_arkui_x(
+        &self,
+        _run: &crate::arkui_x::ArkUiXRun,
+        _cancel: &std::sync::atomic::AtomicBool,
+        _output: &mut dyn FnMut(String),
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("run_arkui_x"))
+    }
+
     fn inspect_app(
         &self,
         _device_id: &str,

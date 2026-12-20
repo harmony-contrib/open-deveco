@@ -288,6 +288,9 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
             |job| matches!(job, Some(Activity::Sync | Activity::Packages)),
         ))
         .child(build_menu())
+        .child(when(store::arkui_x::running, || {
+            toolbar_action(Lucide::Square, "cross.stop", store::arkui_x::stop)
+        }))
         .child(when(store::build_busy, || {
             toolbar_action(
                 Lucide::Square,
@@ -431,6 +434,27 @@ fn build_menu() -> impl IntoElement {
     })
 }
 
+fn build_targets() -> impl IntoElement {
+    let targets = computed(store::arkui_x::targets);
+    dynamic(move || {
+        context_submenu(
+            Some(Lucide::Package),
+            tr("run_config.build_as"),
+            targets.get().into_iter().map(|target| {
+                icon_menu_action(
+                    Some(Lucide::Package),
+                    store::arkui_x::label(target),
+                    None,
+                    move || store::build_as(target),
+                )
+                .disabled(store::build_busy)
+                .into_element()
+            }),
+        )
+        .into_element()
+    })
+}
+
 fn build_items() -> Vec<AnyElement> {
     let mut items = vec![
         project_menu_heading("toolbar.build_menu").into_element(),
@@ -449,21 +473,7 @@ fn build_items() -> Vec<AnyElement> {
         )
         .disabled(store::build_busy)
         .into_element(),
-        context_submenu(
-            Some(Lucide::Package),
-            tr("run_config.build_as"),
-            BuildTarget::ALL.map(|target| {
-                icon_menu_action(
-                    Some(Lucide::Package),
-                    target.as_str().to_uppercase(),
-                    None,
-                    move || store::build_as(target),
-                )
-                .disabled(store::build_busy)
-                .into_element()
-            }),
-        )
-        .into_element(),
+        build_targets().into_element(),
         command_menu_action(
             Some(Lucide::RefreshCw),
             "menu.sync_project",
@@ -557,21 +567,7 @@ fn variant_items() -> Vec<AnyElement> {
         )
         .into_element(),
         menu_divider().into_element(),
-        context_submenu(
-            Some(Lucide::Package),
-            tr("run_config.build_as"),
-            BuildTarget::ALL.map(|target| {
-                icon_menu_action(
-                    Some(Lucide::Package),
-                    target.as_str().to_uppercase(),
-                    None,
-                    move || store::build_as(target),
-                )
-                .disabled(store::build_busy)
-                .into_element()
-            }),
-        )
-        .into_element(),
+        build_targets().into_element(),
         command_menu_action(Some(Lucide::Eraser), "run_config.clean", store::clean)
             .disabled(store::build_busy)
             .into_element(),

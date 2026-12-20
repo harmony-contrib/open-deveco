@@ -186,22 +186,27 @@ pub(super) fn start_request(req: std::sync::Arc<BuildRequest>) {
         push_log(
             s,
             format!(
-                "[{operation}] {}@{} · {} · {} · {target:?}",
+                "[{operation}] {}@{} · {} · {} · {}",
                 req.module_name,
                 req.target_name,
                 req.product_name,
-                req.build_mode.as_str()
+                req.build_mode.as_str(),
+                super::arkui_x::label(target)
             ),
         );
     });
     crate::plugins::build_started(operation);
     std::thread::spawn(move || {
-        let report = services
-            .project
-            .validate_syscap(&req, cancel.flag())
-            .and_then(|_| cancel.check())
-            .and_then(|_| services.build.run_build(&req))
-            .map_err(|e| e.to_string());
+        let report = if matches!(target, BuildTarget::ArkUiX(_)) {
+            super::arkui_x::build(&services, &mut (*req).clone(), &cancel)
+        } else {
+            services
+                .project
+                .validate_syscap(&req, cancel.flag())
+                .and_then(|_| cancel.check())
+                .and_then(|_| services.build.run_build(&req))
+        }
+        .map_err(|e| e.to_string());
         let _ = tx.send(BuildJobOutcome {
             kind: BuildJobKind::Build,
             report,
@@ -219,6 +224,7 @@ pub fn trigger_run() {
 /// 轮询后台构建流、HiLog 流、DAP 调试快照与异步任务完成状态（UI 线程定时调用）。
 pub fn poll_runtime_streams() {
     super::tasks::poll();
+    super::arkui_x::poll();
     super::sdk::poll_sdk_events();
     poll_reload();
     super::testing::poll();
@@ -268,6 +274,10 @@ pub fn poll_runtime_streams() {
     }
     let run_finished = running && finished.is_some();
     let cancelled = cancelling();
+    let cross = finished
+        .as_ref()
+        .filter(|_| running && !cancelled)
+        .and_then(super::arkui_x::deployment);
     let run_message = finished.as_ref().filter(|_| running).and_then(|outcome| {
         if cancelled {
             Some(nsh_core::t!("status.task_stopped"))
@@ -275,7 +285,12 @@ pub fn poll_runtime_streams() {
             match &outcome.report {
                 Err(e) => Some(e.clone()),
                 Ok(report) if !report.success => Some(nsh_core::t!("status.build_failed")),
-                _ => None,
+                _ if cross.is_some() => Some(nsh_core::t!("cross.deploying")),
+                _ => outcome
+                    .deploy_note
+                    .as_ref()
+                    .and_then(|n| n.as_ref().err())
+                    .cloned(),
             }
         }
     });
@@ -584,19 +599,20 @@ pub fn poll_runtime_streams() {
                                         )
                                         .into(),
                                     );
-                                    push_log(
-                                        s,
-                                        format!(
-                                            "[build] {}{} ({})",
-                                            nsh_core::t!("status.built_artifact"),
-                                            art.output_path.display(),
-                                            nsh_core::t!(if art.signed {
-                                                "build_log.signed"
-                                            } else {
-                                                "build_log.unsigned"
-                                            })
-                                        ),
+                                    let mut line = format!(
+                                        "[build] {}{}",
+                                        nsh_core::t!("status.built_artifact"),
+                                        art.output_path.display()
                                     );
+                                    if !matches!(art.target, BuildTarget::ArkUiX(_)) {
+                                        let status = nsh_core::t!(if art.signed {
+                                            "build_log.signed"
+                                        } else {
+                                            "build_log.unsigned"
+                                        });
+                                        line.push_str(&format!(" ({status})"));
+                                    }
+                                    push_log(s, line);
                                 } else {
                                     s.status_message = StatusText::Custom(
                                         format!(
@@ -750,6 +766,9 @@ pub fn poll_runtime_streams() {
 
     if run_finished {
         run_output::finish(run_message.as_deref());
+        if let Some(run) = cross {
+            super::arkui_x::launch(run);
+        }
     }
     if let Some((file, line, col)) = jump_to_paused {
         open_diagnostic_location(file, line, col);

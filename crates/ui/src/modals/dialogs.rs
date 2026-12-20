@@ -1138,6 +1138,9 @@ mod tests {
     #[derive(Default)]
     struct MockProjectState {
         created: Vec<NewProjectConfig>,
+        cross_ready: bool,
+        cross_started: Option<NewProjectConfig>,
+        cross_events: Option<std::sync::mpsc::Sender<&'static str>>,
         recent: Vec<RecentProjectRecord>,
         cloned: Vec<(String, PathBuf)>,
         clone_error: Option<String>,
@@ -1243,6 +1246,43 @@ mod tests {
         }
         fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
             Ok(None)
+        }
+        fn arkui_x_health(
+            &self,
+            _: &open_deveco_core::arkui_x::ArkUiXToolchainSettings,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> CoreResult<open_deveco_core::arkui_x::ArkUiXHealth> {
+            let ready = self.0.lock().unwrap().cross_ready;
+            Ok(open_deveco_core::arkui_x::ArkUiXHealth {
+                sdk: ready,
+                ace: ready,
+                ..Default::default()
+            })
+        }
+        fn create_arkui_x(
+            &self,
+            config: &NewProjectConfig,
+            _: &open_deveco_core::arkui_x::ArkUiXToolchainSettings,
+            cancel: &std::sync::atomic::AtomicBool,
+        ) -> CoreResult<ProjectInfo> {
+            let events = {
+                let mut state = self.0.lock().unwrap();
+                state.cross_started = Some(config.clone());
+                state
+                    .cross_events
+                    .clone()
+                    .expect("expected creation worker")
+            };
+            events.send("started").unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !cancel.load(std::sync::atomic::Ordering::Acquire) {
+                if std::time::Instant::now() >= deadline {
+                    return Err(CoreError::ProcessFailed("Expected cancellation".into()));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            events.send("cancelled").unwrap();
+            Err(CoreError::ProcessFailed("Cancelled".into()))
         }
         fn create_project(&self, config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
             let mut st = self.0.lock().unwrap();
@@ -1601,6 +1641,126 @@ mod tests {
                 .is_some()
         );
         fs::remove_dir_all(dir).unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn arkui_x_wizard_requires_sdk_and_keeps_the_draft_when_settings_closes() -> Result<(), String>
+    {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let state = Arc::new(Mutex::new(MockProjectState::default()));
+        let _restore = install_mock_services(state.clone());
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(Points(1150.), Points(800.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:welcome.new_project")?;
+        app.press("id:welcome.new_project")?;
+        app.wait_for("id:wizard-search")?;
+        app.type_text("id:wizard-search", "ArkUI-X")?;
+        for kind in ["empty", "library", "cpp"] {
+            app.wait_for(&format!("id:arkui-x-{kind}"))?;
+        }
+        app.press("id:arkui-x-cpp")?;
+        app.press("id:wizard-next")?;
+        app.wait_for("id:wizard-arkui-x-sdk")?;
+        assert!(
+            app.screen()
+                .accessibility(Some("id:wizard-finish"))?
+                .unwrap()
+                .disabled
+        );
+        for platform in ["Android", "iOS", "Phone"] {
+            assert_eq!(
+                app.screen().accessibility(Some(platform))?.unwrap().checked,
+                Some(nsh_core::Checked::True)
+            );
+        }
+        app.press("iOS")?;
+        app.press("Android")?;
+        app.press("id:wizard-arkui-x-sdk")?;
+        app.wait_for("id:settings-ok")?;
+        app.press_key("escape")?;
+        app.wait_for("id:wizard-arkui-x-sdk")?;
+        assert_eq!(
+            app.screen().accessibility(Some("iOS"))?.unwrap().checked,
+            Some(nsh_core::Checked::False)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility(Some("Android"))?
+                .unwrap()
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        app.press_key("escape")?;
+        app.wait_for("id:welcome.new_project")?;
+        let state = state.lock().unwrap();
+        assert!(state.cross_started.is_none() && state.created.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn arkui_x_library_uses_the_worker_and_cancel_stops_it() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let state = Arc::new(Mutex::new(MockProjectState {
+            cross_ready: true,
+            cross_events: Some(tx),
+            ..Default::default()
+        }));
+        let _restore = install_mock_services(state.clone());
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(996.), Points(663.)),
+            ..EngineConfig::new(Root::of::<ModalsHarness>())
+        })
+        .unwrap();
+        app.wait_for("__open_new_project")?;
+        app.press("__open_new_project")?;
+        app.wait_for("id:wizard-search")?;
+        app.type_text("id:wizard-search", "ArkUI-X")?;
+        app.press("id:arkui-x-library")?;
+        app.press("id:wizard-next")?;
+        app.wait_until("ArkUI-X SDK ready", Duration::from_secs(2), |screen| {
+            screen
+                .accessibility(Some("id:wizard-finish"))
+                .ok()
+                .flatten()
+                .is_some_and(|n| !n.disabled)
+        })?;
+        app.press("Android")?;
+        app.press("id:wizard-finish")?;
+        app.wait_for("id:wizard-creating")?;
+        // The background worker does not render frames after the window
+        // closes. Wait on its channel rather than on the UI frame pump.
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "started");
+        app.press_key("escape")?;
+        app.wait_for_gone("id:wizard-creating", Duration::from_secs(1))?;
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "cancelled"
+        );
+        app.press("__open_new_project")?;
+        app.wait_for("id:wizard-next")?;
+        app.press("id:wizard-next")?;
+        app.wait_for("Tablet")?;
+        assert!(app.screen().accessibility(Some("Android"))?.is_none());
+        let state = state.lock().unwrap();
+        assert!(state.created.is_empty());
+        let request = state.cross_started.as_ref().unwrap();
+        assert_eq!(request.options.module_name, "entry");
+        assert_eq!(
+            request.options.device_types,
+            [open_deveco_core::ProjectDevice::Phone]
+        );
+        assert_eq!(
+            request.options.arkui_x,
+            Some(open_deveco_core::arkui_x::ArkUiXPlatforms {
+                android: false,
+                ios: true,
+                library: true,
+            })
+        );
         Ok(())
     }
 

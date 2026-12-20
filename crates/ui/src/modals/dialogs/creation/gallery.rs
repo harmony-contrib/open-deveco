@@ -4,6 +4,7 @@ use crate::theme::role;
 pub(super) fn preview(
     kind: ProjectTemplateKind,
     large: bool,
+    cross: bool,
     greeting: String,
 ) -> impl IntoElement {
     let width = if large { 212. } else { 104. };
@@ -49,6 +50,7 @@ pub(super) fn preview(
                     )
                     .otherwise(move || {
                         text(match kind {
+                            _ if cross => "",
                             ProjectTemplateKind::NativeCpp => "C++",
                             ProjectTemplateKind::RustNative => "Rust",
                             ProjectTemplateKind::CangjieInterop => "CJ",
@@ -78,7 +80,11 @@ pub(super) fn preview(
                             .items_center()
                             .justify_center()
                             .child(lucide_icon(
-                                crate::icons::project_icon(Some(kind)).glyph,
+                                if cross {
+                                    Lucide::Copy
+                                } else {
+                                    crate::icons::project_icon(Some(kind)).glyph
+                                },
                                 19.,
                                 || color(role("preview-on-button")),
                             ))
@@ -92,8 +98,10 @@ fn card(meta: ProjectTemplateMeta) -> impl IntoElement {
     let key = (meta.source.clone(), meta.id.clone());
     let selected = move || draft().with(|s| s.selected.source == key.0 && s.selected.id == key.1);
     let active = computed(selected);
-    button()
-        .selected(move || active.get())
+    let cross = cross::is_cross(&meta);
+    let card = button();
+    let card = if cross { card.test_id(&meta.id) } else { card };
+    card.selected(move || active.get())
         .on_press(move || draft().update(|s| s.select(item.clone())))
         .w(relative(0.32))
         .min_w(px(140.))
@@ -119,7 +127,7 @@ fn card(meta: ProjectTemplateMeta) -> impl IntoElement {
                             .outline_color(|| role("preview-focus"))
                     },
                 )
-                .child(preview(meta.template, false, String::new())),
+                .child(preview(meta.template, false, cross, String::new())),
         )
         .child(
             text(meta.name)
@@ -298,6 +306,7 @@ pub(super) fn gallery(
                 }))
                 .child(
                     crate::controls::inline_input()
+                        .test_id("wizard-search")
                         .flex_1()
                         .value(move || query.get())
                         .placeholder(tr_string("modals.template_search"))
