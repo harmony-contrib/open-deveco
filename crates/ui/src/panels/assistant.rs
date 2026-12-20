@@ -1,5 +1,6 @@
 //! The assistant is a docked tool window with a fixed composer.
 mod settings;
+use super::console::{at_end, copy, selection::Selection};
 use crate::{
     controls::{
         icon_button, icon_menu_action, icon_menu_check_action, inline_input, lucide_icon,
@@ -14,7 +15,10 @@ use crate::{
     },
 };
 use nsh_base::{button, theme};
-use nsh_core::prelude::*;
+use nsh_core::{
+    element::{ScrollEvent, list},
+    prelude::*,
+};
 use open_deveco_core::ai::Task;
 pub(crate) use settings::settings;
 
@@ -124,7 +128,7 @@ fn context_key(c: Context) -> &'static str {
         Context::Selection => "ai.selection",
     }
 }
-fn composer() -> View {
+fn composer(log: ElementRef, follow: Signal<bool>) -> View {
     let mut context = popup_menu().trigger(
         row()
             .accessible(true)
@@ -289,6 +293,21 @@ fn composer() -> View {
                                 })),
                         )
                         .child(view().flex_1())
+                        .child(when(
+                            || chat().with(|s| !s.turns.is_empty()),
+                            move || {
+                                icon_button(
+                                    Lucide::ChevronsDown,
+                                    tr("profiles.end"),
+                                    move || follow.get(),
+                                    move || {
+                                        follow.set(true);
+                                        log.scroll_to_end(true);
+                                    },
+                                )
+                                .test_id("assistant-end")
+                            },
+                        ))
                         .child(
                             when(ai::busy, || {
                                 icon_button(Lucide::Square, tr("ai.stop"), || true, ai::stop)
@@ -376,37 +395,108 @@ fn agents() -> View {
     }
     list
 }
-fn code(value: String) -> impl IntoElement {
+fn language(hint: &str) -> Option<SharedString> {
+    if hint.is_empty() {
+        return None;
+    }
+    let name = hint.to_ascii_lowercase();
+    let path = std::path::PathBuf::from(format!("snippet.{name}"));
+    Some(
+        match name.as_str() {
+            "c++" => "cpp",
+            "shell" => "bash",
+            _ => app_services()
+                .syntax
+                .language_for_path(&path)
+                .unwrap_or(&name),
+        }
+        .to_owned()
+        .into(),
+    )
+}
+
+fn code(value: String, hint: &str) -> impl IntoElement {
     nsh_base::editor()
         .w_full()
         .h(px(
             (value.lines().count() as f32 * 19. + 14.).clamp(40., 180.)
         ))
         .line_numbers(false)
+        .language(language(hint))
         .read_only(true)
         .value(Some(value.into()))
         .font_size(px(12.5))
 }
-fn turn(turn: Turn) -> View {
-    let mut body = col().gap_2().p_2().child(
+fn reply(index: usize) -> String {
+    chat().with(|s| {
+        s.turns
+            .get(index)
+            .map(|t| t.reply.clone())
+            .unwrap_or_default()
+    })
+}
+
+fn turn(turn: Turn, index: usize, selection: Selection) -> View {
+    let prompt = SharedString::from(turn.prompt);
+    let body = col().gap_2().p_2().child(
         col()
             .rounded(px(6.))
             .p_2()
             .bg(|| theme().accent)
-            .child(label(turn.prompt)),
+            .child(label(prompt.clone()))
+            .on_context_menu(selection.menu("context.copy_message", move || prompt.to_string())),
     );
+    let mut answer = col()
+        .gap_2()
+        .on_context_menu(selection.menu("ai.copy_reply", move || reply(index)))
+        .child(
+            row().w_full().justify_end().child(
+                icon_button(
+                    Lucide::Copy,
+                    tr("ai.copy_reply"),
+                    || false,
+                    move || copy(reply(index)),
+                )
+                .test_id(&format!("assistant-copy-reply-{index}"))
+                .disabled(move || {
+                    chat().with(|s| s.turns.get(index).is_none_or(|t| t.reply.is_empty()))
+                }),
+            ),
+        );
     if !turn.complete {
-        return body.child(label(turn.reply));
+        return body.child(answer.child(label(move || SharedString::from(reply(index)))));
     }
-    for part in ai::parts(&turn.reply) {
-        let block = match part {
+    for (part_index, part) in ai::parts(&turn.reply).into_iter().enumerate() {
+        let (hint, block) = match part {
             ai::Part::Text(text) => {
-                body = body.child(label(text.to_owned()));
+                answer = answer.child(label(text.to_owned()));
                 continue;
             }
-            ai::Part::Code(value) => value.to_owned(),
+            ai::Part::Code { language, value } => (language, value.to_owned()),
         };
-        body = body.child(code(block.clone()));
+        let snippet = SharedString::from(block.clone());
+        let to_copy = snippet.clone();
+        answer = answer.child(
+            col()
+                .gap_1()
+                .on_context_menu(selection.menu("ai.copy_code", move || snippet.to_string()))
+                .child(
+                    row()
+                        .w_full()
+                        .child(muted(hint.to_owned()))
+                        .child(view().flex_1())
+                        .child(
+                            icon_button(
+                                Lucide::Copy,
+                                tr("ai.copy_code"),
+                                || false,
+                                move || copy(to_copy.to_string()),
+                            )
+                            .test_id(&format!("assistant-copy-code-{index}-{part_index}")),
+                        ),
+                )
+                .child(code(block.clone(), hint)),
+        );
         if let Some(target) = &turn.snapshot {
             let preview = signal(false);
             let snapshot = target.clone();
@@ -418,7 +508,7 @@ fn turn(turn: Turn) -> View {
             let proposed = block.clone();
             let apply = snapshot.clone();
             let value = block.clone();
-            body = body
+            answer = answer
                 .child(
                     row()
                         .flex_wrap()
@@ -467,38 +557,46 @@ fn turn(turn: Turn) -> View {
                 ));
         }
     }
-    body
+    body.child(answer)
 }
 
 fn conversation() -> View {
     let turns = computed(|| chat().with(|s| s.turns.len()));
+    let log = element_ref();
+    let follow = signal(true);
     col()
         .flex_1()
         .child(when(move || turns.get() == 0, landing).otherwise(move || {
-            scroll()
-                .w_full()
-                .min_h(px(0.))
-                .flex_1()
-                .child(col().child(each(
-                    move || (0..turns.get()).collect::<Vec<_>>(),
-                    |i| *i,
-                    |i, _| {
-                        let index = i.get_untracked();
-                        let text = computed(move || {
-                            chat()
-                                .with(|s| s.turns.get(index).map(|v| (v.reply.clone(), v.complete)))
-                        });
-                        dynamic(move || {
-                            let _ = text.get();
-                            let item = chat()
-                                .with_untracked(|s| s.turns.get(index).cloned())
-                                .unwrap_or_default();
-                            turn(item).into_element()
-                        })
-                    },
-                )))
+            let selection = Selection::new();
+            let conversation = list(
+                move || turns.get(),
+                move |at| {
+                    // Keep the text node mounted through streaming and only create
+                    // fenced editors for a completed reply.
+                    let entry = computed(move || {
+                        let index = at.index();
+                        chat().with(|s| s.turns.get(index).map(|t| (index, t.complete)))
+                    });
+                    dynamic(move || {
+                        let (index, _) = entry.get()?;
+                        let item = chat().with_untracked(|s| s.turns.get(index).cloned())?;
+                        Some(turn(item, index, selection))
+                    })
+                },
+            )
+            .test_id("assistant-transcript")
+            .element_ref(&log)
+            .estimated_item_size(px(132.))
+            .initial_scroll_at_end()
+            .follow_end(px(4.))
+            .follow_end_animated(true)
+            .on_scroll(move |event: &ScrollEvent| follow.set(at_end(event)))
+            .w_full()
+            .min_h(px(0.))
+            .flex_1();
+            selection.area(col().flex_1()).child(conversation)
         }))
-        .child(composer())
+        .child(composer(log, follow))
 }
 
 fn secondary(page: Page) -> View {
@@ -556,6 +654,53 @@ mod tests {
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         panel()
     }
+    const REPLY: &str = "Intro\n```ets\n  build() {}\n```";
+    #[component]
+    fn StreamHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        chat().update(|s| {
+            s.turns = vec![Turn {
+                prompt: "Show an example".into(),
+                reply: "Streaming".into(),
+                ..Default::default()
+            }];
+        });
+        col()
+            .h_full()
+            .child(
+                button()
+                    .on_press(|| {
+                        chat().update(|s| {
+                            s.turns[0].reply = REPLY.into();
+                            s.turns[0].complete = true;
+                        })
+                    })
+                    .child(text("Finish")),
+            )
+            .child(conversation())
+    }
+    #[test]
+    fn copies_streaming_and_complete_replies_and_only_the_code() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<StreamHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(520.), px(780.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("Streaming")?;
+        ui.press("id:assistant-copy-reply-0")?;
+        assert_eq!(ui.screen().clipboard(), Some("Streaming"));
+        ui.press("Finish")?;
+        ui.wait_for("id:assistant-copy-code-0-1")?;
+        ui.press("id:assistant-copy-code-0-1")?;
+        assert_eq!(ui.screen().clipboard(), Some("  build() {}"));
+        ui.press("id:assistant-copy-reply-0")?;
+        assert_eq!(ui.screen().clipboard(), Some(REPLY));
+        ui.press("id:assistant-end")?;
+        assert_eq!(language("C++").as_deref(), Some("cpp"));
+        assert_eq!(language("ArkTS").as_deref(), Some("arkts"));
+        assert_eq!(language(""), None);
+        Ok(())
+    }
+
     #[test]
     fn switches_between_chat_and_provider_configuration_without_network() -> Result<(), String> {
         let mut cfg =

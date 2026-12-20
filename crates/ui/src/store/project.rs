@@ -270,6 +270,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
     };
 
     super::tree_ops::reset();
+    super::run_output::reset();
     let db_err = services.project.save_recent_project(&project).err();
     let mut folders = vec![project.root.clone()];
     let scanned = extend_roots(&mut folders, rest.to_vec()).and_then(|_| scan_folders(&folders));

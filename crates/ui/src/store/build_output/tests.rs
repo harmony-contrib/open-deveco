@@ -219,3 +219,25 @@ fn console_context_copy_does_not_write_back_into_the_log() -> Result<(), String>
     assert_eq!(app.screen().clipboard(), expected);
     Ok(())
 }
+
+#[test]
+fn file_group_limits_the_console_and_navigation_unfolds_matching_rows() -> Result<(), String> {
+    let mut app = start();
+    app.wait_for("id:build-file-0")?;
+    app.press("id:build-file-0")?;
+    app.press("id:build-copy")?;
+    let copied = app.screen().clipboard().unwrap().to_owned();
+    assert!(copied.contains("active.ets:1:3") && copied.contains("active.ets:2:3"));
+    app.press("id:build-file-0")?;
+    app.wait_for_gone("id:build-issue-0", Duration::from_secs(1))?;
+    app.press("id:build-next")?;
+    app.wait_for("id:build-issue-0")
+}
+
+#[test]
+fn long_build_preserves_the_first_error_after_two_thousand_lines() {
+    let mut batch = Outputs::default();
+    batch.stream(vec!["error: first compiler diagnostic".into()]);
+    batch.stream((0..3500).map(|i| i.to_string()).collect());
+    assert_eq!(batch.build.lines[0], "error: first compiler diagnostic");
+}

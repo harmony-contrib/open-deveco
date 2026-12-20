@@ -1,0 +1,247 @@
+use super::*;
+use crate::{
+    i18n::{LanguageOption, init_i18n},
+    services::set_app_services,
+};
+use nsh_testing::Headless;
+use open_deveco_core::{
+    AppServices, BuildArtifact, BuildService, BuildTarget, CoreError, CoreResult, Deployment,
+    LaunchConfig, ModuleInfo, ModuleKind, RunConfiguration,
+};
+use std::{
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+#[derive(Default)]
+struct Fixture {
+    launches: AtomicUsize,
+    installed: AtomicUsize,
+    stopped: Mutex<Vec<(String, String)>>,
+    fail_stop: AtomicBool,
+    streaming: AtomicBool,
+}
+impl DeviceService for Fixture {
+    fn name(&self) -> &'static str {
+        "fixture"
+    }
+    fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
+        Ok(Vec::new())
+    }
+    fn install_package(&self, _: &str, _: &Path) -> CoreResult<()> {
+        self.installed.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn launch_ability(&self, c: &LaunchConfig) -> CoreResult<String> {
+        self.launches.fetch_add(1, Ordering::Relaxed);
+        if c.device_id == "tablet" {
+            return Err(CoreError::ProcessFailed("launch denied".into()));
+        }
+        Ok("ability started".into())
+    }
+    fn resolve_pid(&self, _: &str, _: &str) -> CoreResult<Option<u32>> {
+        Ok(Some(42))
+    }
+    fn start_hilog(&self, _: &str, _: Option<&str>) -> CoreResult<()> {
+        self.streaming.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+    fn drain_hilog(&self) -> Vec<HiLogEntry> {
+        if !self.streaming.swap(false, Ordering::Relaxed) {
+            return Vec::new();
+        }
+        [(42, "app log"), (21, "unrelated log")]
+            .into_iter()
+            .map(|(pid, text)| HiLogEntry {
+                timestamp: String::new(),
+                pid,
+                tid: 0,
+                level: Default::default(),
+                domain: String::new(),
+                tag: String::new(),
+                message: text.into(),
+                raw: text.into(),
+            })
+            .collect()
+    }
+    fn force_stop_bundle(&self, device: &str, bundle: &str) -> CoreResult<()> {
+        if self.fail_stop.swap(false, Ordering::Relaxed) {
+            return Err(CoreError::ProcessFailed("offline".into()));
+        }
+        self.stopped
+            .lock()
+            .unwrap()
+            .push((device.into(), bundle.into()));
+        Ok(())
+    }
+}
+impl BuildService for Fixture {
+    fn name(&self) -> &'static str {
+        "fixture"
+    }
+    fn sync_project(&self, _: &Path) -> CoreResult<()> {
+        unreachable!()
+    }
+    fn build(&self, _: &Path, target: BuildTarget, signed: bool) -> CoreResult<BuildArtifact> {
+        Ok(BuildArtifact {
+            target,
+            output_path: "entry-signed.hap".into(),
+            signed,
+        })
+    }
+}
+struct Restore(AppServices);
+impl Drop for Restore {
+    fn drop(&mut self) {
+        set_app_services(self.0.clone());
+    }
+}
+
+#[component]
+fn Harness() -> impl IntoElement {
+    init_i18n(LanguageOption::En);
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    seed_plugin_editor();
+    state().update(|s| {
+        s.project.root = "demo".into();
+        s.project.bundle_name = Some("org.example".into());
+        s.project.modules = vec![ModuleInfo {
+            name: "entry".into(),
+            kind: ModuleKind::Entry,
+            root: "demo/entry".into(),
+            abilities: vec!["EntryAbility".into()],
+            targets: Vec::new(),
+            device_types: Vec::new(),
+        }];
+        s.selected_device_id = Some("phone".into());
+        s.run_devices = Some(vec!["phone".into(), "tablet".into()]);
+        s.profiles = RunConfigurations {
+            items: vec![RunConfiguration::default()],
+            active: 0,
+        };
+    });
+    let _timer = set_interval(Duration::from_millis(20), poll_runtime_streams);
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            nsh_base::button()
+                .on_press(trigger_run)
+                .child(text("Start fixture")),
+        )
+        .child(
+            nsh_base::button()
+                .on_press(|| {
+                    state().update(|s| {
+                        s.selected_device_id = Some("another".into());
+                        s.run_devices = None;
+                        s.profiles.items[0].deployment = Deployment::LaunchOnly;
+                    })
+                })
+                .child(text("Switch target")),
+        )
+        .child(
+            nsh_base::button()
+                .on_press(|| {
+                    state().update(|s| {
+                        s.profiles.items[0].deployment = Deployment::InstallOnly;
+                    })
+                })
+                .child(text("Only install")),
+        )
+        .child(text(|| {
+            if build_busy() || stopping() {
+                "Busy"
+            } else if can_stop() && active_bottom_tab() == BottomTab::Run {
+                "Run active"
+            } else {
+                "Not launched"
+            }
+        }))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .child(crate::panels::run_output::panel()),
+        )
+}
+
+#[test]
+fn run_console_handles_partial_deploy_stop_retry_and_rerun_without_a_reload_target()
+-> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    let service = Arc::new(Fixture::default());
+    set_app_services(AppServices {
+        build: service.clone(),
+        device: service.clone(),
+        ..original
+    });
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    cfg.viewport = nsh_engine::Size::new(px(980.), px(560.));
+    let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("id:run-configuration-link")?;
+    assert!(ui.screen().layout("id:run-stop")?.is_none());
+    ui.press("Start fixture")?;
+    ui.wait_for("Run active")?;
+    ui.wait_for("[phone] Installed entry")?;
+    ui.wait_for("[tablet] Installed entry")?;
+    ui.wait_for("[phone] Launched org.example/EntryAbility")?;
+    ui.wait_for("app log")?;
+    assert!(ui.screen().layout("unrelated log")?.is_none());
+    assert!(
+        ui.screen()
+            .texts()
+            .iter()
+            .any(|s| s.contains("launch denied"))
+    );
+    assert_eq!(service.installed.load(Ordering::Relaxed), 2);
+    ui.press("Switch target")?;
+    ui.press("id:run-clear")?;
+    ui.wait_for_gone("[phone] Installed entry", Duration::from_secs(1))?;
+    service.fail_stop.store(true, Ordering::Relaxed);
+    ui.press("id:run-stop")?;
+    ui.wait_until("Stop failure", Duration::from_secs(3), |screen| {
+        screen.texts().iter().any(|s| s.contains("offline"))
+    })?;
+    ui.wait_for("Run active")?;
+    ui.press("id:run-stop")?;
+    ui.wait_for("Not launched")?;
+    assert_eq!(
+        *service.stopped.lock().unwrap(),
+        [("phone".to_owned(), "org.example".to_owned())]
+    );
+    ui.press("id:run-rerun")?;
+    ui.wait_for("Run active")?;
+    ui.wait_for("[another] Launched org.example/EntryAbility")?;
+    assert_eq!(service.installed.load(Ordering::Relaxed), 2);
+    ui.press("id:run-stop")?;
+    ui.wait_for("Not launched")?;
+    ui.press("Only install")?;
+    ui.press("id:run-rerun")?;
+    ui.wait_for("[another] Installed entry")?;
+    ui.wait_for("Not launched")?;
+    assert_eq!(service.launches.load(Ordering::Relaxed), 3);
+    assert_eq!(service.installed.load(Ordering::Relaxed), 3);
+    Ok(())
+}
+
+#[test]
+fn stop_avoids_a_replaced_process_and_console_history_is_bounded() {
+    let service = Fixture::default();
+    stop_one(&service, "phone", "org.example", Some(12)).unwrap();
+    assert!(service.stopped.lock().unwrap().is_empty());
+    stop_one(&service, "phone", "org.example", None).unwrap();
+    assert_eq!(service.stopped.lock().unwrap().len(), 1);
+    let mut run = Run::default();
+    for i in 0..=MAX_LINES {
+        run.append(&i.to_string());
+    }
+    assert_eq!(run.lines.len(), MAX_LINES);
+    assert_eq!(run.lines.front().unwrap().as_str(), "1");
+}

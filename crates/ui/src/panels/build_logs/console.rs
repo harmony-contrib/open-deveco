@@ -1,13 +1,29 @@
 use super::*;
-use crate::{
-    controls::{FloatingMenuItem, show_floating_context_menu, text_field},
-    i18n::diagnostic_message,
-    icons::Tone,
-};
+use crate::{controls::FloatingMenuItem, i18n::diagnostic_message, icons::Tone, panels::console};
 
 fn detail(m: Model, lines: Vec<SharedString>) -> Vec<SharedString> {
     let summary = m.summary.get();
     match m.selection.get() {
+        Selection::File(i) if m.tree.get() => {
+            if let Some(issue) = summary.diagnostics.get(i) {
+                return summary
+                    .diagnostics
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, d)| d.file == issue.file && tree::visible(m, *i))
+                    .map(|(_, d)| {
+                        format!(
+                            "{}:{}:{}  {}",
+                            d.file.display(),
+                            d.line,
+                            d.column,
+                            diagnostic_message(d)
+                        )
+                        .into()
+                    })
+                    .collect();
+            }
+        }
         Selection::Issue(i) if m.tree.get() => {
             if let Some(d) = summary.diagnostics.get(i) {
                 return vec![
@@ -19,8 +35,19 @@ fn detail(m: Model, lines: Vec<SharedString>) -> Vec<SharedString> {
         Selection::Task(i) if m.tree.get() => {
             if let Some(task) = summary.tasks.get(i) {
                 let name = super::super::analyzer::task_name(task);
-                let mut result = vec![format!("{name}   {} ms", task.elapsed_ms).into()];
-                result.extend(lines.into_iter().filter(|s| s.contains(&name)));
+                let mut result =
+                    vec![format!("{}   {} ms", phase(m.page, task), task.elapsed_ms).into()];
+                result.extend(lines.into_iter().filter(|s| {
+                    if m.page == Page::Sync {
+                        let package = s.starts_with("[ohpm-core]");
+                        match task.task.as_str() {
+                            "ohpm-core install" => return package,
+                            "init" | "check" => return !package,
+                            _ => {}
+                        }
+                    }
+                    s.contains(&name)
+                }));
                 return result;
             }
         }
@@ -35,45 +62,12 @@ fn tone(line: &str) -> Tone {
         Tone::Error
     } else if lower.contains("warn") {
         Tone::Warning
-    } else if lower.contains("build success") {
+    } else if lower.contains("build success")
+        || (lower.contains("finished") && lower.contains("after"))
+    {
         Tone::Success
     } else {
         Tone::Neutral
-    }
-}
-
-fn body(lines: &[SharedString], wrap: bool) -> AnyElement {
-    let mut block = text("")
-        .test_id("build-log-text")
-        .text_size(px(12.5))
-        .font_family("monospace")
-        .text_color(|| theme().foreground);
-    let mut group = String::new();
-    let mut current = Tone::Neutral;
-    for (i, line) in lines.iter().enumerate() {
-        let color = tone(line);
-        if i > 0 {
-            group.push('\n');
-        }
-        if color != current {
-            if !group.is_empty() {
-                block = block.child(
-                    text(std::mem::take(&mut group)).text_color(move || current_color(current)),
-                );
-            }
-            current = color;
-        }
-        group.push_str(line);
-    }
-    block = block.child(text(group).text_color(move || current_color(current)));
-    if wrap {
-        block.w_full().into_element()
-    } else {
-        scroll()
-            .horizontal()
-            .w_full()
-            .child(block.flex_shrink_0().whitespace_nowrap())
-            .into_element()
     }
 }
 
@@ -86,76 +80,21 @@ fn current_color(tone: Tone) -> AdaptiveColor {
 }
 
 pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
-    let log = element_ref();
-    let follow = signal(true);
-    let find = signal(false);
-    let query = signal(String::new());
+    let mut controls = console::Controls::new().prefix("build");
+    controls.wrap = wrap;
     let version = computed(move || output::version(m.page));
     let source = computed(move || {
         version.get();
         untracked(move || output::lines(m.page))
     });
-    let shown = computed(move || {
-        let mut lines = detail(m, source.get());
-        if find.get() {
-            let needle = query.get().to_lowercase();
-            if !needle.is_empty() {
-                lines.retain(|s| s.to_lowercase().contains(&needle));
-            }
-        }
-        lines
-    });
+    let shown = computed(move || detail(m, source.get()));
     let clear = move || {
         store::clear_output_logs();
         m.selection.set(Selection::Root);
     };
-    // Clipboard actions must not feed their own output back into the log.
-    let copy = move || {
-        let value = shown.with(|lines| {
-            lines
-                .iter()
-                .map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
-        drop(set_clipboard_text(value));
-    };
-    let toggle_find = move || find.update(|v| *v = !*v);
-    let toggle_wrap = move || wrap.update(|v| *v = !*v);
-    let scroll_end = move || {
-        follow.set(true);
-        log.scroll_to_end(false);
-    };
-    let build_menu = move || {
+    let copy = move || controls.copy_visible(shown);
+    let menu = move |_: usize| {
         vec![
-            FloatingMenuItem::action(
-                Some(Lucide::Copy),
-                nsh_core::t!("build_view.copy"),
-                None,
-                shown.with(Vec::is_empty),
-                copy,
-            ),
-            FloatingMenuItem::action(
-                Some(Lucide::Search),
-                nsh_core::t!("build_view.filter"),
-                None,
-                false,
-                toggle_find,
-            ),
-            FloatingMenuItem::action(
-                Some(Lucide::TextWrap),
-                nsh_core::t!("profiles.wrap"),
-                None,
-                false,
-                toggle_wrap,
-            ),
-            FloatingMenuItem::action(
-                Some(Lucide::ChevronsDown),
-                nsh_core::t!("profiles.end"),
-                None,
-                false,
-                scroll_end,
-            ),
             FloatingMenuItem::divider(),
             FloatingMenuItem::action(
                 Some(Lucide::Eraser),
@@ -165,7 +104,7 @@ pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
                 clear,
             ),
             FloatingMenuItem::action(
-                Some(Lucide::Gauge),
+                None,
                 nsh_core::t!("analysis.build"),
                 None,
                 false,
@@ -179,74 +118,15 @@ pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
         .h_full()
         .w_full()
         .min_w(px(0.))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.))
-                .h_full()
-                .flex_col()
-                .child(when(
-                    move || find.get(),
-                    move || {
-                        view()
-                            .w_full()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .p_1()
-                            .border_b_1()
-                            .border_color(|| theme().border)
-                            .child(
-                                text_field()
-                                    .test_id("build-filter-field")
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .auto_focus(true)
-                                    .placeholder(crate::i18n::tr_string("build_view.filter"))
-                                    .value(move || query.get())
-                                    .on_change(move |s: &str| query.set(s.to_string())),
-                            )
-                            .child(icon_button(
-                                Lucide::X,
-                                tr("tab_menu.close"),
-                                || false,
-                                move || find.set(false),
-                            ))
-                    },
-                ))
-                .child(
-                    scroll()
-                        .element_ref(&log)
-                        .w_full()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .on_scroll(move |e: &nsh_core::element::ScrollEvent| {
-                            follow
-                                .set(e.offset.y + e.size.height + px(4.) >= e.content_size.height);
-                        })
-                        .on_context_menu(move |ev: &ContextMenuEvent| {
-                            show_floating_context_menu(ev.page_position, build_menu());
-                        })
-                        .child(
-                            view()
-                                .selectable(true)
-                                .w_full()
-                                .px_3()
-                                .py_1p5()
-                                .on_context_menu(move |ev: &ContextMenuEvent| {
-                                    show_floating_context_menu(ev.page_position, build_menu());
-                                })
-                                .on_layout(move |_: &Bounds<Points>| {
-                                    if follow.get_untracked() {
-                                        log.scroll_to_end(false);
-                                    }
-                                })
-                                .child(dynamic(move || {
-                                    shown.with(|lines| body(lines, wrap.get()))
-                                })),
-                        ),
-                ),
-        )
+        .child(console::output_with(
+            shown,
+            controls,
+            move |i| {
+                let tone = shown.with(|v| v.get(i).map_or(Tone::Neutral, |line| tone(line)));
+                current_color(tone)
+            },
+            menu,
+        ))
         .child(
             scroll()
                 .w(px(35.))
@@ -260,8 +140,8 @@ pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
                             icon_button(
                                 Lucide::Search,
                                 tr("build_view.filter"),
-                                move || find.get(),
-                                toggle_find,
+                                move || controls.searching(),
+                                move || controls.toggle_find(),
                             )
                             .test_id("build-filter"),
                         )
@@ -270,7 +150,7 @@ pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
                                 Lucide::TextWrap,
                                 tr("profiles.wrap"),
                                 move || wrap.get(),
-                                toggle_wrap,
+                                move || controls.toggle_wrap(),
                             )
                             .test_id("build-wrap"),
                         )
@@ -278,8 +158,8 @@ pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
                             icon_button(
                                 Lucide::ChevronsDown,
                                 tr("profiles.end"),
-                                move || follow.get(),
-                                scroll_end,
+                                move || controls.following(),
+                                move || controls.end(),
                             )
                             .test_id("build-end"),
                         )

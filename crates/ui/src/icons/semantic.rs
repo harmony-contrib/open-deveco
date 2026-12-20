@@ -222,6 +222,7 @@ impl BottomTab {
     pub(crate) fn icon(self) -> Lucide {
         match self {
             Self::BuildOutput => Lucide::Hammer,
+            Self::Run => Lucide::Play,
             Self::Problems => Lucide::CircleExclamationPoint,
             Self::CodeLinter => Lucide::CodeXml,
             Self::ScreenMirroring => Lucide::MonitorSmartphone,

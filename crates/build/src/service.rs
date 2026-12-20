@@ -63,7 +63,15 @@ impl BuildRunner {
             } else {
                 300
             });
-            let step = args.first().cloned().unwrap_or_default();
+            // Hvigor wrappers place the task after --mode and all options.
+            // Other backends, including Arkdown, lead with the subcommand.
+            let step = if args.first().is_some_and(|a| a == "--mode") {
+                args.last()
+            } else {
+                args.first()
+            }
+            .cloned()
+            .unwrap_or_default();
             let module = args
                 .windows(2)
                 .find(|pair| pair[0] == "--module")

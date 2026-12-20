@@ -217,6 +217,7 @@ fn view_menu() -> Item {
     items.push(Item::separator());
     for tab in [
         BottomTab::BuildOutput,
+        BottomTab::Run,
         BottomTab::Debug,
         BottomTab::Tests,
         BottomTab::ScreenMirroring,
@@ -762,6 +763,11 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                     store::stop_debugging,
                 ),
                 action("run_config.edit", profiles::open),
+                action_if(
+                    store::run_output::can_stop(),
+                    "run_output.stop",
+                    store::run_output::stop,
+                ),
             ],
         ),
     ]

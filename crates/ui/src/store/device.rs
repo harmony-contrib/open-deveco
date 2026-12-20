@@ -179,6 +179,38 @@ pub fn select_device(device_id: String) {
     });
 }
 
+pub(crate) fn hilog_device() -> Option<String> {
+    let selected = super::hilog::filters().with(|f| f.device.clone());
+    if let Some(id) = selected {
+        return state()
+            .with(|s| {
+                s.devices
+                    .iter()
+                    .any(|d| d.id == id && d.state == DeviceState::Online)
+            })
+            .then_some(id);
+    }
+    selected_online_device()
+}
+
+pub(crate) fn select_hilog_device(id: String) {
+    if super::hilog::filters().with_untracked(|f| f.busy)
+        || !state().with_untracked(|s| {
+            s.devices
+                .iter()
+                .any(|d| d.id == id && d.state == DeviceState::Online)
+        })
+    {
+        return;
+    }
+    let switching = hilog_device().as_ref() != Some(&id);
+    super::hilog::filters().update(|f| f.device = Some(id));
+    if switching {
+        clear_hilog();
+        super::hilog::poll();
+    }
+}
+
 pub fn hilog_running() -> bool {
     state().with(|s| s.hilog_running)
 }
@@ -317,6 +349,153 @@ mod tests {
         app.wait_for("Targets None []")?;
         app.press("Use c")?;
         app.wait_for(r#"Targets Some("c") ["c"]"#)
+    }
+
+    fn log_entry(message: &str) -> HiLogEntry {
+        HiLogEntry {
+            raw: message.into(),
+            message: message.into(),
+            timestamp: String::new(),
+            pid: 7,
+            tid: 12,
+            tag: "JSApp".into(),
+            domain: "A03d00".into(),
+            level: HiLogLevel::Info,
+        }
+    }
+
+    #[component]
+    fn LogTargets() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        let devices = ["a", "b", "c"]
+            .into_iter()
+            .map(|id| DeviceInfo {
+                id: id.into(),
+                name: "Phone".into(),
+                is_emulator: false,
+                state: DeviceState::Online,
+            })
+            .collect();
+        state().update(|s| {
+            apply_devices(s, Ok(devices), false);
+            s.hilog_entries = vec![log_entry("previous phone output")];
+        });
+        set_run_targets(vec!["a".into(), "b".into()]);
+        view()
+            .flex_col()
+            .w_full()
+            .h_full()
+            .child(text(|| {
+                format!(
+                    "Deploy: {} · log: {}",
+                    run_targets().join(","),
+                    hilog_device().unwrap_or_default()
+                )
+            }))
+            .child(crate::panels::hilog::hilog_panel())
+    }
+
+    #[test]
+    fn hilog_target_changes_without_replacing_the_run_device_set() -> Result<(), String> {
+        let mut app =
+            Headless::start(EngineConfig::new(nsh_testing::windowed_root::<LogTargets>())).unwrap();
+        app.wait_for("Deploy: a,b · log: a")?;
+        app.wait_for("previous phone output")?;
+        app.press("Phone [a]")?;
+        app.wait_for("Phone [c]")?;
+        app.press("Phone [c]")?;
+        app.wait_for("Deploy: a,b · log: c")?;
+        app.wait_for_gone("previous phone output", Duration::from_secs(1))
+    }
+
+    struct BufferedDevice(Mutex<Vec<HiLogEntry>>);
+
+    impl DeviceService for BufferedDevice {
+        fn name(&self) -> &'static str {
+            "buffered"
+        }
+
+        fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
+            unreachable!()
+        }
+
+        fn install_package(&self, _: &str, _: &Path) -> CoreResult<()> {
+            unreachable!()
+        }
+
+        fn drain_hilog(&self) -> Vec<HiLogEntry> {
+            std::mem::take(&mut *self.0.lock().unwrap())
+        }
+    }
+
+    #[component]
+    fn StreamSwitch() -> impl IntoElement {
+        use crate::store::hilog;
+        state().update(|s| s.hilog_running = true);
+        hilog::started("a", false);
+        hilog::filters().update(|f| f.busy = true);
+        // HDC can already have produced rows for the new target by the
+        // time the UI processes the start notification.
+        let device = BufferedDevice(Mutex::new(vec![log_entry("first row on b")]));
+        assert!(hilog::source().is_none());
+        assert!(hilog::drain(&device).is_empty());
+        hilog::started("b", true);
+        assert_eq!(hilog::source().as_deref(), Some("b"));
+        assert_eq!(hilog::drain(&device), vec![log_entry("first row on b")]);
+        assert!(hilog::drain(&device).is_empty());
+        text("Stream switched")
+    }
+
+    #[test]
+    fn hilog_preserves_the_first_entries_of_a_switching_stream() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(
+            nsh_testing::windowed_root::<StreamSwitch>(),
+        ))
+        .unwrap();
+        app.wait_for("Stream switched")
+    }
+
+    #[component]
+    fn ConsoleHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        state().update(|s| {
+            s.debug_console_logs = vec!["trace hello".into(), "value 42".into()];
+            s.debug_eval_input = "x + 1".into();
+            s.hilog_entries = vec![log_entry("system log")];
+        });
+        view()
+            .flex_col()
+            .w_full()
+            .h_full()
+            .child(text(|| {
+                format!(
+                    "HiLog {} · eval {}",
+                    filtered_hilog_entries().len(),
+                    debug_eval_input()
+                )
+            }))
+            .child(crate::panels::debug_panel())
+    }
+
+    #[test]
+    fn console_search_and_clear_leave_the_evaluation_and_hilog_intact() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
+            ConsoleHarness,
+        >()))
+        .unwrap();
+        app.set_viewport(nsh_engine::Size::new(px(1280.), px(580.)))?;
+        app.wait_for("Console")?;
+        app.press("Console")?;
+        app.wait_for("value 42")?;
+        app.press("Find in Console")?;
+        app.type_text("id:debug-filter-field", "hello")?;
+        app.wait_for_gone("value 42", Duration::from_secs(1))?;
+        app.wait_for("trace hello")?;
+        app.press("id:debugger.clear")?;
+        app.wait_for_gone("trace hello", Duration::from_secs(1))?;
+        app.wait_for("HiLog 1 · eval x + 1")
     }
 
     struct DelayedDevice(Mutex<mpsc::Receiver<()>>);

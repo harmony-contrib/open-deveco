@@ -214,6 +214,7 @@ dock:
   window: "Window"
 
 tabs:
+  run: "Run"
   project: "Project"
   resource: "Resource ($r)"
   structure: "Structure"
@@ -2270,6 +2271,8 @@ attach:
   arkts: "ArkTS"
 
 build_view:
+  install_phase: "Ohpm Install"
+  init_phase: "Build Init"
   rerun: "Rerun"
   options: "Build Options"
   toggle: "Toggle Tree / Text View"
@@ -2326,6 +2329,8 @@ analysis:
   none: "No data available"
 
 ai:
+  copy_reply: "Copy Reply"
+  copy_code: "Copy Code"
   title: "AI Assistant"
   new: "New Chat"
   history: "Show Chat History"
@@ -3041,3 +3046,15 @@ spell:
   dictionary: "Custom dictionary"
   save: "Save Dictionary"
   saved: "Dictionary saved."
+
+console:
+  clear: "Clear Console"
+  line: "Copy Line"
+  find: "Find in Console"
+
+run_output:
+  empty: "To run your code, do one of the following"
+  launch: "Launch a run configuration"
+  context: "Select “Run” in the editor context menu"
+  stop: "Stop App"
+  clear: "Clear Console"

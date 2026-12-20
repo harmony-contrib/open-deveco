@@ -1,4 +1,5 @@
 //! Shared FaultLog tool for Log and Profiler. Resolve only the selected record.
+use super::console::selection::Selection;
 use crate::{
     controls::{badge_pill, icon_button, primary_button, scope_chip, secondary_button, text_field},
     i18n::{tr, tr_string},
@@ -408,6 +409,13 @@ fn records() -> impl IntoElement {
 }
 
 pub(super) fn frame_row(frame: CrashStackFrame, index: usize) -> impl IntoElement {
+    let selection = Selection::new();
+    selection
+        .area(column())
+        .child(frame_item(frame, index, selection))
+}
+
+fn frame_item(frame: CrashStackFrame, index: usize, selection: Selection) -> impl IntoElement {
     let file = frame.file.clone();
     let line = frame.line.unwrap_or(1);
     let col = frame.column.unwrap_or(1);
@@ -423,49 +431,56 @@ pub(super) fn frame_row(frame: CrashStackFrame, index: usize) -> impl IntoElemen
         .unwrap_or(frame.module);
     let title = frame.symbol.unwrap_or(frame.raw);
     let link = frame.in_project;
-    button()
-        .test_id(&format!("fault.frame.{index}"))
-        .w_full()
-        .px_2()
-        .py_1()
-        .rounded(px(4.))
-        .hover(|s| s.bg(|| theme().sidebar_accent))
-        .disabled(!link)
-        .on_press(move || {
-            if link
-                && store::current_project_root() == root
-                && let Some(path) = &file
-            {
-                store::open_diagnostic_location(path.clone(), line, col)
-            }
-        })
+    let value = format!("{location}  {title}");
+    column()
+        .on_context_menu(selection.menu("context.copy_message_location", move || value.clone()))
         .child(
-            column()
+            button()
+                .test_id(&format!("fault.frame.{index}"))
+                .w_full()
+                .px_2()
+                .py_1()
+                .rounded(px(4.))
+                .hover(|s| s.bg(|| theme().sidebar_accent))
+                .disabled(!link)
+                .on_press(move || {
+                    if link
+                        && store::current_project_root() == root
+                        && let Some(path) = &file
+                    {
+                        store::open_diagnostic_location(path.clone(), line, col)
+                    }
+                })
                 .child(
-                    text(format!("#{index:02}   {title}"))
-                        .w_full()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(move || {
-                            if link {
-                                theme().primary
-                            } else {
-                                theme().foreground
-                            }
-                        }),
-                )
-                .child(
-                    text(location)
-                        .w_full()
-                        .text_size(px(11.))
-                        .text_color(|| theme().muted_foreground),
+                    column()
+                        .child(
+                            text(format!("#{index:02}   {title}"))
+                                .w_full()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(move || {
+                                    if link {
+                                        theme().primary
+                                    } else {
+                                        theme().foreground
+                                    }
+                                }),
+                        )
+                        .child(
+                            text(location)
+                                .w_full()
+                                .text_size(px(11.))
+                                .text_color(|| theme().muted_foreground),
+                        ),
                 ),
         )
 }
 
 fn report() -> impl IntoElement {
     let get = || state().with(|s| s.active.report.clone());
-    column()
+    let selection = Selection::new();
+    selection
+        .area(column())
         .child(
             row()
                 .child(badge_pill(
@@ -497,10 +512,17 @@ fn report() -> impl IntoElement {
         .child(
             when(
                 || state().with(|s| s.active.original),
-                || {
-                    text(|| state().with(|s| s.active.raw.to_string()))
-                        .text_size(px(12.))
-                        .w_full()
+                move || {
+                    column()
+                        .test_id("fault.raw")
+                        .on_context_menu(selection.menu("build_view.copy", || {
+                            state().with_untracked(|s| s.active.raw.to_string())
+                        }))
+                        .child(
+                            text(|| state().with(|s| s.active.raw.to_string()))
+                                .text_size(px(12.))
+                                .w_full(),
+                        )
                 },
             )
             .otherwise(move || {
@@ -521,9 +543,9 @@ fn report() -> impl IntoElement {
                             })
                         },
                         |(revision, idx, _)| (*revision, *idx),
-                        |it, _| {
+                        move |it, _| {
                             let (_, idx, report) = it.get_untracked();
-                            frame_row(report.frames[idx].clone(), idx)
+                            frame_item(report.frames[idx].clone(), idx, selection)
                         },
                     ))
             }),
@@ -886,6 +908,7 @@ mod tests {
             .child(text(|| format!("active={:?}", store::active_file_index())))
             .child(tabs(signal(false)))
             .child(panes())
+            .child(crate::controls::floating_context_menu_layer())
     }
     #[test]
     fn paste_switch_views_and_open_verified_frame() -> Result<(), String> {
@@ -894,6 +917,7 @@ mod tests {
         services.profiler = Arc::new(Stub);
         set_app_services(services);
         let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FaultHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
         cfg.viewport = nsh_engine::Size::new(px(1024.), px(400.));
         let mut ui = nsh_testing::Headless::start(cfg).unwrap();
         ui.wait_for("id:fault.paste")?;
@@ -917,6 +941,9 @@ mod tests {
         ui.wait_for("inactive.rs:3:2")?;
         ui.press("Fault Info")?;
         ui.wait_for("at render (a.js:3:2)")?;
+        ui.right_click("id:fault.raw")?;
+        ui.press("Copy Visible Output")?;
+        assert_eq!(ui.screen().clipboard(), Some("at render (a.js:3:2)"));
         ui.press("Fault Analysis")?;
         ui.press("id:fault.frame.0")?;
         ui.wait_for("active=Some(1)")?;

@@ -19,6 +19,7 @@ use std::sync::Arc;
 enum Selection {
     #[default]
     Root,
+    File(usize),
     Issue(usize),
     Task(usize),
 }
@@ -30,7 +31,22 @@ struct Model {
     selection: Signal<Selection>,
     tree: Signal<bool>,
     expanded: Signal<bool>,
+    folded: Signal<std::collections::HashSet<std::path::PathBuf>>,
     warnings: Signal<bool>,
+}
+
+fn phase(page: Page, task: &open_deveco_core::BuildTaskTiming) -> String {
+    if page == Page::Sync {
+        let label = match task.task.as_str() {
+            "ohpm-core install" => Some("build_view.install_phase"),
+            "init" | "check" => Some("build_view.init_phase"),
+            _ => None,
+        };
+        if let Some(key) = label {
+            return format!("{} [{}]", store::project_name(), tr(key)());
+        }
+    }
+    super::analyzer::task_name(task)
 }
 
 fn tab(
@@ -276,10 +292,15 @@ fn actions(m: Model) -> impl IntoElement {
                         Lucide::ChevronsUpDown,
                         tr("explorer.expand_all"),
                         || false,
-                        move || m.expanded.set(true),
+                        move || {
+                            m.expanded.set(true);
+                            m.folded.update(|f| f.clear());
+                        },
                     )
                     .test_id("build-expand")
-                    .disabled(move || empty() || m.expanded.get()),
+                    .disabled(move || {
+                        empty() || (m.expanded.get() && m.folded.with(|f| f.is_empty()))
+                    }),
                 )
                 .child(
                     icon_button(
@@ -325,6 +346,7 @@ fn content(page: Page, tree: Signal<bool>, warnings: Signal<bool>, wrap: Signal<
         selection: signal(Selection::Root),
         tree,
         expanded: signal(true),
+        folded: signal(Default::default()),
         warnings,
     };
     let narrow = signal(false);

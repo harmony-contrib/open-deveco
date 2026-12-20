@@ -214,6 +214,7 @@ dock:
   window: "窗口"
 
 tabs:
+  run: "运行"
   project: "项目"
   resource: "资源 ($r)"
   structure: "结构"
@@ -2270,6 +2271,8 @@ attach:
   arkts: "ArkTS"
 
 build_view:
+  install_phase: "Ohpm 安装"
+  init_phase: "构建初始化"
   rerun: "重新运行"
   options: "构建选项"
   toggle: "切换树形视图和文本视图"
@@ -2326,6 +2329,8 @@ analysis:
   none: "暂无数据"
 
 ai:
+  copy_reply: "复制回答"
+  copy_code: "复制代码"
   title: "AI 助手"
   new: "新建对话"
   history: "对话历史"
@@ -3041,3 +3046,15 @@ spell:
   dictionary: "自定义词典"
   save: "保存词典"
   saved: "自定义词典已保存。"
+
+console:
+  clear: "清空控制台"
+  line: "复制行"
+  find: "在控制台中查找"
+
+run_output:
+  empty: "可通过以下方式运行代码"
+  launch: "启动运行配置"
+  context: "在编辑器右键菜单中选择“运行”"
+  stop: "停止应用"
+  clear: "清空控制台"

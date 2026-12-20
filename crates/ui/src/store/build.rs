@@ -89,8 +89,9 @@ pub fn trigger_sync() {
             return;
         }
     }
+    let (job, tx) = execution::Job::channel(Activity::Sync);
     state().update(|s| {
-        s.job = Some(execution::Job::new(Activity::Sync));
+        s.job = Some(job);
         build_output::begin(s, Some(build_output::Rerun::Sync), true);
         s.status_message = StatusText::Key("status.syncing");
         push_log(
@@ -103,8 +104,6 @@ pub fn trigger_sync() {
     });
 
     crate::plugins::build_started("sync");
-    let (tx, rx) = mpsc::channel();
-    *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
         let report = services.build.run_sync_for(&req).map_err(|e| e.to_string());
         let _ = tx.send(BuildJobOutcome {
@@ -161,7 +160,7 @@ pub(super) fn start_request(req: std::sync::Arc<BuildRequest>) {
         BuildTask::Rebuild => "rebuild",
         BuildTask::Clean => "clean",
     };
-    let job = execution::Job::new(Activity::Build(task));
+    let (job, tx) = execution::Job::channel(Activity::Build(task));
     let cancel = job.token();
     state().update(|s| {
         s.job = Some(job);
@@ -195,8 +194,6 @@ pub(super) fn start_request(req: std::sync::Arc<BuildRequest>) {
         );
     });
     crate::plugins::build_started(operation);
-    let (tx, rx) = mpsc::channel();
-    *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
         let report = services
             .project
@@ -229,39 +226,58 @@ pub fn poll_runtime_streams() {
     super::ai::poll();
     super::mcp::poll();
     let services = app_services();
-    let hilogs = services.device.drain_hilog();
     let active_debug_sid = live_session_id();
     let live_debug_snap = active_debug_sid
         .as_deref()
         .and_then(|sid| services.dap.snapshot(sid));
 
     let mut disconnected = false;
-    let finished = {
-        let inbox = build_rx_slot();
-        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(rx) = guard.as_ref() {
-            match rx.try_recv() {
-                Ok(outcome) => {
-                    *guard = None;
-                    Some(outcome)
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    disconnected = true;
-                    *guard = None;
-                    None
-                }
-                Err(mpsc::TryRecvError::Empty) => None,
-            }
-        } else {
+    let finished = match state().with_untracked(|s| s.job.as_ref().and_then(execution::Job::result))
+    {
+        Some(Ok(outcome)) => Some(outcome),
+        Some(Err(mpsc::TryRecvError::Disconnected)) => {
+            disconnected = true;
             None
         }
+        Some(Err(mpsc::TryRecvError::Empty)) | None => None,
+    };
+
+    // start_hilog replaces the device queue. Hand off its owner before
+    // draining the first batch, so it cannot be tagged as the old device.
+    let hilogs = if finished.as_ref().is_some_and(|o| o.started_hilog) {
+        Vec::new()
+    } else {
+        super::hilog::drain(services.device.as_ref())
     };
 
     // A completed job has already sent its last line. Drain after reading the
     // outcome so it cannot turn up on a different tab in the next poll.
     let mut streamed = services.build.drain_output();
-    streamed.extend(services.device.drain_launch_messages());
+    let messages = services.device.drain_launch_messages();
+    let running = activity() == Some(Activity::Run);
+    let launch_only = running && run_output::launch_only();
+    if !messages.is_empty() && (active_debug_sid.is_some() || activity() == Some(Activity::Debug)) {
+        state().update(|s| {
+            s.debug_console_logs
+                .extend(messages.into_iter().map(SharedString::from))
+        });
+        run_output::poll(Vec::new(), &hilogs);
+    } else {
+        run_output::poll(messages, &hilogs);
+    }
+    let run_finished = running && finished.is_some();
     let cancelled = cancelling();
+    let run_message = finished.as_ref().filter(|_| running).and_then(|outcome| {
+        if cancelled {
+            Some(nsh_core::t!("status.task_stopped"))
+        } else {
+            match &outcome.report {
+                Err(e) => Some(e.clone()),
+                Ok(report) if !report.success => Some(nsh_core::t!("status.build_failed")),
+                _ => None,
+            }
+        }
+    });
     let mut completed = false;
     if let Some(outcome) = &finished {
         let success = !cancelled
@@ -284,7 +300,7 @@ pub fn poll_runtime_streams() {
             super::cloud::package_built(package);
         }
         crate::plugins::build_finished(success, failed);
-        if outcome.report.is_ok() {
+        if !launch_only && outcome.report.is_ok() {
             native::prepare(true);
         }
     }
@@ -347,11 +363,16 @@ pub fn poll_runtime_streams() {
             s.status_message = StatusText::Key("status.task_lost");
             notices::job(false, false, s.status_message.resolve());
             s.output.stream(std::mem::take(&mut streamed));
-            push_log(s, nsh_core::t!("status.task_lost"));
-            if lost != Some(Activity::Packages) {
+            if !running {
+                push_log(s, nsh_core::t!("status.task_lost"));
+            }
+            if !launch_only && lost != Some(Activity::Packages) {
                 s.output.finish(false, false, None);
             }
         });
+    }
+    if disconnected && running {
+        run_output::finish(Some(&nsh_core::t!("status.task_lost")));
     }
     if let Some(op) = &ohpm_op_done {
         ohpm::sync_open_file_from_disk(&op.manifest);
@@ -373,13 +394,7 @@ pub fn poll_runtime_streams() {
 
     state().update(|s| {
         s.output.stream(streamed);
-        if !hilogs.is_empty() {
-            s.hilog_entries.extend(hilogs);
-            if s.hilog_entries.len() > 2000 {
-                let overflow = s.hilog_entries.len() - 2000;
-                s.hilog_entries.drain(0..overflow);
-            }
-        }
+        super::hilog::append(s, hilogs);
         if let Some(snap) = live_debug_snap.filter(|_| debug_changed) {
             let previous = s
                 .debug_snapshot
@@ -502,23 +517,40 @@ pub fn poll_runtime_streams() {
         }
         if let Some(outcome) = finished {
             s.job = None;
+            if outcome.started_hilog
+                && let BuildJobKind::Run { device_id, .. } | BuildJobKind::Debug { device_id, .. } =
+                    &outcome.kind
+            {
+                s.hilog_running = true;
+                s.hilog_entries.clear();
+                super::hilog::started(
+                    device_id,
+                    matches!(outcome.kind, BuildJobKind::Debug { .. }),
+                );
+            }
             if cancelled {
                 if let Some(Ok(snapshot)) = outcome.debug_session {
                     super::debug::release(snapshot.session_id);
                 }
                 s.status_message = StatusText::Key("status.task_stopped");
                 notices::job(false, true, s.status_message.resolve());
-                push_log(s, nsh_core::t!("status.task_stopped"));
-                s.output.finish(false, true, None);
+                if !launch_only {
+                    push_log(s, nsh_core::t!("status.task_stopped"));
+                    s.output.finish(false, true, None);
+                }
                 return;
             }
             match outcome.report {
                 Ok(rep) => {
-                    s.output.finish(completed, false, Some(&rep));
-                    if !matches!(outcome.kind, BuildJobKind::Sync) {
-                        s.analysis.record(&rep);
+                    if !launch_only {
+                        // Device installation and startup have their own result.
+                        let built = if running { rep.success } else { completed };
+                        s.output.finish(built, false, Some(&rep));
+                        if !matches!(outcome.kind, BuildJobKind::Sync) {
+                            s.analysis.record(&rep);
+                        }
+                        s.diagnostics = rep.diagnostics;
                     }
-                    s.diagnostics = rep.diagnostics;
                     match outcome.kind {
                         BuildJobKind::Sync => {
                             if rep.success {
@@ -589,19 +621,11 @@ pub fn poll_runtime_streams() {
                                         pending: None,
                                         installed: a.output_path,
                                     });
-                                s.status_message = StatusText::Custom(msg.clone().into());
-                                push_log(s, format!("[run] {msg}"));
-                                if outcome.started_hilog {
-                                    s.hilog_running = true;
-                                    s.hilog_entries.clear();
-                                    super::hilog::started(&device_id, false);
-                                    s.open_tool(BottomTab::HiLog);
-                                }
+                                s.status_message = StatusText::Custom(msg.into());
                             }
                             Some(Err(err)) => {
                                 s.status_message =
                                     StatusText::Custom(format_err_detail(&err).into());
-                                push_log(s, format!("[run] {err}"));
                             }
                             None => {
                                 s.status_message = StatusText::Custom(
@@ -623,75 +647,66 @@ pub fn poll_runtime_streams() {
                             request,
                             launch_pid,
                             profile,
-                        } => {
-                            if outcome.started_hilog {
-                                s.hilog_running = true;
-                                s.hilog_entries.clear();
-                                super::hilog::started(&device_id, true);
+                        } => match outcome.debug_session {
+                            Some(Ok(snap)) => {
+                                s.reload = rep
+                                    .artifact
+                                    .filter(|a| rep.reload_ready && a.target == BuildTarget::Hap)
+                                    .map(|a| ReloadTarget {
+                                        device_id,
+                                        request,
+                                        bundle: bundle_name.clone(),
+                                        session: Some(snap.session_id.clone()),
+                                        launch_pid,
+                                        profile,
+                                        pending: None,
+                                        installed: a.output_path,
+                                    });
+                                for line in &snap.console_lines {
+                                    s.debug_console_logs.push(line.clone().into());
+                                }
+                                s.status_message = StatusText::Custom(
+                                    format!(
+                                        "{}{}",
+                                        nsh_core::t!("status.debug_started"),
+                                        snap.session_id
+                                    )
+                                    .into(),
+                                );
+                                s.record_session(snap);
+                                s.open_tool(BottomTab::Debug);
                             }
-                            match outcome.debug_session {
-                                Some(Ok(snap)) => {
-                                    s.reload = rep
-                                        .artifact
-                                        .filter(|a| {
-                                            rep.reload_ready && a.target == BuildTarget::Hap
-                                        })
-                                        .map(|a| ReloadTarget {
-                                            device_id,
-                                            request,
-                                            bundle: bundle_name.clone(),
-                                            session: Some(snap.session_id.clone()),
-                                            launch_pid,
-                                            profile,
-                                            pending: None,
-                                            installed: a.output_path,
-                                        });
-                                    for line in &snap.console_lines {
-                                        s.debug_console_logs.push(line.clone().into());
-                                    }
-                                    s.status_message = StatusText::Custom(
+                            Some(Err(err)) => {
+                                s.status_message = StatusText::Custom(
+                                    format!(
+                                        "{}: {}",
+                                        nsh_core::t!("status.debug_prefix"),
+                                        format_err_detail(&err)
+                                    )
+                                    .into(),
+                                );
+                                s.debug_console_logs
+                                    .push(format!("[dap] Error: {err}").into());
+                                push_log(s, format!("[dap] Debug failed: {err}"));
+                                s.open_tool(BottomTab::Debug);
+                            }
+                            None => {
+                                let note = outcome
+                                    .deploy_note
+                                    .and_then(|r| r.err())
+                                    .unwrap_or_else(|| {
                                         format!(
-                                            "{}{}",
-                                            nsh_core::t!("status.debug_started"),
-                                            snap.session_id
+                                            "{}{bundle_name}/{ability_name}",
+                                            nsh_core::t!("status.run_aborted")
                                         )
-                                        .into(),
-                                    );
-                                    s.record_session(snap);
-                                    s.open_tool(BottomTab::Debug);
-                                }
-                                Some(Err(err)) => {
-                                    s.status_message = StatusText::Custom(
-                                        format!(
-                                            "{}: {}",
-                                            nsh_core::t!("status.debug_prefix"),
-                                            format_err_detail(&err)
-                                        )
-                                        .into(),
-                                    );
-                                    s.debug_console_logs
-                                        .push(format!("[dap] Error: {err}").into());
-                                    push_log(s, format!("[dap] Debug failed: {err}"));
-                                    s.open_tool(BottomTab::Debug);
-                                }
-                                None => {
-                                    let note = outcome
-                                        .deploy_note
-                                        .and_then(|r| r.err())
-                                        .unwrap_or_else(|| {
-                                            format!(
-                                                "{}{bundle_name}/{ability_name}",
-                                                nsh_core::t!("status.run_aborted")
-                                            )
-                                        });
-                                    s.status_message = StatusText::Custom(note.clone().into());
-                                    s.debug_console_logs.push(format!("[dap] {note}").into());
-                                    if !s.diagnostics.is_empty() {
-                                        s.open_tool(BottomTab::Problems);
-                                    }
+                                    });
+                                s.status_message = StatusText::Custom(note.clone().into());
+                                s.debug_console_logs.push(format!("[dap] {note}").into());
+                                if !s.diagnostics.is_empty() {
+                                    s.open_tool(BottomTab::Problems);
                                 }
                             }
-                        }
+                        },
                     }
                 }
                 Err(err) => {
@@ -703,14 +718,19 @@ pub fn poll_runtime_streams() {
                         )
                         .into(),
                     );
-                    push_log(s, format!("[build] Error: {err}"));
-                    s.output.finish(false, false, None);
+                    if !launch_only {
+                        push_log(s, format!("[build] Error: {err}"));
+                        s.output.finish(false, false, None);
+                    }
                 }
             }
             notices::job(completed, false, s.status_message.resolve());
         }
     });
 
+    if run_finished {
+        run_output::finish(run_message.as_deref());
+    }
     if let Some((file, line, col)) = jump_to_paused {
         open_diagnostic_location(file, line, col);
     }
@@ -838,8 +858,21 @@ fn poll_reload() {
     }
 }
 
+pub(super) fn stopped(device: &str, bundle: &str) {
+    state().update(|s| {
+        if s.reload
+            .as_ref()
+            .is_some_and(|r| r.session.is_none() && r.device_id == device && r.bundle == bundle)
+        {
+            s.reload = None;
+        }
+    });
+}
+
 pub(crate) fn can_reload() -> bool {
-    state().with(|s| s.activity().is_none() && s.reload.as_ref().is_some_and(|d| d.active(s)))
+    !run_output::stopping()
+        && state()
+            .with(|s| s.activity().is_none() && s.reload.as_ref().is_some_and(|d| d.active(s)))
 }
 
 pub(crate) fn apply_changes() {

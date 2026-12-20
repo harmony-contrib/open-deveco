@@ -569,6 +569,22 @@ mod tests {
                 || BottomTab::CodeLinter.visible(),
                 crate::panels::problems::linter::panel,
             ))
+            .child(crate::controls::floating_context_menu_layer())
+    }
+
+    fn copy_finding(ui: &mut Headless, target: &str) -> Result<(), String> {
+        ui.right_click(target)?;
+        ui.press("Copy Message and Location")?;
+        let file = Path::new("workspace").join("next.ets");
+        let expected = format!("{}:1:1  Use a key", file.display());
+        assert_eq!(ui.screen().clipboard(), Some(expected.as_str()));
+        Ok(())
+    }
+
+    fn start_report() -> Headless {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Screen>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        Headless::start(cfg).unwrap()
     }
 
     #[test]
@@ -579,10 +595,7 @@ mod tests {
             lsp: Arc::new(Inspector),
             ..original
         });
-        let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
-            Screen,
-        >()))
-        .unwrap();
+        let mut ui = start_report();
         ui.wait_for("Buffers abc abc")?;
         ui.press("id:inspection.run")?;
         ui.wait_for("Avoid var")?;
@@ -592,6 +605,7 @@ mod tests {
         ui.press("id:inspection.clear")?;
         ui.type_text("id:inspection.filter", "arkui")?;
         ui.wait_for_gone("Avoid var", Duration::from_secs(2))?;
+        copy_finding(&mut ui, "Use a key")?;
         ui.press("Use a key")?;
         ui.wait_for("Active 1")?;
         ui.press("id:inspection.clear")?;
@@ -733,10 +747,7 @@ mod tests {
             lsp: Arc::new(Inspector),
             ..original
         });
-        let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
-            Screen,
-        >()))
-        .unwrap();
+        let mut ui = start_report();
         ui.wait_for("Buffers abc abc")?;
         ui.press("id:inspection.linter")?;
         ui.wait_for("Defect Description")?;
@@ -752,6 +763,7 @@ mod tests {
         ui.wait_for("Active 1")?;
         ui.wait_for("Use a key")?;
         ui.wait_for("next.ets:1:1")?;
+        copy_finding(&mut ui, "next.ets:1:1")?;
         ui.wait_for("Buffers abc abc")
     }
 

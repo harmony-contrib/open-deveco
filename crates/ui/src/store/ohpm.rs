@@ -258,16 +258,14 @@ pub fn ohpm_search(next_page: bool) {
         None
     };
 
+    let (tx, rx) = mpsc::channel();
     state().update(|s| {
+        *s.inboxes.search.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
         s.ohpm_busy = true;
         s.ohpm_notice = Some(nsh_core::t!("status.ohpm_searching").into());
         s.status_message = StatusText::Key("status.ohpm_searching");
     });
 
-    let (tx, rx) = mpsc::channel();
-    *ohpm_search_rx_slot()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
         let result = services
             .project
@@ -452,7 +450,9 @@ fn run_package(
             }
         }
     }
+    let (tx, rx) = mpsc::channel();
     state().update(|s| {
+        *s.inboxes.packages.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
         s.ohpm_confirmation = None;
         s.ohpm_busy = true;
         s.job = Some(execution::Job::new(Activity::Packages));
@@ -461,8 +461,6 @@ fn run_package(
         s.status_message = StatusText::Custom(msg.into());
     });
     let services = app_services();
-    let (tx, rx) = mpsc::channel();
-    *ohpm_op_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
         let report = pin
             .map_or(Ok(()), |(conflict, version)| {

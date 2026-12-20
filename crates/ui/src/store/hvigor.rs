@@ -97,9 +97,11 @@ pub(crate) fn change_product(product: &str) {
     configurations::persist(profiles);
 }
 
-fn start(rerun: build_output::Rerun) -> (BuildRequest, execution::Cancellation) {
+fn start(
+    rerun: build_output::Rerun,
+    job: execution::Job,
+) -> (BuildRequest, execution::Cancellation) {
     let request = state().with_untracked(|s| configurations::request(s, BuildTask::Build));
-    let job = execution::Job::new(Activity::Build(BuildTask::Build));
     let token = job.token();
     state().update(|s| {
         s.job = Some(job);
@@ -114,7 +116,10 @@ pub(crate) fn refresh() {
     if build_busy() {
         return;
     }
-    let (mut request, _) = start(build_output::Rerun::Refresh);
+    let (mut request, _) = start(
+        build_output::Rerun::Refresh,
+        execution::Job::new(Activity::Build(BuildTask::Build)),
+    );
     let scopes = state().with_untracked(modules);
     // These flags belong to the instrumentation settings of Arkdown,
     // not the wrapper's introspection command.
@@ -164,7 +169,8 @@ pub(crate) fn run(task: HvigorTask) {
     if build_busy() {
         return;
     }
-    let (mut request, cancel) = start(build_output::Rerun::Hvigor(task.clone()));
+    let (job, tx) = execution::Job::channel(Activity::Build(BuildTask::Build));
+    let (mut request, cancel) = start(build_output::Rerun::Hvigor(task.clone()), job);
     if let Some((name, target)) = &task.module {
         request.module_name = name.clone();
         request.target_name = target.clone();
@@ -178,8 +184,6 @@ pub(crate) fn run(task: HvigorTask) {
     }
     state().update(|s| s.reload = None);
     let services = app_services();
-    let (tx, rx) = std::sync::mpsc::channel();
-    *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
         let report = cancel
             .check()

@@ -23,6 +23,7 @@ pub(crate) enum Activity {
 pub(super) struct Job {
     kind: Activity,
     cancel: Cancellation,
+    response: Option<std::rc::Rc<std::sync::mpsc::Receiver<super::BuildJobOutcome>>>,
 }
 
 #[derive(Clone, Default)]
@@ -51,8 +52,26 @@ impl Job {
         Self {
             kind,
             cancel: Cancellation::default(),
+            response: None,
         }
     }
+    // Publish the receiver together with the active job. A toolbar menu and
+    // the workspace polling timer can run under different reactive owners.
+    pub(super) fn channel(
+        kind: Activity,
+    ) -> (Self, std::sync::mpsc::Sender<super::BuildJobOutcome>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut job = Self::new(kind);
+        job.response = Some(std::rc::Rc::new(rx));
+        (job, tx)
+    }
+
+    pub(super) fn result(
+        &self,
+    ) -> Option<Result<super::BuildJobOutcome, std::sync::mpsc::TryRecvError>> {
+        self.response.as_ref().map(|rx| rx.try_recv())
+    }
+
     pub(super) fn cancel_flag(&self) -> Arc<AtomicBool> {
         self.cancel.0.clone()
     }
@@ -134,9 +153,12 @@ pub fn cancel_active_build() {
         }
         s.status_message = StatusText::Key("status.build_cancelling");
     });
-    if !matches!(activity(), Some(Activity::Native(_) | Activity::Tests))
-        && let Err(e) = app_services().build.cancel_active()
-    {
+    let cancel_build = match activity() {
+        Some(Activity::Native(_) | Activity::Tests) => false,
+        Some(Activity::Run) => !super::run_output::launch_only(),
+        _ => true,
+    };
+    if cancel_build && let Err(e) = app_services().build.cancel_active() {
         state().update(|s| push_log(s, format!("[build] {e}")));
     }
 }

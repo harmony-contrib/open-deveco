@@ -26,6 +26,7 @@ pub(crate) mod cloud;
 pub(crate) mod configurations;
 pub(crate) mod cpp;
 pub(crate) mod kit;
+pub(crate) mod run_output;
 pub(crate) use configurations::{
     active_product, active_target, apply_signing, debug_config, duplicate_active, edit_config,
     run_config, selected_module_label,
@@ -176,6 +177,7 @@ pub enum BottomTab {
     Operation,
     Requestor,
     BuildOutput,
+    Run,
     Problems,
     CodeLinter,
     ScreenMirroring,
@@ -193,10 +195,11 @@ pub enum BottomTab {
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Operation,
         Self::Requestor,
         Self::BuildOutput,
+        Self::Run,
         Self::Tests,
         Self::Problems,
         Self::CodeLinter,
@@ -213,8 +216,9 @@ impl BottomTab {
         Self::Todo,
     ];
 
-    pub const DEFAULT_PINNED: [Self; 7] = [
+    pub const DEFAULT_PINNED: [Self; 8] = [
         Self::BuildOutput,
+        Self::Run,
         Self::Debug,
         Self::Profiler,
         Self::HiLog,
@@ -226,6 +230,7 @@ impl BottomTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
             Self::BuildOutput => "tabs.build",
+            Self::Run => "tabs.run",
             Self::Operation => "cloud.analyzer",
             Self::Requestor => "cloud.requestor",
             Self::Problems => "tabs.problems",
@@ -437,6 +442,7 @@ pub(super) struct IdeState {
     hilog_min_level: HiLogLevel,
     hilog_filter: String,
     job: Option<execution::Job>,
+    inboxes: Inboxes,
     status_message: StatusText,
     analysis: analysis::History,
     output: build_output::Outputs,
@@ -548,9 +554,14 @@ pub(super) struct BuildJobOutcome {
     debug_session: Option<Result<DebugSessionSnapshot, String>>,
 }
 
-pub(super) fn build_rx_slot() -> std::rc::Rc<Mutex<Option<Receiver<BuildJobOutcome>>>> {
-    crate::projects::local::<std::rc::Rc<Mutex<Option<Receiver<BuildJobOutcome>>>>>()
-        .get_untracked()
+// Keep completion channels on the same workspace state as the activity.
+// A menu action and a polling timer may run under different NSH owners.
+type Inbox<T> = std::rc::Rc<Mutex<Option<Receiver<T>>>>;
+
+#[derive(Clone, Default)]
+struct Inboxes {
+    search: Inbox<OhpmSearchOutcome>,
+    packages: Inbox<OhpmOpOutcome>,
 }
 
 pub(super) struct OhpmSearchOutcome {
@@ -565,13 +576,12 @@ pub(super) struct OhpmOpOutcome {
     report: Result<BuildReport, String>,
 }
 
-pub(super) fn ohpm_search_rx_slot() -> std::rc::Rc<Mutex<Option<Receiver<OhpmSearchOutcome>>>> {
-    crate::projects::local::<std::rc::Rc<Mutex<Option<Receiver<OhpmSearchOutcome>>>>>()
-        .get_untracked()
+pub(super) fn ohpm_search_rx_slot() -> Inbox<OhpmSearchOutcome> {
+    state().with_untracked(|s| s.inboxes.search.clone())
 }
 
-pub(super) fn ohpm_op_rx_slot() -> std::rc::Rc<Mutex<Option<Receiver<OhpmOpOutcome>>>> {
-    crate::projects::local::<std::rc::Rc<Mutex<Option<Receiver<OhpmOpOutcome>>>>>().get_untracked()
+pub(super) fn ohpm_op_rx_slot() -> Inbox<OhpmOpOutcome> {
+    state().with_untracked(|s| s.inboxes.packages.clone())
 }
 
 impl Default for IdeState {
@@ -731,6 +741,7 @@ impl Default for IdeState {
             hilog_min_level: HiLogLevel::Debug,
             hilog_filter: String::new(),
             job: None,
+            inboxes: Inboxes::default(),
             status_message: StatusText::Key("status.ready"),
             analysis: Default::default(),
             output: Default::default(),
@@ -853,12 +864,24 @@ pub(crate) fn check_window_isolation(mut visit: impl FnMut(&mut dyn FnMut(u64)))
     crate::windows::resources::check_window_isolation(&mut visit);
     let mut slots = Vec::new();
     visit(&mut |id| {
-        slots.push(build_rx_slot());
+        slots.push(ohpm_op_rx_slot());
         state().update(|s| {
             s.project.root = PathBuf::from(format!("project-{id}"));
             s.open_tabs = vec![id as usize];
             if id == 1 {
-                s.job = Some(execution::Job::new(Activity::Sync));
+                let (job, tx) = execution::Job::channel(Activity::Sync);
+                tx.send(BuildJobOutcome {
+                    kind: BuildJobKind::Sync,
+                    report: Ok(BuildReport {
+                        success: true,
+                        ..Default::default()
+                    }),
+                    deploy_note: None,
+                    started_hilog: false,
+                    debug_session: None,
+                })
+                .unwrap();
+                s.job = Some(job);
             }
         });
     });
@@ -871,6 +894,12 @@ pub(crate) fn check_window_isolation(mut visit: impl FnMut(&mut dyn FnMut(u64)))
         );
         assert_eq!(open_tabs(), vec![id as usize]);
         assert_eq!(build_busy(), id == 1);
+        let outcome = state().with_untracked(|s| s.job.as_ref().and_then(execution::Job::result));
+        if id == 1 {
+            assert!(outcome.unwrap().unwrap().report.unwrap().success);
+        } else {
+            assert!(outcome.is_none());
+        }
         state().update(|s| {
             s.open_tabs.clear();
             s.job = None;

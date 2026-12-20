@@ -214,6 +214,7 @@ dock:
   window: "視窗"
 
 tabs:
+  run: "執行"
   project: "專案"
   resource: "資源 ($r)"
   structure: "結構"
@@ -2270,6 +2271,8 @@ attach:
   arkts: "ArkTS"
 
 build_view:
+  install_phase: "Ohpm 安裝"
+  init_phase: "建置初始化"
   rerun: "重新執行"
   options: "建置選項"
   toggle: "切換樹狀檢視和文字檢視"
@@ -2326,6 +2329,8 @@ analysis:
   none: "暫無資料"
 
 ai:
+  copy_reply: "複製回覆"
+  copy_code: "複製程式碼"
   title: "AI 助理"
   new: "新增對話"
   history: "對話記錄"
@@ -3041,3 +3046,15 @@ spell:
   dictionary: "自訂字典"
   save: "儲存字典"
   saved: "自訂字典已儲存。"
+
+console:
+  clear: "清除主控台"
+  line: "複製行"
+  find: "在主控台中尋找"
+
+run_output:
+  empty: "可透過以下方式執行程式碼"
+  launch: "啟動執行組態"
+  context: "在編輯器快顯選單中選取「執行」"
+  stop: "停止應用程式"
+  clear: "清除主控台"

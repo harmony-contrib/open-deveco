@@ -19,6 +19,10 @@ pub(crate) struct Filters {
     target: Option<(String, String)>,
     pids: Vec<u32>,
     source: Option<String>,
+    // A panel override must never change the devices checked in Run.
+    pub(super) device: Option<String>,
+    generation: u64,
+    revision: u64,
 }
 
 pub(crate) fn filters() -> Signal<Filters> {
@@ -29,14 +33,80 @@ pub(crate) fn active_bundle() -> String {
     state().with(configurations::active_bundle)
 }
 
+fn activate(f: &mut Filters, id: &str) {
+    f.source = Some(id.into());
+    f.target = None;
+    f.pids.clear();
+    f.error = None;
+    f.generation = f.generation.wrapping_add(1);
+}
+
 pub(super) fn started(id: &str, current: bool) {
+    // A new Run/Debug session owns the subscription until a manual switch.
     filters().update(|f| {
-        f.source = Some(id.into());
+        f.device = None;
+        f.busy = false;
         f.current = current;
-        f.target = None;
-        f.pids.clear();
-        f.error = None;
+        activate(f, id);
     });
+}
+
+pub(super) fn source() -> Option<String> {
+    filters().with(|f| if f.busy { None } else { f.source.clone() })
+}
+
+pub(super) fn drain(device: &dyn open_deveco_core::DeviceService) -> Vec<HiLogEntry> {
+    // start_hilog clears the old queue and may already have buffered the first
+    // entries from the new target before the UI receives its completion.
+    if !hilog_running() || source().is_none() {
+        Vec::new()
+    } else {
+        device.drain_hilog()
+    }
+}
+
+pub(super) fn append(s: &mut IdeState, entries: Vec<HiLogEntry>) {
+    if entries.is_empty() {
+        return;
+    }
+    s.hilog_entries.extend(entries);
+    let overflow = s.hilog_entries.len().saturating_sub(2000);
+    s.hilog_entries.drain(..overflow);
+    // The ring can change even when the length stays constant.
+    filters().update(|f| f.revision = f.revision.wrapping_add(1));
+}
+
+pub(crate) fn entries() -> Memo<Vec<HiLogEntry>> {
+    // Keep cursor moves and unrelated IDE state updates from cloning the ring.
+    let inputs = computed(|| {
+        filters().with(|f| {
+            state().with(|s| {
+                let app = f.current.then(|| {
+                    (
+                        f.device.as_ref().or(s.selected_device_id.as_ref()).cloned(),
+                        configurations::active_bundle(s),
+                        f.source.clone(),
+                        f.target.clone(),
+                        f.pids.clone(),
+                    )
+                });
+                (
+                    f.revision,
+                    s.hilog_entries.len(),
+                    s.hilog_min_level,
+                    s.hilog_filter.clone(),
+                    f.tag.clone(),
+                    f.domain.clone(),
+                    f.regex,
+                    app,
+                )
+            })
+        })
+    });
+    computed(move || {
+        inputs.with(|_| ());
+        untracked(super::filtered_hilog_entries)
+    })
 }
 
 pub(crate) fn switch_app(checked: bool) {
@@ -50,7 +120,7 @@ pub(crate) fn switch_app(checked: bool) {
 }
 
 pub(crate) fn poll() {
-    let device = selected_device_id().unwrap_or_default();
+    let device = hilog_device().unwrap_or_default();
     if filters().with_untracked(|f| f.busy) {
         return;
     }
@@ -73,6 +143,7 @@ pub(crate) fn poll() {
     filters().update(|f| f.resolving = true);
     let service = app_services().device;
     let target = (device.clone(), bundle.clone());
+    let generation = filters().with_untracked(|f| f.generation);
     background_task(
         move |_| {
             service
@@ -86,11 +157,12 @@ pub(crate) fn poll() {
                 .map_err(|e| e.to_string())
         },
         move |answer| {
-            let active =
-                selected_device_id().as_ref() == Some(&target.0) && active_bundle() == target.1;
+            let active = hilog_running()
+                && hilog_device().as_ref() == Some(&target.0)
+                && active_bundle() == target.1;
             filters().update(|f| {
                 f.resolving = false;
-                if !active || !f.current {
+                if !active || !f.current || generation != f.generation {
                     return;
                 }
                 f.target = Some(target);
@@ -113,11 +185,15 @@ pub(super) fn set_running(run: bool) {
     if filters().with_untracked(|f| f.busy) {
         return;
     }
-    let target = selected_device_id().unwrap_or_default();
+    let target = hilog_device().unwrap_or_default();
+    if run && target.is_empty() {
+        set_status_custom(nsh_core::t!("status.no_hdc_device"));
+        return;
+    }
     let id = target.clone();
     let toolchain = current_toolchain();
     let device = app_services().device;
-    let current = filters().with_untracked(|f| f.current);
+    let generation = filters().with_untracked(|f| f.generation);
     filters().update(|f| f.busy = true);
     background_task(
         move |_| {
@@ -130,6 +206,9 @@ pub(super) fn set_running(run: bool) {
             .map_err(|e| e.to_string())
         },
         move |answer| {
+            if filters().with_untracked(|f| f.generation != generation) {
+                return;
+            }
             filters().update(|f| f.busy = false);
             match answer {
                 Ok(()) => {
@@ -139,7 +218,7 @@ pub(super) fn set_running(run: bool) {
                         if changed {
                             clear_hilog();
                         }
-                        started(&target, current);
+                        filters().update(|f| activate(f, &target));
                     }
                     state().update(|s| {
                         s.hilog_running = run;
@@ -220,11 +299,11 @@ fn accepts(f: &Filters, entry: &HiLogEntry, query: &str) -> bool {
 pub(super) fn filtered() -> Vec<HiLogEntry> {
     filters().with(|f| {
         state().with(|s| {
+            let target = f.device.as_ref().or(s.selected_device_id.as_ref());
             if f.current
                 && (f.target.as_ref().is_none_or(|(device, bundle)| {
-                    s.selected_device_id.as_ref() != Some(device)
-                        || configurations::active_bundle(s) != *bundle
-                }) || f.source.as_ref() != s.selected_device_id.as_ref())
+                    target != Some(device) || configurations::active_bundle(s) != *bundle
+                }) || f.source.as_ref() != target)
             {
                 return vec![];
             }
@@ -276,17 +355,80 @@ pub(crate) fn export() {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Link(String, u32, u32);
-pub(crate) fn location(text: &str) -> Option<Link> {
+/// A UTF-8 byte range for highlighting the original spelling, and the
+/// normalized location for navigation. Keep drive letters and source paths
+/// with spaces intact. TS emits (line,column) instead of a colon pair.
+pub(crate) fn location_range(text: &str) -> Option<(std::ops::Range<usize>, Link)> {
     static RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"(?i)([\p{L}\p{N}_@.\\/\-]+\.(?:ets|ts|js|c|cc|cpp|h|hpp|rs|cj)):(\d+)(?::(\d+))?",
-        )
+        Regex::new(concat!(
+            r"(?i)\.(?:ets|tsx?|jsx?|json5?|c|cc|cpp|cxx|h|hpp|hxx|rs|cj)",
+            r"(?::([0-9]+)(?::([0-9]+))?|\(([0-9]+),[ \t]*([0-9]+)\))"
+        ))
         .unwrap()
     });
-    let m = RE.captures(text)?;
-    let line = m[2].parse().ok()?;
-    let column = m.get(3).map_or(Some(1), |v| v.as_str().parse().ok())?;
-    (line > 0).then(|| Link(m[1].replace('\\', "/"), line, column.max(1)))
+    RE.captures_iter(text).find_map(|m| {
+        let suffix = m.get(0)?;
+        let line = m.get(1).or_else(|| m.get(3))?.as_str().parse().ok()?;
+        let column = m
+            .get(2)
+            .or_else(|| m.get(4))
+            .map_or(Some(1), |v| v.as_str().parse().ok())?;
+        if line == 0 {
+            return None;
+        }
+        let prefix = &text[..suffix.start()];
+        let stem = prefix
+            .rsplit([
+                '\n', '\r', '\t', '=', '>', '"', '\'', '\u{60}', '[', ']', '|',
+            ])
+            .next()?
+            .trim_start();
+        let stem = if let Some((before, tail)) = stem.rsplit_once(':') {
+            if tail.starts_with("//") {
+                return None;
+            }
+            if tail.starts_with(['/', '\\'])
+                && before
+                    .as_bytes()
+                    .last()
+                    .is_some_and(u8::is_ascii_alphabetic)
+                && (before.len() == 1
+                    || before[..before.len() - 1]
+                        .ends_with(|c: char| c.is_whitespace() || matches!(c, '(' | ':')))
+            {
+                &stem[before.len() - 1..]
+            } else {
+                tail.trim_start()
+            }
+        } else {
+            stem
+        };
+        let stem = stem
+            .rsplit_once('(')
+            .filter(|(_, tail)| !tail.contains(')'))
+            .map_or(stem, |(_, p)| p.trim_start());
+        let stem = stem
+            .strip_prefix("at ")
+            .or_else(|| stem.strip_prefix("from "))
+            .unwrap_or(stem);
+        let stem = stem
+            .rsplit_once(" /")
+            .map_or(stem, |(_, tail)| &stem[stem.len() - tail.len() - 1..]);
+        if stem.is_empty() || stem.ends_with(['/', '\\']) {
+            return None;
+        }
+        let start = prefix.len() - stem.len();
+        let path = &text[start..suffix.start() + suffix.as_str().find([':', '('])?];
+        Some((
+            start..suffix.end(),
+            Link(path.replace('\\', "/"), line, column.max(1)),
+        ))
+    })
+}
+
+#[cfg(test)]
+fn location(text: &str) -> Option<Link> {
+    location_range(text).map(|(_, link)| link)
 }
 
 pub(crate) fn jump(Link(name, line, column): &Link) {
@@ -332,6 +474,46 @@ mod tests {
         );
         assert_eq!(location("lib.rs:0"), None);
         assert_eq!(location("10:42:23.2"), None);
+    }
+    #[test]
+    fn compiler_ranges_preserve_spaces_drive_letters_and_unicode_offsets() {
+        for (head, source, tail, normalized) in [
+            (
+                "编译 ⚠ ArkTS:ERROR File: ",
+                "C:\\My App\\entry\\Foo.d.ets:9:4",
+                ": unexpected",
+                "C:/My App/entry/Foo.d.ets",
+            ),
+            ("  --> ", "src/hello world.rs:9:4", "", "src/hello world.rs"),
+            (
+                "at render (",
+                "entry/src/初 始.tsx:9:4",
+                ")",
+                "entry/src/初 始.tsx",
+            ),
+            (
+                "",
+                "/Users/A B/test.jsx(9, 4)",
+                ": error TS001",
+                "/Users/A B/test.jsx",
+            ),
+            (
+                "[tool] diagnostic=",
+                "entry/build-profile.json5:9:4",
+                " warning",
+                "entry/build-profile.json5",
+            ),
+            ("", "Test File.cxx:9:4", "", "Test File.cxx"),
+            ("File:", "/src/main.cpp:9:4", "", "/src/main.cpp"),
+            ("at main (", "D:/src/main.cj:9:4", ")", "D:/src/main.cj"),
+        ] {
+            let text = format!("{head}{source}{tail}");
+            let (range, link) = location_range(&text).unwrap();
+            assert_eq!(&text[range], source);
+            assert_eq!(link, Link(normalized.into(), 9, 4));
+        }
+        assert_eq!(location("https://example.org/lib.cxx:10"), None);
+        assert_eq!(location("manifest.json:0"), None);
     }
     #[test]
     fn pid_and_advanced_filters_are_conjunctive() {
