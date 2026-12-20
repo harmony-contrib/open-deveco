@@ -222,7 +222,7 @@ mod tests {
         app.press("自定义")?;
         app.wait_for("外观与主题")?;
 
-        app.press("id:plugins.title")?;
+        app.press("id:welcome.plugins")?;
         app.wait_for("插件市场")?;
         app.wait_for("已安装")?;
         assert_eq!(app.window_ids()?, ["main"]);

@@ -288,7 +288,7 @@ fn welcome_embeds_plugins_and_keeps_settings_accessible() -> Result<(), String> 
     config.environment.os = Os::MacOs;
     let mut ui = Headless::start(config).expect("start App");
     ui.wait_for("插件")?;
-    ui.press("id:plugins.title")?;
+    ui.press("id:welcome.plugins")?;
     ui.wait_for("插件市场")?;
     assert_eq!(ui.window_ids()?, ["main"]);
     ui.wait_for("已安装的插件")?;

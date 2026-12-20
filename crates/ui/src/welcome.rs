@@ -64,7 +64,10 @@ fn welcome_sidebar(compact: bool) -> impl IntoElement {
             }
         };
         let action = button()
-            .test_id(tab.i18n_key())
+            .test_id(match tab {
+                WelcomeTab::Plugins => "welcome.plugins",
+                _ => tab.i18n_key(),
+            })
             .accessibility_label(move || tab.label())
             .selected(selected)
             .on_press(move || store::set_welcome_tab(tab))
@@ -1209,8 +1212,8 @@ mod tests {
             config.environment.os = Os::MacOs;
             config.viewport = Size::new(Points(width), Points(height));
             let mut app = Headless::start(config).unwrap();
-            app.set_viewport(Size::new(Points(width), Points(height)))?;
             app.wait_for("id:welcome-options")?;
+            app.set_viewport(Size::new(Points(width), Points(height)))?;
             let sidebar = app.screen().layout("id:welcome-sidebar")?.unwrap().bounds;
             assert_eq!(sidebar.top(), px(0.));
             assert_eq!(sidebar.bottom(), px(height));
