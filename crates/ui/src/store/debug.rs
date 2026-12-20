@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::sync::mpsc;
 
 use open_deveco_core::*;
 
@@ -251,7 +250,7 @@ pub(super) fn deploy(debug: bool) {
         && install
         && req.build_mode == BuildMode::Debug
         && (!debug || config.debugger != DebuggerType::Native);
-    let job = execution::Job::new(if debug {
+    let (job, tx) = execution::Job::channel(if debug {
         Activity::Debug
     } else {
         Activity::Run
@@ -293,8 +292,6 @@ pub(super) fn deploy(debug: bool) {
     let installed = nsh_core::t!("run_config.installed");
     let launched = nsh_core::t!("run_config.launched");
     crate::plugins::build_started(operation);
-    let (tx, rx) = mpsc::channel();
-    *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
         services.device.configure_toolchain(&req.toolchain);
         let mut packages = Vec::new();

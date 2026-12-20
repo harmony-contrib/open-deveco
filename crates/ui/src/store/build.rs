@@ -89,8 +89,9 @@ pub fn trigger_sync() {
             return;
         }
     }
+    let (job, tx) = execution::Job::channel(Activity::Sync);
     state().update(|s| {
-        s.job = Some(execution::Job::new(Activity::Sync));
+        s.job = Some(job);
         build_output::begin(s, Some(build_output::Rerun::Sync), true);
         s.status_message = StatusText::Key("status.syncing");
         push_log(
@@ -103,8 +104,6 @@ pub fn trigger_sync() {
     });
 
     crate::plugins::build_started("sync");
-    let (tx, rx) = mpsc::channel();
-    *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
         let report = services.build.run_sync_for(&req).map_err(|e| e.to_string());
         let _ = tx.send(BuildJobOutcome {
@@ -161,7 +160,7 @@ pub(super) fn start_request(req: std::sync::Arc<BuildRequest>) {
         BuildTask::Rebuild => "rebuild",
         BuildTask::Clean => "clean",
     };
-    let job = execution::Job::new(Activity::Build(task));
+    let (job, tx) = execution::Job::channel(Activity::Build(task));
     let cancel = job.token();
     state().update(|s| {
         s.job = Some(job);
@@ -195,8 +194,6 @@ pub(super) fn start_request(req: std::sync::Arc<BuildRequest>) {
         );
     });
     crate::plugins::build_started(operation);
-    let (tx, rx) = mpsc::channel();
-    *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
         let report = services
             .project
@@ -235,25 +232,14 @@ pub fn poll_runtime_streams() {
         .and_then(|sid| services.dap.snapshot(sid));
 
     let mut disconnected = false;
-    let finished = {
-        let inbox = build_rx_slot();
-        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(rx) = guard.as_ref() {
-            match rx.try_recv() {
-                Ok(outcome) => {
-                    *guard = None;
-                    Some(outcome)
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    disconnected = true;
-                    *guard = None;
-                    None
-                }
-                Err(mpsc::TryRecvError::Empty) => None,
-            }
-        } else {
+    let finished = match state().with_untracked(|s| s.job.as_ref().and_then(execution::Job::result))
+    {
+        Some(Ok(outcome)) => Some(outcome),
+        Some(Err(mpsc::TryRecvError::Disconnected)) => {
+            disconnected = true;
             None
         }
+        Some(Err(mpsc::TryRecvError::Empty)) | None => None,
     };
 
     // start_hilog replaces the device queue. Hand off its owner before
