@@ -11,6 +11,35 @@ pub struct MarketplaceSource {
     pub public_key: String,
 }
 
+/// Non-network checks for a proposed repository. A valid format does not
+/// establish trust or verify the index signature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarketplaceSourceError {
+    InvalidId,
+    DuplicateId,
+    InvalidUrl,
+    InvalidKey,
+    Full,
+    Pinned,
+    Unavailable,
+}
+
+impl std::fmt::Display for MarketplaceSourceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidId => "Invalid marketplace repository ID",
+            Self::DuplicateId => "Reserved or duplicate marketplace repository ID",
+            Self::InvalidUrl => {
+                "Invalid marketplace index URL. Use HTTPS or a loopback test server"
+            }
+            Self::InvalidKey => "Expected a 64-digit hexadecimal Ed25519 public key",
+            Self::Full => "Up to 16 marketplace repositories are supported",
+            Self::Pinned => "An installed plugin pins this repository and its key",
+            Self::Unavailable => "Plugin host is unavailable",
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MarketplaceSettings {

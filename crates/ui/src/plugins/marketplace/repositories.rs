@@ -1,8 +1,13 @@
 use super::*;
-use crate::controls::{option_checkbox, text_field};
-use crate::i18n::tr_string;
+use crate::controls::{option_checkbox, state_checkbox, text_field};
 
-fn field(key: &'static str, id: &'static str, field: Signal<String>) -> impl IntoElement {
+fn field(
+    key: &'static str,
+    id: &'static str,
+    example: &'static str,
+    field: Signal<String>,
+    trust: Signal<bool>,
+) -> impl IntoElement {
     view()
         .flex_col()
         .w_full()
@@ -11,28 +16,132 @@ fn field(key: &'static str, id: &'static str, field: Signal<String>) -> impl Int
         .child(
             text_field()
                 .test_id(id)
+                .label(tr(key))
                 .w_full()
-                .placeholder(tr_string(key))
+                .placeholder(example)
                 .value(move || field.get())
-                .on_change(move |s: &str| field.set(s.to_owned())),
+                .on_change(move |s: &str| {
+                    trust.set(false);
+                    field.set(s.to_owned());
+                }),
         )
 }
 
-pub(super) fn editor(page: Signal<Page>) -> impl IntoElement {
+pub(super) fn add_form() -> impl IntoElement {
     let id = signal(String::new());
     let url = signal(String::new());
     let key = signal(String::new());
     let trust = signal(false);
-    let empty = move || {
-        [&id, &url, &key]
-            .iter()
-            .any(|field| field.with(|text| text.trim().is_empty()))
+    let source = move || MarketplaceSource {
+        id: id.with(|s| s.trim().to_owned()),
+        index_url: url.with(|s| s.trim().to_owned()),
+        public_key: key.with(|s| s.trim().to_ascii_lowercase()),
     };
+    let error = computed(move || {
+        let _ = (busy(), catalog());
+        service().validate_marketplace_source(&source()).err()
+    });
+    let prompt = computed(move || {
+        use MarketplaceSourceError::*;
+        let message = match error.get()? {
+            InvalidId if id.with(String::is_empty) => return None,
+            InvalidUrl if url.with(String::is_empty) => return None,
+            InvalidKey if key.with(String::is_empty) => return None,
+            InvalidId => "market_setup.invalid_id",
+            DuplicateId => "market_setup.duplicate",
+            InvalidUrl => "market_setup.invalid_url",
+            InvalidKey => "market_setup.invalid_key",
+            Full => "market_setup.full",
+            Pinned => "market_setup.pinned",
+            Unavailable => "market_setup.unavailable",
+        };
+        Some(message)
+    });
+    let invalid = move || busy() || error.get().is_some();
+    let submitted = signal(None::<MarketplaceSource>);
+    effect(move || {
+        if let Some(saved) = submitted.get()
+            && !busy()
+        {
+            submitted.set(None);
+            if source() == saved && settings().sources.contains(&saved) {
+                id.set(String::new());
+                url.set(String::new());
+                key.set(String::new());
+            }
+        }
+    });
+
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .gap_2()
+        .child(note(tr("market_setup.verify")))
+        .child(field(
+            "marketplace.id",
+            "market-repo-id",
+            "team.plugins",
+            id,
+            trust,
+        ))
+        .child(field(
+            "marketplace.url",
+            "market-repo-url",
+            "https://plugins.example.org/index.json",
+            url,
+            trust,
+        ))
+        .child(field(
+            "marketplace.key",
+            "market-repo-key",
+            "Ed25519",
+            key,
+            trust,
+        ))
+        .child(dynamic(move || {
+            prompt
+                .get()
+                .map(|key| {
+                    text(tr(key))
+                        .text_size(px(12.5))
+                        .text_color(|| theme().destructive)
+                        .into_element()
+                })
+                .into_iter()
+                .collect::<Vec<_>>()
+        }))
+        .child(state_checkbox(
+            tr("marketplace.trust"),
+            move || {
+                if trust.get() {
+                    nsh_core::Checked::True
+                } else {
+                    nsh_core::Checked::False
+                }
+            },
+            invalid,
+            move |v| trust.set(v),
+        ))
+        .child(
+            view().flex_row().child(
+                primary_button(tr("marketplace.add"), move || {
+                    let source = source();
+                    let mut options = settings();
+                    options.sources.push(source.clone());
+                    trust.set(false);
+                    configure(options);
+                    submitted.set(Some(source));
+                })
+                .test_id("market-repo-add")
+                .disabled(move || invalid() || !trust.get()),
+            ),
+        )
+}
+
+pub(super) fn editor(page: Signal<Page>) -> impl IntoElement {
     let list = dynamic(move || {
         let sources = settings().sources;
-        if sources.is_empty() {
-            return vec![note(tr("marketplace.empty")).into_element()];
-        }
         sources
             .into_iter()
             .map(move |src| {
@@ -69,7 +178,7 @@ pub(super) fn editor(page: Signal<Page>) -> impl IntoElement {
                     ))))
                     .into_element()
             })
-            .collect()
+            .collect::<Vec<_>>()
     });
     scroll().flex_1().w_full().min_h(px(0.)).child(
         view()
@@ -106,28 +215,6 @@ pub(super) fn editor(page: Signal<Page>) -> impl IntoElement {
                 },
             ))
             .child(list)
-            .child(field("marketplace.id", "market-repo-id", id))
-            .child(field("marketplace.url", "market-repo-url", url))
-            .child(field("marketplace.key", "market-repo-key", key))
-            .child(option_checkbox(
-                "marketplace.trust",
-                move || trust.get(),
-                move |v| trust.set(v),
-            ))
-            .child(
-                view().flex_row().child(
-                    primary_button(tr("marketplace.add"), move || {
-                        let mut options = settings();
-                        options.sources.push(MarketplaceSource {
-                            id: id.get().trim().into(),
-                            index_url: url.get().trim().into(),
-                            public_key: key.get().trim().to_lowercase(),
-                        });
-                        configure(options);
-                        trust.set(false);
-                    })
-                    .disabled(move || busy() || empty() || !trust.get()),
-                ),
-            ),
+            .child(add_form()),
     )
 }

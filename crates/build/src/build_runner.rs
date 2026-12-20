@@ -9,8 +9,7 @@ use crate::runner::resolve_executable;
 /// 构建与签名流水线运行器。
 #[derive(Default)]
 pub struct BuildRunner {
-    pub(super) cloud_cli: Option<PathBuf>,
-    pub(super) remote: Option<Arc<dyn open_deveco_core::RemoteSigner>>,
+    pub(super) adapters: crate::adapter::Adapters,
     #[cfg(test)]
     pub(super) signing_dir: Option<PathBuf>,
     pub(super) stream_output: Arc<Mutex<Vec<String>>>,
@@ -26,11 +25,6 @@ impl std::fmt::Debug for BuildRunner {
 impl BuildRunner {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn with_remote_signer(mut self, remote: Arc<dyn open_deveco_core::RemoteSigner>) -> Self {
-        self.remote = Some(remote);
-        self
     }
 
     pub(super) fn resolve_arkdown(

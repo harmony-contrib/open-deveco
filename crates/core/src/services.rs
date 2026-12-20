@@ -1331,6 +1331,10 @@ pub trait BuildService: Send + Sync {
     ) -> CoreResult<BuildReport> {
         Err(crate::CoreError::NotImplemented("Hvigor task"))
     }
+    /// Available even before the user selects an AGC executable.
+    fn agc_adapter(&self) -> Option<&dyn crate::cloud::AgcAdapter> {
+        None
+    }
     fn cloud_runtime(&self) -> Option<&dyn crate::cloud::CloudRuntime> {
         None
     }

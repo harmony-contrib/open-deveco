@@ -816,11 +816,15 @@ fn window_menu(workspace: bool, document: bool, split: bool) -> Item {
             ("editor.split_right", SplitDirection::Right),
             ("editor.split_down", SplitDirection::Down),
         ] {
-            items.push(action_if(document, key, move || {
-                if let Some(idx) = store::active_file_index() {
-                    store::split_tab(idx, direction);
-                }
-            }));
+            items.push(action_if(
+                document && store::can_split_active(),
+                key,
+                move || {
+                    if let Some(idx) = store::active_file_index() {
+                        store::split_tab(idx, direction);
+                    }
+                },
+            ));
         }
         items.push(action_if(split, "editor.close_split", store::close_split));
     }

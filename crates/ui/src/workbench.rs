@@ -216,8 +216,8 @@ actions! {
         "menu.toggle_bottom_panel", "", "mod+j", always, store::toggle_bottom_panel;
         "menu.toggle_right_panel", "", "", always, store::toggle_right_panel;
         "explorer.refresh", "", "", always, store::refresh_workspace_tree;
-        "editor.split_right", "", "mod+\\", document, || split(SplitDirection::Right);
-        "editor.split_down", "", "", document, || split(SplitDirection::Down);
+        "editor.split_right", "", "mod+\\", || document() && store::can_split_active(), || split(SplitDirection::Right);
+        "editor.split_down", "", "", || document() && store::can_split_active(), || split(SplitDirection::Down);
         "editor.close_split", "", "", || store::split_mode().is_some(), store::close_split;
         "vcs.open", "mod+9", "", always, plugins::vcs::graph::toggle;
         "vcs.commit_tab", "mod+k", "", plugins::vcs::commit_available, plugins::vcs::open;

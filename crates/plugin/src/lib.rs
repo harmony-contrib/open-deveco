@@ -709,6 +709,12 @@ impl PluginService for PluginHost {
     fn marketplace_settings(&self) -> MarketplaceSettings {
         self.market_settings()
     }
+    fn validate_marketplace_source(
+        &self,
+        source: &MarketplaceSource,
+    ) -> Result<(), MarketplaceSourceError> {
+        self.check_market_source(source)
+    }
     fn configure_marketplace(&self, settings: MarketplaceSettings) -> Result<(), String> {
         self.configure_market(settings)
     }

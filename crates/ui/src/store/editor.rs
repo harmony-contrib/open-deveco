@@ -745,6 +745,20 @@ pub fn copy_tab_path(index: usize, kind: CopyPathKind) {
     });
 }
 
+fn can_split_index(s: &IdeState, index: usize) -> bool {
+    s.files
+        .get(index)
+        .is_some_and(|f| !analysis::is_package(&f.full_path))
+}
+
+pub(crate) fn can_split_tab(index: usize) -> bool {
+    state().with(|s| can_split_index(s, index))
+}
+
+pub(crate) fn can_split_active() -> bool {
+    state().with(|s| s.active_file_index.is_some_and(|i| can_split_index(s, i)))
+}
+
 pub fn split_tab(index: usize, dir: SplitDirection) {
     if state().with_untracked(|s| {
         s.files
@@ -1529,5 +1543,36 @@ mod tab_tests {
         assert!(s.outline.is_empty());
         assert_eq!(s.workspace_symbol_results.len(), 2);
         assert_eq!(s.workspace_symbol_results[1].name, "dirty.demo");
+    }
+
+    #[test]
+    fn package_tabs_cannot_split_and_do_not_pollute_split_state() {
+        let s = IdeState {
+            files: vec![
+                FileEntry {
+                    full_path: PathBuf::from("entry/build/entry-default-signed.hap"),
+                    path: "entry/build/entry-default-signed.hap".into(),
+                    display_name: "entry-default-signed.hap".into(),
+                    language: LanguageId::PlainText,
+                    content: None,
+                    dirty: false,
+                    pinned: false,
+                },
+                FileEntry {
+                    full_path: PathBuf::from("entry/src/main/ets/Index.ets"),
+                    path: "entry/src/main/ets/Index.ets".into(),
+                    display_name: "Index.ets".into(),
+                    language: LanguageId::ArkTs,
+                    content: Some("".into()),
+                    dirty: false,
+                    pinned: false,
+                },
+            ],
+            open_tabs: vec![0, 1],
+            active_file_index: Some(0),
+            ..Default::default()
+        };
+        assert!(!can_split_index(&s, 0));
+        assert!(can_split_index(&s, 1));
     }
 }

@@ -85,7 +85,13 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "prefs.ndk",
         ],
         Network => &["prefs.proxy"],
-        Build => &["hvigor.backend", "run_config.cache", "run_config.jobs"],
+        Build => &[
+            "agc.path",
+            "agc.group",
+            "hvigor.backend",
+            "run_config.cache",
+            "run_config.jobs",
+        ],
         Toolchains => &[
             "settings.sdk_root",
             "settings.arkdown_label",
@@ -963,11 +969,91 @@ fn languages(query: Signal<String>) -> View {
         )
 }
 
+fn agc_controls(query: Signal<String>) -> impl IntoElement {
+    let get = || store::draft_pref(|p| p.agc_cli.clone());
+    let set = |path: String| store::set_draft_agc(path, false);
+    let field = decorated_row(
+        query,
+        "agc.path",
+        store::agc_changed,
+        move || set(store::preferences().agc_cli),
+        form_row(
+            "agc.path",
+            view()
+                .flex_row()
+                .items_center()
+                .flex_1()
+                .min_w(px(0.))
+                .gap_2()
+                .child(
+                    text_field()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .test_id("agc.path")
+                        .placeholder(tr_string("agc.fallback"))
+                        .value(get)
+                        .on_change(move |v: &str| set(v.to_owned())),
+                )
+                .child(
+                    secondary_button(tr("interaction.browse_label"), move || {
+                        open_field_picker(
+                            PathPickerKind::File,
+                            nsh_core::t!("agc.path"),
+                            get(),
+                            |path| store::set_draft_agc(path, true),
+                        )
+                    })
+                    .test_id("agc.browse"),
+                ),
+        ),
+    );
+    let status = || {
+        let services = app_services();
+        let Some(adapter) = services.build.agc_adapter() else {
+            return nsh_core::t!("agc.desktop");
+        };
+        let value = store::draft_pref(|p| p.agc_cli.clone());
+        if store::agc_changed() {
+            return if value.is_empty() {
+                nsh_core::t!("agc.reset")
+            } else if adapter
+                .validate(&value, &store::current_project_root())
+                .is_ok()
+            {
+                nsh_core::t!("agc.valid")
+            } else {
+                nsh_core::t!("agc.invalid")
+            };
+        }
+        if let Some(path) = adapter.active_path() {
+            format!("{} {}", nsh_core::t!("agc.active"), path.display())
+        } else if value.is_empty() {
+            nsh_core::t!("agc.hint")
+        } else {
+            nsh_core::t!("agc.invalid")
+        }
+    };
+    group(
+        "agc.group",
+        view().w_full().flex_col().gap_1().child(field).child(
+            text(status)
+                .test_id("agc.status")
+                .text_size(px(12.))
+                .w_full()
+                .text_color(|| theme().muted_foreground),
+        ),
+    )
+}
+
 fn build_page(query: Signal<String>) -> View {
     view()
         .w_full()
         .flex_col()
         .gap_4()
+        .child(when(
+            || app_services().build.agc_adapter().is_some(),
+            move || agc_controls(query),
+        ))
         .child(highlight(
             query,
             "hvigor.backend",

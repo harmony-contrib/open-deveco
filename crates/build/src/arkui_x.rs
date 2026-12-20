@@ -29,6 +29,7 @@ fn build_args(req: &BuildRequest, target: Target) -> CoreResult<Vec<String>> {
     if req.task == BuildTask::HotReload
         || req.sanitizer.is_some()
         || req.binxo
+        || req.debug_line
         || req.black_coverage
     {
         return Err(invalid(

@@ -151,19 +151,29 @@ fn empty() -> View {
         .justify_center()
         .child(caption("cloud.empty"))
 }
+fn fault_fields(fields: &[&str]) -> String {
+    fields
+        .iter()
+        .map(|field| field.trim())
+        .filter(|field| !field.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 fn faults() -> View {
     let items = get(|s| {
+        let category = tr_string(REPORTS[s.category])();
         s.faults
             .iter()
             .enumerate()
             .filter(|(_, f)| s.matches(f))
             .map(|(i, f)| {
-                (
-                    i,
-                    f.title.clone(),
-                    f.timestamp.clone(),
-                    s.selected_fault == Some(i),
-                )
+                let title = if f.title.trim().is_empty() {
+                    fault_fields(&[&category, &f.fingerprint])
+                } else {
+                    f.title.clone()
+                };
+                (i, title, f.timestamp.clone(), s.selected_fault == Some(i))
             })
             .collect::<Vec<_>>()
     });
@@ -172,57 +182,59 @@ fn faults() -> View {
     }
     let mut list = col().w_full().p_1().gap_1();
     for (index, title, time, selected) in items {
-        list = list.child(
-            button()
-                .test_id(&format!("cloud.report.{index}"))
-                .w_full()
-                .p_2()
-                .rounded(px(4.))
-                .flex_col()
-                .bg(move || item_background(selected, false))
-                .hover(move |s| s.bg(move || item_background(selected, true)))
-                .on_press(move || cloud::inspect(index))
-                .child(
-                    text(title)
-                        .text_size(px(13.))
-                        .w_full()
-                        .truncate()
-                        .text_color(|| theme().foreground),
-                )
-                .child(
-                    text(time)
-                        .text_size(px(11.))
-                        .text_color(|| theme().muted_foreground),
-                ),
-        )
+        let mut item = button()
+            .test_id(&format!("cloud.report.{index}"))
+            .w_full()
+            .p_2()
+            .rounded(px(4.))
+            .flex_col()
+            .bg(move || item_background(selected, false))
+            .hover(move |s| s.bg(move || item_background(selected, true)))
+            .on_press(move || cloud::inspect(index))
+            .child(
+                text(title)
+                    .text_size(px(13.))
+                    .w_full()
+                    .truncate()
+                    .text_color(|| theme().foreground),
+            );
+        if !time.trim().is_empty() {
+            item = item.child(
+                text(time)
+                    .text_size(px(11.))
+                    .text_color(|| theme().muted_foreground),
+            );
+        }
+        list = list.child(item);
     }
     col()
         .flex_1()
         .child(scroll().flex_1().min_h(px(0.)).child(list))
 }
 fn detail() -> View {
-    let Some((fault, trace)) = get(|s| {
+    let Some((fault, trace, category)) = get(|s| {
         s.selected_fault
             .and_then(|i| s.faults.get(i).cloned())
-            .map(|f| (f, s.trace.clone()))
+            .map(|f| (f, s.trace.clone(), s.category))
     }) else {
         return empty();
     };
-    let mut info = col()
-        .p_2()
-        .gap_1()
-        .w_full()
-        .child(label(fault.title))
-        .child(label(format!(
-            "{} · {} · {}",
-            fault.fingerprint, fault.timestamp, fault.app_version
-        )))
-        .child(
-            row()
-                .flex_wrap()
-                .child(caption("cloud.mapping"))
-                .child(mappings()),
-        );
+    let title = if fault.title.trim().is_empty() {
+        tr_string(REPORTS[category])()
+    } else {
+        fault.title
+    };
+    let fields = fault_fields(&[&fault.fingerprint, &fault.timestamp, &fault.app_version]);
+    let mut info = col().p_2().gap_1().w_full().child(label(title));
+    if !fields.is_empty() {
+        info = info.child(label(fields));
+    }
+    info = info.child(
+        row()
+            .flex_wrap()
+            .child(caption("cloud.mapping"))
+            .child(mappings()),
+    );
     if let Some(trace) = trace {
         for warning in trace.warnings {
             info = info.child(label(warning))
@@ -231,12 +243,12 @@ fn detail() -> View {
             info = info.child(super::super::faultlog::frame_row(frame, i));
         }
     }
-    col().flex_1().child(
-        scroll()
-            .flex_1()
-            .min_h(px(0.))
-            .child(info.child(label(fault.stack))),
-    )
+    if !fault.stack.trim().is_empty() {
+        info = info.child(label(fault.stack));
+    }
+    col()
+        .flex_1()
+        .child(scroll().flex_1().min_h(px(0.)).child(info))
 }
 fn reports() -> View {
     let list = col()
@@ -309,27 +321,36 @@ pub(crate) fn analyzer() -> View {
                 .child(super::super::panel_title(BottomTab::Operation))
                 .child(super::super::hide_tool()),
         )
-        .child(
-            col().flex_1().w_full().bg(|| theme().background).child(
-                h_resizable()
-                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-                    .child(
-                        resizable_panel()
-                            .size(Some(px(250.)))
-                            .min_size(px(150.))
-                            .child(side()),
-                    )
-                    .child(
-                        resizable_panel().min_size(px(324.)).child(
-                            col()
-                                .size_full()
-                                .child(filters())
-                                .child(when(|| get(|s| s.category != 4), reports))
-                                .child(when(|| get(|s| s.category == 4), || dynamic(metrics))),
-                        ),
-                    ),
+        .child(when(cloud::configured, analysis_panels).otherwise(|| {
+            col()
+                .size_full()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(col().w_full().max_w(px(360.)).p_3().child(setup()))
+        }))
+}
+
+fn analysis_panels() -> View {
+    col().flex_1().w_full().bg(|| theme().background).child(
+        h_resizable()
+            .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+            .child(
+                resizable_panel()
+                    .size(Some(px(250.)))
+                    .min_size(px(150.))
+                    .child(side()),
+            )
+            .child(
+                resizable_panel().min_size(px(324.)).child(
+                    col()
+                        .size_full()
+                        .child(filters())
+                        .child(when(|| get(|s| s.category != 4), reports))
+                        .child(when(|| get(|s| s.category == 4), || dynamic(metrics))),
+                ),
             ),
-        )
+    )
 }
 
 #[cfg(test)]
@@ -343,7 +364,63 @@ mod tests {
     fn Operation() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
-        analyzer()
+        col().size_full().child(analysis_panels())
+    }
+
+    #[component]
+    fn UntitledReport() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        edit(|s| {
+            s.category = 2;
+            s.faults = vec![Fault {
+                kind: "ANR".into(),
+                fingerprint: "abcd".into(),
+                app_version: "1".into(),
+                ..Default::default()
+            }];
+            s.selected_fault = Some(0);
+        });
+        col().size_full().child(reports())
+    }
+
+    #[test]
+    fn untitled_fault_shows_category_and_fingerprint_without_empty_fields() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<UntitledReport>());
+        config.viewport = Size::new(px(800.), px(360.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("APP Freeze · abcd")?;
+        app.wait_for("APP Freeze")?;
+        app.wait_for("abcd · 1")
+    }
+
+    #[component]
+    fn Unconfigured() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        col()
+            .size_full()
+            .child(view().w_full().h(px(280.)).child(analyzer()))
+            .child(super::super::sidebar())
+    }
+
+    #[test]
+    fn unconfigured_panels_keep_local_tools_and_hide_remote_actions() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Unconfigured>());
+        config.viewport = Size::new(px(900.), px(740.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:cloud.explorer")?;
+        assert_eq!(app.screen().count("id:agc.guidance")?, 2);
+        for id in [
+            "cloud.categories",
+            "cloud.apps",
+            "cloud.deploy",
+            "cloud.connect",
+            "cloud.fingerprint",
+        ] {
+            assert_eq!(app.screen().count(&format!("id:{id}"))?, 0);
+        }
+        Ok(())
     }
 
     #[component]

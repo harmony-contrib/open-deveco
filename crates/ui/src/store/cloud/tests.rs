@@ -1,3 +1,5 @@
+mod adapter;
+
 use super::*;
 use crate::{
     i18n::{LanguageOption, init_i18n},
@@ -14,6 +16,7 @@ use std::{path::Path, time::Duration};
 
 #[derive(Default)]
 struct Mock {
+    adapter: Option<adapter::Adapter>,
     uploaded: AtomicBool,
     deployed: AtomicBool,
     mappings: std::sync::atomic::AtomicUsize,
@@ -46,6 +49,9 @@ impl BuildService for Mock {
     }
     fn sync_project(&self, _: &Path) -> CoreResult<()> {
         unreachable!()
+    }
+    fn agc_adapter(&self) -> Option<&dyn AgcAdapter> {
+        self.adapter.as_ref().map(|a| a as &dyn AgcAdapter)
     }
     fn cloud_runtime(&self) -> Option<&dyn CloudRuntime> {
         Some(self)
@@ -89,6 +95,13 @@ impl SigningProvider for Mock {
 }
 impl CloudRuntime for Mock {
     fn provider(&self) -> Option<&dyn Agc> {
+        if self
+            .adapter
+            .as_ref()
+            .is_some_and(|a| a.active_path().is_none())
+        {
+            return None;
+        }
         Some(self)
     }
     fn invoke(
@@ -103,6 +116,11 @@ impl CloudRuntime for Mock {
 impl CredentialStore for Mock {
     fn account(&self, _: &AtomicBool) -> CoreResult<Option<String>> {
         self.pause_after(0);
+        if let Some(adapter) = &self.adapter {
+            return Ok(adapter
+                .active_path()
+                .map(|path| path.file_name().unwrap().to_string_lossy().into_owned()));
+        }
         Ok(Some("Offline".into()))
     }
     fn sign_in(&self, _: &AtomicBool) -> CoreResult<String> {
@@ -221,7 +239,7 @@ fn Harness() -> impl IntoElement {
         s.open_tool(BottomTab::Requestor);
     });
     let _timer = set_interval(Duration::from_millis(20), poll);
-    view()
+    let body = view()
         .size_full()
         .flex_col()
         .child(crate::controls::secondary_button(
@@ -255,17 +273,29 @@ fn Harness() -> impl IntoElement {
                 assert!(!busy());
             },
         ))
-        .child(crate::windows::signing::upload())
+        .child(crate::windows::signing::upload());
+    if app_services().build.agc_adapter().is_some() {
+        crate::app_menu::install();
+        body.child(crate::windows::settings_window())
+    } else {
+        body
+    }
 }
 fn start_mock() -> (Restore, Arc<Mock>, Headless) {
+    start_with(Mock::default())
+}
+fn start_with(mock: Mock) -> (Restore, Arc<Mock>, Headless) {
     let original = app_services();
     let restore = Restore(original.clone());
-    let build = Arc::new(Mock::default());
+    let build = Arc::new(mock);
     set_app_services(AppServices {
         build: build.clone(),
         ..original
     });
     let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    if build.adapter.is_some() {
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+    }
     cfg.viewport = nsh_engine::Size::new(px(1600.), px(840.));
     (restore, build, Headless::start(cfg).unwrap())
 }
@@ -421,7 +451,7 @@ fn revoking_upload_preserves_other_cloud_work() {
     let cancel = Arc::new(AtomicBool::new(false));
     let mut state = State {
         operation: Some(Operation {
-            kind: Job::Other,
+            kind: Job::Account,
             receiver: Arc::new(Mutex::new(mpsc::channel().1)),
             cancel: cancel.clone(),
         }),

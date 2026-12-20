@@ -389,6 +389,7 @@ pub(super) fn run_signing_adapter(
     if cancel.load(Ordering::Acquire) {
         return Err(failure());
     }
+    crate::adapter::check_selected(adapter)?;
     let mut cmd = Command::new(adapter);
     #[cfg(unix)]
     {

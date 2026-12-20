@@ -1236,6 +1236,9 @@ fn native_actions() -> AnyElement {
 }
 
 fn module_config_menu() -> impl IntoElement {
+    // The menu surface is dismissed before dispatch. Run its actions in the
+    // project that created the trigger, including the inline profile buttons.
+    let owner = Owner::current();
     let configs = computed(profiles::summaries);
     let shown = signal(false);
     let trigger_icon = move || {
@@ -1290,7 +1293,7 @@ fn module_config_menu() -> impl IntoElement {
                         configs
                             .get()
                             .into_iter()
-                            .map(|cfg| {
+                            .map(move |cfg| {
                                 let idx = cfg.index;
                                 let active = cfg.active;
                                 let kind_icon =
@@ -1327,7 +1330,7 @@ fn module_config_menu() -> impl IntoElement {
                                             .cursor_pointer()
                                             .on_press(move || {
                                                 shown.set(false);
-                                                profiles::choose(idx);
+                                                owner.run(|| profiles::choose(idx));
                                             })
                                             .child(view().w(px(14.)).items_center().child(when(
                                                 move || active,
@@ -1382,7 +1385,7 @@ fn module_config_menu() -> impl IntoElement {
                                                 store::build_busy,
                                                 move || {
                                                     shown.set(false);
-                                                    store::run_config(idx);
+                                                    owner.run(|| store::run_config(idx));
                                                 },
                                             ))
                                             .child(inline_mini_button(
@@ -1392,19 +1395,22 @@ fn module_config_menu() -> impl IntoElement {
                                                 || store::build_busy() || store::debug_active(),
                                                 move || {
                                                     shown.set(false);
-                                                    store::debug_config(idx);
+                                                    owner.run(|| store::debug_config(idx));
                                                 },
                                             ))
-                                            .child(inline_mini_button(
-                                                Lucide::SlidersHorizontal,
-                                                || theme().muted_foreground,
-                                                tr("run_config.edit"),
-                                                || false,
-                                                move || {
-                                                    shown.set(false);
-                                                    store::edit_config(idx);
-                                                },
-                                            )),
+                                            .child(
+                                                inline_mini_button(
+                                                    Lucide::SlidersHorizontal,
+                                                    || theme().muted_foreground,
+                                                    tr("run_config.edit"),
+                                                    || false,
+                                                    move || {
+                                                        shown.set(false);
+                                                        owner.run(|| store::edit_config(idx));
+                                                    },
+                                                )
+                                                .test_id(&format!("toolbar.edit-config.{idx}")),
+                                            ),
                                     )
                                     .into_element()
                             })
@@ -1417,28 +1423,28 @@ fn module_config_menu() -> impl IntoElement {
                         "testing.with_coverage",
                         || !store::testing::can_cover(),
                         shown,
-                        store::testing::run_coverage,
+                        move || owner.run(store::testing::run_coverage),
                     ))
                     .child(popup_command_action(
                         Lucide::Play,
                         "debugger.launch",
                         || store::build_busy() || store::debug_active(),
                         shown,
-                        crate::windows::launch::open,
+                        move || owner.run(crate::windows::launch::open),
                     ))
                     .child(popup_command_action(
                         Lucide::Link,
                         "attach.menu",
                         || store::build_busy() || store::debug_active(),
                         shown,
-                        crate::windows::attach::open,
+                        move || owner.run(crate::windows::attach::open),
                     ))
                     .child(popup_command_action(
                         Lucide::FileBox,
                         "debugger.dump",
                         || store::build_busy() || store::debug_active(),
                         shown,
-                        crate::windows::debug_targets::core,
+                        move || owner.run(crate::windows::debug_targets::core),
                     ))
                     .child(menu_divider())
                     .child(project_menu_heading("run_config.manage"))
@@ -1447,7 +1453,7 @@ fn module_config_menu() -> impl IntoElement {
                         "run_config.edit",
                         || false,
                         shown,
-                        profiles::open,
+                        move || owner.run(profiles::open),
                     ))
                     .child(popup_row_action(
                         Lucide::Copy,
@@ -1456,7 +1462,7 @@ fn module_config_menu() -> impl IntoElement {
                         None,
                         || false,
                         shown,
-                        store::duplicate_active,
+                        move || owner.run(store::duplicate_active),
                     ))
                     .child(dynamic(move || {
                         let projects = store::native::projects();
@@ -1484,7 +1490,7 @@ fn module_config_menu() -> impl IntoElement {
                                         None,
                                         store::build_busy,
                                         shown,
-                                        move || store::native::refresh(&target),
+                                        move || owner.run(|| store::native::refresh(&target)),
                                     )
                                     .into_element(),
                                 );
@@ -1499,7 +1505,7 @@ fn module_config_menu() -> impl IntoElement {
                                         None,
                                         store::build_busy,
                                         shown,
-                                        move || store::native::start(&target, action),
+                                        move || owner.run(|| store::native::start(&target, action)),
                                     )
                                     .into_element(),
                                 );
@@ -2098,7 +2104,7 @@ mod tests {
     }
 
     #[component]
-    fn ConnectionToolbar() -> impl IntoElement {
+    fn ProjectToolbar() -> impl IntoElement {
         crate::projects::test_scope();
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(LanguageOption::En);
@@ -2109,10 +2115,30 @@ mod tests {
             .child(menu_bar_row())
             .child(crate::windows::wireless::dialog())
             .child(crate::windows::troubleshoot::dialog())
+            .child(crate::windows::configurations::window())
     }
+
+    #[test]
+    fn configuration_menu_edits_profiles_in_the_originating_project() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ProjectToolbar>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1280.), px(800.));
+        let mut app = Headless::start(config).unwrap();
+        for action in ["id:toolbar.edit-config.0", "text:Edit Configurations…"] {
+            app.wait_for("id:toolbar.run_config")?;
+            app.press("id:toolbar.run_config")?;
+            app.wait_for(action)?;
+            app.press(action)?;
+            app.wait_for("id:configuration-name")?;
+            app.press("Cancel")?;
+            app.wait_for_gone("id:configuration-name", std::time::Duration::from_secs(1))?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn device_menu_opens_connection_dialogs_in_its_own_project() -> Result<(), String> {
-        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ConnectionToolbar>());
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ProjectToolbar>());
         config.environment.os = Os::MacOs;
         config.viewport = Size::new(px(1280.), px(720.));
         let mut app = Headless::start(config).unwrap();

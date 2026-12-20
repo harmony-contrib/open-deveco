@@ -201,6 +201,9 @@ pub(crate) fn apply_signing(settings: &open_deveco_core::SigningSettings) {
 
 pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
     let c = active(s);
+    let backend = c.build_backend.unwrap_or(s.toolchain.build_backend);
+    let arkdown = !matches!(c.target, BuildTarget::ArkUiX(_))
+        && backend == open_deveco_core::BuildBackend::Arkdown;
     BuildRequest {
         workspace_root: s.project.root.clone(),
         module_root: s
@@ -219,15 +222,16 @@ pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
                 && product(s).is_some_and(|p| p.sign_on_build)),
         extra_args: c.extra_args.clone(),
         toolchain: open_deveco_core::ToolchainSettings {
-            build_backend: c.build_backend.unwrap_or(s.toolchain.build_backend),
+            build_backend: backend,
             ..s.toolchain.clone()
         },
         package_registry: super::ohpm::registry(s),
         task,
         environment: c.environment.clone(),
-        sanitizer: c.sanitizer,
-        binxo: c.binxo,
-        black_coverage: c.black_coverage,
+        sanitizer: if arkdown { c.sanitizer } else { None },
+        binxo: arkdown && c.binxo,
+        debug_line: c.debug_line && c.supports_debug_line(s.toolchain.build_backend),
+        black_coverage: arkdown && c.black_coverage,
     }
 }
 
@@ -729,6 +733,29 @@ pub(crate) fn show_error(error: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_build_backends_preserves_options_without_sending_incompatible_flags() {
+        use open_deveco_core::{BuildBackend, Sanitizer};
+        let mut s = IdeState::default();
+        s.toolchain.build_backend = BuildBackend::Hvigor;
+        let profile = &mut s.profiles.items[0];
+        profile.target = BuildTarget::Hap;
+        profile.build_backend = None;
+        profile.debug_line = true;
+        profile.sanitizer = Some(Sanitizer::Address);
+        profile.binxo = true;
+        profile.black_coverage = true;
+        let hvigor = request(&s, BuildTask::Build);
+        assert!(hvigor.debug_line);
+        assert!(!hvigor.binxo && !hvigor.black_coverage && hvigor.sanitizer.is_none());
+        s.profiles.items[0].build_backend = Some(BuildBackend::Arkdown);
+        let arkdown = request(&s, BuildTask::Build);
+        assert!(!arkdown.debug_line);
+        assert!(arkdown.binxo && arkdown.black_coverage);
+        assert_eq!(arkdown.sanitizer, Some(Sanitizer::Address));
+        assert!(s.profiles.items[0].debug_line);
+    }
 
     #[test]
     fn selecting_a_signing_product_keeps_the_build_target_and_launch_bundle_in_sync() {
