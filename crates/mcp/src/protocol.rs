@@ -63,6 +63,50 @@ pub(crate) fn error(id: &Value, code: i32, text: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":text}})
 }
 
+impl Server {
+    /// Both callers resolve visibility and validate the tool's schema before
+    /// entering this common authorization, cancellation and audit path.
+    pub(crate) fn invoke_checked(
+        &self,
+        tool: open_deveco_core::mcp::Tool,
+        args: &Value,
+        cancel: &AtomicBool,
+        start: Instant,
+    ) -> Result<Value, String> {
+        let mut outcome = Outcome::Failed;
+        let result: Result<Value, String> = (|| {
+            let _guard = if tool.requires_approval {
+                let lock = self
+                    .action
+                    .try_lock()
+                    .map_err(|_| "Another operation is pending".to_string())?;
+                if !self.settings.allow.contains(tool.name)
+                    && !self.bridge.ask(tool.name, args, cancel)
+                {
+                    outcome = Outcome::Denied;
+                    return Err("Permission denied. This action requires explicit approval.".into());
+                }
+                Some(lock)
+            } else {
+                None
+            };
+            if cancel.load(Ordering::Acquire) || self.bridge.stopped.load(Ordering::Acquire) {
+                return Err("Cancelled".into());
+            }
+            let value = self.backend.invoke(tool.name, args, cancel)?;
+            if value.to_string().len() > 400_000 {
+                return Err("Response too large. Narrow the request.".into());
+            }
+            if value["success"] != false {
+                outcome = Outcome::Succeeded;
+            }
+            Ok(value)
+        })();
+        self.bridge.audit(tool.name, args, start.elapsed(), outcome);
+        result
+    }
+}
+
 impl Client {
     pub fn cancel(&self) {
         for flag in self.calls.lock().unwrap().values() {
@@ -185,43 +229,8 @@ impl Client {
                     }
                     calls.insert(id.clone(), cancel.clone());
                 }
-                let mut outcome = Outcome::Failed;
-                let result: Result<Value, String> = (|| {
-                    let _guard = if tool.requires_approval {
-                        let lock = server
-                            .action
-                            .try_lock()
-                            .map_err(|_| "Another operation is pending".to_string())?;
-                        if !server.settings.allow.contains(name)
-                            && !server.bridge.ask(tool.name, args, &cancel)
-                        {
-                            outcome = Outcome::Denied;
-                            return Err(
-                                "Permission denied. This action requires explicit approval.".into(),
-                            );
-                        }
-                        Some(lock)
-                    } else {
-                        None
-                    };
-                    if cancel.load(Ordering::Acquire)
-                        || server.bridge.stopped.load(Ordering::Acquire)
-                    {
-                        return Err("Cancelled".into());
-                    }
-                    let value = server.backend.invoke(name, args, &cancel)?;
-                    if value.to_string().len() > 400_000 {
-                        return Err("Response too large. Narrow the request.".into());
-                    }
-                    if value["success"] != false {
-                        outcome = Outcome::Succeeded;
-                    }
-                    Ok(value)
-                })();
+                let result = server.invoke_checked(tool, args, &cancel, start);
                 self.calls.lock().unwrap().remove(id);
-                server
-                    .bridge
-                    .audit(tool.name, args, start.elapsed(), outcome);
                 if cancel.load(Ordering::Acquire) {
                     return None;
                 }

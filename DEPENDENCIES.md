@@ -118,7 +118,7 @@ ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`�
 | **配置文件类型定义** | 自研 Rust Structs + `serde` + `json5` | 自研 | `AppScope/app.json5`、`module.json5`、`build-profile.json5`、`oh-package.json5` 强类型解析 | **已集成** |
 | **资源映射与 `$r` 跳转** | 自研 `index_resources` / `resolve_resource`（`crates/project/src/scanner/resources.rs`） | 自研 | 解析 `resources/`（`base` / 限定符目录）并支持左侧 Resource 面板索引与点击跳转 | **基础版已集成**（多限定符精细解析与 LSP 虚拟符号可持续补强） |
 | **MCP 服务端** | `axum` 0.8.9（MIT），复用 Tokio、getrandom、cap-std、cap-fs-ext、globset、regex、serde_json | [axum](https://crates.io/crates/axum) | [回环 HTTP 和流式响应](docs/module-mcp.md)，仅启用 http1 和 tokio 特性 | 已集成 |
-| **AI 助手** | 复用工作区 `ureq` 3（MIT 或 Apache-2.0）、`serde_json` 1 和 `tempfile` 3 | crates.io | [流式模型与 MCP](docs/module-ai.md)、原子写入非敏感偏好 | 已集成 |
+| **AI 助手** | `keyring` 3.6.3（MIT 或 Apache-2.0），复用 `ureq` 3、`serde_json` 1、`tempfile` 3、`sha2` 0.10 和 `imara-diff` 0.2 | [keyring](https://crates.io/crates/keyring/3.6.3) | [流式模型与 MCP](docs/module-ai.md)、系统凭据、服务绑定和分块差异 | 已集成 |
 | **包管理集成（OHPM）** | ohpm-core =0.7.0、Tokio、ureq | harmony-contrib/ohpm-rs、crates.io | project 负责检索、清单读取和私服设置，build 进程内调用 install、update、uninstall | 已集成 |
 | **工作区全文检索、本地历史与 Git** | `rusqlite`（`local_history` 表）+ 系统 `git` CLI 隔离封装（`crates/project/src/git.rs`） | 自研 / 系统 Git | 工作区检索与替换（`search_workspace`、`replace_workspace_text`）、保存与替换前自动快照、本地历史对比恢复，以及带超时/防注入校验的 Git 分支、克隆、单文件提交历史、Diff 与回滚 | **已集成**（Phase 6） |
 

@@ -1,5 +1,5 @@
 use super::*;
-use open_deveco_core::ai::{AiSettings, McpTool, Provider};
+use open_deveco_core::ai::{AiSettings, CredentialState, CredentialStatus, McpTool, Provider};
 use std::sync::atomic::AtomicBool;
 
 fn field(key: &'static str, value: Signal<String>) -> View {
@@ -7,7 +7,7 @@ fn field(key: &'static str, value: Signal<String>) -> View {
         text_field()
             .w_full()
             .test_id(key)
-            .masked(key == "ai.key")
+            .masked(matches!(key, "ai.key" | "ai.mcp_key"))
             .value(move || value.get())
             .on_change(move |v: &str| value.set(v.to_owned())),
     )
@@ -17,9 +17,84 @@ pub(crate) fn settings() -> impl IntoElement {
     form(false)
 }
 
+fn credential_label(status: CredentialStatus) -> &'static str {
+    match status {
+        CredentialStatus::Empty => "ai.key_hint",
+        CredentialStatus::Stored => "ai.key_stored",
+        CredentialStatus::SessionOnly => "ai.key_session",
+        CredentialStatus::Unavailable => "ai.key_unavailable",
+    }
+}
+
+fn command_field(command: Signal<String>) -> View {
+    use nsh_core::file_dialog::OpenDialog;
+    row()
+        .w_full()
+        .child(field("ai.mcp_command", command).flex_1())
+        .child(icon_button(
+            Lucide::FolderOpen,
+            tr("interaction.browse_label"),
+            || false,
+            move || {
+                let initial = app_services()
+                    .project
+                    .picker_directory(&command.get_untracked());
+                spawn(async move {
+                    let mut dialog = OpenDialog::files().title(nsh_core::t!("ai.mcp_command"));
+                    if let Some(path) = initial {
+                        dialog = dialog.directory(path);
+                    }
+                    match pick_paths(dialog).await {
+                        Ok(Some(paths)) => {
+                            if let Some(path) = paths.first() {
+                                command.set(path.to_string_lossy().into_owned());
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => store::notices::picker_error(error),
+                    }
+                });
+            },
+        ))
+}
+
+fn credential_notice(state: CredentialState) -> Option<String> {
+    let mut warnings = Vec::new();
+    for (name, status) in [("ai.key", state.api), ("ai.mcp_key", state.mcp)] {
+        if matches!(
+            status,
+            CredentialStatus::SessionOnly | CredentialStatus::Unavailable
+        ) {
+            warnings.push(format!(
+                "{} · {}",
+                nsh_core::t!(name),
+                nsh_core::t!(credential_label(status))
+            ));
+        }
+    }
+    if state.cleanup_failed {
+        warnings.push(nsh_core::t!("ai.key_cleanup"));
+    }
+    (!warnings.is_empty()).then(|| warnings.join(" · "))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transport {
+    Off,
+    Http,
+    Stdio,
+}
+
 pub(super) fn form(rules_only: bool) -> impl IntoElement {
     let service = app_services().ai;
     let config = service.as_ref().map(|s| s.settings()).unwrap_or_default();
+    let saved = signal(config.clone());
+    let credentials = signal(
+        service
+            .as_ref()
+            .map(|s| s.credential_state())
+            .unwrap_or_default(),
+    );
     let enabled = signal(config.enabled);
     let inline = signal(chat().with_untracked(|c| c.inline));
     let provider = signal(config.provider);
@@ -27,12 +102,28 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
     let model = signal(config.model);
     let key = signal(String::new());
     let rules = signal(config.instructions);
+    let transport = signal(if !config.mcp_command.is_empty() {
+        Transport::Stdio
+    } else if !config.mcp_endpoint.is_empty() {
+        Transport::Http
+    } else {
+        Transport::Off
+    });
     let mcp = signal(config.mcp_endpoint);
+    let header = signal(config.mcp_header);
+    let mcp_key = signal(String::new());
+    let command = signal(config.mcp_command);
+    let arguments = signal(serde_json::Value::from(config.mcp_args).to_string());
     let status = signal(String::new());
     let busy = signal(false);
     let mut providers = row().flex_wrap();
     for (id, name, default) in [
         (Provider::OpenAi, "OpenAI", "https://api.openai.com/v1"),
+        (
+            Provider::Anthropic,
+            "Anthropic",
+            "https://api.anthropic.com/v1",
+        ),
         (Provider::Ollama, "Ollama", "http://127.0.0.1:11434"),
     ] {
         providers = providers.child(scope_chip(
@@ -52,29 +143,88 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
     let form = if rules_only {
         form
     } else {
-        form.child(
-            row()
-                .flex_wrap()
-                .child(
-                    scope_chip(
-                        tr("ai.enable"),
-                        move || enabled.get(),
-                        move || enabled.update(|v| *v = !*v),
-                    )
-                    .test_id("assistant-enable"),
-                )
-                .child(scope_chip(
-                    tr("ai.inline"),
-                    move || inline.get(),
-                    move || inline.update(|v| *v = !*v),
-                )),
+        let enable = scope_chip(
+            tr("ai.enable"),
+            move || enabled.get(),
+            move || enabled.update(|v| *v = !*v),
         )
-        .child(muted(tr("ai.privacy")))
-        .child(providers)
-        .child(field("ai.endpoint", endpoint))
-        .child(field("ai.model", model))
-        .child(field("ai.key", key))
-        .child(field("ai.mcp_url", mcp))
+        .test_id("assistant-enable");
+        let suggest = scope_chip(
+            tr("ai.inline"),
+            move || inline.get(),
+            move || inline.update(|v| *v = !*v),
+        );
+        let form = form.child(row().flex_wrap().child(enable).child(suggest));
+        form.child(muted(tr("ai.privacy")))
+            .child(providers)
+            .child(field("ai.endpoint", endpoint))
+            .child(field("ai.model", model))
+            .child(field("ai.key", key).child(muted(move || {
+                let same = saved.with(|s| {
+                    s.provider == provider.get()
+                        && s.endpoint == endpoint.get().trim().trim_end_matches('/')
+                });
+                tr(credential_label(if same {
+                    credentials.get().api
+                } else {
+                    CredentialStatus::Empty
+                }))()
+            })))
+            .child(
+                col()
+                    .gap_1()
+                    .child(label(tr("ai.mcp")))
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .child(scope_chip(
+                                tr("ai.mcp_off"),
+                                move || transport.get() == Transport::Off,
+                                move || {
+                                    transport.set(Transport::Off);
+                                    mcp_key.set(String::new());
+                                },
+                            ))
+                            .child(scope_chip(
+                                "HTTP",
+                                move || transport.get() == Transport::Http,
+                                move || transport.set(Transport::Http),
+                            ))
+                            .child(scope_chip(
+                                tr("ai.mcp_stdio"),
+                                move || transport.get() == Transport::Stdio,
+                                move || {
+                                    transport.set(Transport::Stdio);
+                                    mcp_key.set(String::new());
+                                },
+                            )),
+                    )
+                    .child(dynamic(move || match transport.get() {
+                        Transport::Off => col(),
+                        Transport::Http => col()
+                            .gap_2()
+                            .child(field("ai.mcp_url", mcp))
+                            .child(field("ai.mcp_header", header))
+                            .child(muted(tr("ai.mcp_header_hint")))
+                            .child(field("ai.mcp_key", mcp_key))
+                            .child(muted(move || {
+                                let same = saved.with(|s| {
+                                    s.mcp_endpoint == mcp.get().trim()
+                                        && s.mcp_header == header.get().trim()
+                                });
+                                tr(credential_label(if same {
+                                    credentials.get().mcp
+                                } else {
+                                    CredentialStatus::Empty
+                                }))()
+                            })),
+                        Transport::Stdio => col()
+                            .gap_2()
+                            .child(muted(tr("ai.mcp_command_hint")))
+                            .child(command_field(command))
+                            .child(field("ai.mcp_args", arguments)),
+                    })),
+            )
     };
     form.child(field("ai.rules", rules))
         .child(
@@ -84,30 +234,83 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                         status.set(nsh_core::t!("ai.unavailable"));
                         return;
                     };
+                    let http = transport.get_untracked() == Transport::Http;
+                    let stdio = transport.get_untracked() == Transport::Stdio;
+                    let mut mcp_args = Vec::new();
+                    if stdio {
+                        if command.get_untracked().trim().is_empty() {
+                            status.set(nsh_core::t!("ai.mcp_command"));
+                            return;
+                        }
+                        let raw = arguments.get_untracked();
+                        if !raw.trim().is_empty() {
+                            let Ok(args) = serde_json::from_str::<Vec<String>>(&raw) else {
+                                status.set(nsh_core::t!("ai.mcp_args_invalid"));
+                                return;
+                            };
+                            mcp_args = args;
+                        }
+                    }
                     let settings = AiSettings {
                         enabled: enabled.get_untracked(),
                         provider: provider.get_untracked(),
                         endpoint: endpoint.get_untracked(),
                         model: model.get_untracked(),
-                        mcp_endpoint: mcp.get_untracked(),
+                        mcp_endpoint: if http {
+                            mcp.get_untracked()
+                        } else {
+                            String::new()
+                        },
+                        mcp_header: if http {
+                            header.get_untracked()
+                        } else {
+                            String::new()
+                        },
+                        mcp_command: if stdio {
+                            command.get_untracked().trim().to_owned()
+                        } else {
+                            String::new()
+                        },
+                        mcp_args,
                         instructions: rules.get_untracked(),
                     };
                     let secret = key.get_untracked();
+                    let mcp_secret = if http {
+                        mcp_key.get_untracked()
+                    } else {
+                        String::new()
+                    };
                     let previous = service.settings();
                     let reset = !settings.enabled
                         || previous.provider != settings.provider
                         || previous.endpoint.trim_end_matches('/')
                             != settings.endpoint.trim().trim_end_matches('/');
                     let suggestions = settings.enabled && inline.get_untracked();
+                    ai::history::save();
                     busy.set(true);
                     spawn(async move {
-                        let result = blocking(move || service.configure(settings, secret)).await;
+                        let result = blocking(move || {
+                            service
+                                .configure_with_mcp(settings, secret, mcp_secret)
+                                .map(|()| (service.credential_state(), service.settings()))
+                        })
+                        .await;
                         busy.set(false);
                         match result {
-                            Ok(Ok(())) => {
-                                ai::configured(reset, suggestions);
+                            Ok(Ok((state, config))) => {
+                                saved.set(config);
+                                credentials.set(state);
                                 key.set(String::new());
-                                status.set(nsh_core::t!("ai.saved"));
+                                mcp_key.set(String::new());
+                                let warning = credential_notice(state);
+                                status.set(
+                                    warning.clone().unwrap_or_else(|| nsh_core::t!("ai.saved")),
+                                );
+                                ai::configured(reset, suggestions);
+                                if let Some(message) = warning {
+                                    store::set_status_custom(message.clone());
+                                    ai::error(message);
+                                }
                             }
                             Ok(Err(e)) => status.set(e.to_string()),
                             Err(e) => status.set(e.to_string()),
@@ -128,15 +331,18 @@ pub(super) fn tools() -> impl IntoElement {
     let tools = signal(Vec::<McpTool>::new());
     let selected = signal(None::<McpTool>);
     let args = signal("{}".to_owned());
-    let url = app_services()
-        .ai
-        .map(|s| s.settings().mcp_endpoint)
-        .unwrap_or_default();
+    let settings = app_services().ai.map(|s| s.settings()).unwrap_or_default();
+    let (name, address) = if settings.mcp_command.is_empty() {
+        ("ai.mcp_url", settings.mcp_endpoint)
+    } else {
+        ("ai.mcp_command", settings.mcp_command)
+    };
+    let configured = settings.enabled && !address.is_empty();
     col()
         .p_3()
         .gap_2()
-        .child(label(tr("ai.mcp_url")))
-        .child(muted(url))
+        .child(label(tr(name)))
+        .child(muted(address))
         .child(
             row()
                 .flex_wrap()
@@ -163,7 +369,7 @@ pub(super) fn tools() -> impl IntoElement {
                             }
                         });
                     })
-                    .disabled(move || busy.get()),
+                    .disabled(move || !configured || busy.get()),
                 )
                 .child(secondary_button(tr("ai.configure"), || {
                     ai::page(Page::Model)
@@ -248,4 +454,46 @@ pub(super) fn tools() -> impl IntoElement {
                 })
             },
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn ModelForm() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        form(false)
+    }
+
+    #[test]
+    fn provider_and_transport_inputs_do_not_cross_or_run_tools() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ModelForm>());
+        cfg.viewport = nsh_engine::Size::new(px(650.), px(1140.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("Anthropic")?;
+        ui.press("Anthropic")?;
+        assert_eq!(
+            ui.screen().input_text("id:ai.endpoint")?,
+            Some("https://api.anthropic.com/v1")
+        );
+        ui.press("HTTP")?;
+        ui.wait_for("id:ai.mcp_key")?;
+        ui.press("Standard I/O (stdio)")?;
+        ui.wait_for("id:ai.mcp_command")?;
+        ui.wait_for_gone("id:ai.mcp_key", std::time::Duration::from_secs(1))?;
+        assert_eq!(ui.screen().input_text("id:ai.mcp_args")?, Some("[]"));
+        ui.press("Off")?;
+        ui.wait_for_gone("id:ai.mcp_command", std::time::Duration::from_secs(1))?;
+        assert_eq!(
+            credential_label(CredentialStatus::SessionOnly),
+            "ai.key_session"
+        );
+        assert_eq!(
+            credential_label(CredentialStatus::Unavailable),
+            "ai.key_unavailable"
+        );
+        Ok(())
+    }
 }

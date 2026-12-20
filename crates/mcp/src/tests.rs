@@ -324,3 +324,53 @@ async fn loopback_checks_origin_bearer_and_session_and_serves_sse() {
     );
     task.abort();
 }
+
+#[test]
+fn assistant_agent_honors_hidden_tools_and_requires_a_new_grant_for_each_write() {
+    let mut settings = Settings::default();
+    settings.hidden.insert("get_all_open_file_paths".into());
+    let agent = Arc::new(crate::agent::Local(Arc::new(server(settings, true))));
+    let cancel = AtomicBool::new(false);
+    assert!(
+        !agent
+            .tools()
+            .iter()
+            .any(|t| t.name == "get_all_open_file_paths")
+    );
+    assert!(
+        agent
+            .call("get_all_open_file_paths", "{}", &cancel)
+            .is_err()
+    );
+    assert!(
+        agent
+            .call("build_project", r#"{"extra":1}"#, &cancel)
+            .is_err()
+    );
+    let modules = agent.call("get_project_modules", "{}", &cancel).unwrap();
+    assert!(modules.contains("entry"));
+    let mut before = None;
+    for permit in [false, true] {
+        let worker = agent.clone();
+        let task =
+            std::thread::spawn(move || worker.call("build_project", "{}", &AtomicBool::new(false)));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let pending = loop {
+            if let Some(request) = agent.poll(&mut View::default) {
+                break request;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        };
+        assert_eq!(pending.tool, "build_project");
+        if let Some(stale) = before {
+            agent.decide(stale, true);
+            assert_eq!(agent.poll(&mut View::default), Some(pending.clone()));
+        }
+        before = Some(pending.id);
+        agent.decide(pending.id, permit);
+        assert_eq!(task.join().unwrap().is_ok(), permit);
+    }
+    agent.stop();
+    assert!(agent.call("get_project_modules", "{}", &cancel).is_err());
+}

@@ -1021,6 +1021,14 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::LayeredIconResult> {
         Err(crate::CoreError::NotImplemented("layered icon"))
     }
+    /// Read the current project's explicit user prompts and assistant replies only.
+    fn list_ai_chats(&self, _root: &Path) -> CoreResult<Vec<crate::ai::ChatRecord>> {
+        Ok(Vec::new())
+    }
+    /// Save or rename a project conversation, ignoring superseded revisions.
+    fn save_ai_chat(&self, _root: &Path, _chat: &crate::ai::ChatRecord) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("AI history"))
+    }
     fn save_local_history(
         &self,
         _workspace_root: &Path,

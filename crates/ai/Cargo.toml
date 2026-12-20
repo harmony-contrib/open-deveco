@@ -7,5 +7,7 @@ license.workspace = true
 [dependencies]
 open-deveco-core = { workspace = true, features = ["ide"] }
 ureq.workspace = true
+keyring.workspace = true
+sha2.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

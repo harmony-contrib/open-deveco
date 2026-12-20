@@ -8,6 +8,7 @@ pub enum Provider {
     #[default]
     OpenAi,
     Ollama,
+    Anthropic,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +19,13 @@ pub struct AiSettings {
     pub endpoint: String,
     pub model: String,
     pub mcp_endpoint: String,
+    /// Optional HTTP header name. Empty means Bearer authorization.
+    /// The credential itself is never a serializable setting.
+    pub mcp_header: String,
+    /// Explicit stdio executable, mutually exclusive with mcp_endpoint.
+    pub mcp_command: String,
+    /// Individual non-secret argument values, never shell syntax.
+    pub mcp_args: Vec<String>,
     pub instructions: String,
 }
 
@@ -66,14 +74,78 @@ pub trait AiProvider: Send + Sync {
         cancel: &AtomicBool,
         emit: &mut dyn FnMut(&str),
     ) -> CoreResult<()>;
+    /// The caller is the only authority for tool execution and approval.
+    /// Providers without tool support remain regular text-only assistants.
+    fn agent(
+        &self,
+        request: &AiRequest,
+        cancel: &AtomicBool,
+        _tools: &[McpTool],
+        emit: &mut dyn FnMut(&str),
+        _call: &mut dyn FnMut(&str, &str) -> CoreResult<String>,
+    ) -> CoreResult<()> {
+        self.stream(request, cancel, emit)
+    }
     fn tools(&self, cancel: &AtomicBool) -> CoreResult<Vec<McpTool>>;
     fn call_tool(&self, name: &str, arguments: &str, cancel: &AtomicBool) -> CoreResult<String>;
+}
+
+/// A transcript only contains the visible exchange. No editor snapshots, tools or secrets.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatExchange {
+    pub prompt: String,
+    pub reply: String,
+    pub complete: bool,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ChatRecord {
+    /// Unique within a project. A revision orders asynchronous saves of this transcript.
+    pub id: i64,
+    pub revision: i64,
+    pub title: String,
+    pub exchanges: Vec<ChatExchange>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CredentialStatus {
+    #[default]
+    Empty,
+    Stored,
+    SessionOnly,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CredentialState {
+    pub api: CredentialStatus,
+    pub mcp: CredentialStatus,
+    /// A replaced credential may need manual removal from the OS keychain.
+    pub cleanup_failed: bool,
 }
 
 pub trait AiService: Send + Sync {
     /// Capture the provider and credentials before handing work to a background thread.
     fn provider(&self) -> CoreResult<std::sync::Arc<dyn AiProvider>>;
     fn settings(&self) -> AiSettings;
-    /// A provided key is session-only. A blank key keeps credentials only for the same endpoint.
+    /// A blank key retains the current credential only for the same provider and endpoint.
     fn configure(&self, settings: AiSettings, key: String) -> CoreResult<()>;
+    /// The MCP token is scoped to its own HTTP endpoint and authentication header.
+    fn configure_with_mcp(
+        &self,
+        settings: AiSettings,
+        key: String,
+        mcp_key: String,
+    ) -> CoreResult<()> {
+        if !mcp_key.is_empty() {
+            return Err(crate::CoreError::NotImplemented("MCP credentials"));
+        }
+        self.configure(settings, key)
+    }
+    /// Does not read the system credential store or disclose secret values.
+    fn credential_state(&self) -> CredentialState {
+        CredentialState::default()
+    }
+    /// Remove known credential values from a transcript before persistence or export.
+    fn redact_chat(&self, _chat: &mut ChatRecord) {}
 }

@@ -1,4 +1,7 @@
-mod edit;
+pub(crate) mod agent;
+pub(crate) mod edit;
+pub(crate) mod history;
+pub(crate) mod mentions;
 pub(crate) use edit::{Part, Snapshot, parts};
 
 use super::*;
@@ -18,6 +21,8 @@ pub(crate) struct Turn {
     pub complete: bool,
     pub snapshot: Option<Snapshot>,
     pub whole: bool,
+    pub calls: Vec<agent::Card>,
+    pub attached: Vec<String>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -41,11 +46,15 @@ pub(crate) enum Page {
 
 struct Pending {
     cancel: Arc<AtomicBool>,
-    rx: Receiver<Result<String, String>>,
+    rx: Receiver<agent::Event>,
+    local: Option<agent::Local>,
 }
 impl Drop for Pending {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Release)
+        self.cancel.store(true, Ordering::Release);
+        if let Some(local) = &self.local {
+            local.stop()
+        }
     }
 }
 
@@ -53,13 +62,16 @@ impl Drop for Pending {
 pub(crate) struct Chat {
     pub generation: u64,
     pub page: Page,
-    pub history: Vec<Vec<Turn>>,
+    pub history: history::History,
     pub turns: Vec<Turn>,
     pub prompt: String,
     pub task: Task,
     pub context: Context,
     pub diagnostic: Option<Diagnostic>,
     pub thinking: bool,
+    pub agent: bool,
+    pub consent: Option<agent::Consent>,
+    pub attachments: Vec<mentions::Item>,
     pub error: String,
     pub tool_result: String,
     pub inline: bool,
@@ -71,6 +83,7 @@ pub(crate) fn chat() -> Signal<Chat> {
     crate::projects::local::<Chat>()
 }
 pub(crate) fn reset() {
+    edit::reset();
     chat().update(|c| {
         if let Some(cancel) = c.suggestion.take() {
             cancel.store(true, Ordering::Release)
@@ -79,14 +92,23 @@ pub(crate) fn reset() {
     })
 }
 pub(crate) fn configured(clear: bool, inline: bool) {
+    edit::reset();
     dismiss_inline();
     chat().update(|c| {
         let generation = c.generation.wrapping_add(1);
         c.suggestion = None;
         if clear {
-            *c = Chat::default()
+            let mut history = std::mem::take(&mut c.history);
+            history.active = None;
+            *c = Chat {
+                history,
+                ..Default::default()
+            };
         }
         c.pending = None;
+        c.consent = None;
+        c.agent = false;
+        c.attachments.clear();
         c.error.clear();
         c.inline = inline;
         c.page = Page::Chat;
@@ -97,30 +119,38 @@ pub(crate) fn busy() -> bool {
     chat().with(|s| s.pending.is_some())
 }
 pub(crate) fn stop() {
-    chat().update(|c| c.pending = None)
+    chat().update(|c| {
+        c.pending = None;
+        c.consent = None;
+        if let Some(last) = c.turns.last_mut().and_then(|t| t.calls.last_mut())
+            && last.status == "agent.running"
+        {
+            last.status = "ai.stopped";
+        }
+    });
+    history::save();
 }
 pub(crate) fn page(next: Page) {
+    if next == Page::History {
+        history::load();
+    }
     chat().update(|c| c.page = next)
 }
-pub(crate) fn new_chat(index: Option<usize>) {
+pub(crate) fn new_chat(id: Option<i64>) {
+    if id.is_some() && chat().with_untracked(|c| c.history.active == id) {
+        page(Page::Chat);
+        return;
+    }
+    history::save();
+    edit::reset();
     chat().update(|c| {
-        let generation = c.generation;
-        let inline = c.inline;
         let mut history = std::mem::take(&mut c.history);
-        let turns = index.map(|i| history.remove(i)).unwrap_or_default();
-        if !c.turns.is_empty() {
-            let mut old = std::mem::take(&mut c.turns);
-            for turn in &mut old {
-                turn.snapshot = None
-            }
-            history.insert(0, old);
-            history.truncate(15);
-        }
+        let turns = history.restore(id);
         *c = Chat {
-            generation,
+            generation: c.generation.wrapping_add(1),
             history,
             turns,
-            inline,
+            inline: c.inline,
             suggestion: c.suggestion.take(),
             ..Default::default()
         };
@@ -164,19 +194,22 @@ pub(crate) fn send() {
     if busy() {
         return;
     }
+    let settings = service.settings();
     let Ok(service) = service.provider() else {
         page(Page::Model);
         return;
     };
+    let (active, attachments) = chat().with_untracked(|c| (c.agent, c.attachments.clone()));
     let (mut req, context, diagnostic) = chat().with_untracked(|s| {
-        let prompt = if s.prompt.trim().is_empty() && s.task != Task::Ask {
-            nsh_core::t!(task_key(s.task)).to_string()
+        let (task, raw) = mentions::command(&s.prompt).unwrap_or((s.task, s.prompt.trim()));
+        let prompt = if raw.is_empty() && task != Task::Ask {
+            nsh_core::t!(task_key(task)).to_string()
         } else {
-            s.prompt.trim().to_owned()
+            raw.to_owned()
         };
         (
             AiRequest {
-                task: s.task,
+                task,
                 prompt,
                 thinking: s.thinking,
                 context: AiContext {
@@ -193,7 +226,14 @@ pub(crate) fn send() {
                     .map(|t| (t.prompt.clone(), t.reply.clone()))
                     .collect(),
             },
-            s.context,
+            if s.context == Context::None
+                && attachments.is_empty()
+                && matches!(task, Task::Explain | Task::Tests | Task::Fix)
+            {
+                Context::File
+            } else {
+                s.context
+            },
             s.diagnostic.clone(),
         )
     });
@@ -241,6 +281,25 @@ pub(crate) fn send() {
                 .unwrap_or_default()
         });
     }
+    let local = if active
+        || attachments.iter().any(|item| {
+            matches!(
+                item.source,
+                mentions::Source::File(_) | mentions::Source::Folder(_)
+            )
+        }) {
+        match agent::connect() {
+            Ok(local) => Some(local),
+            Err(e) => {
+                error(e);
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let external =
+        active && (!settings.mcp_endpoint.is_empty() || !settings.mcp_command.is_empty());
     let (tx, rx) = mpsc::sync_channel(512);
     let cancel = Arc::new(AtomicBool::new(false));
     chat().update(|s| {
@@ -248,62 +307,60 @@ pub(crate) fn send() {
             prompt: req.prompt.clone(),
             snapshot,
             whole: context == Context::File,
+            attached: attachments.iter().map(|a| a.title.clone()).collect(),
             ..Default::default()
         });
         s.pending = Some(std::rc::Rc::new(Pending {
             rx,
+            local: local.clone(),
             cancel: cancel.clone(),
         }));
+        s.consent = None;
+        s.attachments.clear();
         s.error.clear();
         s.prompt.clear();
         s.tool_result.clear();
         s.diagnostic = None;
         s.context = Context::None;
     });
+    history::save();
+    let services = app_services();
+    let too_large = nsh_core::t!("agent.too_large");
+    let denied = nsh_core::t!("agent.denied");
+    let cancelled = nsh_core::t!("agent.cancelled");
+    let unavailable = nsh_core::t!("agent.unavailable");
     std::thread::spawn(move || {
-        let result = service.stream(&req, &cancel, &mut |s| {
-            let _ = tx.send(Ok(s.to_owned()));
+        let runner = agent::Runner {
+            provider: service,
+            local,
+            external,
+            tx,
+            cancel,
+            denied,
+            cancelled,
+        };
+        let result = mentions::resolve(
+            &mut req,
+            attachments,
+            runner.local.as_ref(),
+            &services,
+            &runner.cancel,
+            &too_large,
+            &unavailable,
+        )
+        .and_then(|()| {
+            if runner.cancel.load(Ordering::Acquire) {
+                return Err(unavailable);
+            }
+            runner.run(&req, active).map_err(|e| e.to_string())
         });
-        let _ = tx.send(result.map(|_| String::new()).map_err(|e| e.to_string()));
+        let _ = runner.tx.send(agent::Event::Done(result));
     });
 }
 
 pub(super) fn poll() {
-    let mut delta = String::new();
-    let mut done = None;
-    chat().with_untracked(|c| {
-        if let Some(p) = &c.pending {
-            for _ in 0..512 {
-                match p.rx.try_recv() {
-                    Ok(Ok(s)) if !s.is_empty() => delta.push_str(&s),
-                    Ok(result) => {
-                        done = Some(result);
-                        break;
-                    }
-                    Err(mpsc::TryRecvError::Empty) => break,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        done = Some(Err(nsh_core::t!("ai.stopped")));
-                        break;
-                    }
-                }
-            }
-        }
-    });
-    if delta.is_empty() && done.is_none() {
-        return;
-    }
-    chat().update(|c| {
-        if let Some(turn) = c.turns.last_mut() {
-            turn.reply.push_str(&delta);
-            if let Some(result) = done {
-                turn.complete = result.is_ok();
-                if let Err(e) = result {
-                    c.error = e
-                }
-                c.pending = None;
-            }
-        }
-    });
+    edit::poll();
+    agent::poll();
 }
 
 // Escape also cancels a request during the debounce or before ghost text arrives.

@@ -1,6 +1,10 @@
 //! The assistant is a docked tool window with a fixed composer.
+mod agent;
+mod history;
+mod mentions;
 mod settings;
 use super::console::{at_end, copy, selection::Selection};
+use crate::controls::button;
 use crate::{
     controls::{
         icon_button, icon_menu_action, icon_menu_check_action, inline_input, lucide_icon,
@@ -14,7 +18,7 @@ use crate::{
         ai::{self, Context, Page, Turn, chat},
     },
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::{
     element::{ScrollEvent, list},
     prelude::*,
@@ -129,6 +133,7 @@ fn context_key(c: Context) -> &'static str {
     }
 }
 fn composer(log: ElementRef, follow: Signal<bool>) -> View {
+    let input = element_ref();
     let mut context = popup_menu().trigger(
         row()
             .accessible(true)
@@ -201,6 +206,15 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
                         .w_full()
                         .flex_wrap()
                         .child(context)
+                        .child(
+                            scope_chip(
+                                tr("ai.agent"),
+                                || chat().with(|s| s.agent),
+                                || chat().update(|s| s.agent = !s.agent),
+                            )
+                            .test_id("assistant-agent")
+                            .disabled(ai::busy),
+                        )
                         .child(view().flex_1())
                         .child(scope_chip(
                             tr("ai.thinking"),
@@ -240,8 +254,15 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
                             ))
                     },
                 ))
+                .child(when(
+                    || chat().with(|s| s.agent),
+                    || muted(tr("agent.notice")),
+                ))
+                .child(mentions::attachments())
+                .child(mentions::picker(input))
                 .child(
                     inline_input()
+                        .element_ref(&input)
                         .w_full()
                         .h(px(62.))
                         .multiline(true)
@@ -346,42 +367,7 @@ fn landing() -> View {
     body
 }
 fn history() -> View {
-    let mut list = col().gap_2().p_3().child(label(tr("ai.history")));
-    let sessions = chat().with_untracked(|s| {
-        s.history
-            .iter()
-            .map(|v| v[0].prompt.clone())
-            .collect::<Vec<_>>()
-    });
-    if sessions.is_empty() {
-        list = list.child(muted(tr("ai.no_history")))
-    }
-    for (index, title) in sessions.into_iter().enumerate() {
-        list = list.child(
-            button()
-                .w_full()
-                .h(px(28.))
-                .px_2()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .rounded(px(4.))
-                .hover(|s| s.bg(|| theme().accent))
-                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                .on_press(move || ai::new_chat(Some(index)))
-                .child(lucide_icon(Lucide::Clock, 13., || {
-                    color(theme().muted_foreground)
-                }))
-                .child(
-                    text(title)
-                        .flex_1()
-                        .min_w(px(0.))
-                        .text_size(px(13.))
-                        .truncate(),
-                ),
-        );
-    }
-    list
+    history::panel()
 }
 fn agents() -> View {
     let mut list = col().p_3().gap_2().child(label(tr("ai.agent")));
@@ -417,6 +403,7 @@ fn language(hint: &str) -> Option<SharedString> {
 
 fn code(value: String, hint: &str) -> impl IntoElement {
     nsh_base::editor()
+        .classes(crate::theme::editor_classes())
         .w_full()
         .h(px(
             (value.lines().count() as f32 * 19. + 14.).clamp(40., 180.)
@@ -448,6 +435,8 @@ fn turn(turn: Turn, index: usize, selection: Selection) -> View {
     );
     let mut answer = col()
         .gap_2()
+        .children(turn.attached.into_iter().map(muted))
+        .child(agent::calls(index))
         .on_context_menu(selection.menu("ai.copy_reply", move || reply(index)))
         .child(
             row().w_full().justify_end().child(
@@ -474,17 +463,59 @@ fn turn(turn: Turn, index: usize, selection: Selection) -> View {
             }
             ai::Part::Code { language, value } => (language, value.to_owned()),
         };
-        let snippet = SharedString::from(block.clone());
+        let snippet = SharedString::from(block);
         let to_copy = snippet.clone();
+        let insert = snippet.clone();
+        let create = signal(false);
+        let source = snippet.clone();
+        let body = code(snippet.to_string(), hint);
+        let mut actions = row().w_full().child(
+            text(hint.to_owned())
+                .min_w(px(0.))
+                .flex_1()
+                .truncate()
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground),
+        );
+        if let Some(target) = &turn.snapshot {
+            let snapshot = target.clone();
+            let value = snippet.clone();
+            actions = actions.child(
+                icon_button(
+                    Lucide::GitCompare,
+                    tr("ai.review_editor"),
+                    || false,
+                    move || {
+                        snapshot.preview(&value, turn.whole);
+                    },
+                )
+                .test_id(&format!("assistant-review-{index}-{part_index}")),
+            );
+        }
         answer = answer.child(
             col()
                 .gap_1()
                 .on_context_menu(selection.menu("ai.copy_code", move || snippet.to_string()))
                 .child(
-                    row()
-                        .w_full()
-                        .child(muted(hint.to_owned()))
-                        .child(view().flex_1())
+                    actions
+                        .child(
+                            icon_button(
+                                Lucide::ArrowDownToLine,
+                                tr("ai.insert_cursor"),
+                                || false,
+                                move || ai::edit::insert(&insert),
+                            )
+                            .test_id(&format!("assistant-insert-{index}-{part_index}")),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::FilePlus,
+                                tr("ai.new_file"),
+                                move || create.get(),
+                                move || create.update(|show| *show = !*show),
+                            )
+                            .test_id(&format!("assistant-create-{index}-{part_index}")),
+                        )
                         .child(
                             icon_button(
                                 Lucide::Copy,
@@ -495,67 +526,56 @@ fn turn(turn: Turn, index: usize, selection: Selection) -> View {
                             .test_id(&format!("assistant-copy-code-{index}-{part_index}")),
                         ),
                 )
-                .child(code(block.clone(), hint)),
-        );
-        if let Some(target) = &turn.snapshot {
-            let preview = signal(false);
-            let snapshot = target.clone();
-            let old = if turn.whole {
-                snapshot.original.to_string()
-            } else {
-                snapshot.selection.clone()
-            };
-            let proposed = block.clone();
-            let apply = snapshot.clone();
-            let value = block.clone();
-            answer = answer
-                .child(
-                    row()
-                        .flex_wrap()
-                        .child(secondary_button(tr("ai.insert"), move || {
-                            if !snapshot.apply(&block, false) {
-                                ai::error(nsh_core::t!("ai.stale"))
-                            }
-                        }))
-                        .child(secondary_button(tr("ai.compare"), move || {
-                            preview.update(|s| *s = !*s)
-                        })),
-                )
+                .child(body)
                 .child(when(
-                    move || preview.get(),
+                    move || create.get(),
                     move || {
+                        let root = nsh_core::element::untracked(store::current_project_root);
+                        let name = signal(String::new());
+                        let error = signal(String::new());
+                        let source = source.clone();
+                        let submit =
+                            move || match ai::edit::create(&root, &name.get_untracked(), &source) {
+                                Ok(()) => create.set(false),
+                                Err(e) => error.set(e),
+                            };
                         col()
                             .gap_1()
                             .child(
-                                row()
-                                    .child(muted(tr("ai.original")))
-                                    .child(label("→"))
-                                    .child(muted(tr("ai.proposed"))),
+                                text_field()
+                                    .auto_focus(true)
+                                    .label(tr("ai.file_path"))
+                                    .placeholder(tr_string("ai.file_path"))
+                                    .test_id(&format!("assistant-path-{index}-{part_index}"))
+                                    .on_change(move |value: &str| {
+                                        name.set(value.to_owned());
+                                        error.set(String::new());
+                                    })
+                                    .on_submit({
+                                        let submit = submit.clone();
+                                        move |_: &str| submit()
+                                    }),
                             )
-                            .child(
-                                nsh_base::diff_view()
-                                    .classes(crate::theme::diff_classes())
-                                    .layout(nsh_base::DiffLayout::Unified)
-                                    .old_value(Some(SharedString::from(old.clone())))
-                                    .new_value(Some(SharedString::from(proposed.clone())))
-                                    .w_full()
-                                    .min_w(px(0.))
-                                    .h(px(170.)),
-                            )
-                            .child(primary_button(tr("ai.apply"), {
-                                let apply = apply.clone();
-                                let value = value.clone();
+                            .child(when(
+                                move || !error.get().is_empty(),
                                 move || {
-                                    if apply.apply(&value, turn.whole) {
-                                        preview.set(false)
-                                    } else {
-                                        ai::error(nsh_core::t!("ai.stale"))
-                                    }
-                                }
-                            }))
+                                    text(move || error.get()).text_color(|| theme().destructive)
+                                },
+                            ))
+                            .child(
+                                row()
+                                    .justify_end()
+                                    .child(secondary_button(tr("modals.cancel"), move || {
+                                        create.set(false)
+                                    }))
+                                    .child(
+                                        primary_button(tr("ai.new_file"), submit)
+                                            .disabled(move || name.with(|v| v.trim().is_empty())),
+                                    ),
+                            )
                     },
-                ));
-        }
+                )),
+        );
     }
     body.child(answer)
 }
@@ -596,6 +616,7 @@ fn conversation() -> View {
             .flex_1();
             selection.area(col().flex_1()).child(conversation)
         }))
+        .child(agent::consent())
         .child(composer(log, follow))
 }
 
@@ -717,6 +738,47 @@ mod tests {
         );
         ui.press("Back to chat")?;
         ui.wait_for("Work with AI Assistant")?;
+        Ok(())
+    }
+
+    #[test]
+    fn chat_picker_keeps_the_question_and_allows_removing_context() -> Result<(), String> {
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<AssistantHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(520.), px(820.));
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let field = "id:assistant-prompt";
+        ui.wait_for(field)?;
+        ui.type_text(field, "@")?;
+        ui.wait_for("id:assistant-choices")?;
+        for category in ["@file", "@build-log", "@docs"] {
+            assert!(
+                !ui.screen().layout(category)?.unwrap().clipped,
+                "{category}"
+            );
+        }
+        ui.clear(field)?;
+        ui.type_text(field, "Explain @prob")?;
+        ui.wait_for("id:assistant-choices")?;
+        ui.press_key("tab")?;
+        ui.wait_for("@problems")?;
+        assert_eq!(ui.screen().input_text(field)?, Some("Explain "));
+        ui.press("@problems")?;
+        ui.wait_for_gone("@problems", std::time::Duration::from_secs(1))?;
+        ui.type_text(field, "@file")?;
+        ui.wait_for("id:assistant-choices")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:assistant-choices", std::time::Duration::from_secs(1))?;
+        assert!(
+            ui.screen()
+                .input_text(field)?
+                .is_some_and(|t| t.ends_with("@file"))
+        );
+        ui.clear(field)?;
+        ui.type_text(field, "/ex")?;
+        ui.press("/explain")?;
+        assert_eq!(ui.screen().input_text(field)?, Some(""));
         Ok(())
     }
 }

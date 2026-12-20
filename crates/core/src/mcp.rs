@@ -78,7 +78,29 @@ pub trait Session: Send + Sync {
     fn stop(&self);
 }
 
+/// A turn-local MCP bridge. It shares tool validation with the server but
+/// never opens a port or inherits authorization granted to other clients.
+pub trait AgentSession: Send + Sync {
+    fn tools(&self) -> Vec<crate::ai::McpTool>;
+    fn call(
+        &self,
+        name: &str,
+        arguments: &str,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<String>;
+    fn poll(&self, view: &mut dyn FnMut() -> View) -> Option<Approval>;
+    fn decide(&self, id: u64, permit: bool);
+    fn stop(&self);
+}
+
 pub trait Service: Send + Sync {
+    fn agent(
+        &self,
+        _project: ProjectInfo,
+        _hidden: BTreeSet<String>,
+    ) -> CoreResult<Arc<dyn AgentSession>> {
+        Err(crate::CoreError::NotImplemented("agent workspace tools"))
+    }
     fn clients(&self) -> Vec<&'static str>;
     fn tools(&self) -> Vec<Tool>;
     fn start(&self, project: ProjectInfo, settings: Settings) -> CoreResult<Arc<dyn Session>>;
