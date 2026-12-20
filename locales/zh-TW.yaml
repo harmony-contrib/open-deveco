@@ -106,6 +106,24 @@ diag:
   terminal: "內建終端機 (PTY)"
 
 menu:
+  undo: "復原"
+  redo: "重做"
+  cut: "剪下"
+  copy: "複製"
+  paste: "貼上"
+  select_all: "全選"
+  minimize: "最小化"
+  zoom: "縮放視窗"
+  close_window: "關閉視窗"
+  fullscreen: "切換全螢幕"
+  appearance: "外觀"
+  nav_top: "頂端"
+  nav_bottom: "底端"
+  nav_hidden: "隱藏"
+  nav_members: "顯示成員"
+  active_editor: "目前編輯器"
+  distraction_free: "進入免打擾模式"
+  exit_distraction_free: "結束免打擾模式"
   edit: "編輯"
   find_in_files: "在專案中尋找…"
   new: "新增"
@@ -161,6 +179,7 @@ menu:
   welcome_learn: "返回歡迎頁 / 學習"
 
 toolbar:
+  overflow: "更多工具列動作"
   sync: "同步"
   build: "建置"
   build_menu: "建置動作"
@@ -384,6 +403,7 @@ tree_menu:
   delete: "刪除…"
 
 navigation:
+  bar: "導覽列"
   next_error: "下一個醒目提示的錯誤"
   previous_error: "上一個醒目提示的錯誤"
   lf: 'LF - Unix (\n)'
@@ -1205,7 +1225,16 @@ panels:
   ohpm_dirty: "請先儲存 oh-package.json5。"
   ohpm_duplicate_scope: "同名套件存在多個範圍，請在清單移除指定項目。"
 
+tasks:
+  cancelled: "工作已取消"
+  title: "程序"
+  show: "顯示"
+  hide: "隱藏"
+  cancel: "取消工作"
+  done: "所有背景工作已完成"
+
 status:
+  indexing: "正在建立索引…"
   host_error: "無法初始化工作區"
   ready: "就緒"
   detected_toolchain: "已完成本機 SDK 與工具鏈自動偵測"

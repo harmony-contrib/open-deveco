@@ -1,11 +1,32 @@
-//! Expand the selection against the current editor snapshot, even when an
+//! Resolve structural selections and breadcrumbs against the editor snapshot when an
 //! external language server is unavailable or still holds an older revision.
 use std::path::Path;
 
-use open_deveco_core::{CoreError, CoreResult, LanguageId, TextPosition, TextRange};
-use tree_sitter::{Parser, Point};
+use open_deveco_core::{
+    BreadcrumbSymbol, CoreError, CoreResult, LanguageId, TextPosition, TextRange,
+};
+use tree_sitter::{Node, Parser, Point, Tree};
 
 use crate::{json5_validator::locate::scan_objects, text::range_of};
+
+fn parse(language: LanguageId, text: &str) -> CoreResult<Option<Tree>> {
+    let grammar = match language {
+        LanguageId::ArkTs | LanguageId::TypeScript => tree_sitter_arkts::LANGUAGE,
+        LanguageId::Cpp => tree_sitter_cpp::LANGUAGE,
+        LanguageId::Css => tree_sitter_css::LANGUAGE,
+        LanguageId::Hml => tree_sitter_html::LANGUAGE,
+        _ => return Ok(None),
+    };
+    let mut parser = Parser::new();
+    parser
+        .set_language(&grammar.into())
+        .map_err(|e| CoreError::Internal(e.to_string()))?;
+    let tree = parser
+        .parse(text, None)
+        .ok_or_else(|| CoreError::Internal("Could not parse editor snapshot".into()))?;
+
+    Ok(Some(tree))
+}
 
 pub(super) fn ranges(
     path: &Path,
@@ -30,21 +51,12 @@ pub(super) fn ranges(
     } else {
         offset
     };
-    let grammar = match language {
-        LanguageId::ArkTs | LanguageId::TypeScript => tree_sitter_arkts::LANGUAGE,
-        LanguageId::Cpp => tree_sitter_cpp::LANGUAGE,
-        LanguageId::Css => tree_sitter_css::LANGUAGE,
-        LanguageId::Hml => tree_sitter_html::LANGUAGE,
-        LanguageId::Json5 => return Ok(json_ranges(text, byte)),
-        _ => return Ok(Vec::new()),
+    if language == LanguageId::Json5 {
+        return Ok(json_ranges(text, byte));
+    }
+    let Some(tree) = parse(language, text)? else {
+        return Ok(Vec::new());
     };
-    let mut parser = Parser::new();
-    parser
-        .set_language(&grammar.into())
-        .map_err(|e| CoreError::Internal(e.to_string()))?;
-    let tree = parser
-        .parse(text, None)
-        .ok_or_else(|| CoreError::Internal("Could not parse selection".into()))?;
 
     // Tree-sitter columns are UTF-8 byte counts. Only scan the current line
     // prefix at either end of a node, not the whole document per ancestor.
@@ -95,6 +107,127 @@ fn json_ranges(text: &str, byte: usize) -> Vec<TextRange> {
     ranges
 }
 
+// Walk declaration nodes only. Calls such as Text(this.title) and chained
+// modifiers do not introduce a scope, but a Column with a child block does.
+fn scope_name(node: Node<'_>, text: &str) -> Option<String> {
+    let (name, method) = match node.kind() {
+        "struct_declaration"
+        | "class_declaration"
+        | "abstract_class_declaration"
+        | "interface_declaration"
+        | "enum_declaration"
+        | "type_alias_declaration"
+        | "namespace_definition"
+        | "class_specifier"
+        | "struct_specifier"
+        | "enum_specifier" => (node.child_by_field_name("name")?, false),
+        "function_declaration"
+        | "generator_function_declaration"
+        | "method_definition"
+        | "method_signature" => (node.child_by_field_name("name")?, true),
+        "variable_declarator"
+            if matches!(
+                node.child_by_field_name("value")?.kind(),
+                "arrow_function" | "function_expression"
+            ) =>
+        {
+            (node.child_by_field_name("name")?, true)
+        }
+        "function_definition" => {
+            let mut name = node.child_by_field_name("declarator")?;
+            while let Some(inner) = name.child_by_field_name("declarator") {
+                name = inner;
+            }
+            (name, true)
+        }
+        "arkui_component_expression" => (node.child_by_field_name("function")?, false),
+        "element" | "script_element" | "style_element" => {
+            let tag = node.named_child(0)?.named_child(0)?;
+            if tag.kind() != "tag_name" {
+                return None;
+            }
+            (tag, false)
+        }
+        "rule_set" => (node.named_child(0)?, false),
+        _ => return None,
+    };
+    let label = text[name.byte_range()].trim();
+    (!label.is_empty()).then(|| {
+        if method {
+            format!("{label}()")
+        } else {
+            label.to_owned()
+        }
+    })
+}
+
+pub(super) fn breadcrumbs(path: &Path, text: &str) -> CoreResult<Vec<BreadcrumbSymbol>> {
+    let Some(language) = LanguageId::builtin(path) else {
+        return Ok(Vec::new());
+    };
+    let mut scopes = Vec::new();
+    if language == LanguageId::Json5 {
+        use crate::json5_validator::locate::Segment;
+        for item in scan_objects(text) {
+            if let Some(Segment::Key(name)) = item.path.last()
+                && let Some(key) = item.key
+            {
+                scopes.push((key.start..item.value.end, name.clone()));
+            }
+        }
+        scopes.sort_unstable_by_key(|(range, _)| range.start);
+    } else if let Some(tree) = parse(language, text)? {
+        let mut cursor = tree.walk();
+        'walk: loop {
+            let node = cursor.node();
+            if let Some(label) = scope_name(node, text) {
+                scopes.push((node.byte_range(), label));
+            }
+            if cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    break 'walk;
+                }
+            }
+        }
+    }
+
+    // Scope ranges overlap. Visit all endpoints in document order to
+    // compute UTF-16 positions once, even in a single-line JSON document.
+    let mut symbols = Vec::with_capacity(scopes.len());
+    let mut edges = Vec::with_capacity(scopes.len() * 2);
+    for (span, name) in scopes {
+        edges.push((span.start, symbols.len(), false));
+        edges.push((span.end, symbols.len(), true));
+        symbols.push(BreadcrumbSymbol {
+            name,
+            range: TextRange::default(),
+        });
+    }
+    edges.sort_unstable();
+    let mut previous = 0;
+    let mut pos = TextPosition::default();
+    for (offset, index, end) in edges {
+        for ch in text[previous..offset].chars() {
+            if ch == '\n' {
+                pos.line += 1;
+                pos.column = 0;
+            } else {
+                pos.column += ch.len_utf16() as u32;
+            }
+        }
+        previous = offset;
+        if end {
+            symbols[index].range.end = pos;
+        } else {
+            symbols[index].range.start = pos;
+        }
+    }
+    Ok(symbols)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +251,64 @@ mod tests {
                 &text[span]
             })
             .collect()
+    }
+
+    #[test]
+    fn breadcrumbs_include_arkui_containers_and_exclude_leaf_calls() {
+        let text = "@Component\r\nstruct Index {\r\n  build() {\r\n    Column() { Text('🚀') }\r\n  }\r\n}";
+        let scopes = LspManager::new()
+            .breadcrumbs(Path::new("Index.ets"), text)
+            .unwrap();
+        assert_eq!(
+            scopes.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["Index", "build()", "Column"]
+        );
+        for scope in &scopes {
+            let span = TextRange::byte_ranges(text, [scope.range])
+                .unwrap()
+                .remove(0);
+            assert!(span.contains(&text.find("🚀").unwrap()));
+            assert!(text[span].ends_with('}'));
+        }
+    }
+
+    #[test]
+    fn breadcrumbs_follow_local_grammars_and_use_utf16_ranges() {
+        for (file, text, names) in [
+            (
+                "a.cpp",
+                "struct Page { void draw() {} };",
+                ["Page", "draw()"],
+            ),
+            ("app.ts", "class App { init() {} }", ["App", "init()"]),
+            (
+                "index.hml",
+                "<div><text>hello</text></div>",
+                ["div", "text"],
+            ),
+            (
+                "app.json5",
+                "{ module: { '🚀': 'star' } }",
+                ["module", "🚀"],
+            ),
+        ] {
+            let scopes = breadcrumbs(Path::new(file), text).unwrap();
+            assert_eq!(
+                scopes.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+                names
+            );
+            for scope in &scopes {
+                let span = TextRange::byte_ranges(text, [scope.range])
+                    .unwrap()
+                    .remove(0);
+                assert!(text[span].contains(scope.name.trim_end_matches("()")));
+            }
+        }
+        assert!(
+            breadcrumbs(Path::new("plain.txt"), "text")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

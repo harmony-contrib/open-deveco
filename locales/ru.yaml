@@ -106,6 +106,24 @@ diag:
   terminal: "Встроенный терминал (PTY)"
 
 menu:
+  undo: "Отменить"
+  redo: "Повторить"
+  cut: "Вырезать"
+  copy: "Копировать"
+  paste: "Вставить"
+  select_all: "Выделить всё"
+  minimize: "Свернуть"
+  zoom: "Изменить размер окна"
+  close_window: "Закрыть окно"
+  fullscreen: "Полноэкранный режим"
+  appearance: "Внешний вид"
+  nav_top: "Сверху"
+  nav_bottom: "Снизу"
+  nav_hidden: "Не показывать"
+  nav_members: "Показывать члены"
+  active_editor: "Активный редактор"
+  distraction_free: "Войти в режим без отвлечений"
+  exit_distraction_free: "Выйти из режима без отвлечений"
   edit: "Правка"
   find_in_files: "Найти в файлах…"
   new: "Создать"
@@ -161,6 +179,7 @@ menu:
   welcome_learn: "Экран приветствия / Обучение"
 
 toolbar:
+  overflow: "Другие действия панели инструментов"
   sync: "Sync"
   build: "Сборка"
   build_menu: "Действия сборки"
@@ -384,6 +403,7 @@ tree_menu:
   delete: "Удалить…"
 
 navigation:
+  bar: "Панель навигации"
   next_error: "Следующая выделенная ошибка"
   previous_error: "Предыдущая выделенная ошибка"
   lf: 'LF - Unix (\n)'
@@ -1205,7 +1225,16 @@ panels:
   ohpm_dirty: "Сначала сохраните oh-package.json5."
   ohpm_duplicate_scope: "Пакет есть в нескольких разделах. Удалите нужную запись в манифесте."
 
+tasks:
+  cancelled: "Задача отменена"
+  title: "Процессы"
+  show: "Показать"
+  hide: "Скрыть"
+  cancel: "Отменить задачу"
+  done: "Все фоновые задачи завершены"
+
 status:
+  indexing: "Индексация…"
   host_error: "Не удалось открыть рабочую область"
   ready: "Готово"
   detected_toolchain: "Автопоиск локального SDK и инструментов завершён"

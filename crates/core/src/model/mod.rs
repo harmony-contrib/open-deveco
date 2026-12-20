@@ -51,12 +51,12 @@ pub use event::{
     ProfileReport, ProfileSampleKind,
 };
 pub use lsp::{
-    ApiMigrationReport, ApiMigrationRequest, BindingEdit, CodeAction, CodeLens, CompletionItem,
-    CompletionKind, Diagnostic, DiagnosticSeverity, DocumentHighlight, FileEdit, FoldingRange,
-    HighlightKind, HoverInfo, InlayHint, LanguageId, LensAction, LinkedEditingRanges, LintChange,
-    LintFormat, LocationLink, ParameterInfo, PluginHighlight, SaveActions, SignatureHelp,
-    SignatureInfo, SysCapDiagnostic, TextEdit, TextPosition, TextRange, WorkspaceEdit,
-    WorkspaceEditSnapshot, WorkspaceSymbol,
+    ApiMigrationReport, ApiMigrationRequest, BindingEdit, BreadcrumbSymbol, CodeAction, CodeLens,
+    CompletionItem, CompletionKind, Diagnostic, DiagnosticSeverity, DocumentHighlight, FileEdit,
+    FoldingRange, HighlightKind, HoverInfo, InlayHint, LanguageId, LensAction, LinkedEditingRanges,
+    LintChange, LintFormat, LocationLink, ParameterInfo, PluginHighlight, SaveActions,
+    SignatureHelp, SignatureInfo, SysCapDiagnostic, TextEdit, TextPosition, TextRange,
+    WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSymbol,
 };
 pub use project::{
     AbilityKind, ArkUiXInfo, ExtensionAbilityTemplateKind, GitCommitEntry, InsightIntentMode,

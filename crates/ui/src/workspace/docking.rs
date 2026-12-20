@@ -215,6 +215,9 @@ fn main_row(focus: [ElementRef; 6]) -> View {
         resizable_panel()
             .fixed(true)
             .visible(move || {
+                if crate::app_menu::distraction_free() {
+                    return false;
+                }
                 if left {
                     store::show_left_sidebar()
                 } else {
@@ -266,7 +269,9 @@ fn main_row(focus: [ElementRef; 6]) -> View {
                 .child(
                     resizable_panel()
                         .visible(move || {
-                            !single() || !(store::show_left_sidebar() || store::show_right_panel())
+                            crate::app_menu::distraction_free()
+                                || !single()
+                                || !(store::show_left_sidebar() || store::show_right_panel())
                         })
                         .min_size(move || px(width.get().min(260.)))
                         .child(
@@ -339,21 +344,29 @@ pub(super) fn work_area() -> impl IntoElement {
         .min_h(px(0.))
         .flex_row()
         .on_layout(move |b: &Bounds<Points>| height.set(b.size.height))
-        .child(stripe(true))
+        .child(when(
+            || !crate::app_menu::distraction_free(),
+            move || stripe(true),
+        ))
         .child(
             view().flex_1().h_full().min_w(px(0.)).child(
                 v_resizable()
                     .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
                     .child(
                         resizable_panel()
-                            .visible(|| !store::bottom_panel_maximized())
+                            .visible(|| {
+                                crate::app_menu::distraction_free()
+                                    || !store::bottom_panel_maximized()
+                            })
                             .min_size(move || px((height.get().0 * 0.46).min(165.)))
                             .child(main_row(refs)),
                     )
                     .child(
                         resizable_panel()
                             .fixed(|| !store::bottom_panel_maximized())
-                            .visible(store::show_bottom_panel)
+                            .visible(|| {
+                                !crate::app_menu::distraction_free() && store::show_bottom_panel()
+                            })
                             .size(move || {
                                 px(dock::size(bottom)
                                     .unwrap_or_else(|| (height.get().0 * 0.36).clamp(180., 340.)))
@@ -368,7 +381,10 @@ pub(super) fn work_area() -> impl IntoElement {
                     ),
             ),
         )
-        .child(stripe(false))
+        .child(when(
+            || !crate::app_menu::distraction_free(),
+            move || stripe(false),
+        ))
         .children(dock::tools().map(|t| {
             let mode = computed(move || t.mode());
             dynamic(move || match mode.get() {

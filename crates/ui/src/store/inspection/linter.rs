@@ -93,9 +93,11 @@ fn run(scope: Scope) {
                         if ticket.cancelled() {
                             break;
                         }
-                        services.lsp.lint_changes(&root, &changes)
+                        services
+                            .lsp
+                            .lint_changes_with_progress(&root, &changes, &ticket)
                     } else {
-                        services.lsp.lint_workspace(&root)
+                        services.lsp.lint_workspace_with_progress(&root, &ticket)
                     };
                     rows.extend(findings.map_err(|e| e.to_string())?);
                 }

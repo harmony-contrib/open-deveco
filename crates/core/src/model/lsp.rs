@@ -104,6 +104,14 @@ pub struct TextRange {
     pub end: TextPosition,
 }
 
+/// A named syntax node in one document snapshot, with a zero-based,
+/// half-open UTF-16 extent. Its start is the navigation target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BreadcrumbSymbol {
+    pub name: String,
+    pub range: TextRange,
+}
+
 /// Uses LSP UTF-16 document positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DocumentHighlight {

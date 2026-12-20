@@ -31,9 +31,19 @@ pub struct WelcomeSettings {
     pub collapsed: std::collections::BTreeSet<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BreadcrumbPosition {
+    #[default]
+    Top,
+    Bottom,
+    Hidden,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IdePreferences {
+    pub breadcrumbs: BreadcrumbPosition,
+    pub breadcrumb_members: bool,
     pub maintenance: crate::MaintenanceSettings,
     pub editor_font: String,
     pub font_size: u16,
@@ -59,6 +69,8 @@ pub struct IdePreferences {
 impl Default for IdePreferences {
     fn default() -> Self {
         Self {
+            breadcrumbs: BreadcrumbPosition::Top,
+            breadcrumb_members: true,
             maintenance: Default::default(),
             editor_font: String::new(),
             font_size: 14,

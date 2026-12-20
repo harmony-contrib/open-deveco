@@ -42,8 +42,9 @@ pub mod model;
 pub mod transfer;
 #[cfg(feature = "ide")]
 pub use model::{
-    IdePreferences, Obfuscation, ProjectOpening, ProjectStructureSnapshot, PullStrategy,
-    ReleaseArchive, ReleaseModule, ReleasePlan, SampleProject, StructureModule, WelcomeSettings,
+    BreadcrumbPosition, BreadcrumbSymbol, IdePreferences, Obfuscation, ProjectOpening,
+    ProjectStructureSnapshot, PullStrategy, ReleaseArchive, ReleaseModule, ReleasePlan,
+    SampleProject, StructureModule, WelcomeSettings,
 };
 #[cfg(feature = "ide")]
 pub use model::{ManifestCatalog, ManifestKind, NewWidgetConfig, WidgetTemplate};
@@ -62,6 +63,10 @@ mod quality;
 pub use quality::*;
 #[cfg(feature = "ide")]
 pub mod services;
+#[cfg(feature = "ide")]
+mod task;
+#[cfg(feature = "ide")]
+pub use task::TaskContext;
 #[cfg(feature = "ide")]
 pub mod source;
 #[cfg(feature = "ide")]

@@ -1,5 +1,6 @@
 //! 工作区多标签编辑器与标签页交互模块。
 
+mod breadcrumbs;
 pub(crate) mod compare;
 pub(crate) mod editing;
 pub(crate) mod find;

@@ -265,6 +265,24 @@ fn confirm() {
     }
 }
 
+// Pull/Update also contact the upstream during review (ls-remote).
+// Other native transfers only start after host confirmation.
+fn transfer_title(request: &Request) -> Option<&'static str> {
+    if !request.provider.is_empty() {
+        return None;
+    }
+    match &request.operation {
+        Operation::Pull => Some("vcs.pull"),
+        Operation::Workflow(vcs::Workflow::Update { .. }) => Some("vcs.update"),
+        _ if request.confirmation.is_none() => None,
+        Operation::Fetch | Operation::Workflow(vcs::Workflow::SetRemote { fetch: true, .. }) => {
+            Some("vcs.fetch")
+        }
+        Operation::Push | Operation::Workflow(vcs::Workflow::PushTag { .. }) => Some("vcs.push"),
+        _ => None,
+    }
+}
+
 fn submit(operation: Operation, intent: Intent) {
     let window = crate::projects::local::<Window>().get_untracked();
     let Some(root) = window.root else {
@@ -347,13 +365,21 @@ fn submit(operation: Operation, intent: Intent) {
         w.operation = Some(operation.clone());
         w.result = None;
     });
+    let transfer = transfer_title(&request).map(|name| store::tasks::start_remote(name, &root));
+    let job = transfer.clone();
     let worker_root = root.clone();
     let services = app_services();
     let draft = crate::projects::local::<Draft>().get_untracked();
     background_task(
         move |_| {
             if request.provider.is_empty() {
-                workflows::review(&services, &worker_root, &request, &draft)
+                workflows::review(
+                    &services,
+                    &worker_root,
+                    &request,
+                    &draft,
+                    transfer.as_ref().map(|(_, task)| task),
+                )
             } else {
                 services
                     .plugin_tools
@@ -362,6 +388,10 @@ fn submit(operation: Operation, intent: Intent) {
             }
         },
         move |outcome| {
+            let cancelled = job.is_some_and(|(id, task)| {
+                store::tasks::finish(id);
+                task.cancelled()
+            });
             let (result, warnings) = match outcome {
                 Ok((r, w)) => (Ok(r), w),
                 Err(error) => (Err(error), vec![]),
@@ -436,6 +466,10 @@ fn submit(operation: Operation, intent: Intent) {
                         ) {
                             w.sidebar = w.result.clone();
                         }
+                    }
+                    Err(message) if cancelled => {
+                        log::debug!("Git transfer after cancellation: {message}");
+                        w.notice = Some(nsh_core::t!("tasks.cancelled"));
                     }
                     Err(message) => {
                         store::notices::post(

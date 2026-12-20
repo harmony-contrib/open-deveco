@@ -30,12 +30,14 @@ pub(crate) use configurations::{
     active_product, active_target, apply_signing, debug_config, duplicate_active, edit_config,
     run_config, selected_module_label,
 };
+pub(crate) mod breadcrumbs;
 mod debug;
 mod device;
 pub(crate) mod dock;
 mod editor;
 mod groups;
 mod presentation;
+pub(crate) mod tasks;
 pub(crate) use presentation::*;
 pub(crate) mod gutter;
 pub(crate) use groups::*;
@@ -504,6 +506,7 @@ pub(super) struct IdeState {
     sdk_selected: Vec<String>,
     sdk_progress: Option<SdkDownloadProgress>,
     sdk_busy: bool,
+    sdk_installing: bool,
     sdk_notice: Option<SharedString>,
     sdk_mirror_url: String,
     sdk_proxy_url: String,
@@ -796,6 +799,7 @@ impl Default for IdeState {
             sdk_selected: Vec::new(),
             sdk_progress: None,
             sdk_busy: false,
+            sdk_installing: false,
             sdk_notice: None,
             sdk_mirror_url: String::new(),
             sdk_proxy_url: String::new(),

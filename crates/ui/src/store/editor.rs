@@ -12,24 +12,6 @@ pub fn tab_file_path(idx: usize) -> Option<PathBuf> {
     state().with(|s| s.files.get(idx).map(|f| f.full_path.clone()))
 }
 
-pub fn breadcrumb_segments() -> Vec<(SharedString, bool)> {
-    state().with(|s| {
-        let mut out: Vec<(SharedString, bool)> = vec![(s.project.name.clone().into(), false)];
-        if let Some(rel) = s
-            .active_file_index
-            .and_then(|idx| s.files.get(idx))
-            .map(|f| f.path.as_str())
-        {
-            let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
-            let last = parts.len().saturating_sub(1);
-            for (i, part) in parts.into_iter().enumerate() {
-                out.push((part.to_owned().into(), i == last));
-            }
-        }
-        out
-    })
-}
-
 pub fn open_tabs() -> Vec<usize> {
     state().with(|s| {
         s.open_tabs

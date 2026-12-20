@@ -17,7 +17,7 @@ mod search;
 mod settings;
 mod tools;
 pub(crate) mod vcs;
-pub(super) use tools::{main_menu, native_tools};
+pub(super) use tools::{main_menu, menu_revision, native_tools};
 
 pub(super) use commands::{
     bind_shortcuts, command_menu, menu_items, open_everywhere, open_palette,

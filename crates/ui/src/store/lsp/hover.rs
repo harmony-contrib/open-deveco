@@ -128,11 +128,6 @@ pub(crate) fn request_pane_hover(
                 leave_hover_tooltip();
                 return;
             }
-            let first_line = parts[0]
-                .lines()
-                .map(str::trim)
-                .find(|s| !s.is_empty() && !s.starts_with("```"))
-                .unwrap_or_default();
             state().update(|s| {
                 s.hover_tooltip = Some(HoverTooltip {
                     text: parts.join("\n\n").into(),
@@ -145,9 +140,6 @@ pub(crate) fn request_pane_hover(
                     file: index,
                     source,
                 });
-                s.status_message = StatusText::Custom(
-                    format!("{}{first_line}", nsh_core::t!("status.hover_prefix")).into(),
-                );
             });
         },
     );
@@ -257,6 +249,7 @@ mod tests {
         crate::plugins::initialize();
         crate::store::seed_plugin_editor();
         state().update(|s| {
+            s.status_message = StatusText::Custom("Background work".into());
             s.files[1].content = Some("windowManager".into());
             s.split_file_index = Some(1);
             s.split_mode = Some(SplitDirection::Right);
@@ -282,6 +275,7 @@ mod tests {
                     })
                 )
             }))
+            .child(text(status_message))
             .child(when(
                 || hover_tooltip().is_some(),
                 crate::workspace::hover_tooltip_popup,
@@ -298,6 +292,7 @@ mod tests {
         ui.wait_for("Inspect other pane")?;
         ui.press("Inspect other pane")?;
         ui.wait_for("Quick Fix / Code Actions")?;
+        ui.wait_for("Background work")?;
         ui.hover("Show in API Reference")?;
         ui.wait_for("Split false query -")?;
         ui.press("Show in API Reference")?;
