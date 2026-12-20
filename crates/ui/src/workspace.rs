@@ -564,6 +564,7 @@ fn toolbar_pill_trigger(
         .child(leading)
         .child(
             text(label)
+                .test_id(&format!("{id}.label"))
                 .min_w(px(0.))
                 .flex_shrink(1.)
                 .truncate()
