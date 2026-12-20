@@ -75,6 +75,8 @@
 
 ## 快速开始（Quick Start）
 
+桌面端需要 Rust 1.100 或更高版本。使用 rustup 时，进入仓库后会按 [rust-toolchain.toml](rust-toolchain.toml) 自动选择与 CI 一致的工具链。可用 `rustc --version` 确认当前版本。
+
 从源码构建时，macOS 需要 Xcode Command Line Tools，Windows 需要 MSVC C++ 构建工具与 Windows SDK，Linux 需要 Fontconfig、Wayland、X11、XCB、xkbcommon 和 Vulkan 开发包。可参考 [CI 环境准备步骤](.github/actions/setup-desktop/action.yml)。
 
 内置终端使用 `nsh-ghostty`。Linux 和 Windows MSVC 默认从源码构建 `libghostty-vt`，请将 Zig 0.17.0 加入 `PATH`。macOS 默认下载并校验官方预编译库。离线构建时可用 `GHOSTTY_RELEASE_DIR` 指向已下载的发行归档目录。
