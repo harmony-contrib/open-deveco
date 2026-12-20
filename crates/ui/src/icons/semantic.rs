@@ -236,6 +236,7 @@ impl BottomTab {
             Self::ApiChange => Lucide::Scan,
             Self::Reports => Lucide::ListChecks,
             Self::Tests => Lucide::FlaskConical,
+            Self::Todo => Lucide::SquareCheck,
         }
     }
 }

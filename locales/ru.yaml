@@ -2897,3 +2897,45 @@ context:
   filter_domain: "Фильтровать по Domain"
   toggle_tool: "Открыть / скрыть окно инструмента"
   reveal_project: "Открыть папку проекта"
+
+markdown:
+  preview: "Предпросмотр Markdown"
+  mode_editor: "Редактор"
+  mode_split: "Раздельно"
+  mode_preview: "Просмотр"
+
+compare:
+  title: "Сравнение"
+  select: "Выбрать для сравнения"
+  selected: "Выбрано для сравнения"
+  with_selected: "Сравнить с выбранным"
+  with_file: "Сравнить с файлом…"
+  with_clipboard: "Сравнить с буфером"
+  clipboard: "Буфер обмена"
+  split: "Рядом"
+  unified: "Объединённо"
+
+todo:
+  title: "TODO"
+  filter: "Фильтр TODO…"
+  pattern: "Новый шаблон…"
+  add: "Добавить"
+  empty: "Совпадающие метки TODO не найдены."
+
+copyright:
+  title: "Заголовок авторских прав"
+  enabled: "Вставлять заголовок в новые файлы"
+  author: "Автор"
+  template: "Шаблон"
+  scope: "Шаблоны области"
+  save: "Сохранить шаблон"
+  saved: "Настройки авторских прав сохранены."
+  update_years: "Обновить годы"
+  updated: "Обновлено заголовков"
+
+spell:
+  title: "Проверка орфографии"
+  enabled: "Проверять комментарии и Markdown"
+  dictionary: "Свой словарь"
+  save: "Сохранить словарь"
+  saved: "Словарь сохранён."

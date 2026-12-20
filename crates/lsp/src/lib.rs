@@ -23,6 +23,7 @@ mod registry;
 mod reports;
 mod service;
 mod source;
+mod spell;
 mod text;
 
 pub use manager::LspManager;

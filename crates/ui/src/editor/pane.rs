@@ -325,13 +325,94 @@ pub fn editor_pane() -> impl IntoElement {
                                             },
                                         )
                                         .otherwise(|| {
-                                            plugins::editor_workspace(super::manifest::workspace(
-                                                each(
-                                                    store::primary_document,
-                                                    Clone::clone,
-                                                    |_, _| primary_editor_view(),
-                                                ),
-                                            ))
+                                            let md_mode = signal(super::markdown::PreviewMode::Split);
+                                            let md_scroll = signal(0f32);
+                                            view()
+                                                .flex_1()
+                                                .w_full()
+                                                .min_h(px(0.))
+                                                .flex_col()
+                                                .child(when(
+                                                    || {
+                                                        store::active_file_path().is_some_and(|p| {
+                                                            super::markdown::is_markdown_path(&p)
+                                                        })
+                                                    },
+                                                    move || super::markdown::preview_toolbar(md_mode),
+                                                ))
+                                                .child(
+                                                    view()
+                                                        .flex_1()
+                                                        .w_full()
+                                                        .min_h(px(0.))
+                                                        .flex_row()
+                                                        .child(when(
+                                                            move || {
+                                                                !store::active_file_path()
+                                                                    .is_some_and(|p| {
+                                                                        super::markdown::is_markdown_path(
+                                                                            &p,
+                                                                        )
+                                                                    })
+                                                                    || md_mode.get()
+                                                                        != super::markdown::PreviewMode::Preview
+                                                            },
+                                                            || {
+                                                                view()
+                                                                    .flex_1()
+                                                                    .min_w(px(0.))
+                                                                    .h_full()
+                                                                    .flex_col()
+                                                                    .child(plugins::editor_workspace(
+                                                                        super::manifest::workspace(
+                                                                            each(
+                                                                                store::primary_document,
+                                                                                Clone::clone,
+                                                                                |_, _| {
+                                                                                    primary_editor_view()
+                                                                                },
+                                                                            ),
+                                                                        ),
+                                                                    ))
+                                                            },
+                                                        ))
+                                                        .child(when(
+                                                            move || {
+                                                                store::active_file_path()
+                                                                    .is_some_and(|p| {
+                                                                        super::markdown::is_markdown_path(
+                                                                            &p,
+                                                                        )
+                                                                    })
+                                                                    && md_mode.get()
+                                                                        != super::markdown::PreviewMode::Editor
+                                                            },
+                                                            move || {
+                                                                view()
+                                                                    .flex_1()
+                                                                    .min_w(px(0.))
+                                                                    .h_full()
+                                                                    .border_l_1()
+                                                                    .border_color(|| theme().border)
+                                                                    .child(dynamic(move || {
+                                                                        let Some((path, content)) =
+                                                                            store::active_file_snapshot()
+                                                                        else {
+                                                                            return view()
+                                                                                .into_element();
+                                                                        };
+                                                                        super::markdown::markdown_preview_view(
+                                                                            path,
+                                                                            std::sync::Arc::from(
+                                                                                content.as_str(),
+                                                                            ),
+                                                                            md_scroll,
+                                                                        )
+                                                                        .into_element()
+                                                                    }))
+                                                            },
+                                                        )),
+                                                )
                                         }),
                                     ),
                             )

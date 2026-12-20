@@ -1,7 +1,9 @@
 //! 工作区多标签编辑器与标签页交互模块。
 
+pub(crate) mod compare;
 pub(crate) mod find;
 pub(crate) mod manifest;
+pub(crate) mod markdown;
 pub mod media;
 pub(crate) mod navigation;
 mod package;

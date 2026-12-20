@@ -189,6 +189,178 @@ fn editor(query: Signal<String>) -> View {
             |p| p.inlay_hints,
             |p, v| p.inlay_hints = v,
         ))
+        .child(editor_ecosystem_section())
+}
+
+fn editor_ecosystem_section() -> View {
+    let root = store::current_project_root();
+    let project = crate::services::app_services().project;
+    let initial_copyright = project.load_copyright_settings(&root).unwrap_or_default();
+    let initial_words = project
+        .load_spell_dictionary(&root)
+        .unwrap_or_default()
+        .join(", ");
+    let cp_enabled = signal(initial_copyright.enabled);
+    let cp_author = signal(initial_copyright.author);
+    let cp_template = signal(initial_copyright.template);
+    let cp_scope = signal(initial_copyright.scope.join(", "));
+    let spell_enabled = signal(true);
+    let spell_words = signal(initial_words);
+    let notice = signal(String::new());
+
+    let save_cp = move || {
+        let root = store::current_project_root();
+        let settings = open_deveco_core::CopyrightSettings {
+            enabled: cp_enabled.get_untracked(),
+            author: cp_author.get_untracked(),
+            template: cp_template.get_untracked(),
+            scope: cp_scope
+                .get_untracked()
+                .split(',')
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        };
+        match crate::services::app_services()
+            .project
+            .save_copyright_settings(&root, &settings)
+        {
+            Ok(()) => notice.set(nsh_core::t!("copyright.saved")),
+            Err(e) => notice.set(e.to_string()),
+        }
+    };
+    let refresh_years = move || {
+        let root = store::current_project_root();
+        let settings = open_deveco_core::CopyrightSettings {
+            enabled: cp_enabled.get_untracked(),
+            author: cp_author.get_untracked(),
+            template: cp_template.get_untracked(),
+            scope: cp_scope
+                .get_untracked()
+                .split(',')
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        };
+        let year = chrono::Datelike::year(&chrono::Local::now()) as u32;
+        match crate::services::app_services()
+            .project
+            .update_copyright_headers(&root, &settings, year)
+        {
+            Ok(report) => notice.set(format!(
+                "{}: {}",
+                nsh_core::t!("copyright.updated"),
+                report.updated.len()
+            )),
+            Err(e) => notice.set(e.to_string()),
+        }
+    };
+    let save_dict = move || {
+        let root = store::current_project_root();
+        let words: Vec<String> = spell_words
+            .get_untracked()
+            .split(',')
+            .map(|w| w.trim().to_owned())
+            .filter(|w| !w.is_empty())
+            .collect();
+        match crate::services::app_services()
+            .project
+            .save_spell_dictionary(&root, &words)
+        {
+            Ok(()) => notice.set(nsh_core::t!("spell.saved")),
+            Err(e) => notice.set(e.to_string()),
+        }
+    };
+
+    view()
+        .w_full()
+        .flex_col()
+        .gap_2()
+        .pt_3()
+        .border_t_1()
+        .border_color(|| theme().border)
+        .child(
+            text(tr("copyright.title"))
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().foreground),
+        )
+        .child(option_checkbox(
+            "copyright.enabled",
+            move || cp_enabled.get(),
+            move |v| cp_enabled.set(v),
+        ))
+        .child(form_row(
+            "copyright.author",
+            text_field()
+                .w_full()
+                .value(move || cp_author.get())
+                .on_change(move |v: &str| cp_author.set(v.to_owned())),
+        ))
+        .child(form_row(
+            "copyright.template",
+            text_field()
+                .w_full()
+                .value(move || cp_template.get())
+                .on_change(move |v: &str| cp_template.set(v.to_owned())),
+        ))
+        .child(form_row(
+            "copyright.scope",
+            text_field()
+                .w_full()
+                .placeholder("**/*.ets, **/*.rs")
+                .value(move || cp_scope.get())
+                .on_change(move |v: &str| cp_scope.set(v.to_owned())),
+        ))
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(crate::controls::secondary_button(
+                    tr("copyright.save"),
+                    save_cp,
+                ))
+                .child(crate::controls::secondary_button(
+                    tr("copyright.update_years"),
+                    refresh_years,
+                )),
+        )
+        .child(
+            text(tr("spell.title"))
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().foreground),
+        )
+        .child(option_checkbox(
+            "spell.enabled",
+            move || spell_enabled.get(),
+            move |v| spell_enabled.set(v),
+        ))
+        .child(form_row(
+            "spell.dictionary",
+            text_field()
+                .w_full()
+                .placeholder("arkui, hvigor, ohpm")
+                .value(move || spell_words.get())
+                .on_change(move |v: &str| spell_words.set(v.to_owned())),
+        ))
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(crate::controls::secondary_button(
+                    tr("spell.save"),
+                    save_dict,
+                )),
+        )
+        .child(when(
+            move || !notice.with(String::is_empty),
+            move || {
+                text(move || notice.get())
+                    .text_size(px(11.5))
+                    .text_color(|| theme().primary)
+            },
+        ))
 }
 
 fn save_options() -> open_deveco_core::SaveActions {

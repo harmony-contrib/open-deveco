@@ -27,11 +27,16 @@ pub const LANGUAGES: &[&str] = &[
     "css",
     "bash",
     "yaml",
+    "markdown",
+    "toml",
 ];
 
 pub fn for_path(path: &Path) -> Option<&'static str> {
     if path.ends_with("CMakeLists.txt") {
         return Some("cmake");
+    }
+    if path.file_name().and_then(|n| n.to_str()) == Some("Cargo.lock") {
+        return Some("toml");
     }
     Some(
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
@@ -57,6 +62,8 @@ pub fn for_path(path: &Path) -> Option<&'static str> {
             "css" => "css",
             "sh" | "bash" => "bash",
             "yml" | "yaml" => "yaml",
+            "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdx" => "markdown",
+            "toml" => "toml",
             _ => return None,
         },
     )
@@ -137,6 +144,18 @@ pub fn grammar(id: &str) -> Result<(Language, GrammarQueries), String> {
             tree_sitter_yaml::LANGUAGE,
             tree_sitter_yaml::HIGHLIGHTS_QUERY,
         ),
+        "markdown" => (
+            tree_sitter_md::LANGUAGE,
+            tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
+        ),
+        "markdown_inline" => (
+            tree_sitter_md::INLINE_LANGUAGE,
+            tree_sitter_md::HIGHLIGHT_QUERY_INLINE,
+        ),
+        "toml" => (
+            tree_sitter_toml_ng::LANGUAGE,
+            tree_sitter_toml_ng::HIGHLIGHTS_QUERY,
+        ),
         _ => return Err(format!("Unknown Tree-sitter grammar: {id}")),
     };
     let mut queries = GrammarQueries {
@@ -166,6 +185,39 @@ pub fn grammar(id: &str) -> Result<(Language, GrammarQueries), String> {
     }
     if matches!(id, "html" | "hml") {
         queries.injections = tree_sitter_html::INJECTIONS_QUERY.into();
+    }
+    if id == "markdown" {
+        queries.injections = tree_sitter_md::INJECTION_QUERY_BLOCK.into();
+        queries.folds = r#"
+            [(fenced_code_block) (indented_code_block) (block_quote) (list) (pipe_table) (html_block)] @fold
+        "#
+        .into();
+        queries.outline = r#"
+            ((atx_heading (inline) @name) @item (#set! kind "heading"))
+            ((setext_heading (paragraph) @name) @item (#set! kind "heading"))
+        "#
+        .into();
+        queries.brackets = r#"
+            (_ "(" @open ")" @close)
+            (_ "[" @open "]" @close)
+            (_ "{" @open "}" @close)
+        "#
+        .into();
+    }
+    if id == "markdown_inline" {
+        queries.injections = tree_sitter_md::INJECTION_QUERY_INLINE.into();
+    }
+    if id == "toml" {
+        queries.folds = "[(table) (table_array_element) (array) (inline_table)] @fold".into();
+        queries.outline = r#"
+            ((table (bare_key) @name) @item (#set! kind "table"))
+            ((table (quoted_key) @name) @item (#set! kind "table"))
+            ((table (dotted_key) @name) @item (#set! kind "table"))
+            ((table_array_element (bare_key) @name) @item (#set! kind "table"))
+            ((table_array_element (quoted_key) @name) @item (#set! kind "table"))
+            ((table_array_element (dotted_key) @name) @item (#set! kind "table"))
+        "#
+        .into();
     }
     if matches!(id, "arkts" | "typescript" | "tsx" | "javascript" | "jsx") {
         queries.brackets = r#"

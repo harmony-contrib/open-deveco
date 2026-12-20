@@ -17,6 +17,8 @@
 | `json`、`json5`、`yaml` | JSON 使用专门的解析器。JSON5 和 JSONC 用 JavaScript 对象语法着色，由语言服务校验配置 |
 | `hml` | `.hml` 使用 HTML 语法树并单独标注双花括号绑定和事件回调 |
 | `html`、`css`、`bash` | `.html`、`.css`、`.sh` 和 `.bash`。HTML 内的 script 和 style 使用独立查询 |
+| `markdown` | `.md`、`.markdown`、`.mdown`、`.mkd`、`.mkdn`、`.mdx`；使用 `tree-sitter-md` 与 `markdown_inline` 注入高亮，支持代码块语言注入、折叠与标题大纲 |
+| `toml` | `.toml` 与 `Cargo.lock`；使用 `tree-sitter-toml-ng`，支持表与数组折叠及表大纲 |
 
 ## API 1.5 插件
 

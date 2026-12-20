@@ -26,6 +26,7 @@ pub mod structure_outline;
 #[cfg(feature = "terminal")]
 pub mod terminal;
 pub(crate) mod testing;
+pub(crate) mod todo;
 
 pub use build_logs::logs_panel;
 pub use debug::debug_panel;

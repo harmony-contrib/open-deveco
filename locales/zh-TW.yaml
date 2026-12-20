@@ -2897,3 +2897,45 @@ context:
   filter_domain: "依 Domain 篩選"
   toggle_tool: "開啟／隱藏工具視窗"
   reveal_project: "開啟專案目錄"
+
+markdown:
+  preview: "Markdown 預覽"
+  mode_editor: "編輯"
+  mode_split: "分欄"
+  mode_preview: "預覽"
+
+compare:
+  title: "比對"
+  select: "選為比對基準"
+  selected: "已選為比對基準"
+  with_selected: "與已選檔案比對"
+  with_file: "與檔案比對…"
+  with_clipboard: "與剪貼簿比對"
+  clipboard: "剪貼簿"
+  split: "並排"
+  unified: "統一"
+
+todo:
+  title: "TODO"
+  filter: "篩選 TODO 項目…"
+  pattern: "新增模式…"
+  add: "新增"
+  empty: "找不到相符的 TODO 標記。"
+
+copyright:
+  title: "版權標頭範本"
+  enabled: "新建檔案時自動插入版權標頭"
+  author: "作者"
+  template: "範本"
+  scope: "作用域 Glob"
+  save: "儲存版權設定"
+  saved: "版權設定已儲存。"
+  update_years: "批次更新年份"
+  updated: "已更新版權標頭檔案數"
+
+spell:
+  title: "拼字檢查"
+  enabled: "檢查註解與 Markdown 拼字"
+  dictionary: "自訂字典"
+  save: "儲存字典"
+  saved: "自訂字典已儲存。"

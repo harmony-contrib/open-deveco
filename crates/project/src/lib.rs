@@ -4,6 +4,7 @@ mod catalog;
 mod cloud;
 mod db;
 mod diagnostics;
+mod editor_support;
 mod git;
 mod kit;
 mod manifest;
@@ -914,6 +915,76 @@ impl ProjectService for ProjectManager {
             .inspect_err(|err| {
                 log::error!("Failed to save local history for '{relative_path}': {err}");
             })
+    }
+    fn editorconfig_for_file(
+        &self,
+        root: &Path,
+        file: &Path,
+    ) -> open_deveco_core::EditorConfigOptions {
+        editor_support::resolve_editorconfig(root, file)
+    }
+    fn load_copyright_settings(
+        &self,
+        root: &Path,
+    ) -> CoreResult<open_deveco_core::CopyrightSettings> {
+        editor_support::load_copyright(root)
+    }
+    fn save_copyright_settings(
+        &self,
+        root: &Path,
+        settings: &open_deveco_core::CopyrightSettings,
+    ) -> CoreResult<()> {
+        editor_support::save_copyright(root, settings)
+    }
+    fn format_copyright_header(
+        &self,
+        path: &Path,
+        settings: &open_deveco_core::CopyrightSettings,
+        project_name: &str,
+        year: u32,
+    ) -> Option<String> {
+        editor_support::format_copyright_header(path, settings, project_name, year)
+    }
+    fn update_copyright_headers(
+        &self,
+        root: &Path,
+        settings: &open_deveco_core::CopyrightSettings,
+        year: u32,
+    ) -> CoreResult<open_deveco_core::CopyrightUpdate> {
+        editor_support::update_copyright_headers(root, settings, year)
+    }
+    fn load_todo_patterns(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::TodoPattern>> {
+        editor_support::load_todo_patterns(root)
+    }
+    fn save_todo_patterns(
+        &self,
+        root: &Path,
+        patterns: &[open_deveco_core::TodoPattern],
+    ) -> CoreResult<()> {
+        editor_support::save_todo_patterns(root, patterns)
+    }
+    fn scan_todos(
+        &self,
+        root: &Path,
+        patterns: &[open_deveco_core::TodoPattern],
+    ) -> CoreResult<Vec<open_deveco_core::TodoMatch>> {
+        editor_support::scan_todos(root, patterns)
+    }
+    fn scan_todos_in_file(
+        &self,
+        path: &Path,
+        patterns: &[open_deveco_core::TodoPattern],
+    ) -> CoreResult<Vec<open_deveco_core::TodoMatch>> {
+        editor_support::scan_todos_in_file(path, patterns)
+    }
+    fn load_spell_dictionary(&self, root: &Path) -> CoreResult<Vec<String>> {
+        editor_support::load_spell_dictionary(root)
+    }
+    fn save_spell_dictionary(&self, root: &Path, words: &[String]) -> CoreResult<()> {
+        editor_support::save_spell_dictionary(root, words)
+    }
+    fn unified_diff(&self, left_label: &str, left: &str, right_label: &str, right: &str) -> String {
+        editor_support::unified_diff(left_label, left, right_label, right)
     }
 
     fn list_local_history(

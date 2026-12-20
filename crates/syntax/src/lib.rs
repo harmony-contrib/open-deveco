@@ -283,7 +283,7 @@ impl SyntaxManager {
                 if *budget == 0 || output.len() == 32_768 {
                     break;
                 }
-                if builtin::LANGUAGES.contains(&id.as_str())
+                if (builtin::LANGUAGES.contains(&id.as_str()) || id == "markdown_inline")
                     && let Some(inner) = text.get(range.clone())
                 {
                     *budget -= 1;

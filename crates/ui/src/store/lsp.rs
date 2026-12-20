@@ -211,11 +211,17 @@ pub fn format_active_file() {
     if open_deveco_core::MediaKind::from_path(&path).is_some() {
         return;
     }
+    let root = current_project_root();
+    let ec = if root.as_os_str().is_empty() {
+        open_deveco_core::EditorConfigOptions::default()
+    } else {
+        app_services().project.editorconfig_for_file(&root, &path)
+    };
     query_document(
         Query::Format,
         &path,
         &text,
-        |lsp, path, content| lsp.format_document(path, content),
+        move |lsp, path, content| lsp.format_document_with_options(path, content, &ec),
         move |result| {
             // Formatting is best effort. The query guard discards stale replies.
             state().update(|s| {
