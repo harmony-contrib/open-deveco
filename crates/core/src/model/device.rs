@@ -56,7 +56,19 @@ pub enum DeviceInput {
 }
 
 /// HiLog 日志等级（D/I/W/E/F）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum HiLogLevel {
     Debug = 0,
     #[default]
@@ -90,7 +102,7 @@ impl HiLogLevel {
 }
 
 /// 结构化 HiLog 单行记录（来自 `hdc shell hilog`）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HiLogEntry {
     pub timestamp: String,
     pub pid: u32,
@@ -103,7 +115,8 @@ pub struct HiLogEntry {
 }
 
 /// 拉起设备端 Ability 参数。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LaunchConfig {
     pub device_id: String,
     pub bundle_name: String,
@@ -116,7 +129,7 @@ pub struct LaunchConfig {
 }
 
 /// 设备连接状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DeviceState {
     Online,
     Offline,
@@ -124,7 +137,7 @@ pub enum DeviceState {
 }
 
 /// 已连接的真机或模拟器信息。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeviceInfo {
     pub id: String,
     pub name: String,
@@ -312,7 +325,7 @@ pub struct FaultLogSummary {
     pub raw_excerpt: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeviceProcessInfo {
     pub pid: u32,
     /// Process name including any application process suffix.

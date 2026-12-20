@@ -1,9 +1,10 @@
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use super::project::ToolchainSettings;
 
 /// 调试适配器后端类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum DebugBackendKind {
     #[default]
     ArktsDap,
@@ -14,7 +15,7 @@ pub enum DebugBackendKind {
 }
 
 /// 源码断点（1-based 行号）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceBreakpoint {
     pub file: PathBuf,
     pub line: u32,
@@ -39,7 +40,7 @@ impl Default for SourceBreakpoint {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ExceptionBreakpoints {
     #[default]
     None,
@@ -47,13 +48,13 @@ pub enum ExceptionBreakpoints {
     All,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DebugThread {
     pub id: i64,
     pub name: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FrameOrigin {
     ArkTs,
     Async,
@@ -61,27 +62,27 @@ pub enum FrameOrigin {
     Adapter,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WatchAccess {
     Read,
     Write,
     ReadWrite,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataBreakpoint {
     pub name: String,
     pub data_id: String,
     pub access: WatchAccess,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepTarget {
     pub id: i64,
     pub label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DebugCommand {
     StepTargets,
     StepInto(i64),
@@ -103,7 +104,7 @@ pub enum DebugCommand {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DebugResponse {
     Done,
     StepTargets(Vec<StepTarget>),
@@ -116,7 +117,7 @@ pub enum DebugResponse {
 }
 
 /// Frame identifiers and source lines belong to the current pause.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DebugExecutionControl {
     RestartFrame(i64),
     SetExecutionPoint {
@@ -130,13 +131,13 @@ pub enum DebugExecutionControl {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DebugCapabilities {
     pub restart_frame: bool,
     pub goto_targets: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VariableDisplayOptions {
     pub hex: bool,
     pub types: bool,
@@ -176,7 +177,7 @@ pub struct PreviewDebugTarget {
 }
 
 /// 调试调用栈帧。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DebugStackFrame {
     pub origin: FrameOrigin,
     pub instruction_pointer: Option<String>,
@@ -190,7 +191,7 @@ pub struct DebugStackFrame {
 }
 
 /// 调试作用域条目。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DebugScope {
     pub name: String,
     pub variables_reference: i64,
@@ -198,7 +199,7 @@ pub struct DebugScope {
 }
 
 /// 调试变量值条目。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DebugVariable {
     pub memory_reference: Option<String>,
     pub name: String,
@@ -208,7 +209,7 @@ pub struct DebugVariable {
 }
 
 /// 调试会话运行状态。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum DebugSessionStatus {
     #[default]
     Starting,
@@ -222,7 +223,7 @@ pub enum DebugSessionStatus {
 }
 
 /// 调试会话实时快照（供 UI 调试控制台/栈/变量窗格读取）。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DebugSessionSnapshot {
     pub data_breakpoints: Vec<DataBreakpoint>,
     pub offline: bool,

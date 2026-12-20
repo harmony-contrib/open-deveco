@@ -21,7 +21,11 @@ pub(super) trait Vault: Send + Sync {
 }
 
 // keyring's fallback on other platforms is an in-memory mock, not secure storage.
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
 mod native {
     pub(super) struct System;
 
@@ -122,11 +126,33 @@ impl Assistant {
         Self::with_vault(path, None)
     }
 
+    /// Use session credentials and HTTP transports only. Ignore imported desktop
+    /// commands even when a profile was copied before this process started.
+    pub fn open_sandboxed(path: PathBuf) -> CoreResult<Self> {
+        let mut assistant = Self::open(path)?;
+        assistant.sandboxed = true;
+        let session = assistant
+            .session
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner());
+        session.settings.mcp_command.clear();
+        session.settings.mcp_args.clear();
+        Ok(assistant)
+    }
+
     /// Native desktop entry point. Never contact the OS store for disabled or keyless profiles.
     pub fn open_with_system_credentials(path: PathBuf) -> CoreResult<Self> {
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "windows",
+            all(target_os = "linux", not(target_env = "ohos"))
+        ))]
         let vault = Some(Arc::new(native::System) as Arc<dyn Vault>);
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "windows",
+            all(target_os = "linux", not(target_env = "ohos"))
+        )))]
         let vault = None;
         Self::with_vault(path, vault)
     }
@@ -157,6 +183,11 @@ impl Assistant {
         mut key: String,
         mut mcp_key: String,
     ) -> CoreResult<()> {
+        if self.sandboxed && (!settings.mcp_command.is_empty() || !settings.mcp_args.is_empty()) {
+            return Err(invalid(
+                "Only HTTP MCP servers are available in the app sandbox",
+            ));
+        }
         settings.endpoint = settings.endpoint.trim().trim_end_matches('/').to_owned();
         settings.model = settings.model.trim().to_owned();
         settings.mcp_endpoint = settings.mcp_endpoint.trim().to_owned();

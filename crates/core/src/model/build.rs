@@ -61,7 +61,7 @@ impl BuildTarget {
 }
 
 /// Lifecycle and output kind are independent so rebuild retains the chosen artifact.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BuildTask {
     #[default]
     Build,
@@ -232,7 +232,7 @@ impl RunConfigurations {
 }
 
 /// 构建产出信息。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BuildArtifact {
     pub target: BuildTarget,
     pub output_path: PathBuf,
@@ -276,7 +276,7 @@ pub struct BuildRequest {
 }
 
 /// 同步或构建流水线执行结果报告。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BuildReport {
     pub task_timings: Vec<crate::BuildTaskTiming>,
     /// The deployed HAP has a fresh ArkTS symbol table for quick fixes.

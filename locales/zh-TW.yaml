@@ -349,6 +349,20 @@ run_config:
   hot_start: "監聽程式碼變更"
   hot_tip: "使用 Debug HAP 建置熱重載修補程式，在建置面板停止。"
 
+companion:
+  example: "http://127.0.0.1:8831"
+  title: "遠端開發節點"
+  guide: "在電腦上執行 open-deveco --companion。輸入 HTTPS 位址或 SSH 通道的本機位址，再輸入一次性配對碼。"
+  trust: "請只與受信任的裝置配對。連線後會同步專案檔案，並可使用節點的終端機、建置工具與已連接裝置。請先檢查專案內的機密資訊。"
+  code: "配對碼"
+  endpoint: "節點位址"
+  connect: "連線並同步"
+  connecting: "正在配對並同步專案…"
+  disconnect: "中斷連線"
+  failed: "連線或同步失敗。請檢查通道、重新啟動節點並使用新的配對碼。"
+  sandbox: "鴻蒙沙箱支援本機編輯和預覽。連線至遠端開發節點後即可使用終端機、建置與偵錯。"
+  desktop: "請在桌面端管理 SDK、執行 Hypium 和 Profiler。配對節點使用其本機 SDK。"
+
 terminal:
   hdc: "HDC Shell"
   session_name: "工作階段名稱"

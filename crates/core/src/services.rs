@@ -1267,8 +1267,21 @@ pub trait SigningProvider: Send + Sync {
     }
 }
 
+/// Session-only pairing. A node owns one disposable workspace on a trusted machine.
+pub trait CompanionService: Send + Sync {
+    /// Pair and synchronize a project on a worker. The key must never be persisted.
+    fn connect(&self, root: &Path, endpoint: &str, key: &str) -> CoreResult<()>;
+    fn disconnect(&self);
+    fn connected_root(&self) -> Option<PathBuf>;
+    fn has_local_terminal(&self) -> bool;
+}
+
 /// 构建与签名流水线抽象接口（由 `crates/build` 实现）。
 pub trait BuildService: Send + Sync {
+    /// Present on hosts that can pair the current project with a build node.
+    fn companion(&self) -> Option<&dyn CompanionService> {
+        None
+    }
     fn hvigor_tasks(
         &self,
         _req: &BuildRequest,

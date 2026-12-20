@@ -101,6 +101,7 @@ pub fn workspace_shell() -> impl IntoElement {
             crate::panels::source::doc_popup,
         ))
         .child(local_history_modal())
+        .child(crate::companion::layer())
         .child(crate::editor::compare::compare_modal())
         .child(crate::windows::evaluate::dialog())
         .child(when(crate::plugins::vcs::workflows::visible, || {
@@ -398,6 +399,13 @@ fn project_menu(room: Memo<f32>) -> impl IntoElement {
             project_menu_entry(
                 store::project_name(),
                 store::current_project_root().display().to_string().into(),
+            )
+        }))
+        .child(when(crate::companion::supported, || {
+            command_menu_action(
+                Some(Lucide::Laptop),
+                "companion.title",
+                crate::companion::show,
             )
         }))
         .child(when(

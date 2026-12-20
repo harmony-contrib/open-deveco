@@ -100,7 +100,9 @@ fn assemble_workspace(
             .config_dir
             .join("assistant.json");
         // Service tests and headless diagnostics must never prompt for system credentials.
-        let assistant = if cfg!(test) || std::env::args_os().any(|arg| arg == "--headless") {
+        let assistant = if cfg!(test)
+            || std::env::args_os().any(|arg| arg == "--headless" || arg == "--companion")
+        {
             open_deveco_ai::Assistant::open(path)
         } else {
             open_deveco_ai::Assistant::open_with_system_credentials(path)
@@ -164,6 +166,23 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--companion")) {
+        let port = match std::env::args_os().nth(2) {
+            Some(value) => value.to_str().and_then(|s| s.parse::<u16>().ok()),
+            None => Some(0),
+        };
+        let Some(port) = port.filter(|_| std::env::args_os().nth(3).is_none()) else {
+            eprintln!("Usage: open-deveco --companion [loopback-port]");
+            return ExitCode::FAILURE;
+        };
+        return match open_deveco_companion::serve(services, port) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("--mcp-stdio")) {
         let Some(root) = args.next() else {
@@ -187,7 +206,7 @@ fn main() -> ExitCode {
         services.log.log_dir().display()
     );
 
-    if std::env::args().any(|arg| arg == "--headless") {
+    if std::env::args().any(|arg| arg == "--headless" || arg == "--companion") {
         return match inspect_shell_state(&services) {
             Ok(state) => {
                 println!("Open-DevEco NSH (GPUI) desktop shell initialized (headless):");
@@ -260,6 +279,9 @@ fn main() -> ExitCode {
 compile_error!(
     "crates/desktop targets Windows, macOS and Linux; add a dedicated host crate for other targets."
 );
+
+#[cfg(test)]
+mod companion_tests;
 
 #[cfg(test)]
 mod tests {

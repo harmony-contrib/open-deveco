@@ -5,6 +5,7 @@
 //! - 桌面端由 `crates/desktop` 通过 `nsh-platform-*` 驱动；未来鸿蒙版可通过 `nsh-platform-harmonyos` 直接复用本 crate。
 
 mod app_menu;
+mod companion;
 mod controls;
 mod editor;
 mod highlighter;

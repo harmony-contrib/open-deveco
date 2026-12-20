@@ -32,6 +32,7 @@ struct Session {
 
 #[derive(Default)]
 pub struct Assistant {
+    sandboxed: bool,
     path: Option<PathBuf>,
     session: RwLock<Session>,
     // Serialize credential transactions without holding the session lock during OS prompts.

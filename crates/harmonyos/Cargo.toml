@@ -11,13 +11,16 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 open-deveco-core = { workspace = true, features = ["ide"] }
 open-deveco-log.workspace = true
+open-deveco-ai.workspace = true
+open-deveco-companion.workspace = true
+open-deveco-plugin.workspace = true
 open-deveco-project.workspace = true
 open-deveco-lsp.workspace = true
 open-deveco-syntax.workspace = true
 open-deveco-preview.workspace = true
 
 [target.'cfg(target_env = "ohos")'.dependencies]
-open-deveco-ui.workspace = true
+open-deveco-ui = { workspace = true, features = ["terminal"] }
 nsh-core.workspace = true
 nsh-platform-harmonyos.workspace = true
 
@@ -25,7 +28,8 @@ nsh-platform-harmonyos.workspace = true
 napi-build-ohos.workspace = true
 
 [dev-dependencies]
-open-deveco-ui.workspace = true
+wat.workspace = true
+open-deveco-ui = { workspace = true, features = ["terminal"] }
 nsh-core.workspace = true
 tempfile.workspace = true
 nsh-engine.workspace = true

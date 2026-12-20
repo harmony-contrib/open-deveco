@@ -10,15 +10,16 @@
 | 配置和日志 | 使用 Ability 的 `filesDir`。项目数据库位于 `open-deveco/projects.db`，日志写入 `open-deveco/logs` |
 | 语法和诊断 | 内置 Tree-sitter 语法高亮，OXC 和 JSON5 检查均在应用内完成。不会启动语言服务器或 Wasm 语法子进程 |
 | 预览 | 应用内解析 ArkUI 结构，不启动桌面 SDK 的预览器 |
-| 桌面工具 | [沙箱适配层](../crates/harmonyos/src/sandbox.rs) 对桌面 SDK 管理、构建、设备桥接、本地终端、调试器和采样等操作返回能力不可用。需要远端能力时可在装配层替换服务 |
+| AI 与插件 | AI 使用沙箱配置和会话密钥。允许 HTTPS 模型服务，不启动 MCP 子进程。Wasm 插件安装在应用私有目录，不授予原生工具执行能力 |
+| 远程工具 | 通过[远程开发节点](module-companion.md)接入 PTY、构建、语言服务、HDC、HiLog 和断点调试。SDK 管理和性能采样仍由桌面宿主提供 |
 
 新建工程默认保存在 `filesDir/OpenDevEcoProjects`。选择“打开项目”后，点击子目录进入，也可以输入绝对路径并按回车。确认目录后加载工程。系统支持选择外部文件夹时，可通过“浏览”请求访问，应用不会申请全盘读写权限。卸载应用前请备份沙箱内的工程。
 
-`open-deveco-ui` 的 `terminal` 特性用于带本地终端的宿主。桌面宿主显式启用，独立构建鸿蒙宿主时关闭。UI 通过 `embedded_app` 挂载到宿主已有的窗口中，二级窗口由 NSH 处理。
+鸿蒙和桌面宿主均启用 `open-deveco-ui` 的 `terminal` 特性。普通沙箱连接节点使用远端终端。具备受控 PTY 权限的宿主可通过 `assemble_with_terminal` 注入本地服务。UI 通过 `embedded_app` 挂载到已有窗口。生成工程申请 `ohos.permission.INTERNET` 以连接模型、插件源和开发节点。
 
 ## 构建 ARM64 动态库
 
-准备 Rust 的 OHOS 标准库、HarmonyOS SDK 的 Native 工具链、[ohpm-rs](module-rs.md) 0.7 或更高版本和 Python 3。将 `OHOS_NDK_HOME` 指向 SDK 中包含 `llvm` 和 `sysroot` 的 `native` 目录。在仓库根目录执行下列命令。
+准备 Rust 的 OHOS 标准库、HarmonyOS SDK 的 Native 工具链、[ohpm-rs](module-rs.md) 0.7 或更高版本和 Python 3。将 `OHOS_NDK_HOME` 指向 SDK 中包含 `llvm` 和 `sysroot` 的 `native` 目录。为终端准备与锁定版本匹配的 ARM64 OHOS `libghostty-vt.a` 和头文件。将 `GHOSTTY_VT_LIB_DIR` 指向库目录，`GHOSTTY_VT_INCLUDE_DIR` 指向头文件目录。仅对交叉编译设置这两个环境变量。在仓库根目录执行下列命令。
 
 ```sh
 rustup target add aarch64-unknown-linux-ohos

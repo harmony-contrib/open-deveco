@@ -264,6 +264,10 @@ pub(crate) fn debug(id: TestId) {
     start(None, vec![id], Mode::Debug)
 }
 fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
+    if crate::companion::supported() {
+        super::set_status_custom(nsh_core::t!("companion.desktop"));
+        return;
+    }
     if super::build_busy() || super::debug_active() {
         return;
     }

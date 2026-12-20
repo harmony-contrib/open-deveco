@@ -242,6 +242,9 @@ pub fn filtered_hilog_entries() -> Vec<HiLogEntry> {
 }
 
 pub fn toggle_hilog() {
+    if !hilog_running() && crate::companion::needs_node() {
+        return;
+    }
     super::hilog::set_running(!hilog_running());
 }
 

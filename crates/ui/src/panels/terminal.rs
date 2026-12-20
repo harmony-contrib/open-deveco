@@ -83,7 +83,11 @@ impl Dock {
 }
 
 pub fn terminal_panel() -> impl IntoElement {
-    dock(app_services().terminal)
+    when(
+        crate::companion::terminal_unavailable,
+        crate::companion::guide,
+    )
+    .otherwise(|| dock(app_services().terminal))
 }
 
 fn dock(service: Arc<dyn TerminalService>) -> impl IntoElement {

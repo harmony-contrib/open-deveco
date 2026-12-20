@@ -205,7 +205,8 @@ ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`�
 1. **跨平台 UI 与桌面宿主（`crates/ui` + `crates/desktop`）**：
    - `crates/ui`：**NSH**（`nsh-core` + `nsh-base` + `nsh-ghostty` `0.10.0`，覆盖工作区停靠面板、独立 OS 工具窗口、多标签/分屏编辑器、Diff 视图与终端）
    - `crates/desktop`：`nsh-platform-gpui`（统一覆盖 Windows / Linux / macOS）
-   - `crates/harmonyos` 使用 `nsh-platform-harmonyos` 和系统分配的应用目录。
+   - `crates/harmonyos` 使用 `nsh-platform-harmonyos` 和系统分配的应用目录，复用 AI、Wasm 和 Ghostty 组件。
+   - [开发节点](docs/module-companion.md)复用工作区的 `ureq`、`serde_json`、`sha2`、`base64` 和 `tempfile`。服务端额外启用 `axum`、`tokio` 和 `getrandom`。
 2. **语言智能（`crates/lsp` + `crates/cj` / `rs` / `cpp`）**：
    - `oxc_parser` / `oxc_formatter` (`OHOS 1526b2c9`) + `json5` 提供第一层离线解析、Lint、格式化与导入补全
    - JSON-RPC 2.0 Stdio Sidecar 按需托管 `arkts-lsp`、`oxk` 与 NDK `clangd`
