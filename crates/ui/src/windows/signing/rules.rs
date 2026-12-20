@@ -129,7 +129,7 @@ fn reveal() {
         close()
     }
     let tab = store::RightPanelTab::Obfuscation;
-    if !store::show_right_panel() || store::active_right_tab() != tab {
+    if !tab.visible() {
         store::select_right_stripe_tab(tab)
     }
 }

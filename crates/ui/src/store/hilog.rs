@@ -144,8 +144,7 @@ pub(super) fn set_running(run: bool) {
                     state().update(|s| {
                         s.hilog_running = run;
                         if run {
-                            s.show_bottom_panel = true;
-                            s.active_bottom_tab = BottomTab::HiLog;
+                            s.open_tool(BottomTab::HiLog);
                             s.status_message = StatusText::Custom(
                                 format!("{}{}", nsh_core::t!("status.hilog_streaming"), target)
                                     .into(),

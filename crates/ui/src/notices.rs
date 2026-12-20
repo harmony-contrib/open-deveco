@@ -18,7 +18,7 @@ fn action(n: &Notice, transient: bool) -> Option<AnyElement> {
             if store::show_ohpm_window() {
                 store::toggle_ohpm_window();
             }
-            if !store::show_bottom_panel() || store::active_bottom_tab() != BottomTab::BuildOutput {
+            if !BottomTab::BuildOutput.visible() {
                 store::select_bottom_stripe_tab(BottomTab::BuildOutput);
             }
         }),

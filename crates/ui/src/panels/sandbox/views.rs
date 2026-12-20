@@ -3,7 +3,7 @@ use crate::{
     controls::{lucide_icon, primary_button, scope_chip, secondary_button, text_field},
     i18n::tr_string,
 };
-use nsh_base::button;
+use nsh_base::{DataTableClasses, DataTableColumn, DataTableRows, button, data_table};
 
 fn basename(path: &str) -> String {
     path.rsplit('/').next().unwrap_or_default().to_owned()
@@ -40,12 +40,10 @@ fn node(
 
 pub(super) fn tree() -> impl IntoElement {
     view()
-        .w(relative(0.35))
-        .min_w(px(128.))
-        .h_full()
+        .size_full()
+        .test_id("sandbox.tree")
+        .min_w(px(0.))
         .flex_col()
-        .border_r_1()
-        .border_color(|| theme().border)
         .child(
             row().px_2().h(px(32.)).child(
                 text(tr("sandbox.databases"))
@@ -359,8 +357,46 @@ fn pager() -> impl IntoElement {
         )
 }
 
+fn table_columns(data: &SandboxQueryResult) -> Vec<DataTableColumn> {
+    data.columns
+        .iter()
+        .enumerate()
+        .map(|(i, label)| {
+            let len = data
+                .rows
+                .iter()
+                .map(|row| row[i].chars().count())
+                .max()
+                .unwrap_or_default()
+                .max(label.chars().count());
+            let mut column = DataTableColumn::default();
+            // SQL joins may return the same label for different columns.
+            column.key = format!("col-{i}").into();
+            column.title = Some(label.clone().into());
+            column.width = Some(px((len as f32 * 8. + 24.).clamp(68., 240.)));
+            column.min_width = Some(px(48.));
+            column
+        })
+        .collect()
+}
+
+fn table_rows(data: &SandboxQueryResult) -> DataTableRows {
+    let mut rows = DataTableRows::new(data.rows.len());
+    for i in 0..data.columns.len() {
+        rows = rows.texts(&format!("col-{i}"), data.rows.iter().map(|row| &row[i]));
+    }
+    rows
+}
+
 fn grid() -> impl IntoElement {
     let content = computed(|| state().with(|s| s.current().result.clone()));
+    let mut classes = DataTableClasses::default();
+    classes.header = Some("bg-muted".into());
+    classes.header_cell = Some("px-1 border-b border-border text-foreground".into());
+    classes.cell = Some("px-1 border-r border-b border-border text-foreground".into());
+    classes.cell_selected = Some("bg-accent".into());
+    classes.header_cell_selected = Some("bg-accent".into());
+    classes.resize_handle = Some("bg-border group-hover:bg-primary group-active:bg-primary".into());
     view()
         .flex_1()
         .w_full()
@@ -368,71 +404,25 @@ fn grid() -> impl IntoElement {
         .flex_col()
         .child(pager())
         .child(
-            scroll()
+            data_table()
                 .flex_1()
                 .w_full()
                 .min_h(px(0.))
-                .child(dynamic(move || {
-                    let data = content.get();
-                    let widths: Vec<_> = data
-                        .columns
-                        .iter()
-                        .enumerate()
-                        .map(|(i, col)| {
-                            let len = data
-                                .rows
-                                .iter()
-                                .map(|r| r[i].chars().count())
-                                .max()
-                                .unwrap_or_default()
-                                .max(col.chars().count());
-                            (len as f32 * 8. + 24.).clamp(68., 240.)
-                        })
-                        .collect();
-                    let mut grid = view().flex_col().w(px(widths.iter().sum::<f32>()));
-                    for (idx, cells) in std::iter::once(&data.columns)
-                        .chain(data.rows.iter())
-                        .enumerate()
-                    {
-                        let mut line = view()
-                            .flex_row()
-                            .h(px(24.))
-                            .border_b_1()
-                            .border_color(|| theme().border)
-                            .bg(move || {
-                                if idx == 0 {
-                                    theme().muted
-                                } else {
-                                    theme().card
-                                }
-                            });
-                        for (v, width) in cells.iter().zip(&widths) {
-                            let value = v.clone();
-                            line = line.child(
-                                button()
-                                    .h_full()
-                                    .w(px(*width))
-                                    .flex_shrink_0()
-                                    .px_1()
-                                    .border_r_1()
-                                    .border_color(|| theme().border)
-                                    .hover(|s| s.bg(|| theme().accent))
-                                    .on_press(move || {
-                                        state().update(|s| s.selected_cell = Some(value.clone()))
-                                    })
-                                    .child(
-                                        text(v.clone())
-                                            .w_full()
-                                            .truncate()
-                                            .text_size(px(12.))
-                                            .text_color(|| theme().foreground),
-                                    ),
-                            );
-                        }
-                        grid = grid.child(line);
-                    }
-                    scroll().horizontal().w_full().child(grid)
-                })),
+                .accessibility_label(tr("sandbox.data"))
+                .classes(classes)
+                .row_height(px(24.))
+                .font_size(px(12.))
+                .resizable_columns(true)
+                .movable_columns(false)
+                .cell_selectable(true)
+                .row_selectable(false)
+                .row_header(Some(false))
+                .columns(move || table_columns(&content.get()))
+                .data(move || table_rows(&content.get()))
+                .selection(|| state().with(|s| Some(s.selected_cell.unwrap_or_default())))
+                .on_selection_change(|selection: &Option<DataTableSelection>| {
+                    state().update(|s| s.selected_cell = *selection);
+                }),
         )
         .child(when(
             || state().with(|s| s.selected_cell.is_some()),
@@ -441,8 +431,11 @@ fn grid() -> impl IntoElement {
                     .px_1()
                     .child(
                         scroll().max_h(px(80.)).flex_1().child(
-                            text(|| state().with(|s| s.selected_cell.clone().unwrap_or_default()))
-                                .text_size(px(12.)),
+                            text(|| {
+                                state().with(|s| s.selected_value().unwrap_or_default().to_owned())
+                            })
+                            .test_id("sandbox.value")
+                            .text_size(px(12.)),
                         ),
                     )
                     .child(icon_button(
@@ -550,8 +543,7 @@ fn prefs() -> impl IntoElement {
 
 pub(super) fn workspace() -> impl IntoElement {
     view()
-        .flex_1()
-        .h_full()
+        .size_full()
         .min_w(px(0.))
         .flex_col()
         .child(tabs())
@@ -563,4 +555,48 @@ pub(super) fn workspace() -> impl IntoElement {
             )
             .otherwise(grid),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_testing::Headless;
+
+    #[component]
+    fn ResultGrid() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        state().update(|s| {
+            s.current_mut().result = Arc::new(SandboxQueryResult {
+                columns: vec!["id".into(), "id".into()],
+                rows: vec![vec!["left".into(), "right".into()]],
+                total: 1,
+            });
+        });
+        view().size_full().flex_col().child(grid())
+    }
+
+    #[test]
+    fn duplicate_sql_columns_resize_and_select_independently() -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ResultGrid,
+        >()))
+        .unwrap();
+        app.wait_for("text:right")?;
+        let divider = "id:resize:col-0";
+        app.wait_for(divider)?;
+        let initial = app.screen().layout(divider)?.unwrap().bounds.origin.x;
+        app.drag(
+            divider,
+            nsh_core::geometry::point(px(40.), px(0.)),
+            Default::default(),
+        )?;
+        assert!(app.screen().layout(divider)?.unwrap().bounds.origin.x > initial);
+        app.press("text:right")?;
+        app.wait_for("id:sandbox.value")?;
+        assert_eq!(app.screen().count("text:right")?, 2);
+        app.press("text:left")?;
+        assert_eq!(app.screen().count("text:left")?, 2);
+        Ok(())
+    }
 }

@@ -27,10 +27,7 @@ struct Overlay {
 }
 
 pub(crate) fn show() {
-    state().update(|s| {
-        s.active_left_tab = LeftToolTab::Git;
-        s.open_left();
-    });
+    state().update(|s| s.open_tool(LeftToolTab::Git));
 }
 
 pub(crate) fn refresh() {
@@ -38,10 +35,7 @@ pub(crate) fn refresh() {
 }
 
 pub(crate) fn show_log() {
-    state().update(|s| {
-        s.active_bottom_tab = BottomTab::Git;
-        s.show_bottom_panel = true;
-    });
+    state().update(|s| s.open_tool(BottomTab::Git));
 }
 
 pub(crate) fn merging() -> bool {
@@ -143,7 +137,7 @@ fn install(next: Roots) {
         crate::projects::local::<Roots>().set(next);
     }
     if changed && selected().is_some() {
-        if show_left_sidebar() && active_left_tab() == LeftToolTab::Git {
+        if LeftToolTab::Git.visible() {
             crate::plugins::vcs::open();
         }
         if crate::plugins::vcs::graph::visible() {

@@ -176,6 +176,23 @@ stripe:
   pin: "固定到工具栏"
   unpin: "从工具栏取消固定"
   reset: "恢复默认"
+  search: "搜索工具窗口"
+  empty: "无匹配的工具窗口"
+  remove: "从侧栏移除"
+  move_to: "移动至"
+  view_mode: "视图模式"
+  right_tools: "右侧工具栏"
+
+dock:
+  left_top: "左上"
+  left_bottom: "左下"
+  bottom_left: "底部左侧"
+  bottom_right: "底部右侧"
+  right_bottom: "右下"
+  right_top: "右上"
+  dock: "停靠"
+  float: "浮动"
+  window: "窗口"
 
 tabs:
   project: "项目"
@@ -1730,6 +1747,7 @@ source:
   export: "导出到 Index.ets"
   stale: "源文件已更改，请重新预览。"
   dirty: "请先保存涉及的文件再应用更改。"
+  include_hierarchy: "C++ 头文件层次结构"
   hierarchy: "层次结构"
   implementation: "转到实现"
   super: "转到父级方法"

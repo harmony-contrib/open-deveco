@@ -328,12 +328,12 @@ mod tests {
         );
         assert!(change(action, Some("mod+x".into())).is_err());
         assert!(change(action, Some("z".into())).is_err());
-        let visible = store::show_left_sidebar();
+        let visible = LeftToolTab::Project.visible();
         view()
             .size_full()
             .flex_col()
             .child(text(move || {
-                format!("Changed {}", store::show_left_sidebar() != visible)
+                format!("Changed {}", LeftToolTab::Project.visible() != visible)
             }))
             .child(
                 button()

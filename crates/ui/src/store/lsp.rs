@@ -143,10 +143,7 @@ fn query_document<T: Send + 'static>(
 
 pub fn trigger_lint() {
     super::inspection::show_current();
-    state().update(|s| {
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Problems;
-    });
+    state().update(|s| s.open_tool(BottomTab::Problems));
     let Some(file) = state().with(|s| {
         s.active_file_index
             .and_then(|idx| s.files.get(idx))
@@ -701,8 +698,7 @@ fn search_locations(pos: TextPosition, lens: Option<&CodeLens>) {
             let count = refs.len();
             s.reference_symbol = symbol.clone().into();
             s.reference_results = refs;
-            s.active_bottom_tab = BottomTab::References;
-            s.show_bottom_panel = true;
+            s.open_tool(BottomTab::References);
             s.status_message = StatusText::Custom(
                 format!(
                     "{}: {count} ({symbol})",

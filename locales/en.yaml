@@ -176,6 +176,23 @@ stripe:
   pin: "Pin to Toolbar"
   unpin: "Unpin from Toolbar"
   reset: "Reset Default"
+  search: "Search tool windows"
+  empty: "No matching tool windows"
+  remove: "Remove from Sidebar"
+  move_to: "Move to"
+  view_mode: "View Mode"
+  right_tools: "Right Sidebar Tools"
+
+dock:
+  left_top: "Left Top"
+  left_bottom: "Left Bottom"
+  bottom_left: "Bottom Left"
+  bottom_right: "Bottom Right"
+  right_bottom: "Right Bottom"
+  right_top: "Right Top"
+  dock: "Dock"
+  float: "Float"
+  window: "Window"
 
 tabs:
   project: "Project"
@@ -1730,6 +1747,7 @@ source:
   export: "Export to Index.ets"
   stale: "The source changed. Preview the refactoring again."
   dirty: "Save affected files before applying file changes."
+  include_hierarchy: "C++ Include Hierarchy"
   hierarchy: "Hierarchy"
   implementation: "Go to Implementation"
   super: "Go to Super Method"

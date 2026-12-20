@@ -44,10 +44,7 @@ pub(crate) fn show_workspace() {
     }
 }
 pub(crate) fn start() {
-    state().update(|s| {
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Problems;
-    });
+    state().update(|s| s.open_tool(BottomTab::Problems));
     report().update(|s| s.workspace = true);
     scan();
 }
@@ -281,10 +278,7 @@ pub(crate) fn prepare_cleanup(selected: Vec<UnusedResource>) {
     if selected.is_empty() {
         return;
     }
-    state().update(|s| {
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Problems;
-    });
+    state().update(|s| s.open_tool(BottomTab::Problems));
     report().update(|s| {
         if !s.cleaning {
             s.pending = selected
@@ -568,11 +562,11 @@ mod tests {
                 state().with(|s| format!("Active {}", s.active_file_index.unwrap()))
             }))
             .child(when(
-                || store::active_bottom_tab() != BottomTab::CodeLinter,
+                || !BottomTab::CodeLinter.visible(),
                 crate::panels::problems_panel,
             ))
             .child(when(
-                || store::active_bottom_tab() == BottomTab::CodeLinter,
+                || BottomTab::CodeLinter.visible(),
                 crate::panels::problems::linter::panel,
             ))
     }

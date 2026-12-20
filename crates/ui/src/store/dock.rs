@@ -1,0 +1,467 @@
+//! A tool keeps its identity when it moves. Its origin determines which
+//! commands operate on it, its slot determines which other tool it replaces.
+use super::editor::CompactPane;
+use super::*;
+use crate::icons::Lucide;
+pub(crate) use open_deveco_core::{DockMode as Mode, DockSlot as Slot};
+use open_deveco_core::{ToolPlacement, WorkspaceDock};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Tool {
+    Left(LeftToolTab),
+    Bottom(BottomTab),
+    Right(RightPanelTab),
+}
+
+macro_rules! dock_tool {
+    ($tab:ty, $variant:ident) => {
+        impl From<$tab> for Tool {
+            fn from(t: $tab) -> Tool {
+                Tool::$variant(t)
+            }
+        }
+        impl $tab {
+            pub(crate) fn visible(self) -> bool {
+                Tool::from(self).visible()
+            }
+        }
+    };
+}
+dock_tool!(LeftToolTab, Left);
+dock_tool!(BottomTab, Bottom);
+dock_tool!(RightPanelTab, Right);
+
+pub(crate) fn tools() -> impl Iterator<Item = Tool> {
+    use BottomTab as B;
+    use RightPanelTab as R;
+    LeftToolTab::ALL
+        .into_iter()
+        .map(Tool::Left)
+        .chain(
+            [
+                B::Reports,
+                B::ApiChange,
+                B::References,
+                B::Tests,
+                B::Todo,
+                B::Inspector,
+                B::Operation,
+                B::Requestor,
+                B::Profiler,
+                B::Debug,
+                B::BuildOutput,
+                B::HiLog,
+                B::Terminal,
+                B::CodeLinter,
+                B::Problems,
+                B::Git,
+            ]
+            .into_iter()
+            .map(Tool::Bottom),
+        )
+        .chain(
+            [
+                R::Notifications,
+                R::Assistant,
+                R::Kits,
+                R::DeviceFiles,
+                R::Database,
+                R::Hvigor,
+                R::Previewer,
+                R::AppAnalyzer,
+                R::Obfuscation,
+                R::Hierarchy,
+                R::IncludeHierarchy,
+                R::ApiReference,
+            ]
+            .into_iter()
+            .map(Tool::Right),
+        )
+        .chain([Tool::Bottom(B::ScreenMirroring)])
+}
+
+fn side(slot: Slot) -> Option<CompactPane> {
+    match slot {
+        Slot::LeftTop | Slot::LeftBottom => Some(CompactPane::Left),
+        Slot::RightTop | Slot::RightBottom => Some(CompactPane::Right),
+        _ => None,
+    }
+}
+
+impl Tool {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Left(t) => t.i18n_key(),
+            Self::Right(t) => t.i18n_key(),
+            Self::Bottom(t) => t.i18n_key(),
+        }
+    }
+    pub(crate) fn icon(self) -> Lucide {
+        match self {
+            Self::Left(t) => t.icon(),
+            Self::Right(t) => t.icon(),
+            Self::Bottom(t) => t.icon(),
+        }
+    }
+    fn home(self) -> Slot {
+        match self {
+            Self::Left(_) => Slot::LeftTop,
+            // File transfers and screen controls can run on the same device together.
+            Self::Right(RightPanelTab::DeviceFiles) => Slot::RightBottom,
+            Self::Right(_) | Self::Bottom(BottomTab::ScreenMirroring) => Slot::RightTop,
+            Self::Bottom(_) => Slot::BottomLeft,
+        }
+    }
+    pub(crate) fn slot(self) -> Slot {
+        state().with(|s| s.dock.slot(self))
+    }
+    pub(crate) fn mode(self) -> Mode {
+        state().with(|s| s.dock.placement(self).mode)
+    }
+    pub(crate) fn visible(self) -> bool {
+        state().with(|s| s.tool_visible(self))
+    }
+    pub(crate) fn in_stripe(self) -> bool {
+        if self == Self::Left(LeftToolTab::Git) && !crate::plugins::vcs::commit_available() {
+            return false;
+        }
+        if self.visible() || stripe_tool_pinned(self.key()) {
+            return true;
+        }
+        if state().with(|s| s.dock.removed.contains(&self)) {
+            return false;
+        }
+        state().with(|s| s.dock.recent.contains(&self))
+            || match self {
+                Self::Bottom(BottomTab::CodeLinter) => inspection::linter::visible(),
+                Self::Bottom(BottomTab::ApiChange) => migration::visible(),
+                Self::Bottom(BottomTab::Reports) => has_report(),
+                _ => false,
+            }
+    }
+    pub(crate) fn toggle(self) {
+        match self {
+            Self::Left(LeftToolTab::Git) => crate::plugins::vcs::toggle(),
+            Self::Bottom(BottomTab::Git) => crate::plugins::vcs::graph::toggle(),
+            _ => toggle(self),
+        }
+    }
+    pub(crate) fn remove(self) {
+        if stripe_tool_pinned(self.key()) {
+            toggle_stripe_pin(self.key());
+        }
+        state().update(|s| {
+            s.hide_tool(self);
+            s.dock.recent.retain(|t| *t != self);
+            if !s.dock.removed.contains(&self) {
+                s.dock.removed.push(self);
+            }
+        })
+    }
+    pub(crate) fn move_to(self, slot: Slot) {
+        state().update(|s| {
+            let p = s.dock.saved.tools.entry(self.key().into()).or_default();
+            p.slot = Some(slot);
+            p.mode = Mode::Dock;
+            s.open_tool(self);
+        })
+    }
+    pub(crate) fn set_mode(self, mode: Mode) {
+        state().update(|s| {
+            s.dock
+                .saved
+                .tools
+                .entry(self.key().into())
+                .or_default()
+                .mode = mode;
+            s.open_tool(self);
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Layout {
+    pub(super) saved: WorkspaceDock,
+    open: Vec<Tool>,
+    recent: Vec<Tool>,
+    removed: Vec<Tool>,
+}
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            saved: Default::default(),
+            open: vec![Tool::Left(LeftToolTab::Project)],
+            recent: vec![],
+            removed: vec![],
+        }
+    }
+}
+
+impl Layout {
+    pub(super) fn clear_temporary(&mut self) {
+        self.removed.clear();
+        self.recent.clear();
+    }
+    pub(super) fn is_open(&self, t: impl Into<Tool>) -> bool {
+        self.open.contains(&t.into())
+    }
+
+    pub(super) fn placement(&self, t: impl Into<Tool>) -> ToolPlacement {
+        self.saved
+            .tools
+            .get(t.into().key())
+            .copied()
+            .unwrap_or_default()
+    }
+    fn slot(&self, t: Tool) -> Slot {
+        self.placement(t).slot.unwrap_or_else(|| t.home())
+    }
+    fn docked(&self, t: Tool) -> Option<Slot> {
+        (self.placement(t).mode == Mode::Dock).then(|| self.slot(t))
+    }
+    fn show(&mut self, t: Tool) {
+        let slot = self.docked(t);
+        let replaced = slot.and_then(|slot| {
+            self.open
+                .iter()
+                .copied()
+                .find(|&other| other != t && self.docked(other) == Some(slot))
+        });
+        self.open
+            .retain(|other| *other != t && Some(*other) != replaced);
+        self.open.push(t);
+    }
+    pub(super) fn snapshot(&self) -> WorkspaceDock {
+        let mut saved = self.saved.clone();
+        saved.open = self.open.iter().map(|t| t.key().to_owned()).collect();
+        saved
+    }
+    pub(super) fn restore(mut saved: WorkspaceDock) -> Self {
+        let ids = std::mem::take(&mut saved.open);
+        for p in saved.tools.values_mut() {
+            let valid = |v: &f32| v.is_finite() && *v > 0.;
+            p.width = p.width.filter(valid);
+            p.height = p.height.filter(valid);
+        }
+        let mut layout = Self {
+            saved,
+            open: vec![],
+            ..Default::default()
+        };
+        for id in ids {
+            if let Some(t) = tools().find(|t| t.key() == id) {
+                layout.show(t);
+            }
+        }
+        layout
+    }
+}
+
+impl IdeState {
+    pub(super) fn tool_visible(&self, t: impl Into<Tool>) -> bool {
+        let t = t.into();
+        self.dock.open.contains(&t)
+            && self
+                .compact_pane
+                .zip(self.dock.docked(t).and_then(side))
+                .is_none_or(|(shown, pane)| shown == pane)
+    }
+    pub(super) fn open_tool(&mut self, t: impl Into<Tool>) {
+        let t = t.into();
+        if let (Some(shown), Some(pane)) =
+            (&mut self.compact_pane, self.dock.docked(t).and_then(side))
+        {
+            *shown = pane;
+        }
+        match t {
+            Tool::Left(t) => self.active_left_tab = t,
+            Tool::Right(t) => self.active_right_tab = t,
+            Tool::Bottom(t) => self.active_bottom_tab = t,
+        }
+        self.maximized_bottom_tab = None;
+        self.dock.removed.retain(|&x| x != t);
+        if !self.dock.recent.contains(&t) {
+            self.dock.recent.push(t);
+        }
+        self.dock.show(t);
+    }
+    fn hide_tool(&mut self, t: Tool) {
+        self.dock.open.retain(|v| *v != t);
+        if let Some(pane) = self.dock.docked(t).and_then(side)
+            && self.compact_pane == Some(pane)
+            && !self
+                .dock
+                .open
+                .iter()
+                .any(|&other| self.dock.docked(other).and_then(side) == Some(pane))
+        {
+            self.compact_pane = Some(CompactPane::Editor);
+        }
+        if self.maximized_bottom_tab.map(Tool::Bottom) == Some(t) {
+            self.maximized_bottom_tab = None;
+        }
+    }
+}
+
+pub(crate) fn at(slot: Slot) -> Option<Tool> {
+    state().with(|s| {
+        s.dock
+            .open
+            .iter()
+            .copied()
+            .find(|&t| s.dock.docked(t) == Some(slot) && s.tool_visible(t))
+    })
+}
+pub(crate) fn pair(slot: Slot) -> (Slot, Slot) {
+    match side(slot) {
+        Some(CompactPane::Left) => (Slot::LeftTop, Slot::LeftBottom),
+        Some(CompactPane::Right) => (Slot::RightTop, Slot::RightBottom),
+        _ => (Slot::BottomLeft, Slot::BottomRight),
+    }
+}
+
+fn leading(slot: Slot) -> Option<Tool> {
+    state().with(|s| {
+        s.dock
+            .open
+            .iter()
+            .rev()
+            .copied()
+            .find(|&t| s.dock.docked(t).is_some_and(|v| side(v) == side(slot)) && s.tool_visible(t))
+    })
+}
+pub(crate) fn size(slot: Slot) -> Option<f32> {
+    let t = leading(slot)?;
+    state().with(|s| {
+        let p = s.dock.placement(t);
+        if side(slot).is_some() {
+            p.width
+        } else {
+            p.height
+        }
+    })
+}
+pub(crate) fn resize(slot: Slot, value: f32) {
+    if let Some(t) = leading(slot)
+        && value > 0.
+        && value.is_finite()
+    {
+        state().update(|s| {
+            let p = s.dock.saved.tools.entry(t.key().into()).or_default();
+            if side(slot).is_some() {
+                p.width = Some(value);
+            } else {
+                p.height = Some(value);
+            }
+        })
+    }
+}
+fn ratio(d: &mut WorkspaceDock, slot: Slot) -> &mut Option<f32> {
+    match side(slot) {
+        Some(CompactPane::Left) => &mut d.left_split,
+        Some(CompactPane::Right) => &mut d.right_split,
+        _ => &mut d.bottom_split,
+    }
+}
+pub(crate) fn split(slot: Slot) -> f32 {
+    state().with(|s| {
+        let d = &s.dock.saved;
+        match side(slot) {
+            Some(CompactPane::Left) => d.left_split,
+            Some(CompactPane::Right) => d.right_split,
+            _ => d.bottom_split,
+        }
+        .filter(|v| (0.0..1.0).contains(v) && *v > 0.)
+        .unwrap_or(0.5)
+    })
+}
+pub(crate) fn set_split(slot: Slot, value: f32) {
+    let (a, b) = pair(slot);
+    if at(a).is_some() && at(b).is_some() && value > 0. && value < 1. {
+        state().update(|s| *ratio(&mut s.dock.saved, slot) = Some(value))
+    }
+}
+
+pub fn show_left_sidebar() -> bool {
+    leading(Slot::LeftTop).is_some()
+}
+pub fn show_right_panel() -> bool {
+    leading(Slot::RightTop).is_some()
+}
+pub fn show_bottom_panel() -> bool {
+    leading(Slot::BottomLeft).is_some()
+}
+
+// A panel's own controls must target that instance even if a different
+// panel has most recently been opened on the same edge.
+pub fn active_left_tab() -> LeftToolTab {
+    match use_context::<Tool>() {
+        Some(Tool::Left(t)) => t,
+        _ => state().with(|s| s.active_left_tab),
+    }
+}
+pub fn active_bottom_tab() -> BottomTab {
+    match use_context::<Tool>() {
+        Some(Tool::Bottom(t)) => t,
+        _ => state().with(|s| s.active_bottom_tab),
+    }
+}
+pub fn active_right_tab() -> RightPanelTab {
+    match use_context::<Tool>() {
+        Some(Tool::Right(t)) => t,
+        _ => state().with(|s| s.active_right_tab),
+    }
+}
+
+fn toggle(t: Tool) {
+    state().update(|s| {
+        if s.tool_visible(t) {
+            s.hide_tool(t)
+        } else {
+            s.open_tool(t)
+        }
+    })
+}
+fn toggle_edge(slot: Slot, last: Tool) {
+    let target = use_context::<Tool>()
+        .or_else(|| leading(slot))
+        .unwrap_or(last);
+    toggle(target)
+}
+pub fn toggle_left_sidebar() {
+    toggle_edge(Slot::LeftTop, Tool::Left(active_left_tab()))
+}
+pub fn toggle_right_panel() {
+    toggle_edge(Slot::RightTop, Tool::Right(active_right_tab()))
+}
+pub fn toggle_bottom_panel() {
+    toggle_edge(Slot::BottomLeft, Tool::Bottom(active_bottom_tab()))
+}
+
+pub(crate) fn bottom_panel_maximized() -> bool {
+    state().with(|s| s.maximized_bottom_tab.is_some_and(|t| s.tool_visible(t)))
+}
+pub(crate) fn toggle_bottom_maximize() {
+    let tab = active_bottom_tab();
+    state().update(|s| {
+        if s.dock
+            .docked(Tool::Bottom(tab))
+            .is_some_and(|slot| side(slot).is_none())
+        {
+            s.maximized_bottom_tab = (s.maximized_bottom_tab != Some(tab)).then_some(tab);
+        }
+    })
+}
+pub fn select_left_stripe_tab(tab: LeftToolTab) {
+    toggle(Tool::Left(tab))
+}
+pub fn select_right_stripe_tab(tab: RightPanelTab) {
+    if tab == RightPanelTab::Inspector {
+        select_bottom_stripe_tab(BottomTab::Inspector)
+    } else {
+        toggle(Tool::Right(tab))
+    }
+}
+pub fn select_bottom_stripe_tab(tab: BottomTab) {
+    toggle(Tool::Bottom(tab))
+}

@@ -76,14 +76,20 @@ fn Harness() -> impl IntoElement {
                 .child(primary_button("Files", super::super::open_files))
                 .child(primary_button("Mirror", super::super::open_mirror)),
         )
-        .child(when(super::super::files_visible, || {
-            view()
-                .w(px(268.))
-                .flex_1()
-                .min_h(px(0.))
-                .child(files_panel())
-        }))
-        .child(when(super::super::mirror_visible, mirror_panel))
+        .child(when(
+            || crate::store::RightPanelTab::DeviceFiles.visible(),
+            || {
+                view()
+                    .w(px(268.))
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(files_panel())
+            },
+        ))
+        .child(when(
+            || crate::store::BottomTab::ScreenMirroring.visible(),
+            mirror_panel,
+        ))
         .child(super::super::device_window())
 }
 

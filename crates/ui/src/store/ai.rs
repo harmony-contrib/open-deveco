@@ -139,10 +139,7 @@ pub(crate) fn prepare(task: Task, diagnostic: Option<Diagnostic>) {
         s.diagnostic = diagnostic;
         s.error.clear();
     });
-    state().update(|s| {
-        s.active_right_tab = RightPanelTab::Assistant;
-        s.show_right_panel = true;
-    });
+    state().update(|s| s.open_tool(RightPanelTab::Assistant));
 }
 
 pub(crate) fn task_key(task: Task) -> &'static str {

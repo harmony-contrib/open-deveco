@@ -13,9 +13,10 @@ use crate::{
     services::app_services,
     store,
 };
-use nsh_base::{button, theme};
+use nsh_base::{button, resizable_panel, resizable_panel_group, theme};
 use nsh_core::{
     file_dialog::{FileFilter, OpenDialog},
+    geometry::Axis,
     prelude::*,
 };
 use open_deveco_core::{
@@ -542,75 +543,68 @@ fn assistant() -> impl IntoElement {
     guide
 }
 
-fn sidebar() -> impl IntoElement {
-    let help = signal(false);
-    let mut tabs = view().w_full().flex_row().items_center().gap_3();
-    for (open, key) in [
-        (false, "panels.profiler_session"),
-        (true, "panels.profiler_assistant"),
-    ] {
-        let active = move || help.get() == open;
-        tabs = tabs.child(
-            button()
-                .selected(active)
-                .on_press(move || help.set(open))
-                .h(px(26.))
-                .px_1p5()
-                .rounded(px(4.))
-                .items_center()
-                .justify_center()
-                .hover(|s| s.bg(|| theme().accent))
-                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                .border_b(px(2.))
-                .border_color(move || if active() { theme().ring } else { theme().card })
-                .child(text(tr(key)).text_size(px(13.)).text_color(move || {
-                    if active() {
-                        theme().ring
-                    } else {
-                        theme().foreground
-                    }
-                })),
-        );
-    }
+fn sidebar(help: Signal<bool>) -> impl IntoElement {
     view()
         .test_id("profiler-session")
-        .w(px(304.))
-        .min_w(px(0.))
-        .px_2()
-        .flex_col()
-        .gap_2()
-        .border_r_1()
-        .border_color(|| theme().border)
-        .child(tabs.child(when(
-            || state().with(|s| s.target.is_some()),
-            || version_badge(tr("panels.profiler_recording")),
-        )))
-        .child(when(move || help.get(), assistant).otherwise(session))
-}
-
-pub(super) fn body() -> impl IntoElement {
-    let _timer = set_interval(Duration::from_secs(1), update_live);
-    view()
         .w_full()
         .min_w(px(0.))
-        .flex_row()
-        .flex_wrap()
+        .p_2()
+        .flex_col()
         .gap_2()
-        .child(sidebar())
+        .child(when(
+            || state().with(|s| s.target.is_some()),
+            || version_badge(tr("panels.profiler_recording")),
+        ))
+        .child(when(move || help.get(), assistant).otherwise(session))
+        .child(crate::panels::quality::graphics_button())
+}
+
+pub(super) fn body(help: Signal<bool>) -> impl IntoElement {
+    let _timer = set_interval(Duration::from_secs(1), update_live);
+    let results = view()
+        .test_id("profiler-report")
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .p_2()
+        .gap_2()
+        .child(scenes())
+        .child(when(
+            || state().with(|s| s.error.is_some()),
+            || error_banner(|| state().with(|s| s.error.clone().unwrap_or_default())),
+        ))
+        .child(when(|| profiler_kind() == Kind::Network, requests::body))
+        .child(report());
+    // A tall side dock has room to stack the session above the report.
+    let stacked = signal(false);
+    view()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .on_layout(move |frame: &Bounds<Points>| {
+            stacked.set(frame.size.width < px(460.) && frame.size.height >= px(360.));
+        })
         .child(
-            view()
-                .test_id("profiler-report")
-                .flex_1()
-                .min_w(px(254.))
-                .flex_col()
-                .gap_2()
-                .child(scenes())
-                .child(when(
-                    || state().with(|s| s.error.is_some()),
-                    || error_banner(|| state().with(|s| s.error.clone().unwrap_or_default())),
-                ))
-                .child(when(|| profiler_kind() == Kind::Network, requests::body))
-                .child(report()),
+            resizable_panel_group()
+                .axis(move || {
+                    if stacked.get() {
+                        Axis::Vertical
+                    } else {
+                        Axis::Horizontal
+                    }
+                })
+                .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                .child(
+                    resizable_panel()
+                        .size(move || Some(if stacked.get() { px(205.) } else { px(304.) }))
+                        .min_size(move || if stacked.get() { px(108.) } else { px(186.) })
+                        .child(scroll().size_full().child(sidebar(help))),
+                )
+                .child(
+                    resizable_panel()
+                        .min_size(move || if stacked.get() { px(124.) } else { px(216.) })
+                        .child(scroll().size_full().child(results)),
+                ),
         )
 }
 

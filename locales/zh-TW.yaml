@@ -176,6 +176,23 @@ stripe:
   pin: "釘選至工具列"
   unpin: "從工具列取消釘選"
   reset: "重設為預設"
+  search: "搜尋工具視窗"
+  empty: "沒有符合的工具視窗"
+  remove: "從側邊欄移除"
+  move_to: "移至"
+  view_mode: "檢視模式"
+  right_tools: "右側工具列"
+
+dock:
+  left_top: "左上"
+  left_bottom: "左下"
+  bottom_left: "底部左側"
+  bottom_right: "底部右側"
+  right_bottom: "右下"
+  right_top: "右上"
+  dock: "停駐"
+  float: "浮動"
+  window: "視窗"
 
 tabs:
   project: "專案"
@@ -1730,6 +1747,7 @@ source:
   export: "匯出至 Index.ets"
   stale: "原始檔已變更，請重新預覽。"
   dirty: "請先儲存涉及的檔案再套用變更。"
+  include_hierarchy: "C++ 標頭檔階層"
   hierarchy: "階層"
   implementation: "移至實作"
   super: "移至父層方法"

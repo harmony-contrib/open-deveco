@@ -237,10 +237,7 @@ pub fn set_device_window_open(open: bool) {
 }
 
 pub fn focus_hilog_panel() {
-    state().update(|s| {
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::HiLog;
-    });
+    state().update(|s| s.open_tool(BottomTab::HiLog));
 }
 
 #[cfg(test)]

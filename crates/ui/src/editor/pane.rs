@@ -277,7 +277,7 @@ pub fn editor_pane() -> impl IntoElement {
                                     && a.0 > 0.
                                     && b.0 > 0.
                                 {
-                                    store::session::resized(|s| s.split = Some(a.0 / (a.0 + b.0)));
+                                    store::session::set_split_ratio(a.0 / (a.0 + b.0));
                                 }
                             })
                             .axis(move || {
@@ -294,7 +294,7 @@ pub fn editor_pane() -> impl IntoElement {
                                 resizable_panel()
                                     .size(move || {
                                         let direction = store::split_mode()?;
-                                        let ratio = store::session::sizes().split?;
+                                        let ratio = store::session::split_ratio()?;
                                         let total = if direction == SplitDirection::Right {
                                             extent.get().0
                                         } else {

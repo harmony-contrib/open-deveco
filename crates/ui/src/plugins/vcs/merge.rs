@@ -460,10 +460,8 @@ fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
             .text_size(px(12.))
             .text_color(|| theme().muted_foreground),
         );
-    let mut body = view().flex_1().min_h(px(0.)).w_full().flex_row();
-    for id in 0..3 {
-        body = body.child(pane(doc.clone(), id, refs, lang.into()));
-    }
+    let body =
+        crate::controls::merge::panes((0..3).map(|id| pane(doc.clone(), id, refs, lang.into())));
     let all = |side: FileSide| {
         let source = doc.clone();
         let file = path.clone();

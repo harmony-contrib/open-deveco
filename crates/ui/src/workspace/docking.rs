@@ -1,0 +1,527 @@
+//! Each slot owns one mounted tool. The active tool in another slot must
+//! never replace this tool's header, focus, or local controls.
+use super::*;
+use crate::store::dock::{self, Mode, Slot, Tool};
+use nsh_core::desktop::WindowKind;
+
+/// An open tool stays selected when another pane has keyboard focus.
+fn tool_focus() -> (ElementRef, Signal<bool>) {
+    let panel = element_ref();
+    let focused = signal(false);
+    panel.on_focus_in(move || focused.set(true));
+    panel.on_focus_out(move || focused.set(false));
+    (panel, focused)
+}
+
+fn auxiliary_tools() -> View {
+    view()
+        .w_full()
+        .h_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .flex_col()
+        .bg(move || theme().card)
+        .child(
+            view()
+                .h(px(40.0))
+                .flex_shrink_0()
+                .bg(|| theme().sidebar)
+                .px_3()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .border_b_1()
+                .border_color(move || theme().border)
+                .child(
+                    tool_title(
+                        || store::active_right_tab().icon(),
+                        || store::active_right_tab().label(),
+                    )
+                    .flex_1(),
+                )
+                .child(icon_button(
+                    Lucide::Minus,
+                    tr("explorer.hide_right_panel"),
+                    || false,
+                    store::toggle_right_panel,
+                )),
+        )
+        .child(
+            when(
+                || store::active_right_tab() == RightPanelTab::Obfuscation,
+                crate::windows::signing::rules_panel,
+            )
+            .otherwise(|| {
+                scroll().flex_1().w_full().min_h(px(0.0)).child(
+                    view()
+                        .w_full()
+                        .p_3()
+                        .flex_col()
+                        .child(when(
+                            || store::active_right_tab() == RightPanelTab::AppAnalyzer,
+                            crate::panels::quality::body,
+                        ))
+                        .child(when(
+                            || store::active_right_tab() == RightPanelTab::Hierarchy,
+                            crate::panels::source::hierarchy,
+                        ))
+                        .child(when(
+                            || store::active_right_tab() == RightPanelTab::ApiReference,
+                            crate::panels::source::api,
+                        )),
+                )
+            }),
+        )
+}
+
+fn panel(tool: Tool) -> AnyElement {
+    use BottomTab as B;
+    use RightPanelTab as R;
+    // Called in a fresh reactive owner for each mounted panel.
+    provide_context(tool);
+    match tool {
+        Tool::Left(_) => left_explorer_panel().into_element(),
+        Tool::Bottom(t) => match t {
+            B::BuildOutput => logs_panel().into_element(),
+            B::ApiChange => crate::panels::migration::panel().into_element(),
+            B::Problems => problems_panel().into_element(),
+            B::CodeLinter => crate::panels::problems::linter::panel().into_element(),
+            B::ScreenMirroring => crate::windows::device::mirror_panel().into_element(),
+            B::HiLog => hilog_panel().into_element(),
+            B::Inspector => inspector_body().into_element(),
+            B::Profiler => profiler_panel().into_element(),
+            B::Operation => crate::panels::cloud::analyzer().into_element(),
+            B::Requestor => crate::panels::cloud::requestor().into_element(),
+            B::Debug => debug_panel().into_element(),
+            B::Todo => crate::panels::todo::todo_panel().into_element(),
+            B::Tests => crate::panels::testing::panel().into_element(),
+            B::Terminal => terminal_panel().into_element(),
+            B::Git => crate::plugins::vcs::graph::panel().into_element(),
+            B::References => references_panel().into_element(),
+            B::Reports => store::report_panel().into_element(),
+        },
+        Tool::Right(t) => match t {
+            R::Previewer => previewer_body().into_element(),
+            R::DeviceFiles => crate::windows::device::files_panel().into_element(),
+            R::Database => crate::panels::sandbox::panel().into_element(),
+            R::Assistant => crate::panels::assistant::panel().into_element(),
+            R::IncludeHierarchy => crate::panels::cpp::panel().into_element(),
+            R::Notifications => crate::notices::timeline().into_element(),
+            R::Hvigor => crate::panels::hvigor::panel().into_element(),
+            R::Kits => crate::panels::kit::panel().into_element(),
+            R::Inspector => inspector_body().into_element(),
+            R::Obfuscation | R::AppAnalyzer | R::Hierarchy | R::ApiReference => {
+                auxiliary_tools().into_element()
+            }
+        },
+    }
+}
+
+fn slot_content(slot: Slot, focus: ElementRef) -> View {
+    let current = computed(move || dock::at(slot));
+    let terminal = Tool::Bottom(BottomTab::Terminal);
+    view()
+        .size_full()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .flex_col()
+        .test_id(&format!("dock.{slot:?}"))
+        .element_ref(&focus)
+        .bg(|| theme().card)
+        .child(dynamic(move || match current.get() {
+            Some(t) if t != terminal => untracked(|| panel(t)),
+            _ => view().hidden().into_element(),
+        }))
+        // Keep Ghostty's session and scrollback mounted across tab switches.
+        .child(when(
+            move || terminal.slot() == slot && terminal.mode() == Mode::Dock,
+            move || panel(terminal),
+        ))
+}
+
+fn edge(first: Slot, focus: [ElementRef; 6]) -> View {
+    let (a, b) = dock::pair(first);
+    let horizontal = first == Slot::BottomLeft;
+    let group = if horizontal {
+        h_resizable()
+    } else {
+        v_resizable()
+    };
+    let length = signal(0.);
+    let both = move || dock::at(a).is_some() && dock::at(b).is_some();
+    let min = move || px((length.get() * 0.4_f32).min(if horizontal { 180. } else { 100. }));
+    view()
+        .size_full()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            length.set(if horizontal {
+                bounds.size.width.0
+            } else {
+                bounds.size.height.0
+            })
+        })
+        .child(
+            group
+                .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                .child(
+                    resizable_panel()
+                        .visible(move || dock::at(a).is_some())
+                        .min_size(min)
+                        .size(move || both().then(|| px(length.get() * dock::split(a))))
+                        .on_resize(move |v: &Points| {
+                            let span = length.get_untracked();
+                            if span > 0. {
+                                dock::set_split(a, v.0 / span);
+                            }
+                        })
+                        .child(slot_content(a, focus[a as usize])),
+                )
+                .child(
+                    resizable_panel()
+                        .visible(move || dock::at(b).is_some())
+                        .min_size(min)
+                        .child(slot_content(b, focus[b as usize])),
+                ),
+        )
+}
+
+fn main_row(focus: [ElementRef; 6]) -> View {
+    use Slot::{LeftTop, RightTop};
+    let width = signal(900_f32);
+    let single = move || width.get() < 500.;
+    let limit = move |left: bool| {
+        let w = width.get();
+        let other = if left {
+            store::show_right_panel()
+        } else {
+            store::show_left_sidebar()
+        };
+        let reserve = if single() {
+            0.
+        } else if other {
+            480.
+        } else {
+            260.
+        };
+        px((w - reserve).max(0.))
+    };
+    let side_panel = move |slot: Slot, left: bool| {
+        let id = if left {
+            "workspace-left"
+        } else {
+            "workspace-right"
+        };
+        resizable_panel()
+            .fixed(true)
+            .visible(move || {
+                if left {
+                    store::show_left_sidebar()
+                } else {
+                    store::show_right_panel()
+                }
+            })
+            .size(move || {
+                px(dock::size(slot).unwrap_or_else(|| match dock::at(slot) {
+                    Some(Tool::Right(RightPanelTab::Database)) => 510.,
+                    Some(Tool::Right(RightPanelTab::Kits)) => 464.,
+                    Some(Tool::Right(RightPanelTab::Assistant | RightPanelTab::AppAnalyzer)) => {
+                        440.
+                    }
+                    _ => (width.get() * 0.35).clamp(if left { 252. } else { 268. }, 462.),
+                }))
+            })
+            .min_size(move || {
+                px(if single() {
+                    width.get()
+                } else if left {
+                    210.
+                } else {
+                    220.
+                })
+            })
+            .max_size(move || Some(limit(left)))
+            .on_resize(move |v: &Points| {
+                if width.get_untracked() >= 710. {
+                    dock::resize(slot, v.0);
+                }
+            })
+            .child(edge(slot, focus).test_id(id))
+    };
+    view()
+        .size_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let w = bounds.size.width.0;
+            if w > 0. {
+                width.set(w);
+                store::compact_workspace(w < 710.);
+            }
+        })
+        .child(
+            h_resizable()
+                .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                .child(side_panel(LeftTop, true))
+                .child(
+                    resizable_panel()
+                        .visible(move || {
+                            !single() || !(store::show_left_sidebar() || store::show_right_panel())
+                        })
+                        .min_size(move || px(width.get().min(260.)))
+                        .child(
+                            when(crate::plugins::vcs::has_detail, crate::plugins::vcs::detail)
+                                .otherwise(editor_pane),
+                        ),
+                )
+                .child(side_panel(RightTop, false)),
+        )
+}
+
+fn detached(t: Tool, mode: Mode) -> impl IntoElement {
+    let kind = if mode == Mode::Float {
+        WindowKind::Panel
+    } else {
+        WindowKind::Normal
+    };
+    crate::windows::tool_window(
+        t.key(),
+        kind,
+        (820., 560.),
+        crate::i18n::tr_string(t.key()),
+        move || t.visible() && t.mode() == mode,
+        move |open| {
+            if !open && t.mode() == mode && t.visible() {
+                t.set_mode(Mode::Dock);
+            }
+        },
+        move || {
+            view()
+                .size_full()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .flex_col()
+                .bg(|| theme().card)
+                .child(
+                    crate::controls::viewport::title_bar(34.)
+                        .bg(|| theme().sidebar)
+                        .child(tool_title(t.icon(), tr(t.key())).flex_1())
+                        .child(icon_button(
+                            Lucide::PanelBottom,
+                            tr("dock.dock"),
+                            || false,
+                            move || t.set_mode(Mode::Dock),
+                        )),
+                )
+                .child(view().flex_1().w_full().min_h(px(0.)).child(panel(t)))
+        },
+    )
+}
+
+pub(super) fn work_area() -> impl IntoElement {
+    let tracking: [_; 6] = std::array::from_fn(|_| tool_focus());
+    let refs = tracking.map(|p| p.0);
+    let focus = tracking.map(|p| p.1);
+    let height = signal(px(660.));
+    let stripe = move |left| {
+        scroll().w(px(40.)).flex_shrink_0().h_full().child(
+            view()
+                .w_full()
+                .min_h(move || height.get())
+                .child(stripes::stripe(left, focus)),
+        )
+    };
+    let bottom = Slot::BottomLeft;
+    view()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .flex_row()
+        .on_layout(move |b: &Bounds<Points>| height.set(b.size.height))
+        .child(stripe(true))
+        .child(
+            view().flex_1().h_full().min_w(px(0.)).child(
+                v_resizable()
+                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                    .child(
+                        resizable_panel()
+                            .visible(|| !store::bottom_panel_maximized())
+                            .min_size(move || px((height.get().0 * 0.46).min(165.)))
+                            .child(main_row(refs)),
+                    )
+                    .child(
+                        resizable_panel()
+                            .fixed(|| !store::bottom_panel_maximized())
+                            .visible(store::show_bottom_panel)
+                            .size(move || {
+                                px(dock::size(bottom)
+                                    .unwrap_or_else(|| (height.get().0 * 0.36).clamp(180., 340.)))
+                            })
+                            .on_resize(move |v: &Points| {
+                                if !store::bottom_panel_maximized() {
+                                    dock::resize(bottom, v.0);
+                                }
+                            })
+                            .min_size(move || px((height.get().0 * 0.45).min(140.)))
+                            .child(edge(bottom, refs).test_id("workspace-dock")),
+                    ),
+            ),
+        )
+        .child(stripe(false))
+        .children(dock::tools().map(|t| {
+            let mode = computed(move || t.mode());
+            dynamic(move || match mode.get() {
+                Mode::Dock => view().hidden().into_element(),
+                m => untracked(|| detached(t, m).into_element()),
+            })
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_core::geometry::point;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Size};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn Harness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        workspace_shell()
+    }
+
+    fn workspace() -> Headless {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        Headless::start(config).unwrap()
+    }
+
+    // Find the divider by the panel edge. A panel may also have its own
+    // splitters, and their accessibility order varies with the active tool.
+    fn drag_divider(app: &mut Headless, x: Points, delta: f32) -> Result<(), String> {
+        let screen = app.screen();
+        for index in 0..screen.count("role:adjustable")? {
+            let selector = format!("role:adjustable >> nth={index}");
+            let Some(handle) = screen.layout(&selector)? else {
+                continue;
+            };
+            let b = handle.bounds;
+            if b.size.width < px(20.) && (b.origin.x.0 + b.size.width.0 / 2. - x.0).abs() < 6. {
+                return app.drag(&selector, point(px(delta), px(0.)), Default::default());
+            }
+        }
+        Err(format!("Missing vertical divider at {x:?}"))
+    }
+
+    #[test]
+    fn wide_previewer_keeps_its_width_after_switching_tools() -> Result<(), String> {
+        let mut app = workspace();
+        app.wait_for("id:stripe.more")?;
+        app.set_viewport(Size::new(px(1920.), px(1000.)))?;
+        app.press("预览器")?;
+        app.wait_for("刷新预览")?;
+        let bounds = |app: &Headless| {
+            app.screen()
+                .layout("id:dock.RightTop")
+                .map(|v| v.unwrap().bounds)
+        };
+        let before = bounds(&app)?;
+        drag_divider(&mut app, before.origin.x, -220.)?;
+        let wide = bounds(&app)?.size.width;
+        assert!(
+            wide > px(560.) && wide > before.size.width,
+            "before {before:?}, now {wide:?}"
+        );
+        app.press("id:stripe.tool.hvigor.title >> Hvigor")?;
+        assert!(bounds(&app)?.size.width < wide);
+        app.press("预览器")?;
+        app.wait_for("刷新预览")?;
+        assert_eq!(bounds(&app)?.size.width, wide);
+        Ok(())
+    }
+
+    #[test]
+    fn debug_and_hilog_can_be_opened_and_closed_independently() -> Result<(), String> {
+        let mut app = workspace();
+        app.wait_for("id:stripe.more")?;
+        let debug = "id:stripe.tool.tabs.debug >> 调试";
+        let hilog = "id:stripe.tool.tabs.hilog >> HiLog";
+        app.press(debug)?;
+        app.right_click(hilog)?;
+        app.press("移动至")?;
+        app.press("底部右侧")?;
+        app.wait_for("id:hilog.query")?;
+        app.wait_for("id:debugger.view")?;
+        let left = app.screen().layout("id:dock.BottomLeft")?.unwrap().bounds;
+        let right = app.screen().layout("id:dock.BottomRight")?.unwrap().bounds;
+        assert!(left.size.width.0 > 500. && right.size.width.0 > 500.);
+        assert!(left.origin.x + left.size.width <= right.origin.x);
+        let actions = app.screen().layout("id:debugger.view")?.unwrap();
+        let evaluation = app.screen().layout("id:debugger.evaluate")?.unwrap();
+        assert!(!actions.clipped && !evaluation.clipped);
+        assert!(actions.bounds.bottom() <= evaluation.bounds.top());
+        drag_divider(&mut app, right.origin.x, 65.)?;
+        let adjusted = app
+            .screen()
+            .layout("id:dock.BottomLeft")?
+            .unwrap()
+            .bounds
+            .size
+            .width;
+        assert!(adjusted > left.size.width);
+        app.press(debug)?;
+        app.wait_for_gone("id:debugger.view", Duration::from_secs(1))?;
+        assert!(
+            app.screen()
+                .layout("id:dock.BottomRight")?
+                .unwrap()
+                .bounds
+                .size
+                .width
+                .0
+                > 1050.
+        );
+        app.press(debug)?;
+        assert!(
+            (app.screen()
+                .layout("id:dock.BottomLeft")?
+                .unwrap()
+                .bounds
+                .size
+                .width
+                .0
+                - adjusted.0)
+                .abs()
+                <= 1.
+        );
+        app.press(hilog)?;
+        app.wait_for_gone("id:hilog.query", Duration::from_secs(1))?;
+        app.wait_for("id:debugger.view")
+    }
+
+    #[test]
+    fn independent_previewer_returns_to_its_slot_on_dock_or_native_close() -> Result<(), String> {
+        let mut app = workspace();
+        app.wait_for("id:stripe.more")?;
+        for (mode, close) in [("浮动", false), ("窗口", true)] {
+            app.right_click("预览器")?;
+            app.press("视图模式")?;
+            app.press(mode)?;
+            app.wait_for("刷新预览")?;
+            assert!(app.window_ids()?.iter().any(|id| id == "tabs.previewer"));
+            if close {
+                app.press_window_close("tabs.previewer")?;
+            } else {
+                app.press("停靠")?;
+            }
+            app.wait_for("刷新预览")?;
+            app.wait_for("id:dock.RightTop")?;
+            assert_eq!(app.window_ids()?, ["main"]);
+        }
+        Ok(())
+    }
+}

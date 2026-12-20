@@ -110,8 +110,8 @@ pub(crate) fn commit_available() -> bool {
 }
 
 pub(crate) fn toggle() {
-    if store::show_left_sidebar() && store::active_left_tab() == store::LeftToolTab::Git {
-        store::toggle_left_sidebar();
+    if store::LeftToolTab::Git.visible() {
+        store::select_left_stripe_tab(store::LeftToolTab::Git);
     } else {
         open();
     }
@@ -534,8 +534,7 @@ pub(crate) fn file_actions(action: &ToolAction, change: &VcsChange) -> AnyElemen
 }
 
 pub(crate) fn has_detail() -> bool {
-    store::show_left_sidebar()
-        && store::active_left_tab() == store::LeftToolTab::Git
+    store::LeftToolTab::Git.visible()
         && crate::projects::local::<Window>().with(|w| {
             current(w)
                 && matches!(

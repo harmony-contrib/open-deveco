@@ -28,7 +28,7 @@
 | [../crates/ui/src/store/](../crates/ui/src/store/mod.rs) | 按工程窗口隔离的 `IdeState` 响应式信号仓库，按域拆分为 `project` / `editor` / `build` / `device` / `debug` / `lsp` / `ohpm` / `terminal` / `settings`（含搜索页签、Git 分支、光标位置、预览版本、本地历史保存、OHPM 分作用域与私服地址持久化），由 `mod.rs` 统一 `pub use` 导出 |
 | [../crates/ui/src/services.rs](../crates/ui/src/services.rs) | `set_app_services` / `app_services` 注入点、`WorkspaceShellState` 与无头默认 `FallbackStub` |
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、新建/打开/克隆工程入口、最近项目搜索与移除、语言与日志等级卡片） |
-| [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | 三栏工作区（单行菜单与运行工具栏、Git 分支、左右工具条、全宽停靠区、底部路径和状态信息） |
+| [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | 三栏工作区（单行菜单与运行工具栏、Git 分支、左右工具条、多区域停靠布局、底部路径和状态信息） |
 | [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`） |
 | [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰）与标签右键菜单（`tab_menu.rs`） |
 | [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 工作区交互（`entry.rs` 管理工程树行内编辑与删除确认，`lsp.rs` 管理光标旁的重命名、代码动作、签名帮助与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
@@ -170,7 +170,13 @@
 
 首次打开工程时预览器默认收起。点击右侧的预览器图标或使用「工具」菜单可打开预览器。[预览器](module-preview.md) 的工具栏可切换预览目标、设备形态、源码选取与缩放。通过「配置」管理并排设备。各视口独立接收输入与设备设置，底部 PreviewerLog 按视口编号显示输出。收起时结束 SDK 会话。
 
-左右两侧的工具条贯穿工作区。左侧上方默认仅固定 `Project`、`Commit`、`Structure`，底部默认仅固定高频诊断/构建/调试/终端面板；通过左侧 `…`（「更多工具窗口」）弹层或工具栏按钮右键菜单可打开任意工具窗口、自定义固定/取消固定条目并恢复默认布局（由 `IdePreferences::pinned_stripe_tools` 持久化）。双击工具窗口标题栏空白处可最大化及恢复，再次点击当前入口或按标题栏的减号可收起面板，深浅两种选中底色区分获得焦点和仍保持展开的工具窗口。工作区通过 `floating_context_menu_layer` 承接代码编辑区、行号栏、文件树空白区、构建与日志面板及各列表视图的窗口内右键菜单；欢迎页最近项目列表保留 `with_context_menu` 右键菜单。
+[工具条](../crates/ui/src/workspace/stripes.rs)贯穿工作区两侧。左上方默认固定项目、提交和结构，左下方放置构建、调试、终端等常用工具。点击「更多工具窗口」可按名称搜索，按方向键选择，按 Enter 打开。打开过的工具保留临时入口，固定后可跨会话保留。右键图标可从侧栏移除工具、移动位置、切换视图模式或恢复默认固定项。引用、层次结构、检查与报告等低频工具按需出现。C++ 包含层次结构与 ArkTS 调用或类型层次结构各自保存结果。
+
+[停靠布局](../crates/ui/src/workspace/docking.rs)提供左上、左下、底部左侧、底部右侧、右下和右上六个位置。同一位置只展开一个工具。要并排查看 Debug 和 HiLog，可将 HiLog 移到底部右侧，再打开 Debug。拖动分隔线调整比例，收起其中一个时另一个独占该区域。右侧工具宽度受工作区剩余空间约束。浮动和窗口模式均可独立调整大小，关闭独立窗口或点击「停靠」可回到原位置。工作区会话记录固定项、打开的工具、位置、模式、各工具尺寸和分栏比例。
+
+Profiler 的故障日志使用独立页签。Profiler、代码检查、故障日志、数据库、云运维、云请求、Kit 助手、三栏合并和断点窗口可拖动内部分隔线。数据库结果表可单独调整列宽。
+
+工作区通过 `floating_context_menu_layer` 承接代码编辑区、行号栏、文件树空白区、构建与日志面板及各列表视图的窗口内右键菜单；欢迎页最近项目列表保留 `with_context_menu` 右键菜单。
 
 - `Alt+F12` 切换终端。加号打开本地会话，旁边的下拉按钮可选择 Shell、连接选中的设备或打开终端设置。双击标签修改名称，按 Enter 确认，按 Esc 取消。
 - 从标签或窗格的右键菜单选择向右或向下拆分。拖动分隔线调整尺寸。工具栏中的查找和清空作用于当前窗格。终端获得焦点时按 `Ctrl+W` 关闭该窗格，关闭最后一个会话后面板自动收起。
@@ -310,7 +316,7 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 ## 设备管理与 HiLog
 
-设备管理窗口提供在线设备、模拟器和应用管理。在线设备页可无线连接、断开、开启无线调试与重启 HDC。点击右侧工具栏的「设备文件浏览器」或左侧下部的「屏幕镜像」可开合相应面板，也可从「视图」的工具窗口列表或「工具」菜单打开。两个面板可同时使用，与应用管理共享当前设备。打开镜像面板后需手动开始投屏。切换设备或隐藏镜像面板会停止投屏和录制。
+设备管理窗口提供在线设备、模拟器和应用管理。在线设备页可无线连接、断开、开启无线调试与重启 HDC。点击右侧工具栏的「设备文件浏览器」或「屏幕镜像」可开合相应面板，也可从「视图」的工具窗口列表或「工具」菜单打开。两个面板默认分处右下与右上，可同时使用，并与应用管理共享当前设备。打开镜像面板后需手动开始投屏。切换设备或隐藏镜像面板会停止投屏和录制。
 
 - 文件浏览器支持输入绝对路径、普通视图与沙箱视图。点击目录展开，双击文件预览。右键可同步目录、复制路径、新建目录、上传、另存为或删除。
 - 应用管理支持按包名搜索。强停、清除缓存、清除数据与卸载均需确认。投屏时可点击、拖动、返回和回到主屏幕，也可保存截图或录制 GIF。

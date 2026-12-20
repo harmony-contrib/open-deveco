@@ -26,12 +26,6 @@ pub(crate) fn open_files() {
 pub(crate) fn open_mirror() {
     store::select_bottom_stripe_tab(store::BottomTab::ScreenMirroring);
 }
-pub(crate) fn files_visible() -> bool {
-    store::show_right_panel() && store::active_right_tab() == store::RightPanelTab::DeviceFiles
-}
-pub(crate) fn mirror_visible() -> bool {
-    store::show_bottom_panel() && store::active_bottom_tab() == store::BottomTab::ScreenMirroring
-}
 pub(crate) fn files_panel() -> impl IntoElement {
     tools::files_panel()
 }

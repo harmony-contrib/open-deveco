@@ -87,11 +87,7 @@ pub(super) fn reset() {
 }
 
 fn show() {
-    state().update(|s| {
-        s.active_bottom_tab = BottomTab::ApiChange;
-        s.show_bottom_panel = true;
-        s.maximized_bottom_tab = None;
-    });
+    state().update(|s| s.open_tool(BottomTab::ApiChange));
 }
 
 pub(crate) fn open() {

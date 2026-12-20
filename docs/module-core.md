@@ -58,7 +58,7 @@
 [工作台模型](../crates/core/src/workbench.rs) 与 `ProjectService` 一起从 `open_deveco_core` 导出。
 
 - `load_keymap()` 和 `save_keymap(&KeymapSettings)` 管理全局预设 `DevEco`、`VsCode` 和分预设的命令 ID 映射。缺少覆盖项时使用预设绑定，空字符串表示移除快捷键。
-- `load_workspace_session(root)` 和 `save_workspace_session(root, &WorkspaceSession)` 记录有序标签、固定状态、活动文件、从 1 开始的行列、分屏目标及比例，以及三个工具区的显示状态、选中标签和逻辑点尺寸。
+- `load_workspace_session(root)` 和 `save_workspace_session(root, &WorkspaceSession)` 记录有序标签、固定状态、活动文件、从 1 开始的行列、分屏目标及比例，以及工具窗口布局。`WorkspaceSession::dock` 使用稳定的工具标识，记录六个停靠位置、独立窗口模式、固定项、可见工具、逻辑点尺寸和分隔比例。旧会话缺少该字段时，界面按原有的左侧、右侧和底部面板信息恢复。
 - `IdePreferences::pinned_stripe_tools`（`Option<BTreeSet<String>>`，`#[serde(default)]`）记录用户自定义固定的工具条入口键；为 `None` 时沿用左侧和底部工具栏的精简默认固定布局。
 - `ProjectService` 的默认读取方法返回默认键位和空缺的会话，未实现的保存方法返回 `CoreError::NotImplemented`。
 
