@@ -6,7 +6,7 @@ pub(crate) fn plugin_file(index: usize) -> Option<FileEntry> {
 }
 
 pub(crate) fn split_file_index() -> Option<usize> {
-    state().with(|s| s.split_file_index)
+    super::pane_file_index(true)
 }
 
 #[cfg(test)]

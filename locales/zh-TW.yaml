@@ -384,6 +384,8 @@ tree_menu:
   delete: "刪除…"
 
 navigation:
+  next_error: "下一個醒目提示的錯誤"
+  previous_error: "上一個醒目提示的錯誤"
   lf: 'LF - Unix (\n)'
   crlf: 'CRLF - Windows (\r\n)'
   cr: 'CR - 傳統 Mac OS (\r)'
@@ -406,7 +408,25 @@ navigation:
   lock: "設為唯讀"
   unlock: "允許編輯"
 
+editing:
+  expand: "擴大選取範圍"
+  shrink: "縮小選取範圍"
+  duplicate: "複製行"
+  duplicate_up: "向上複製行"
+  delete: "刪除行"
+  join: "合併行"
+  complete: "基本補全"
+  line_comment: "使用單行註解"
+  block_comment: "使用區塊註解"
+  move_down: "向下移動行"
+  move_up: "向上移動行"
+
 editor:
+  soft_wrap: "目前編輯器自動換行"
+  increase_font_size: "放大字型大小"
+  decrease_font_size: "縮小字型大小"
+  reset_font_size: "重設字型大小"
+  reopen_tab: "重新開啟已關閉的分頁"
   close_tab: "關閉分頁"
   unsaved: "未儲存的變更"
   split_right: "向右分割"
@@ -418,6 +438,9 @@ editor:
   split_code_editor: "分割程式碼編輯器"
 
 tab_menu:
+  close_left: "關閉左側分頁"
+  close_right: "關閉右側分頁"
+  copy_path_line: "路徑和行號"
   close: "關閉(C)"
   close_others: "關閉其他分頁(O)"
   close_all: "關閉所有分頁(A)"

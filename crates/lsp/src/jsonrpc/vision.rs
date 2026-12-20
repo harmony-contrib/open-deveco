@@ -99,6 +99,7 @@ fn lens(item: &Value) -> Option<CodeLens> {
     };
     Some(CodeLens {
         range,
+        display_line: None,
         action,
         targets: None,
     })

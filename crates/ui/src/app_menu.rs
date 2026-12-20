@@ -38,6 +38,11 @@ fn action_if(enabled: bool, key: &'static str, run: impl Fn() + 'static) -> Item
     with_shortcut(command(tr_string(key)(), enabled, run), key)
 }
 
+fn editor_command(id: &'static str) -> Item {
+    let action = crate::workbench::action(id);
+    action_if((action.enabled)(), id, action.run)
+}
+
 fn action(key: &'static str, run: impl Fn() + 'static) -> Item {
     action_if(true, key, run)
 }
@@ -134,6 +139,7 @@ fn file(workspace: bool, document: bool) -> Item {
             Item::separator(),
             action_if(document, "menu.save_file", store::save_active_file),
             action_if(document, "editor.close_tab", store::close_active_tab),
+            editor_command("editor.reopen_tab"),
             action("menu.back_welcome", store::back_to_welcome),
         ]);
     }
@@ -154,10 +160,15 @@ fn edit(workspace: bool) -> Item {
     if workspace {
         items.extend([
             Item::separator(),
-            action(
-                "navigation.next_match",
-                crate::editor::navigation::select_next,
-            ),
+            editor_command("editing.expand"),
+            editor_command("editing.shrink"),
+            editor_command("navigation.next_match"),
+            Item::separator(),
+            editor_command("editing.join"),
+            editor_command("editing.duplicate"),
+            editor_command("editing.duplicate_up"),
+            editor_command("editing.delete"),
+            Item::separator(),
             action("lookup.find", || crate::editor::find::open(false)),
             action("lookup.replace", || crate::editor::find::open(true)),
             action("menu.find_in_files", crate::workspace::find_in_files),
@@ -231,6 +242,11 @@ fn view_menu() -> Item {
             action("explorer.refresh", store::refresh_workspace_tree),
             action("menu.toggle_bottom_panel", store::toggle_bottom_panel),
             action("menu.toggle_right_panel", store::toggle_right_panel),
+            Item::separator(),
+            editor_command("editor.soft_wrap").checked(store::presentation_controls().wrapped),
+            editor_command("editor.increase_font_size"),
+            editor_command("editor.decrease_font_size"),
+            editor_command("editor.reset_font_size"),
         ],
     )
 }
@@ -435,6 +451,8 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                     store::navigation::forward,
                 ),
                 action_if(document, "navigation.goto", crate::editor::navigation::open),
+                editor_command("navigation.next_error"),
+                editor_command("navigation.previous_error"),
                 action_if(store::cpp::is_cpp(), "cpp.switch", store::cpp::switch),
                 action_if(store::cpp::is_cpp(), "cpp.import", store::cpp::hierarchy),
                 action_if(
@@ -475,6 +493,12 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
         menu(
             "menu.code",
             [
+                editor_command("editing.complete"),
+                editor_command("editing.line_comment"),
+                editor_command("editing.block_comment"),
+                editor_command("editing.move_down"),
+                editor_command("editing.move_up"),
+                Item::separator(),
                 menu(
                     "inspection.linter",
                     [
@@ -708,6 +732,10 @@ pub(crate) fn install() {
                 store::navigation::can_back(),
                 store::navigation::can_forward(),
                 store::navigation::has_marks(),
+                workspace && store::can_reopen_tab(),
+                workspace && crate::editor::editing::available(),
+                workspace && crate::editor::editing::writable(),
+                store::presentation_controls(),
                 store::cpp::is_cpp(),
                 store::cpp::cmake(),
                 store::cpp::available(),

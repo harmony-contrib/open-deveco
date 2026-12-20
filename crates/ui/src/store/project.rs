@@ -427,6 +427,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         s.native_projects = native::index(&files);
         s.files = files;
         s.open_tabs = open_tabs;
+        s.groups = Default::default();
         s.active_file_index = active_file_index;
         reveal_active_ancestors(s);
         s.split_mode = None;
@@ -1223,6 +1224,25 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         }
         s.tree_nodes = tree_nodes;
         s.native_projects = native::index(&new_files);
+        let remap = |i: usize| {
+            let p = &old_by_path.get(i)?.full_path;
+            new_files.iter().position(|f| &f.full_path == p)
+        };
+        s.groups.secondary = s
+            .groups
+            .secondary
+            .iter()
+            .copied()
+            .filter_map(remap)
+            .collect();
+        s.groups.secondary_only = s
+            .groups
+            .secondary_only
+            .iter()
+            .copied()
+            .filter_map(remap)
+            .collect();
+        s.groups.preview = s.groups.preview.map(|p| p.and_then(remap));
         s.files = new_files;
         if s.plugin_undo
             .as_mut()
@@ -1233,10 +1253,20 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         s.open_tabs = next_tabs;
         s.active_file_index = next_active;
         s.split_file_index = next_split;
-        if s.split_file_index.is_none() {
-            s.split_mode = None;
+        if s.split_mode.is_some() {
+            s.active_file_index = s
+                .active_file_index
+                .or_else(|| s.group_tabs(s.groups.split_focused).first().copied());
+            s.split_file_index = s
+                .split_file_index
+                .or_else(|| s.group_tabs(!s.groups.split_focused).first().copied());
+            if s.split_file_index.is_none() || s.active_file_index.is_none() {
+                s.active_file_index = s.active_file_index.or(s.split_file_index);
+                s.unsplit();
+            }
         }
         s.resources = resources;
+        s.preview_revision = s.preview_revision.wrapping_add(1);
         s.refactoring = None;
         s.plugin_preview = None;
         s.workspace_symbol_results.clear();
@@ -1592,6 +1622,37 @@ mod tests {
     }
 
     #[test]
+    fn project_tree_reuses_previews_until_double_click_or_enter() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<OpenProject>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1400.), px(928.));
+        let mut ui = Headless::start(config).expect("workspace");
+        let rust = "id:project-node:tools/run.rs";
+        let readme = "id:project-node:README.md";
+        let timeout = Duration::from_secs(1);
+        ui.wait_for("全部展开")?;
+        ui.press("全部展开")?;
+        ui.wait_for(rust)?;
+        ui.press(rust)?;
+        ui.wait_for("id:editor-tab-1")?;
+        ui.press_key("down")?;
+        ui.wait_for("id:editor-tab-2")?;
+        ui.wait_for_gone("id:editor-tab-1", timeout)?;
+        assert!(ui.screen().selected(readme)?);
+        ui.press_key("up")?;
+        ui.wait_for("id:editor-tab-1")?;
+        ui.wait_for_gone("id:editor-tab-2", timeout)?;
+        ui.press_key("enter")?;
+        ui.press(readme)?;
+        ui.wait_for("id:editor-tab-2")?;
+        ui.wait_for("id:editor-tab-1")?;
+        ui.press(readme)?;
+        ui.press_key("x")?;
+        ui.wait_for("xsample")?;
+        ui.wait_for("id:tab-unsaved")
+    }
+
+    #[test]
     fn open_workspace_tracks_selection_across_tree_tabs_and_shortcuts() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<OpenProject>());
         config.environment.os = Os::MacOs;
@@ -1628,6 +1689,7 @@ mod tests {
         ui.press(readme)?;
         ui.wait_for("id:editor-tab-2")?;
         assert!(ui.screen().selected("id:editor-tab-2")?);
+        ui.press_key("enter")?;
         ui.press_key("x")?;
         ui.wait_for("xsample")?;
         ui.press("全部折叠")?;

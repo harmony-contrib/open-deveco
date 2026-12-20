@@ -128,7 +128,10 @@ pub enum LensAction {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CodeLens {
+    /// The original symbol location for lookups and navigation.
     pub range: TextRange,
+    /// Zero-based line for rendering above decorators. Defaults to the symbol line.
+    pub display_line: Option<u32>,
     pub action: LensAction,
     /// Exact same-document locations for local counts. A remote lens can
     /// defer navigation to the corresponding language server request.

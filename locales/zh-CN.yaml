@@ -384,6 +384,8 @@ tree_menu:
   delete: "删除…"
 
 navigation:
+  next_error: "下一个高亮错误"
+  previous_error: "上一个高亮错误"
   lf: 'LF - Unix (\n)'
   crlf: 'CRLF - Windows (\r\n)'
   cr: 'CR - 经典 Mac OS (\r)'
@@ -406,7 +408,25 @@ navigation:
   lock: "设为只读"
   unlock: "允许编辑"
 
+editing:
+  expand: "扩大选区"
+  shrink: "缩小选区"
+  duplicate: "复制行"
+  duplicate_up: "向上复制行"
+  delete: "删除行"
+  join: "合并行"
+  complete: "基本补全"
+  line_comment: "使用行注释"
+  block_comment: "使用块注释"
+  move_down: "向下移动行"
+  move_up: "向上移动行"
+
 editor:
+  soft_wrap: "当前编辑器自动换行"
+  increase_font_size: "增大字号"
+  decrease_font_size: "减小字号"
+  reset_font_size: "重置字号"
+  reopen_tab: "重新打开已关闭的标签页"
   close_tab: "关闭标签"
   unsaved: "未保存的更改"
   split_right: "向右拆分"
@@ -418,6 +438,9 @@ editor:
   split_code_editor: "拆分代码编辑器"
 
 tab_menu:
+  close_left: "关闭左侧标签页"
+  close_right: "关闭右侧标签页"
+  copy_path_line: "路径和行号"
   close: "关闭(C)"
   close_others: "关闭其他标签页(O)"
   close_all: "关闭所有标签页(A)"

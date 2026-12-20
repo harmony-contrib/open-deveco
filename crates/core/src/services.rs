@@ -107,6 +107,17 @@ pub trait LspService: Send + Sync {
         None
     }
     fn name(&self) -> &'static str;
+    /// Strictly nested syntax selections from the innermost node to the root,
+    /// using zero-based, half-open UTF-16 ranges in the supplied snapshot.
+    /// An empty result delegates selection to the editor.
+    fn selection_ranges(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _position: TextPosition,
+    ) -> CoreResult<Vec<TextRange>> {
+        Ok(Vec::new())
+    }
     fn document_highlight(
         &self,
         _path: &Path,

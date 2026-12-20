@@ -2,7 +2,6 @@
 use crate::{
     controls::{popup, popup_tabs, primary_button, secondary_button, selected_input},
     i18n::tr,
-    plugins::EditorTarget,
     store::{self, format, navigation as nav},
 };
 use nsh_base::{
@@ -29,7 +28,7 @@ pub(crate) fn open() {
 }
 fn cancel() {
     crate::projects::local::<Destination>().set(Destination::default());
-    nsh_core::element::after_render(|| EditorTarget::Primary.focus_source());
+    nsh_core::element::after_render(|| super::editing::target().focus_source());
 }
 fn target() -> Option<(u32, u32)> {
     let value = crate::projects::local::<Destination>().get().0?;
@@ -121,13 +120,7 @@ pub(crate) fn position(trigger: View) -> impl IntoElement {
         }))
 }
 pub(crate) fn select_next() {
-    if let Some((_, api)) = crate::projects::local::<EditorTarget>()
-        .get_untracked()
-        .api()
-    {
-        api.focus();
-        api.run(EditorCommand::SelectNextOccurrence);
-    }
+    super::editing::run(EditorCommand::SelectNextOccurrence);
 }
 pub(super) fn marks(split: bool) -> Vec<EditorDecoration> {
     nav::bookmarks(split)

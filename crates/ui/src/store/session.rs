@@ -33,11 +33,9 @@ fn snapshot(s: &IdeState) -> WorkspaceSession {
                 })
             })
             .collect(),
-        active: s.active_file_index.and_then(path),
-        cursor: s
-            .active_file_index
-            .map(|_| (s.editor_cursor_line, s.editor_cursor_col)),
-        split: s.split_mode.zip(s.split_file_index).and_then(|(dir, idx)| {
+        active: s.pane_index(false).and_then(path),
+        cursor: s.pane_index(false).map(|_| s.primary_cursor()),
+        split: s.split_mode.zip(s.pane_index(true)).and_then(|(dir, idx)| {
             Some((
                 match dir {
                     SplitDirection::Right => WorkspaceSplit::Right,
@@ -216,6 +214,7 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
             .copied()
             .find(|&i| s.files[i].full_path == s.project.root.join(path))
     {
+        s.join_group(idx, true);
         s.split_file_index = Some(idx);
         s.split_mode = Some(match dir {
             WorkspaceSplit::Down => SplitDirection::Down,
@@ -287,9 +286,11 @@ mod tests {
             assert_eq!(s.split_file_index, Some(1));
             assert_eq!(s.pending_jump, None);
         });
-        assert_eq!(split_media_path(), Some(PathBuf::from("gallery/icon.svg")));
+        assert_eq!(pane_path(true), Some(PathBuf::from("gallery/icon.svg")));
         update_active_content("changed".into());
-        update_split_content("changed".into());
+        focus_group(true);
+        assert_eq!(active_file_index(), Some(1));
+        update_active_content("changed".into());
         assert!(file_info_at(0).is_none());
         apply_restored_file_content(1, "changed".into(), String::new());
         state().with_untracked(|s| {

@@ -624,11 +624,7 @@ pub(crate) fn panel() -> impl IntoElement {
 }
 
 pub(crate) fn lenses(split: bool) -> Vec<EditorBlock> {
-    let index = if split {
-        store::split_file_index()
-    } else {
-        store::active_file_index()
-    };
+    let index = store::pane_file_index(split);
     let Some(file) = index.and_then(store::plugin_file) else {
         return vec![];
     };

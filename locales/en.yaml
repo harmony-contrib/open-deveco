@@ -384,6 +384,8 @@ tree_menu:
   delete: "Delete..."
 
 navigation:
+  next_error: "Next Highlighted Error"
+  previous_error: "Previous Highlighted Error"
   lf: 'LF - Unix (\n)'
   crlf: 'CRLF - Windows (\r\n)'
   cr: 'CR - Classic Mac OS (\r)'
@@ -406,7 +408,25 @@ navigation:
   lock: "Make editor read-only"
   unlock: "Enable editing"
 
+editing:
+  expand: "Extend Selection"
+  shrink: "Shrink Selection"
+  duplicate: "Duplicate Line"
+  duplicate_up: "Duplicate Line Above"
+  delete: "Delete Line"
+  join: "Join Lines"
+  complete: "Basic Completion"
+  line_comment: "Comment with Line Comment"
+  block_comment: "Comment with Block Comment"
+  move_down: "Move Line Down"
+  move_up: "Move Line Up"
+
 editor:
+  soft_wrap: "Soft-Wrap Current Editor"
+  increase_font_size: "Increase Font Size"
+  decrease_font_size: "Decrease Font Size"
+  reset_font_size: "Reset Font Size"
+  reopen_tab: "Reopen Closed Tab"
   close_tab: "Close Tab"
   unsaved: "Unsaved changes"
   split_right: "Split Right"
@@ -418,6 +438,9 @@ editor:
   split_code_editor: "Split Code Editor"
 
 tab_menu:
+  close_left: "Close Tabs to the Left"
+  close_right: "Close Tabs to the Right"
+  copy_path_line: "Path with Line Number"
   close: "Close"
   close_others: "Close Other Tabs"
   close_all: "Close All Tabs"

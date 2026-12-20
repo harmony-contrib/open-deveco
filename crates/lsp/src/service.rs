@@ -179,6 +179,15 @@ impl LspService for LspManager {
         self.format_buffer(path, content, false)
     }
 
+    fn selection_ranges(
+        &self,
+        path: &Path,
+        content: &str,
+        position: TextPosition,
+    ) -> CoreResult<Vec<TextRange>> {
+        crate::selection::ranges(path, content, position)
+    }
+
     fn document_highlight(
         &self,
         path: &Path,
@@ -223,15 +232,19 @@ impl LspService for LspManager {
     ) -> CoreResult<Vec<open_deveco_core::CodeLens>> {
         let route = self.dispatch(path, content);
         let native = |c: &crate::jsonrpc::LspClient| c.lenses(path);
-        Ok(route
-            .first(Method::CodeLens, native, |d| d.sidecar("codeLens", native))?
-            .unwrap_or_else(|| {
-                if route.script() {
-                    oxc_engine::vision::lenses(path, route.kind, content)
-                } else {
-                    vec![]
-                }
-            }))
+        if let Some(mut lenses) =
+            route.first(Method::CodeLens, native, |d| d.sidecar("codeLens", native))?
+        {
+            if route.script() {
+                oxc_engine::vision::align_remote_lenses(path, route.kind, content, &mut lenses);
+            }
+            return Ok(lenses);
+        }
+        Ok(if route.script() {
+            oxc_engine::vision::lenses(path, route.kind, content)
+        } else {
+            Vec::new()
+        })
     }
 
     fn organize_imports(&self, path: &Path, content: &str) -> CoreResult<String> {
