@@ -64,50 +64,42 @@ pub(super) fn details() -> impl IntoElement {
                 .child(title("transfer.conflicts"))
                 .child(menu)
                 .child(
-                    view()
-                        .flex_row()
-                        .flex_1()
-                        .w_full()
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .min_h(px(0.))
-                        .children(
-                            parts
-                                .into_iter()
-                                .enumerate()
-                                .map(move |(id, (key, value))| {
-                                    let value = SharedString::from(value);
-                                    crate::controls::merge::column(
-                                        id,
-                                        tr_string(key)(),
-                                        move || {
-                                            choose(
-                                                index,
-                                                if id == 0 {
-                                                    TransferChoice::Current
-                                                } else {
-                                                    TransferChoice::Incoming
-                                                },
-                                            )
+                    crate::controls::merge::panes(parts.into_iter().enumerate().map(
+                        move |(id, (key, value))| {
+                            let value = SharedString::from(value);
+                            crate::controls::merge::column(
+                                id,
+                                tr_string(key)(),
+                                move || {
+                                    choose(
+                                        index,
+                                        if id == 0 {
+                                            TransferChoice::Current
+                                        } else {
+                                            TransferChoice::Incoming
                                         },
-                                        || draft().with(|d| d.busy),
                                     )
-                                    .child(
-                                        nsh_base::editor()
-                                            .w_full()
-                                            .flex_1()
-                                            .min_h(px(0.))
-                                            .read_only(true)
-                                            .language(Some(SharedString::from("json")))
-                                            .line_numbers(true)
-                                            .folding(false)
-                                            .font_size(px(12.5))
-                                            .line_height(px(20.))
-                                            .value(move || Some(value.clone())),
-                                    )
-                                    .into_element()
-                                }),
-                        ),
+                                },
+                                || draft().with(|d| d.busy),
+                            )
+                            .child(
+                                nsh_base::editor()
+                                    .w_full()
+                                    .flex_1()
+                                    .min_h(px(0.))
+                                    .read_only(true)
+                                    .language(Some(SharedString::from("json")))
+                                    .line_numbers(true)
+                                    .folding(false)
+                                    .font_size(px(12.5))
+                                    .line_height(px(20.))
+                                    .value(move || Some(value.clone())),
+                            )
+                            .into_element()
+                        },
+                    ))
+                    .border_1()
+                    .border_color(|| theme().border),
                 )
                 .into_element()
         })

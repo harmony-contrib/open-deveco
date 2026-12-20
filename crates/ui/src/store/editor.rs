@@ -363,22 +363,6 @@ pub(crate) fn compact_workspace(compact: bool) {
 }
 
 impl IdeState {
-    pub(super) fn open_left(&mut self) {
-        if let Some(pane) = &mut self.compact_pane {
-            *pane = CompactPane::Left;
-        } else {
-            self.show_left_sidebar = true;
-        }
-    }
-
-    pub(super) fn open_right(&mut self) {
-        if let Some(pane) = &mut self.compact_pane {
-            *pane = CompactPane::Right;
-        } else {
-            self.show_right_panel = true;
-        }
-    }
-
     fn dismiss_side(&mut self) -> bool {
         if let Some(pane) = &mut self.compact_pane {
             *pane = CompactPane::Editor;
@@ -389,101 +373,12 @@ impl IdeState {
     }
 }
 
-pub fn show_left_sidebar() -> bool {
-    state().with(|s| {
-        s.compact_pane
-            .map_or(s.show_left_sidebar, |p| p == CompactPane::Left)
-    })
-}
-
-pub fn show_right_panel() -> bool {
-    state().with(|s| {
-        s.compact_pane
-            .map_or(s.show_right_panel, |p| p == CompactPane::Right)
-    })
-}
-
-pub fn show_bottom_panel() -> bool {
-    state().with(|s| s.show_bottom_panel)
-}
-
-pub fn active_left_tab() -> LeftToolTab {
-    state().with(|s| s.active_left_tab)
-}
-
-pub fn active_bottom_tab() -> BottomTab {
-    state().with(|s| s.active_bottom_tab)
-}
-
-pub fn active_right_tab() -> RightPanelTab {
-    state().with(|s| s.active_right_tab)
-}
-
-pub fn toggle_left_sidebar() {
-    select_left_stripe_tab(active_left_tab());
-}
-
-pub fn toggle_right_panel() {
-    select_right_stripe_tab(active_right_tab());
-}
-
-pub fn toggle_bottom_panel() {
-    state().update(|s| {
-        s.show_bottom_panel = !s.show_bottom_panel;
-        s.maximized_bottom_tab = None;
-    });
-}
-
-pub(crate) fn bottom_panel_maximized() -> bool {
-    state().with(|s| s.show_bottom_panel && s.maximized_bottom_tab == Some(s.active_bottom_tab))
-}
-
-pub(crate) fn toggle_bottom_maximize() {
-    state().update(|s| {
-        s.maximized_bottom_tab =
-            (s.maximized_bottom_tab != Some(s.active_bottom_tab)).then_some(s.active_bottom_tab);
-    });
-}
-
-pub fn select_left_stripe_tab(tab: LeftToolTab) {
-    let closing = show_left_sidebar() && active_left_tab() == tab;
-    state().update(|s| {
-        if closing {
-            if !s.dismiss_side() {
-                s.show_left_sidebar = false;
-            }
-        } else {
-            s.active_left_tab = tab;
-            s.open_left();
-        }
-    });
-}
-
-pub fn select_right_stripe_tab(tab: RightPanelTab) {
-    if tab == RightPanelTab::Inspector {
-        select_bottom_stripe_tab(BottomTab::Inspector);
-        return;
-    }
-    let closing = show_right_panel() && active_right_tab() == tab;
-    state().update(|s| {
-        if closing {
-            if !s.dismiss_side() {
-                s.show_right_panel = false;
-            }
-        } else {
-            s.active_right_tab = tab;
-            s.open_right();
-        }
-    });
-}
-
-pub fn select_bottom_stripe_tab(tab: BottomTab) {
-    state().update(|s| {
-        s.show_bottom_panel = !s.show_bottom_panel || s.active_bottom_tab != tab;
-        s.active_bottom_tab = tab;
-        s.maximized_bottom_tab = None;
-    });
-}
+pub use super::dock::{
+    active_bottom_tab, active_left_tab, active_right_tab, select_bottom_stripe_tab,
+    select_left_stripe_tab, select_right_stripe_tab, show_bottom_panel, show_left_sidebar,
+    show_right_panel, toggle_bottom_panel, toggle_left_sidebar, toggle_right_panel,
+};
+pub(crate) use super::dock::{bottom_panel_maximized, toggle_bottom_maximize};
 
 pub(crate) fn lite_companion() -> Option<usize> {
     state().with(|s| {
@@ -920,8 +815,7 @@ pub fn open_path_in_terminal(path: &std::path::Path) {
     #[cfg(feature = "terminal")]
     terminal::open(dir);
     state().update(|s| {
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Terminal;
+        s.open_tool(BottomTab::Terminal);
     });
 }
 
@@ -970,8 +864,7 @@ pub fn open_in_terminal(index: usize) {
         #[cfg(feature = "terminal")]
         terminal::open(_dir);
         state().update(|s| {
-            s.show_bottom_panel = true;
-            s.active_bottom_tab = BottomTab::Terminal;
+            s.open_tool(BottomTab::Terminal);
         });
     }
 }
@@ -991,8 +884,7 @@ pub fn begin_rename_tab(index: usize) {
         s.rename_draft = file.display_name.to_string();
         s.rename_error = None;
         s.creating_entry = false;
-        s.open_left();
-        s.active_left_tab = LeftToolTab::Project;
+        s.open_tool(LeftToolTab::Project);
         super::project::reveal_ancestors(s, index);
     });
 }

@@ -4,6 +4,7 @@ use crate::{
     controls::{icon_menu, labeled_checkbox, menu_action, top_menu},
     store::inspection::linter::{self, Scope, results},
 };
+use nsh_base::{h_resizable, resizable_panel};
 use open_deveco_core::LintFormat;
 
 #[derive(Clone, PartialEq, Default)]
@@ -441,36 +442,86 @@ pub(crate) fn panel() -> impl IntoElement {
                         .child(report_menu()),
                 )
                 .child(
-                    scroll()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .h_full()
-                        .child(dynamic(move || findings(filter, opts, rows))),
-                )
-                .child(
-                    view()
-                        .flex_col()
-                        .h_full()
-                        .w(relative(0.39))
-                        .min_w(px(0.))
-                        .border_l_1()
-                        .border_color(|| theme().border)
-                        .child(
-                            text(tr("inspection.description"))
-                                .px_2()
-                                .py_2()
-                                .text_size(px(12.5))
-                                .text_color(|| theme().foreground)
-                                .border_b_1()
-                                .border_color(|| theme().border),
-                        )
-                        .child(
-                            scroll()
-                                .flex_1()
-                                .w_full()
-                                .min_h(px(0.))
-                                .child(dynamic(description)),
-                        ),
+                    view().flex_1().min_w(px(0.)).h_full().child(
+                        h_resizable()
+                            .handle_class(
+                                "bg-border group-hover:bg-primary group-active:bg-primary",
+                            )
+                            .child(
+                                resizable_panel()
+                                    .size(Some(px(488.)))
+                                    .min_size(px(175.))
+                                    .child(
+                                        scroll()
+                                            .size_full()
+                                            .child(dynamic(move || findings(filter, opts, rows))),
+                                    ),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .size(Some(px(312.)))
+                                    .min_size(px(150.))
+                                    .child(description_pane()),
+                            ),
+                    ),
                 ),
         )
+}
+
+fn description_pane() -> impl IntoElement {
+    view()
+        .flex_col()
+        .size_full()
+        .min_w(px(0.))
+        .child(
+            text(tr("inspection.description"))
+                .px_2()
+                .py_2()
+                .text_size(px(12.5))
+                .text_color(|| theme().foreground)
+                .border_b_1()
+                .border_color(|| theme().border),
+        )
+        .child(
+            scroll()
+                .flex_1()
+                .w_full()
+                .min_h(px(0.))
+                .child(dynamic(description)),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_testing::Headless;
+
+    #[component]
+    fn LinterPanel() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        panel()
+    }
+
+    #[test]
+    fn description_divider_moves_independently_of_search() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LinterPanel>());
+        config.viewport = nsh_engine::Size::new(px(940.), px(280.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("role:adjustable")?;
+        let search = app.screen().layout("id:linter.search")?.unwrap().bounds;
+        let before = app.screen().layout("role:adjustable")?.unwrap().bounds;
+        app.drag(
+            "role:adjustable",
+            nsh_core::geometry::point(px(-54.), px(0.)),
+            Default::default(),
+        )?;
+        let after = app.screen().layout("role:adjustable")?.unwrap().bounds;
+        assert!(after.origin.x < before.origin.x);
+        assert_eq!(
+            app.screen().layout("id:linter.search")?.unwrap().bounds,
+            search
+        );
+        Ok(())
+    }
 }

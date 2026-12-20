@@ -216,6 +216,7 @@ fn view_menu() -> Item {
         RightPanelTab::AppAnalyzer,
         RightPanelTab::Obfuscation,
         RightPanelTab::Hierarchy,
+        RightPanelTab::IncludeHierarchy,
     ] {
         items.push(action(tab.i18n_key(), move || {
             store::select_right_stripe_tab(tab)

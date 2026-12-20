@@ -32,6 +32,7 @@ pub(crate) use configurations::{
 };
 mod debug;
 mod device;
+pub(crate) mod dock;
 mod editor;
 pub(crate) mod emulator;
 mod execution;
@@ -249,6 +250,7 @@ pub enum RightPanelTab {
     DeviceFiles,
     Obfuscation,
     Hierarchy,
+    IncludeHierarchy,
     ApiReference,
     Previewer,
     AppAnalyzer,
@@ -265,6 +267,7 @@ impl RightPanelTab {
             Self::Database => "sandbox.title",
             Self::DeviceFiles => "device_tools.files",
             Self::Hierarchy => "source.hierarchy",
+            Self::IncludeHierarchy => "source.include_hierarchy",
             Self::ApiReference => "source.api",
             Self::Hvigor => "hvigor.title",
             Self::Previewer => "tabs.previewer",
@@ -371,7 +374,7 @@ pub(super) struct IdeState {
     files: Vec<FileEntry>,
     open_tabs: Vec<usize>,
     active_file_index: Option<usize>,
-    sizes: session::Sizes,
+    split_ratio: Option<f32>,
     split_mode: Option<SplitDirection>,
     split_file_index: Option<usize>,
     rename_target: Option<usize>,
@@ -399,9 +402,7 @@ pub(super) struct IdeState {
     active_bottom_tab: BottomTab,
     active_right_tab: RightPanelTab,
     compact_pane: Option<editor::CompactPane>,
-    show_left_sidebar: bool,
-    show_right_panel: bool,
-    show_bottom_panel: bool,
+    dock: dock::Layout,
     maximized_bottom_tab: Option<BottomTab>,
     signing_products: Vec<open_deveco_core::ProductSigning>,
     profiles: RunConfigurations,
@@ -664,7 +665,7 @@ impl Default for IdeState {
             files: Vec::new(),
             open_tabs: Vec::new(),
             active_file_index: None,
-            sizes: session::Sizes::default(),
+            split_ratio: None,
             split_mode: None,
             split_file_index: None,
             rename_target: None,
@@ -692,9 +693,7 @@ impl Default for IdeState {
             active_bottom_tab: BottomTab::BuildOutput,
             active_right_tab: RightPanelTab::Previewer,
             compact_pane: None,
-            show_left_sidebar: true,
-            show_right_panel: false,
-            show_bottom_panel: false,
+            dock: Default::default(),
             maximized_bottom_tab: None,
             signing_products: Vec::new(),
             profiles,

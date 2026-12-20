@@ -218,7 +218,7 @@ fn Harness() -> impl IntoElement {
             },
             None,
         );
-        s.active_bottom_tab = BottomTab::Requestor;
+        s.open_tool(BottomTab::Requestor);
     });
     let _timer = set_interval(Duration::from_millis(20), poll);
     view()
@@ -238,14 +238,8 @@ fn Harness() -> impl IntoElement {
                     view()
                         .flex_1()
                         .min_w(px(0.))
-                        .child(when(
-                            || active_bottom_tab() == BottomTab::Requestor,
-                            panel::requestor,
-                        ))
-                        .child(when(
-                            || active_bottom_tab() == BottomTab::Operation,
-                            panel::analyzer,
-                        )),
+                        .child(when(|| BottomTab::Requestor.visible(), panel::requestor))
+                        .child(when(|| BottomTab::Operation.visible(), panel::analyzer)),
                 ),
         )
         .child(crate::controls::secondary_button(

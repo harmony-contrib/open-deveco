@@ -2,61 +2,91 @@
 mod analysis;
 
 use super::{error_banner, faultlog};
-use crate::controls::secondary_icon_button;
-use crate::i18n::tr;
-use crate::icons::Lucide;
+use crate::{i18n::tr, icons::Lucide, store};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 
 pub fn profiler_body() -> impl IntoElement {
+    let profiling = signal(true);
+    let help = signal(false);
+    let mut tabs = view().flex_row().items_center().h_full();
+    for (assistant, key) in [
+        (false, "panels.profiler_session"),
+        (true, "panels.profiler_assistant"),
+    ] {
+        tabs = tabs.child(super::tool_tab(
+            key,
+            move || profiling.get() && help.get() == assistant,
+            move || {
+                help.set(assistant);
+                profiling.set(true);
+            },
+        ));
+    }
     view()
-        .w_full()
-        .min_w(px(0.0))
+        .test_id("profiler-dock")
+        .size_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
         .flex_col()
-        .gap_3()
-        .child(analysis::body())
-        .child(super::quality::graphics_button())
         .child(
-            secondary_icon_button(
-                || {
-                    if faultlog::busy() {
-                        Lucide::LoaderCircle
+            super::tool_header()
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(super::panel_title(store::BottomTab::Profiler))
+                .child(
+                    scroll()
+                        .horizontal()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(32.))
+                        .child(tabs.child(faultlog::tabs(profiling))),
+                )
+                .child(dynamic(|| {
+                    let (icon, label) = if store::bottom_panel_maximized() {
+                        (Lucide::Minimize, "terminal.restore")
                     } else {
-                        Lucide::Bug
-                    }
-                },
-                tr("panels.profiler_faultlog"),
-                faultlog::refresh,
-            )
-            .disabled(faultlog::busy),
+                        (Lucide::Maximize, "terminal.maximize")
+                    };
+                    crate::controls::icon_button(
+                        icon,
+                        tr(label),
+                        || false,
+                        store::toggle_bottom_maximize,
+                    )
+                    .tooltip(crate::controls::hint_tooltip(tr(label)))
+                    .into_element()
+                }))
+                .child(super::hide_tool()),
         )
-        .child(faultlog::section())
+        .child(
+            when(move || profiling.get(), move || analysis::body(help)).otherwise(faultlog::panes),
+        )
 }
 
 #[cfg(test)]
 mod tests {
-    use nsh_engine::{EngineConfig, Points, Root, Size};
+    use nsh_engine::{EngineConfig, Points, Size};
     use nsh_testing::Headless;
 
     use super::*;
     use crate::i18n::LanguageOption;
-    use nsh_base::theme;
 
     #[component]
     fn ProfilerPanelHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(LanguageOption::ZhCn);
-        scroll()
-            .w(px(320.0))
-            .h_full()
-            .bg(move || theme().card)
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || {
+                format!("active={:?}", analysis::profiler_kind())
+            }))
             .child(
                 view()
+                    .flex_1()
                     .w_full()
-                    .p_3()
-                    .flex_col()
-                    .child(text(move || {
-                        format!("active={:?}", analysis::profiler_kind())
-                    }))
+                    .min_h(px(0.))
                     .child(profiler_body()),
             )
     }
@@ -64,14 +94,37 @@ mod tests {
     #[test]
     fn profiler_panel_renders_and_switches_sample_kinds_in_headless() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig {
-            viewport: Size::new(Points(360.0), Points(640.0)),
-            ..EngineConfig::new(Root::of::<ProfilerPanelHarness>())
+            viewport: Size::new(Points(920.0), Points(640.0)),
+            ..EngineConfig::new(nsh_testing::windowed_root::<ProfilerPanelHarness>())
         })
         .expect("headless profiler panel should start");
 
         app.wait_for("采集 CPU")?;
         app.wait_for("导入文件…")?;
-        app.wait_for("拉取 FaultLog")?;
+        assert!(!app.screen().matches("id:fault.filter")?);
+        let width = |app: &Headless| -> Result<Points, String> {
+            Ok(app
+                .screen()
+                .layout("id:profiler-session")?
+                .unwrap()
+                .bounds
+                .size
+                .width)
+        };
+        app.wait_for("role:adjustable")?;
+        let initial = width(&app)?;
+        app.drag(
+            "role:adjustable",
+            nsh_core::geometry::point(px(45.), px(0.)),
+            Default::default(),
+        )?;
+        assert!(width(&app)? > initial);
+        app.press("id:fault.records")?;
+        app.wait_for("id:fault.filter")?;
+        assert!(!app.screen().matches("id:profiler-report")?);
+        app.press("会话")?;
+        app.wait_for("id:profiler-report")?;
+        assert!(!app.screen().matches("id:fault.filter")?);
         app.wait_for("active=Cpu")?;
 
         app.press("Heap")?;
@@ -92,6 +145,11 @@ mod tests {
         app.wait_for("active=Trace")?;
         app.press("CPU")?;
         app.wait_for("active=Cpu")?;
+        app.set_viewport(Size::new(px(360.), px(640.)))?;
+        let session = app.screen().layout("id:profiler-session")?.unwrap().bounds;
+        let report = app.screen().layout("id:profiler-report")?.unwrap().bounds;
+        assert!(report.origin.y > session.origin.y);
+        assert_eq!(session.size.width, report.size.width);
         Ok(())
     }
 }

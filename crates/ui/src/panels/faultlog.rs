@@ -7,7 +7,7 @@ use crate::{
     services::app_services,
     store,
 };
-use nsh_base::{button, theme};
+use nsh_base::{button, h_resizable, resizable_panel, theme};
 use nsh_core::{
     file_dialog::{OpenDialog, SaveDialog},
     prelude::*,
@@ -66,7 +66,7 @@ fn switch_tab(paste: bool) {
 fn state() -> Signal<State> {
     crate::projects::local::<State>()
 }
-pub(super) fn busy() -> bool {
+fn busy() -> bool {
     state().with(|s| s.job.is_some())
 }
 fn device() -> String {
@@ -118,7 +118,7 @@ fn finish(job: &Arc<AtomicBool>, result: Result<impl FnOnce(&mut State), String>
     })
 }
 
-pub(super) fn refresh() {
+fn refresh() {
     switch_tab(false);
     let id = device();
     if id.is_empty() {
@@ -619,7 +619,52 @@ fn inputs() -> impl IntoElement {
         .child(option_row(Pick::Cache, "fault.cache"))
 }
 
-fn panes() -> impl IntoElement {
+fn details() -> impl IntoElement {
+    view()
+        .flex_col()
+        .min_w(px(0.))
+        .size_full()
+        .child(
+            row()
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(super::tool_tab(
+                    "fault.info",
+                    || state().with(|s| s.active.original),
+                    || state().update(|s| s.active.original = true),
+                ))
+                .child(super::tool_tab(
+                    "fault.analysis",
+                    || state().with(|s| !s.active.original),
+                    || state().update(|s| s.active.original = false),
+                ))
+                .child(view().flex_1())
+                .child(
+                    icon_button(Lucide::Download, tr("fault.export"), || false, export)
+                        .disabled(|| state().with(|s| s.active.raw.is_empty())),
+                ),
+        )
+        .child(
+            scroll().flex_1().w_full().min_h(px(0.)).child(
+                column()
+                    .p_2()
+                    .child(when(busy, || {
+                        row()
+                            .child(crate::controls::spinner_icon(14., || {
+                                color(theme().primary)
+                            }))
+                            .child(secondary_button(tr("modals.cancel"), cancel))
+                    }))
+                    .child(when(
+                        || state().with(|s| !s.error.is_empty()),
+                        || super::error_banner(|| state().with(|s| s.error.clone().into())),
+                    ))
+                    .child(when(|| state().with(|s| s.active.report.is_some()), report)),
+            ),
+        )
+}
+
+pub(super) fn panes() -> impl IntoElement {
     view()
         .flex_row()
         .w_full()
@@ -645,58 +690,22 @@ fn panes() -> impl IntoElement {
             },
         ))
         .child(
-            scroll()
-                .w(relative(0.44))
-                .min_w(px(0.))
-                .h_full()
-                .border_r_1()
-                .border_color(|| theme().border)
-                .child(inputs()),
-        )
-        .child(
-            view()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.))
-                .h_full()
-                .child(
-                    row()
-                        .border_b_1()
-                        .border_color(|| theme().border)
-                        .child(super::tool_tab(
-                            "fault.info",
-                            || state().with(|s| s.active.original),
-                            || state().update(|s| s.active.original = true),
-                        ))
-                        .child(super::tool_tab(
-                            "fault.analysis",
-                            || state().with(|s| !s.active.original),
-                            || state().update(|s| s.active.original = false),
-                        ))
-                        .child(view().flex_1())
-                        .child(
-                            icon_button(Lucide::Download, tr("fault.export"), || false, export)
-                                .disabled(|| state().with(|s| s.active.raw.is_empty())),
-                        ),
-                )
-                .child(
-                    scroll().flex_1().w_full().min_h(px(0.)).child(
-                        column()
-                            .p_2()
-                            .child(when(busy, || {
-                                row()
-                                    .child(crate::controls::spinner_icon(14., || {
-                                        color(theme().primary)
-                                    }))
-                                    .child(secondary_button(tr("modals.cancel"), cancel))
-                            }))
-                            .child(when(
-                                || state().with(|s| !s.error.is_empty()),
-                                || super::error_banner(|| state().with(|s| s.error.clone().into())),
-                            ))
-                            .child(when(|| state().with(|s| s.active.report.is_some()), report)),
+            view().flex_1().min_w(px(0.)).h_full().child(
+                h_resizable()
+                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                    .child(
+                        resizable_panel()
+                            .size(Some(px(352.)))
+                            .min_size(px(190.))
+                            .child(scroll().size_full().child(inputs())),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size(Some(px(448.)))
+                            .min_size(px(180.))
+                            .child(details()),
                     ),
-                ),
+            ),
         )
 }
 
@@ -719,7 +728,7 @@ pub(crate) fn use_release(directory: PathBuf) {
         s.active = Report::default();
         s.revision = s.revision.wrapping_add(1);
     });
-    if !store::show_bottom_panel() || store::active_bottom_tab() != store::BottomTab::HiLog {
+    if !store::BottomTab::HiLog.visible() {
         store::select_bottom_stripe_tab(store::BottomTab::HiLog);
     }
     crate::projects::local::<OpenArchive>().update(|s| s.0 = true);
@@ -728,7 +737,7 @@ pub(crate) fn use_release(directory: PathBuf) {
 #[derive(Default, Clone)]
 struct OpenArchive(bool);
 
-fn tabs(log: bool) -> impl IntoElement {
+pub(super) fn tabs(primary: Signal<bool>) -> impl IntoElement {
     effect(|| {
         let root = store::current_project_root();
         let id = device();
@@ -741,16 +750,43 @@ fn tabs(log: bool) -> impl IntoElement {
             });
         }
     });
-    let hilog = signal(log);
-    if log {
-        effect(move || {
-            let pending = crate::projects::local::<OpenArchive>();
-            if pending.with(|s| s.0) {
-                pending.set(OpenArchive(false));
-                hilog.set(false);
-            }
-        });
-    }
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .child(
+            super::tool_tab(
+                "fault.title",
+                move || !primary.get() && !paste_mode(),
+                move || {
+                    switch_tab(false);
+                    primary.set(false)
+                },
+            )
+            .test_id("fault.records"),
+        )
+        .child(
+            super::tool_tab(
+                "fault.analyze",
+                move || !primary.get() && paste_mode(),
+                move || {
+                    switch_tab(true);
+                    primary.set(false)
+                },
+            )
+            .test_id("fault.paste"),
+        )
+}
+
+pub(crate) fn log_panel() -> impl IntoElement {
+    let hilog = signal(true);
+    effect(move || {
+        let pending = crate::projects::local::<OpenArchive>();
+        if pending.with(|s| s.0) {
+            pending.set(OpenArchive(false));
+            hilog.set(false);
+        }
+    });
     column()
         .flex_1()
         .min_h(px(0.))
@@ -759,59 +795,33 @@ fn tabs(log: bool) -> impl IntoElement {
             super::tool_header()
                 .border_b_1()
                 .border_color(|| theme().border)
-                .child(when(
-                    move || log,
-                    move || {
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .child(
-                                text(tr("fault.log"))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(13.))
-                                    .mr_2(),
-                            )
-                            .child(super::tool_tab(
-                                "tabs.hilog",
-                                move || hilog.get(),
-                                move || hilog.set(true),
-                            ))
-                    },
-                ))
                 .child(
-                    super::tool_tab(
-                        "fault.title",
-                        move || !hilog.get() && !paste_mode(),
-                        move || {
-                            switch_tab(false);
-                            hilog.set(false)
-                        },
-                    )
-                    .test_id("fault.records"),
+                    text(tr("fault.log"))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.))
+                        .mr_2(),
                 )
                 .child(
-                    super::tool_tab(
-                        "fault.analyze",
-                        move || !hilog.get() && paste_mode(),
-                        move || {
-                            switch_tab(true);
-                            hilog.set(false)
-                        },
-                    )
-                    .test_id("fault.paste"),
+                    scroll()
+                        .horizontal()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(32.))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .child(super::tool_tab(
+                                    "tabs.hilog",
+                                    move || hilog.get(),
+                                    move || hilog.set(true),
+                                ))
+                                .child(tabs(hilog)),
+                        ),
                 )
-                .child(view().flex_1())
-                .child(when(move || log, super::hide_tool)),
+                .child(super::hide_tool()),
         )
         .child(when(move || hilog.get(), super::hilog::hilog_panel).otherwise(panes))
-}
-
-pub(super) fn section() -> impl IntoElement {
-    view().w_full().h(px(320.)).flex_col().child(tabs(false))
-}
-
-pub(crate) fn log_panel() -> impl IntoElement {
-    tabs(true)
 }
 
 #[cfg(test)]
@@ -872,8 +882,10 @@ mod tests {
         crate::plugins::initialize();
         store::seed_plugin_editor();
         column()
+            .h_full()
             .child(text(|| format!("active={:?}", store::active_file_index())))
-            .child(section())
+            .child(tabs(signal(false)))
+            .child(panes())
     }
     #[test]
     fn paste_switch_views_and_open_verified_frame() -> Result<(), String> {
@@ -892,6 +904,15 @@ mod tests {
         ui.wait_for("inactive.rs:3:2")?;
         ui.press("id:fault.records")?;
         ui.wait_for("id:fault.filter")?;
+        ui.wait_for("role:adjustable")?;
+        let initial = ui.screen().layout("id:fault.filter")?.unwrap().bounds;
+        ui.drag(
+            "role:adjustable",
+            nsh_core::geometry::point(px(35.), px(0.)),
+            Default::default(),
+        )?;
+        let resized = ui.screen().layout("id:fault.filter")?.unwrap().bounds;
+        assert!(resized.size.width > initial.size.width);
         ui.press("id:fault.paste")?;
         ui.wait_for("inactive.rs:3:2")?;
         ui.press("Fault Info")?;

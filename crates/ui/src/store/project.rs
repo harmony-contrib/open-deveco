@@ -411,10 +411,10 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             s.exceptions = Default::default();
             s.breakpoints.clear();
             s.compact_pane = None;
-            s.show_left_sidebar = true;
+            s.dock = Default::default();
             s.active_left_tab = LeftToolTab::Project;
-            s.show_right_panel = false;
-            s.show_bottom_panel = false;
+            s.active_right_tab = RightPanelTab::Previewer;
+            s.active_bottom_tab = BottomTab::BuildOutput;
         }
         s.maximized_bottom_tab = None;
         s.navigation = Default::default();
@@ -894,8 +894,7 @@ pub(super) fn reveal_ancestors(s: &mut IdeState, idx: usize) {
 
 pub fn locate_active_file() {
     state().update(|s| {
-        s.open_left();
-        s.active_left_tab = LeftToolTab::Project;
+        s.open_tool(LeftToolTab::Project);
         reveal_active_ancestors(s);
         let Some(idx) = s.active_file_index else {
             return;
@@ -1251,8 +1250,7 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
 pub fn begin_new_entry(parent_rel: String, is_dir: bool) {
     state().update(|s| {
         s.rename_target = None;
-        s.open_left();
-        s.active_left_tab = LeftToolTab::Project;
+        s.open_tool(LeftToolTab::Project);
         let parent_rel = if parent_rel.is_empty() {
             s.tree_nodes
                 .first()

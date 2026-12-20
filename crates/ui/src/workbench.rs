@@ -39,6 +39,26 @@ pub(crate) fn definition() {
     store::lookup_definition_async(line.saturating_sub(1), col.saturating_sub(1), true, |_| {});
 }
 
+fn inspection_tab() -> Option<BottomTab> {
+    // active_bottom_tab uses the hosting tool when invoked inside its panel.
+    let active = store::active_bottom_tab();
+    let tabs = [
+        BottomTab::Problems,
+        BottomTab::ApiChange,
+        BottomTab::CodeLinter,
+    ];
+    if tabs.contains(&active) && active.visible() {
+        return Some(active);
+    }
+    tabs.into_iter().find(|tab| tab.visible())
+}
+
+fn hide_inspection() {
+    if let Some(tab) = inspection_tab() {
+        store::select_bottom_stripe_tab(tab);
+    }
+}
+
 fn split(direction: SplitDirection) {
     if let Some(index) = store::active_file_index() {
         store::split_tab(index, direction);
@@ -154,7 +174,7 @@ actions! {
         "device_tools.files", "", "", always, crate::windows::device::open_files;
         "device_tools.mirror", "", "", always, crate::windows::device::open_mirror;
         "migration.title", "", "", always, store::migration::open;
-        "inspection.hide", "shift+escape", "", || store::show_bottom_panel() && matches!(store::active_bottom_tab(),BottomTab::Problems|BottomTab::ApiChange|BottomTab::CodeLinter), store::toggle_bottom_panel;
+        "inspection.hide", "shift+escape", "", || inspection_tab().is_some(), hide_inspection;
         "tabs.problems", "mod+6", "mod+shift+m", always, || store::select_bottom_stripe_tab(BottomTab::Problems);
         "inspection.linter", "", "", always, || store::select_bottom_stripe_tab(BottomTab::CodeLinter);
         "workbench.left", "", "mod+b", always, store::toggle_left_sidebar;
@@ -460,6 +480,33 @@ pub(crate) fn modifiers(state: Signal<DoubleShift>, m: Modifiers, chord: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[component]
+    fn SplitInspection() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        bind(false);
+        store::dock::Tool::Bottom(BottomTab::Problems).move_to(store::dock::Slot::LeftBottom);
+        store::select_bottom_stripe_tab(BottomTab::Debug);
+        text(|| {
+            format!(
+                "Problems {} Debug {}",
+                BottomTab::Problems.visible(),
+                BottomTab::Debug.visible()
+            )
+        })
+    }
+
+    #[test]
+    fn hide_problems_does_not_close_another_docked_panel() -> Result<(), String> {
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SplitInspection>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Problems true Debug true")?;
+        app.press_key("shift+escape")?;
+        app.wait_for("Problems false Debug true")
+    }
+
     #[test]
     fn header_source_preserves_debug_shortcuts_on_macos() {
         let switch = ACTIONS.iter().find(|a| a.id == "cpp.switch").unwrap();

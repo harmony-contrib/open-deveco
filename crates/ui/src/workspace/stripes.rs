@@ -1,0 +1,713 @@
+//! The two tool window bars and the searchable More Tool Windows popover.
+use super::*;
+use crate::controls::{command_shortcut_label, popup_selection, text_field};
+use crate::store::dock::{self, Mode, Slot, Tool};
+
+const GROUPS: [&str; 3] = [
+    "stripe.left_tools",
+    "stripe.bottom_tools",
+    "stripe.right_tools",
+];
+const LOCATIONS: [(Slot, &str); 6] = [
+    (Slot::LeftTop, "dock.left_top"),
+    (Slot::LeftBottom, "dock.left_bottom"),
+    (Slot::BottomLeft, "dock.bottom_left"),
+    (Slot::BottomRight, "dock.bottom_right"),
+    (Slot::RightBottom, "dock.right_bottom"),
+    (Slot::RightTop, "dock.right_top"),
+];
+const MODES: [(Mode, &str); 3] = [
+    (Mode::Dock, "dock.dock"),
+    (Mode::Float, "dock.float"),
+    (Mode::Window, "dock.window"),
+];
+
+// Device Manager and OHPM have their own windows. They participate in search
+// and pinning, but never occupy a dock slot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Panel(Tool),
+    Device,
+    Ohpm,
+}
+
+impl Entry {
+    const WINDOWS: [Self; 2] = [Self::Device, Self::Ohpm];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Panel(tool) => tool.key(),
+            Self::Device => "tabs.device",
+            Self::Ohpm => "tabs.ohpm",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        if self == Self::Panel(Tool::Bottom(BottomTab::Git)) && store::git::selected().is_none() {
+            "vcs.open"
+        } else {
+            self.key()
+        }
+    }
+
+    fn icon(self) -> Lucide {
+        match self {
+            Self::Panel(tool) => tool.icon(),
+            Self::Device => Lucide::Smartphone,
+            Self::Ohpm => Lucide::Package,
+        }
+    }
+
+    fn visible(self) -> bool {
+        match self {
+            Self::Panel(tool) => tool.visible(),
+            Self::Device => store::show_device_window(),
+            Self::Ohpm => store::show_ohpm_window(),
+        }
+    }
+
+    fn toggle(self) {
+        match self {
+            Self::Panel(tool) => tool.toggle(),
+            Self::Device => store::toggle_device_window(),
+            Self::Ohpm => store::toggle_ohpm_window(),
+        }
+    }
+
+    fn in_stripe(self) -> bool {
+        match self {
+            Self::Panel(tool) => tool.in_stripe(),
+            _ => self.visible() || store::stripe_tool_pinned(self.key()),
+        }
+    }
+
+    fn remove(self) {
+        if let Self::Panel(tool) = self {
+            tool.remove();
+        } else {
+            if self.visible() {
+                self.toggle();
+            }
+            if store::stripe_tool_pinned(self.key()) {
+                store::toggle_stripe_pin(self.key());
+            }
+        }
+    }
+
+    fn pin_label(self) -> SharedString {
+        if store::stripe_tool_pinned(self.key()) {
+            tr("stripe.unpin")()
+        } else {
+            tr("stripe.pin")()
+        }
+    }
+
+    fn group(self) -> usize {
+        match self {
+            Self::Panel(tool) => match tool.slot() {
+                Slot::LeftTop | Slot::LeftBottom => 0,
+                Slot::BottomLeft | Slot::BottomRight => 1,
+                Slot::RightTop | Slot::RightBottom => 2,
+            },
+            _ => 2,
+        }
+    }
+
+    fn matches(self, needle: &str) -> bool {
+        if needle.is_empty() {
+            return true;
+        }
+        // Keep common menu names searchable even when the stripe uses a
+        // shorter caption, and accept English names in localized workspaces.
+        let aliases: &[&str] = match self {
+            Self::Panel(Tool::Bottom(BottomTab::Reports)) => &["cloud.reports"],
+            Self::Panel(Tool::Bottom(BottomTab::Git)) => &["vcs.open", "vcs.git"],
+            Self::Panel(Tool::Right(RightPanelTab::Hierarchy)) => &["source.calls", "source.types"],
+            Self::Device => &["panels.device_title"],
+            _ => &[],
+        };
+        let mut names = self.key().to_owned();
+        for key in std::iter::once(self.title()).chain(aliases.iter().copied()) {
+            names.push(' ');
+            names.push_str(&nsh_core::t!(key));
+            names.push(' ');
+            names.push_str(&nsh_core::t!(key, locale = "en"));
+        }
+        let names = names.to_lowercase();
+        let compact = names.replace([' ', '-', '_'], "");
+        needle
+            .split_whitespace()
+            .all(|word| names.contains(word) || compact.contains(word))
+    }
+}
+
+fn context_actions(entry: Entry) -> Vec<AnyElement> {
+    let mut actions = vec![
+        context_menu_action(
+            Some(Lucide::PanelLeft),
+            tr("context.toggle_tool"),
+            None,
+            || false,
+            move || entry.toggle(),
+        )
+        .into_element(),
+    ];
+    if let Entry::Panel(tool) = entry {
+        actions.push(
+            when(
+                move || tool.mode() != Mode::Dock,
+                move || {
+                    context_menu_action(
+                        Some(Lucide::PanelLeft),
+                        tr("dock.dock"),
+                        None,
+                        || false,
+                        move || tool.set_mode(Mode::Dock),
+                    )
+                },
+            )
+            .into_element(),
+        );
+        actions.push(
+            context_submenu(
+                None,
+                tr("stripe.view_mode"),
+                MODES.map(|(mode, label)| {
+                    context_menu_action(
+                        None,
+                        tr(label),
+                        None,
+                        move || tool.mode() == mode,
+                        move || tool.set_mode(mode),
+                    )
+                    .into_element()
+                }),
+            )
+            .into_element(),
+        );
+        actions.push(
+            context_submenu(
+                None,
+                tr("stripe.move_to"),
+                LOCATIONS.map(|(slot, label)| {
+                    context_menu_action(
+                        None,
+                        tr(label),
+                        None,
+                        move || tool.slot() == slot,
+                        move || tool.move_to(slot),
+                    )
+                    .into_element()
+                }),
+            )
+            .into_element(),
+        );
+    }
+    actions.extend([
+        menu_divider().into_element(),
+        context_menu_action(
+            Some(Lucide::Pin),
+            move || entry.pin_label(),
+            None,
+            || false,
+            move || store::toggle_stripe_pin(entry.key()),
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::CircleMinus),
+            tr("stripe.remove"),
+            None,
+            || false,
+            move || entry.remove(),
+        )
+        .into_element(),
+        menu_divider().into_element(),
+        context_menu_action(
+            Some(Lucide::RotateCcw),
+            tr("stripe.reset"),
+            None,
+            || false,
+            store::reset_stripe_pins,
+        )
+        .into_element(),
+    ]);
+    actions
+}
+
+fn search(query: &str) -> Vec<Entry> {
+    let needle = query.trim().to_lowercase();
+    let mut entries = dock::tools()
+        .filter(|tool| {
+            *tool != Tool::Left(LeftToolTab::Git) || crate::plugins::vcs::commit_available()
+        })
+        .map(Entry::Panel)
+        .chain(Entry::WINDOWS)
+        .filter(|entry| entry.matches(&needle))
+        .collect::<Vec<_>>();
+    entries.sort_by_cached_key(|entry| entry.group());
+    entries
+}
+
+// Popup rows are transient. Keep commands in their project window's owner
+// even when closing the popover or changing a stripe disposes the row.
+#[derive(Clone, Copy)]
+struct Chooser {
+    owner: Owner,
+    shown: Signal<bool>,
+}
+
+impl Chooser {
+    fn open(self, entry: Entry) {
+        self.owner.run(|| {
+            if !entry.visible() {
+                entry.toggle();
+            }
+            self.shown.set(false);
+        });
+    }
+}
+
+fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Chooser) -> View {
+    let key = entry.key();
+    let shortcut = command_shortcut_label(key);
+    let row = element_ref();
+    effect(move || {
+        if selected.get() == index {
+            row.reveal(Default::default());
+        }
+    });
+    view()
+        .element_ref(&row)
+        .w_full()
+        .h(px(28.))
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .px_1()
+        .gap_1()
+        .rounded(px(4.))
+        .style_when(move || selected.get() == index, |s| s.bg(|| theme().accent))
+        .hover(|s| s.bg(|| theme().accent))
+        .child(
+            nsh_base::button()
+                .test_id(&format!("stripe.open.{key}"))
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .px_1p5()
+                .flex_row()
+                .items_center()
+                .justify_start()
+                .gap_2()
+                .cursor_pointer()
+                .on_press(move || popup.open(entry))
+                .child(lucide_icon(entry.icon(), 15., move || {
+                    color(if entry.visible() {
+                        theme().ring
+                    } else {
+                        theme().muted_foreground
+                    })
+                }))
+                .child(
+                    text(move || tr(entry.title())())
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(|| theme().popover_foreground),
+                )
+                .when(!shortcut.is_empty(), |v| {
+                    v.child(
+                        text(shortcut)
+                            .text_size(px(11.))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                }),
+        )
+        .child(
+            nsh_base::button()
+                .test_id(&format!("stripe.pin.{key}"))
+                .accessibility_label(move || entry.pin_label())
+                .w(px(24.))
+                .h(px(24.))
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(|s| s.bg(|| theme().sidebar_primary))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .tooltip(hint_tooltip(move || entry.pin_label()))
+                .on_press(move || popup.owner.run(|| store::toggle_stripe_pin(key)))
+                .child(lucide_icon(Lucide::Pin, 13.5, move || {
+                    color(if store::stripe_tool_pinned(key) {
+                        theme().ring
+                    } else {
+                        theme().muted_foreground.opacity(0.45)
+                    })
+                })),
+        )
+}
+
+fn chooser(popup: Chooser) -> View {
+    let query = signal(String::new());
+    let results = computed(move || search(&query.get()));
+    let selected = popup_selection(move || results.with(Vec::len));
+    view()
+        .w(px(324.))
+        .p_1()
+        .flex_col()
+        .gap_1()
+        .child(
+            view()
+                .w_full()
+                .px_2()
+                .py_1()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    text(tr("stripe.more_tools"))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("stripe.reset")
+                        .on_press(move || popup.owner.run(store::reset_stripe_pins))
+                        .h(px(22.))
+                        .px_1p5()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(|| theme().accent))
+                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                        .child(lucide_icon(Lucide::RotateCcw, 11.5, || {
+                            color(theme().muted_foreground)
+                        }))
+                        .child(
+                            text(tr("stripe.reset"))
+                                .text_size(px(11.5))
+                                .text_color(|| theme().muted_foreground),
+                        ),
+                ),
+        )
+        .child(
+            text_field()
+                .test_id("stripe.search")
+                .auto_focus(true)
+                .w_full()
+                .text_size(px(13.))
+                .placeholder(crate::i18n::tr_string("stripe.search"))
+                .value(move || query.get())
+                .on_change(move |value: &str| {
+                    selected.set(0);
+                    query.set(value.to_owned());
+                })
+                .on_submit(move |_: &str| {
+                    if let Some(entry) = results.with(|rows| rows.get(selected.get()).copied()) {
+                        popup.open(entry);
+                    }
+                }),
+        )
+        .child(
+            scroll()
+                .max_h(px(398.))
+                .w_full()
+                .child(view().w_full().flex_col().child(dynamic(move || {
+                    let mut children = Vec::new();
+                    let mut group = None;
+                    for (index, entry) in results.get().into_iter().enumerate() {
+                        if group != Some(entry.group()) {
+                            group = Some(entry.group());
+                            children
+                                .push(project_menu_heading(GROUPS[entry.group()]).into_element());
+                        }
+                        children.push(result_row(entry, index, selected, popup).into_element());
+                    }
+                    if children.is_empty() {
+                        children.push(
+                            text(tr("stripe.empty"))
+                                .p_3()
+                                .text_size(px(13.))
+                                .text_color(|| theme().muted_foreground)
+                                .into_element(),
+                        );
+                    }
+                    children
+                }))),
+        )
+}
+
+fn more_tools() -> impl IntoElement {
+    let shown = signal(false);
+    let controls = Chooser {
+        owner: Owner::current(),
+        shown,
+    };
+    popup(Placement::Right)
+        .align(Align::Start)
+        .open(move || Some(shown.get()))
+        .on_open_change(move |event: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(open, _) = event {
+                shown.set(*open);
+            }
+        })
+        .trigger(
+            view()
+                .test_id("stripe.more")
+                .accessible(true)
+                .focusable(true)
+                .label(tr("stripe.more_tools"))
+                .cursor_pointer()
+                .w(px(30.))
+                .h(px(40.))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .tooltip(hint_tooltip(tr("stripe.more_tools")))
+                .child(
+                    view()
+                        .w(px(30.))
+                        .h(px(30.))
+                        .rounded(px(6.))
+                        .items_center()
+                        .justify_center()
+                        .style_when(move || shown.get(), |s| s.bg(|| theme().sidebar_primary))
+                        .hover(|s| s.bg(|| theme().accent))
+                        .child(lucide_icon(Lucide::Ellipsis, 18., move || {
+                            color(if shown.get() {
+                                theme().sidebar_primary_foreground
+                            } else {
+                                theme().muted_foreground
+                            })
+                        })),
+                ),
+        )
+        .child(when(move || shown.get(), move || chooser(controls)))
+}
+
+fn icon(entry: Entry, focused: Signal<bool>) -> View {
+    let button = stripe_button(
+        focused,
+        entry.icon(),
+        move || entry.title(),
+        move || entry.visible(),
+        move || entry.toggle(),
+    );
+    view()
+        .test_id(&format!("stripe.tool.{}", entry.key()))
+        .w_full()
+        .h(px(40.))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .child(with_context_menu(button, context_actions(entry)))
+}
+
+fn segment(slot: Slot, focus: [Signal<bool>; 6]) -> AnyElement {
+    each(
+        move || {
+            dock::tools()
+                .filter(|tool| tool.slot() == slot && tool.in_stripe())
+                .collect::<Vec<_>>()
+        },
+        |tool| tool.key(),
+        move |item, _| icon(Entry::Panel(item.get_untracked()), focus[slot as usize]),
+    )
+}
+
+fn divider() -> View {
+    view()
+        .w(px(24.))
+        .h(px(1.))
+        .my_1()
+        .flex_shrink_0()
+        .bg(|| theme().border)
+}
+
+pub(super) fn stripe(left: bool, focus: [Signal<bool>; 6]) -> impl IntoElement {
+    let rail = view()
+        .w(px(40.))
+        .h_full()
+        .flex_col()
+        .items_center()
+        .bg(|| theme().sidebar)
+        .border_color(|| theme().sidebar_border);
+    let gap = view().flex_1().min_h(px(20.));
+    if left {
+        rail.test_id("stripe.left")
+            .border_r_1()
+            .child(segment(Slot::LeftTop, focus))
+            .child(more_tools())
+            .child(gap)
+            .child(segment(Slot::LeftBottom, focus))
+            .child(segment(Slot::BottomLeft, focus))
+    } else {
+        rail.test_id("stripe.right")
+            .border_l_1()
+            .child(segment(Slot::RightTop, focus))
+            .child(when(
+                || Entry::WINDOWS.into_iter().any(Entry::in_stripe),
+                divider,
+            ))
+            .children(Entry::WINDOWS.map(move |entry| {
+                when(
+                    move || entry.in_stripe(),
+                    move || icon(entry, focus[Slot::RightTop as usize]),
+                )
+            }))
+            .child(gap)
+            .child(segment(Slot::RightBottom, focus))
+            .child(segment(Slot::BottomRight, focus))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Size};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn Harness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        workspace_shell()
+    }
+
+    fn workspace(os: Os) -> Headless {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.environment.os = os;
+        config.viewport = Size::new(px(1160.), px(740.));
+        Headless::start(config).expect("tool window bars")
+    }
+
+    #[test]
+    fn default_rails_separate_groups_and_keep_all_icons_in_view() -> Result<(), String> {
+        for os in [Os::MacOs, Os::Windows, Os::Linux] {
+            let mut app = workspace(os);
+            app.wait_for("id:stripe.more")?;
+            let screen = app.screen();
+            let bounds = |id: &str| {
+                let layout = screen.layout(id)?.ok_or_else(|| format!("missing {id}"))?;
+                assert!(!layout.clipped, "{id} was clipped on {os:?}");
+                Ok::<_, String>(layout.bounds)
+            };
+            let left = bounds("id:stripe.left")?;
+            let right = bounds("id:stripe.right")?;
+            assert_eq!(left.size.width, px(40.));
+            assert_eq!(right.size.width, px(40.));
+            let more = bounds("id:stripe.more")?;
+            let profiler = bounds("id:stripe.tool.tabs.profiler")?;
+            assert!(profiler.origin.y.0 - more.origin.y.0 > 120.);
+            let terminal = bounds("id:stripe.tool.tabs.terminal")?;
+            let problems = bounds("id:stripe.tool.tabs.problems")?;
+            let git = bounds("id:stripe.tool.vcs.git")?;
+            assert_eq!(problems.origin.y.0 - terminal.origin.y.0, 40.);
+            assert_eq!(git.origin.y.0 - problems.origin.y.0, 40.);
+            for id in [
+                "device_tools.mirror",
+                "tabs.previewer",
+                "tabs.device",
+                "tabs.ohpm",
+            ] {
+                let tool = bounds(&format!("id:stripe.tool.{id}"))?;
+                assert!(tool.origin.x >= right.origin.x);
+            }
+            for id in [
+                "source.hierarchy",
+                "source.include_hierarchy",
+                "tabs.references",
+                "plugin_tools.results",
+                "migration.title",
+                "inspection.linter",
+            ] {
+                assert!(screen.layout(&format!("id:stripe.tool.{id}"))?.is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn more_tools_searches_unmounted_panels_in_both_languages() -> Result<(), String> {
+        let mut app = workspace(Os::MacOs);
+        app.wait_for("id:stripe.more")?;
+        app.press("id:stripe.more")?;
+        app.type_text("id:stripe.search", "hierarchy")?;
+        app.wait_for("id:stripe.open.source.hierarchy")?;
+        app.wait_for("id:stripe.open.source.include_hierarchy")?;
+        assert!(
+            app.screen()
+                .layout("id:stripe.open.tabs.project")?
+                .is_none()
+        );
+        app.press_key("down")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        app.wait_for("id:stripe.tool.source.include_hierarchy")?;
+        app.press("id:stripe.more")?;
+        app.type_text("id:stripe.search", "插件结果")?;
+        app.press("id:stripe.open.plugin_tools.results")?;
+        app.wait_for("id:stripe.tool.plugin_tools.results")?;
+        app.press("id:stripe.more")?;
+        app.type_text("id:stripe.search", "no-such-panel")?;
+        app.wait_for("无匹配的工具窗口")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))
+    }
+
+    #[component]
+    fn ProjectHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        workspace_shell()
+    }
+
+    #[test]
+    fn clicking_a_result_changes_the_owning_project_after_the_popover_closes() -> Result<(), String>
+    {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ProjectHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("project tool windows");
+        app.wait_for("id:stripe.more")?;
+        app.press("id:stripe.more")?;
+        app.press("id:stripe.open.todo.title")?;
+        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        app.wait_for("id:stripe.tool.todo.title")?;
+        app.wait_for("id:todo.filter")?;
+        app.press("id:stripe.tool.tabs.debug >> 调试")?;
+        app.wait_for_gone("id:todo.filter", Duration::from_secs(1))?;
+        app.press("id:stripe.more")?;
+        app.type_text("id:stripe.search", "todo")?;
+        app.press("id:stripe.open.todo.title")?;
+        app.wait_for("id:todo.filter")
+    }
+
+    #[test]
+    fn context_menu_moves_a_tool_to_the_secondary_bottom_group() -> Result<(), String> {
+        let mut app = workspace(Os::MacOs);
+        let button = "id:stripe.tool.tabs.previewer";
+        app.wait_for(button)?;
+        let before = app.screen().layout(button)?.unwrap().bounds;
+        app.right_click("预览器")?;
+        app.wait_for("视图模式")?;
+        app.wait_for("从侧栏移除")?;
+        app.press("移动至")?;
+        for label in ["左上", "左下", "底部左侧", "底部右侧", "右下", "右上"] {
+            app.wait_for(label)?;
+        }
+        app.press("底部右侧")?;
+        app.wait_for("刷新预览")?;
+        let after = app.screen().layout(button)?.unwrap().bounds;
+        assert_eq!(after.origin.x, before.origin.x);
+        assert!(after.origin.y > before.origin.y);
+        Ok(())
+    }
+}

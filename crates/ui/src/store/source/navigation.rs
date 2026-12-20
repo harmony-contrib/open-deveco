@@ -45,13 +45,7 @@ pub(super) fn reset() {
     tree().set(Tree::default());
 }
 pub(super) fn show(tab: RightPanelTab) {
-    state().update(|s| {
-        if tab == RightPanelTab::Hierarchy {
-            s.cpp.graph = None;
-        }
-        s.open_right();
-        s.active_right_tab = tab;
-    });
+    state().update(|s| s.open_tool(tab));
 }
 pub(crate) fn jump(site: &SymbolSite) {
     let p = site.location.range.start;
@@ -318,6 +312,63 @@ pub(crate) fn export_text() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nsh_testing::Headless;
+
+    #[component]
+    fn Hierarchies() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        cpp::show_graph(
+            open_deveco_core::cpp::IncludeHierarchyNode {
+                path: "Widget.h".into(),
+                line: 0,
+                cycle: false,
+                children: vec![],
+            },
+            true,
+        );
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::controls::primary_button("Callers", || {
+                tree().update(|t| {
+                    t.direction = Some(Callers);
+                    t.rows = vec![Row {
+                        site: SymbolSite {
+                            label: "renderWidget".into(),
+                            location: LocationLink {
+                                file: "widget.ets".into(),
+                                range: Default::default(),
+                            },
+                        },
+                        depth: 0,
+                        open: false,
+                        leaf: true,
+                    }];
+                });
+                show(RightPanelTab::Hierarchy);
+            }))
+            .child(crate::controls::primary_button("Includes", || {
+                show(RightPanelTab::IncludeHierarchy)
+            }))
+            .child(crate::workspace::workspace_shell())
+    }
+
+    #[test]
+    fn switching_hierarchies_preserves_both_results() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Hierarchies>());
+        cfg.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:cpp.hierarchy")?;
+        app.press("Callers")?;
+        app.wait_for("text:renderWidget")?;
+        assert!(!app.screen().matches("id:cpp.hierarchy")?);
+        app.press("Includes")?;
+        app.wait_for("text:Widget.h")?;
+        assert!(!app.screen().matches("id:source.hierarchy")?);
+        Ok(())
+    }
+
     #[test]
     fn folding_one_branch_preserves_siblings() {
         let mut rows = [0, 1, 2, 3, 1, 0]

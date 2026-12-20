@@ -459,7 +459,7 @@ fn hit_test_canvas(x: i32, y: i32) -> Option<usize> {
 }
 
 fn reveal() {
-    if !store::show_bottom_panel() || store::active_bottom_tab() != store::BottomTab::Inspector {
+    if !store::BottomTab::Inspector.visible() {
         store::select_bottom_stripe_tab(store::BottomTab::Inspector);
     }
 }

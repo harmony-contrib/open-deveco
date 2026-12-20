@@ -365,18 +365,22 @@ fn lookup(path: PathBuf, task: Task) {
                 ResultView::Open(Some(p)) => open_tab_by_path(&p),
                 ResultView::Open(None) => fail(nsh_core::t!("cpp.no_pair")),
                 ResultView::Dialog(d) => show(*d),
-                ResultView::Graph(graph, incoming) => state().update(|s| {
-                    s.cpp.graph = Some(graph);
-                    s.cpp.incoming = incoming;
-                    s.cpp.collapsed.clear();
-                    s.cpp.selected = None;
-                    s.active_right_tab = RightPanelTab::Hierarchy;
-                    s.open_right();
-                }),
+                ResultView::Graph(graph, incoming) => show_graph(graph, incoming),
             }
         },
     );
 }
+
+pub(super) fn show_graph(graph: IncludeHierarchyNode, incoming: bool) {
+    state().update(|s| {
+        s.cpp.graph = Some(graph);
+        s.cpp.incoming = incoming;
+        s.cpp.collapsed.clear();
+        s.cpp.selected = None;
+        s.open_tool(RightPanelTab::IncludeHierarchy);
+    });
+}
+
 pub(crate) fn switch() {
     if let Some((p, _)) = active_file_snapshot() {
         lookup(p, Task::Switch);

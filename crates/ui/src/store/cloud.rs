@@ -235,12 +235,9 @@ pub(super) fn poll() {
     if state().with_untracked(|s| {
         s.screen == AppScreen::Workspace
             && !s.cloud.loaded
-            && ((s.show_left_sidebar && s.active_left_tab == LeftToolTab::Cloud)
-                || (s.show_bottom_panel
-                    && matches!(
-                        s.active_bottom_tab,
-                        BottomTab::Operation | BottomTab::Requestor
-                    )))
+            && (s.tool_visible(LeftToolTab::Cloud)
+                || s.tool_visible(BottomTab::Operation)
+                || s.tool_visible(BottomTab::Requestor))
     }) && !busy()
     {
         refresh();
@@ -266,26 +263,25 @@ pub(super) fn poll() {
         state().update(|s| {
             s.cloud.session_id = Some(snapshot.session_id.clone());
             s.record_session(*snapshot);
-            s.show_bottom_panel = true;
-            s.active_bottom_tab = BottomTab::Debug;
+            s.open_tool(BottomTab::Debug);
         });
         return;
     }
     let mut open = None;
     let bundle = state().with(configurations::active_bundle);
     state().update(|s| {
-        let c = &mut s.cloud;
-        if let Some(sid) = c.session_id.take()
+        if let Some(sid) = s.cloud.session_id.take()
             && s.debug_snapshot
                 .as_ref()
                 .is_some_and(|d| d.session_id == sid)
         {
             s.debug_snapshot = None;
             s.last_paused_location = None;
-            if s.active_bottom_tab == BottomTab::Debug {
-                s.active_bottom_tab = BottomTab::Requestor;
+            if s.tool_visible(BottomTab::Debug) {
+                s.open_tool(BottomTab::Requestor);
             }
         }
+        let c = &mut s.cloud;
         c.operation = None;
         match event {
             Event::Interrupted => c.status = nsh_core::t!("cloud.interrupted"),
@@ -371,9 +367,7 @@ pub(crate) fn request(function: String) {
     state().update(|s| {
         s.cloud.function = function;
         s.cloud.response.clear();
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Requestor;
-        s.maximized_bottom_tab = None;
+        s.open_tool(BottomTab::Requestor);
     })
 }
 pub(crate) fn invoke(debug: bool) {

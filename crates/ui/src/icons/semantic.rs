@@ -206,6 +206,7 @@ impl RightPanelTab {
             Self::Assistant => Lucide::Sparkles,
             Self::DeviceFiles => Lucide::FolderSearch,
             Self::Hierarchy => Lucide::GitBranch,
+            Self::IncludeHierarchy => Lucide::FileCodeCorner,
             Self::ApiReference => Lucide::BookOpen,
             Self::Previewer => Lucide::Eye,
             Self::Database => Lucide::Database,
@@ -354,6 +355,8 @@ mod tests {
             )
             .chain(
                 [
+                    RightPanelTab::Hierarchy,
+                    RightPanelTab::IncludeHierarchy,
                     RightPanelTab::Notifications,
                     RightPanelTab::Assistant,
                     RightPanelTab::Database,

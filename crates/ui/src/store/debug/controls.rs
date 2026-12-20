@@ -138,8 +138,7 @@ pub(crate) fn show_preview_session(target: PreviewDebugTarget) {
     }
     if let Some(snap) = app_services().dap.snapshot(&target.handle.session_id) {
         state().update(|s| {
-            s.show_bottom_panel = true;
-            s.active_bottom_tab = BottomTab::Debug;
+            s.open_tool(BottomTab::Debug);
             s.last_paused_location = None;
             s.debug_console_logs.clear();
             s.record_session(snap);
@@ -174,8 +173,7 @@ pub(crate) fn launch_native(launch: LaunchJsonImport) {
     let cancel = job.token();
     state().update(|s| {
         s.job = Some(job);
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Debug;
+        s.open_tool(BottomTab::Debug);
         s.debug_snapshot = None;
         s.last_paused_location = None;
         s.debug_console_logs.clear();

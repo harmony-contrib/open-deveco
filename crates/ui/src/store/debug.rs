@@ -95,8 +95,7 @@ fn attach(cfg: DebugSessionConfig, target: Option<(String, DeviceProcessInfo)>) 
         s.debug_console_logs.clear();
         s.last_paused_location = None;
         s.reload = None;
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Debug;
+        s.open_tool(BottomTab::Debug);
         s.status_message = StatusText::Key("status.debug_progress");
     });
     let stale = nsh_core::t!("attach.stale");
@@ -840,7 +839,7 @@ pub(crate) fn smart_step() {
     if !can_resume() {
         return;
     }
-    if !show_bottom_panel() || active_bottom_tab() != BottomTab::Debug {
+    if !BottomTab::Debug.visible() {
         select_bottom_stripe_tab(BottomTab::Debug);
     }
     inspect(DebugCommand::StepTargets);

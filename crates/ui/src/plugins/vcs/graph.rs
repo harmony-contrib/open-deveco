@@ -87,12 +87,12 @@ pub(super) fn reset() {
 }
 
 pub(crate) fn visible() -> bool {
-    store::show_bottom_panel() && store::active_bottom_tab() == store::BottomTab::Git
+    store::BottomTab::Git.visible()
 }
 
 pub(crate) fn toggle() {
     if visible() {
-        store::toggle_bottom_panel();
+        store::select_bottom_stripe_tab(store::BottomTab::Git);
     } else {
         open(None);
     }

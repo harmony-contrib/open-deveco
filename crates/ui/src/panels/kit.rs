@@ -11,7 +11,7 @@ use crate::{
     icons::Lucide,
     store::{self, kit},
 };
-use nsh_base::{button, theme};
+use nsh_base::{button, h_resizable, resizable_panel, theme};
 use nsh_core::prelude::*;
 use open_deveco_core::kit::*;
 use std::collections::BTreeSet;
@@ -264,6 +264,32 @@ pub(crate) fn undo_button() -> impl IntoElement {
     })
 }
 
+fn split(navigation: impl IntoElement, details: impl IntoElement) -> View {
+    let initial_width = signal(None::<Points>);
+    view()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            // Seed the initial ratio once. A later change to the dock width
+            // should leave the user's tree width alone.
+            if initial_width.get_untracked().is_none() && bounds.size.width > px(0.) {
+                initial_width.set(Some(px(bounds.size.width.0 * 0.34)));
+            }
+        })
+        .child(
+            h_resizable()
+                .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                .child(
+                    resizable_panel()
+                        .size(move || initial_width.get())
+                        .min_size(px(106.))
+                        .child(navigation),
+                )
+                .child(resizable_panel().min_size(px(156.)).child(details)),
+        )
+}
+
 pub(crate) fn panel() -> impl IntoElement {
     let query = signal(String::new());
     let expanded = signal(BTreeSet::<usize>::new());
@@ -323,79 +349,116 @@ pub(crate) fn panel() -> impl IntoElement {
                 .into_iter()
                 .collect::<Vec<_>>()
         }))
-        .child(
+        .child(split(
             view()
-                .w_full()
-                .flex_1()
-                .min_h(px(0.))
-                .flex_row()
+                .test_id("kit-navigation")
+                .size_full()
+                .flex_col()
+                .gap_1()
+                .px_1()
                 .child(
-                    view()
-                        .w(relative(0.34))
-                        .h_full()
-                        .flex_col()
-                        .gap_1()
-                        .px_1()
-                        .border_r_1()
-                        .border_color(|| theme().border)
-                        .child(
-                            text_field()
-                                .w_full()
-                                .test_id("kit-search")
-                                .placeholder(tr_string("kit.search"))
-                                .value(move || query.get())
-                                .on_change(move |s: &str| {
-                                    query.set(s.into());
-                                    selected.set(None);
-                                    kit::dismiss();
-                                }),
-                        )
-                        .child(
-                            scroll()
-                                .w_full()
-                                .flex_1()
-                                .min_h(px(0.))
-                                .child(dynamic(move || vec![tree(query, expanded, selected)])),
-                        ),
+                    text_field()
+                        .w_full()
+                        .test_id("kit-search")
+                        .placeholder(tr_string("kit.search"))
+                        .value(move || query.get())
+                        .on_change(move |s: &str| {
+                            query.set(s.into());
+                            selected.set(None);
+                            kit::dismiss();
+                        }),
                 )
-                .child(view().flex_1().h_full().min_w(px(0.)).child(
-                    scroll().w_full().h_full().child(dynamic(move || {
-                        if let Some(p) = kit::preview() {
-                            return vec![preview(&p)];
+                .child(
+                    scroll()
+                        .w_full()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .child(dynamic(move || vec![tree(query, expanded, selected)])),
+                ),
+            scroll()
+                .test_id("kit-details")
+                .size_full()
+                .child(dynamic(move || {
+                    if let Some(p) = kit::preview() {
+                        return vec![preview(&p)];
+                    }
+                    let data = kit::catalog();
+                    let choice = selected.get().or_else(|| {
+                        let search = query.get().to_lowercase();
+                        data.groups.iter().enumerate().find_map(|(i, g)| {
+                            g.snippets
+                                .iter()
+                                .position(|s| {
+                                    s.name.to_lowercase().contains(&search)
+                                        || g.name.to_lowercase().contains(&search)
+                                })
+                                .map(|j| (i, Some(j)))
+                        })
+                    });
+                    if let Some((i, j)) = choice
+                        && let Some(group) = data.groups.get(i)
+                    {
+                        if let Some(item) = j.and_then(|j| group.snippets.get(j)) {
+                            return vec![detail(item, purpose)];
                         }
-                        let data = kit::catalog();
-                        let choice = selected.get().or_else(|| {
-                            let search = query.get().to_lowercase();
-                            data.groups.iter().enumerate().find_map(|(i, g)| {
-                                g.snippets
-                                    .iter()
-                                    .position(|s| {
-                                        s.name.to_lowercase().contains(&search)
-                                            || g.name.to_lowercase().contains(&search)
-                                    })
-                                    .map(|j| (i, Some(j)))
-                            })
-                        });
-                        if let Some((i, j)) = choice
-                            && let Some(group) = data.groups.get(i)
-                        {
-                            if let Some(item) = j.and_then(|j| group.snippets.get(j)) {
-                                return vec![detail(item, purpose)];
-                            }
-                            return vec![
-                                view()
-                                    .w_full()
-                                    .p_2()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(title(SharedString::from(group.name.clone())))
-                                    .child(note(tr("kit.exports")))
-                                    .child(note(SharedString::from(group.exports.join("\n"))))
-                                    .into_element(),
-                            ];
-                        }
-                        vec![view().p_2().child(note(tr("kit.select"))).into_element()]
-                    })),
-                )),
-        )
+                        return vec![
+                            view()
+                                .w_full()
+                                .p_2()
+                                .flex_col()
+                                .gap_2()
+                                .child(title(SharedString::from(group.name.clone())))
+                                .child(note(tr("kit.exports")))
+                                .child(note(SharedString::from(group.exports.join("\n"))))
+                                .into_element(),
+                        ];
+                    }
+                    vec![view().p_2().child(note(tr("kit.select"))).into_element()]
+                })),
+        ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_core::geometry::point;
+    use nsh_engine::{EngineConfig, Size};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn Harness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        panel()
+    }
+
+    #[test]
+    fn kit_tree_keeps_its_dragged_width_when_the_dock_grows() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = Size::new(px(560.), px(410.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("role:adjustable")?;
+        let width = |app: &Headless| -> Result<Points, String> {
+            Ok(app
+                .screen()
+                .layout("id:kit-navigation")?
+                .unwrap()
+                .bounds
+                .size
+                .width)
+        };
+        let before = width(&app)?;
+        app.drag(
+            "role:adjustable",
+            point(px(46.), px(0.)),
+            Default::default(),
+        )?;
+        let after = width(&app)?;
+        assert!(after > before);
+        app.set_viewport(Size::new(px(780.), px(410.)))?;
+        assert_eq!(width(&app)?, after);
+        assert!(!app.screen().layout("id:kit-details")?.unwrap().clipped);
+        Ok(())
+    }
 }

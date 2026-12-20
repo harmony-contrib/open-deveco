@@ -51,12 +51,9 @@ fn side() -> View {
         );
     }
     col()
-        .h_full()
-        .w(px(250.))
-        .min_w(px(150.))
+        .test_id("cloud.categories")
+        .size_full()
         .bg(|| theme().sidebar)
-        .border_r_1()
-        .border_color(|| theme().border)
         .child(
             scroll()
                 .flex_1()
@@ -242,35 +239,40 @@ fn detail() -> View {
     )
 }
 fn reports() -> View {
-    row()
-        .items_stretch()
-        .flex_1()
-        .min_h(px(0.))
-        .gap_0()
+    let list = col()
+        .size_full()
+        .test_id("cloud.report-list")
         .child(
-            col()
-                .w(px(250.))
-                .min_w(px(134.))
-                .border_r_1()
-                .border_color(|| theme().border)
-                .child(
-                    view().w_full().p_2().child(
-                        text_field()
-                            .w_full()
-                            .test_id("cloud.fingerprint")
-                            .placeholder(tr_string("cloud.fingerprint"))
-                            .value(|| get(|s| s.search.clone()))
-                            .on_change(|v: &str| {
-                                edit(|s| {
-                                    s.search = v.into();
-                                    s.clear_detail()
-                                })
-                            }),
-                    ),
-                )
-                .child(dynamic(faults)),
+            view().w_full().p_2().child(
+                text_field()
+                    .w_full()
+                    .test_id("cloud.fingerprint")
+                    .placeholder(tr_string("cloud.fingerprint"))
+                    .value(|| get(|s| s.search.clone()))
+                    .on_change(|v: &str| {
+                        edit(|s| {
+                            s.search = v.into();
+                            s.clear_detail()
+                        })
+                    }),
+            ),
         )
-        .child(dynamic(detail))
+        .child(dynamic(faults));
+    col().flex_1().w_full().child(
+        h_resizable()
+            .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+            .child(
+                resizable_panel()
+                    .size(Some(px(250.)))
+                    .min_size(px(134.))
+                    .child(list),
+            )
+            .child(
+                resizable_panel()
+                    .min_size(px(190.))
+                    .child(col().size_full().child(dynamic(detail))),
+            ),
+    )
 }
 fn metrics() -> View {
     let data = get(|s| s.metrics.clone());
@@ -308,20 +310,89 @@ pub(crate) fn analyzer() -> View {
                 .child(super::super::hide_tool()),
         )
         .child(
-            row()
-                .gap_0()
-                .items_stretch()
-                .min_h(px(0.))
-                .flex_1()
-                .w_full()
-                .bg(|| theme().background)
-                .child(side())
-                .child(
-                    col()
-                        .flex_1()
-                        .child(filters())
-                        .child(when(|| get(|s| s.category != 4), reports))
-                        .child(when(|| get(|s| s.category == 4), || dynamic(metrics))),
-                ),
+            col().flex_1().w_full().bg(|| theme().background).child(
+                h_resizable()
+                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                    .child(
+                        resizable_panel()
+                            .size(Some(px(250.)))
+                            .min_size(px(150.))
+                            .child(side()),
+                    )
+                    .child(
+                        resizable_panel().min_size(px(324.)).child(
+                            col()
+                                .size_full()
+                                .child(filters())
+                                .child(when(|| get(|s| s.category != 4), reports))
+                                .child(when(|| get(|s| s.category == 4), || dynamic(metrics))),
+                        ),
+                    ),
+            ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_core::geometry::point;
+    use nsh_engine::{EngineConfig, Size};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn Operation() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        analyzer()
+    }
+
+    #[component]
+    fn Requestor() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        super::super::requestor()
+    }
+
+    fn width(app: &Headless, selector: &str) -> Result<Points, String> {
+        Ok(app.screen().layout(selector)?.unwrap().bounds.size.width)
+    }
+
+    #[test]
+    fn reports_resize_independently_and_metrics_has_one_divider() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Operation>());
+        config.viewport = Size::new(px(1120.), px(440.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("role:adjustable >> nth=1")?;
+        let side = width(&app, "id:cloud.categories")?;
+        let reports = width(&app, "id:cloud.report-list")?;
+        for index in 0..2 {
+            app.drag(
+                &format!("role:adjustable >> nth={index}"),
+                point(px(-45.), px(0.)),
+                Default::default(),
+            )?;
+        }
+        assert!(width(&app, "id:cloud.categories")? < side);
+        assert!(width(&app, "id:cloud.report-list")? < reports);
+        app.press("id:cloud.metrics")?;
+        assert_eq!(app.screen().count("role:adjustable")?, 1);
+        app.press("id:cloud.crash")?;
+        app.wait_for("id:cloud.fingerprint")
+    }
+
+    #[test]
+    fn request_and_response_share_the_available_width() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Requestor>());
+        config.viewport = Size::new(px(820.), px(320.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("role:adjustable")?;
+        let before = width(&app, "id:cloud.response-pane")?;
+        app.drag(
+            "role:adjustable",
+            point(px(50.), px(0.)),
+            Default::default(),
+        )?;
+        assert!(width(&app, "id:cloud.response-pane")? < before);
+        app.wait_for("id:cloud.body")
+    }
 }
