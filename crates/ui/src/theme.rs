@@ -1,8 +1,9 @@
 //! Adaptive IDE surfaces, editor scheme and Ghostty palette.
 mod controls;
+pub(crate) mod display;
 mod palette;
 mod preferences;
-pub(crate) use controls::selector;
+pub(crate) use controls::{combo, selector};
 #[cfg(test)]
 use nsh_base::theme_overrides;
 use nsh_core::prelude::*;

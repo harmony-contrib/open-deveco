@@ -39,6 +39,7 @@ pub use icons::APP_ICON_SVG;
 pub use services::{WorkspaceShellState, inspect_shell_state, set_app_services};
 pub use store::mcp::set_mcp_factory;
 pub use store::{AppScreen, BottomTab, FileEntry, LeftToolTab, RightPanelTab, WelcomeTab};
+pub use theme::display::InterfaceScale;
 
 /// NSH 原生模块注册入口（供桌面宿主或 `nsh` CLI 打包使用）。
 #[native_module("open-deveco/ui")]
@@ -144,6 +145,7 @@ fn shell() -> impl IntoElement {
             .min_w(px(0.0))
             .min_h(px(0.0))
             .bg(move || theme().background)
+            .child(theme::display::attach())
             .child(
                 windows::project_page()
                     .child(when(
@@ -218,11 +220,15 @@ mod tests {
         app.press("自定义")?;
         app.wait_for("外观与主题")?;
 
+        app.press("id:plugins.title")?;
+        app.wait_for("插件市场")?;
+        app.wait_for("已安装")?;
+        assert_eq!(app.window_ids()?, ["main"]);
         app.press("诊断")?;
         app.wait_for("语言服务 (LSP)")?;
 
         app.press("学习")?;
-        app.wait_for("Open-DevEco 架构说明")?;
+        app.wait_for("id:learn.samples")?;
         Ok(())
     }
 
@@ -289,7 +295,7 @@ mod tests {
         app.on_pick_paths(vec![])?;
         app.press_key("mod+o")?;
         assert_eq!(app.screen().file_requests().len(), 1);
-        app.press("新建项目")?;
+        app.press("id:welcome.new_project")?;
         app.wait_for("选择项目模板")?;
         app.press("下一步")?;
         app.wait_for("配置项目")?;
@@ -299,10 +305,10 @@ mod tests {
         assert_eq!(app.window_ids()?, ["main", "open-deveco-new-project"]);
         app.press_key("escape")?;
         assert_eq!(app.window_ids()?, ["main"]);
-        app.press("新建项目")?;
+        app.press("id:welcome.new_project")?;
         app.wait_for("选择项目模板")?;
         app.press("取消")?;
-        app.press("克隆仓库")?;
+        app.press("id:welcome.clone_repo")?;
         app.wait_for("从 Git 仓库克隆")?;
         app.press_key("escape")?;
         assert_eq!(app.window_ids()?, ["main"]);
@@ -318,8 +324,11 @@ mod tests {
         let mut app = start_headless();
         app.wait_for("Open-DevEco")?;
         app.press("自定义")?;
-        app.press("SDK 与工具链")?;
-        app.wait_for("自动探测")?;
+        app.press("id:menu.sdk_manager")?;
+        app.wait_for("SDK 来源与安装目录")?;
+        app.press("取消")?;
+        app.press("id:customize.all_settings")?;
+        app.wait_for("主题配色")?;
         app.press("取消")?;
         Ok(())
     }
@@ -406,11 +415,11 @@ mod tests {
         let mut app = start_headless();
         app.wait_for("Open-DevEco")?;
 
-        app.press("新建项目")?;
+        app.press("id:welcome.quick.new")?;
         app.wait_for("创建项目")?;
         app.press("取消")?;
 
-        app.press("克隆仓库")?;
+        app.press("id:welcome.quick.clone")?;
         app.wait_for("从 Git 仓库克隆")?;
         app.press("取消")?;
         Ok(())

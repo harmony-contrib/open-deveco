@@ -107,17 +107,25 @@ pub enum AppScreen {
 pub enum WelcomeTab {
     Projects,
     Customize,
+    Plugins,
     Diagnose,
     Learn,
 }
 
 impl WelcomeTab {
-    pub const ALL: [Self; 4] = [Self::Projects, Self::Customize, Self::Diagnose, Self::Learn];
+    pub const ALL: [Self; 5] = [
+        Self::Projects,
+        Self::Customize,
+        Self::Plugins,
+        Self::Diagnose,
+        Self::Learn,
+    ];
 
     pub fn i18n_key(self) -> &'static str {
         match self {
             Self::Projects => "welcome.projects",
             Self::Customize => "welcome.customize",
+            Self::Plugins => "plugins.title",
             Self::Diagnose => "welcome.diagnose",
             Self::Learn => "welcome.learn",
         }

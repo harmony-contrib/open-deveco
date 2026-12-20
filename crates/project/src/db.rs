@@ -142,6 +142,46 @@ impl ProjectDb {
         Ok(())
     }
 
+    pub(crate) fn remove_missing_recent_projects(
+        &self,
+        paths: &[PathBuf],
+    ) -> CoreResult<Vec<PathBuf>> {
+        use std::io::ErrorKind;
+        // Permission errors and transient I/O failures do not establish that
+        // a directory has disappeared. Check before acquiring the write lock.
+        let missing: Vec<_> = paths
+            .iter()
+            .filter(|path| path.is_absolute())
+            .filter(|path| match fs::metadata(path) {
+                Err(e) => matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+                Ok(_) => false,
+            })
+            .collect();
+        let mut conn = self.open_conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
+        let mut removed = Vec::new();
+        for root in missing {
+            // Use the exact keys presented for confirmation. Never resolve an
+            // alias onto another, possibly live, entry in the meantime.
+            let count = tx
+                .execute(
+                    "DELETE FROM recent_projects WHERE root_path = ?1",
+                    [root.to_string_lossy().as_ref()],
+                )
+                .map_err(|e| {
+                    CoreError::Internal(format!("failed to clean recent projects: {e}"))
+                })?;
+            if count != 0 {
+                removed.push(root.clone());
+            }
+        }
+        tx.commit()
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
+        Ok(removed)
+    }
+
     pub fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
         let conn = self.open_conn()?;
         let mut stmt = conn
@@ -719,5 +759,56 @@ mod tests {
         db.remove_recent_project(&link).unwrap();
         assert!(db.list_recent().unwrap().is_empty());
         assert_eq!(db.list_local_history(&link, "src/a.ets").unwrap().len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod recent_tests {
+    use super::*;
+
+    #[test]
+    fn clean_rechecks_only_confirmed_paths_and_keeps_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let db = ProjectDb::new(base.join("welcome.db"));
+        let [missing, restored, skipped] = ["missing", "restored", "skipped"].map(|name| {
+            let root = base.join(name);
+            db.upsert_project(&ProjectInfo {
+                root: root.clone(),
+                name: name.into(),
+                arkui_x: None,
+                bundle_name: None,
+                products: Vec::new(),
+                modules: Vec::new(),
+                build_modes: Vec::new(),
+            })
+            .unwrap();
+            root
+        });
+        db.save_local_history(&missing, "README.md", "saved", None)
+            .unwrap();
+        fs::create_dir(&restored).unwrap();
+        fs::write(restored.join("README.md"), "keep").unwrap();
+        let removed = db
+            .remove_missing_recent_projects(&[
+                missing.clone(),
+                restored.clone(),
+                missing.clone(),
+                base.join("never-opened"),
+            ])
+            .unwrap();
+        assert_eq!(removed, [missing.clone()]);
+        let remaining = db.list_recent().unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().any(|r| r.root == skipped));
+        assert!(remaining.iter().any(|r| r.root == restored));
+        assert_eq!(
+            fs::read_to_string(restored.join("README.md")).unwrap(),
+            "keep"
+        );
+        assert_eq!(
+            db.list_local_history(&missing, "README.md").unwrap().len(),
+            1
+        );
     }
 }

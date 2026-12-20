@@ -144,10 +144,16 @@ pub fn filtered_recent_projects() -> Vec<RecentProject> {
         if q.is_empty() {
             s.recent_projects.clone()
         } else {
+            let prefs = crate::projects::settings();
             s.recent_projects
                 .iter()
                 .filter(|p| {
-                    p.name.to_lowercase().contains(&q) || p.path.to_lowercase().contains(&q)
+                    p.name.to_lowercase().contains(&q)
+                        || p.path.to_lowercase().contains(&q)
+                        || prefs
+                            .groups
+                            .get(Path::new(p.path.as_str()))
+                            .is_some_and(|name| name.to_lowercase().contains(&q))
                 })
                 .cloned()
                 .collect()
@@ -671,6 +677,100 @@ struct Missing(std::collections::HashSet<PathBuf>);
 pub(crate) fn missing_recent(path: &Path) -> bool {
     crate::projects::local::<Missing>().with(|s| s.0.contains(path))
 }
+
+/// Check all recent paths, including rows hidden by search or collapsed groups.
+pub(crate) fn check_recent_paths(show: impl FnOnce(Vec<PathBuf>) + 'static) {
+    let paths = state().with_untracked(|s| {
+        s.recent_projects
+            .iter()
+            .map(|p| PathBuf::from(p.path.as_str()))
+            .collect::<Vec<_>>()
+    });
+    let service = app_services().project;
+    crate::plugins::background_task(
+        move |_| {
+            Ok(paths
+                .into_iter()
+                .filter(|path| !service.project_directory_exists(path))
+                .collect::<Vec<_>>())
+        },
+        move |result| match result {
+            Ok(paths) => {
+                crate::projects::local::<Missing>().set(Missing(paths.iter().cloned().collect()));
+                if current_screen() == AppScreen::Welcome && welcome_tab() == WelcomeTab::Projects {
+                    show(paths);
+                }
+            }
+            Err(message) => welcome_error(message),
+        },
+    );
+}
+
+pub(crate) fn clean_recent_paths(paths: Vec<PathBuf>) {
+    let service = app_services().project;
+    crate::plugins::background_task(
+        move |_| {
+            let removed = service
+                .remove_missing_recent_projects(&paths)
+                .map_err(|e| e.to_string())?;
+            let removed: HashSet<_> = removed.into_iter().collect();
+            // The directory may have returned while the confirmation was open.
+            let restored: HashSet<_> = paths
+                .into_iter()
+                .filter(|p| !removed.contains(p) && service.project_directory_exists(p))
+                .collect();
+            Ok((removed, restored))
+        },
+        |result| match result {
+            Ok((removed, restored)) => {
+                let forget = || {
+                    state().update(|s| {
+                        s.recent_projects
+                            .retain(|p| !removed.contains(Path::new(p.path.as_str())))
+                    });
+                    crate::projects::local::<Missing>().update(|s| {
+                        s.0.retain(|path| !removed.contains(path) && !restored.contains(path))
+                    });
+                };
+                forget();
+                crate::projects::other_windows(forget);
+                let prefs = crate::projects::settings();
+                if removed
+                    .iter()
+                    .any(|path| prefs.pinned.contains(path) || prefs.groups.contains_key(path))
+                {
+                    crate::projects::edit_settings(|s| {
+                        s.pinned.retain(|p| !removed.contains(p));
+                        s.groups.retain(|p, name| {
+                            if !removed.contains(p) {
+                                return true;
+                            }
+                            s.group_names.insert(name.clone());
+                            false
+                        });
+                    });
+                }
+            }
+            Err(message) => welcome_error(message),
+        },
+    )
+}
+
+pub(crate) fn recent_terminal(path: PathBuf) {
+    let service = app_services().project;
+    crate::plugins::background_task(
+        move |_| {
+            service
+                .open_project_terminal(&path)
+                .map_err(|e| e.to_string())
+        },
+        |result| {
+            if let Err(message) = result {
+                welcome_error(message);
+            }
+        },
+    );
+}
 pub fn open_recent_project(path: &str) {
     let root = PathBuf::from(path);
     if !app_services().project.project_directory_exists(&root) {
@@ -696,7 +796,9 @@ pub fn remove_recent_project(path: &str) {
     if prefs.pinned.contains(path) || prefs.groups.contains_key(path) {
         crate::projects::edit_settings(|s| {
             s.pinned.remove(path);
-            s.groups.remove(path);
+            if let Some(name) = s.groups.remove(path) {
+                s.group_names.insert(name);
+            }
         });
     }
 }

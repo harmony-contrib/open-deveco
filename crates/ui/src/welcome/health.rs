@@ -162,6 +162,31 @@ fn fix(action: Action, page: store::SettingsPage) {
         Action::None => {}
     }
 }
+pub(super) fn repair(
+    id: &str,
+    label: &'static str,
+    run: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    button()
+        .test_id(id)
+        .accessibility_label(tr(label))
+        .cursor_pointer()
+        .flex_shrink_0()
+        .min_h(px(28.))
+        .px_2()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .on_press(run)
+        .child(
+            text(tr(label))
+                .text_size(px(12.))
+                .text_color(|| theme().ring),
+        )
+}
+
 fn table(report: &Report) -> View {
     let mut list = view()
         .w_full()
@@ -177,7 +202,13 @@ fn table(report: &Report) -> View {
                 .flex_row()
                 .items_center()
                 .bg(|| theme().muted)
-                .child(text(tr("health.item")).w(relative(0.32)).text_size(px(12.)))
+                .gap_2()
+                .child(
+                    text(tr("health.item"))
+                        .pl_5()
+                        .w(px(145.))
+                        .text_size(px(12.)),
+                )
                 .child(text(tr("health.result")).w(px(84.)).text_size(px(12.)))
                 .child(
                     text(tr("health.suggestion"))
@@ -211,7 +242,7 @@ fn table(report: &Report) -> View {
             let action = item.action;
             let page = match item.name.as_str() {
                 "Git" => store::SettingsPage::Git,
-                "Rust" | "Cangjie" | "ohpm-rs" | "NDK" => store::SettingsPage::Languages,
+                "Rust" | "Cangjie" | "NDK" => store::SettingsPage::Languages,
                 _ => store::SettingsPage::Toolchains,
             };
             let suggestion = item
@@ -231,10 +262,17 @@ fn table(report: &Report) -> View {
                 item.detail.clone()
             };
             let full = detail.clone();
-            list = list
+            let mut line = view()
+                .w_full()
+                .min_w(px(0.))
+                .flex_row()
+                .items_center()
                 .child(
                     button()
-                        .w_full()
+                        .test_id(&format!("health.row.{index}"))
+                        .cursor_pointer()
+                        .flex_1()
+                        .min_w(px(0.))
                         .min_h(px(31.))
                         .px_2()
                         .flex_row()
@@ -270,12 +308,7 @@ fn table(report: &Report) -> View {
                             13.,
                             || color(theme().muted_foreground),
                         ))
-                        .child(
-                            text(label(item))
-                                .text_size(px(12.))
-                                .w(relative(0.32))
-                                .truncate(),
-                        )
+                        .child(text(label(item)).text_size(px(12.)).w(px(124.)).truncate())
                         .child(
                             view()
                                 .w(px(84.))
@@ -317,40 +350,45 @@ fn table(report: &Report) -> View {
                                     }
                                 }),
                         ),
-                )
-                .child(when(selected, move || {
-                    let mut row = view()
-                        .w_full()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
-                        .bg(|| theme().muted)
-                        .child(text(full.clone()).flex_1().min_w(px(0.)).text_size(px(12.)));
-                    if let Some((name, path)) = suggestion.clone() {
-                        row = row.child(secondary_button(tr("health.use"), move || {
-                            store::open_toolchain_settings();
-                            match name.as_str() {
-                                "Node.js" => store::set_draft_node_path(path.clone()),
-                                "HDC" => store::set_draft_hdc_path(path.clone()),
-                                "Hvigor" => store::set_draft_hvigorw_path(path.clone()),
-                                _ => {}
-                            }
-                        }));
-                    }
-                    if action != Action::None {
-                        row = row.child(secondary_button(
-                            tr(match action {
-                                Action::Sdk | Action::Proxy => "health.sdk_manager",
-                                Action::Registry => "health.ohpm",
-                                _ => "welcome.configure_action",
-                            }),
-                            move || fix(action, page),
-                        ));
-                    }
-                    row
-                }));
+                );
+            let configure = match action {
+                Action::Sdk | Action::Proxy => "health.sdk_manager",
+                Action::Registry => "health.ohpm",
+                _ => "welcome.configure_action",
+            };
+            if bad && action != Action::None {
+                line = line.child(repair(
+                    &format!("health.repair.{index}"),
+                    configure,
+                    move || fix(action, page),
+                ));
+            }
+            list = list.child(line).child(when(selected, move || {
+                let mut row = view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .bg(|| theme().muted)
+                    .child(text(full.clone()).flex_1().min_w(px(0.)).text_size(px(12.)));
+                if let Some((name, path)) = suggestion.clone() {
+                    row = row.child(secondary_button(tr("health.use"), move || {
+                        store::open_toolchain_settings();
+                        match name.as_str() {
+                            "Node.js" => store::set_draft_node_path(path.clone()),
+                            "HDC" => store::set_draft_hdc_path(path.clone()),
+                            "Hvigor" => store::set_draft_hvigorw_path(path.clone()),
+                            _ => {}
+                        }
+                    }));
+                }
+                if !bad && action != Action::None {
+                    row = row.child(secondary_button(tr(configure), move || fix(action, page)));
+                }
+                row
+            }));
         }
     }
     list
@@ -416,4 +454,68 @@ pub(super) fn panel() -> impl IntoElement {
         .child(dynamic(move || {
             report.get().map(|r| table(&r)).unwrap_or_else(view)
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn HealthFixture() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        state().update(|s| {
+            s.report = Some(Arc::new(Report {
+                checks: vec![Check {
+                    group: Group::Sdk,
+                    name: "sdk".into(),
+                    status: Status::Missing,
+                    detail: String::new(),
+                    action: Action::Sdk,
+                    suggested_path: None,
+                }],
+                ..Report::default()
+            }))
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(super::super::diagnose_panel())
+            .child(when(store::show_settings_modal, || {
+                text(|| format!("{:?} open", store::settings_page()))
+            }))
+    }
+
+    #[test]
+    fn failed_rows_expose_repairs_without_opening_details_and_the_last_row_has_space()
+    -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(570.), px(490.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<HealthFixture>())
+        })
+        .expect("Diagnose");
+        app.wait_for("id:health.repair.0")?;
+        app.press("id:health.repair.0")?;
+        app.wait_for("Sdk open")?;
+        app.scroll("id:welcome.diagnostics", px(5000.))?;
+        let area = app
+            .screen()
+            .layout("id:welcome.diagnostics")?
+            .unwrap()
+            .bounds;
+        let row = app
+            .screen()
+            .layout("id:diagnostic.interaction.diag_cpp")?
+            .unwrap()
+            .bounds;
+        assert!(
+            row.top() > area.top() && row.bottom() + px(12.) <= area.bottom(),
+            "{row:?} in {area:?}"
+        );
+        app.press("id:diagnostic.interaction.diag_cj")?;
+        app.wait_for("id:detail.interaction.diag_cj")?;
+        app.press("id:repair.interaction.diag_cj")?;
+        app.wait_for("Languages open")
+    }
 }

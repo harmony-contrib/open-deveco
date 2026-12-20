@@ -20,6 +20,10 @@ pub(crate) fn open_online_manager() {
     tools::select(tools::Tab::Online);
     store::open_device_window();
 }
+pub(crate) fn open_local_manager() {
+    tools::select(tools::Tab::Local);
+    store::open_device_window();
+}
 pub(crate) fn open_files() {
     store::select_right_stripe_tab(store::RightPanelTab::DeviceFiles);
 }

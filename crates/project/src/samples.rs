@@ -307,6 +307,7 @@ mod persistence {
         };
         settings.pinned.insert("alpha".into());
         settings.groups.insert("beta".into(), "Studio".into());
+        settings.group_names.insert("Unassigned".into());
         settings.collapsed.insert("Studio".into());
         open().save_welcome(&settings).unwrap();
         assert_eq!(open().load_welcome().unwrap(), settings);
