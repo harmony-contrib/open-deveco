@@ -121,7 +121,7 @@ impl DapService for Adapter {
 }
 
 #[component]
-fn Exceptions() -> impl IntoElement {
+fn ExceptionHarness() -> impl IntoElement {
     use crate::windows::breakpoints;
     crate::theme::apply_ide_theme();
     crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
@@ -165,7 +165,7 @@ fn an_explicit_retry_updates_the_live_filter_even_when_the_preference_matches() 
         dap: adapter.clone(),
         ..original
     });
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Exceptions>());
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<ExceptionHarness>());
     config.viewport = Size::new(px(1100.), px(740.));
     let mut ui = Headless::start(config).unwrap();
     ui.wait_for("Edit exceptions")?;
