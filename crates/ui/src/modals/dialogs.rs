@@ -1140,7 +1140,7 @@ mod tests {
         created: Vec<NewProjectConfig>,
         cross_ready: bool,
         cross_started: Option<NewProjectConfig>,
-        cross_cancelled: bool,
+        cross_events: Option<std::sync::mpsc::Sender<&'static str>>,
         recent: Vec<RecentProjectRecord>,
         cloned: Vec<(String, PathBuf)>,
         clone_error: Option<String>,
@@ -1265,7 +1265,15 @@ mod tests {
             _: &open_deveco_core::arkui_x::ArkUiXToolchainSettings,
             cancel: &std::sync::atomic::AtomicBool,
         ) -> CoreResult<ProjectInfo> {
-            self.0.lock().unwrap().cross_started = Some(config.clone());
+            let events = {
+                let mut state = self.0.lock().unwrap();
+                state.cross_started = Some(config.clone());
+                state
+                    .cross_events
+                    .clone()
+                    .expect("expected creation worker")
+            };
+            events.send("started").unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             while !cancel.load(std::sync::atomic::Ordering::Acquire) {
                 if std::time::Instant::now() >= deadline {
@@ -1273,7 +1281,7 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            self.0.lock().unwrap().cross_cancelled = true;
+            events.send("cancelled").unwrap();
             Err(CoreError::ProcessFailed("Cancelled".into()))
         }
         fn create_project(&self, config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
@@ -1695,8 +1703,10 @@ mod tests {
     #[test]
     fn arkui_x_library_uses_the_worker_and_cancel_stops_it() -> Result<(), String> {
         let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
         let state = Arc::new(Mutex::new(MockProjectState {
             cross_ready: true,
+            cross_events: Some(tx),
             ..Default::default()
         }));
         let _restore = install_mock_services(state.clone());
@@ -1721,13 +1731,15 @@ mod tests {
         app.press("Android")?;
         app.press("id:wizard-finish")?;
         app.wait_for("id:wizard-creating")?;
-        app.wait_until("worker started", Duration::from_secs(2), |_| {
-            state.lock().unwrap().cross_started.is_some()
-        })?;
+        // The background worker does not render frames after the window
+        // closes. Wait on its channel rather than on the UI frame pump.
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "started");
         app.press_key("escape")?;
-        app.wait_until("worker cancelled", Duration::from_secs(2), |_| {
-            state.lock().unwrap().cross_cancelled
-        })?;
+        app.wait_for_gone("id:wizard-creating", Duration::from_secs(1))?;
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "cancelled"
+        );
         app.press("__open_new_project")?;
         app.wait_for("id:wizard-next")?;
         app.press("id:wizard-next")?;
