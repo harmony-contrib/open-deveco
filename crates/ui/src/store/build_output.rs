@@ -3,7 +3,7 @@ use super::*;
 use open_deveco_core::{BuildRequest, BuildTaskTiming, HvigorTask, LanguageBuildAction};
 use std::{collections::VecDeque, sync::Arc};
 
-const MAX_LINES: usize = 5000;
+const MAX_LINES: usize = 10_000;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) enum Page {

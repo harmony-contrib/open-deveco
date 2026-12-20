@@ -1,9 +1,10 @@
 //! File and project diagnostics use the same filter and navigation controls.
 pub(crate) mod linter;
+use super::console::{copy, selection::Selection};
 use crate::{
     controls::{
-        context_menu_action, icon_button, lucide_icon, menu_divider, primary_button,
-        secondary_button, semantic_icon, text_field, with_context_menu,
+        FloatingMenuItem, icon_button, lucide_icon, primary_button, secondary_button,
+        semantic_icon, show_floating_context_menu, text_field,
     },
     i18n::{tr, tr_string},
     icons::{Lucide, diagnostic_icon, file_icon_for_path},
@@ -254,7 +255,12 @@ fn toolbar(filter: Signal<Filter>) -> View {
         )
 }
 
-fn issue(d: &Diagnostic, item: nsh_base::ButtonElement, inspect: bool) -> impl IntoElement {
+fn issue(
+    d: &Diagnostic,
+    item: nsh_base::ButtonElement,
+    inspect: bool,
+    selection: Selection,
+) -> impl IntoElement {
     let (icon, sev) = diagnostic_icon(d.severity);
     let file = d.file.clone();
     let (line, col) = (d.line, d.column);
@@ -324,12 +330,7 @@ fn issue(d: &Diagnostic, item: nsh_base::ButtonElement, inspect: bool) -> impl I
     } else {
         line_view = line_view.child(view().w(px(30.)));
     }
-    let open_file = file.clone();
-    let copy_file = file.clone();
-    let fix_file = file.clone();
-    let fix_diag = diagnostic.clone();
-    let msg_copy = message.clone();
-    let loc_copy = format!("{}:{line}:{col}  {message}", file.display());
+    let menu_diagnostic = diagnostic.clone();
     let row_el = line_view
         .child(
             item.flex_1()
@@ -397,69 +398,56 @@ fn issue(d: &Diagnostic, item: nsh_base::ButtonElement, inspect: bool) -> impl I
             )
             .test_id("assistant-fix-problem")
         }));
-    let mut menu = vec![
-        context_menu_action(
+    row_el.on_context_menu(move |event: &ContextMenuEvent| {
+        let open_file = menu_diagnostic.file.clone();
+        let copy_file = open_file.clone();
+        let msg_copy = message.clone();
+        let loc_copy = format!("{}:{line}:{col}  {message}", open_file.display());
+        let mut menu = vec![FloatingMenuItem::action(
             Some(Lucide::FileCode),
-            tr("context.open"),
+            nsh_core::t!("context.open"),
             None,
-            || false,
-            move || {
-                store::open_diagnostic_location(open_file.clone(), line, col);
-            },
-        )
-        .into_element(),
-        context_menu_action(
+            false,
+            move || store::open_diagnostic_location(open_file.clone(), line, col),
+        )];
+        menu.extend(selection.action());
+        menu.push(FloatingMenuItem::action(
             Some(Lucide::Copy),
-            tr("context.copy_message"),
+            nsh_core::t!("context.copy_message"),
             None,
-            || false,
-            move || {
-                store::copy_text_to_clipboard(
-                    &nsh_core::t!("context.copy_message"),
-                    msg_copy.clone(),
-                )
-            },
-        )
-        .into_element(),
-        context_menu_action(
+            false,
+            move || copy(msg_copy.clone()),
+        ));
+        menu.push(FloatingMenuItem::action(
             Some(Lucide::Copy),
-            tr("context.copy_message_location"),
+            nsh_core::t!("context.copy_message_location"),
             None,
-            || false,
-            move || {
-                store::copy_text_to_clipboard(
-                    &nsh_core::t!("context.copy_message_location"),
-                    loc_copy.clone(),
-                )
-            },
-        )
-        .into_element(),
-        context_menu_action(
+            false,
+            move || copy(loc_copy.clone()),
+        ));
+        menu.push(FloatingMenuItem::action(
             Some(Lucide::Copy),
-            tr("tab_menu.copy_abs"),
+            nsh_core::t!("tab_menu.copy_abs"),
             None,
-            || false,
+            false,
             move || store::copy_path(&copy_file, store::CopyPathKind::Absolute),
-        )
-        .into_element(),
-    ];
-    if !inspect {
-        menu.push(menu_divider().into_element());
-        menu.push(
-            context_menu_action(
+        ));
+        if !inspect {
+            let fix_diag = menu_diagnostic.clone();
+            menu.push(FloatingMenuItem::divider());
+            menu.push(FloatingMenuItem::action(
                 Some(Lucide::Sparkles),
-                tr("ai.fix"),
+                nsh_core::t!("ai.fix"),
                 None,
-                || false,
+                false,
                 move || {
-                    store::open_diagnostic_location(fix_file.clone(), line, col);
+                    store::open_diagnostic_location(fix_diag.file.clone(), line, col);
                     store::ai::prepare(open_deveco_core::ai::Task::Fix, Some(fix_diag.clone()));
                 },
-            )
-            .into_element(),
-        );
-    }
-    with_context_menu(row_el, menu)
+            ));
+        }
+        show_floating_context_menu(event.page_position, menu)
+    })
 }
 
 fn file_header(
@@ -552,7 +540,8 @@ fn list(filter: Signal<Filter>, rows: crate::controls::rows::Rows) -> View {
     for item in all.iter().filter(|d| filter_state.accepts(d)) {
         groups.entry(&item.file).or_insert_with(Vec::new).push(item);
     }
-    let mut content = view().w_full().flex_col().py_1();
+    let selection = Selection::new();
+    let mut content = selection.area(view().w_full().flex_col().py_1());
     if let Some(message) = report().with(|s| {
         if !s.workspace {
             None
@@ -604,7 +593,7 @@ fn list(filter: Signal<Filter>, rows: crate::controls::rows::Rows) -> View {
             for item in items {
                 let at = rank;
                 rank += 1;
-                content = content.child(issue(item, rows.leaf(move || at, 1), false));
+                content = content.child(issue(item, rows.leaf(move || at, 1), false, selection));
             }
         }
     }

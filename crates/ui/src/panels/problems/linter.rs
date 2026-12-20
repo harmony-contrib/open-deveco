@@ -259,7 +259,8 @@ fn findings(
             groups.entry(&d.file).or_insert_with(Vec::new).push(d);
         }
     }
-    let mut body = view().w_full().flex_col().py_1();
+    let selection = Selection::new();
+    let mut body = selection.area(view().w_full().flex_col().py_1());
     if groups.is_empty() {
         let key = if r.busy {
             "inspection.running"
@@ -293,7 +294,7 @@ fn findings(
             for d in group {
                 let at = rank;
                 rank += 1;
-                body = body.child(issue(d, rows.leaf(move || at, 1), true));
+                body = body.child(issue(d, rows.leaf(move || at, 1), true, selection));
             }
         }
     }
@@ -301,9 +302,20 @@ fn findings(
 }
 
 fn description() -> View {
-    let mut body = view().w_full().flex_col().p_3().gap_2();
+    let selection = Selection::new();
+    let mut body = selection.area(view().w_full().flex_col().p_3().gap_2());
     if let Some(d) = results().with(|s| s.selected.clone()) {
+        let message = format!(
+            "{}:{}:{}  {}",
+            d.file.display(),
+            d.line,
+            d.column,
+            d.message
+        );
         body = body
+            .on_context_menu(
+                selection.menu("context.copy_message_location", move || message.clone()),
+            )
             .child(
                 text(d.code.unwrap_or_default())
                     .text_size(px(12.5))

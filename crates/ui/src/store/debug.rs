@@ -159,7 +159,7 @@ pub fn trigger_debug() {
 }
 
 pub(super) fn deploy(debug: bool) {
-    if build_busy() || (debug && debug_active()) {
+    if build_busy() || run_output::stopping() || (debug && debug_active()) {
         return;
     }
     let services = app_services();
@@ -207,7 +207,11 @@ pub(super) fn deploy(debug: bool) {
         );
         state().update(|s| {
             s.status_message = StatusText::Key(key);
-            push_log(s, nsh_core::t!(key));
+            if debug {
+                push_log(s, nsh_core::t!(key));
+            } else {
+                run_output::rejected(s, &config, &nsh_core::t!(key));
+            }
         });
         return;
     }
@@ -221,11 +225,15 @@ pub(super) fn deploy(debug: bool) {
                 notices::post(
                     notices::Level::Error,
                     error.clone(),
-                    Some(notices::Action::Output),
+                    debug.then_some(notices::Action::Output),
                 );
                 state().update(|s| {
                     s.status_message = StatusText::DebugNotice(error.clone().into());
-                    push_log(s, error);
+                    if debug {
+                        push_log(s, error);
+                    } else {
+                        run_output::rejected(s, &config, &error);
+                    }
                 });
                 return;
             }
@@ -250,23 +258,34 @@ pub(super) fn deploy(debug: bool) {
     });
     let cancel = job.token();
     let operation = if debug { "debug" } else { "run" };
+    let events = (!debug).then(|| {
+        run_output::begin(
+            &config.name,
+            &bundle_name,
+            &ability_name,
+            config.activate_output,
+            !install,
+        )
+    });
     state().update(|s| {
         s.job = Some(job);
         s.reload = None;
-        build_output::begin(s, None, config.activate_output);
+        if debug || install {
+            build_output::begin(s, None, config.activate_output);
+        }
         if debug {
             s.debug_snapshot = None;
             s.last_paused_location = None;
             s.debug_console_logs.clear();
+            push_log(
+                s,
+                format!(
+                    "[debug] {} · {} · {bundle_name}/{ability_name}",
+                    config.name,
+                    config.build_mode.as_str()
+                ),
+            );
         }
-        push_log(
-            s,
-            format!(
-                "[{operation}] {} · {} · {bundle_name}/{ability_name}",
-                config.name,
-                config.build_mode.as_str()
-            ),
-        );
         s.status_message = StatusText::Custom(
             format!("{}{}…", nsh_core::t!("status.running_deploy"), config.name).into(),
         );
@@ -329,9 +348,18 @@ pub(super) fn deploy(debug: bool) {
                 .ok()
                 .filter(|rep| rep.success)
                 .map(|_| -> Result<String, String> {
+                    let send = |event| {
+                        if let Some(tx) = &events {
+                            let _ = tx.send(event);
+                        }
+                    };
+                    let message = |id: &str, text: String| {
+                        send(run_output::Event::Message(id.to_owned(), text))
+                    };
                     let deploy_one = |device_id: &str| -> Result<String, String> {
                         cancel.check().map_err(|e| e.to_string())?;
                         if install {
+                            message(device_id, format!("hdc install · {selected_module}"));
                             services
                                 .device
                                 .install_packages(
@@ -341,6 +369,7 @@ pub(super) fn deploy(debug: bool) {
                                     &config.install_args,
                                 )
                                 .map_err(|e| e.to_string())?;
+                            message(device_id, format!("{installed} {selected_module}"));
                         }
                         if !launch {
                             return Ok(format!("{installed} {selected_module}"));
@@ -357,7 +386,11 @@ pub(super) fn deploy(debug: bool) {
                             }
                         }
                         let native = config.debugger == DebuggerType::Native;
-                        services
+                        message(
+                            device_id,
+                            format!("aa start · {bundle_name}/{ability_name}"),
+                        );
+                        let output = services
                             .device
                             .launch_ability(&LaunchConfig {
                                 device_id: device_id.to_owned(),
@@ -370,10 +403,33 @@ pub(super) fn deploy(debug: bool) {
                                 launch_args,
                             })
                             .map_err(|e| e.to_string())?;
-                        Ok(format!("{launched} {bundle_name}/{ability_name}"))
+                        let note = format!("{launched} {bundle_name}/{ability_name}");
+                        if !debug {
+                            // aa start succeeded. A PID lookup or HiLog subscription
+                            // failure cannot undo a successful device launch.
+                            let pid = if targets.len() > 1 {
+                                services
+                                    .device
+                                    .resolve_pid(device_id, &bundle_name)
+                                    .inspect_err(|e| message(device_id, e.to_string()))
+                                    .ok()
+                                    .flatten()
+                            } else {
+                                None
+                            };
+                            send(run_output::Event::Launched(device_id.into(), pid));
+                            if !output.trim().is_empty() {
+                                message(device_id, output.trim().into());
+                            }
+                            message(device_id, note.clone());
+                        }
+                        Ok(note)
                     };
+                    let deploy_one =
+                        |id: &str| deploy_one(id).inspect_err(|e| message(id, e.clone()));
                     if targets.len() > 1 {
                         let mut failed = false;
+                        let mut primary_started = false;
                         let mut notes = vec![];
                         // Build and sign once. The checked targets have independent
                         // installation and launch outcomes, even after a peer fails.
@@ -388,12 +444,23 @@ pub(super) fn deploy(debug: bool) {
                                         .join()
                                         .unwrap_or_else(|_| Err(format!("{operation} {target}")));
                                     failed |= result.is_err();
+                                    primary_started |=
+                                        launch && target == &device_id && result.is_ok();
                                     notes.push(format!(
                                         "{target}: {}",
                                         result.unwrap_or_else(|e| e)
                                     ));
                                 }
                             });
+                        }
+                        // A device-wide HiLog subscription belongs to the primary
+                        // device even when another selected target failed.
+                        if primary_started && !cancel.requested() {
+                            started_hilog = services
+                                .device
+                                .start_hilog(&device_id, None)
+                                .inspect_err(|e| message(&device_id, format!("[HiLog] {e}")))
+                                .is_ok();
                         }
                         let summary = notes.join("\n");
                         return if failed { Err(summary) } else { Ok(summary) };
@@ -402,19 +469,22 @@ pub(super) fn deploy(debug: bool) {
                     if !launch {
                         return Ok(note);
                     }
-                    if debug || (reloadable && config.auto_apply) {
+                    {
+                        let wait = debug || (reloadable && config.auto_apply);
                         let deadline =
                             std::time::Instant::now() + std::time::Duration::from_secs(5);
                         let pid = loop {
                             cancel.check().map_err(|e| e.to_string())?;
-                            if let Some(found) = services
-                                .device
-                                .resolve_pid(&device_id, &bundle_name)
-                                .map_err(|e| e.to_string())?
-                            {
-                                break Some(found);
+                            match services.device.resolve_pid(&device_id, &bundle_name) {
+                                Ok(Some(found)) => break Some(found),
+                                Err(e) if debug => return Err(e.to_string()),
+                                Err(e) => {
+                                    message(&device_id, e.to_string());
+                                    break None;
+                                }
+                                Ok(None) => {}
                             }
-                            if std::time::Instant::now() >= deadline {
+                            if !wait || std::time::Instant::now() >= deadline {
                                 if debug {
                                     return Err(format!("No running process for {bundle_name}"));
                                 }
@@ -422,6 +492,9 @@ pub(super) fn deploy(debug: bool) {
                             }
                             std::thread::sleep(std::time::Duration::from_millis(150));
                         };
+                        if let Some(pid) = pid {
+                            send(run_output::Event::Launched(device_id.clone(), Some(pid)));
+                        }
                         settings.pid = pid;
                         launch_pid = pid;
                     }
@@ -433,7 +506,11 @@ pub(super) fn deploy(debug: bool) {
                         }
                         debug_session = Some(session);
                     } else {
-                        started_hilog = services.device.start_hilog(&device_id, None).is_ok();
+                        started_hilog = services
+                            .device
+                            .start_hilog(&device_id, None)
+                            .inspect_err(|e| message(&device_id, format!("[HiLog] {e}")))
+                            .is_ok();
                     }
                     Ok(format!("{launched} {bundle_name}/{ability_name}"))
                 });
@@ -616,6 +693,10 @@ pub(crate) fn debug_phase() -> Option<&'static str> {
 
 pub(crate) fn read_debug<T>(select: impl FnOnce(&DebugSessionSnapshot) -> T) -> Option<T> {
     state().with(|s| s.debug_snapshot.as_ref().map(select))
+}
+
+pub(crate) fn clear_debug_console() {
+    state().update(|s| s.debug_console_logs.clear());
 }
 
 pub fn debug_console_logs() -> Vec<SharedString> {

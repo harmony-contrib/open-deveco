@@ -46,6 +46,9 @@ pub(super) fn navigate(m: Model, forward: bool) {
     };
     m.tree.set(true);
     m.expanded.set(true);
+    m.folded.update(|paths| {
+        paths.remove(&summary.diagnostics[index].file);
+    });
     m.selection.set(Selection::Issue(index));
     open(&summary.diagnostics[index]);
 }
@@ -202,42 +205,113 @@ fn list(m: Model, summary: Arc<Summary>) -> View {
     if !expanded {
         return list;
     }
-    for (i, d) in issues {
-        let key = Selection::Issue(i);
-        let anchor = element_ref();
-        effect(move || {
-            if m.selection.get() == key {
-                nsh_core::element::after_render(move || anchor.reveal(Default::default()));
-            }
+    // Keep the log's first occurrence order, including interleaved files.
+    let mut slots = std::collections::HashMap::new();
+    let mut groups: Vec<Vec<(usize, &Diagnostic)>> = Vec::new();
+    for (index, diagnostic) in issues {
+        let slot = *slots.entry(&diagnostic.file).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
         });
-        let message = diagnostic_message(d);
-        let file = d.file.file_name().unwrap_or_default().to_string_lossy();
-        let hint = format!("{}:{}:{}\n{}", d.file.display(), d.line, d.column, message);
-        let issue = d.clone();
-        let item = rows
-            .node(move || i + 1, 1, anchor, || None, || {})
-            .on_press(move || {
-                if m.selection.get_untracked() == key {
-                    open(&issue);
-                }
-                m.selection.set(key);
-            });
-        list = list.child(
-            row(m, item, key)
-                .test_id(&format!("build-issue-{i}"))
-                .tooltip(crate::controls::hint_tooltip(SharedString::from(hint)))
-                .child(semantic_icon(diagnostic_icon(d.severity).0, 14.))
-                .child(label(message))
-                .child(
-                    text(format!("{file}:{}", d.line))
-                        .text_size(px(11.5))
-                        .max_w(px(112.))
-                        .truncate()
-                        .text_color(|| theme().muted_foreground),
-                ),
-        );
+        groups[slot].push((index, diagnostic));
     }
-    let offset = summary.diagnostics.len() + 1;
+    let mut rank = 0;
+    for group in groups {
+        let (first, diagnostic) = group[0];
+        let path = diagnostic.file.clone();
+        if !path.as_os_str().is_empty() {
+            rank += 1;
+            let key = Selection::File(first);
+            let open = !m.folded.with(|paths| paths.contains(&path));
+            let dir = path.clone();
+            let toggle = move || {
+                m.folded.update(|paths| {
+                    if !paths.remove(&dir) {
+                        paths.insert(dir.clone());
+                    }
+                })
+            };
+            let item = rows
+                .node(
+                    move || rank,
+                    1,
+                    element_ref(),
+                    move || Some(open),
+                    toggle.clone(),
+                )
+                .on_press(move || {
+                    if m.selection.get_untracked() == key {
+                        toggle();
+                    }
+                    m.selection.set(key);
+                });
+            let title = path
+                .strip_prefix(store::current_project_root())
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            list = list.child(
+                row(m, item, key)
+                    .test_id(&format!("build-file-{first}"))
+                    .child(lucide_icon(
+                        if open {
+                            Lucide::ChevronDown
+                        } else {
+                            Lucide::ChevronRight
+                        },
+                        14.,
+                        || color(theme().muted_foreground),
+                    ))
+                    .child(label(title))
+                    .child(
+                        text(group.len().to_string())
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground),
+                    ),
+            );
+            if !open {
+                continue;
+            }
+        }
+        for (i, d) in group {
+            rank += 1;
+            let key = Selection::Issue(i);
+            let anchor = element_ref();
+            effect(move || {
+                if m.selection.get() == key {
+                    nsh_core::element::after_render(move || anchor.reveal(Default::default()));
+                }
+            });
+            let message = diagnostic_message(d);
+            let file = d.file.file_name().unwrap_or_default().to_string_lossy();
+            let hint = format!("{}:{}:{}\n{}", d.file.display(), d.line, d.column, message);
+            let issue = d.clone();
+            let item = rows
+                .node(move || rank, 2, anchor, || None, || {})
+                .on_press(move || {
+                    if m.selection.get_untracked() == key {
+                        open(&issue);
+                    }
+                    m.selection.set(key);
+                });
+            list = list.child(
+                row(m, item, key)
+                    .pl(px(43.))
+                    .test_id(&format!("build-issue-{i}"))
+                    .tooltip(crate::controls::hint_tooltip(SharedString::from(hint)))
+                    .child(semantic_icon(diagnostic_icon(d.severity).0, 14.))
+                    .child(label(message))
+                    .child(
+                        text(format!("{file}:{}", d.line))
+                            .text_size(px(11.5))
+                            .max_w(px(112.))
+                            .truncate()
+                            .text_color(|| theme().muted_foreground),
+                    ),
+            );
+        }
+    }
+    let offset = rank + 1;
     for (i, task) in summary.tasks.iter().enumerate() {
         let key = Selection::Task(i);
         let item = rows
@@ -245,10 +319,19 @@ fn list(m: Model, summary: Arc<Summary>) -> View {
             .on_press(move || m.selection.set(key));
         let mut line = row(m, item, key)
             .test_id(&format!("build-task-{i}"))
-            .child(lucide_icon(Lucide::Hammer, 13., || {
-                color(theme().muted_foreground)
-            }))
-            .child(label(super::super::analyzer::task_name(task)));
+            .h(px(if m.page == Page::Sync { 40. } else { 24. }))
+            .child(if m.page == Page::Sync {
+                status_icon(
+                    if summary.status == Status::Success || i + 1 < summary.tasks.len() {
+                        Status::Success
+                    } else {
+                        summary.status
+                    },
+                )
+            } else {
+                lucide_icon(Lucide::Hammer, 13., || color(theme().muted_foreground)).into_element()
+            })
+            .child(label(phase(m.page, task)));
         if task.cached {
             line = line.child(
                 text(tr("analysis.cached"))

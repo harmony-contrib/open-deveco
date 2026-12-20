@@ -586,6 +586,7 @@ mod tests {
             .child(text(move || format!("Marks {}", marks.get().len())))
             .child(text(|| format!("Lenses {}", panel::lenses(false).len())))
             .child(panel::panel())
+            .child(crate::controls::floating_context_menu_layer())
     }
 
     #[test]
@@ -605,6 +606,12 @@ mod tests {
         ui.press("id:hypium.filter")?;
         ui.wait_for_gone("adds", Duration::from_secs(1))?;
         ui.wait_for("fails")?;
+        ui.right_click("expected 4, got 5")?;
+        ui.press("Copy Message and Location")?;
+        assert_eq!(
+            ui.screen().clipboard(),
+            Some("Demo.test.ets:5:8  expected 4, got 5")
+        );
         ui.press("id:hypium.source")?;
         ui.wait_for("Cursor Some(1) Some((4, 7))")?;
         ui.wait_for("Lenses 3")?;

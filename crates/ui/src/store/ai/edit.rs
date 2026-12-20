@@ -90,7 +90,7 @@ impl Snapshot {
 #[derive(PartialEq, Debug)]
 pub(crate) enum Part<'a> {
     Text(&'a str),
-    Code(&'a str),
+    Code { language: &'a str, value: &'a str },
 }
 
 // An unterminated fence is explanatory text, never an actionable edit.
@@ -111,7 +111,10 @@ pub(crate) fn parts(mut reply: &str) -> Vec<Part<'_>> {
             result.push(Part::Text(text.trim()));
         }
         if !code.trim().is_empty() {
-            result.push(Part::Code(code.trim_end_matches(['\n', '\r'])));
+            result.push(Part::Code {
+                language: lang.split_whitespace().next().unwrap_or_default(),
+                value: code.trim_end_matches(['\n', '\r']),
+            });
         }
         reply = tail;
     }
@@ -126,13 +129,19 @@ fn only_complete_blocks_offer_edits_in_order() {
     let fence = "\u{60}\u{60}\u{60}";
     assert_eq!(
         parts(&format!(
-            "Intro\n{fence}ets\n  a\n{fence}\nNext\n{fence}ts\nb\n{fence}\n{fence}ets\nc"
+            "Intro\n{fence}ets title=Index.ets\n  a\n{fence}\nNext\n{fence}ts\nb\n{fence}\n{fence}ets\nc"
         )),
         [
             Part::Text("Intro"),
-            Part::Code("  a"),
+            Part::Code {
+                language: "ets",
+                value: "  a"
+            },
             Part::Text("Next"),
-            Part::Code("b"),
+            Part::Code {
+                language: "ts",
+                value: "b"
+            },
             Part::Text(&format!("{fence}ets\nc"))
         ]
     );

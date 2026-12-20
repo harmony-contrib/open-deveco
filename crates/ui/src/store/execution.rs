@@ -134,9 +134,12 @@ pub fn cancel_active_build() {
         }
         s.status_message = StatusText::Key("status.build_cancelling");
     });
-    if !matches!(activity(), Some(Activity::Native(_) | Activity::Tests))
-        && let Err(e) = app_services().build.cancel_active()
-    {
+    let cancel_build = match activity() {
+        Some(Activity::Native(_) | Activity::Tests) => false,
+        Some(Activity::Run) => !super::run_output::launch_only(),
+        _ => true,
+    };
+    if cancel_build && let Err(e) = app_services().build.cancel_active() {
         state().update(|s| push_log(s, format!("[build] {e}")));
     }
 }

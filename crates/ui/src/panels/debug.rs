@@ -1,5 +1,6 @@
 //! Debug tool window. Adapter references are only valid for one pause.
 mod inspect;
+use super::console;
 use crate::{
     controls::{
         command_button, icon_button, icon_menu, lucide_icon, menu_action, popup_menu,
@@ -774,6 +775,35 @@ fn watches() -> impl IntoElement {
         })))
 }
 
+fn debug_console() -> impl IntoElement {
+    let controls = console::Controls::new().prefix("debug");
+    let lines = computed(store::debug_console_logs);
+    pane()
+        .flex_1()
+        .child(
+            row()
+                .w_full()
+                .h(px(30.))
+                .px_1()
+                .flex_shrink_0()
+                .bg(|| theme().sidebar)
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(console::toolbar(controls))
+                .child(
+                    icon_button(
+                        Lucide::Eraser,
+                        tr("console.clear"),
+                        || false,
+                        store::clear_debug_console,
+                    )
+                    .test_id("debugger.clear")
+                    .disabled(move || lines.with(Vec::is_empty)),
+                ),
+        )
+        .child(console::output(lines, controls))
+}
+
 pub fn debug_panel() -> impl IntoElement {
     let console = signal(false);
     pane()
@@ -803,28 +833,7 @@ pub fn debug_panel() -> impl IntoElement {
                 )
             },
         ))
-        .child(when(
-            move || console.get(),
-            || {
-                scroll().flex_1().w_full().min_h(px(0.)).child(
-                    view().w_full().p_2().flex_col().gap_0p5().child(each(
-                        || {
-                            store::debug_console_logs()
-                                .into_iter()
-                                .enumerate()
-                                .collect::<Vec<_>>()
-                        },
-                        |(idx, _)| *idx,
-                        |item, _| {
-                            text(move || item.get().1)
-                                .text_size(px(12.))
-                                .line_height(LineHeight::Normal)
-                                .text_color(|| theme().foreground)
-                        },
-                    )),
-                )
-            },
-        ))
+        .child(when(move || console.get(), debug_console))
 }
 
 #[cfg(test)]

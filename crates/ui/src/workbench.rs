@@ -181,6 +181,7 @@ actions! {
         "tabs.resource", "", "", always, || store::select_left_stripe_tab(LeftToolTab::Resource);
         "tabs.search", "", "", always, || store::select_left_stripe_tab(LeftToolTab::Search);
         "tabs.build", "", "", always, || store::select_bottom_stripe_tab(BottomTab::BuildOutput);
+        "tabs.run", "alt+4", "", always, ||store::select_bottom_stripe_tab(BottomTab::Run);
         "tabs.debug", "alt+5", "mod+shift+d", always, || store::select_bottom_stripe_tab(BottomTab::Debug);
         "tabs.hilog", "", "", always, || store::select_bottom_stripe_tab(BottomTab::HiLog);
         "testing.title", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Tests);
@@ -335,6 +336,8 @@ impl Action {
                 "modals.workspace_symbol_title" => "mod+alt+o",
                 "tabs.structure" => "mod+7",
                 "tabs.debug" => "mod+5",
+                "tabs.run" => "mod+4",
+                "tabs.hilog" => "mod+alt+5",
                 _ => self.deveco,
             }
         } else {

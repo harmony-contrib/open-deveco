@@ -1,26 +1,35 @@
-//! Arkdown / ArkTS / OHPM 构建输出结构化诊断解析与产物发现模块。
+//! Arkdown / Hvigor 构建输出结构化诊断解析与产物发现模块。
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use open_deveco_core::{BuildRequest, BuildTarget, Diagnostic, DiagnosticSeverity};
+use regex::Regex;
 
-/// 从 Arkdown / ArkTS / TypeScript 构建日志行中解析行列号与错误/警告诊断。
+/// 识别 ArkTS、TypeScript 和混合构建中原生编译器输出的位置、错误与警告。
 pub fn parse_diagnostics(workspace_root: &Path, lines: &[String]) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    for (idx, raw) in lines.iter().enumerate() {
+    static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
+    let mut lines = lines
+        .iter()
+        .map(|line| ANSI.replace_all(line, ""))
+        .peekable();
+    while let Some(raw) = lines.next() {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             continue;
         }
-
-        if let Some(diag) = parse_arkdown_line(workspace_root, trimmed)
-            .or_else(|| parse_arkts_file_line(workspace_root, trimmed, lines.get(idx + 1)))
-            .or_else(|| parse_tsc_paren_line(workspace_root, trimmed))
-            .or_else(|| parse_colon_diagnostic_line(workspace_root, trimmed))
+        let current = compiler_line(trimmed);
+        let next = lines.peek().map(|line| compiler_line(line.trim()));
+        if let Some(diag) = parse_arkdown_line(workspace_root, current)
+            .or_else(|| parse_arkts_file_line(workspace_root, trimmed, next))
+            .or_else(|| parse_tsc_paren_line(workspace_root, current))
+            .or_else(|| parse_colon_diagnostic_line(workspace_root, current))
+            .or_else(|| parse_arrow_diagnostic(workspace_root, current, next?))
         {
             let key = (
                 diag.file.clone(),
@@ -35,6 +44,49 @@ pub fn parse_diagnostics(workspace_root: &Path, lines: &[String]) -> Vec<Diagnos
     }
 
     out
+}
+
+// Hvigor can reprint a compiler line with a log level of its own. The
+// compiler's warning/error is authoritative, including for Clang on stderr.
+fn compiler_line(line: &str) -> &str {
+    match line
+        .strip_prefix("> hvigor ")
+        .and_then(|s| s.split_once(':'))
+    {
+        Some(("ERROR" | "WARN" | "INFO" | "DEBUG", body)) => body.trim_start(),
+        _ => line,
+    }
+}
+
+// Only pair adjacent lines. A status line between tasks must not let an old
+// error attach to another compiler's location in a mixed build.
+fn parse_arrow_diagnostic(root: &Path, header: &str, next: &str) -> Option<Diagnostic> {
+    let location = next
+        .strip_prefix("-->")
+        .or_else(|| next.strip_prefix("==>"))?;
+    let (tag, message) = header.split_once(':')?;
+    let (label, code) = match tag.split_once('[') {
+        Some((label, code)) => (label, Some(code.strip_suffix(']')?.to_owned())),
+        None => (tag, None),
+    };
+    let severity = match label {
+        "error" | "fatal error" => DiagnosticSeverity::Error,
+        "warning" => DiagnosticSeverity::Warning,
+        _ => return None,
+    };
+    let (file, line, column, rest) = split_path_line_col_msg(location.trim())?;
+    if !rest.is_empty() || line == 0 || column == 0 || message.trim().is_empty() {
+        return None;
+    }
+    Some(Diagnostic {
+        file: resolve_diag_path(root, &file),
+        line,
+        column,
+        severity,
+        code,
+        message: message.trim().to_owned(),
+        range: None,
+    })
 }
 
 // Arkdown emits bare error locations and embeds warning locations after diagnostic=.
@@ -68,7 +120,7 @@ fn parse_arkdown_line(root: &Path, line: &str) -> Option<Diagnostic> {
 fn parse_arkts_file_line(
     workspace_root: &Path,
     line: &str,
-    next_line: Option<&String>,
+    next_line: Option<&str>,
 ) -> Option<Diagnostic> {
     let file_marker = "File:";
     let pos = line.find(file_marker)?;
@@ -84,9 +136,9 @@ fn parse_arkts_file_line(
         inline_msg
     } else {
         next_line
-            .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty() && !s.starts_with("File:") && !s.starts_with("[arkdown"))
-            .unwrap_or_else(|| line.to_owned())
+            .unwrap_or(line)
+            .to_owned()
     };
 
     Some(Diagnostic {
@@ -127,7 +179,7 @@ fn parse_tsc_paren_line(workspace_root: &Path, line: &str) -> Option<Diagnostic>
     })
 }
 
-/// 解析形式：`/path/Index.ets:12:5 - error TS1005: ';' expected`
+/// 解析 `Index.ets:12:5 - error TS1005: ...` 以及 `main.cpp:7:2: fatal error: ...`。
 fn parse_colon_diagnostic_line(workspace_root: &Path, line: &str) -> Option<Diagnostic> {
     if !line.contains("error")
         && !line.contains("ERROR")
@@ -299,5 +351,7 @@ pub fn discover_artifact(
     })
 }
 
+#[cfg(test)]
+mod tests;
 mod timings;
 pub(crate) use timings::{history, task_timings, trace};

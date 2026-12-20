@@ -1,4 +1,5 @@
 //! Hypium tool window and editor CodeLens actions.
+use super::console::selection::Selection;
 use crate::{
     controls::{icon_button, lucide_icon, text_field},
     i18n::{tr, tr_string},
@@ -420,7 +421,8 @@ fn details() -> View {
     tree().with(details_for)
 }
 fn details_for(t: &testing::Tree) -> View {
-    let mut view = view().w_full().flex_col().p_2().gap_1();
+    let selection = Selection::new();
+    let mut view = selection.area(view().w_full().flex_col().p_2().gap_1());
     if t.show_coverage {
         let totals = CoverageSummary::of(&t.coverage);
         view = view
@@ -471,7 +473,16 @@ fn details_for(t: &testing::Tree) -> View {
             .and_then(|r| r.location.clone())
             .unwrap_or_else(|| (suite.file.clone(), line, 1));
         let link = format!("{}:{row}:{col}", path.display());
+        let message = result
+            .map(|r| r.message.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| id.case.as_deref().unwrap_or(&id.suite));
+        let detail = format!("{link}  {message}");
         view = view
+            .test_id("hypium.details")
+            .on_context_menu(
+                selection.menu("context.copy_message_location", move || detail.clone()),
+            )
             .child(
                 text(SharedString::from(format!(
                     "{} › {}",
@@ -528,11 +539,13 @@ fn details_for(t: &testing::Tree) -> View {
                 .text_color(|| theme().muted_foreground),
         )
     } else {
-        view.child(
-            text(SharedString::from(logs))
-                .text_size(px(12.))
-                .line_height(LineHeight::Normal),
-        )
+        view.test_id("hypium.output")
+            .on_context_menu(selection.menu("build_view.copy", testing::logs))
+            .child(
+                text(SharedString::from(logs))
+                    .text_size(px(12.))
+                    .line_height(LineHeight::Normal),
+            )
     }
 }
 

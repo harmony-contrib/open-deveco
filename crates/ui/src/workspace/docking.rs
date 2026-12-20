@@ -83,6 +83,7 @@ fn panel(tool: Tool) -> AnyElement {
         Tool::Left(_) => left_explorer_panel().into_element(),
         Tool::Bottom(t) => match t {
             B::BuildOutput => logs_panel().into_element(),
+            B::Run => crate::panels::run_output::panel().into_element(),
             B::ApiChange => crate::panels::migration::panel().into_element(),
             B::Problems => problems_panel().into_element(),
             B::CodeLinter => crate::panels::problems::linter::panel().into_element(),

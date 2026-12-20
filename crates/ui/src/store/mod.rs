@@ -26,6 +26,7 @@ pub(crate) mod cloud;
 pub(crate) mod configurations;
 pub(crate) mod cpp;
 pub(crate) mod kit;
+pub(crate) mod run_output;
 pub(crate) use configurations::{
     active_product, active_target, apply_signing, debug_config, duplicate_active, edit_config,
     run_config, selected_module_label,
@@ -176,6 +177,7 @@ pub enum BottomTab {
     Operation,
     Requestor,
     BuildOutput,
+    Run,
     Problems,
     CodeLinter,
     ScreenMirroring,
@@ -193,10 +195,11 @@ pub enum BottomTab {
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Operation,
         Self::Requestor,
         Self::BuildOutput,
+        Self::Run,
         Self::Tests,
         Self::Problems,
         Self::CodeLinter,
@@ -213,8 +216,9 @@ impl BottomTab {
         Self::Todo,
     ];
 
-    pub const DEFAULT_PINNED: [Self; 7] = [
+    pub const DEFAULT_PINNED: [Self; 8] = [
         Self::BuildOutput,
+        Self::Run,
         Self::Debug,
         Self::Profiler,
         Self::HiLog,
@@ -226,6 +230,7 @@ impl BottomTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
             Self::BuildOutput => "tabs.build",
+            Self::Run => "tabs.run",
             Self::Operation => "cloud.analyzer",
             Self::Requestor => "cloud.requestor",
             Self::Problems => "tabs.problems",
