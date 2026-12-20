@@ -10,6 +10,10 @@
 
 欢迎页通过 `ProjectService::project_template_hint` 读取内置工程模板的标记。先检查 `AppScope/app.json5` 中的元服务类型，再识别 CloudProgram、Rust、仓颉、C++ 清单和 ArkTS 源目录。只探测模板约定的位置，无法识别时返回 `None`。此操作不打开工程、不递归扫描，也不写入历史记录。
 
+## IP 连接历史
+
+`ProjectService::wireless_history` 和 `save_wireless_history` 在本地用户配置中读写最近成功连接的设备地址。按最近使用时间排列，最多保留 12 个去重的 IP 和端口组合，历史地址不代表设备在线或已授权。
+
 ## 1. 文件结构
 
 | 文件 | 职责 |

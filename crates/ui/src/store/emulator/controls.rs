@@ -186,7 +186,9 @@ pub(crate) fn send(command: Option<EmulatorControl>) {
                     | EmulatorControl::SetQuickBoot(_)
             )
         );
-    let applied = command.is_some();
+    // Playback starts a worker. Its first frame is only acknowledged later.
+    let applied =
+        command.is_some() && !matches!(command, Some(EmulatorControl::PlayGpxTrack { .. }));
     let device = app_services().device;
     error(String::new());
     form().update(|s| {

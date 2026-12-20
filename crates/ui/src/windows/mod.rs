@@ -16,6 +16,8 @@ pub(crate) mod scaffold;
 pub mod settings;
 pub(crate) mod signing;
 pub(crate) mod transfer;
+pub(crate) mod troubleshoot;
+pub(crate) mod wireless;
 
 pub use device::device_window;
 pub use ohpm::ohpm_window;

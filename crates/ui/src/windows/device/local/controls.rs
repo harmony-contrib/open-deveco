@@ -359,7 +359,13 @@ fn page() -> impl IntoElement {
             // any error. Avoid leaving a busy message after a failed probe.
             return view().into_element();
         };
-        let body = match i {
+        let qemu = state().with_untracked(|s| {
+            s.inventory
+                .instances
+                .iter()
+                .any(|d| d.id == s.id && d.spec.provider == EmulatorBackend::OhosQemu)
+        });
+        let mut body = match i {
             0 if c.rotation || !c.folds.is_empty() || !c.keys.is_empty() => device(&c),
             1 if c.location => location(),
             2 if c.battery || c.charging || c.power_saver => battery(&c),
@@ -372,6 +378,32 @@ fn page() -> impl IntoElement {
             5 if c.snapshot != Snapshot::Unsupported => snapshots(c.snapshot),
             _ => column().child(caption("extended.unsupported")),
         };
+        if qemu {
+            let hint = |key: &'static str| view().w_full().test_id(key).child(caption(key));
+            match i {
+                0 => {
+                    body = body.child(hint(if c.rotation {
+                        "qemu_controls.rotate_hint"
+                    } else {
+                        "qemu_controls.rotation"
+                    }));
+                    if c.folds.is_empty() {
+                        body = body.child(hint("qemu_controls.fold"));
+                    }
+                }
+                1 if !c.location => body = body.child(hint("qemu_controls.location")),
+                4 if c.sensors.is_empty() => body = body.child(hint("qemu_controls.sensors")),
+                4 => {
+                    if c.sensors.contains(&Sensor::Light) {
+                        body = body.child(hint("qemu_controls.light_hint"));
+                    }
+                    if !c.sensors.contains(&Sensor::Shake) {
+                        body = body.child(hint("qemu_controls.shake"));
+                    }
+                }
+                _ => {}
+            }
+        }
         column()
             .child(heading(SECTIONS[i]))
             .child(body)
@@ -489,6 +521,7 @@ fn body() -> impl IntoElement {
                                 || false,
                                 || ctl::send(None),
                             )
+                            .test_id("extended-refresh")
                             .disabled(ctl::busy),
                         )
                         .child(

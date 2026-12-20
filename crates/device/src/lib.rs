@@ -197,6 +197,14 @@ impl DeviceService for DeviceManager {
     fn enable_wireless_debugging(&self, device_id: &str, port: u16) -> CoreResult<()> {
         management::wireless(&self.current_toolchain(), device_id, port)
     }
+    fn check_hdc(
+        &self,
+        tools: &ToolchainSettings,
+        step: open_deveco_core::HdcStep,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::HdcCheck> {
+        hdc::check(tools, step, cancel)
+    }
     fn restart_hdc(&self) -> CoreResult<()> {
         management::restart(&self.current_toolchain())
     }

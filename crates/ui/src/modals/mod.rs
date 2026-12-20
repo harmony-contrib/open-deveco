@@ -11,6 +11,8 @@ pub(crate) fn is_open() -> bool {
         || crate::store::migration::settings_open()
         || crate::windows::attach::is_open()
         || crate::windows::debug_targets::is_open()
+        || crate::windows::troubleshoot::is_open()
+        || crate::windows::wireless::is_open()
         || crate::windows::breakpoints::is_open()
         || crate::windows::evaluate::is_open()
         || crate::windows::scaffold::is_open()

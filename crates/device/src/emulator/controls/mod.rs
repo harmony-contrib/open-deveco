@@ -1,6 +1,10 @@
 //! Controls are bound to the provider, HDC endpoint and lifetime of the job
 //! that launched the emulator. Callers cannot supply a target or a shell command.
+mod display;
 mod gpx;
+mod guest;
+#[cfg(test)]
+mod guest_tests;
 mod scenario;
 use super::*;
 use open_deveco_core::{
@@ -9,16 +13,39 @@ use open_deveco_core::{
 };
 use std::process::Command;
 
-#[derive(Debug)]
-pub(in crate::emulator) struct Session {
+/// Only the bound loopback endpoint can be cloned into the GPX worker.
+#[derive(Debug, Clone)]
+struct Guest {
     hdc: PathBuf,
     target: String,
+    closing: Arc<AtomicBool>,
+}
+
+#[derive(Debug)]
+pub(in crate::emulator) struct Session {
+    guest: Guest,
     tool: Option<PathBuf>,
     monitor: Option<qmp::Monitor>,
     store: Option<snapshots::Store>,
-    closing: Arc<AtomicBool>,
     player: gpx::Player,
     capabilities: Option<EmulatorCapabilities>,
+}
+
+impl Guest {
+    fn shell(&self, args: &[&str]) -> CoreResult<String> {
+        if self.closing.load(Ordering::Acquire) {
+            return Err(failed("Emulator stopped"));
+        }
+        let s = runtime::output(
+            Command::new(&self.hdc)
+                .args(["-t", &self.target, "shell"])
+                .args(args),
+        )?;
+        if let Some(error) = crate::hdc::check_hdc_output_error(&s, "") {
+            return Err(failed(error));
+        }
+        Ok(s)
+    }
 }
 
 impl Session {
@@ -31,29 +58,22 @@ impl Session {
         closing: Arc<AtomicBool>,
     ) -> Self {
         Self {
-            hdc,
-            target: format!("127.0.0.1:{port}"),
+            guest: Guest {
+                hdc,
+                target: format!("127.0.0.1:{port}"),
+                closing,
+            },
             tool,
             monitor,
             store,
-            closing,
             player: Default::default(),
             capabilities: None,
         }
     }
-    fn shell(&self, args: &[&str]) -> CoreResult<String> {
-        let s = runtime::output(
-            Command::new(&self.hdc)
-                .args(["-t", &self.target, "shell"])
-                .args(args),
-        )?;
-        if let Some(error) = crate::hdc::check_hdc_output_error(&s, "") {
-            return Err(failed(error));
-        }
-        Ok(s)
-    }
     fn battery_info(&self, key: &str) -> CoreResult<u8> {
-        let text = self.shell(&["hidumper", "-s", "BatteryService", "-a", "-i"])?;
+        let text = self
+            .guest
+            .shell(&["hidumper", "-s", "BatteryService", "-a", "-i"])?;
         text.lines()
             .find_map(|line| line.trim().strip_prefix(key)?.trim().parse().ok())
             .ok_or_else(|| failed(format!("Missing BatteryService field {key}")))
@@ -61,7 +81,7 @@ impl Session {
     fn set_battery(&self, capacity: u8) -> CoreResult<()> {
         // hdc quotes a single argument containing spaces. Literal quotes
         // here would make hidumper parse the number as a process ID.
-        self.shell(&[
+        self.guest.shell(&[
             "hidumper",
             "-s",
             "BatteryService",
@@ -79,7 +99,7 @@ impl Session {
         let preserve = (plugged && can_set_level)
             .then(|| self.battery_info("capacity:"))
             .transpose()?;
-        self.shell(&[
+        self.guest.shell(&[
             "hidumper",
             "-s",
             "BatteryService",
@@ -99,9 +119,13 @@ impl Session {
     fn restore(&mut self) -> CoreResult<()> {
         // loadvm rewinds guest TCP state. Retire the host's connection
         // before the restore, then establish a fresh one even on failure.
-        runtime::output(Command::new(&self.hdc).args(["tconn", &self.target, "-remove"]))?;
+        runtime::output(Command::new(&self.guest.hdc).args([
+            "tconn",
+            &self.guest.target,
+            "-remove",
+        ]))?;
         let result = self.qmp()?.snapshot(false);
-        let reconnect = runtime::connect_hdc(&self.hdc, &self.target);
+        let reconnect = runtime::connect_hdc(&self.guest.hdc, &self.guest.target);
         match (result, reconnect) {
             (Err(load), Err(hdc)) => Err(failed(format!("{load} · {hdc}"))),
             (Err(e), _) | (_, Err(e)) => Err(e),
@@ -109,13 +133,7 @@ impl Session {
         }
     }
     pub(super) fn display_size(&self) -> CoreResult<Option<(u32, u32)>> {
-        let raw = self.shell(&["hidumper", "-s", "DisplayManagerService", "-a", "-a"])?;
-        let field = |key: &str| {
-            raw.lines()
-                .find_map(|l| l.trim().strip_prefix(key)?.trim().parse::<u32>().ok())
-                .filter(|n| (1..=16384).contains(n))
-        };
-        Ok(field("Width:").zip(field("Height:")))
+        self.guest.display_size()
     }
     fn scenario(&self, spec: &EmulatorSpec) -> CoreResult<scenario::Scenario> {
         Ok(scenario::Scenario {
@@ -126,10 +144,28 @@ impl Session {
             name: spec.name.clone(),
         })
     }
+    fn locator(
+        &self,
+        spec: &EmulatorSpec,
+    ) -> CoreResult<impl Fn(gpx::Point) -> CoreResult<()> + use<>> {
+        let guest = self.guest.clone();
+        let scenario = self
+            .tool
+            .is_some()
+            .then(|| self.scenario(spec))
+            .transpose()?;
+        Ok(move |point| match &scenario {
+            Some(provider) => provider.locate(point),
+            None => guest.locate(point),
+        })
+    }
+
     pub(super) fn probe(&mut self, spec: &EmulatorSpec) -> CoreResult<EmulatorCapabilities> {
         let mut cap = EmulatorCapabilities::default();
-        let help = |args: &[&str]| self.shell(args).unwrap_or_default();
+        let help = |args: &[&str]| self.guest.shell(args).unwrap_or_default();
         if self.monitor.is_some() {
+            self.guest.probe_display(&mut cap);
+            self.guest.probe_bridge(&mut cap);
             cap.network = true;
             cap.keys
                 .extend([Key::VolumeUp, Key::VolumeDown, Key::Power]);
@@ -152,7 +188,7 @@ impl Session {
     }
     pub(super) fn execute(&mut self, spec: &EmulatorSpec, cmd: EmulatorControl) -> CoreResult<()> {
         use EmulatorControl::*;
-        if self.closing.load(Ordering::Acquire) {
+        if self.guest.closing.load(Ordering::Acquire) {
             return Err(failed("Emulator stopped"));
         }
         let cap = match &self.capabilities {
@@ -189,18 +225,16 @@ impl Session {
                 }
                 .validate()?;
                 self.player.stop();
-                self.scenario(spec)?.locate(point)
+                self.locator(spec)?(point)
             }
             PlayGpxTrack {
                 path,
                 speed,
                 repeat,
             } => {
-                let provider = self.scenario(spec)?;
+                let locate = self.locator(spec)?;
                 self.player
-                    .play(&path, speed, repeat, self.closing.clone(), move |p| {
-                        provider.locate(p)
-                    })
+                    .play(&path, speed, repeat, self.guest.closing.clone(), locate)
             }
             PauseGpx(paused) => self.player.pause(paused),
             StopGpx => {
@@ -208,9 +242,11 @@ impl Session {
                 Ok(())
             }
             SetPowerSaver(on) => self
+                .guest
                 .shell(&["power-shell", "setmode", if on { "603" } else { "600" }])
                 .map(|_| ()),
             PressKey(k @ (Key::Home | Key::Back | Key::Recent)) => self
+                .guest
                 .shell(&[
                     "uitest",
                     "uiInput",
@@ -223,6 +259,9 @@ impl Session {
                 ])
                 .map(|_| ()),
             _ if self.tool.is_some() => self.scenario(spec)?.apply(cmd),
+            Rotate { clockwise } => self.guest.rotate(clockwise),
+            SetFoldState(fold) => self.guest.fold(fold),
+            SetSensor(sensor, value) => self.guest.sensor(sensor, value),
             SetBattery(n) => self.set_battery(n),
             SetCharging(value) => self.set_charging(value, cap.battery),
             SetNetwork(online) => self.qmp()?.network(online),
@@ -231,6 +270,7 @@ impl Session {
                 if cmd == SaveSnapshot {
                     self.qmp()?.snapshot(true)?;
                 } else if cmd == LoadSnapshot {
+                    self.player.stop();
                     self.restore()?;
                 }
                 let store = self
@@ -245,7 +285,6 @@ impl Session {
                 self.capabilities = None;
                 Ok(())
             }
-            _ => Err(invalid("Unsupported QEMU control")),
         }
     }
     fn qmp(&mut self) -> CoreResult<&mut qmp::Monitor> {
@@ -273,7 +312,7 @@ impl Manager {
             .ok_or_else(|| invalid("No managed emulator session"))?;
         if item
             .hdc_port
-            .is_none_or(|p| format!("127.0.0.1:{p}") != session.target)
+            .is_none_or(|p| format!("127.0.0.1:{p}") != session.guest.target)
         {
             return Err(invalid("Changed emulator endpoint"));
         }

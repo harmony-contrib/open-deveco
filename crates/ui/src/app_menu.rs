@@ -926,6 +926,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 action("menu.sdk_settings", store::open_toolchain_settings),
                 action("plugins.title", plugins::open_manager),
                 action("menu.open_device_manager", store::open_device_window),
+                action("wireless.title", crate::windows::wireless::open),
                 action("menu.refresh_devices", store::refresh_devices),
             ];
             if workspace {

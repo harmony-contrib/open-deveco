@@ -6,6 +6,10 @@
 
 ---
 
+## 设备连接检查
+
+`DeviceService::check_hdc` 接收工具链、单个 `HdcStep` 和取消标记，返回 `HdcCheck`。结果携带状态、路径、受限长度的输出与设备列表。调用方按客户端、服务、设备的顺序显示结果，使用单独的重启接口执行已确认的操作。
+
 ## 应用目录与路径
 
 [AppPaths](../crates/core/src/path/app.rs) 为桌面宿主解析目录。默认使用系统的用户配置、本地数据和缓存目录，各自追加 `open-deveco`。日志位于本地数据目录下的 `logs`。新项目默认放在用户文档目录的 `DevEcoProjects`，无法获取文档目录时使用用户主目录。鸿蒙宿主用 `AppPaths::harmonyos` 保持 Ability 沙箱内原有目录。
