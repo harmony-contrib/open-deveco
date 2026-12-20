@@ -1382,6 +1382,7 @@ pub fn workspace_symbol_results() -> Vec<WorkspaceSymbol> {
 
 /// Revoke old index entries immediately and schedule parsing off the UI thread.
 pub(super) fn update_plugin_inventory() {
+    Query::Index.cancel();
     let services = app_services();
     let catalog = services.plugins.catalog();
     let index = catalog.languages.iter().any(|l| l.index_workspace);
@@ -1407,12 +1408,15 @@ pub(super) fn update_plugin_inventory() {
     services.lsp.set_workspace_files(&root, paths);
     if enabled {
         let generation = catalog.generation;
-        crate::plugins::background_task(
-            move |plugins| {
+        Query::Index.schedule(
+            move |plugins, ticket| {
                 if plugins.catalog().generation != generation {
                     return Ok(0);
                 }
-                services.lsp.index_workspace().map_err(|e| e.to_string())
+                services
+                    .lsp
+                    .index_workspace_with_progress(&ticket)
+                    .map_err(|e| e.to_string())
             },
             move |result| {
                 if app_services().plugins.catalog().generation != generation {
@@ -1725,10 +1729,15 @@ impl PluginUndo {
         if !secondary.is_empty() {
             let generation = catalog.generation;
             let lsp = services.lsp.clone();
+            // Reindexing the edited buffers is independent of the disk index.
+            let (id, task) = super::tasks::start_reindex();
             crate::plugins::background_task(
                 move |plugins| {
-                    for (path, text) in secondary {
-                        if plugins.catalog().generation != generation {
+                    let count = secondary.len();
+                    for (index, (path, text)) in secondary.into_iter().enumerate() {
+                        if task.report(index, count).is_err()
+                            || plugins.catalog().generation != generation
+                        {
                             break;
                         }
                         if let Err(err) = lsp.document_symbols(&path, &text) {
@@ -1737,7 +1746,8 @@ impl PluginUndo {
                     }
                     Ok(())
                 },
-                |result| {
+                move |result| {
+                    super::tasks::finish(id);
                     if let Err(err) = result {
                         log::warn!("LSP reindex task: {err}");
                     }

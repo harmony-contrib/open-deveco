@@ -9,7 +9,7 @@ use open_deveco_core::{
 use serde_json::Value;
 
 use crate::{
-    controls::menu_action,
+    app_menu::{Item, command},
     icons::{Lucide, PathIcon, Tone, dir_icon_for_name, file_icon_for_path},
 };
 
@@ -306,20 +306,15 @@ impl Workbench {
     }
 }
 
-pub(crate) fn tool_windows() -> AnyElement {
-    dynamic(|| {
-        workbench()
-            .windows
-            .iter()
-            .map(|(label, page)| {
-                let page = page.clone();
-                menu_action(SharedString::from(label.clone()), move || {
-                    show(Some(page.clone()))
-                })
-                .into_element()
-            })
-            .collect::<Vec<_>>()
-    })
+pub(crate) fn tool_windows() -> Vec<Item> {
+    workbench()
+        .windows
+        .iter()
+        .map(|(label, page)| {
+            let page = page.clone();
+            command(label.clone(), true, move || show(Some(page.clone())))
+        })
+        .collect()
 }
 
 #[cfg(test)]

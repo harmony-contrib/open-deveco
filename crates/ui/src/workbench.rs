@@ -89,6 +89,7 @@ actions! {
         "cpp.import", "", "", store::cpp::is_cpp, store::cpp::hierarchy;
         "navigation.back", "alt+left", "alt+left", store::navigation::can_back, store::navigation::back;
         "navigation.forward", "alt+right", "alt+right", store::navigation::can_forward, store::navigation::forward;
+        "navigation.bar", "alt+home", "alt+home", document, store::breadcrumbs::activate;
         "navigation.goto", "mod+g", "ctrl+g", document, crate::editor::navigation::open;
         "navigation.next_error", "f2", "f8", editing::available, || editing::diagnostic(true);
         "navigation.previous_error", "shift+f2", "shift+f8", editing::available, || editing::diagnostic(false);
@@ -313,6 +314,7 @@ impl Action {
             match self.id {
                 "navigation.back" => "mod+[",
                 "navigation.forward" => "mod+]",
+                "navigation.bar" => "cmd+up",
                 "navigation.goto" => "mod+l",
                 "navigation.mark" => "f3",
                 "navigation.next_match" => "ctrl+g",

@@ -24,6 +24,8 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "prefs.tab",
             "prefs.spaces",
             "prefs.wrap",
+            "navigation.bar",
+            "menu.nav_members",
             "prefs.format",
             "prefs.hints",
         ],
@@ -158,6 +160,37 @@ fn number(
     )
 }
 
+fn navigation_position(query: Signal<String>) -> impl IntoElement {
+    use crate::store::breadcrumbs::Position;
+    let options = [
+        (Position::Top, "menu.nav_top"),
+        (Position::Bottom, "menu.nav_bottom"),
+        (Position::Hidden, "menu.nav_hidden"),
+    ];
+    highlight(
+        query,
+        "navigation.bar",
+        form_row(
+            "navigation.bar",
+            config_menu(
+                Lucide::Settings,
+                move || {
+                    let current = store::draft_pref(|p| p.breadcrumbs);
+                    tr(options.into_iter().find(|(p, _)| *p == current).unwrap().1)()
+                },
+                || px(145.),
+                options
+                    .into_iter()
+                    .map(|(value, key)| {
+                        menu_action(tr(key), move || store::edit_pref(|p| p.breadcrumbs = value))
+                            .into_element()
+                    })
+                    .collect(),
+            ),
+        ),
+    )
+}
+
 fn editor(query: Signal<String>) -> View {
     view()
         .w_full()
@@ -177,6 +210,13 @@ fn editor(query: Signal<String>) -> View {
             |p, v| p.spaces = v,
         ))
         .child(check(query, "prefs.wrap", |p| p.wrap, |p, v| p.wrap = v))
+        .child(navigation_position(query))
+        .child(check(
+            query,
+            "menu.nav_members",
+            |p| p.breadcrumb_members,
+            |p, v| p.breadcrumb_members = v,
+        ))
         .child(check(
             query,
             "prefs.format",

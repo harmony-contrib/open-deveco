@@ -51,6 +51,7 @@ pub(crate) struct Session {
     pub error: String,
     pub busy: bool,
     pub downloading: bool,
+    pub download_generation: u64,
 }
 
 pub(crate) fn state() -> Signal<Session> {
@@ -156,6 +157,9 @@ pub(crate) fn execute(cmd: EmulatorCommand) {
         s.error.clear();
         s.busy = true;
         s.downloading = matches!(cmd, EmulatorCommand::Download(_));
+        if s.downloading {
+            s.download_generation = s.download_generation.wrapping_add(1);
+        }
     });
     crate::plugins::app_owner().run(|| {
         spawn(async move {

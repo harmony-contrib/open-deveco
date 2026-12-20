@@ -88,13 +88,13 @@ fn scan() {
                 rows.extend(
                     services
                         .lsp
-                        .lint_workspace(&root)
+                        .lint_workspace_with_progress(&root, &ticket)
                         .map_err(|e| e.to_string())?,
                 );
                 if saved && root == primary && !ticket.cancelled() {
                     unused = services
                         .project
-                        .unused_resources(&root)
+                        .unused_resources_with_progress(&root, &ticket)
                         .map_err(|e| e.to_string())?;
                     rows.extend(unused.iter().map(|r| finding(r, &label)));
                 }

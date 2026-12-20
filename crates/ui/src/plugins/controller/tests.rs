@@ -620,7 +620,10 @@ fn FormPanel() -> impl IntoElement {
         .flex_col()
         .child(crate::controls::top_menu(
             "Tools",
-            vec![plugins::tool_windows()],
+            plugins::tool_windows()
+                .into_iter()
+                .map(crate::app_menu::Item::custom)
+                .collect(),
         ))
         .child(plugins::plugin_window())
 }
@@ -711,7 +714,10 @@ fn MainMenuPlugin() -> impl IntoElement {
         .h_full()
         .child(crate::controls::top_menu(
             "Code",
-            vec![plugins::main_menu("menu.code")],
+            plugins::main_menu("menu.code")
+                .into_iter()
+                .map(|(name, enabled, run)| crate::app_menu::command(name, enabled, run).custom())
+                .collect(),
         ))
         .child(plugins::plugin_window())
 }

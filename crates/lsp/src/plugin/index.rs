@@ -130,7 +130,11 @@ impl LspManager {
         disk.generation = catalog.generation;
     }
 
-    pub(crate) fn index_plugin_files(&self) -> CoreResult<usize> {
+    pub(crate) fn index_plugin_files(
+        &self,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<usize> {
+        task.check()?;
         let Some(service) = &self.plugins.service else {
             return Ok(0);
         };
@@ -152,7 +156,8 @@ impl LspManager {
         let mut entries = BTreeMap::new();
         let mut total = 0;
         let mut bytes = 0;
-        for path in files.iter() {
+        for (position, path) in files.iter().enumerate() {
+            task.report(position, files.len())?;
             let kind = LanguageId::from_path(path, catalog);
             let providers = registry
                 .chain(path, kind, Method::DocumentSymbol)
@@ -205,6 +210,7 @@ impl LspManager {
             } else {
                 let mut symbols = Vec::new();
                 for (index, exclusive) in providers {
+                    task.check()?;
                     let doc = self.provider_document(path, &text, catalog.clone(), index)?;
                     match doc.read_symbols() {
                         Ok(result) if !result.index.is_empty() => {
@@ -230,6 +236,7 @@ impl LspManager {
         if disk.revision != revision {
             return Err(inactive());
         }
+        task.check()?;
         disk.entries = entries;
         disk.ready = true;
         Ok(total)

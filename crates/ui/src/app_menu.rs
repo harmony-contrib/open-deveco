@@ -1,8 +1,8 @@
-//! macOS system menu. Windows/Linux expose commands in the custom title bar.
+//! One menu model feeds both the native menu and the in-window title bar.
 //! Use NSH roles for editing and window commands so they follow keyboard focus.
 use nsh_core::{
     desktop::MenuRole as Role,
-    element::desktop::{MenuItem as Item, set_application_menu},
+    element::desktop::{MenuItem as Native, set_application_menu},
     platform::Os,
     prelude::*,
 };
@@ -15,9 +15,24 @@ use crate::{
 };
 use open_deveco_core::{BuildMode, BuildTarget};
 
+mod model;
+pub(crate) use model::Item;
+pub(crate) use model::{expanded_menu, main_menu};
+
+#[derive(Clone, Default)]
+struct Appearance {
+    distraction_free: bool,
+}
+pub(crate) fn distraction_free() -> bool {
+    crate::projects::local::<Appearance>().with(|s| s.distraction_free)
+}
+fn toggle_distraction_free() {
+    crate::projects::local::<Appearance>().update(|s| s.distraction_free = !s.distraction_free);
+}
+
 // AppKit may still dispatch a disabled menu item through accessibility.
 // Omit the callback as well as dimming the native item.
-fn command(label: String, enabled: bool, run: impl Fn() + 'static) -> Item {
+pub(crate) fn command(label: String, enabled: bool, run: impl Fn() + 'static) -> Item {
     let item = Item::new(label);
     if enabled && !crate::modals::is_open() {
         item.on_select(run)
@@ -48,7 +63,7 @@ fn action(key: &'static str, run: impl Fn() + 'static) -> Item {
 }
 
 fn menu(key: &'static str, items: impl IntoIterator<Item = Item>) -> Item {
-    Item::submenu(tr_string(key)(), items)
+    Item::group(key, items)
 }
 
 fn application() -> Item {
@@ -72,9 +87,11 @@ fn application() -> Item {
 fn file(workspace: bool, document: bool) -> Item {
     let mut new = vec![
         action("menu.new_project", store::open_new_project_modal),
-        action("samples.title", crate::welcome::samples::open),
         action("welcome.clone_repo", store::open_clone_repo_modal),
     ];
+    if !workspace {
+        new.push(action("samples.title", crate::welcome::samples::open));
+    }
     if workspace {
         new.push(Item::separator());
         new.extend(
@@ -115,6 +132,11 @@ fn file(workspace: bool, document: bool) -> Item {
         action("menu.open_project", store::open_project_dialog),
     ];
     if workspace {
+        items.extend([
+            action("samples.title", crate::welcome::samples::open),
+            action("menu.sdk_manager", store::open_sdk_settings),
+            action("menu.settings", store::open_preferences),
+        ]);
         items.extend(
             store::transfer::Mode::ACTIONS
                 .into_iter()
@@ -235,20 +257,62 @@ fn view_menu() -> Item {
     }
     items.push(action("kit.partner", store::kit::open_partners));
     items.push(action("kit.ohpm", store::open_ohpm_window));
-    menu(
-        "menu.view",
-        [
-            menu("menu.tool_windows", items),
-            action("explorer.refresh", store::refresh_workspace_tree),
-            action("menu.toggle_bottom_panel", store::toggle_bottom_panel),
-            action("menu.toggle_right_panel", store::toggle_right_panel),
-            Item::separator(),
-            editor_command("editor.soft_wrap").checked(store::presentation_controls().wrapped),
-            editor_command("editor.increase_font_size"),
-            editor_command("editor.decrease_font_size"),
-            editor_command("editor.reset_font_size"),
-        ],
-    )
+    use crate::store::breadcrumbs::{self, Position};
+    let mut positions: Vec<_> = [
+        (Position::Top, "menu.nav_top"),
+        (Position::Bottom, "menu.nav_bottom"),
+        (Position::Hidden, "menu.nav_hidden"),
+    ]
+    .into_iter()
+    .map(|(pos, key)| {
+        action(key, move || breadcrumbs::set_position(pos)).checked(pos == breadcrumbs::position())
+    })
+    .collect();
+    positions.push(Item::separator());
+    positions.push(
+        action("menu.nav_members", || {
+            breadcrumbs::set_members(!breadcrumbs::members())
+        })
+        .checked(breadcrumbs::members()),
+    );
+    let mut entries = vec![
+        menu("menu.tool_windows", items),
+        menu(
+            "menu.appearance",
+            [
+                action(
+                    if distraction_free() {
+                        "menu.exit_distraction_free"
+                    } else {
+                        "menu.distraction_free"
+                    },
+                    toggle_distraction_free,
+                ),
+                Item::role(Role::ToggleFullScreen),
+                menu("navigation.bar", positions),
+            ],
+        ),
+    ];
+    if crate::editor::editing::available() {
+        entries.push(menu(
+            "menu.active_editor",
+            [
+                editor_command("editor.soft_wrap").checked(store::presentation_controls().wrapped),
+                editor_command("editor.increase_font_size"),
+                editor_command("editor.decrease_font_size"),
+                editor_command("editor.reset_font_size"),
+            ],
+        ));
+    }
+    entries.extend([
+        action("explorer.refresh", store::refresh_workspace_tree),
+        action("menu.toggle_explorer", store::toggle_left_sidebar),
+        action("menu.open_previewer", store::trigger_preview),
+        action("menu.open_profiler", store::trigger_profiler),
+        action("menu.toggle_bottom_panel", store::toggle_bottom_panel),
+        action("menu.toggle_right_panel", store::toggle_right_panel),
+    ]);
+    menu("menu.view", entries)
 }
 
 fn build_menu(busy: bool) -> Item {
@@ -382,7 +446,7 @@ pub(crate) fn navigation_floating_actions(
     items
 }
 
-pub(crate) fn source_actions(generate: bool, available: bool) -> Vec<Item> {
+fn source_actions(generate: bool, available: bool) -> Vec<Item> {
     use store::source::{GENERATE, REFACTOR, can_undo, move_active, picker, start, undo};
     let commands = if generate { GENERATE } else { REFACTOR };
     let mut items: Vec<_> = commands
@@ -396,7 +460,7 @@ pub(crate) fn source_actions(generate: bool, available: bool) -> Vec<Item> {
     }
     items
 }
-pub(crate) fn navigation_actions(document: bool) -> Vec<Item> {
+fn navigation_actions(document: bool) -> Vec<Item> {
     use store::source::navigation::*;
     let mut items: Vec<_> = NAVIGATION
         .iter()
@@ -429,6 +493,16 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
     if refactor {
         refactorings.push(action("refactor.open", store::refactor::open));
     }
+    if store::can_undo_plugin_workspace_edit() {
+        refactorings.push(action("plugin_tools.undo", || {
+            store::undo_plugin_workspace_edit();
+        }));
+    }
+    if store::can_redo_plugin_workspace_edit() {
+        refactorings.push(action("refactor.redo", || {
+            store::redo_plugin_workspace_edit();
+        }));
+    }
     let run_item = |key, run: fn()| {
         with_shortcut(
             command(store::run_action_label(key).to_string(), !busy, run),
@@ -440,6 +514,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
         menu(
             "menu.navigate",
             [
+                editor_command("navigation.bar"),
                 action_if(
                     store::navigation::can_back(),
                     "navigation.back",
@@ -712,14 +787,17 @@ fn window_menu(workspace: bool, document: bool, split: bool) -> Item {
         }
         items.push(action_if(split, "editor.close_split", store::close_split));
     }
+    if workspace {
+        items.push(menu(
+            "tasks.title",
+            [action("tasks.show", crate::workspace::tasks::show)],
+        ));
+    }
     items.extend([Item::separator(), Item::role(Role::Close)]);
     menu("menu.window", items)
 }
 
-pub(crate) fn install() {
-    if nsh_core::element::os() != Os::MacOs {
-        return;
-    }
+fn menus(native: bool) -> impl Fn() -> Vec<Item> {
     // Do not rebuild native menus for every cursor move, log line or keypress.
     let context = computed(|| {
         let workspace = store::current_screen() == AppScreen::Workspace;
@@ -762,23 +840,31 @@ pub(crate) fn install() {
                 workspace && store::source::can_undo(),
             ),
             workspace && plugins::vcs::commit_available(),
-            store::other_recent_projects(),
+            (
+                store::other_recent_projects(),
+                store::log_level(),
+                store::breadcrumbs::position(),
+                store::breadcrumbs::members(),
+                distraction_free(),
+                store::can_undo_plugin_workspace_edit(),
+                store::can_redo_plugin_workspace_edit(),
+                (plugins::menu_revision(), store::tool_running()),
+            ),
             crate::modals::is_open(),
         )
     });
-    effect(move || {
-        if !crate::projects::active() {
-            return;
-        }
+    move || {
         let (_, workspace, document, busy, split, _, _, refactor, git, _, blocked) = context.get();
         untracked(|| {
             // Keep menu titles in place as dialogs open. Edit and native
             // window actions continue to target the focused child.
             let mut bar = vec![
-                application(),
                 file(workspace, document).disabled(blocked),
                 edit(workspace && !blocked),
             ];
+            if native {
+                bar.insert(0, application());
+            }
             if workspace {
                 bar.extend(
                     workspace_menus(document, busy.0.is_some(), refactor.0)
@@ -803,6 +889,29 @@ pub(crate) fn install() {
                     action("menu.open_ohpm", store::open_ohpm_window),
                 ]);
             }
+            use open_deveco_core::LogRecordLevel;
+            tools.push(menu(
+                "menu.language",
+                crate::i18n::LanguageOption::ALL.into_iter().map(|lang| {
+                    command(lang.native_name().to_string(), true, move || {
+                        store::set_ui_language(lang)
+                    })
+                    .checked(store::ui_language() == lang)
+                }),
+            ));
+            tools.push(menu(
+                "menu.log_level",
+                [
+                    (LogRecordLevel::Error, "welcome.log_error"),
+                    (LogRecordLevel::Warning, "welcome.log_warning"),
+                    (LogRecordLevel::Info, "welcome.log_info"),
+                ]
+                .into_iter()
+                .map(|(level, key)| {
+                    action(key, move || store::set_log_level(level))
+                        .checked(store::log_level() == level)
+                }),
+            ));
             bar.push(menu("menu.tools", tools).disabled(blocked));
             if workspace {
                 use plugins::vcs::workflows::{self, Dialog};
@@ -878,7 +987,36 @@ pub(crate) fn install() {
                 )
                 .disabled(blocked),
             );
-            set_application_menu(bar);
-        });
+            for item in &mut bar {
+                if let Some(key) = item.key {
+                    if workspace && matches!(key, "menu.run" | "menu.tools") {
+                        item.children
+                            .extend(plugins::native_tools(key == "menu.run"));
+                    }
+                    if workspace && key == "menu.view" {
+                        item.children.extend(plugins::tool_windows());
+                    }
+                    let actions = plugins::main_menu(key);
+                    if !actions.is_empty() {
+                        item.children.push(Item::separator());
+                    }
+                    for (name, enabled, run) in actions {
+                        item.children.push(command(name, enabled, run));
+                    }
+                }
+            }
+            bar
+        })
+    }
+}
+pub(crate) fn install() {
+    if nsh_core::element::os() != Os::MacOs {
+        return;
+    }
+    let bar = menus(true);
+    effect(move || {
+        if crate::projects::active() {
+            set_application_menu(bar().into_iter().map(Item::native).collect::<Vec<_>>());
+        }
     });
 }

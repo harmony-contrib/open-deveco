@@ -2,15 +2,8 @@
 //! call and the most recent pending call per operation. Never queue an unbounded
 //! backlog of obsolete completions behind a slow native server.
 use nsh_core::prelude::{Spawned, set_timeout};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+pub(super) use open_deveco_core::TaskContext as Ticket;
+use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Query {
@@ -19,6 +12,8 @@ pub(super) enum Query {
     Annotations,
     GitRoots,
     GitStatus,
+    BreadcrumbPrimary,
+    BreadcrumbSplit,
     VisionPrimary,
     VisionSplit,
     LensesPrimary,
@@ -31,6 +26,7 @@ pub(super) enum Query {
     GitSplit,
     Lint,
     Inspection,
+    Index,
     Migration,
     MigrationVersions,
     MigrationProfile,
@@ -57,7 +53,10 @@ pub(super) enum Query {
 impl Query {
     fn debounce(self) -> Option<Duration> {
         let ms = match self {
-            Self::VisionPrimary | Self::VisionSplit => 120,
+            Self::BreadcrumbPrimary
+            | Self::BreadcrumbSplit
+            | Self::VisionPrimary
+            | Self::VisionSplit => 120,
             Self::LensesPrimary | Self::LensesSplit => 250,
             Self::LightbulbPrimary | Self::LightbulbSplit => 180,
             Self::Analysis | Self::CompanionAnalysis | Self::Annotations => 90,
@@ -73,17 +72,6 @@ impl Query {
     }
 }
 
-#[derive(Clone, Default)]
-pub(super) struct Ticket(Arc<AtomicBool>);
-impl Ticket {
-    pub(super) fn flag(&self) -> &AtomicBool {
-        &self.0
-    }
-    pub(super) fn cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-}
-
 #[derive(Default)]
 struct Lane {
     running: bool,
@@ -94,7 +82,7 @@ struct Lane {
 
 impl Lane {
     fn reset(&mut self) {
-        self.ticket.0.store(true, Ordering::Relaxed);
+        self.ticket.cancel();
         self.pending = None;
         if let Some(timer) = self.timer.take() {
             timer.cancel();
@@ -119,6 +107,7 @@ impl Query {
     }
     pub(super) fn cancel(self) {
         self.lane(Lane::reset);
+        super::tasks::forget(self);
     }
     fn start(self) {
         if let Some(job) = self.lane(Lane::ready) {
@@ -134,6 +123,7 @@ impl Query {
         finish: impl FnOnce(Result<T, String>) + 'static,
     ) {
         let ticket = Ticket::default();
+        super::tasks::track(self, &ticket);
         self.lane(|lane| {
             lane.reset();
             lane.ticket = ticket.clone();
@@ -157,6 +147,7 @@ impl Query {
                     move |result| {
                         self.lane(|lane| lane.running = false);
                         if !ticket.cancelled() {
+                            super::tasks::forget(self);
                             finish(result);
                         }
                         self.start();
@@ -169,6 +160,7 @@ impl Query {
 }
 
 pub(super) fn cancel_all() {
+    super::tasks::clear_queries();
     crate::projects::local::<Queues>().with_untracked(|queues| {
         for lane in queues.borrow_mut().values_mut() {
             lane.reset();

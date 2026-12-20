@@ -254,7 +254,16 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 工程服务通过 `Obfuscation` 传递模块的混淆编辑快照，通过 `ReleasePlan` 描述一个产品的模块与目标。构建服务的 `release` 接收计划列表和工具链，返回包含归档目录、模块和权限的 `ReleaseArchive` 列表。密钥和口令不进入发布计划或归档结果。
 
+## 可取消的后台任务
+
+[TaskContext](../crates/core/src/task.rs)在一次操作的调用方和后台线程之间共享进度与取消状态。独立任务创建各自的上下文，分阶段操作复用同一个上下文。服务在处理下一个文件或轮询外部进程前检查取消信号。总量未知时无需预测进度。Git 传输在进入本地收尾阶段前调用 `begin_finalization`，避免中断已经开始的合并。
+
+语言服务与工程服务的 `*_with_progress` 方法为现有实现保留默认行为。支持增量反馈的实现通过 `report` 更新进度并响应取消请求。
+
 ## 源码重构与导航
+
+`LspService::breadcrumbs` 根据编辑器的文本快照提供带 UTF-16 范围的 `BreadcrumbSymbol`。由编辑器按光标位置筛选所属符号。导航栏位置和是否显示成员分别保存在 `IdePreferences::breadcrumbs` 和 `breadcrumb_members`。
+
 
 [`source`](../crates/core/src/source.rs) 定义 `ArkAction`、`SourcePlan` 和 `SymbolSite`。语言服务生成计划时保留每个文档的原文和目标文本，`before = None` 表示只能新建文件。移动计划使用移动前的路径，`workspace_edit()` 返回文本替换，路径变化在 `rename` 字段单独表示。含 `ResourceEdit` 的计划需先交给 `ProjectService::prepare_resource` 补全，再展示预览。
 

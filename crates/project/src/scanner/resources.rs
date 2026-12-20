@@ -8,6 +8,14 @@ use super::detect::parse_modules;
 
 /// 扫描工程全部模块与 `AppScope` 下的 `resources/` 目录，构建 `$r('app.xxx.xxx')` 索引。
 pub fn index_resources(workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> {
+    index_with_progress(workspace_root, &Default::default())
+}
+
+pub(super) fn index_with_progress(
+    workspace_root: &Path,
+    task: &open_deveco_core::TaskContext,
+) -> CoreResult<Vec<ResourceEntry>> {
+    task.check()?;
     if !workspace_root.is_dir() {
         return Ok(Vec::new());
     }
@@ -15,10 +23,12 @@ pub fn index_resources(workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> 
     let resource_roots = directories(&root);
     let mut out = Vec::new();
     for (module_name, res_dir) in resource_roots {
+        task.check()?;
         let Ok(qualifiers) = fs::read_dir(&res_dir) else {
             continue;
         };
         for q_entry in qualifiers.flatten() {
+            task.check()?;
             let q_path = q_entry.path();
             if !q_entry.file_type().is_ok_and(|t| t.is_dir()) {
                 continue;
@@ -32,7 +42,8 @@ pub fn index_resources(workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> 
                     &q_path,
                     &q_path,
                     &mut out,
-                );
+                    task,
+                )?;
                 continue;
             }
 
@@ -42,6 +53,7 @@ pub fn index_resources(workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> 
                 && let Ok(files) = fs::read_dir(&element_dir)
             {
                 for f in files.flatten() {
+                    task.check()?;
                     let path = f.path();
                     if !path.is_symlink()
                         && path.is_file()
@@ -64,7 +76,8 @@ pub fn index_resources(workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> 
                     &profiles,
                     &profiles,
                     &mut out,
-                );
+                    task,
+                )?;
             }
             let media_dir = q_path.join("media");
             if !media_dir.is_symlink() && media_dir.is_dir() {
@@ -75,7 +88,8 @@ pub fn index_resources(workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> 
                     &media_dir,
                     &media_dir,
                     &mut out,
-                );
+                    task,
+                )?;
             }
         }
     }
@@ -137,17 +151,19 @@ fn collect_asset_dir(
     base_dir: &Path,
     cur_dir: &Path,
     out: &mut Vec<ResourceEntry>,
-) {
+    task: &open_deveco_core::TaskContext,
+) -> CoreResult<()> {
     let Ok(rd) = fs::read_dir(cur_dir) else {
-        return;
+        return Ok(());
     };
     for entry in rd.flatten() {
+        task.check()?;
         let path = entry.path();
         if path.is_symlink() {
             continue;
         }
         if path.is_dir() {
-            collect_asset_dir(module_name, kind, qualifier, base_dir, &path, out);
+            collect_asset_dir(module_name, kind, qualifier, base_dir, &path, out, task)?;
         } else if path.is_file() {
             let rel = path.strip_prefix(base_dir).unwrap_or(&path);
             let name = if matches!(kind, "media" | "profile") {
@@ -177,6 +193,7 @@ fn collect_asset_dir(
             });
         }
     }
+    Ok(())
 }
 
 pub(super) fn find_key_line(raw: &str, name: &str) -> u32 {

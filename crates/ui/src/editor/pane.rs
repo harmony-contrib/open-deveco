@@ -18,7 +18,7 @@ use open_deveco_core::{CompletionKind, DiagnosticSeverity, MediaKind, TextPositi
 use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::plugins::{self, EditorTarget};
-use crate::store::{self, SplitDirection};
+use crate::store::{self, SplitDirection, breadcrumbs::Position};
 
 pub fn editor_pane() -> impl IntoElement {
     // Switching buffers can reuse the editor without firing its hover-end event.
@@ -149,12 +149,14 @@ fn group_editor(split: bool) -> impl IntoElement {
         move || store::pane_path(split).is_some_and(|p| super::markdown::is_markdown_path(&p));
     let mode = signal(super::markdown::PreviewMode::Split);
     let scroll = signal(0f32);
+    let breadcrumbs = super::breadcrumbs::Bar::new(split);
     view()
         .size_full()
         .min_w(px(0.))
         .min_h(px(0.))
         .flex_col()
         .child(super::group_tabs::tab_bar(split))
+        .child(breadcrumbs.slot(Position::Top))
         .child(
             when(
                 move || {
@@ -198,7 +200,7 @@ fn group_editor(split: bool) -> impl IntoElement {
                                     let source = each(
                                         move || store::pane_document(split),
                                         Clone::clone,
-                                        move |_, _| code_editor_pane(split),
+                                        move |_, _| code_editor_pane(split, breadcrumbs.cursor),
                                     );
                                     let content = if split {
                                         source.into_element()
@@ -245,6 +247,7 @@ fn group_editor(split: bool) -> impl IntoElement {
                     )
             }),
         )
+        .child(breadcrumbs.slot(Position::Bottom))
 }
 fn to_editor_diagnostics(diags: Vec<open_deveco_core::Diagnostic>) -> Vec<EditorDiagnostic> {
     diags
@@ -356,7 +359,8 @@ pub(crate) fn font_features(on: bool) -> nsh_core::FontFeatureSettings {
         .expect("valid OpenType features")
 }
 
-fn code_editor_pane(split: bool) -> impl IntoElement {
+fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoElement {
+    cursor.set(TextPosition::default());
     let target = if split {
         EditorTarget::Split
     } else {
@@ -621,6 +625,10 @@ fn code_editor_pane(split: bool) -> impl IntoElement {
                                 .api::<EditorApi>()
                                 .and_then(|api| api.selections().last().map(|s| s.head))
                             {
+                                cursor.set(TextPosition {
+                                    line: pos.line,
+                                    column: pos.column,
+                                });
                                 store::set_editor_cursor(pos.line, pos.column);
                                 store::set_editor_cursor_pos(pos.line + 1, pos.column + 1);
                             }
@@ -638,10 +646,14 @@ fn code_editor_pane(split: bool) -> impl IntoElement {
                         })
                         .on_selection_change(move |selections: &Vec<EditorSelection>| {
                             target.changed(Some(selections));
-                            if !active() {
-                                return;
-                            }
                             if let Some(primary) = selections.last() {
+                                cursor.set(TextPosition {
+                                    line: primary.head.line,
+                                    column: primary.head.column,
+                                });
+                                if !active() {
+                                    return;
+                                }
                                 store::vision::moved(split, primary.head);
                                 store::set_editor_cursor(primary.head.line, primary.head.column);
                                 store::set_editor_cursor_pos(

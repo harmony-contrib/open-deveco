@@ -23,6 +23,7 @@ pub(super) struct Options {
     binary: String,
     proxy: String,
     pull: open_deveco_core::PullStrategy,
+    pub(super) task: Option<open_deveco_core::TaskContext>,
 }
 
 impl std::fmt::Debug for Options {
@@ -38,6 +39,7 @@ impl From<&open_deveco_core::IdePreferences> for Options {
             binary: p.git.clone(),
             proxy: p.http_proxy.clone(),
             pull: p.pull,
+            task: None,
         }
     }
 }
@@ -270,7 +272,7 @@ where
                     let _ = child.kill();
                     let _ = child.wait();
                     if cancelled {
-                        return Err(CoreError::ProcessFailed("Import cancelled".into()));
+                        return Err(CoreError::ProcessFailed("Git command cancelled".into()));
                     }
                     let _ = stdout_handle.join();
                     let _ = stderr_handle.join();

@@ -206,12 +206,12 @@ mod refactoring {
     }
 
     fn menu(ui: &mut Headless, item: &str) -> Result<(), String> {
-        ui.press("Code")?;
+        ui.press("Refactor")?;
         ui.wait_for(item)?;
         ui.press(item)?;
         // The buffer can change before the popup overlay retires. A stable
         // sibling identifies the popup even when the chosen action vanishes.
-        ui.wait_for_gone("Format Document", Duration::from_secs(1))
+        ui.wait_for_gone("Rename Symbol", Duration::from_secs(1))
     }
     fn preview(ui: &mut Headless) -> Result<(), String> {
         menu(ui, "Plugin Refactorings")?;
@@ -221,8 +221,8 @@ mod refactoring {
     }
 
     #[test]
-    fn code_menu_previews_multi_file_changes_and_replays_only_current_history() -> Result<(), String>
-    {
+    fn refactor_menu_previews_multi_file_changes_and_replays_only_current_history()
+    -> Result<(), String> {
         let service = Arc::new(Provider(AtomicU64::new(1)));
         let original = app_services();
         let _restore = Restore(original.clone());
@@ -231,7 +231,7 @@ mod refactoring {
             lsp: service.clone(),
             ..original
         });
-        // Exercise the full menu bar. macOS groups commands under the toolbar menu.
+        // Exercise the expanded in-window menu bar.
         let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Workspace>());
         config.environment.os = nsh_core::platform::Os::Linux;
         config.viewport = nsh_engine::Size::new(px(1320.), px(920.));
@@ -267,7 +267,7 @@ mod refactoring {
         ui.press("Cancel")?;
         ui.press("Change source")?;
         ui.wait_for("Buffers edited first")?;
-        ui.press("Code")?;
+        ui.press("Refactor")?;
         ui.wait_for("Plugin Refactorings")?;
         ui.wait_for_gone("Redo Plugin Changes", Duration::from_secs(1))?;
         ui.wait_for_gone("Undo Plugin Changes", Duration::from_secs(1))

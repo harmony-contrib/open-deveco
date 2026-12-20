@@ -106,6 +106,24 @@ diag:
   terminal: "内置终端 (PTY)"
 
 menu:
+  undo: "撤销"
+  redo: "重做"
+  cut: "剪切"
+  copy: "复制"
+  paste: "粘贴"
+  select_all: "全选"
+  minimize: "最小化"
+  zoom: "缩放窗口"
+  close_window: "关闭窗口"
+  fullscreen: "切换全屏"
+  appearance: "外观"
+  nav_top: "顶部"
+  nav_bottom: "底部"
+  nav_hidden: "隐藏"
+  nav_members: "显示成员"
+  active_editor: "当前编辑器"
+  distraction_free: "进入免打扰模式"
+  exit_distraction_free: "退出免打扰模式"
   edit: "编辑"
   find_in_files: "在项目中查找…"
   new: "新建"
@@ -161,6 +179,7 @@ menu:
   welcome_learn: "返回欢迎页 / 学习"
 
 toolbar:
+  overflow: "更多工具栏操作"
   sync: "同步"
   build: "构建"
   build_menu: "构建操作"
@@ -384,6 +403,7 @@ tree_menu:
   delete: "删除…"
 
 navigation:
+  bar: "导航栏"
   next_error: "下一个高亮错误"
   previous_error: "上一个高亮错误"
   lf: 'LF - Unix (\n)'
@@ -1205,7 +1225,16 @@ panels:
   ohpm_dirty: "请先保存 oh-package.json5。"
   ohpm_duplicate_scope: "同名包存在于多个作用域，请在清单中指定要移除的项。"
 
+tasks:
+  cancelled: "任务已取消"
+  title: "进程"
+  show: "显示"
+  hide: "隐藏"
+  cancel: "取消任务"
+  done: "所有后台任务已完成"
+
 status:
+  indexing: "正在建立索引…"
   host_error: "无法初始化工作区"
   ready: "就绪"
   detected_toolchain: "已完成本机 SDK 与工具链自动探测"

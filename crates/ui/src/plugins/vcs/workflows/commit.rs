@@ -22,12 +22,14 @@ pub(in crate::plugins::vcs) fn review(
     root: &Path,
     request: &Request,
     draft: &Draft,
+    task: Option<&open_deveco_core::TaskContext>,
 ) -> Result<(Response, Vec<String>), String> {
     let call = |req: &Request| {
-        services
-            .project
-            .git_vcs(root, req)
-            .map_err(|e| e.to_string())
+        match task {
+            Some(context) => services.project.git_vcs_with_progress(root, req, context),
+            None => services.project.git_vcs(root, req),
+        }
+        .map_err(|e| e.to_string())
     };
     let plan = call(request)?;
     if !committing(&request.operation)

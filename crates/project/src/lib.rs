@@ -76,6 +76,13 @@ impl ProjectManager {
     }
 
     fn with_git<T>(&self, f: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
+        self.with_git_task(None, f)
+    }
+    fn with_git_task<T>(
+        &self,
+        task: Option<&open_deveco_core::TaskContext>,
+        f: impl FnOnce() -> CoreResult<T>,
+    ) -> CoreResult<T> {
         let revision = PREFERENCES_REVISION.load(Ordering::Acquire);
         let current = |(version, _): &&(usize, git::Options)| *version == revision;
         let cached = self
@@ -85,7 +92,7 @@ impl ProjectManager {
             .as_ref()
             .filter(current)
             .cloned();
-        let options = if let Some((_, options)) = cached {
+        let mut options = if let Some((_, options)) = cached {
             options
         } else {
             let mut lock = self.git_options.write().unwrap();
@@ -97,6 +104,8 @@ impl ProjectManager {
                 options
             }
         };
+        // Cancellation belongs to this invocation, never to cached Git settings.
+        options.task = task.cloned();
         git::scoped(options, f)
     }
 
@@ -298,6 +307,14 @@ impl ProjectService for ProjectManager {
 
     fn unused_resources(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::UnusedResource>> {
         scanner::unused::inspect(root)
+    }
+
+    fn unused_resources_with_progress(
+        &self,
+        root: &Path,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<Vec<open_deveco_core::UnusedResource>> {
+        scanner::unused::inspect_with_progress(root, task)
     }
     fn clean_unused_resources(
         &self,
@@ -1005,6 +1022,16 @@ impl ProjectService for ProjectManager {
         request: &open_deveco_core::plugin::vcs::Request,
     ) -> CoreResult<open_deveco_core::plugin::vcs::Response> {
         self.with_git(|| git::vcs::execute(workspace_root, request))
+    }
+
+    fn git_vcs_with_progress(
+        &self,
+        workspace_root: &Path,
+        request: &open_deveco_core::plugin::vcs::Request,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<open_deveco_core::plugin::vcs::Response> {
+        task.check()?;
+        self.with_git_task(Some(task), || git::vcs::execute(workspace_root, request))
     }
 
     fn git_lint_changes(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::LintChange>> {
