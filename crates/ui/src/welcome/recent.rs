@@ -561,6 +561,7 @@ mod menu_tests {
     #[test]
     fn project_menus_share_actions_and_copy_the_unabridged_path() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<RecentMenus>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
         config.viewport = Size::new(px(900.), px(680.));
         let mut app = Headless::start(config).unwrap();
         app.wait_for("Workspace")?;

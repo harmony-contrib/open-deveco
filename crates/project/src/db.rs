@@ -797,7 +797,7 @@ mod recent_tests {
                 base.join("never-opened"),
             ])
             .unwrap();
-        assert_eq!(removed, [missing.clone()]);
+        assert_eq!(removed.as_slice(), std::slice::from_ref(&missing));
         let remaining = db.list_recent().unwrap();
         assert_eq!(remaining.len(), 2);
         assert!(remaining.iter().any(|r| r.root == skipped));

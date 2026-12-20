@@ -1209,6 +1209,7 @@ mod tests {
             config.environment.os = Os::MacOs;
             config.viewport = Size::new(Points(width), Points(height));
             let mut app = Headless::start(config).unwrap();
+            app.set_viewport(Size::new(Points(width), Points(height)))?;
             app.wait_for("id:welcome-options")?;
             let sidebar = app.screen().layout("id:welcome-sidebar")?.unwrap().bounds;
             assert_eq!(sidebar.top(), px(0.));

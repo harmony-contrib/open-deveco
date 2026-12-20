@@ -1254,6 +1254,7 @@ mod tests {
         app.wait_for("Open-DevEco")?;
         app.press("自定义")?;
         app.press("id:customize.all_settings")?;
+        app.press("id:prefs.build")?;
         app.press("id:welcome.toolchain_title")?;
 
         app.wait_for("设置")?;

@@ -213,7 +213,9 @@ mod tests {
 
     #[test]
     fn welcome_screen_renders_empty_projects_and_switches_tabs() -> Result<(), String> {
-        let mut app = start_headless();
+        let mut config = EngineConfig::new(Root::of::<App>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        let mut app = Headless::start(config).expect("start desktop welcome");
         app.wait_for("Open-DevEco")?;
         app.wait_for("暂无项目")?;
 
