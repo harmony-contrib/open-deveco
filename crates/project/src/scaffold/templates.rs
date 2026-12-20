@@ -22,7 +22,7 @@ pub(super) fn page(name: &str, kind: PageKind) -> String {
     )
 }
 
-pub(super) fn ui_ability(name: &str, route: &str) -> String {
+pub(crate) fn ui_ability(name: &str, route: &str) -> String {
     format!(
         r#"import {{ UIAbility }} from '@kit.AbilityKit';
 import {{ window }} from '@kit.ArkUI';

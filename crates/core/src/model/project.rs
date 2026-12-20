@@ -25,13 +25,16 @@ pub struct ModuleInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleTargetInfo {
     pub name: String,
-    /// An omitted or empty mapping makes this target available to every product.
+    /// An empty mapping makes a production target available to every product.
     pub apply_to_products: Vec<String>,
 }
 
 impl ModuleTargetInfo {
+    /// Device tests build their own HAP, separate from the product's target.
     pub fn applies_to(&self, product: &str) -> bool {
-        self.apply_to_products.is_empty() || self.apply_to_products.iter().any(|p| p == product)
+        self.name != "ohosTest"
+            && (self.apply_to_products.is_empty()
+                || self.apply_to_products.iter().any(|p| p == product))
     }
 }
 

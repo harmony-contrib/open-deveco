@@ -970,12 +970,10 @@ pub(super) fn body() -> AnyElement {
             },
         ));
     }
-    view()
-        .flex_1()
-        .min_h(px(0.))
-        .w_full()
+    let adding = || state().with(|s| s.adding);
+    // Keep the dialog accessible while its covered tabs and footer are inert.
+    let background = crate::windows::modal_background(adding)
         .flex_col()
-        .relative()
         .child(
             view().flex_1().w_full().min_h(px(0.)).child(
                 h_resizable()
@@ -1031,8 +1029,15 @@ pub(super) fn body() -> AnyElement {
                         .min_w(px(82.))
                         .disabled(busy),
                 ),
-        )
-        .child(when(|| state().with(|s| s.adding), configs::modal))
+        );
+    view()
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .flex_col()
+        .relative()
+        .child(background)
+        .child(when(adding, configs::modal))
         .into_element()
 }
 pub(super) fn signing_tab() {

@@ -144,17 +144,20 @@ fn shell() -> impl IntoElement {
             .min_w(px(0.0))
             .min_h(px(0.0))
             .bg(move || theme().background)
-            .child(when(
-                move || store::current_screen() == AppScreen::Welcome,
-                || {
-                    workbench::bind(true);
-                    welcome::welcome_screen()
-                },
-            ))
-            .child(when(
-                move || store::current_screen() == AppScreen::Workspace,
-                workspace::workspace_shell,
-            ))
+            .child(
+                windows::project_page()
+                    .child(when(
+                        move || store::current_screen() == AppScreen::Welcome,
+                        || {
+                            workbench::bind(true);
+                            welcome::welcome_screen()
+                        },
+                    ))
+                    .child(when(
+                        move || store::current_screen() == AppScreen::Workspace,
+                        workspace::workspace_shell,
+                    )),
+            )
             .child(projects::open_prompt())
             .child(welcome::recent::dialog())
             .child(welcome::samples::window())
