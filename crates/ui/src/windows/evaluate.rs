@@ -227,7 +227,7 @@ pub(crate) fn dialog() -> impl IntoElement {
                                                     if let Some((var, _)) =
                                                         state().with_untracked(|s| s.result.clone())
                                                     {
-                                                        let _ = set_clipboard_text(var.value);
+                                                        drop(set_clipboard_text(var.value));
                                                     }
                                                 },
                                             )
