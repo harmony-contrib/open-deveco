@@ -270,30 +270,32 @@ mod tests {
 
     #[test]
     fn single_and_multi_root_breadcrumbs_resolve_root_parent_and_unindexed_files() {
-        let mut s = IdeState::default();
         // Single-root workspace: root id is `""`, root children have `parent_id = Some("")`.
+        let mut s = IdeState {
+            files: vec![FileEntry {
+                full_path: PathBuf::from("/ws/app/build-profile.json5"),
+                path: "build-profile.json5".into(),
+                display_name: "build-profile.json5".into(),
+                language: LanguageId::Json5,
+                content: None,
+                dirty: false,
+                pinned: false,
+            }],
+            tree_nodes: vec![
+                node("", "MyApp", None, Some("/ws/app"), true, None),
+                node("entry", "entry", Some(""), None, true, None),
+                node(
+                    "build-profile.json5",
+                    "build-profile.json5",
+                    Some(""),
+                    None,
+                    false,
+                    Some(0),
+                ),
+            ],
+            ..Default::default()
+        };
         s.project.name = "MyApp".into();
-        s.files = vec![FileEntry {
-            full_path: PathBuf::from("/ws/app/build-profile.json5"),
-            path: "build-profile.json5".into(),
-            display_name: "build-profile.json5".into(),
-            language: LanguageId::Json5,
-            content: None,
-            dirty: false,
-            pinned: false,
-        }];
-        s.tree_nodes = vec![
-            node("", "MyApp", None, Some("/ws/app"), true, None),
-            node("entry", "entry", Some(""), None, true, None),
-            node(
-                "build-profile.json5",
-                "build-profile.json5",
-                Some(""),
-                None,
-                false,
-                Some(0),
-            ),
-        ];
         assert_eq!(parent_in_state(&s, "entry").as_deref(), Some(""));
         assert_eq!(parent_in_state(&s, ""), None);
         assert_eq!(children_in_state(&s, "").len(), 2);

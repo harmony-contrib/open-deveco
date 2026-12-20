@@ -1547,29 +1547,31 @@ mod tab_tests {
 
     #[test]
     fn package_tabs_cannot_split_and_do_not_pollute_split_state() {
-        let mut s = IdeState::default();
-        s.files = vec![
-            FileEntry {
-                full_path: PathBuf::from("entry/build/entry-default-signed.hap"),
-                path: "entry/build/entry-default-signed.hap".into(),
-                display_name: "entry-default-signed.hap".into(),
-                language: LanguageId::PlainText,
-                content: None,
-                dirty: false,
-                pinned: false,
-            },
-            FileEntry {
-                full_path: PathBuf::from("entry/src/main/ets/Index.ets"),
-                path: "entry/src/main/ets/Index.ets".into(),
-                display_name: "Index.ets".into(),
-                language: LanguageId::ArkTs,
-                content: Some("".into()),
-                dirty: false,
-                pinned: false,
-            },
-        ];
-        s.open_tabs = vec![0, 1];
-        s.active_file_index = Some(0);
+        let s = IdeState {
+            files: vec![
+                FileEntry {
+                    full_path: PathBuf::from("entry/build/entry-default-signed.hap"),
+                    path: "entry/build/entry-default-signed.hap".into(),
+                    display_name: "entry-default-signed.hap".into(),
+                    language: LanguageId::PlainText,
+                    content: None,
+                    dirty: false,
+                    pinned: false,
+                },
+                FileEntry {
+                    full_path: PathBuf::from("entry/src/main/ets/Index.ets"),
+                    path: "entry/src/main/ets/Index.ets".into(),
+                    display_name: "Index.ets".into(),
+                    language: LanguageId::ArkTs,
+                    content: Some("".into()),
+                    dirty: false,
+                    pinned: false,
+                },
+            ],
+            open_tabs: vec![0, 1],
+            active_file_index: Some(0),
+            ..Default::default()
+        };
         assert!(!can_split_index(&s, 0));
         assert!(can_split_index(&s, 1));
     }
