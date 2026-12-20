@@ -144,6 +144,37 @@ fn invalid_or_disappearing_adapter_keeps_saved_path_and_connected_account() -> R
 }
 
 #[test]
+fn browsing_a_restored_adapter_at_its_saved_path_requires_apply() -> Result<(), String> {
+    let (_restore, backend, mut ui) = connect()?;
+    // Simulate startup with a saved path whose adapter could not be loaded.
+    *backend.adapter.as_ref().unwrap().0.lock().unwrap() = None;
+    settings(&mut ui, "alpha")?;
+    ui.wait_for("Enter an absolute path to a trusted executable outside the project.")?;
+    browse(&mut ui, "alpha")?;
+    assert!(backend.provider().is_none());
+    ui.press("Cancel")?;
+    ui.wait_for("id:agc.configure")?;
+
+    // Saving an unrelated option after cancelling must not retry the adapter.
+    settings(&mut ui, "alpha")?;
+    ui.wait_for("Enter an absolute path to a trusted executable outside the project.")?;
+    ui.press("Use Arkdown incremental cache")?;
+    ui.press("id:settings-ok")?;
+    ui.wait_for("id:agc.configure")?;
+    assert!(backend.provider().is_none());
+
+    settings(&mut ui, "alpha")?;
+    browse(&mut ui, "alpha")?;
+    apply(&mut ui, "alpha")?;
+    ui.wait_for("id:cloud.connect")?;
+    assert_eq!(
+        backend.agc_adapter().unwrap().active_path(),
+        Some(path("alpha"))
+    );
+    Ok(())
+}
+
+#[test]
 fn two_windows_prepare_before_saving_and_publish_only_on_success() {
     let make = || -> Arc<dyn BuildService> {
         Arc::new(Mock {

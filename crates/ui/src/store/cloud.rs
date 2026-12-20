@@ -127,9 +127,7 @@ fn apply_adapters(
         })
         .collect::<CoreResult<Vec<_>>>()?;
     if updates.windows(2).any(|pair| pair[0].path != pair[1].path) {
-        return Err(CoreError::InvalidInput(
-            "The AGC adapter resolves to different paths across open projects".into(),
-        ));
+        return Err(CoreError::InvalidInput(nsh_core::t!("agc.conflict")));
     }
     persist()?;
     for update in updates {

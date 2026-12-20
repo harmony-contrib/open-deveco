@@ -1549,6 +1549,7 @@ agc:
   hint: "Select a trusted executable outside your project."
   active: "Active adapter"
   valid: "Executable found. Apply to use this adapter."
+  conflict: "The AGC adapter resolves to different paths across open projects. Choose one executable outside all open projects."
   invalid: "Enter an absolute path to a trusted executable outside the project."
   reset: "Apply to use the environment setting or disconnect if none is set."
 

@@ -971,11 +971,11 @@ fn languages(query: Signal<String>) -> View {
 
 fn agc_controls(query: Signal<String>) -> impl IntoElement {
     let get = || store::draft_pref(|p| p.agc_cli.clone());
-    let set = |path: String| store::edit_pref(|p| p.agc_cli = path);
+    let set = |path: String| store::set_draft_agc(path, false);
     let field = decorated_row(
         query,
         "agc.path",
-        move || get() != store::preferences().agc_cli,
+        store::agc_changed,
         move || set(store::preferences().agc_cli),
         form_row(
             "agc.path",
@@ -1000,7 +1000,7 @@ fn agc_controls(query: Signal<String>) -> impl IntoElement {
                             PathPickerKind::File,
                             nsh_core::t!("agc.path"),
                             get(),
-                            set,
+                            |path| store::set_draft_agc(path, true),
                         )
                     })
                     .test_id("agc.browse"),
@@ -1013,7 +1013,7 @@ fn agc_controls(query: Signal<String>) -> impl IntoElement {
             return nsh_core::t!("agc.desktop");
         };
         let value = store::draft_pref(|p| p.agc_cli.clone());
-        if value != store::preferences().agc_cli {
+        if store::agc_changed() {
             return if value.is_empty() {
                 nsh_core::t!("agc.reset")
             } else if adapter

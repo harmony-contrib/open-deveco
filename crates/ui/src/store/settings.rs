@@ -216,12 +216,14 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
                 || s.pref_draft.terminal_env != s.preferences.terminal_env
         }),
         Network => state().with(|s| s.pref_draft.http_proxy != s.preferences.http_proxy),
-        Build => state().with(|s| {
-            s.pref_draft.agc_cli != s.preferences.agc_cli
-                || s.toolchain_draft.build_backend != s.toolchain.build_backend
-                || s.toolchain_draft.build_jobs != s.toolchain.build_jobs
-                || s.toolchain_draft.disable_build_cache != s.toolchain.disable_build_cache
-        }),
+        Build => {
+            agc_changed()
+                || state().with(|s| {
+                    s.toolchain_draft.build_backend != s.toolchain.build_backend
+                        || s.toolchain_draft.build_jobs != s.toolchain.build_jobs
+                        || s.toolchain_draft.disable_build_cache != s.toolchain.disable_build_cache
+                })
+        }
         ArkUiX => state().with(|s| s.toolchain_draft.arkui_x != s.toolchain.arkui_x),
         Toolchains => state().with(|s| {
             s.toolchain_draft.sdk_path != s.toolchain.sdk_path
@@ -265,6 +267,7 @@ pub fn open_sdk_settings() {
 
 #[derive(Default, Clone)]
 struct Pending {
+    retry_agc: bool,
     theme: Option<Option<String>>,
     appearance: Option<open_deveco_core::ThemeSettings>,
     language: Option<LanguageOption>,
@@ -273,6 +276,25 @@ struct Pending {
 }
 fn pending() -> Signal<Pending> {
     crate::projects::local::<Pending>()
+}
+
+pub(crate) fn agc_changed() -> bool {
+    pending().with(|p| p.retry_agc)
+        || state().with(|s| s.pref_draft.agc_cli != s.preferences.agc_cli)
+}
+
+pub(crate) fn set_draft_agc(path: String, browsed: bool) {
+    // The saved tool may have been unavailable at startup and reinstalled
+    // since. Only a fresh picker confirmation should retry that same path.
+    let retry = browsed
+        && !path.is_empty()
+        && state().with_untracked(|s| path == s.preferences.agc_cli)
+        && app_services()
+            .build
+            .agc_adapter()
+            .is_some_and(|adapter| adapter.active_path().is_none());
+    pending().update(|p| p.retry_agc = retry);
+    edit_pref(|p| p.agc_cli = path);
 }
 
 pub(crate) fn draft_theme() -> Option<String> {
@@ -354,7 +376,8 @@ pub(crate) fn settings_changed() -> bool {
     mcp::changed()
         || super::sdk::sdk_config_changed()
         || pending().with(|p| {
-            p.theme.is_some()
+            p.retry_agc
+                || p.theme.is_some()
                 || p.appearance.is_some()
                 || p.language.is_some()
                 || p.log.is_some()
@@ -538,7 +561,7 @@ fn persist_toolchain(close: bool) {
         .normalize_toolchain_settings(state().with(|s| s.toolchain_draft.clone()));
     let prefs = draft_pref(Clone::clone);
     let previous = preferences();
-    let agc_changed = prefs.agc_cli != previous.agc_cli;
+    let update_agc = agc_changed();
     let changes = pending().get_untracked();
     let tools_changed = toolchain_changed();
     let cross_changed = state().with_untracked(|s| s.toolchain.arkui_x != draft.arkui_x);
@@ -571,7 +594,7 @@ fn persist_toolchain(close: bool) {
         }
         Ok(())
     };
-    let result = if agc_changed {
+    let result = if update_agc {
         super::cloud::configure_adapter(&prefs.agc_cli, persist)
     } else {
         persist()
@@ -588,6 +611,9 @@ fn persist_toolchain(close: bool) {
                 services.log.set_level(level);
             }
             pending().set(Pending::default());
+            if update_agc {
+                crate::projects::other_windows(|| pending().update(|p| p.retry_agc = false));
+            }
             services.device.configure_toolchain(&draft);
             let root = state().with(|s| s.project.root.clone());
             services.lsp.configure_workspace(&root, &draft);
