@@ -181,7 +181,19 @@ pub(crate) fn field_frame() -> View {
         .bg(move || theme().background)
         .border_1()
         .border_color(move || theme().input)
+        .hover(|s| s.border_color(move || theme().ring.opacity(0.65)))
         .focus_within(|s| s.border_color(move || theme().ring))
+}
+
+pub(crate) fn select_trigger() -> View {
+    field_frame()
+        .accessible(true)
+        .focusable(true)
+        .hover(|s| {
+            s.bg(move || theme().accent)
+                .border_color(move || theme().ring.opacity(0.65))
+        })
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
 }
 
 pub(crate) fn text_field() -> Input {
@@ -214,17 +226,26 @@ pub(crate) fn item_color(selected: bool) -> AdaptiveColor {
     }
 }
 
+fn command_id(key: &'static str) -> &'static str {
+    match key {
+        "toolbar.build" => "menu.build_target",
+        "toolbar.sync" => "menu.sync_project",
+        "vcs.git" => "vcs.open",
+        _ => key,
+    }
+}
+
+pub(crate) fn command_shortcut_label(key: &'static str) -> SharedString {
+    crate::workbench::shortcut(command_id(key))
+        .map(|keys| key_label(&keys).into())
+        .unwrap_or_default()
+}
+
 /// Resolve the live keymap by action ID, even when two labels translate alike.
 pub(crate) fn action_hint(key: &'static str) -> impl Fn() -> SharedString + Copy {
     move || {
-        let command = match key {
-            "toolbar.build" => "menu.build_target",
-            "toolbar.sync" => "menu.sync_project",
-            "vcs.git" => "vcs.open",
-            _ => key,
-        };
         let label = nsh_core::t!(key);
-        match crate::workbench::shortcut(command) {
+        match crate::workbench::shortcut(command_id(key)) {
             Some(keys) => format!("{label}  {}", key_label(&keys)).into(),
             None => label.into(),
         }
@@ -382,6 +403,8 @@ pub fn config_menu(
         })
         .trigger(
             view()
+                .accessible(true)
+                .focusable(true)
                 .h(px(28.0))
                 .max_w(max_width)
                 .overflow_hidden()
@@ -392,6 +415,7 @@ pub fn config_menu(
                 .gap_1p5()
                 .rounded(move || theme().radius)
                 .hover(|s| s.bg(move || theme().accent))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                 .child(lucide_icon(icon, 15.0, move || {
                     color(theme().muted_foreground)
                 }))
@@ -487,12 +511,15 @@ pub fn top_menu(
         })
         .trigger(
             view()
+                .accessible(true)
+                .focusable(true)
                 .h(px(24.0))
                 .px_2()
                 .items_center()
                 .justify_center()
                 .rounded(px(4.0))
                 .hover(|s| s.bg(move || theme().accent))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                 .child(
                     text(label)
                         .text_size(px(12.5))
@@ -517,12 +544,105 @@ pub fn menu_action(
         .py_1p5()
         .rounded(px(4.0))
         .hover(|s| s.bg(move || theme().accent))
+        .disabled_style(|s| s.opacity(0.45))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(
             text(label)
                 .text_size(px(12.5))
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().popover_foreground),
         )
+}
+
+fn menu_action_row<E: IntoElement>(
+    leading: E,
+    label: impl IntoReactive<SharedString>,
+    shortcut: impl IntoReactive<SharedString>,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    let shortcut = shortcut.into_reactive();
+    let has_shortcut = shortcut.clone().map(|s| !s.is_empty());
+    menu_item()
+        .on_select(on_select)
+        .h(px(26.0))
+        .px_2()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .rounded(px(4.0))
+        .hover(|s| s.bg(move || theme().accent))
+        .disabled_style(|s| s.opacity(0.45))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    view()
+                        .w(px(15.0))
+                        .h(px(15.0))
+                        .items_center()
+                        .justify_center()
+                        .child(leading),
+                )
+                .child(
+                    text(label)
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().popover_foreground),
+                ),
+        )
+        .child(when(has_shortcut, move || {
+            text(shortcut.clone())
+                .text_size(px(11.5))
+                .line_height(LineHeight::Normal)
+                .text_color(move || theme().muted_foreground)
+        }))
+}
+
+pub(crate) fn icon_menu_action(
+    icon: Option<Lucide>,
+    label: impl IntoReactive<SharedString>,
+    shortcut: Option<SharedString>,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    let leading = view().when_some(icon, |v, icon| {
+        v.child(lucide_icon(icon, 13.0, move || {
+            color(theme().muted_foreground)
+        }))
+    });
+    menu_action_row(leading, label, shortcut.unwrap_or_default(), on_select)
+}
+
+pub(crate) fn icon_menu_check_action(
+    checked: impl Fn() -> bool + 'static,
+    label: impl IntoReactive<SharedString>,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    let leading = when(checked, || {
+        lucide_icon(Lucide::Check, 13.0, move || color(theme().ring))
+    });
+    menu_action_row(leading, label, "", on_select)
+}
+
+pub(crate) fn command_menu_action(
+    icon: Option<Lucide>,
+    key: &'static str,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    let leading = view().when_some(icon, |v, icon| {
+        v.child(lucide_icon(icon, 13.0, move || {
+            color(theme().muted_foreground)
+        }))
+    });
+    menu_action_row(
+        leading,
+        crate::i18n::tr(key),
+        move || command_shortcut_label(key),
+        on_select,
+    )
 }
 
 /// 下拉菜单分隔线。
@@ -572,6 +692,7 @@ pub fn context_menu_action(
         .gap_4()
         .rounded(px(4.0))
         .hover(|s| s.bg(move || theme().accent))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .style_when(disabled, |s| s.opacity(0.45))
         .child(
             view()
@@ -625,6 +746,7 @@ pub fn context_submenu(
                 .gap_4()
                 .rounded(px(4.0))
                 .hover(|s| s.bg(move || theme().accent))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                 .child(
                     view()
                         .flex_row()
@@ -926,6 +1048,9 @@ pub(crate) fn state_checkbox(
         .flex_row()
         .items_center()
         .gap_2()
+        .rounded(px(4.0))
+        .hover(|s| s.opacity(0.86))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .indicator_style(|s| {
             s.size(px(16.))
                 .rounded(px(3.))
@@ -1081,10 +1206,9 @@ pub(crate) fn compact_select<T: Copy + PartialEq + 'static, const N: usize>(
         })
         .value(move || Some(SharedString::from(active().to_string())))
         .trigger(
-            field_frame()
+            select_trigger()
                 .h(px(25.))
                 .element_ref(&field)
-                .focusable(true)
                 .child(
                     text(move || tr(entries[active()].1)())
                         .truncate()
@@ -1228,6 +1352,14 @@ mod tests {
                 "No packages found",
                 "Try searching another OHPM keyword.",
             ))
+            .child(
+                select_trigger()
+                    .test_id("select-trigger")
+                    .child(text("Choice").flex_1())
+                    .child(lucide_icon(Lucide::ChevronDown, 13.0, || {
+                        color(theme().muted_foreground)
+                    })),
+            )
             .child(when(
                 move || show_modal.get(),
                 || modal_backdrop(modal_shell(420.0).child(text("Modal Inside Shell"))),
@@ -1287,6 +1419,31 @@ mod tests {
 
         app.press("Open Modal")?;
         app.wait_for("Modal Inside Shell")?;
+        Ok(())
+    }
+
+    #[test]
+    fn select_trigger_shows_hover_feedback_in_light_and_dark() -> Result<(), String> {
+        use nsh_core::platform::{ColorScheme, Os};
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<ControlsShowcase>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            let mut app = Headless::start(config).expect("start select trigger showcase");
+            let trigger = "id:select-trigger";
+            app.wait_for(trigger)?;
+            let bg = |app: &Headless| {
+                app.screen()
+                    .view_style(trigger)
+                    .unwrap()
+                    .unwrap()
+                    .background_color
+            };
+            let idle = bg(&app);
+            app.hover(trigger)?;
+            assert_ne!(idle, bg(&app));
+        }
         Ok(())
     }
 }

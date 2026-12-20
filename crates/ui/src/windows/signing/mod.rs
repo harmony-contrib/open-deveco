@@ -24,8 +24,9 @@ use open_deveco_core::{
 
 use super::{tool_window, window_title_bar};
 use crate::controls::{
-    field_frame, icon_button, inline_input, lucide_icon, menu_action, modal_backdrop, modal_shell,
-    popup_menu, primary_button, secondary_button,
+    field_frame, icon_button, icon_menu_check_action, inline_input, item_background, lucide_icon,
+    menu_action, modal_backdrop, modal_shell, popup_menu, primary_button, secondary_button,
+    select_trigger,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
@@ -320,6 +321,13 @@ fn label(key: &'static str) -> impl IntoElement {
 fn link(key: &'static str, action: impl Fn() + 'static) -> impl IntoElement {
     button()
         .on_press(action)
+        .h(px(24.))
+        .px_1p5()
+        .rounded(px(4.))
+        .items_center()
+        .justify_center()
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .accessibility_label(tr(key))
         .child(text(tr(key)).text_color(|| theme().ring).text_size(px(13.)))
 }
@@ -331,6 +339,11 @@ fn check(
     button()
         .accessibility_label(tr(key))
         .selected(selected)
+        .h(px(26.))
+        .px_1p5()
+        .rounded(px(4.))
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .flex_row()
         .gap_1p5()
         .items_center()
@@ -464,13 +477,14 @@ fn values(
     selected: impl Fn() -> String + 'static,
     choose: impl Fn(String) + Copy + 'static,
 ) -> impl IntoElement {
+    let selected = computed(selected);
     popup_menu()
         .trigger(
-            field_frame()
+            select_trigger()
                 .w_full()
                 .tooltip(nsh_base::tooltip().child(text(tr(key))))
                 .child(
-                    text(move || SharedString::from(selected()))
+                    text(move || SharedString::from(selected.get()))
                         .flex_1()
                         .truncate()
                         .text_size(px(13.))
@@ -483,7 +497,15 @@ fn values(
         .child(dynamic(move || {
             options()
                 .into_iter()
-                .map(|name| menu_action(name.clone(), move || choose(name.clone())).into_element())
+                .map(|name| {
+                    let choice = name.clone();
+                    icon_menu_check_action(
+                        move || selected.get() == choice,
+                        name.clone(),
+                        move || choose(name.clone()),
+                    )
+                    .into_element()
+                })
                 .collect::<Vec<_>>()
         }))
 }

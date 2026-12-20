@@ -8,9 +8,9 @@ use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::LanguageToolchainReport;
 
 use crate::controls::{
-    app_icon, badge_pill, field_frame, inline_input, item_background, language_choices,
-    log_choices, lucide_icon, primary_icon_button, secondary_icon_button, section_header,
-    version_badge,
+    app_icon, badge_pill, field_frame, icon_menu_action, inline_input, item_background,
+    language_choices, log_choices, lucide_icon, menu_divider, popup_menu, primary_icon_button,
+    secondary_icon_button, section_header, version_badge,
 };
 use crate::i18n::{self, tr, tr_string};
 use crate::icons::{IconSpec, Lucide, project_icon};
@@ -198,24 +198,86 @@ fn sidebar_footer() -> impl IntoElement {
         .py_3()
         .flex_row()
         .items_center()
+        .gap_1()
         .child(
-            button()
-                .accessibility_label(tr("welcome.settings_tooltip"))
-                .on_press(store::open_preferences)
-                .w(px(32.0))
-                .h(px(32.0))
-                .rounded(move || theme().radius)
-                .items_center()
-                .justify_center()
-                .hover(|s| s.bg(move || theme().sidebar_accent))
-                .active(|s| s.opacity(0.8))
-                .child(lucide_icon(Lucide::Settings, 16.0, move || {
-                    color(theme().muted_foreground)
-                })),
+            popup_menu()
+                .placement(Placement::Top)
+                .trigger(
+                    view()
+                        .test_id("welcome-options")
+                        .accessible(true)
+                        .label(tr("welcome.settings_tooltip"))
+                        .focusable(true)
+                        .h(px(32.0))
+                        .px_2()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .rounded(move || theme().radius)
+                        .hover(|s| s.bg(move || theme().sidebar_accent))
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                        .tooltip(nsh_base::tooltip().child(text(tr("welcome.settings_tooltip"))))
+                        .child(lucide_icon(Lucide::Settings, 16.0, move || {
+                            color(theme().muted_foreground)
+                        }))
+                        .child(lucide_icon(Lucide::ChevronDown, 11.0, move || {
+                            color(theme().muted_foreground)
+                        })),
+                )
+                .child(icon_menu_action(
+                    Some(Lucide::Settings),
+                    tr("menu.settings"),
+                    None,
+                    store::open_preferences,
+                ))
+                .child(icon_menu_action(
+                    Some(Lucide::CloudDownload),
+                    tr("menu.sdk_manager"),
+                    None,
+                    store::open_sdk_settings,
+                ))
+                .child(icon_menu_action(
+                    Some(Lucide::Wrench),
+                    tr("menu.sdk_settings"),
+                    None,
+                    store::open_toolchain_settings,
+                ))
+                .child(icon_menu_action(
+                    Some(Lucide::MonitorSmartphone),
+                    tr("menu.open_device_manager"),
+                    None,
+                    store::open_device_window,
+                ))
+                .child(icon_menu_action(
+                    Some(Lucide::Puzzle),
+                    tr("plugins.title"),
+                    None,
+                    crate::plugins::open_manager,
+                ))
+                .child(menu_divider())
+                .child(icon_menu_action(
+                    Some(Lucide::Activity),
+                    tr("health.title"),
+                    None,
+                    || store::set_welcome_tab(WelcomeTab::Diagnose),
+                ))
+                .child(icon_menu_action(
+                    Some(Lucide::RefreshCw),
+                    tr("maintenance.check"),
+                    None,
+                    crate::maintenance::manual_check,
+                ))
+                .child(icon_menu_action(
+                    Some(Lucide::ScrollText),
+                    tr("maintenance.logs"),
+                    None,
+                    crate::maintenance::logs,
+                )),
         )
         .child(
             button()
                 .accessibility_label(tr("plugins.title"))
+                .tooltip(nsh_base::tooltip().child(text(tr("plugins.title"))))
                 .on_press(crate::plugins::open_manager)
                 .h(px(32.0))
                 .px_2()
@@ -224,6 +286,7 @@ fn sidebar_footer() -> impl IntoElement {
                 .gap_1p5()
                 .rounded(move || theme().radius)
                 .hover(|s| s.bg(move || theme().sidebar_accent))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                 .child(lucide_icon(Lucide::Puzzle, 15.0, || {
                     color(theme().muted_foreground)
                 }))
@@ -334,7 +397,7 @@ fn projects_top_bar() -> impl IntoElement {
 }
 
 fn project_actions(compact: bool) -> impl IntoElement {
-    let mut row = view().flex_shrink_0().flex_row().items_center().gap_2();
+    let mut row = view().flex_shrink_0().flex_row().items_center().gap_1p5();
     for (icon, key, run) in [
         (
             Lucide::Plus,
@@ -361,7 +424,52 @@ fn project_actions(compact: bool) -> impl IntoElement {
         };
         row = row.child(action.test_id(key).h(px(34.)));
     }
-    row
+    row.child(
+        popup_menu()
+            .trigger(
+                view()
+                    .test_id("welcome.more_actions")
+                    .accessible(true)
+                    .label(tr("projects.more"))
+                    .focusable(true)
+                    .w(px(30.0))
+                    .h(px(34.0))
+                    .items_center()
+                    .justify_center()
+                    .rounded(move || theme().radius)
+                    .hover(|s| s.bg(move || theme().accent))
+                    .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                    .tooltip(nsh_base::tooltip().child(text(tr("projects.more"))))
+                    .child(lucide_icon(Lucide::EllipsisVertical, 15.0, move || {
+                        color(theme().muted_foreground)
+                    })),
+            )
+            .child(icon_menu_action(
+                Some(Lucide::CloudDownload),
+                tr("menu.sdk_manager"),
+                None,
+                store::open_sdk_settings,
+            ))
+            .child(icon_menu_action(
+                Some(Lucide::MonitorSmartphone),
+                tr("menu.open_device_manager"),
+                None,
+                store::open_device_window,
+            ))
+            .child(icon_menu_action(
+                Some(Lucide::Puzzle),
+                tr("plugins.title"),
+                None,
+                crate::plugins::open_manager,
+            ))
+            .child(menu_divider())
+            .child(icon_menu_action(
+                Some(Lucide::Settings),
+                tr("menu.settings"),
+                None,
+                store::open_preferences,
+            )),
+    )
 }
 
 fn projects_body() -> impl IntoElement {
@@ -613,28 +721,112 @@ fn customize_panel() -> impl IntoElement {
                 .child(
                     button()
                         .w_full()
+                        .min_w(px(0.0))
+                        .p_4()
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().card)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .hover(|s| {
+                            s.bg(move || theme().accent)
+                                .border_color(move || theme().ring.opacity(0.6))
+                        })
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
                         .on_press(store::open_preferences)
-                        .child(info_card(
-                            tr("settings.title"),
-                            tr("welcome.appearance_desc"),
-                        )),
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex_row()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    view()
+                                        .w(px(32.0))
+                                        .h(px(32.0))
+                                        .flex_shrink_0()
+                                        .rounded(move || theme().radius)
+                                        .bg(move || theme().muted)
+                                        .border_1()
+                                        .border_color(move || theme().border)
+                                        .items_center()
+                                        .justify_center()
+                                        .child(lucide_icon(Lucide::Settings, 15.0, move || {
+                                            color(theme().muted_foreground)
+                                        })),
+                                )
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            text(tr("settings.title"))
+                                                .w_full()
+                                                .text_size(px(14.0))
+                                                .line_height(LineHeight::Normal)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(move || theme().foreground),
+                                        )
+                                        .child(
+                                            text(tr("welcome.appearance_desc"))
+                                                .w_full()
+                                                .text_size(px(12.5))
+                                                .line_height(LineHeight::Normal)
+                                                .text_color(move || theme().muted_foreground),
+                                        ),
+                                ),
+                        )
+                        .child(lucide_icon(Lucide::ChevronRight, 15.0, move || {
+                            color(theme().muted_foreground)
+                        })),
                 )
                 .child(
                     button()
                         .w_full()
+                        .min_w(px(0.0))
+                        .p_4()
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().card)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .hover(|s| {
+                            s.bg(move || theme().accent)
+                                .border_color(move || theme().ring.opacity(0.6))
+                        })
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
                         .on_press(store::open_toolchain_settings)
                         .child(
                             view()
-                                .w_full()
-                                .p_4()
-                                .rounded(move || theme().radius)
-                                .bg(move || theme().card)
-                                .border_1()
-                                .border_color(move || theme().border)
+                                .flex_1()
+                                .min_w(px(0.0))
                                 .flex_row()
                                 .items_center()
-                                .justify_between()
                                 .gap_3()
+                                .child(
+                                    view()
+                                        .w(px(32.0))
+                                        .h(px(32.0))
+                                        .flex_shrink_0()
+                                        .rounded(move || theme().radius)
+                                        .bg(move || theme().muted)
+                                        .border_1()
+                                        .border_color(move || theme().border)
+                                        .items_center()
+                                        .justify_center()
+                                        .child(lucide_icon(Lucide::Wrench, 15.0, move || {
+                                            color(theme().muted_foreground)
+                                        })),
+                                )
                                 .child(
                                     view()
                                         .flex_1()
@@ -655,13 +847,22 @@ fn customize_panel() -> impl IntoElement {
                                                 .line_height(LineHeight::Normal)
                                                 .text_color(move || theme().muted_foreground),
                                         ),
-                                )
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
                                 .child(
                                     text(tr("welcome.configure_action"))
                                         .text_size(px(12.5))
                                         .line_height(LineHeight::Normal)
                                         .text_color(move || theme().ring),
-                                ),
+                                )
+                                .child(lucide_icon(Lucide::ChevronRight, 14.0, move || {
+                                    color(theme().ring)
+                                })),
                         ),
                 ),
         )
@@ -1281,6 +1482,26 @@ mod tests {
         app.wait_for("Rust 鸿蒙工具链 (Rust)")?;
         app.wait_for("C/C++ Native NDK (C++)")?;
         app.wait_for("配置…")?;
+        Ok(())
+    }
+
+    #[test]
+    fn welcome_options_and_more_actions_expose_quick_menus() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.viewport = Size::new(Points(920.0), Points(680.0));
+        let mut app = Headless::start(config).expect("start welcome menus");
+
+        app.wait_for("id:welcome-options")?;
+        app.press("id:welcome-options")?;
+        app.wait_for("SDK 管理...")?;
+        app.wait_for("设备管理器...")?;
+        app.wait_for("开发环境诊断")?;
+        app.press_key("escape")?;
+
+        app.wait_for("id:welcome.more_actions")?;
+        app.press("id:welcome.more_actions")?;
+        app.wait_for("SDK 管理...")?;
+        app.wait_for("设备管理器...")?;
         Ok(())
     }
 }

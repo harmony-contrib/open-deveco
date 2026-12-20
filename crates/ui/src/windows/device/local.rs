@@ -758,6 +758,7 @@ fn images() -> impl IntoElement {
                                 .border_color(|| theme().border)
                                 .rounded(px(4.))
                                 .bg(move || item_background(selected(), false))
+                                .hover(move |s| s.bg(move || item_background(selected(), true)))
                                 .child(
                                     button()
                                         .flex_1()
@@ -766,6 +767,9 @@ fn images() -> impl IntoElement {
                                         .gap_3()
                                         .items_center()
                                         .selected(selected)
+                                        .focus_visible(|s| {
+                                            s.outline(px(2.)).outline_color(|| theme().ring)
+                                        })
                                         .disabled(move || !installed())
                                         .on_press(select)
                                         .child(lucide_icon(

@@ -266,9 +266,14 @@ pub(super) fn gallery(
         .justify_between()
         .child(
             button()
+                .h(px(28.))
+                .px_2()
+                .rounded(px(4.))
                 .flex_row()
                 .items_center()
                 .gap_2()
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .child(lucide_icon(Lucide::Store, 16., || color(theme().primary)))
                 .on_press(move || show_market.update(|v| *v = !*v))
                 .child(

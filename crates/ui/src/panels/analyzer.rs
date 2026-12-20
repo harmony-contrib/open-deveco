@@ -1,6 +1,8 @@
 //! Build History, Overview and Tasks share the Build tool window.
 use crate::{
-    controls::{icon_button, lucide_icon, menu_action, popup_menu, scope_chip, text_field},
+    controls::{
+        icon_button, icon_menu_check_action, lucide_icon, popup_menu, scope_chip, text_field,
+    },
     i18n::{tr, tr_string},
     icons::Lucide,
     services::app_services,
@@ -318,6 +320,8 @@ pub(super) fn panel() -> impl IntoElement {
 fn choices(options: &'static [&'static str], selected: Signal<usize>) -> impl IntoElement {
     let mut menu = popup_menu().trigger(
         view()
+            .accessible(true)
+            .focusable(true)
             .flex_row()
             .items_center()
             .gap_2()
@@ -326,13 +330,22 @@ fn choices(options: &'static [&'static str], selected: Signal<usize>) -> impl In
             .border_1()
             .border_color(|| theme().border)
             .rounded(px(3.))
+            .hover(|s| {
+                s.bg(|| theme().accent)
+                    .border_color(|| theme().ring.opacity(0.65))
+            })
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
             .child(label(move || tr(options[selected.get()])()))
             .child(lucide_icon(Lucide::ChevronDown, 14., || {
                 color(theme().muted_foreground)
             })),
     );
     for (i, &key) in options.iter().enumerate() {
-        menu = menu.child(menu_action(tr(key), move || selected.set(i)));
+        menu = menu.child(icon_menu_check_action(
+            move || selected.get() == i,
+            tr(key),
+            move || selected.set(i),
+        ));
     }
     menu
 }
@@ -458,13 +471,24 @@ fn overview(report: Arc<BuildAnalysis>, mode: Signal<usize>) -> impl IntoElement
                     )
                     .child(
                         button()
+                            .h(px(24.))
+                            .px_1p5()
+                            .flex_row()
+                            .items_center()
                             .justify_start()
+                            .gap_1()
+                            .rounded(px(4.))
+                            .hover(|s| s.bg(|| theme().accent))
+                            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                             .on_press(move || mode.set(1))
                             .child(
                                 text(tr("analysis.tasks"))
                                     .text_color(|| theme().ring)
                                     .text_size(px(12.)),
-                            ),
+                            )
+                            .child(lucide_icon(Lucide::ChevronRight, 12., || {
+                                color(theme().ring)
+                            })),
                     ),
             )
             .child(meta.flex_1()),
@@ -623,6 +647,7 @@ fn tasks(
                                             theme().ring.opacity(0.24)
                                         }
                                     })
+                                    .hover(|s| s.opacity(0.82))
                                     .on_press(move || {
                                         chosen.update(|current| {
                                             *current = (*current != Some(i)).then_some(i)
@@ -643,9 +668,16 @@ fn tasks(
                                     .child(
                                         button()
                                             .w(px(115.))
+                                            .h(px(24.))
+                                            .px_1()
+                                            .rounded(px(4.))
                                             .flex_row()
                                             .gap_1()
                                             .items_center()
+                                            .hover(|s| s.bg(|| theme().accent))
+                                            .focus_visible(|s| {
+                                                s.outline(px(2.)).outline_color(|| theme().ring)
+                                            })
                                             .on_press(move || expanded.update(|v| *v = !*v))
                                             .child(dynamic(move || {
                                                 lucide_icon(
@@ -675,9 +707,15 @@ fn tasks(
                                         list = list.child(
                                             button()
                                                 .w_full()
+                                                .h(px(22.))
+                                                .px_1()
+                                                .rounded(px(4.))
                                                 .flex_row()
                                                 .items_center()
                                                 .gap_2()
+                                                .focus_visible(|s| {
+                                                    s.outline(px(2.)).outline_color(|| theme().ring)
+                                                })
                                                 .on_press(move || {
                                                     chosen.update(|v| {
                                                         *v = (*v != Some(i)).then_some(i)

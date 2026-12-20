@@ -2,8 +2,8 @@
 mod inspect;
 use crate::{
     controls::{
-        icon_button, icon_menu, lucide_icon, menu_action, popup_menu, secondary_button, text_field,
-        with_context_menu,
+        command_button, icon_button, icon_menu, lucide_icon, menu_action, popup_menu,
+        secondary_button, text_field, with_context_menu,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -48,7 +48,7 @@ fn heading(key: &'static str) -> impl IntoElement {
 }
 
 fn command(icon: Lucide, key: &'static str, enabled: fn() -> bool, run: fn()) -> impl IntoElement {
-    icon_button(icon, tr(key), || false, run).disabled(move || !enabled())
+    command_button(icon, key, || false, run).disabled(move || !enabled())
 }
 
 fn engines() -> impl IntoElement {
@@ -196,9 +196,17 @@ fn toolbar(console: Signal<bool>) -> impl IntoElement {
                         .on_press(move || console.set(false))
                         .px_2()
                         .h(px(25.))
+                        .flex_row()
+                        .items_center()
                         .justify_center()
+                        .gap_1()
                         .rounded(px(4.))
+                        .hover(|v| v.bg(|| theme().sidebar_accent))
                         .style_when(move || !console.get(), |v| v.bg(|| theme().accent))
+                        .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
+                        .child(lucide_icon(Lucide::Bug, 12., || {
+                            color(theme().muted_foreground)
+                        }))
                         .child(text(tr("debugger.debugger")).text_size(px(12.))),
                 )
                 .child(
@@ -206,9 +214,17 @@ fn toolbar(console: Signal<bool>) -> impl IntoElement {
                         .on_press(move || console.set(true))
                         .px_2()
                         .h(px(25.))
+                        .flex_row()
+                        .items_center()
                         .justify_center()
+                        .gap_1()
                         .rounded(px(4.))
+                        .hover(|v| v.bg(|| theme().sidebar_accent))
                         .style_when(move || console.get(), |v| v.bg(|| theme().accent))
+                        .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
+                        .child(lucide_icon(Lucide::Terminal, 12., || {
+                            color(theme().muted_foreground)
+                        }))
                         .child(text(tr("debugger.console")).text_size(px(12.))),
                 )
                 .child(
@@ -421,6 +437,9 @@ fn disclosure(open: Signal<bool>, toggle: impl Fn() + 'static) -> impl IntoEleme
         .h(px(20.))
         .justify_center()
         .items_center()
+        .rounded(px(3.))
+        .hover(|v| v.bg(|| theme().sidebar_accent))
+        .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
         .child(lucide_icon(
             move || {
                 if open.get() {
@@ -493,6 +512,7 @@ fn variable(var: DebugVariable, parent: i64, revision: u64, depth: usize) -> Any
         .flex_row()
         .items_center()
         .gap_1()
+        .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
         .on_press(move || {
             let now = Instant::now();
             if writable
@@ -630,13 +650,25 @@ fn variables() -> impl IntoElement {
                 let toggle = move || open.set(!open.get_untracked());
                 list = list
                     .child(
-                        row().child(disclosure(open, toggle)).child(
-                            button().on_press(toggle).child(
-                                text(scope.name)
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD),
+                        row()
+                            .rounded(px(4.))
+                            .hover(|v| v.bg(|| theme().accent))
+                            .child(disclosure(open, toggle))
+                            .child(
+                                button()
+                                    .flex_1()
+                                    .h(px(22.))
+                                    .justify_start()
+                                    .focus_visible(|v| {
+                                        v.outline(px(2.)).outline_color(|| theme().ring)
+                                    })
+                                    .on_press(toggle)
+                                    .child(
+                                        text(scope.name)
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    ),
                             ),
-                        ),
                     )
                     .child(when(
                         move || open.get(),

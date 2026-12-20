@@ -1,6 +1,9 @@
 //! Right-hand build tool window. Keep tree state local to its owning panel.
 use crate::{
-    controls::{icon_button, lucide_icon, menu_action, popup_menu, text_field, tool_title},
+    controls::{
+        icon_button, icon_menu_check_action, lucide_icon, popup_menu, select_trigger, text_field,
+        tool_title,
+    },
     i18n::tr,
     icons::Lucide,
     store::{self, configurations, hvigor},
@@ -236,13 +239,9 @@ fn selector(product: bool) -> View {
         .child(
             popup_menu()
                 .trigger(
-                    row()
+                    select_trigger()
                         .flex_1()
-                        .px_2()
                         .h(px(24.))
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(|| theme().border)
                         .child(
                             text(selected)
                                 .flex_1()
@@ -268,13 +267,18 @@ fn selector(product: bool) -> View {
                     options
                         .into_iter()
                         .map(move |name| {
-                            menu_action(name.clone(), move || {
-                                if product {
-                                    hvigor::change_product(&name)
-                                } else {
-                                    configurations::set_mode(BuildMode::from(name.as_str()))
-                                }
-                            })
+                            let choice = name.clone();
+                            icon_menu_check_action(
+                                move || selected() == choice,
+                                name.clone(),
+                                move || {
+                                    if product {
+                                        hvigor::change_product(&name)
+                                    } else {
+                                        configurations::set_mode(BuildMode::from(name.as_str()))
+                                    }
+                                },
+                            )
                             .into_element()
                         })
                         .collect::<Vec<_>>()

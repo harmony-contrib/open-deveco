@@ -842,7 +842,7 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                 icon_button(
                     Lucide::SquareDashed,
                     tr("panels.preview_mask"),
-                    || false,
+                    move || panel.mask.get(),
                     move || panel.mask.update(|v| *v = !*v),
                 )
             },

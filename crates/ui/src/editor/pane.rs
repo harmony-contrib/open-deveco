@@ -142,12 +142,13 @@ pub fn editor_pane() -> impl IntoElement {
                                     .child(text(crate::controls::action_hint("editor.close_tab"))),
                             )
                             .style_when(move || !selected() && !hovered.get(), |s| s.opacity(0.))
-                            .focus_visible(|s| s.opacity(1.))
                             .on_press(move || store::close_tab(idx))
                             .w(px(18.0))
                             .h(px(18.0))
                             .focus_visible(|s| {
-                                s.outline(px(2.0)).outline_color(move || theme().ring)
+                                s.opacity(1.)
+                                    .outline(px(2.0))
+                                    .outline_color(move || theme().ring)
                             })
                             .items_center()
                             .justify_center()

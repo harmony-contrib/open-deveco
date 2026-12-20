@@ -555,8 +555,12 @@ fn sidebar() -> impl IntoElement {
                 .selected(active)
                 .on_press(move || help.set(open))
                 .h(px(26.))
+                .px_1p5()
+                .rounded(px(4.))
                 .items_center()
                 .justify_center()
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .border_b(px(2.))
                 .border_color(move || if active() { theme().ring } else { theme().card })
                 .child(text(tr(key)).text_size(px(13.)).text_color(move || {

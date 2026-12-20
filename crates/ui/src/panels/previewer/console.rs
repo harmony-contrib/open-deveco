@@ -92,8 +92,23 @@ pub(super) fn footer(log: Log) -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_1()
-                        .h_full()
+                        .px_1p5()
+                        .rounded(px(4.))
+                        .h(px(24.))
+                        .hover(|s| s.bg(|| theme().accent))
+                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                         .on_press(move || log.toggle())
+                        .child(lucide_icon(
+                            move || {
+                                if log.visible.get() {
+                                    Lucide::ChevronDown
+                                } else {
+                                    Lucide::ChevronRight
+                                }
+                            },
+                            13.,
+                            || color(theme().muted_foreground),
+                        ))
                         .child(lucide_icon(Lucide::Terminal, 14., || {
                             color(theme().muted_foreground)
                         }))

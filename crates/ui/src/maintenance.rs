@@ -4,7 +4,7 @@ use notices::{Notice, show};
 pub(super) use notices::{notice_window, report};
 
 use crate::{
-    controls::{config_menu, menu_action, option_checkbox, secondary_button},
+    controls::{config_menu, lucide_icon, menu_action, option_checkbox, secondary_button},
     i18n::tr,
     icons::Lucide,
     plugins, projects,
@@ -94,6 +94,22 @@ pub(super) fn status() -> impl IntoElement {
             nsh_base::button()
                 .test_id("maintenance-memory")
                 .on_press(open_system)
+                .h(px(22.))
+                .px_1p5()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .rounded(px(3.))
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .tooltip(nsh_base::tooltip().child(text(tr("maintenance.memory_settings"))))
+                .child(lucide_icon(Lucide::Activity, 12., || {
+                    color(if state().with(|s| s.warned) {
+                        theme().destructive
+                    } else {
+                        theme().muted_foreground
+                    })
+                }))
                 .child(
                     text(|| {
                         state().with(|s| {

@@ -207,6 +207,8 @@ pub(super) fn controls() -> AnyElement {
                 nsh_base::menu_item()
                     .px_2()
                     .py_1()
+                    .rounded(px(4.))
+                    .hover(|s| s.bg(|| theme().accent))
                     .on_select(move || {
                         if checked && count == 1 {
                             return;

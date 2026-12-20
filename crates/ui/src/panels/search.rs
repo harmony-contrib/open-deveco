@@ -406,6 +406,11 @@ fn header() -> View {
                 .child(
                     button()
                         .test_id("search.ignore")
+                        .h(px(24.))
+                        .px_1p5()
+                        .rounded(px(4.))
+                        .hover(|s| s.bg(|| theme().accent))
+                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                         .on_press(|| {
                             edit(|s| s.options.respect_gitignore = !s.options.respect_gitignore)
                         })

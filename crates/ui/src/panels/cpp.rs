@@ -47,6 +47,9 @@ fn row(node: &IncludeHierarchyNode, id: Vec<usize>, closed: bool) -> View {
                 .h(px(22.))
                 .items_center()
                 .justify_center()
+                .rounded(px(3.))
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .accessibility_label(tr(if closed { "cpp.expand" } else { "cpp.collapse" }))
                 .on_press(move || {
                     change(|s| {
@@ -69,6 +72,7 @@ fn row(node: &IncludeHierarchyNode, id: Vec<usize>, closed: bool) -> View {
         row = row.child(view().w(px(20.)));
     }
     let selected = id.clone();
+    let hovered = id.clone();
     row.child(
         button()
             .flex_1()
@@ -77,12 +81,23 @@ fn row(node: &IncludeHierarchyNode, id: Vec<usize>, closed: bool) -> View {
             .gap_1()
             .items_center()
             .h_full()
+            .rounded(px(4.))
             .bg(move || {
                 crate::controls::item_background(
                     read(|s| s.selected.as_ref() == Some(&selected)),
                     false,
                 )
             })
+            .hover(move |s| {
+                let hovered = hovered.clone();
+                s.bg(move || {
+                    crate::controls::item_background(
+                        read(|s| s.selected.as_ref() == Some(&hovered)),
+                        true,
+                    )
+                })
+            })
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
             .accessibility_label(SharedString::from(name.clone()))
             .tooltip(nsh_base::tooltip().child(text(path.display().to_string())))
             .on_press(move || {

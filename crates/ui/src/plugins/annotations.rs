@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::{services::app_services, store};
+use crate::{controls::lucide_icon, icons::Lucide, services::app_services, store};
 use nsh_base::{
     button,
     editor::{
@@ -469,6 +469,11 @@ pub(crate) fn render(block: &EditorBlock) -> AnyElement {
                 button()
                     .h(px(22.0))
                     .px_1()
+                    .rounded(px(3.0))
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .hover(|s| s.bg(|| theme().accent))
                     .disabled(move || {
                         crate::projects::local::<Enabled>()
                             .with(|allowed| !allowed.0.contains(&command))
@@ -485,6 +490,11 @@ pub(crate) fn render(block: &EditorBlock) -> AnyElement {
                                 &lens.name,
                             );
                         }
+                    })
+                    .when(lens.runnable, |btn| {
+                        btn.child(lucide_icon(Lucide::Play, 11.0, || {
+                            color(crate::theme::success())
+                        }))
                     })
                     .child(
                         text(label)

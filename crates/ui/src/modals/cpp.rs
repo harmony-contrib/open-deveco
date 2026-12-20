@@ -1,7 +1,7 @@
 use crate::{
     controls::{
-        field_frame, labeled_checkbox, lucide_icon, menu_action, modal_layer, modal_shell,
-        option_checkbox, popup_menu, primary_button, secondary_button, text_field,
+        labeled_checkbox, lucide_icon, menu_action, modal_layer, modal_shell, option_checkbox,
+        popup_menu, primary_button, secondary_button, select_trigger, text_field,
     },
     i18n::tr,
     icons::Lucide,
@@ -56,7 +56,7 @@ fn file_type(kind: FileKind) -> View {
         "cpp.type",
         popup_menu()
             .trigger(
-                field_frame()
+                select_trigger()
                     .test_id("cpp.type")
                     .h(px(28.))
                     .w_full()
@@ -231,9 +231,11 @@ fn insert() -> View {
             let selected = move || {
                 read(|s| matches!(s.dialog,Some(Dialog::Insert{selected:Some(i),..}) if i==index))
             };
-            list=list.child(button().w_full().px_2().h(px(26.)).selected(selected)
+            list=list.child(button().w_full().px_2().h(px(26.)).rounded(px(4.)).selected(selected)
                 .style_when(move||read(|s|matches!(&s.dialog,Some(Dialog::Insert{search,..}) if !lower.contains(&search.to_lowercase()))), |s|s.hidden())
                 .bg(move||crate::controls::item_background(selected(),false))
+                .hover(move |s| s.bg(move || crate::controls::item_background(selected(), true)))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .on_press(move||update(|d|if let Dialog::Insert{selected,..}=d{*selected=Some(index);}))
                 .child(text(label).truncate().text_size(px(13.))));
         }

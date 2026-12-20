@@ -970,6 +970,11 @@ pub(crate) fn seed_dirty_project_file(relative: &str) {
     });
 }
 
+#[cfg(test)]
+pub(crate) fn seed_outline_symbols(symbols: Vec<OutlineSymbol>) {
+    state().update(|s| s.outline = symbols);
+}
+
 pub(crate) fn has_dirty_path(matches: impl Fn(&Path) -> bool) -> bool {
     state().with_untracked(|s| {
         s.files

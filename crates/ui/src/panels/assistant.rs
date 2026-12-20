@@ -2,8 +2,8 @@
 mod settings;
 use crate::{
     controls::{
-        icon_button, inline_input, lucide_icon, menu_action, popup_menu, primary_button,
-        scope_chip, secondary_button, text_field,
+        icon_button, icon_menu_action, icon_menu_check_action, inline_input, lucide_icon,
+        popup_menu, primary_button, scope_chip, secondary_button, text_field,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -92,15 +92,28 @@ const TASKS: [Task; 6] = [
 fn mode_menu() -> impl IntoElement {
     let mut menu = popup_menu().trigger(
         row()
+            .accessible(true)
+            .focusable(true)
+            .h(px(24.))
+            .px_1p5()
+            .gap_1()
+            .rounded(px(4.))
+            .hover(|s| s.bg(|| theme().accent))
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+            .child(lucide_icon(Lucide::Sparkles, 12., || {
+                color(theme().muted_foreground)
+            }))
             .child(label(move || chat().with(|s| tr(ai::task_key(s.task))())))
             .child(lucide_icon(Lucide::ChevronDown, 12., || {
                 color(theme().muted_foreground)
             })),
     );
     for task in TASKS {
-        menu = menu.child(menu_action(tr(ai::task_key(task)), move || {
-            chat().update(|s| s.task = task)
-        }))
+        menu = menu.child(icon_menu_check_action(
+            move || chat().with(|s| s.task == task),
+            tr(ai::task_key(task)),
+            move || chat().update(|s| s.task = task),
+        ))
     }
     menu
 }
@@ -114,21 +127,37 @@ fn context_key(c: Context) -> &'static str {
 fn composer() -> View {
     let mut context = popup_menu().trigger(
         row()
-            .px_1()
+            .accessible(true)
+            .focusable(true)
+            .h(px(24.))
+            .px_1p5()
+            .gap_1()
             .rounded(px(4.))
             .bg(|| theme().muted)
+            .hover(|s| s.bg(|| theme().accent))
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
             .child(lucide_icon(Lucide::AtSign, 13., || {
                 color(theme().foreground)
             }))
-            .child(label(move || chat().with(|s| tr(context_key(s.context))()))),
+            .child(label(move || chat().with(|s| tr(context_key(s.context))())))
+            .child(lucide_icon(Lucide::ChevronDown, 11., || {
+                color(theme().muted_foreground)
+            })),
     );
     for c in [Context::File, Context::Selection, Context::None] {
-        context = context.child(menu_action(
+        let icon = match c {
+            Context::File => Lucide::FileCode,
+            Context::Selection => Lucide::Code,
+            Context::None => Lucide::X,
+        };
+        context = context.child(icon_menu_action(
+            Some(icon),
             tr(if c == Context::None {
                 "ai.remove"
             } else {
                 context_key(c)
             }),
+            None,
             move || {
                 chat().update(|s| {
                     s.context = c;
@@ -227,7 +256,19 @@ fn composer() -> View {
                             button()
                                 .min_w(px(48.))
                                 .max_w(px(155.))
+                                .h(px(24.))
+                                .px_1p5()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .rounded(px(4.))
+                                .hover(|s| s.bg(|| theme().accent))
+                                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                                .tooltip(nsh_base::tooltip().child(text(tr("ai.model"))))
                                 .on_press(|| ai::page(Page::Model))
+                                .child(lucide_icon(Lucide::Bot, 12., || {
+                                    color(theme().muted_foreground)
+                                }))
                                 .child(
                                     text(move || {
                                         if model.is_empty() {
@@ -236,10 +277,15 @@ fn composer() -> View {
                                             model.clone()
                                         }
                                     })
+                                    .flex_1()
+                                    .min_w(px(0.))
                                     .text_size(px(12.))
                                     .truncate()
                                     .text_color(|| theme().muted_foreground),
-                                ),
+                                )
+                                .child(lucide_icon(Lucide::ChevronDown, 11., || {
+                                    color(theme().muted_foreground)
+                                })),
                         )
                         .child(view().flex_1())
                         .child(
@@ -294,8 +340,25 @@ fn history() -> View {
         list = list.child(
             button()
                 .w_full()
+                .h(px(28.))
+                .px_2()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .rounded(px(4.))
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .on_press(move || ai::new_chat(Some(index)))
-                .child(text(title).text_size(px(13.)).truncate()),
+                .child(lucide_icon(Lucide::Clock, 13., || {
+                    color(theme().muted_foreground)
+                }))
+                .child(
+                    text(title)
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(13.))
+                        .truncate(),
+                ),
         );
     }
     list

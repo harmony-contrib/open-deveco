@@ -941,6 +941,11 @@ fn sdk_package_row(pkg: open_deveco_core::SdkPackageInfo) -> impl IntoElement {
         })
         .border_1()
         .border_color(move || theme().border)
+        .hover(|s| {
+            s.bg(move || theme().accent)
+                .border_color(move || theme().ring.opacity(0.6))
+        })
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(
             view()
                 .flex_1()

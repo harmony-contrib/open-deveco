@@ -231,6 +231,9 @@ pub(super) fn exposed() -> impl IntoElement {
                     .size(px(18.))
                     .items_center()
                     .justify_center()
+                    .rounded(px(3.))
+                    .hover(|s| s.bg(|| theme().accent))
+                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                     .on_press(move || expanded.update(|v| *v = !*v))
                     .child(lucide_icon(
                         move || {

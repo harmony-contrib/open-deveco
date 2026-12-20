@@ -35,7 +35,11 @@ pub fn structure_outline_body() -> impl IntoElement {
                     |sym, _| {
                         let s = sym.get_untracked();
                         let indent = px((s.depth * 14) as f32 + 6.0);
-                        view()
+                        let line = s.line;
+                        let name = s.name.clone();
+                        nsh_base::button()
+                            .accessibility_label(SharedString::from(name.clone()))
+                            .on_press(move || store::navigation::jump(line, 1))
                             .w_full()
                             .min_w(px(0.0))
                             .h(px(24.0))
@@ -47,13 +51,16 @@ pub fn structure_outline_body() -> impl IntoElement {
                             .gap_2()
                             .rounded(px(4.0))
                             .hover(|st| st.bg(move || theme().sidebar_accent))
+                            .focus_visible(|st| {
+                                st.outline(px(2.0)).outline_color(move || theme().ring)
+                            })
                             .tooltip(nsh_base::tooltip().child(text(s.kind.clone())))
                             .child(crate::controls::semantic_icon(
                                 crate::icons::outline_icon(&s.kind),
                                 15.,
                             ))
                             .child(
-                                text(s.name)
+                                text(name)
                                     .flex_1()
                                     .min_w(px(0.0))
                                     .truncate()
@@ -62,7 +69,7 @@ pub fn structure_outline_body() -> impl IntoElement {
                                     .text_color(move || theme().sidebar_foreground),
                             )
                             .child(
-                                text(format!(":{}", s.line))
+                                text(format!(":{}", line))
                                     .text_size(px(11.0))
                                     .line_height(LineHeight::Normal)
                                     .text_color(move || theme().muted_foreground),
@@ -70,4 +77,47 @@ pub fn structure_outline_body() -> impl IntoElement {
                     },
                 )),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Size};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn OutlineHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::ZhCn);
+        crate::store::seed_plugin_editor();
+        crate::store::seed_outline_symbols(vec![open_deveco_core::OutlineSymbol {
+            name: "build".into(),
+            kind: "method".into(),
+            line: 24,
+            depth: 0,
+        }]);
+        view()
+            .w_full()
+            .h_full()
+            .flex_col()
+            .child(structure_outline_body())
+            .child(text(move || {
+                let (line, col) = store::editor_cursor_pos();
+                format!("cursor={line}:{col}")
+            }))
+    }
+
+    #[test]
+    fn clicking_outline_symbol_jumps_to_line() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<OutlineHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(320.0), px(400.0));
+        let mut app = Headless::start(config).expect("start outline harness");
+
+        app.wait_for("build")?;
+        app.press("build")?;
+        app.wait_for("cursor=24:1")?;
+        Ok(())
+    }
 }

@@ -98,6 +98,11 @@ fn sdk_menu(compile: bool) -> impl IntoElement {
             crate::controls::field_frame()
                 .element_ref(&trigger)
                 .focusable(move || draft().with(|s| s.sdk_open))
+                .hover(|s| {
+                    s.bg(|| theme().accent)
+                        .border_color(|| theme().ring.opacity(0.65))
+                })
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .w_full()
                 .child(
                     text(current)
@@ -338,9 +343,14 @@ pub(super) fn form() -> impl IntoElement {
         .child(form_row("wizard.device", devices()))
         .child(
             button()
+                .h(px(26.))
+                .px_1p5()
+                .rounded(px(4.))
                 .flex_row()
                 .items_center()
                 .gap_1()
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .on_press(move || advanced_open.update(|v| *v = !*v))
                 .child(
                     when(

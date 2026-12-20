@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    controls::{config_menu, icon_menu, menu_action, primary_button, secondary_button, text_field},
+    controls::{
+        config_menu, icon_menu, icon_menu_action, menu_action, primary_button, secondary_button,
+        text_field,
+    },
     projects,
 };
 use nsh_core::file_dialog::OpenDialog;
@@ -176,7 +179,8 @@ pub(super) fn actions(path: SharedString) -> impl IntoElement {
         }))
         .child(
             icon_menu(Lucide::EllipsisVertical, "projects.more", 27.)
-                .child(menu_action(
+                .child(icon_menu_action(
+                    Some(Lucide::Pin),
                     move || {
                         if pinned() {
                             tr("projects.unpin")()
@@ -184,25 +188,39 @@ pub(super) fn actions(path: SharedString) -> impl IntoElement {
                             tr("projects.pin")()
                         }
                     },
+                    None,
                     move || toggle_pin(&p.get()),
                 ))
-                .child(menu_action(tr("projects.group"), move || {
-                    edit().set(Edit {
-                        path: Some(p.get()),
-                        name: projects::settings()
-                            .groups
-                            .get(&p.get())
-                            .cloned()
-                            .unwrap_or_default(),
-                    })
-                }))
+                .child(icon_menu_action(
+                    Some(Lucide::FolderPlus),
+                    tr("projects.group"),
+                    None,
+                    move || {
+                        edit().set(Edit {
+                            path: Some(p.get()),
+                            name: projects::settings()
+                                .groups
+                                .get(&p.get())
+                                .cloned()
+                                .unwrap_or_default(),
+                        })
+                    },
+                ))
                 .child(
-                    menu_action(tr("projects.ungroup"), move || set_group(&p.get(), ""))
-                        .disabled(move || !projects::settings().groups.contains_key(&p.get())),
+                    icon_menu_action(
+                        Some(Lucide::CircleMinus),
+                        tr("projects.ungroup"),
+                        None,
+                        move || set_group(&p.get(), ""),
+                    )
+                    .disabled(move || !projects::settings().groups.contains_key(&p.get())),
                 )
-                .child(menu_action(tr("projects.locate"), move || {
-                    relocate(p.get())
-                })),
+                .child(icon_menu_action(
+                    Some(Lucide::FolderSearch),
+                    tr("projects.locate"),
+                    None,
+                    move || relocate(p.get()),
+                )),
         )
 }
 

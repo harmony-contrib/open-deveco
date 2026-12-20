@@ -25,6 +25,8 @@ fn label(value: impl IntoReactive<SharedString>) -> impl IntoElement {
 }
 fn trigger(id: &'static str, width: f32, value: impl Fn() -> SharedString + 'static) -> View {
     row()
+        .accessible(true)
+        .focusable(true)
         .w(px(width))
         .h(px(29.))
         .px_2()
@@ -32,7 +34,11 @@ fn trigger(id: &'static str, width: f32, value: impl Fn() -> SharedString + 'sta
         .border_1()
         .border_color(|| theme().input)
         .test_id(id)
-        .hover(|s| s.bg(|| theme().accent))
+        .hover(|s| {
+            s.bg(|| theme().accent)
+                .border_color(|| theme().ring.opacity(0.65))
+        })
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .child(
             text(value)
                 .text_size(px(12.))
@@ -370,11 +376,12 @@ pub(crate) fn settings() -> View {
             .child(when(move || help.get(), || label(tr("migration.help"))))
             .child(
                 row()
-                    .child(
-                        button()
-                            .child(label("?"))
-                            .on_press(move || help.update(|v| *v = !*v)),
-                    )
+                    .child(icon_button(
+                        Lucide::Info,
+                        tr("migration.help"),
+                        move || help.get(),
+                        move || help.update(|v| *v = !*v),
+                    ))
                     .child(view().flex_1())
                     .child(
                         secondary_button(tr("modals.cancel"), close).test_id("migration.dismiss"),

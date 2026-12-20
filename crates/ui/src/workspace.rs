@@ -11,8 +11,9 @@ use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::{BuildMode, BuildTarget, LogRecordLevel};
 
 use crate::controls::{
-    app_icon, config_menu, context_submenu, icon_button, lucide_icon, menu_action, menu_divider,
-    spinner_icon, stripe_button, tool_title, top_menu,
+    app_icon, command_menu_action, config_menu, context_submenu, icon_button, icon_menu_action,
+    icon_menu_check_action, lucide_icon, menu_action, menu_divider, spinner_icon, stripe_button,
+    tool_title, top_menu,
 };
 use crate::editor::editor_pane;
 use crate::i18n::{LanguageOption, tr};
@@ -143,127 +144,229 @@ fn hover_tooltip_popup() -> impl IntoElement {
 }
 
 /// The two presentations share all commands, including plugin contributions.
-fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
+fn menu_groups() -> Vec<(Lucide, &'static str, Vec<AnyElement>)> {
     vec![
         (
+            Lucide::File,
             "menu.file",
             vec![
-                context_submenu(None, tr("menu.new"), {
+                context_submenu(Some(Lucide::FilePlus), tr("menu.new"), {
                     let mut entries = vec![
-                        menu_action(tr("menu.new_project"), store::open_new_project_modal)
-                            .into_element(),
-                        menu_action(tr("welcome.clone_repo"), store::open_clone_repo_modal)
-                            .into_element(),
+                        command_menu_action(
+                            Some(Lucide::Plus),
+                            "menu.new_project",
+                            store::open_new_project_modal,
+                        )
+                        .into_element(),
+                        command_menu_action(
+                            Some(Lucide::GitBranch),
+                            "welcome.clone_repo",
+                            store::open_clone_repo_modal,
+                        )
+                        .into_element(),
                         menu_divider().into_element(),
                     ];
                     entries.extend(crate::windows::scaffold::menu(None));
                     entries.push(crate::windows::transfer::imports(None));
                     entries.extend([
                         menu_divider().into_element(),
-                        menu_action(tr("explorer.new_file"), || {
+                        command_menu_action(Some(Lucide::FilePlus), "explorer.new_file", || {
                             store::begin_new_entry(String::new(), false)
                         })
                         .into_element(),
-                        menu_action(tr("explorer.new_folder"), || {
-                            store::begin_new_entry(String::new(), true)
-                        })
+                        command_menu_action(
+                            Some(Lucide::FolderPlus),
+                            "explorer.new_folder",
+                            || store::begin_new_entry(String::new(), true),
+                        )
                         .into_element(),
                     ]);
                     entries
                 })
                 .into_element(),
-                menu_action(tr("menu.open_project"), store::open_project_dialog).into_element(),
+                command_menu_action(
+                    Some(Lucide::FolderOpen),
+                    "menu.open_project",
+                    store::open_project_dialog,
+                )
+                .into_element(),
                 crate::windows::transfer::entry(store::transfer::Mode::ExportModule, None),
                 crate::windows::transfer::entry(store::transfer::Mode::ExportScope, None),
                 crate::windows::transfer::entry(store::transfer::Mode::Pcid, None),
                 crate::windows::transfer::entry(store::transfer::Mode::Migrate, None),
-                menu_action(tr("vcs.attach"), store::attach_folders).into_element(),
-                menu_action(tr("menu.save_file"), store::save_active_file).into_element(),
+                command_menu_action(
+                    Some(Lucide::FolderPlus),
+                    "vcs.attach",
+                    store::attach_folders,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::FileDown),
+                    "menu.save_file",
+                    store::save_active_file,
+                )
+                .into_element(),
                 menu_divider().into_element(),
-                menu_action(tr("menu.sdk_manager"), store::open_sdk_settings).into_element(),
-                menu_action(
-                    tr("signing.structure"),
+                command_menu_action(
+                    Some(Lucide::CloudDownload),
+                    "menu.sdk_manager",
+                    store::open_sdk_settings,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::FolderCog),
+                    "signing.structure",
                     crate::windows::signing::open_structure,
                 )
                 .into_element(),
-                menu_action(tr("menu.settings"), store::open_preferences).into_element(),
-                menu_action(tr("menu.back_welcome"), store::back_to_welcome).into_element(),
+                command_menu_action(
+                    Some(Lucide::Settings),
+                    "menu.settings",
+                    store::open_preferences,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::House),
+                    "menu.back_welcome",
+                    store::back_to_welcome,
+                )
+                .into_element(),
                 crate::plugins::main_menu("menu.file"),
             ],
         ),
         (
+            Lucide::Pencil,
             "menu.edit",
             vec![
-                menu_action(
-                    tr("navigation.next_match"),
+                command_menu_action(
+                    Some(Lucide::ArrowDown),
+                    "navigation.next_match",
                     crate::editor::navigation::select_next,
                 )
                 .into_element(),
-                menu_action(tr("lookup.find"), || crate::editor::find::open(false)).into_element(),
-                menu_action(tr("lookup.replace"), || crate::editor::find::open(true))
-                    .into_element(),
+                command_menu_action(Some(Lucide::Search), "lookup.find", || {
+                    crate::editor::find::open(false)
+                })
+                .into_element(),
+                command_menu_action(Some(Lucide::Replace), "lookup.replace", || {
+                    crate::editor::find::open(true)
+                })
+                .into_element(),
                 menu_divider().into_element(),
-                menu_action(tr("menu.find_in_files"), find_in_files).into_element(),
-                menu_action(tr("lookup.files"), replace_in_files).into_element(),
+                command_menu_action(
+                    Some(Lucide::SearchCode),
+                    "menu.find_in_files",
+                    find_in_files,
+                )
+                .into_element(),
+                command_menu_action(Some(Lucide::ReplaceAll), "lookup.files", replace_in_files)
+                    .into_element(),
             ],
         ),
         (
+            Lucide::Eye,
             "menu.view",
             vec![
-                menu_action(tr("menu.toggle_explorer"), store::toggle_left_sidebar).into_element(),
-                menu_action(tr("menu.toggle_right_panel"), store::toggle_right_panel)
-                    .into_element(),
-                menu_action(tr("menu.toggle_bottom_panel"), store::toggle_bottom_panel)
-                    .into_element(),
+                command_menu_action(
+                    Some(Lucide::PanelsLeftBottom),
+                    "menu.toggle_explorer",
+                    store::toggle_left_sidebar,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Columns2),
+                    "menu.toggle_right_panel",
+                    store::toggle_right_panel,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Rows2),
+                    "menu.toggle_bottom_panel",
+                    store::toggle_bottom_panel,
+                )
+                .into_element(),
                 crate::plugins::main_menu("menu.view"),
             ],
         ),
         (
+            Lucide::Waypoints,
             "menu.navigate",
             vec![
-                menu_action(tr("navigation.back"), store::navigation::back)
-                    .disabled(|| !store::navigation::can_back())
-                    .into_element(),
-                menu_action(tr("navigation.forward"), store::navigation::forward)
-                    .disabled(|| !store::navigation::can_forward())
-                    .into_element(),
-                menu_action(tr("navigation.goto"), crate::editor::navigation::open).into_element(),
-                menu_action(tr("cpp.switch"), store::cpp::switch)
+                command_menu_action(
+                    Some(Lucide::ArrowLeft),
+                    "navigation.back",
+                    store::navigation::back,
+                )
+                .disabled(|| !store::navigation::can_back())
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::ArrowRight),
+                    "navigation.forward",
+                    store::navigation::forward,
+                )
+                .disabled(|| !store::navigation::can_forward())
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::LocateFixed),
+                    "navigation.goto",
+                    crate::editor::navigation::open,
+                )
+                .into_element(),
+                command_menu_action(Some(Lucide::FileCode), "cpp.switch", store::cpp::switch)
                     .disabled(|| !store::cpp::is_cpp())
                     .into_element(),
-                menu_action(tr("cpp.import"), store::cpp::hierarchy)
+                command_menu_action(Some(Lucide::ListTree), "cpp.import", store::cpp::hierarchy)
                     .disabled(|| !store::cpp::is_cpp())
                     .into_element(),
-                menu_action(tr("navigation.mark"), store::navigation::toggle_bookmark)
-                    .into_element(),
-                menu_action(tr("navigation.next"), store::navigation::next_bookmark)
-                    .disabled(|| !store::navigation::has_marks())
-                    .into_element(),
+                command_menu_action(
+                    Some(Lucide::FolderBookmark),
+                    "navigation.mark",
+                    store::navigation::toggle_bookmark,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::ChevronRight),
+                    "navigation.next",
+                    store::navigation::next_bookmark,
+                )
+                .disabled(|| !store::navigation::has_marks())
+                .into_element(),
             ],
         ),
         (
+            Lucide::CodeXml,
             "menu.code",
             vec![
                 crate::controls::context_submenu(
-                    None,
+                    Some(Lucide::ShieldCheck),
                     tr("inspection.linter"),
                     [
-                        menu_action(tr("inspection.full"), store::inspection::linter::full)
-                            .into_element(),
-                        menu_action(
-                            tr("inspection.incremental"),
+                        command_menu_action(
+                            Some(Lucide::ShieldCheck),
+                            "inspection.full",
+                            store::inspection::linter::full,
+                        )
+                        .into_element(),
+                        command_menu_action(
+                            Some(Lucide::GitCompare),
+                            "inspection.incremental",
                             store::inspection::linter::incremental,
                         )
                         .disabled(|| !store::inspection::linter::git_available())
                         .into_element(),
-                        menu_action(
-                            tr("inspection.generate"),
+                        command_menu_action(
+                            Some(Lucide::FileCog),
+                            "inspection.generate",
                             store::inspection::linter::generate,
                         )
                         .into_element(),
                         menu_divider().into_element(),
-                        menu_action(tr("inspection.import"), store::inspection::linter::import)
-                            .into_element(),
+                        command_menu_action(
+                            Some(Lucide::FileUp),
+                            "inspection.import",
+                            store::inspection::linter::import,
+                        )
+                        .into_element(),
                     ],
                 )
                 .into_element(),
@@ -272,98 +375,163 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                         Some(Lucide::FileCode),
                         tr("cpp.generate"),
                         store::cpp::ACTIONS.map(|kind| {
-                            menu_action(tr(store::cpp::generate_key(kind)), move || {
-                                store::cpp::generate(kind)
-                            })
+                            icon_menu_action(
+                                Some(Lucide::Sparkles),
+                                tr(store::cpp::generate_key(kind)),
+                                None,
+                                move || store::cpp::generate(kind),
+                            )
                             .into_element()
                         }),
                     )
                 })
                 .into_element(),
                 when(store::cpp::cmake, || {
-                    menu_action(tr("cpp.insert"), store::cpp::insert)
+                    command_menu_action(Some(Lucide::FilePlus), "cpp.insert", store::cpp::insert)
                 })
                 .into_element(),
-                menu_action(tr("menu.code_lint"), store::trigger_lint).into_element(),
-                menu_action(tr("inspection.inspect"), store::inspection::start).into_element(),
-                menu_action(tr("inspection.fix"), store::inspection::fix_current).into_element(),
-                menu_action(tr("menu.code_format"), store::format_active_file).into_element(),
-                menu_action(tr("vision.optimize"), store::optimize_imports).into_element(),
+                command_menu_action(
+                    Some(Lucide::ShieldCheck),
+                    "menu.code_lint",
+                    store::trigger_lint,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::SearchCode),
+                    "inspection.inspect",
+                    store::inspection::start,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Lightbulb),
+                    "inspection.fix",
+                    store::inspection::fix_current,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::SlidersHorizontal),
+                    "menu.code_format",
+                    store::format_active_file,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Sparkles),
+                    "vision.optimize",
+                    store::optimize_imports,
+                )
+                .into_element(),
                 menu_divider().into_element(),
-                menu_action(tr("menu.references"), store::find_references_at_cursor).into_element(),
-                menu_action(
-                    tr("modals.rename_symbol_title"),
+                command_menu_action(
+                    Some(Lucide::SearchCode),
+                    "menu.references",
+                    store::find_references_at_cursor,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Pencil),
+                    "modals.rename_symbol_title",
                     store::begin_rename_symbol_at_cursor,
                 )
                 .into_element(),
                 context_submenu(
-                    None,
+                    Some(Lucide::Wrench),
                     tr("menu.refactor"),
                     crate::panels::source::actions(false),
                 )
                 .into_element(),
                 context_submenu(
-                    None,
+                    Some(Lucide::Sparkles),
                     tr("source.generate"),
                     crate::panels::source::actions(true),
                 )
                 .into_element(),
                 context_submenu(
-                    None,
+                    Some(Lucide::Waypoints),
                     tr("menu.navigate"),
                     crate::panels::source::navigation_actions(),
                 )
                 .into_element(),
-                menu_action(tr("source.docs"), store::source::reference::open_export)
-                    .into_element(),
+                command_menu_action(
+                    Some(Lucide::BookOpen),
+                    "source.docs",
+                    store::source::reference::open_export,
+                )
+                .into_element(),
                 when(store::refactor::available, || {
-                    menu_action(tr("refactor.open"), store::refactor::open)
+                    command_menu_action(
+                        Some(Lucide::SlidersHorizontal),
+                        "refactor.open",
+                        store::refactor::open,
+                    )
                 })
                 .into_element(),
                 when(store::can_undo_plugin_workspace_edit, || {
-                    menu_action(tr("plugin_tools.undo"), || {
+                    command_menu_action(Some(Lucide::Undo2), "plugin_tools.undo", || {
                         store::undo_plugin_workspace_edit();
                     })
                 })
                 .into_element(),
                 when(store::can_redo_plugin_workspace_edit, || {
-                    menu_action(tr("refactor.redo"), || {
+                    command_menu_action(Some(Lucide::RotateCw), "refactor.redo", || {
                         store::redo_plugin_workspace_edit();
                     })
                 })
                 .into_element(),
-                menu_action(
-                    tr("modals.code_actions_title"),
+                command_menu_action(
+                    Some(Lucide::Lightbulb),
+                    "modals.code_actions_title",
                     store::request_code_actions_at_cursor,
                 )
                 .into_element(),
-                menu_action(tr("workbench.everywhere"), crate::plugins::open_everywhere)
-                    .into_element(),
-                menu_action(tr("workbench.commands"), crate::plugins::open_palette).into_element(),
-                menu_action(tr("workbench.definition"), crate::workbench::definition)
-                    .into_element(),
-                menu_action(tr("workbench.lite_companion"), store::open_lite_companion)
-                    .disabled(|| store::lite_companion().is_none())
-                    .into_element(),
-                menu_action(
-                    tr("modals.workspace_symbol_title"),
+                command_menu_action(
+                    Some(Lucide::Search),
+                    "workbench.everywhere",
+                    crate::plugins::open_everywhere,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Terminal),
+                    "workbench.commands",
+                    crate::plugins::open_palette,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::CodeXml),
+                    "workbench.definition",
+                    crate::workbench::definition,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Laptop),
+                    "workbench.lite_companion",
+                    store::open_lite_companion,
+                )
+                .disabled(|| store::lite_companion().is_none())
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::SearchCode),
+                    "modals.workspace_symbol_title",
                     store::open_workspace_symbol_modal,
                 )
                 .into_element(),
-                menu_action(tr("testing.create_local"), || {
+                command_menu_action(Some(Lucide::FlaskConical), "testing.create_local", || {
                     store::testing::generate_current(open_deveco_core::TestKind::LocalTest, false)
                 })
                 .disabled(|| !store::testing::can_generate())
                 .into_element(),
-                menu_action(tr("testing.create_instrument"), || {
-                    store::testing::generate_current(
-                        open_deveco_core::TestKind::OhosInstrumentTest,
-                        false,
-                    )
-                })
+                command_menu_action(
+                    Some(Lucide::FlaskConical),
+                    "testing.create_instrument",
+                    || {
+                        store::testing::generate_current(
+                            open_deveco_core::TestKind::OhosInstrumentTest,
+                            false,
+                        )
+                    },
+                )
                 .disabled(|| !store::testing::can_generate())
                 .into_element(),
-                menu_action(tr("testing.create_mock"), || {
+                command_menu_action(Some(Lucide::FlaskConical), "testing.create_mock", || {
                     store::testing::generate_current(open_deveco_core::TestKind::LocalTest, true)
                 })
                 .disabled(|| !store::testing::can_generate())
@@ -372,125 +540,226 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
             ],
         ),
         (
+            Lucide::Hammer,
             "menu.build",
             vec![
-                menu_action(tr("menu.sync_project"), store::trigger_sync)
-                    .disabled(store::build_busy)
-                    .into_element(),
-                menu_action(tr("menu.build_target"), store::trigger_build)
-                    .disabled(store::build_busy)
-                    .into_element(),
+                command_menu_action(
+                    Some(Lucide::RefreshCw),
+                    "menu.sync_project",
+                    store::trigger_sync,
+                )
+                .disabled(store::build_busy)
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Hammer),
+                    "menu.build_target",
+                    store::trigger_build,
+                )
+                .disabled(store::build_busy)
+                .into_element(),
                 context_submenu(
                     Some(Lucide::Package),
                     tr("run_config.build_as"),
                     BuildTarget::ALL.map(|target| {
-                        menu_action(target.as_str().to_uppercase(), move || {
-                            store::build_as(target)
-                        })
+                        icon_menu_action(
+                            Some(Lucide::Package),
+                            target.as_str().to_uppercase(),
+                            None,
+                            move || store::build_as(target),
+                        )
                         .disabled(store::build_busy)
                         .into_element()
                     }),
                 )
                 .into_element(),
                 menu_divider().into_element(),
-                menu_action(tr("signing.wizard"), crate::windows::signing::open_wizard)
-                    .disabled(store::build_busy)
-                    .into_element(),
-                menu_action(tr("release.title"), crate::windows::signing::open_release)
-                    .disabled(store::build_busy)
-                    .into_element(),
-                menu_action(tr("release.helper"), crate::windows::signing::open_rules)
-                    .disabled(store::build_busy)
-                    .into_element(),
-                menu_action(tr("signing.upload"), crate::windows::signing::open_upload)
-                    .disabled(store::build_busy)
-                    .into_element(),
-                menu_divider().into_element(),
-                menu_action(tr("run_config.clean"), store::clean)
-                    .disabled(store::build_busy)
-                    .into_element(),
-                menu_action(tr("run_config.rebuild"), store::rebuild)
-                    .disabled(store::build_busy)
-                    .into_element(),
-                menu_divider().into_element(),
-                menu_action(tr("analysis.build"), store::analysis::show).into_element(),
-                menu_action(tr("analysis.package"), store::analysis::choose_package).into_element(),
-                menu_divider().into_element(),
-                menu_action(tr("run_config.debug"), || {
-                    profiles::set_mode(BuildMode::Debug)
-                })
+                command_menu_action(
+                    Some(Lucide::KeyRound),
+                    "signing.wizard",
+                    crate::windows::signing::open_wizard,
+                )
+                .disabled(store::build_busy)
                 .into_element(),
-                menu_action(tr("run_config.release"), || {
-                    profiles::set_mode(BuildMode::Release)
-                })
+                command_menu_action(
+                    Some(Lucide::ShieldCheck),
+                    "release.title",
+                    crate::windows::signing::open_release,
+                )
+                .disabled(store::build_busy)
                 .into_element(),
-                menu_action(profiles::sign_action, profiles::toggle_sign).into_element(),
-                menu_action(tr("run_config.edit"), profiles::open).into_element(),
-                menu_action(tr("panels.build_cancel"), store::cancel_active_build)
-                    .disabled(|| !store::can_cancel())
+                command_menu_action(
+                    Some(Lucide::FileSliders),
+                    "release.helper",
+                    crate::windows::signing::open_rules,
+                )
+                .disabled(store::build_busy)
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Upload),
+                    "signing.upload",
+                    crate::windows::signing::open_upload,
+                )
+                .disabled(store::build_busy)
+                .into_element(),
+                menu_divider().into_element(),
+                command_menu_action(Some(Lucide::Eraser), "run_config.clean", store::clean)
+                    .disabled(store::build_busy)
                     .into_element(),
+                command_menu_action(Some(Lucide::RotateCw), "run_config.rebuild", store::rebuild)
+                    .disabled(store::build_busy)
+                    .into_element(),
+                menu_divider().into_element(),
+                command_menu_action(Some(Lucide::Gauge), "analysis.build", store::analysis::show)
+                    .into_element(),
+                command_menu_action(
+                    Some(Lucide::PackageSearch),
+                    "analysis.package",
+                    store::analysis::choose_package,
+                )
+                .into_element(),
+                menu_divider().into_element(),
+                icon_menu_check_action(
+                    || profiles::mode() == BuildMode::Debug,
+                    tr("run_config.debug"),
+                    || profiles::set_mode(BuildMode::Debug),
+                )
+                .into_element(),
+                icon_menu_check_action(
+                    || profiles::mode() == BuildMode::Release,
+                    tr("run_config.release"),
+                    || profiles::set_mode(BuildMode::Release),
+                )
+                .into_element(),
+                icon_menu_action(
+                    Some(Lucide::ShieldCheck),
+                    profiles::sign_action,
+                    None,
+                    profiles::toggle_sign,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::SlidersHorizontal),
+                    "run_config.edit",
+                    profiles::open,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::OctagonX),
+                    "panels.build_cancel",
+                    store::cancel_active_build,
+                )
+                .disabled(|| !store::can_cancel())
+                .into_element(),
                 native_actions(),
                 crate::plugins::main_menu("menu.build"),
             ],
         ),
         (
+            Lucide::Play,
             "menu.run",
             vec![
-                menu_action(
+                icon_menu_action(
+                    Some(Lucide::Play),
                     || store::run_action_label("toolbar.run"),
+                    crate::workbench::shortcut("toolbar.run")
+                        .map(|k| SharedString::from(key_label(&k))),
                     store::trigger_run,
                 )
                 .disabled(store::build_busy)
                 .into_element(),
-                menu_action(
+                icon_menu_action(
+                    Some(Lucide::Bug),
                     || store::run_action_label("toolbar.debug"),
+                    crate::workbench::shortcut("toolbar.debug")
+                        .map(|k| SharedString::from(key_label(&k))),
                     store::trigger_debug,
                 )
                 .disabled(|| store::build_busy() || store::debug_active())
                 .into_element(),
-                menu_action(tr("debugger.launch"), crate::windows::launch::open)
-                    .disabled(|| store::build_busy() || store::debug_active())
-                    .into_element(),
+                command_menu_action(
+                    Some(Lucide::Play),
+                    "debugger.launch",
+                    crate::windows::launch::open,
+                )
+                .disabled(|| store::build_busy() || store::debug_active())
+                .into_element(),
                 context_submenu(
-                    None,
+                    Some(Lucide::Bug),
                     tr("debugger.actions"),
                     [
-                        menu_action(tr("panels.debug_step_over"), store::debug_step_over)
-                            .disabled(|| !store::can_resume())
-                            .into_element(),
-                        menu_action(tr("panels.debug_step_into"), store::debug_step_into)
-                            .disabled(|| !store::can_resume())
-                            .into_element(),
-                        menu_action(tr("debugger.smart"), store::smart_step)
-                            .disabled(|| !store::can_resume())
-                            .into_element(),
-                        menu_action(tr("panels.debug_step_out"), store::debug_step_out)
-                            .disabled(|| !store::can_resume())
-                            .into_element(),
-                        menu_action(tr("debugger.resume"), store::debug_continue)
-                            .disabled(|| !store::can_resume())
-                            .into_element(),
-                        menu_action(tr("debugger.cursor"), store::run_to_cursor)
-                            .disabled(|| !store::can_resume())
-                            .into_element(),
-                        menu_action(tr("debugger.force_cursor"), store::force_to_cursor)
-                            .disabled(|| !store::can_resume())
-                            .into_element(),
-                        menu_action(tr("panels.debug_pause"), store::debug_pause)
-                            .disabled(|| !store::can_pause())
-                            .into_element(),
+                        command_menu_action(
+                            Some(Lucide::StepForward),
+                            "panels.debug_step_over",
+                            store::debug_step_over,
+                        )
+                        .disabled(|| !store::can_resume())
+                        .into_element(),
+                        command_menu_action(
+                            Some(Lucide::ArrowDownToLine),
+                            "panels.debug_step_into",
+                            store::debug_step_into,
+                        )
+                        .disabled(|| !store::can_resume())
+                        .into_element(),
+                        command_menu_action(
+                            Some(Lucide::Sparkles),
+                            "debugger.smart",
+                            store::smart_step,
+                        )
+                        .disabled(|| !store::can_resume())
+                        .into_element(),
+                        command_menu_action(
+                            Some(Lucide::ArrowUpFromLine),
+                            "panels.debug_step_out",
+                            store::debug_step_out,
+                        )
+                        .disabled(|| !store::can_resume())
+                        .into_element(),
+                        command_menu_action(
+                            Some(Lucide::Play),
+                            "debugger.resume",
+                            store::debug_continue,
+                        )
+                        .disabled(|| !store::can_resume())
+                        .into_element(),
+                        command_menu_action(
+                            Some(Lucide::LocateFixed),
+                            "debugger.cursor",
+                            store::run_to_cursor,
+                        )
+                        .disabled(|| !store::can_resume())
+                        .into_element(),
+                        command_menu_action(
+                            Some(Lucide::Zap),
+                            "debugger.force_cursor",
+                            store::force_to_cursor,
+                        )
+                        .disabled(|| !store::can_resume())
+                        .into_element(),
+                        command_menu_action(
+                            Some(Lucide::Pause),
+                            "panels.debug_pause",
+                            store::debug_pause,
+                        )
+                        .disabled(|| !store::can_pause())
+                        .into_element(),
                     ],
                 )
                 .into_element(),
                 context_submenu(
-                    None,
+                    Some(Lucide::CircleDot),
                     tr("debugger.toggle_point"),
                     [
-                        menu_action(tr("debugger.line"), crate::windows::breakpoints::toggle)
-                            .disabled(|| store::active_file_index().is_none())
-                            .into_element(),
-                        menu_action(
-                            tr("debugger.toggle"),
+                        command_menu_action(
+                            Some(Lucide::CircleDot),
+                            "debugger.line",
+                            crate::windows::breakpoints::toggle,
+                        )
+                        .disabled(|| store::active_file_index().is_none())
+                        .into_element(),
+                        command_menu_action(
+                            Some(Lucide::CircleCheck),
+                            "debugger.toggle",
                             crate::windows::breakpoints::toggle_enabled,
                         )
                         .disabled(|| store::active_file_index().is_none())
@@ -498,77 +767,173 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                     ],
                 )
                 .into_element(),
-                menu_action(tr("testing.run_all"), store::testing::run_all)
-                    .disabled(|| !store::testing::can_run())
-                    .into_element(),
-                menu_action(tr("testing.rerun"), store::testing::rerun_failed)
-                    .disabled(|| !store::testing::can_rerun())
-                    .into_element(),
-                menu_action(tr("testing.with_coverage"), store::testing::run_coverage)
-                    .disabled(|| !store::testing::can_cover())
-                    .into_element(),
-                menu_action(tr("attach.menu"), crate::windows::attach::open)
-                    .disabled(|| store::build_busy() || store::debug_active())
-                    .into_element(),
-                menu_action(tr("debugger.dump"), crate::windows::debug_targets::core)
-                    .disabled(|| store::build_busy() || store::debug_active())
-                    .into_element(),
-                menu_action(
-                    tr("debugger.multiple"),
+                command_menu_action(
+                    Some(Lucide::FlaskConical),
+                    "testing.run_all",
+                    store::testing::run_all,
+                )
+                .disabled(|| !store::testing::can_run())
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::RotateCw),
+                    "testing.rerun",
+                    store::testing::rerun_failed,
+                )
+                .disabled(|| !store::testing::can_rerun())
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::ChartNoAxesColumn),
+                    "testing.with_coverage",
+                    store::testing::run_coverage,
+                )
+                .disabled(|| !store::testing::can_cover())
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Link),
+                    "attach.menu",
+                    crate::windows::attach::open,
+                )
+                .disabled(|| store::build_busy() || store::debug_active())
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::FileBox),
+                    "debugger.dump",
+                    crate::windows::debug_targets::core,
+                )
+                .disabled(|| store::build_busy() || store::debug_active())
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Smartphone),
+                    "debugger.multiple",
                     crate::windows::debug_targets::devices,
                 )
                 .into_element(),
-                menu_action(tr("debugger.view"), crate::windows::breakpoints::open).into_element(),
-                menu_action(tr("debugger.apply"), store::apply_changes)
+                command_menu_action(
+                    Some(Lucide::CircleDot),
+                    "debugger.view",
+                    crate::windows::breakpoints::open,
+                )
+                .into_element(),
+                command_menu_action(Some(Lucide::Zap), "debugger.apply", store::apply_changes)
                     .disabled(|| !store::can_reload())
                     .into_element(),
-                menu_action(tr("panels.debug_stop"), store::stop_debugging)
-                    .disabled(|| !store::can_stop_debugging())
-                    .into_element(),
-                menu_action(tr("run_config.edit"), profiles::open).into_element(),
+                command_menu_action(
+                    Some(Lucide::Square),
+                    "panels.debug_stop",
+                    store::stop_debugging,
+                )
+                .disabled(|| !store::can_stop_debugging())
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::SlidersHorizontal),
+                    "run_config.edit",
+                    profiles::open,
+                )
+                .into_element(),
                 crate::plugins::main_menu("menu.run"),
                 crate::plugins::native_tools(true),
             ],
         ),
         (
+            Lucide::Wrench,
             "menu.tools",
             vec![
-                menu_action(tr("quality.title"), crate::panels::quality::open).into_element(),
-                menu_action(tr("plugins.title"), crate::plugins::open_manager).into_element(),
-                menu_action(tr("vcs.commit_tab"), crate::plugins::vcs::open).into_element(),
-                menu_action(tr("vcs.open"), || crate::plugins::vcs::graph::open(None))
-                    .into_element(),
+                command_menu_action(
+                    Some(Lucide::Gauge),
+                    "quality.title",
+                    crate::panels::quality::open,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Puzzle),
+                    "plugins.title",
+                    crate::plugins::open_manager,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::GitCommitHorizontal),
+                    "vcs.commit_tab",
+                    crate::plugins::vcs::open,
+                )
+                .into_element(),
+                command_menu_action(Some(Lucide::GitGraph), "vcs.open", || {
+                    crate::plugins::vcs::graph::open(None)
+                })
+                .into_element(),
                 crate::plugins::tool_windows(),
                 menu_divider().into_element(),
-                menu_action(tr("menu.sdk_settings"), store::open_toolchain_settings).into_element(),
-                menu_action(tr("menu.open_device_manager"), store::open_device_window)
-                    .into_element(),
-                menu_action(tr("device_tools.files"), crate::windows::device::open_files)
-                    .into_element(),
-                menu_action(
-                    tr("device_tools.mirror"),
+                command_menu_action(
+                    Some(Lucide::Wrench),
+                    "menu.sdk_settings",
+                    store::open_toolchain_settings,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::MonitorSmartphone),
+                    "menu.open_device_manager",
+                    store::open_device_window,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::FolderOpen),
+                    "device_tools.files",
+                    crate::windows::device::open_files,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Smartphone),
+                    "device_tools.mirror",
                     crate::windows::device::open_mirror,
                 )
                 .into_element(),
-                menu_action(tr("migration.title"), store::migration::open).into_element(),
-                menu_action(tr("menu.open_ohpm"), store::open_ohpm_window).into_element(),
-                menu_action(tr("menu.refresh_devices"), store::refresh_devices).into_element(),
-                menu_action(tr("menu.open_previewer"), store::trigger_preview).into_element(),
-                menu_action(tr("menu.open_profiler"), store::trigger_profiler).into_element(),
+                command_menu_action(
+                    Some(Lucide::RefreshCw),
+                    "migration.title",
+                    store::migration::open,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Package),
+                    "menu.open_ohpm",
+                    store::open_ohpm_window,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::RefreshCw),
+                    "menu.refresh_devices",
+                    store::refresh_devices,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Eye),
+                    "menu.open_previewer",
+                    store::trigger_preview,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Activity),
+                    "menu.open_profiler",
+                    store::trigger_profiler,
+                )
+                .into_element(),
                 menu_divider().into_element(),
                 context_submenu(
-                    Some(Lucide::SlidersHorizontal),
+                    Some(Lucide::Globe),
                     tr("menu.language"),
                     LanguageOption::ALL.into_iter().map(|lang| {
-                        menu_action(lang.native_name(), move || {
-                            store::set_ui_language(lang);
-                        })
+                        icon_menu_check_action(
+                            move || store::ui_language() == lang,
+                            lang.native_name(),
+                            move || {
+                                store::set_ui_language(lang);
+                            },
+                        )
                         .into_element()
                     }),
                 )
                 .into_element(),
                 context_submenu(
-                    Some(Lucide::FileText),
+                    Some(Lucide::ScrollText),
                     tr("menu.log_level"),
                     [
                         (LogRecordLevel::Error, "welcome.log_error"),
@@ -577,9 +942,13 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                     ]
                     .into_iter()
                     .map(|(lvl, key)| {
-                        menu_action(tr(key), move || {
-                            store::set_log_level(lvl);
-                        })
+                        icon_menu_check_action(
+                            move || store::log_level() == lvl,
+                            tr(key),
+                            move || {
+                                store::set_log_level(lvl);
+                            },
+                        )
                         .into_element()
                     }),
                 )
@@ -589,27 +958,61 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
             ],
         ),
         (
+            Lucide::BookOpen,
             "menu.help",
             vec![
-                menu_action(tr("welcome.learn"), crate::welcome::show_learn).into_element(),
-                menu_action(tr("maintenance.check"), crate::maintenance::manual_check)
-                    .into_element(),
-                menu_action(tr("maintenance.logs"), crate::maintenance::logs).into_element(),
-                menu_action(tr("maintenance.export"), crate::maintenance::export).into_element(),
-                menu_action(tr("maintenance.issue"), crate::maintenance::report).into_element(),
+                command_menu_action(
+                    Some(Lucide::BookOpen),
+                    "welcome.learn",
+                    crate::welcome::show_learn,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::RefreshCw),
+                    "maintenance.check",
+                    crate::maintenance::manual_check,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::ScrollText),
+                    "maintenance.logs",
+                    crate::maintenance::logs,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::Download),
+                    "maintenance.export",
+                    crate::maintenance::export,
+                )
+                .into_element(),
+                command_menu_action(
+                    Some(Lucide::ExternalLink),
+                    "maintenance.issue",
+                    crate::maintenance::report,
+                )
+                .into_element(),
                 context_submenu(
-                    None,
+                    Some(Lucide::Activity),
                     tr("maintenance.tools"),
                     [
-                        menu_action(tr("health.title"), crate::welcome::show_diagnostics)
-                            .into_element(),
-                        menu_action(tr("maintenance.plugins"), crate::plugins::show_diagnosis)
-                            .into_element(),
+                        command_menu_action(
+                            Some(Lucide::Activity),
+                            "health.title",
+                            crate::welcome::show_diagnostics,
+                        )
+                        .into_element(),
+                        command_menu_action(
+                            Some(Lucide::Puzzle),
+                            "maintenance.plugins",
+                            crate::plugins::show_diagnosis,
+                        )
+                        .into_element(),
                     ],
                 )
                 .into_element(),
-                menu_action(
-                    tr("maintenance.memory_settings"),
+                command_menu_action(
+                    Some(Lucide::Cpu),
+                    "maintenance.memory_settings",
                     crate::maintenance::open_system,
                 )
                 .into_element(),
@@ -620,11 +1023,11 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
 }
 
 fn main_menu(icon: Lucide) -> impl IntoElement {
-    crate::controls::icon_menu(icon, "menu.main", 30.).children(
-        menu_groups()
-            .into_iter()
-            .map(|(label, items)| context_submenu(None, tr(label), items).into_element()),
-    )
+    crate::controls::icon_menu(icon, "menu.main", 30.).children(menu_groups().into_iter().map(
+        |(group_icon, label, items)| {
+            context_submenu(Some(group_icon), tr(label), items).into_element()
+        },
+    ))
 }
 
 fn toolbar_action(icon: Lucide, key: &'static str, on_press: fn()) -> nsh_base::ButtonElement {
@@ -706,6 +1109,8 @@ fn project_menu(room: Memo<f32>) -> impl IntoElement {
         .trigger(
             view()
                 .test_id("toolbar.project")
+                .accessible(true)
+                .focusable(true)
                 .min_w(px(0.))
                 .overflow_hidden()
                 .max_w(move || px(((room.get() - 540.) * 0.5).clamp(100., 200.)))
@@ -716,6 +1121,7 @@ fn project_menu(room: Memo<f32>) -> impl IntoElement {
                 .gap_1p5()
                 .rounded(|| theme().radius)
                 .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .tooltip(
                     nsh_base::tooltip()
                         .child(text(|| store::current_project_root().display().to_string())),
@@ -791,17 +1197,27 @@ fn project_menu(room: Memo<f32>) -> impl IntoElement {
             },
         ))
         .child(menu_divider())
-        .child(menu_action(
-            tr("menu.open_project"),
+        .child(command_menu_action(
+            Some(Lucide::FolderOpen),
+            "menu.open_project",
             store::open_project_dialog,
         ))
-        .child(menu_action(
-            tr("menu.new_project"),
+        .child(command_menu_action(
+            Some(Lucide::Plus),
+            "menu.new_project",
             store::create_project_stub,
         ))
-        .child(menu_action(tr("vcs.attach"), store::attach_folders))
+        .child(command_menu_action(
+            Some(Lucide::FolderPlus),
+            "vcs.attach",
+            store::attach_folders,
+        ))
         .child(menu_divider())
-        .child(menu_action(tr("menu.back_welcome"), store::back_to_welcome))
+        .child(command_menu_action(
+            Some(Lucide::House),
+            "menu.back_welcome",
+            store::back_to_welcome,
+        ))
 }
 
 fn menu_bar_row() -> impl IntoElement {
@@ -848,7 +1264,7 @@ fn menu_bar_row() -> impl IntoElement {
                                         .pr_1()
                                         .child(app_icon(19.))
                                         .children(menu_groups().into_iter().map(
-                                            |(label, items)| {
+                                            |(_, label, items)| {
                                                 top_menu(tr(label), items).into_element()
                                             },
                                         ))
@@ -944,6 +1360,8 @@ fn breadcrumbs() -> impl IntoElement {
             let hidden = parts.len().saturating_sub(capacity.get());
             let mut row = view().flex_1().min_w(px(0.)).flex_row().items_center();
             let mut directory = String::new();
+            let mut collapsed_dirs = Vec::new();
+            let mut inserted_collapsed = false;
             for (i, (name, is_file)) in parts.into_iter().enumerate() {
                 if i > 0 && !is_file {
                     if !directory.is_empty() {
@@ -952,14 +1370,22 @@ fn breadcrumbs() -> impl IntoElement {
                     directory.push_str(&name);
                 }
                 if i > 0 && i <= hidden {
-                    if i == 1 {
-                        row = row.child(lucide_icon(Lucide::Ellipsis, 14., || {
-                            color(theme().muted_foreground)
-                        }));
+                    if !is_file {
+                        collapsed_dirs.push((name, SharedString::from(directory.clone())));
+                    }
+                    if i == hidden && !collapsed_dirs.is_empty() {
+                        row = row
+                            .child(lucide_icon(Lucide::ChevronRight, 12., || {
+                                color(theme().muted_foreground)
+                            }))
+                            .child(crate::editor::status::collapsed_segment(
+                                collapsed_dirs.clone(),
+                            ));
+                        inserted_collapsed = true;
                     }
                     continue;
                 }
-                if i > 0 {
+                if i > 0 && (!inserted_collapsed || i > hidden) {
                     row = row.child(lucide_icon(Lucide::ChevronRight, 12., || {
                         color(theme().muted_foreground)
                     }));
@@ -1249,7 +1675,12 @@ pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> im
                 store::refresh_devices,
             )
             .into_element(),
-            menu_action(tr("menu.open_device_manager"), store::open_device_window).into_element(),
+            command_menu_action(
+                Some(Lucide::MonitorSmartphone),
+                "menu.open_device_manager",
+                store::open_device_window,
+            )
+            .into_element(),
         ],
     )
 }
@@ -1335,6 +1766,7 @@ fn variant_menu() -> impl IntoElement {
             view()
                 .test_id("select-product")
                 .accessible(true)
+                .focusable(true)
                 .label(tr("run_config.product_menu"))
                 .h(px(28.))
                 .px_1p5()
@@ -1343,6 +1775,7 @@ fn variant_menu() -> impl IntoElement {
                 .items_center()
                 .rounded(|| theme().radius)
                 .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .tooltip(nsh_base::tooltip().child(text(profiles::summary)))
                 .child(lucide_icon(Lucide::Layers, 16., || {
                     color(theme().sidebar_foreground)
@@ -1389,22 +1822,40 @@ fn variant_menu() -> impl IntoElement {
             })
             .collect::<Vec<_>>()
         }))
-        .child(menu_action(profiles::sign_action, profiles::toggle_sign))
+        .child(icon_menu_action(
+            Some(Lucide::ShieldCheck),
+            profiles::sign_action,
+            None,
+            profiles::toggle_sign,
+        ))
         .child(menu_divider())
         .child(context_submenu(
             Some(Lucide::Package),
             tr("run_config.build_as"),
             BuildTarget::ALL.map(|target| {
-                menu_action(target.as_str().to_uppercase(), move || {
-                    store::build_as(target)
-                })
+                icon_menu_action(
+                    Some(Lucide::Package),
+                    target.as_str().to_uppercase(),
+                    None,
+                    move || store::build_as(target),
+                )
                 .disabled(store::build_busy)
                 .into_element()
             }),
         ))
-        .child(menu_action(tr("run_config.clean"), store::clean).disabled(store::build_busy))
-        .child(menu_action(tr("run_config.rebuild"), store::rebuild).disabled(store::build_busy))
-        .child(menu_action(tr("run_config.edit"), profiles::open))
+        .child(
+            command_menu_action(Some(Lucide::Eraser), "run_config.clean", store::clean)
+                .disabled(store::build_busy),
+        )
+        .child(
+            command_menu_action(Some(Lucide::RotateCw), "run_config.rebuild", store::rebuild)
+                .disabled(store::build_busy),
+        )
+        .child(command_menu_action(
+            Some(Lucide::SlidersHorizontal),
+            "run_config.edit",
+            profiles::open,
+        ))
 }
 
 /// An open tool stays selected when another pane has keyboard focus.
@@ -2105,18 +2556,36 @@ fn status_items() -> impl IntoElement {
                         .trigger(
                             view()
                                 .test_id("status-locale")
-                                .px_1()
+                                .accessible(true)
+                                .focusable(true)
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .px_1p5()
                                 .h(px(22.))
-                                .justify_center()
+                                .rounded(px(3.))
+                                .hover(|s| s.bg(|| theme().accent))
+                                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                                .tooltip(nsh_base::tooltip().child(text(tr("menu.language"))))
+                                .child(lucide_icon(Lucide::Globe, 12., || {
+                                    color(theme().muted_foreground)
+                                }))
                                 .child(
                                     text(move || {
                                         SharedString::from(store::ui_language().short_code())
                                     })
                                     .text_size(px(12.)),
-                                ),
+                                )
+                                .child(lucide_icon(Lucide::ChevronDown, 11., || {
+                                    color(theme().muted_foreground)
+                                })),
                         )
                         .children(LanguageOption::ALL.into_iter().map(|lang| {
-                            menu_action(lang.native_name(), move || store::set_ui_language(lang))
+                            icon_menu_check_action(
+                                move || store::ui_language() == lang,
+                                lang.native_name(),
+                                move || store::set_ui_language(lang),
+                            )
                         })),
                 )
                 .child(crate::editor::status::controls()),
@@ -2416,6 +2885,34 @@ mod tests {
                 assert!(right <= px(width), "{label} outside the toolbar at {width}");
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn status_locale_shows_hover_and_switches_language() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ToolbarHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.0), px(560.0));
+        let mut app = Headless::start(config).expect("start toolbar locale test");
+
+        app.wait_for("id:status-locale")?;
+        let bg = |app: &Headless| {
+            app.screen()
+                .view_style("id:status-locale")
+                .unwrap()
+                .unwrap()
+                .background_color
+        };
+        let idle = bg(&app);
+        app.hover("id:status-locale")?;
+        assert_ne!(idle, bg(&app));
+
+        app.press("id:status-locale")?;
+        app.press("English")?;
+        app.wait_for("EN")?;
+        app.press("id:status-locale")?;
+        app.press("简体中文")?;
+        app.wait_for("简")?;
         Ok(())
     }
 }

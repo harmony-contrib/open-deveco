@@ -127,6 +127,9 @@ fn item(
                 .h_full()
                 .items_center()
                 .justify_center()
+                .rounded(px(4.))
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .test_id(&format!("expand-{}", label(page)))
                 .on_press(move || {
                     expanded.update(|v| {
@@ -152,6 +155,19 @@ fn item(
     } else {
         line = line.child(view().w(px(29.)));
     }
+    let top_icon = parent(page).is_none().then_some(match page {
+        Appearance => Lucide::Palette,
+        Sdk => Lucide::CloudDownload,
+        Keymap => Lucide::SlidersHorizontal,
+        Editor => Lucide::FileCode,
+        Plugins => Lucide::Puzzle,
+        Assistant => Lucide::Sparkles,
+        Git => Lucide::GitBranch,
+        Build => Lucide::Hammer,
+        Languages => Lucide::CodeXml,
+        Terminal => Lucide::SquareTerminal,
+        _ => Lucide::Wrench,
+    });
     line.child(
         button()
             .test_id(label(page))
@@ -165,7 +181,14 @@ fn item(
             .h_full()
             .min_w(px(0.))
             .flex_1()
-            .justify_center()
+            .flex_row()
+            .items_center()
+            .justify_start()
+            .gap_1p5()
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+            .when_some(top_icon, |btn, icon| {
+                btn.child(lucide_icon(icon, 14., || color(theme().muted_foreground)))
+            })
             .child(
                 text(tr(label(page)))
                     .min_w(px(0.))

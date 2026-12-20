@@ -230,6 +230,8 @@ fn toggle(
         .rounded(px(4.))
         .items_center()
         .justify_center()
+        .hover(|s| s.bg(|| theme().sidebar_accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .style_when(on, |s| s.bg(|| theme().accent))
         .tooltip(nsh_base::tooltip().child(text(tr(key))))
         .test_id(key)

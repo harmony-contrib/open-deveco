@@ -367,9 +367,14 @@ pub(super) fn changes(w: &Window, provider: &Provider) -> AnyElement {
         if amend {
             options = options.child(
                 nsh_base::button()
+                    .h(px(24.))
+                    .px_1p5()
+                    .rounded(px(4.))
                     .flex_row()
                     .gap_1p5()
                     .items_center()
+                    .hover(|s| s.bg(|| theme().sidebar_accent))
+                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                     .on_press(move || draft.update(|d| d.amend = !d.amend))
                     .child(lucide_icon(
                         move || {

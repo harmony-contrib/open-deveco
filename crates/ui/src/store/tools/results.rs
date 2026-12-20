@@ -448,9 +448,12 @@ pub(crate) fn report_panel() -> impl IntoElement {
                     .w_full()
                     .px_1()
                     .py_1()
+                    .rounded(px(4.0))
                     .flex_row()
                     .items_center()
                     .gap_1()
+                    .hover(|s| s.bg(|| theme().accent))
+                    .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring))
                     .on_press(move || open.update(|v| *v = !*v))
                     .child(crate::controls::lucide_icon(
                         move || {
