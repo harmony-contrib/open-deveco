@@ -1,7 +1,14 @@
 //! 左侧工具栏：工程文件树（含展开箭头旋转、右键增删改）。
 
+use crate::controls::icon_menu_check_action;
+use crate::store::{
+    ProjectTreeNode as Node,
+    tree_ops::{self, Edit},
+    tree_view::{self, Mode},
+};
 use nsh_base::theme;
 use nsh_core::LineHeight;
+use nsh_core::element::{KeyOptions, list, on_key_with};
 use nsh_core::prelude::*;
 
 use crate::controls::{
@@ -47,6 +54,10 @@ pub fn left_explorer_panel() -> View {
                             move || tree_actions(roomy, locate),
                         ))
                         .child(when(
+                            move || store::active_left_tab() == LeftToolTab::Structure,
+                            super::structure_outline::toolbar,
+                        ))
+                        .child(when(
                             move || store::active_left_tab() == LeftToolTab::Git,
                             crate::plugins::vcs::toolbar,
                         ))
@@ -84,43 +95,64 @@ pub fn left_explorer_panel() -> View {
         ))
 }
 
+fn view_key(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Project => "tabs.project",
+        Mode::ProjectFiles => "explorer.project_files",
+        Mode::OpenFiles => "explorer.open_files",
+        Mode::Problems => "explorer.problems",
+        Mode::Ohos => "explorer.ohos",
+    }
+}
+
 fn view_menu() -> impl IntoElement {
-    view().flex_1().min_w(px(0.)).child(
+    let active = computed(store::active_left_tab);
+    view().flex_1().min_w(px(0.)).child(dynamic(move || {
+        let tab = active.get();
+        let title = crate::controls::tool_title(
+            move || tab.icon(),
+            move || {
+                if tab == LeftToolTab::Project {
+                    nsh_core::t!(view_key(tree_view::mode())).into()
+                } else {
+                    tab.label()
+                }
+            },
+        )
+        .test_id("explorer.view")
+        .h(px(28.))
+        .px_1();
+        if tab != LeftToolTab::Project {
+            return title.into_element();
+        }
         crate::controls::popup_menu()
             .trigger(
-                crate::controls::tool_title(
-                    || store::active_left_tab().icon(),
-                    || store::active_left_tab().label(),
-                )
-                .test_id("explorer.view")
-                .h(px(28.))
-                .px_1()
-                .rounded(|| theme().radius)
-                .hover(|s| s.bg(|| theme().accent))
-                .child(lucide_icon(Lucide::ChevronDown, 12., || {
-                    color(theme().muted_foreground)
-                })),
+                title
+                    .rounded(|| theme().radius)
+                    .hover(|s| s.bg(|| theme().accent))
+                    .child(lucide_icon(Lucide::ChevronDown, 12., || {
+                        color(theme().muted_foreground)
+                    })),
             )
             .children(
                 [
-                    LeftToolTab::Project,
-                    LeftToolTab::Resource,
-                    LeftToolTab::Structure,
-                    LeftToolTab::Search,
-                    LeftToolTab::Cloud,
+                    Mode::Project,
+                    Mode::ProjectFiles,
+                    Mode::OpenFiles,
+                    Mode::Problems,
+                    Mode::Ohos,
                 ]
-                .map(|tab| {
-                    context_menu_action(
-                        Some(tab.icon()),
-                        tr(tab.i18n_key()),
-                        None,
-                        move || store::active_left_tab() == tab,
-                        move || store::select_left_stripe_tab(tab),
+                .map(|mode| {
+                    icon_menu_check_action(
+                        move || tree_view::mode() == mode,
+                        tr(view_key(mode)),
+                        move || tree_view::set_mode(mode),
                     )
                     .into_element()
                 }),
-            ),
-    )
+            )
+            .into_element()
+    }))
 }
 
 fn tree_actions(roomy: Signal<bool>, locate: Signal<u64>) -> impl IntoElement {
@@ -156,6 +188,22 @@ fn tree_actions(roomy: Signal<bool>, locate: Signal<u64>) -> impl IntoElement {
         ),
     ];
     let options = crate::controls::icon_menu(Lucide::EllipsisVertical, "explorer.options", 26.)
+        .child(icon_menu_check_action(
+            tree_view::follow,
+            tr("explorer.follow"),
+            tree_view::toggle_follow,
+        ))
+        .child(icon_menu_check_action(
+            tree_view::compact,
+            tr("explorer.compact"),
+            tree_view::toggle_compact,
+        ))
+        .child(icon_menu_check_action(
+            tree_view::show_excluded,
+            tr("explorer.excluded"),
+            tree_view::toggle_excluded,
+        ))
+        .child(menu_divider())
         .children(folds.map(|(icon, key, action)| {
             when(
                 move || !roomy.get(),
@@ -390,470 +438,721 @@ fn open_in_editor(index: usize) {
     crate::editor::activate_file(index);
 }
 
+fn parent(node: &Node) -> SharedString {
+    if node.is_dir {
+        node.id.clone()
+    } else {
+        node.parent_id.clone().unwrap_or_default()
+    }
+}
+fn rename(id: &SharedString, file: Option<usize>) {
+    if let Some(index) = file {
+        store::begin_rename_tab(index);
+    } else {
+        tree_ops::begin(id, Edit::Rename);
+    }
+}
+fn move_entry(id: &SharedString, is_dir: bool) {
+    if tree_view::external(id) {
+        return;
+    }
+    if let Some(path) = tree_view::path(id)
+        && (is_dir || store::source::script(&path))
+        && path.starts_with(store::current_project_root())
+    {
+        store::source::move_entry(path, None);
+    } else {
+        tree_ops::begin(id, Edit::Move);
+    }
+}
+fn menu_items(snapshot: Node) -> Vec<AnyElement> {
+    let file_idx = snapshot.file_index;
+    let is_dir = snapshot.is_dir;
+    let folder_header = snapshot.root_path.is_some();
+    let target_dir_for_menu = parent(&snapshot).to_string();
+    let path = tree_view::path(&snapshot.id).unwrap_or_default();
+    let mut menu_items = Vec::new();
+    if let Some(idx) = file_idx {
+        menu_items.extend([
+            context_menu_action(
+                Some(Lucide::FileCode),
+                tr("context.open"),
+                None,
+                || false,
+                move || open_in_editor(idx),
+            )
+            .into_element(),
+            context_menu_action(
+                Some(Lucide::Columns2),
+                tr("tab_menu.split_right"),
+                None,
+                || false,
+                move || store::split_tab(idx, SplitDirection::Right),
+            )
+            .into_element(),
+            context_menu_action(
+                Some(Lucide::Rows2),
+                tr("tab_menu.split_down"),
+                None,
+                || false,
+                move || store::split_tab(idx, SplitDirection::Down),
+            )
+            .into_element(),
+            menu_divider().into_element(),
+        ]);
+    }
+    if tree_view::external(&snapshot.id) {
+        if tree_view::path(&snapshot.id).is_some() {
+            menu_items.extend([
+                tree_copy_path_submenu(&path),
+                tree_open_in_submenu(&path, file_idx),
+            ]);
+        }
+        return menu_items;
+    }
+    let mut new_items = crate::windows::scaffold::menu(Some(target_dir_for_menu.clone()));
+    new_items.push(crate::windows::transfer::imports(Some(
+        target_dir_for_menu.clone(),
+    )));
+    new_items.extend([
+        menu_divider().into_element(),
+        context_menu_action(
+            Some(Lucide::FilePlus),
+            tr("tree_menu.new_file"),
+            None,
+            || false,
+            {
+                let dir = target_dir_for_menu.clone();
+                move || store::begin_new_entry(dir.clone(), false)
+            },
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::FolderPlus),
+            tr("tree_menu.new_folder"),
+            None,
+            || false,
+            move || store::begin_new_entry(target_dir_for_menu.clone(), true),
+        )
+        .into_element(),
+    ]);
+    menu_items.push(context_submenu(Some(Lucide::Plus), tr("menu.new"), new_items).into_element());
+    menu_items.extend([
+        tree_copy_path_submenu(&path),
+        tree_open_in_submenu(&path, file_idx),
+        context_menu_action(
+            Some(Lucide::FolderSearch),
+            tr("menu.find_in_files"),
+            None,
+            || false,
+            crate::workspace::find_in_files,
+        )
+        .into_element(),
+    ]);
+
+    if !folder_header {
+        let cut = snapshot.id.clone();
+        let copy = cut.clone();
+        menu_items.extend([
+            menu_divider().into_element(),
+            context_menu_action(
+                None,
+                tr("menu.cut"),
+                None,
+                || false,
+                move || tree_ops::copy(&cut, false),
+            )
+            .into_element(),
+            context_menu_action(
+                Some(Lucide::Copy),
+                tr("menu.copy"),
+                None,
+                || false,
+                move || tree_ops::copy(&copy, true),
+            )
+            .into_element(),
+        ]);
+    }
+    let target = parent(&snapshot);
+    menu_items.push(
+        context_menu_action(
+            None,
+            tr("menu.paste"),
+            None,
+            || !tree_ops::ready(),
+            move || tree_ops::paste(&target),
+        )
+        .into_element(),
+    );
+    if !folder_header {
+        let duplicate = snapshot.id.clone();
+        menu_items.push(
+            context_menu_action(
+                None,
+                tr("tree_menu.duplicate"),
+                None,
+                || false,
+                move || tree_ops::begin(&duplicate, Edit::Duplicate),
+            )
+            .into_element(),
+        );
+    }
+    if is_dir {
+        menu_items.push(crate::plugins::vcs::directory_menu(&path));
+        menu_items.extend(
+            store::transfer::directory_actions(&snapshot.id)
+                .iter()
+                .copied()
+                .map(|mode| crate::windows::transfer::entry(mode, Some(snapshot.id.to_string()))),
+        );
+        menu_items.push(
+            context_menu_action(
+                Some(Lucide::RefreshCw),
+                tr("explorer.refresh"),
+                None,
+                || false,
+                store::refresh_workspace_tree,
+            )
+            .into_element(),
+        );
+    }
+    if let Some(idx) = file_idx {
+        if store::native::interface_file(idx) {
+            menu_items.push(
+                context_menu_action(
+                    Some(Lucide::Hammer),
+                    tr("menu.generate_interface"),
+                    None,
+                    store::build_busy,
+                    move || store::native::generate_interface(idx),
+                )
+                .into_element(),
+            );
+        }
+        menu_items.push(menu_divider().into_element());
+        menu_items.push(tree_local_history_submenu(idx));
+        menu_items.push(crate::plugins::vcs::file_menu(idx));
+        let cmp_path = path.clone();
+        let cmp_sel = path.clone();
+        let cmp_clip = path.clone();
+        let mut compare_items = vec![
+            context_menu_action(
+                None,
+                tr("compare.select"),
+                None,
+                || false,
+                move || crate::editor::compare::select_for_compare(cmp_sel.clone()),
+            )
+            .into_element(),
+        ];
+        if crate::editor::compare::has_selected() {
+            compare_items.push(
+                context_menu_action(
+                    None,
+                    tr("compare.with_selected"),
+                    None,
+                    || false,
+                    move || crate::editor::compare::compare_with_selected(cmp_path.clone()),
+                )
+                .into_element(),
+            );
+        }
+        compare_items.push(
+            context_menu_action(
+                None,
+                tr("compare.with_clipboard"),
+                None,
+                || false,
+                move || crate::editor::compare::compare_with_clipboard(cmp_clip.clone()),
+            )
+            .into_element(),
+        );
+        menu_items.push(
+            context_submenu(Some(Lucide::GitCompare), tr("compare.title"), compare_items)
+                .into_element(),
+        );
+    }
+    if !folder_header {
+        let rename_id = snapshot.id.clone();
+        let move_id = rename_id.clone();
+        let delete_id = rename_id.clone();
+        menu_items.extend([
+            menu_divider().into_element(),
+            context_menu_action(
+                Some(Lucide::Pencil),
+                tr("tree_menu.rename_file"),
+                Some("F2"),
+                || false,
+                move || rename(&rename_id, file_idx),
+            )
+            .into_element(),
+            context_menu_action(
+                None,
+                tr("source.move"),
+                Some("F6"),
+                || false,
+                move || move_entry(&move_id, is_dir),
+            )
+            .into_element(),
+            context_menu_action(
+                Some(Lucide::Trash),
+                tr("tree_menu.delete"),
+                None,
+                || false,
+                move || tree_ops::begin_delete(&delete_id),
+            )
+            .into_element(),
+        ]);
+    }
+    if is_dir && snapshot.name == "media" {
+        let tree_dir = snapshot.id.to_string();
+        menu_items.push(menu_divider().into_element());
+        menu_items.push(
+            context_menu_action(
+                Some(Lucide::Layers),
+                tr("media.icon_title"),
+                None,
+                || false,
+                move || {
+                    if let Some((root, relative)) = store::tree_target(&tree_dir) {
+                        crate::store::open_layered_icon(Some(root.join(relative)));
+                    }
+                },
+            )
+            .into_element(),
+        );
+    }
+    menu_items.push(crate::plugins::menu_items(
+        "projectTree.context",
+        crate::plugins::Target::Tree {
+            name: snapshot.name,
+            is_dir,
+        },
+    ));
+
+    menu_items
+}
+#[derive(Clone, Copy)]
+struct Tree {
+    nodes: Memo<Vec<Node>>,
+    errors: Memo<std::collections::HashSet<std::path::PathBuf>>,
+    list: ElementRef,
+    focus: Signal<Option<SharedString>>,
+    mounted: Stored<std::collections::HashMap<SharedString, ElementRef>>,
+}
+
 fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
-    let rows = crate::controls::rows::Rows::new();
-    scroll()
-        .test_id("project-tree-scroll")
-        .flex_1()
+    let revision = computed(tree_view::revision);
+    let nodes = computed(move || {
+        revision.get();
+        untracked(store::visible_tree_nodes)
+    });
+    let list_ref = element_ref();
+    let tree = Tree {
+        nodes,
+        errors: computed(tree_view::error_paths),
+        list: list_ref,
+        focus: signal(None),
+        mounted: stored(std::collections::HashMap::new()),
+    };
+    let active = computed(store::active_file_index);
+    let follow = computed(tree_view::follow);
+    let reveal = move |index: usize| {
+        untracked(|| {
+            if let Some((rank, id)) = nodes.with(|rows| {
+                rows.iter()
+                    .enumerate()
+                    .find(|(_, n)| n.file_index == Some(index))
+                    .map(|(i, n)| (i, n.id.clone()))
+            }) {
+                tree_ops::follow(&id);
+                tree.reveal(rank, &id);
+            }
+        });
+    };
+    effect(move || {
+        if follow.get()
+            && let Some(index) = active.get()
+        {
+            reveal(index);
+        }
+    });
+    effect(move || {
+        if locate.get() != 0
+            && let Some(index) = active.get_untracked()
+        {
+            reveal(index);
+        }
+    });
+    list(
+        move || nodes.with(Vec::len),
+        move |position| {
+            let row = computed(move || nodes.with(|rows| rows.get(position.index()).cloned()));
+            dynamic(move || row.get().map(|node| untracked(|| project_row(node, tree))))
+        },
+    )
+    .keys(move || nodes.with(|rows| rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>()))
+    .estimated_item_size(px(20.))
+    .element_ref(&list_ref)
+    .test_id("project-tree-scroll")
+    .flex_1()
+    .w_full()
+    .min_w(px(0.))
+    .min_h(px(0.))
+    .on_context_menu(|ev: &ContextMenuEvent| {
+        show_floating_context_menu(ev.page_position, tree_empty_context_menu())
+    })
+}
+
+impl Tree {
+    fn reveal(self, rank: usize, id: &SharedString) {
+        if let Some(anchor) = self.mounted.with(|m| m.get(id).copied()) {
+            anchor.reveal(Default::default());
+        } else {
+            self.list.scroll_to_index(
+                rank as u32,
+                nsh_core::geometry::percentage(0.5),
+                px(0.),
+                false,
+            );
+        }
+    }
+
+    fn navigate(self, node: &Node, key: &str) {
+        let shift = key.starts_with("shift+");
+        let key = key.trim_start_matches("shift+");
+        if node.is_dir
+            && matches!(
+                (key, store::is_dir_collapsed(&node.id)),
+                ("left", false) | ("right", true)
+            )
+        {
+            store::toggle_dir(node.id.clone());
+            return;
+        }
+        let destination = self.nodes.with(|rows| {
+            let rank = rows.iter().position(|row| row.id == node.id)?;
+            let next = match key {
+                "home" => 0,
+                "end" => rows.len().checked_sub(1)?,
+                "up" => rank.checked_sub(1)?,
+                "down" => rank + 1,
+                "left" => rows[..rank]
+                    .iter()
+                    .rposition(|row| row.depth < node.depth)?,
+                "right" if rows.get(rank + 1)?.depth > node.depth => rank + 1,
+                _ => return None,
+            };
+            Some((next, rows.get(next)?.clone()))
+        });
+        if let Some((next, row)) = destination {
+            tree_ops::select(&row.id, shift, false);
+            self.reveal(next, &row.id);
+            self.focus.set(Some(row.id));
+            if !shift && let Some(index) = row.file_index {
+                store::preview_file(index);
+            }
+        }
+    }
+    fn bind(self, node: Node, anchor: ElementRef) {
+        let mounted_id = node.id.clone();
+        self.mounted.with(|m| m.insert(mounted_id.clone(), anchor));
+        cleanup(move || {
+            self.mounted.try_with(|m| {
+                if m.get(&mounted_id) == Some(&anchor) {
+                    m.remove(&mounted_id);
+                }
+            });
+        });
+        let focused = signal(false);
+        let id = node.id.clone();
+        effect(move || {
+            if self.focus.with(|n| n.as_ref() == Some(&id)) {
+                // A virtual row may have just entered the viewport. Its
+                // native focus handle becomes available after mount.
+                let target = id.clone();
+                nsh_core::element::after_render(move || {
+                    if self.mounted.try_with(|m| m.get(&target) == Some(&anchor)) == Some(true)
+                        && self.focus.get_untracked().as_ref() == Some(&target)
+                    {
+                        self.focus.set(None);
+                        anchor.focus();
+                    }
+                });
+            }
+        });
+        anchor.on_focus_in(move || focused.set(true));
+        anchor.on_focus_out(move || focused.set(false));
+        let node = stored(node);
+        effect(move || {
+            if !focused.get() {
+                return;
+            }
+            for key in [
+                "up",
+                "down",
+                "shift+up",
+                "shift+down",
+                "left",
+                "right",
+                "home",
+                "end",
+                "f2",
+                "f6",
+                "delete",
+                "backspace",
+                "mod+x",
+                "mod+c",
+                "mod+v",
+                "mod+d",
+            ] {
+                on_key_with(
+                    key,
+                    KeyOptions {
+                        for_focus: true,
+                        repeat: key.ends_with("up") || key.ends_with("down"),
+                        ..Default::default()
+                    },
+                    move |_| {
+                        let node = node.with(|n| n.clone());
+                        let id = &node.id;
+                        match key {
+                            "up" | "down" | "shift+up" | "shift+down" | "left" | "right"
+                            | "home" | "end" => self.navigate(&node, key),
+                            _ if tree_view::external(id) => (),
+                            "mod+v" => tree_ops::paste(&parent(&node)),
+                            _ if node.root_path.is_some() => (),
+                            "f2" => rename(id, node.file_index),
+                            "f6" => move_entry(id, node.is_dir),
+                            "delete" | "backspace" => tree_ops::begin_delete(id),
+                            "mod+x" | "mod+c" => tree_ops::copy(id, key == "mod+c"),
+                            "mod+d" => tree_ops::begin(id, Edit::Duplicate),
+                            _ => (),
+                        }
+                    },
+                );
+            }
+        });
+    }
+}
+
+struct TreeDrag(SharedString);
+fn drop_target(row: View, parent: SharedString) -> View {
+    let target = parent.clone();
+    row.can_drop(move |value: &DragValue| {
+        value
+            .downcast_ref::<TreeDrag>()
+            .is_some_and(|source| source.0 != target)
+    })
+    .on_drop(move |event: &DragEvent| {
+        if let Some(source) = event.value.downcast_ref::<TreeDrag>()
+            && let Some(batch) = tree_ops::drag(&source.0)
+        {
+            tree_ops::transfer_to(&batch, &parent);
+        }
+    })
+}
+fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
+    let indent = px((snapshot.depth * 18) as f32);
+    let is_dir = snapshot.is_dir;
+    let node_id = snapshot.id.clone();
+    let id_for_chevron = snapshot.id.clone();
+    let id_for_folder = snapshot.id.clone();
+    let file_idx = snapshot.file_index;
+    let lang = snapshot.language;
+    let name = snapshot.name.clone();
+
+    let selected_id = node_id.clone();
+    let selected = computed(move || tree_ops::selected(&selected_id, file_idx));
+    let selected = move || selected.get();
+    let icon_name = name.clone();
+    let expanded = is_dir.then(|| computed(move || !store::is_dir_collapsed(&id_for_folder)));
+    let file_icon = crate::plugins::file_icon(move || icon_name.clone(), lang, expanded);
+
+    let root_path = snapshot.root_path.clone();
+    let folder_header = root_path.is_some();
+    let anchor = element_ref();
+    let path = tree_view::path(&snapshot.id).unwrap_or_default();
+    let error_path = path.clone();
+    let cut_id = snapshot.id.clone();
+    let row_focus = element_ref();
+    let expansion = move || expanded.map(|open| open.get());
+    tree.bind(snapshot.clone(), row_focus);
+    let row_btn = view()
+        .role(AccessibilityRole::TreeItem)
+        .focusable(true)
+        .element_ref(&row_focus)
+        .accessibility_state(move || AccessibilityState {
+            selected: selected(),
+            expanded: expansion(),
+            ..Default::default()
+        })
+        .tooltip(crate::controls::hint_tooltip(SharedString::from(
+            path.display().to_string(),
+        )))
+        .test_id(&format!("project-node:{}", snapshot.id))
+        .on_press(move |event: &PressEvent| {
+            let toggle = event.modifiers.ctrl || event.modifiers.cmd;
+            tree_ops::select(&node_id, event.modifiers.shift, toggle);
+            if event.modifiers.shift || toggle {
+                row_focus.focus();
+                return;
+            }
+            if is_dir {
+                row_focus.focus();
+                store::toggle_dir(node_id.clone());
+            } else if let Some(idx) = file_idx {
+                if event.clicks == 1 {
+                    row_focus.focus();
+                    store::preview_file(idx);
+                } else {
+                    open_in_editor(idx);
+                }
+            }
+        })
+        .style_when(move || tree_ops::cut(&cut_id), |s| s.opacity(0.55))
         .w_full()
         .min_w(px(0.0))
-        .min_h(px(0.0))
-        .on_context_menu(|ev: &ContextMenuEvent| {
-            show_floating_context_menu(ev.page_position, tree_empty_context_menu());
+        .h(px(20.0))
+        .pl(indent)
+        .pr_2()
+        .flex_row()
+        .items_center()
+        .justify_start()
+        .gap_1()
+        .rounded(move || theme().radius)
+        .bg(move || item_background(selected(), false))
+        .hover(|s| s.bg(move || item_background(selected(), true)))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(
+            when(
+                move || is_dir,
+                move || {
+                    let id_rot = id_for_chevron.clone();
+                    view()
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .items_center()
+                        .justify_center()
+                        .rotate(move || {
+                            if store::is_dir_collapsed(&id_rot) {
+                                deg(0.0)
+                            } else {
+                                deg(90.0)
+                            }
+                        })
+                        .child(lucide_icon(Lucide::ChevronRight, 12.0, move || {
+                            color(theme().muted_foreground)
+                        }))
+                },
+            )
+            .otherwise(|| view().w(px(14.0)).h(px(14.0))),
+        )
+        .child(if folder_header {
+            lucide_icon(Lucide::FolderRoot, 15., || color(theme().ring)).into_element()
+        } else {
+            file_icon.into_element()
         })
         .child(
-            view()
-                .w_full()
-                .min_w(px(0.0))
-                .px_1p5()
-                .pb_1p5()
-                .flex_col()
-                .child(each(
-                    store::visible_tree_nodes,
-                    |node| (node.id.clone(), node.file_index, node.root_path.clone()),
-                    move |node, rank| {
-                        let snapshot = node.get_untracked();
-                        let indent = px((snapshot.depth * 18) as f32);
-                        let is_dir = snapshot.is_dir;
-                        let node_id = snapshot.id.clone();
-                        let id_for_chevron = snapshot.id.clone();
-                        let id_for_folder = snapshot.id.clone();
-                        let file_idx = snapshot.file_index;
-                        let lang = snapshot.language;
-                        let name = snapshot.name.clone();
-
-                        let selected = move || {
-                            !is_dir && file_idx.is_some() && store::active_file_index() == file_idx
-                        };
-
-                        let icon_name = name.clone();
-                        let expanded = is_dir
-                            .then(|| computed(move || !store::is_dir_collapsed(&id_for_folder)));
-                        let file_icon =
-                            crate::plugins::file_icon(move || icon_name.clone(), lang, expanded);
-                        let target_dir_for_menu = if is_dir {
-                            snapshot.id.to_string()
-                        } else {
-                            snapshot
-                                .parent_id
-                                .as_ref()
-                                .map(|p| p.to_string())
-                                .unwrap_or_default()
-                        };
-                        let rel_for_delete = snapshot.id.to_string();
-                        let root_path = snapshot.root_path;
-                        let folder_header = root_path.is_some();
-                        let anchor = element_ref();
-                        if file_idx.is_some() {
-                            let active = computed(selected);
-                            effect(move || {
-                                if active.get() {
-                                    locate.get();
-                                    anchor.reveal(Default::default());
-                                }
-                            });
-                        }
-
-                        let path = store::tree_target(snapshot.id.as_str())
-                            .map(|(root, relative)| root.join(relative))
-                            .unwrap_or_else(|| snapshot.id.as_str().into());
-                        let toggle = snapshot.id.clone();
-                        let row_focus = element_ref();
-                        let expansion = move || expanded.map(|open| open.get());
-                        rows.bind(
-                            move || rank.get(),
-                            snapshot.depth,
-                            row_focus,
-                            expansion,
-                            move || store::toggle_dir(toggle.clone()),
-                        );
-                        if let Some(idx) = file_idx {
-                            // Arrow keys and single clicks both move the tree's
-                            // focus. Neither should transfer it to the editor.
-                            row_focus.on_focus_in(move || {
-                                if store::active_file_index() != Some(idx) {
-                                    store::preview_file(idx);
-                                }
-                            });
-                        }
-                        let row_btn = view()
-                            .role(AccessibilityRole::TreeItem)
-                            .focusable(true)
-                            .element_ref(&row_focus)
-                            .accessibility_state(move || AccessibilityState {
-                                selected: selected(),
-                                expanded: expansion(),
-                                ..Default::default()
-                            })
-                            .tooltip(crate::controls::hint_tooltip(SharedString::from(
-                                path.display().to_string(),
-                            )))
-                            .test_id(&format!("project-node:{}", snapshot.id))
-                            .on_press(move |event: &PressEvent| {
-                                if is_dir {
-                                    row_focus.focus();
-                                    store::toggle_dir(node_id.clone());
-                                } else if let Some(idx) = file_idx {
-                                    if event.clicks == 1 {
-                                        row_focus.focus();
-                                    } else {
-                                        // Keyboard/assistive activation has no click count.
-                                        open_in_editor(idx);
-                                    }
-                                }
-                            })
-                            .w_full()
-                            .min_w(px(0.0))
-                            .h(px(20.0))
-                            .pl(indent)
-                            .pr_2()
-                            .flex_row()
-                            .items_center()
-                            .justify_start()
-                            .gap_1()
-                            .rounded(move || theme().radius)
-                            .bg(move || item_background(selected(), false))
-                            .hover(|s| s.bg(move || item_background(selected(), true)))
-                            .focus_visible(|s| {
-                                s.outline(px(2.0)).outline_color(move || theme().ring)
-                            })
-                            .child(
-                                when(
-                                    move || is_dir,
-                                    move || {
-                                        let id_rot = id_for_chevron.clone();
-                                        view()
-                                            .w(px(14.0))
-                                            .h(px(14.0))
-                                            .items_center()
-                                            .justify_center()
-                                            .rotate(move || {
-                                                if store::is_dir_collapsed(&id_rot) {
-                                                    deg(0.0)
-                                                } else {
-                                                    deg(90.0)
-                                                }
-                                            })
-                                            .child(lucide_icon(
-                                                Lucide::ChevronRight,
-                                                12.0,
-                                                move || color(theme().muted_foreground),
-                                            ))
-                                    },
-                                )
-                                .otherwise(|| view().w(px(14.0)).h(px(14.0))),
-                            )
-                            .child(if folder_header {
-                                lucide_icon(Lucide::FolderRoot, 15., || color(theme().ring))
-                                    .into_element()
-                            } else {
-                                file_icon.into_element()
-                            })
-                            .child(
-                                text(name)
-                                    .flex_shrink(if folder_header { 0. } else { 1. })
-                                    .max_w(if folder_header {
-                                        relative(0.52)
-                                    } else {
-                                        relative(1.)
-                                    })
-                                    .min_w(px(0.0))
-                                    .font_weight(if folder_header {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_left()
-                                    .truncate()
-                                    .text_size(px(13.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || {
-                                        if selected() {
-                                            theme().sidebar_primary_foreground
-                                        } else {
-                                            file_idx
-                                                .and_then(store::git::status)
-                                                .map(crate::plugins::vcs::change_color)
-                                                .unwrap_or_else(|| theme().sidebar_foreground)
-                                        }
-                                    }),
-                            );
-                        let row_btn = if let Some(path) = root_path {
-                            row_btn.child(
-                                text(path.clone())
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .ml_2()
-                                    .truncate()
-                                    .tooltip(crate::controls::hint_tooltip(path))
-                                    .text_size(px(13.))
-                                    .text_color(|| theme().muted_foreground),
-                            )
-                        } else {
-                            row_btn
-                        };
-
-                        let mut new_items =
-                            crate::windows::scaffold::menu(Some(target_dir_for_menu.clone()));
-                        new_items.push(crate::windows::transfer::imports(Some(
-                            target_dir_for_menu.clone(),
-                        )));
-                        new_items.extend([
-                            menu_divider().into_element(),
-                            context_menu_action(
-                                Some(Lucide::FilePlus),
-                                tr("tree_menu.new_file"),
-                                None,
-                                || false,
-                                {
-                                    let dir = target_dir_for_menu.clone();
-                                    move || store::begin_new_entry(dir.clone(), false)
-                                },
-                            )
-                            .into_element(),
-                            context_menu_action(
-                                Some(Lucide::FolderPlus),
-                                tr("tree_menu.new_folder"),
-                                None,
-                                || false,
-                                move || store::begin_new_entry(target_dir_for_menu.clone(), true),
-                            )
-                            .into_element(),
-                        ]);
-                        let mut menu_items = Vec::new();
-                        if let Some(idx) = file_idx {
-                            menu_items.extend([
-                                context_menu_action(
-                                    Some(Lucide::FileCode),
-                                    tr("context.open"),
-                                    None,
-                                    || false,
-                                    move || open_in_editor(idx),
-                                )
-                                .into_element(),
-                                context_menu_action(
-                                    Some(Lucide::Columns2),
-                                    tr("tab_menu.split_right"),
-                                    None,
-                                    || false,
-                                    move || store::split_tab(idx, SplitDirection::Right),
-                                )
-                                .into_element(),
-                                context_menu_action(
-                                    Some(Lucide::Rows2),
-                                    tr("tab_menu.split_down"),
-                                    None,
-                                    || false,
-                                    move || store::split_tab(idx, SplitDirection::Down),
-                                )
-                                .into_element(),
-                                menu_divider().into_element(),
-                            ]);
-                        }
-                        menu_items.push(
-                            context_submenu(Some(Lucide::Plus), tr("menu.new"), new_items)
-                                .into_element(),
-                        );
-                        menu_items.extend([
-                            tree_copy_path_submenu(&path),
-                            tree_open_in_submenu(&path, file_idx),
-                            context_menu_action(
-                                Some(Lucide::FolderSearch),
-                                tr("menu.find_in_files"),
-                                None,
-                                || false,
-                                crate::workspace::find_in_files,
-                            )
-                            .into_element(),
-                        ]);
-                        if is_dir {
-                            menu_items.extend(
-                                store::transfer::directory_actions(&snapshot.id)
-                                    .iter()
-                                    .copied()
-                                    .map(|mode| {
-                                        crate::windows::transfer::entry(
-                                            mode,
-                                            Some(snapshot.id.to_string()),
-                                        )
-                                    }),
-                            );
-                            menu_items.push(
-                                context_menu_action(
-                                    Some(Lucide::RefreshCw),
-                                    tr("explorer.refresh"),
-                                    None,
-                                    || false,
-                                    store::refresh_workspace_tree,
-                                )
-                                .into_element(),
-                            );
-                        }
-                        if let Some(idx) = file_idx {
-                            if store::native::interface_file(idx) {
-                                menu_items.push(
-                                    context_menu_action(
-                                        Some(Lucide::Hammer),
-                                        tr("menu.generate_interface"),
-                                        None,
-                                        store::build_busy,
-                                        move || store::native::generate_interface(idx),
-                                    )
-                                    .into_element(),
-                                );
-                            }
-                            menu_items.push(menu_divider().into_element());
-                            menu_items.push(tree_local_history_submenu(idx));
-                            menu_items.push(crate::plugins::vcs::file_menu(idx));
-                            let cmp_path = path.clone();
-                            let cmp_sel = path.clone();
-                            let cmp_clip = path.clone();
-                            let mut compare_items = vec![
-                                context_menu_action(
-                                    None,
-                                    tr("compare.select"),
-                                    None,
-                                    || false,
-                                    move || {
-                                        crate::editor::compare::select_for_compare(cmp_sel.clone())
-                                    },
-                                )
-                                .into_element(),
-                            ];
-                            if crate::editor::compare::has_selected() {
-                                compare_items.push(
-                                    context_menu_action(
-                                        None,
-                                        tr("compare.with_selected"),
-                                        None,
-                                        || false,
-                                        move || {
-                                            crate::editor::compare::compare_with_selected(
-                                                cmp_path.clone(),
-                                            )
-                                        },
-                                    )
-                                    .into_element(),
-                                );
-                            }
-                            compare_items.push(
-                                context_menu_action(
-                                    None,
-                                    tr("compare.with_clipboard"),
-                                    None,
-                                    || false,
-                                    move || {
-                                        crate::editor::compare::compare_with_clipboard(
-                                            cmp_clip.clone(),
-                                        )
-                                    },
-                                )
-                                .into_element(),
-                            );
-                            menu_items.push(
-                                context_submenu(
-                                    Some(Lucide::GitCompare),
-                                    tr("compare.title"),
-                                    compare_items,
-                                )
-                                .into_element(),
-                            );
-                            menu_items.push(
-                                context_menu_action(
-                                    Some(Lucide::Pencil),
-                                    tr("tree_menu.rename_file"),
-                                    None,
-                                    || false,
-                                    move || store::begin_rename_tab(idx),
-                                )
-                                .into_element(),
-                            );
-                        }
-                        if !folder_header
-                            && (is_dir || store::source::script(&path))
-                            && path.starts_with(store::current_project_root())
-                        {
-                            menu_items.push(
-                                context_menu_action(
-                                    None,
-                                    tr("source.move"),
-                                    Some("F6"),
-                                    || false,
-                                    move || store::source::move_entry(path.clone(), None),
-                                )
-                                .into_element(),
-                            );
-                        }
-                        if !folder_header {
-                            menu_items.push(menu_divider().into_element());
-                            menu_items.push(
-                                context_menu_action(
-                                    Some(Lucide::Trash),
-                                    tr("tree_menu.delete"),
-                                    None,
-                                    || false,
-                                    move || store::begin_delete_entry(rel_for_delete.clone()),
-                                )
-                                .into_element(),
-                            );
-                        }
-                        if is_dir && snapshot.name == "media" {
-                            let tree_dir = snapshot.id.to_string();
-                            menu_items.push(menu_divider().into_element());
-                            menu_items.push(
-                                context_menu_action(
-                                    Some(Lucide::Layers),
-                                    tr("media.icon_title"),
-                                    None,
-                                    || false,
-                                    move || {
-                                        if let Some((root, relative)) =
-                                            store::tree_target(&tree_dir)
-                                        {
-                                            crate::store::open_layered_icon(Some(
-                                                root.join(relative),
-                                            ));
-                                        }
-                                    },
-                                )
-                                .into_element(),
-                            );
-                        }
-                        menu_items.push(crate::plugins::menu_items(
-                            "projectTree.context",
-                            crate::plugins::Target::Tree {
-                                name: snapshot.name,
-                                is_dir,
-                            },
-                        ));
-                        let renaming =
-                            move || file_idx.is_some() && file_idx == store::rename_target();
-                        let delete_id = snapshot.id.clone();
-                        let label = delete_id.clone();
-                        let id = snapshot.id;
-                        view()
-                            .flex_col()
-                            .w_full()
-                            .min_w(px(0.))
-                            .element_ref(&anchor)
-                            .child(when(
-                                move || store::deleting_entry(&delete_id),
-                                move || crate::modals::entry::delete(anchor, &label),
-                            ))
-                            .child(
-                                view()
-                                    .h(move || px(if renaming() { 0. } else { 20. }))
-                                    .overflow_hidden()
-                                    .child(with_context_menu(row_btn, menu_items)),
-                            )
-                            .child(when(renaming, move || {
-                                crate::modals::entry::field(snapshot.depth, true)
-                            }))
-                            .child(when(
-                                move || is_dir && store::creating_in(&id),
-                                move || crate::modals::entry::field(snapshot.depth + 1, false),
-                            ))
+            text(name)
+                .style_when(
+                    move || tree.errors.with(|paths| paths.contains(&error_path)),
+                    |s| {
+                        s.underline()
+                            .text_decoration_wavy()
+                            .text_decoration_color(|| theme().destructive)
                     },
-                )),
+                )
+                .flex_shrink(if folder_header { 0. } else { 1. })
+                .max_w(if folder_header {
+                    relative(0.52)
+                } else {
+                    relative(1.)
+                })
+                .min_w(px(0.0))
+                .font_weight(if folder_header {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_left()
+                .truncate()
+                .text_size(px(13.5))
+                .line_height(LineHeight::Normal)
+                .text_color(move || {
+                    if selected() {
+                        theme().sidebar_primary_foreground
+                    } else {
+                        file_idx
+                            .and_then(store::git::status)
+                            .or_else(|| is_dir.then(|| store::git::path_status(&path)).flatten())
+                            .map(crate::plugins::vcs::change_color)
+                            .unwrap_or_else(|| theme().sidebar_foreground)
+                    }
+                }),
+        );
+    let row_btn = if let Some(path) = root_path {
+        row_btn.child(
+            text(path.clone())
+                .flex_1()
+                .min_w(px(0.))
+                .ml_2()
+                .truncate()
+                .tooltip(crate::controls::hint_tooltip(path))
+                .text_size(px(13.))
+                .text_color(|| theme().muted_foreground),
         )
+    } else {
+        row_btn
+    };
+
+    let row_btn = if tree_view::external(&snapshot.id) {
+        row_btn
+    } else if folder_header {
+        drop_target(row_btn, snapshot.id.clone())
+    } else {
+        let source = snapshot.id.clone();
+        let button = row_btn.drag_value(DragValue::new(TreeDrag(source)));
+        if is_dir {
+            drop_target(button, snapshot.id.clone())
+        } else {
+            button
+        }
+    };
+    let menu_node = snapshot.clone();
+    let menu = with_context_menu(
+        row_btn,
+        [dynamic(move || untracked(|| menu_items(menu_node.clone())))],
+    );
+    let edit_id = snapshot.id.clone();
+    let renaming = computed(move || {
+        tree_ops::editing(&edit_id) || (file_idx.is_some() && file_idx == store::rename_target())
+    });
+    let renaming = move || renaming.get();
+    let delete_id = snapshot.id.clone();
+    let label = delete_id.clone();
+    let id = snapshot.id;
+    view()
+        .flex_col()
+        .px_1p5()
+        .w_full()
+        .min_w(px(0.))
+        .element_ref(&anchor)
+        .child(when(
+            move || store::deleting_entry(&delete_id),
+            move || crate::modals::entry::delete(anchor, &label),
+        ))
+        .child(
+            view()
+                .h(move || px(if renaming() { 0. } else { 20. }))
+                .overflow_hidden()
+                .child(menu),
+        )
+        .child(when(renaming, move || {
+            crate::modals::entry::field(snapshot.depth, true)
+        }))
+        .child(when(
+            move || is_dir && store::creating_in(&id),
+            move || crate::modals::entry::field(snapshot.depth + 1, false),
+        ))
 }

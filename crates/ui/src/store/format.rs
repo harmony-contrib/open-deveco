@@ -54,7 +54,7 @@ fn options(s: &IdeState, f: &FileEntry) -> Options {
 fn edit(apply: impl FnOnce(&mut Options)) {
     state().update(|s| {
         if let Some(path) = file(s, false)
-            .filter(|f| is_text(&f.full_path))
+            .filter(|f| is_text(&f.full_path) && !super::tree_view::readonly(s, &f.full_path))
             .map(|f| f.full_path.clone())
         {
             apply(s.formats.entry(path).or_default());
@@ -159,7 +159,13 @@ pub(crate) fn set_indent(value: Option<(u32, bool)>) {
     edit(|o| o.indent = value)
 }
 pub(crate) fn locked(split: bool) -> bool {
-    state().with(|s| file(s, split).is_some_and(|f| !is_text(&f.full_path) || options(s, f).locked))
+    state().with(|s| {
+        file(s, split).is_some_and(|f| {
+            !is_text(&f.full_path)
+                || super::tree_view::readonly(s, &f.full_path)
+                || options(s, f).locked
+        })
+    })
 }
 pub(crate) fn toggle_lock() {
     edit(|o| o.locked = !o.locked);

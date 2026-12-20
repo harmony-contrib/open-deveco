@@ -99,6 +99,15 @@ pub(crate) fn toggle() {
 }
 
 pub(crate) fn open(path: Option<String>) {
+    let scoped = path.is_some();
+    open_history(path, scoped);
+}
+
+pub(super) fn open_directory(relative: &str) {
+    open_history((!relative.is_empty()).then(|| relative.to_owned()), true);
+}
+
+fn open_history(path: Option<String>, scoped: bool) {
     store::git::show_log();
     if store::git::selected().is_none() {
         return;
@@ -113,7 +122,7 @@ pub(crate) fn open(path: Option<String>) {
         root: store::git::root(),
         serial: old.serial + 1,
         request: old.request + 1,
-        excluded: if path.is_some() {
+        excluded: if scoped {
             store::git::roots()
                 .repos
                 .into_iter()

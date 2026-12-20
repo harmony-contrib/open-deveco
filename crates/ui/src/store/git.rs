@@ -5,7 +5,7 @@ use nsh_base::editor::{
     EditorDecoration, EditorGutterMark, EditorGutterPlacement, EditorPosition, EditorRange,
 };
 use open_deveco_core::plugin::{
-    ChangeKind,
+    ChangeKind, VcsChange,
     vcs::{GitEditorInfo, Operation, Progress, Query as GitQuery, Request, Response, Snapshot},
 };
 use std::collections::BTreeMap;
@@ -92,10 +92,46 @@ pub(crate) fn locate(path: &std::path::Path) -> Option<(PathBuf, String)> {
 }
 
 pub(crate) fn status(index: usize) -> Option<ChangeKind> {
-    state().with(|s| {
-        crate::projects::local::<Tree>()
-            .with(|t| t.colors.get(&s.files.get(index)?.full_path).copied())
-    })
+    state().with(|s| path_status(&s.files.get(index)?.full_path))
+}
+
+pub(crate) fn path_status(path: &std::path::Path) -> Option<ChangeKind> {
+    crate::projects::local::<Tree>().with(|t| t.colors.get(path).copied())
+}
+
+// Do this once on the status worker, never scan all changes for a visible row.
+fn record_change(
+    colors: &mut BTreeMap<PathBuf, ChangeKind>,
+    root: &std::path::Path,
+    change: &VcsChange,
+) {
+    let mut record = |relative: &str, kind: ChangeKind| {
+        if !open_deveco_core::plugin::vcs::valid_path(relative) {
+            return;
+        }
+        let path = root.join(relative);
+        for ancestor in path.ancestors() {
+            colors
+                .entry(ancestor.to_owned())
+                .and_modify(|old| {
+                    if kind == ChangeKind::Conflicted {
+                        *old = kind;
+                    } else if *old != kind && *old != ChangeKind::Conflicted {
+                        *old = ChangeKind::Modified;
+                    }
+                })
+                .or_insert(kind);
+            if ancestor == root {
+                break;
+            }
+        }
+    };
+    record(&change.path, change.status);
+    if change.status == ChangeKind::Renamed
+        && let Some(old) = &change.previous
+    {
+        record(old, ChangeKind::Deleted);
+    }
 }
 
 pub(crate) fn reset() {
@@ -255,7 +291,7 @@ pub(crate) fn watch() {
                     };
                     if let Response::Status { changes, .. } = response {
                         for change in changes {
-                            colors.insert(base.join(&change.path), change.status);
+                            record_change(&mut colors, base, change);
                         }
                     }
                 }
@@ -432,4 +468,40 @@ fn innermost_repo_owns_each_file() {
         Some(roots[0].clone())
     );
     assert_eq!(owning(&roots, std::path::Path::new("plain/a")), None);
+}
+
+#[test]
+fn changes_bubble_to_the_repo_root_with_conflicts_first_and_rename_sources_included() {
+    let root = std::path::Path::new("workspace/repo");
+    let mut colors = BTreeMap::new();
+    let renamed = VcsChange {
+        path: "src/main/entry.ets".into(),
+        status: ChangeKind::Renamed,
+        previous: Some("old/entry.ets".into()),
+        staged: true,
+        message: String::new(),
+    };
+    let add = |colors: &mut BTreeMap<_, _>, path: &str, status| {
+        record_change(
+            colors,
+            root,
+            &VcsChange {
+                path: path.to_owned(),
+                status,
+                ..renamed.clone()
+            },
+        );
+    };
+    record_change(&mut colors, root, &renamed);
+    assert_eq!(colors[&root.join("src/main")], ChangeKind::Renamed);
+    assert_eq!(colors[&root.join("old")], ChangeKind::Deleted);
+    assert_eq!(colors[root], ChangeKind::Modified);
+    add(&mut colors, "src/other.cpp", ChangeKind::Conflicted);
+    add(&mut colors, "src/test/new.rs", ChangeKind::Untracked);
+    add(&mut colors, "../outside", ChangeKind::Added);
+    assert_eq!(colors[&root.join("src")], ChangeKind::Conflicted);
+    assert_eq!(colors[&root.join("src/test")], ChangeKind::Untracked);
+    assert_eq!(colors[root], ChangeKind::Conflicted);
+    assert!(colors.keys().all(|path| path.starts_with(root)));
+    assert!(!colors.contains_key(&root.join("../outside")));
 }

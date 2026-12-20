@@ -12,6 +12,7 @@ pub(super) enum Query {
     Annotations,
     GitRoots,
     GitStatus,
+    Structure,
     BreadcrumbPrimary,
     BreadcrumbSplit,
     VisionPrimary,
@@ -53,7 +54,8 @@ pub(super) enum Query {
 impl Query {
     fn debounce(self) -> Option<Duration> {
         let ms = match self {
-            Self::BreadcrumbPrimary
+            Self::Structure
+            | Self::BreadcrumbPrimary
             | Self::BreadcrumbSplit
             | Self::VisionPrimary
             | Self::VisionSplit => 120,

@@ -1,5 +1,7 @@
 //! Resolve structural selections and breadcrumbs against the editor snapshot when an
 //! external language server is unavailable or still holds an older revision.
+pub(super) mod structure;
+
 use std::path::Path;
 
 use open_deveco_core::{
@@ -109,8 +111,8 @@ fn json_ranges(text: &str, byte: usize) -> Vec<TextRange> {
 
 // Walk declaration nodes only. Calls such as Text(this.title) and chained
 // modifiers do not introduce a scope, but a Column with a child block does.
-fn scope_name(node: Node<'_>, text: &str) -> Option<String> {
-    let (name, method) = match node.kind() {
+fn scope_parts(node: Node<'_>) -> Option<(Node<'_>, bool)> {
+    Some(match node.kind() {
         "struct_declaration"
         | "class_declaration"
         | "abstract_class_declaration"
@@ -150,7 +152,11 @@ fn scope_name(node: Node<'_>, text: &str) -> Option<String> {
         }
         "rule_set" => (node.named_child(0)?, false),
         _ => return None,
-    };
+    })
+}
+
+fn scope_name(node: Node<'_>, text: &str) -> Option<String> {
+    let (name, method) = scope_parts(node)?;
     let label = text[name.byte_range()].trim();
     (!label.is_empty()).then(|| {
         if method {
@@ -206,6 +212,21 @@ pub(super) fn breadcrumbs(path: &Path, text: &str) -> CoreResult<Vec<BreadcrumbS
             range: TextRange::default(),
         });
     }
+    positions(text, edges, |index, end, pos| {
+        if end {
+            symbols[index].range.end = pos;
+        } else {
+            symbols[index].range.start = pos;
+        }
+    });
+    Ok(symbols)
+}
+
+fn positions<T: Ord>(
+    text: &str,
+    mut edges: Vec<(usize, usize, T)>,
+    mut assign: impl FnMut(usize, T, TextPosition),
+) {
     edges.sort_unstable();
     let mut previous = 0;
     let mut pos = TextPosition::default();
@@ -219,13 +240,8 @@ pub(super) fn breadcrumbs(path: &Path, text: &str) -> CoreResult<Vec<BreadcrumbS
             }
         }
         previous = offset;
-        if end {
-            symbols[index].range.end = pos;
-        } else {
-            symbols[index].range.start = pos;
-        }
+        assign(index, end, pos);
     }
-    Ok(symbols)
 }
 
 #[cfg(test)]

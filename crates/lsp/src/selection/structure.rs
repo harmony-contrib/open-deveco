@@ -1,0 +1,260 @@
+//! Document structure uses declaration ranges for following the caret and
+//! identifier positions for navigation. Never treat an ArkUI call as a method.
+use super::{parse, positions, scope_parts};
+use crate::json5_validator::locate::{Segment, scan_objects};
+use open_deveco_core::{CoreResult, LanguageId, OutlineSymbol, StructureSymbol, TextRange};
+use std::{ops::Range, path::Path};
+use tree_sitter::Node;
+
+fn declaration(node: Node<'_>) -> Option<(Node<'_>, &'static str)> {
+    let named = |kind| node.child_by_field_name("name").map(|name| (name, kind));
+    match node.kind() {
+        "public_field_definition" | "property_signature" | "enum_assignment" => named("field"),
+        "abstract_method_signature" => named("method"),
+        "internal_module" => named("namespace"),
+        "variable_declarator" if node.parent()?.parent()?.kind() != "statement_block" => {
+            named(if scope_parts(node).is_some() {
+                "function"
+            } else {
+                "variable"
+            })
+        }
+        "variable_declarator" | "arkui_component_expression" => None,
+        "field_declaration" => {
+            let mut decl = node.child_by_field_name("declarator")?;
+            let method = decl.kind() == "function_declarator";
+            while let Some(inner) = decl.child_by_field_name("declarator") {
+                decl = inner;
+            }
+            Some((decl, if method { "method" } else { "field" }))
+        }
+        _ => {
+            let (name, method) = scope_parts(node)?;
+            let kind = match node.kind() {
+                "struct_declaration" | "struct_specifier" => "struct",
+                "class_declaration" | "abstract_class_declaration" | "class_specifier" => "class",
+                "enum_declaration" | "enum_specifier" => "enum",
+                "interface_declaration" => "interface",
+                "namespace_definition" => "namespace",
+                "method_definition" | "method_signature" => "method",
+                _ if method => "function",
+                _ => "type",
+            };
+            Some((name, kind))
+        }
+    }
+}
+
+// Decorators on exported components belong to the export node. Method
+// decorators are preceding siblings, while field decorators are children.
+fn signature(node: Node<'_>, text: &str, kind: &str) -> (usize, String) {
+    let outer = node
+        .parent()
+        .filter(|p| p.kind() == "export_statement")
+        .unwrap_or(node);
+    let mut start = outer.start_byte();
+    let mut attributes = Vec::new();
+    let mut sibling = outer.prev_named_sibling();
+    while let Some(prev) = sibling.filter(|n| n.kind() == "decorator") {
+        start = prev.start_byte();
+        attributes.push(&text[prev.byte_range()]);
+        sibling = prev.prev_named_sibling();
+    }
+    attributes.reverse();
+    for parent in [Some(outer).filter(|p| *p != node), Some(node)]
+        .into_iter()
+        .flatten()
+    {
+        let mut cursor = parent.walk();
+        for child in parent.named_children(&mut cursor) {
+            match child.kind() {
+                "decorator" | "accessibility_modifier" => {
+                    attributes.push(&text[child.byte_range()])
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut label = String::new();
+    for attr in attributes {
+        if let Some(name) = attr.split(['(', ' ', '\n']).next() {
+            label.push_str(name);
+            label.push(' ');
+        }
+    }
+    label.push_str(kind);
+    (start, label)
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Edge {
+    Start,
+    Identifier,
+    End,
+}
+
+pub(crate) fn symbols(path: &Path, text: &str) -> CoreResult<Vec<StructureSymbol>> {
+    let Some(language) = LanguageId::builtin(path) else {
+        return Ok(Vec::new());
+    };
+    let mut result = Vec::new();
+    let mut edges = Vec::new();
+    let mut ends = Vec::new();
+    let mut push = |name: &str, kind: String, detail: String, span: Range<usize>, at: usize| {
+        if name.is_empty() {
+            return;
+        }
+        while ends.last().is_some_and(|end| *end <= span.start) {
+            ends.pop();
+        }
+        let index = result.len();
+        edges.extend([
+            (span.start, index, Edge::Start),
+            (at, index, Edge::Identifier),
+            (span.end, index, Edge::End),
+        ]);
+        result.push(StructureSymbol {
+            symbol: OutlineSymbol {
+                name: name.into(),
+                kind,
+                line: 0,
+                depth: ends.len(),
+            },
+            detail,
+            range: TextRange::default(),
+            selection: Default::default(),
+        });
+        ends.push(span.end);
+    };
+    if language == LanguageId::Json5 {
+        let mut items = scan_objects(text);
+        items.sort_unstable_by_key(|item| item.key.as_ref().map(|k| k.start));
+        for item in items {
+            if let (Some(Segment::Key(name)), Some(key)) = (item.path.last(), item.key) {
+                let at = key.start + usize::from(text[key.clone()].starts_with(['\'', '"']));
+                push(
+                    name,
+                    "key".into(),
+                    String::new(),
+                    key.start..item.value.end,
+                    at,
+                );
+            }
+        }
+    } else if let Some(tree) = parse(language, text)? {
+        let mut cursor = tree.walk();
+        'walk: loop {
+            let node = cursor.node();
+            if let Some((name, kind)) = declaration(node) {
+                let (start, label) = signature(node, text, kind);
+                let detail = node
+                    .child_by_field_name("parameters")
+                    .or_else(|| {
+                        node.child_by_field_name("type")
+                            .filter(|t| t.kind() == "type_annotation")
+                    })
+                    .map(|n| {
+                        text[n.byte_range()]
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
+                push(
+                    &text[name.byte_range()],
+                    label,
+                    detail,
+                    start..node.end_byte(),
+                    name.start_byte(),
+                );
+            }
+            if cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    break 'walk;
+                }
+            }
+        }
+    }
+    positions(text, edges, |index, edge, position| {
+        let item = &mut result[index];
+        match edge {
+            Edge::Start => item.range.start = position,
+            Edge::End => item.range.end = position,
+            Edge::Identifier => {
+                item.selection = position;
+                item.symbol.line = position.line + 1;
+            }
+        }
+    });
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{LspManager, text::position_at};
+    use open_deveco_core::LspService;
+
+    #[test]
+    fn arkts_structure_separates_decorators_extent_and_identifier() {
+        let text = "@Entry\n@Component\nstruct Page {\n  @State private title: string = '🚀';\n  public build() {\n    Column() { Text(this.title) }\n  }\n}";
+        let items = LspManager::new()
+            .structure_symbols(Path::new("Page.ets"), text)
+            .unwrap();
+        let labels = items
+            .iter()
+            .map(|s| {
+                (
+                    s.symbol.name.as_str(),
+                    s.symbol.kind.as_str(),
+                    s.symbol.depth,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                ("Page", "@Entry @Component struct", 0),
+                ("title", "@State private field", 1),
+                ("build", "public method", 1)
+            ]
+        );
+        assert_eq!(items[0].range.start.line, 0);
+        assert_eq!(items[0].symbol.line, 3);
+        assert_eq!(items[2].range.end.line, 6);
+        assert_eq!(items[1].detail, ": string");
+        assert_eq!(items[2].detail, "()");
+        for item in items {
+            assert_eq!(
+                item.selection,
+                position_at(text, text.find(&item.symbol.name).unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn structure_uses_utf16_for_same_line_methods_and_nested_json_keys() {
+        let text = "class A { data = '🚀'; render() {} }";
+        let items = symbols(Path::new("A.ts"), text).unwrap();
+        let render = items.iter().find(|s| s.symbol.name == "render").unwrap();
+        assert_eq!(
+            render.selection,
+            position_at(text, text.find("render").unwrap())
+        );
+        let json = r#"{"root":{'child':true}, tail:42}"#;
+        let items = symbols(Path::new("module.json5"), json).unwrap();
+        for item in &items {
+            assert_eq!(
+                item.selection,
+                position_at(json, json.find(&item.symbol.name).unwrap())
+            );
+        }
+        assert_eq!(
+            items.iter().map(|s| s.symbol.depth).collect::<Vec<_>>(),
+            [0, 1, 0]
+        );
+    }
+}

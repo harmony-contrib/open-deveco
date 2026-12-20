@@ -381,6 +381,14 @@ terminal:
   select_all: "Select All"
 
 explorer:
+  project_files: "Project Files"
+  open_files: "Open Files"
+  problems: "Problems"
+  ohos: "Ohos"
+  external_libraries: "External Libraries"
+  follow: "Always Select Opened File"
+  compact: "Compact Middle Packages"
+  excluded: "Show Hidden and Build Directories"
   expand_all: "Expand All"
   options: "Project View Options"
   new_entry: "New File or Folder"
@@ -397,6 +405,9 @@ explorer:
   restart_terminal: "Restart Terminal Session"
 
 tree_menu:
+  same_root: "Choose files in the same project root"
+  unsaved: "Save changes to the selected files first"
+  duplicate: "Duplicate…"
   new_file: "New File..."
   new_folder: "New Directory..."
   rename_file: "Rename..."
@@ -2416,6 +2427,14 @@ prefs:
   proxy: "HTTP Proxy"
 
 structure:
+  filter: "Filter symbols"
+  sort: "Sort Alphabetically"
+  group: "Group by Type"
+  fields: "Show Fields"
+  from_source: "Always Select Opened Element"
+  to_source: "Open Files with Single Click"
+  options: "Structure View Options"
+  no_match: "No matching symbols"
   basic: "Basic Info"
   deps: "Dependencies"
   products: "Products"

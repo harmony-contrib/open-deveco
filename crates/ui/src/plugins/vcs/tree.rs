@@ -345,13 +345,34 @@ pub(super) fn changes(w: &Window, provider: &Provider) -> AnyElement {
     if changes.len() > panel::PAGE {
         list = list.child(panel::page_controls(w.page, changes.len()));
     }
-    let mut area = view()
-        .flex_col()
-        .size_full()
-        .min_h(px(0.))
-        .min_w(px(0.))
-        .child(scroll().flex_1().min_h(px(0.)).w_full().child(list));
-    if provider.supports("commit") {
+    let mut area = view().flex_col().size_full().min_h(px(0.)).min_w(px(0.));
+    if let Some(directory) = &w.directory {
+        let label = if directory.is_empty() {
+            store::git::root().display().to_string()
+        } else {
+            directory.clone()
+        };
+        area = area.child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .px_2()
+                .gap_1()
+                .child(lucide_icon(Lucide::FolderOpen, 14., || color(theme().ring)))
+                .child(
+                    text(SharedString::from(label))
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(|| theme().sidebar_foreground),
+                )
+                .child(icon_button(Lucide::X, tr("modals.cancel"), || false, open)),
+        );
+    }
+    area = area.child(scroll().flex_1().min_h(px(0.)).w_full().child(list));
+    // A repository-wide commit can include staged files outside this view.
+    if provider.supports("commit") && w.directory.is_none() {
         let draft = crate::projects::local::<Draft>();
         let only = w.only.clone();
         let merging = provider.id.is_empty() && store::git::merging();

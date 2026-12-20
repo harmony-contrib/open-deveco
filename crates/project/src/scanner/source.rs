@@ -1,7 +1,7 @@
 //! Checked filesystem part of a source refactoring. Buffer-only edits stay in UI.
 use super::{
     changes::{Change, commit, invalid, io},
-    resource_edit,
+    entries, resource_edit,
 };
 use open_deveco_core::{
     CoreResult, ProjectService, ResourceEdit,
@@ -10,7 +10,7 @@ use open_deveco_core::{
 use std::{
     collections::HashSet,
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 pub(crate) fn resource(root: &Path, edit: &ResourceEdit) -> CoreResult<SourceChange> {
@@ -36,19 +36,7 @@ pub(crate) fn resource(root: &Path, edit: &ResourceEdit) -> CoreResult<SourceCha
 }
 
 fn checked(root: &Path, path: &Path) -> CoreResult<PathBuf> {
-    let rel = path.strip_prefix(root).map_err(invalid)?;
-    if rel.as_os_str().is_empty()
-        || rel
-            .components()
-            .any(|part| !matches!(part, Component::Normal(_)))
-        || path
-            .ancestors()
-            .take_while(|p| p != &root)
-            .any(|p| p.is_symlink())
-    {
-        return Err(invalid("Invalid refactoring path"));
-    }
-    Ok(path.to_owned())
+    entries::resolve(root, path.strip_prefix(root).map_err(invalid)?)
 }
 
 fn relocate(from: &Path, to: &Path) -> CoreResult<()> {
@@ -63,7 +51,7 @@ fn relocate(from: &Path, to: &Path) -> CoreResult<()> {
             to.display()
         )));
     }
-    fs::rename(from, to).map_err(io)
+    entries::relocate(from, to)
 }
 
 pub(crate) fn apply(
@@ -189,6 +177,51 @@ pub(crate) fn apply(
 mod tests {
     use super::*;
     use crate::ProjectManager;
+    #[test]
+    fn source_plans_cannot_move_or_rewrite_dependency_and_git_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let service = ProjectManager::with_db_path(root.join("db.sqlite"));
+        let src = root.join("entry/src");
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join("Index.ets");
+        fs::write(&file, "before").unwrap();
+        for rel in [
+            "entry/oh_modules/pkg",
+            "entry/.git/hooks",
+            ".GIT",
+            "OH_MODULES",
+        ] {
+            let protected = root.join(rel);
+            let plan = SourcePlan {
+                rename: Some((src.clone(), protected.join("moved"))),
+                ..Default::default()
+            };
+            assert!(service.apply_source_plan(&root, &plan, false).is_err());
+            assert!(src.is_dir());
+            assert!(!protected.exists());
+            fs::create_dir_all(&protected).unwrap();
+            let other = protected.join("other.ets");
+            fs::write(&other, "before").unwrap();
+            let mut plan = SourcePlan {
+                rename: Some((other.clone(), root.join("new.ets"))),
+                ..Default::default()
+            };
+            assert!(service.apply_source_plan(&root, &plan, false).is_err());
+            plan.rename = None;
+            plan.changes = [file.clone(), other.clone()]
+                .into_iter()
+                .map(|path| SourceChange {
+                    path,
+                    before: Some("before".into()),
+                    after: "after".into(),
+                })
+                .collect();
+            assert!(service.apply_source_plan(&root, &plan, false).is_err());
+            assert_eq!(fs::read_to_string(&file).unwrap(), "before");
+            assert_eq!(fs::read_to_string(&other).unwrap(), "before");
+        }
+    }
     #[test]
     fn resource_preview_has_no_side_effects_and_both_files_undo_together() {
         let temp = tempfile::tempdir().unwrap();

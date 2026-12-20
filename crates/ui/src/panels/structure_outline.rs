@@ -1,112 +1,305 @@
-//! 左侧工具栏：文件结构大纲（Structure）面板。
-
-use nsh_base::theme;
-use nsh_core::LineHeight;
+//! Left tool window for navigating the active editor's declarations.
+use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-use crate::controls::{context_menu_action, with_context_menu};
-use crate::i18n::tr;
+use crate::controls::{
+    context_menu_action, hint_tooltip, icon_button, icon_menu, icon_menu_check_action,
+    item_background, lucide_icon, rows::Rows, semantic_icon, text_field, with_context_menu,
+};
+use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
-use crate::store;
+use crate::store::{
+    self,
+    structure::{self, Options, Row},
+};
 
-pub fn structure_outline_body() -> impl IntoElement {
-    scroll()
-        .flex_1()
-        .w_full()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .child(
-            view()
+pub(super) fn toolbar() -> impl IntoElement {
+    let prefs = structure::options();
+    let sorted = move || prefs.with(|o| o.sort);
+    let sort = move || prefs.update(|o| o.sort = !o.sort);
+    let menu = icon_menu(Lucide::EllipsisVertical, "structure.options", 26.)
+        .child(icon_menu_check_action(sorted, tr("structure.sort"), sort))
+        .child(icon_menu_check_action(
+            move || prefs.with(|o| o.group),
+            tr("structure.group"),
+            move || prefs.update(|o| o.group = !o.group),
+        ))
+        .child(icon_menu_check_action(
+            move || prefs.with(|o| o.fields),
+            tr("structure.fields"),
+            move || prefs.update(|o| o.fields = !o.fields),
+        ))
+        .child(icon_menu_check_action(
+            move || prefs.with(|o| o.from_source),
+            tr("structure.from_source"),
+            move || prefs.update(|o| o.from_source = !o.from_source),
+        ))
+        .child(icon_menu_check_action(
+            move || prefs.with(|o| o.to_source),
+            tr("structure.to_source"),
+            move || prefs.update(|o| o.to_source = !o.to_source),
+        ));
+    view()
+        .flex_row()
+        .items_center()
+        .child(icon_button(
+            Lucide::ArrowDownAZ,
+            tr("structure.sort"),
+            sorted,
+            sort,
+        ))
+        .child(icon_button(
+            Lucide::ChevronsUpDown,
+            tr("explorer.expand_all"),
+            || false,
+            move || prefs.update(|o| o.fold_all(false)),
+        ))
+        .child(icon_button(
+            Lucide::ChevronsDownUp,
+            tr("explorer.collapse_all"),
+            || false,
+            move || prefs.update(|o| o.fold_all(true)),
+        ))
+        .child(menu)
+}
+
+fn row(
+    rows: Rows,
+    value: ReadSignal<Row>,
+    rank: ReadSignal<usize>,
+    prefs: Signal<Options>,
+    selected: Signal<Option<usize>>,
+) -> impl IntoElement {
+    let Row { index, item, .. } = value.get_untracked();
+    let name = item.symbol.name;
+    let kind = item.symbol.kind;
+    let at = item.selection;
+    let depth = item.symbol.depth;
+    let anchor = element_ref();
+    let active = move || selected.get() == Some(index);
+    let expanded = move || value.with(|r| r.expanded);
+    let toggle = move || prefs.update(|o| o.toggle(index));
+    let open = move || store::navigation::jump(at.line + 1, at.column + 1);
+    rows.bind(move || rank.get(), depth, anchor, expanded, toggle);
+    anchor.on_focus_in(move || {
+        selected.set(Some(index));
+        if prefs.with_untracked(|o| o.to_source) {
+            structure::preview(at);
+        }
+    });
+    effect(move || {
+        if active() {
+            anchor.reveal(Default::default());
+        }
+    });
+    let chevron = view().w(px(16.)).h(px(20.)).flex_shrink_0().child(when(
+        move || expanded().is_some(),
+        move || {
+            button()
+                .test_id(&format!("structure.toggle:{index}"))
+                .accessibility_label(tr("source.expand"))
+                .on_press(toggle)
                 .w_full()
-                .min_w(px(0.0))
-                .p_2()
-                .flex_col()
-                .gap_1()
-                .child(when(
-                    move || store::outline_symbols().is_empty(),
-                    || {
-                        text(tr("explorer.no_outline"))
-                            .text_size(px(12.5))
-                            .line_height(LineHeight::Normal)
-                            .text_color(move || theme().muted_foreground)
-                    },
-                ))
-                .child(each(
-                    store::outline_symbols,
-                    |sym| format!("{}:{}:{}", sym.line, sym.kind, sym.name),
-                    |sym, _| {
-                        let s = sym.get_untracked();
-                        let indent = px((s.depth * 14) as f32 + 6.0);
-                        let line = s.line;
-                        let name = s.name.clone();
-                        let copy_name = s.name.clone();
-                        let btn = nsh_base::button()
-                            .accessibility_label(SharedString::from(name.clone()))
-                            .on_press(move || store::navigation::jump(line, 1))
-                            .w_full()
-                            .min_w(px(0.0))
-                            .h(px(24.0))
-                            .pl(indent)
-                            .pr_2()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .rounded(px(4.0))
-                            .hover(|st| st.bg(move || theme().sidebar_accent))
-                            .focus_visible(|st| {
-                                st.outline(px(2.0)).outline_color(move || theme().ring)
-                            })
-                            .tooltip(crate::controls::hint_tooltip(SharedString::from(
-                                s.kind.clone(),
-                            )))
-                            .child(crate::controls::semantic_icon(
-                                crate::icons::outline_icon(&s.kind),
-                                15.,
-                            ))
-                            .child(
-                                text(name)
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .truncate()
-                                    .text_size(px(12.0))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().sidebar_foreground),
-                            )
-                            .child(
-                                text(format!(":{}", line))
-                                    .text_size(px(11.0))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().muted_foreground),
-                            );
-                        with_context_menu(
-                            btn,
-                            [
-                                context_menu_action(
-                                    Some(Lucide::FileCode),
-                                    tr("context.open"),
-                                    None,
-                                    || false,
-                                    move || store::navigation::jump(line, 1),
-                                )
-                                .into_element(),
-                                context_menu_action(
-                                    Some(Lucide::Copy),
-                                    tr("context.copy_symbol"),
-                                    None,
-                                    || false,
-                                    move || {
-                                        store::copy_text_to_clipboard(
-                                            &nsh_core::t!("context.copy_symbol"),
-                                            copy_name.clone(),
-                                        )
-                                    },
-                                )
-                                .into_element(),
-                            ],
+                .h_full()
+                .items_center()
+                .justify_center()
+                .child(
+                    view()
+                        .rotate(move || {
+                            if expanded() == Some(true) {
+                                deg(90.)
+                            } else {
+                                deg(0.)
+                            }
+                        })
+                        .child(lucide_icon(Lucide::ChevronRight, 12., || {
+                            color(theme().muted_foreground)
+                        })),
+                )
+        },
+    ));
+    let badges = kind
+        .split_whitespace()
+        .filter(|s| s.starts_with('@') || matches!(*s, "private" | "protected" | "public"))
+        .map(|s| {
+            let decorator = s.starts_with('@');
+            text(s.to_owned())
+                .text_size(px(10.))
+                .px(px(2.))
+                .rounded(px(3.))
+                .bg(move || {
+                    if decorator {
+                        theme().ring.opacity(0.1)
+                    } else {
+                        theme().muted
+                    }
+                })
+                .text_color(move || {
+                    if decorator {
+                        theme().primary
+                    } else {
+                        theme().muted_foreground
+                    }
+                })
+                .into_element()
+        });
+    let trigger = view()
+        .role(AccessibilityRole::TreeItem)
+        .test_id(&format!("structure.node:{index}"))
+        .focusable(true)
+        .element_ref(&anchor)
+        .label(SharedString::from(format!("{name}{}, {kind}", item.detail)))
+        .accessibility_state(move || AccessibilityState {
+            selected: active(),
+            expanded: expanded(),
+            ..Default::default()
+        })
+        .on_press(move |event: &PressEvent| {
+            if event.clicks == 1 {
+                anchor.focus();
+            } else {
+                open();
+            }
+        })
+        .tooltip(hint_tooltip(SharedString::from(format!(
+            "{name}{} · {kind} · {}:{}",
+            item.detail,
+            at.line + 1,
+            at.column + 1
+        ))))
+        .min_w(px(0.))
+        .flex_1()
+        .h(px(22.))
+        .px_1()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .rounded(px(4.))
+        .bg(move || item_background(active(), false))
+        .hover(|s| s.bg(move || item_background(active(), true)))
+        .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
+        .child(semantic_icon(crate::icons::outline_icon(&kind), 15.))
+        .child(
+            text(format!("{name}{}", item.detail))
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(12.5))
+                .text_color(|| theme().sidebar_foreground),
+        )
+        .children(badges);
+    view()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .min_w(px(0.))
+        .pl(px((depth * 16) as f32))
+        .child(chevron)
+        .child(with_context_menu(
+            trigger,
+            [
+                context_menu_action(
+                    Some(Lucide::FileCode),
+                    tr("context.open"),
+                    None,
+                    || false,
+                    open,
+                )
+                .into_element(),
+                context_menu_action(
+                    Some(Lucide::Copy),
+                    tr("context.copy_symbol"),
+                    None,
+                    || false,
+                    move || {
+                        store::copy_text_to_clipboard(
+                            &nsh_core::t!("context.copy_symbol"),
+                            name.clone(),
                         )
                     },
-                )),
+                )
+                .into_element(),
+            ],
+        ))
+}
+
+pub fn structure_outline_body() -> impl IntoElement {
+    let prefs = structure::options();
+    let items = structure::symbols();
+    let selected = structure::selection(items, prefs);
+    let query = signal(String::new());
+    let rows = Rows::new();
+    let visible = computed(move || {
+        items.with(|items| {
+            prefs.with(|prefs| query.with(|query| structure::visible(items, prefs, query)))
+        })
+    });
+    let tree = each(
+        move || visible.get(),
+        |row| {
+            let s = &row.item;
+            (
+                row.index,
+                s.symbol.depth,
+                s.selection,
+                s.symbol.name.clone(),
+                s.symbol.kind.clone(),
+                s.detail.clone(),
+            )
+        },
+        move |value, rank| row(rows, value, rank, prefs, selected),
+    );
+    view()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .child(
+            view().px_1p5().pb_1p5().flex_shrink_0().child(
+                text_field()
+                    .test_id("structure.filter")
+                    .w_full()
+                    .h(px(26.))
+                    .placeholder(tr_string("structure.filter"))
+                    .value(move || query.get())
+                    .on_change(move |s: &str| query.set(s.to_owned()))
+                    .on_submit(move |_: &str| {
+                        if let Some(pos) = visible.with_untracked(|v| {
+                            v.iter().find(|r| r.matches).map(|r| r.item.selection)
+                        }) {
+                            store::navigation::jump(pos.line + 1, pos.column + 1);
+                        }
+                    }),
+            ),
+        )
+        .child(
+            scroll()
+                .flex_1()
+                .w_full()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .child(
+                    view()
+                        .w_full()
+                        .min_w(px(0.))
+                        .px_1p5()
+                        .flex_col()
+                        .child(when(
+                            move || visible.with(Vec::is_empty),
+                            move || {
+                                text(move || {
+                                    if items.with(Vec::is_empty) {
+                                        tr("explorer.no_outline")()
+                                    } else {
+                                        tr("structure.no_match")()
+                                    }
+                                })
+                                .text_size(px(12.5))
+                                .text_color(|| theme().muted_foreground)
+                            },
+                        ))
+                        .child(tree),
+                ),
         )
 }
 
@@ -149,6 +342,88 @@ mod tests {
         app.wait_for("build")?;
         app.press("build")?;
         app.wait_for("cursor=24:1")?;
+        Ok(())
+    }
+
+    #[component]
+    fn TreeHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::ZhCn);
+        store::seed_plugin_editor_arkts(
+            "@Entry\n@Component\nstruct Index {\n  @State message: string = ''\n\n  build() {}\n}",
+        );
+        store::seed_outline_symbols(
+            [
+                ("Index", "@Entry @Component struct", 3, 0),
+                ("message", "@State field", 4, 1),
+                ("build", "method", 6, 1),
+            ]
+            .into_iter()
+            .map(
+                |(name, kind, line, depth)| open_deveco_core::OutlineSymbol {
+                    name: name.into(),
+                    kind: kind.into(),
+                    line,
+                    depth,
+                },
+            )
+            .collect(),
+        );
+        view()
+            .w_full()
+            .h_full()
+            .flex_col()
+            .child(toolbar())
+            .child(structure_outline_body())
+            .child(text(move || {
+                let (line, col) = store::editor_cursor_pos();
+                format!("cursor={line}:{col}")
+            }))
+    }
+
+    #[test]
+    fn tree_arrows_preview_identifiers_and_keep_keyboard_navigation() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<TreeHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(320.), px(400.));
+        let mut app = Headless::start(config).expect("start structure");
+        app.wait_for("@Component")?;
+        app.press("id:structure.node:0")?;
+        app.wait_for("cursor=3:8")?;
+        app.press_key("down")?;
+        app.wait_for("cursor=6:3")?;
+        app.press_key("down")?;
+        app.wait_for("cursor=4:10")?;
+        app.press_key("left")?;
+        app.wait_for("cursor=3:8")?;
+        app.press_key("left")?;
+        app.wait_for_gone("id:structure.node:2", std::time::Duration::from_secs(1))?;
+        app.type_text("id:structure.filter", "bUilD")?;
+        app.wait_for("id:structure.node:2")?;
+        app.wait_for_gone("id:structure.node:1", std::time::Duration::from_secs(1))?;
+        app.press_key("enter")?;
+        app.wait_for("cursor=6:3")?;
+        Ok(())
+    }
+
+    #[test]
+    fn structure_menu_hides_fields_and_enter_navigates_without_auto_scroll() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<TreeHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(360.), px(430.));
+        let mut app = Headless::start(config).expect("start structure");
+        app.wait_for("id:structure.node:1")?;
+        app.press("id:structure.node:0")?;
+        app.wait_for("cursor=3:8")?;
+        app.press("结构视图选项")?;
+        app.press("显示字段")?;
+        app.wait_for_gone("id:structure.node:1", std::time::Duration::from_secs(1))?;
+        app.press("结构视图选项")?;
+        app.press("单击打开")?;
+        app.press("id:structure.node:2")?;
+        app.wait_for("cursor=3:8")?;
+        app.press_key("enter")?;
+        app.wait_for("cursor=6:3")?;
         Ok(())
     }
 }

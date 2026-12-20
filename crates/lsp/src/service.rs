@@ -196,6 +196,14 @@ impl LspService for LspManager {
         crate::selection::breadcrumbs(path, content)
     }
 
+    fn structure_symbols(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> CoreResult<Vec<open_deveco_core::StructureSymbol>> {
+        crate::selection::structure::symbols(path, content)
+    }
+
     fn document_highlight(
         &self,
         path: &Path,

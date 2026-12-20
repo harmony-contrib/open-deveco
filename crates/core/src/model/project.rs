@@ -270,6 +270,14 @@ pub struct RecentProjectRecord {
     pub last_opened_ms: i64,
 }
 
+/// A read-only dependency or SDK directory. Child paths are relative to this
+/// directory, not to an attached workspace folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalLibraryRoot {
+    pub name: String,
+    pub root: PathBuf,
+}
+
 /// 工程目录树节点（对应真实磁盘目录与文件）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectTreeItem {

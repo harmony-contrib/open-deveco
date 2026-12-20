@@ -1276,6 +1276,10 @@ pub fn apply_code_action(index: usize) {
     }
     let services = app_services();
     if action.kind.as_deref() == Some("quickfix.i18n.create") {
+        if let Err(error) = check_workspace_edit(&edit) {
+            set_status_custom(error);
+            return;
+        }
         if let [file] = edit.file_edits.as_slice()
             && let [change] = file.edits.as_slice()
             && change.range == TextRange::default()
@@ -1569,6 +1573,7 @@ impl PluginUndo {
     /// Stage every replacement from the immutable pre-edit snapshot. Reject
     /// a stale input even if the provider chose not to edit that input.
     fn prepare(s: &IdeState, edit: &WorkspaceEdit, catalog: &Catalog) -> Result<Self, String> {
+        super::source::check_writable(s, edit.file_edits.iter().map(|f| f.file.as_path()))?;
         let stale = "plugin edit no longer matches the open buffers";
         let snapshot = edit.snapshot.as_ref().ok_or(stale)?;
         if s.screen != AppScreen::Workspace || snapshot.root.as_ref() != Some(&s.project.root) {
@@ -1775,15 +1780,16 @@ fn apply_buffers(changes: Vec<PluginBuffer>, origin: EditOrigin) -> bool {
     state().update(|s| {
         if s.screen != AppScreen::Workspace
             || changes.iter().any(|c| {
-                !s.files.get(c.index).is_some_and(|f| {
-                    f.full_path == c.path
-                        && f.dirty == c.was_dirty
-                        && s.open_tabs.contains(&c.index) == c.was_open
-                        && match &f.content {
-                            Some(text) => std::ptr::eq(c.before.as_str(), text.as_str()),
-                            None => !c.was_open && !f.dirty,
-                        }
-                })
+                tree_view::readonly(s, &c.path)
+                    || !s.files.get(c.index).is_some_and(|f| {
+                        f.full_path == c.path
+                            && f.dirty == c.was_dirty
+                            && s.open_tabs.contains(&c.index) == c.was_open
+                            && match &f.content {
+                                Some(text) => std::ptr::eq(c.before.as_str(), text.as_str()),
+                                None => !c.was_open && !f.dirty,
+                            }
+                    })
             })
         {
             return;
@@ -1850,6 +1856,12 @@ struct PreparedEdit {
     open: bool,
 }
 
+fn check_workspace_edit(edit: &WorkspaceEdit) -> Result<(), String> {
+    state().with_untracked(|s| {
+        super::source::check_writable(s, edit.file_edits.iter().map(|f| f.file.as_path()))
+    })
+}
+
 /// 多文件安全应用 `WorkspaceEdit`：先校验全部编辑再写入磁盘（失败回滚），
 /// 打开中的文件更新内存缓冲并记录本地历史快照。
 pub fn apply_workspace_edit(
@@ -1865,6 +1877,7 @@ pub fn apply_workspace_edit(
     if edit.snapshot.is_some() {
         return apply_plugin_edit(services, &edit);
     }
+    check_workspace_edit(&edit)?;
     let mut grouped: Vec<(PathBuf, Vec<TextEdit>)> = Vec::new();
     for file_edit in edit.file_edits {
         if let Some(existing) = grouped.iter_mut().find(|(p, _)| *p == file_edit.file) {
@@ -1972,6 +1985,63 @@ mod tests {
             },
             end: TextPosition { line, column: end },
         }
+    }
+
+    #[component]
+    fn ReadOnlyEdit() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::store::seed_plugin_editor();
+        let active = PathBuf::from("active.ets");
+        let dependency = PathBuf::from("entry/oh_modules/pkg/index.d.ets");
+        let mut edit = WorkspaceEdit {
+            file_edits: [active, dependency.clone()]
+                .into_iter()
+                .map(|file| FileEdit {
+                    file,
+                    edits: vec![TextEdit {
+                        range: range(0, 0, 3),
+                        new_text: "changed".into(),
+                    }],
+                })
+                .collect(),
+            ..Default::default()
+        };
+        // A closed dependency must be rejected before any read or write.
+        let error = apply_workspace_edit(&app_services(), edit.clone(), "rename").unwrap_err();
+        assert!(error.contains("Read-only preview"));
+        state().update(|s| s.toolchain.sdk_path = Some("sdk".into()));
+        let mut sdk_edit = edit.clone();
+        sdk_edit.file_edits[1].file = PathBuf::from("sdk/ets/api/Index.d.ets");
+        let error = apply_workspace_edit(&app_services(), sdk_edit, "action").unwrap_err();
+        assert!(error.contains("Read-only preview"));
+        state().update(|s| s.files[1].full_path = dependency.clone());
+        assert!(apply_workspace_edit(&app_services(), edit.clone(), "rename").is_err());
+        edit.snapshot = Some(std::sync::Arc::new(WorkspaceEditSnapshot {
+            root: Some(current_project_root()),
+            generation: 0,
+            inventory_revision: None,
+            documents: Default::default(),
+        }));
+        let error = apply_workspace_edit(&app_services(), edit, "plugin").unwrap_err();
+        assert!(error.contains("Read-only preview"));
+        state().with_untracked(|s| {
+            assert!(
+                s.files
+                    .iter()
+                    .all(|f| !f.dirty && f.content.as_deref() == Some("abc"))
+            );
+        });
+        text("Protected batch")
+    }
+
+    #[test]
+    fn mixed_workspace_edits_reject_read_only_targets_before_changing_any_buffer()
+    -> Result<(), String> {
+        nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ReadOnlyEdit,
+        >()))
+        .expect("Workspace edit")
+        .wait_for("Protected batch")
     }
 
     #[test]

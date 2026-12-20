@@ -260,6 +260,12 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 语言服务与工程服务的 `*_with_progress` 方法为现有实现保留默认行为。支持增量反馈的实现通过 `report` 更新进度并响应取消请求。
 
+## 工程树与结构导航
+
+`ProjectService::list_project_children` 按工程相对路径返回直接子项。`external_library_roots` 返回 `ExternalLibraryRoot`，`list_library_children` 只读取指定库下的一层目录。`transfer_project_entries` 接收同一根目录中的源和目标路径对，`delete_project_entries` 接收相对路径列表。
+
+`LspService::structure_symbols` 读取包含未保存编辑的文档，返回 `StructureSymbol`。声明范围用于判断光标所在层级，选择范围用于跳转，补充信息可显示参数或类型。
+
 ## 源码重构与导航
 
 `LspService::breadcrumbs` 根据编辑器的文本快照提供带 UTF-16 范围的 `BreadcrumbSymbol`。由编辑器按光标位置筛选所属符号。导航栏位置和是否显示成员分别保存在 `IdePreferences::breadcrumbs` 和 `breadcrumb_members`。

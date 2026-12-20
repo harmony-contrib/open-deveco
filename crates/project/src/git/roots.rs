@@ -1,7 +1,10 @@
 //! Explicit folders, containing worktrees and nested repositories.
 use super::*;
-use crate::scanner::files::{MAX_SCAN_DEPTH, should_skip_entry};
+use crate::scanner::files::should_skip_entry;
 use std::collections::BTreeSet;
+
+// Repository discovery is independent of the exhaustive project file inventory.
+const MAX_REPOSITORY_DEPTH: usize = 10;
 
 fn marker(path: &Path) -> bool {
     path.join(".git")
@@ -21,7 +24,7 @@ fn walk(
     if marker(dir) {
         candidates.insert(dir.to_owned());
     }
-    if level >= MAX_SCAN_DEPTH {
+    if level >= MAX_REPOSITORY_DEPTH {
         return;
     }
     let entries = match fs::read_dir(dir) {

@@ -2,6 +2,7 @@
 
 mod changes;
 mod detect;
+pub(crate) mod entries;
 pub(crate) mod files;
 pub(crate) mod obfuscation;
 mod outline;
@@ -21,10 +22,8 @@ use serde::Deserialize;
 pub use detect::detect_project;
 pub(crate) use detect::project_template_hint;
 pub(crate) use detect::validate_build_profile;
-pub use files::{
-    create_project_entry, delete_project_entry, list_project_files, read_project_file,
-    rename_project_file, write_project_file,
-};
+pub use entries::{create_project_entry, delete_project_entry, rename_project_file};
+pub use files::{list_project_files, read_project_file, write_project_file};
 pub use outline::extract_outline;
 pub use resources::{index_resources, resolve_resource};
 

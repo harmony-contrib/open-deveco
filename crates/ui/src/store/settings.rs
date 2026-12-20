@@ -451,6 +451,7 @@ fn persist_toolchain(close: bool) {
                 super::migration::inputs_changed();
             }
             if tools_changed {
+                super::tree_view::refresh_libraries();
                 native::prepare(false);
                 refresh_devices();
             }
@@ -474,6 +475,7 @@ pub(crate) fn sync_settings() {
 
 // SDK Manager may have installed new content under an unchanged root.
 pub(super) fn sync_sdk() {
+    super::tree_view::refresh_libraries();
     super::migration::inputs_changed();
     sync_windows(true);
 }
@@ -503,6 +505,7 @@ fn sync_windows(reload_sdk: bool) {
             s.toolchain = tools.clone();
         });
         if changed || reload_sdk {
+            super::tree_view::refresh_libraries();
             let services = app_services();
             services.device.configure_toolchain(&tools);
             services
