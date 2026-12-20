@@ -134,16 +134,19 @@ fn class_expansion_selects_a_real_instance_and_distinguishes_its_paths() -> Resu
 #[test]
 fn graph_search_uses_snapshot_ids_and_supports_case_matching() -> Result<(), String> {
     let mut app = harness();
+    app.wait_for("id:heap_view.graph")?;
     app.press("id:heap_view.graph")?;
     app.press("id:heap-object-0")?;
     assert!(!app.screen().matches("id:heap-object-2")?);
     app.type_text("id:heap-search", "@73")?;
     app.wait_for("id:heap-object-2")?;
     assert!(!app.screen().matches("id:heap-object-1")?);
+    app.press("Clear search")?;
     app.type_text("id:heap-search", "node")?;
     app.wait_for("id:heap-object-2")?;
     app.press("id:heap-case")?;
     assert!(!app.screen().matches("id:heap-object-2")?);
+    app.press("Clear search")?;
     app.type_text("id:heap-search", "Node")?;
     app.wait_for("id:heap-object-2")?;
     Ok(())

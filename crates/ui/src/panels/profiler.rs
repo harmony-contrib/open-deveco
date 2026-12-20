@@ -130,11 +130,11 @@ mod tests {
         app.press("id:profile_view.snapshot")?;
         app.wait_for("active=Heap")?;
         app.wait_for("id:profiler.pull")?;
-        app.press("内存")?;
+        app.press("id:panels.profiler_memory")?;
         app.wait_for("active=Memory")?;
-        app.press("帧分析")?;
+        app.press("id:panels.profiler_frame")?;
         app.wait_for("active=Frame")?;
-        app.press("应用启动")?;
+        app.press("id:panels.profiler_launch")?;
         app.wait_for("active=Launch")?;
         app.press("id:profiler.page.1")?;
         app.wait_for("active=Energy")?;
@@ -142,7 +142,7 @@ mod tests {
         app.wait_for("active=Network")?;
         app.wait_for("录制请求")?;
 
-        app.press("Trace")?;
+        app.press("id:panels.profiler_trace")?;
         app.wait_for("active=Trace")?;
         app.press("id:profiler.page.3")?;
         app.wait_for("active=Cpu")?;

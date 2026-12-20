@@ -275,7 +275,7 @@ mod tests {
         .unwrap();
         app.wait_for("5.00 mW")?;
         app.press("id:energy-next-alert")?;
-        app.wait_for("8100 ms")?;
+        app.wait_for("Background lock held too long · 8100 ms")?;
         app.press("id:energy-next")?;
         app.wait_for("5.00 mW")
     }
