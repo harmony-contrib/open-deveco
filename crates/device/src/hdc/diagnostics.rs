@@ -2,7 +2,8 @@
 //! broken executable must be distinguishable from an empty target list.
 use super::{execute, parse_list_targets, resolve_hdc};
 use open_deveco_core::{
-    CoreError, CoreResult, DeviceState, HdcCheck, HdcStep, HealthStatus, ToolchainSettings,
+    CoreError, CoreResult, DeviceInfo, DeviceState, HdcCheck, HdcStep, HealthStatus,
+    ToolchainSettings,
 };
 use std::{
     io::ErrorKind,
@@ -40,8 +41,9 @@ pub(crate) fn check(
     check.path = Some(path.clone());
     let args: &[&str] = match step {
         HdcStep::Executable => &["-v"],
-        HdcStep::Server => &["checkserver"],
-        HdcStep::Targets => &["list", "targets", "-v"],
+        // Do not start a missing server during a read-only check.
+        HdcStep::Server => &["-p", "checkserver"],
+        HdcStep::Targets => &["-p", "list", "targets", "-v"],
     };
     let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let output = execute(&path, &args, Duration::from_secs(8), Some(cancel));
@@ -104,33 +106,7 @@ pub(crate) fn check(
             {
                 HealthStatus::Failed
             } else if step == HdcStep::Targets {
-                // Diagnostics require verbose transport information. A banner
-                // on stdout is not a connected device.
-                let rows = stdout
-                    .lines()
-                    .filter(|line| {
-                        let mut cols = line.split_whitespace();
-                        let Some(id) = cols.next() else { return false };
-                        let Some(kind) = cols.next() else {
-                            return false;
-                        };
-                        !id.starts_with('[')
-                            && [
-                                "usb",
-                                "tcp",
-                                "ip",
-                                "uart",
-                                "wifi",
-                                "wi-fi",
-                                "bluetooth",
-                                "unknown",
-                            ]
-                            .contains(&kind.to_ascii_lowercase().as_str())
-                            && cols.next().is_some()
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                check.devices = parse_list_targets(&rows);
+                check.devices = verbose_targets(&stdout);
                 if check.devices.is_empty() {
                     if stdout.trim().is_empty() || lower.contains("[empty]") {
                         HealthStatus::Missing
@@ -142,19 +118,106 @@ pub(crate) fn check(
                 } else {
                     HealthStatus::Passed
                 }
-            } else if lower.is_empty() || !lower.contains(|c: char| c.is_ascii_digit()) {
-                HealthStatus::Failed
-            } else {
+            } else if version_reported(step, &lower) {
                 HealthStatus::Passed
+            } else {
+                HealthStatus::Failed
             };
         }
     }
     Ok(check)
 }
 
+// Some HDC releases return success even when the server cannot be reached.
+// A port number in an error message is not a version.
+fn version_reported(step: HdcStep, output: &str) -> bool {
+    fn version(text: &str) -> bool {
+        let text = text.trim();
+        let value = text.strip_prefix("ver:").unwrap_or(text).trim_start();
+        let Some((major, rest)) = value.split_once('.') else {
+            return false;
+        };
+        !major.is_empty()
+            && major.bytes().all(|b| b.is_ascii_digit())
+            && rest.starts_with(|c: char| c.is_ascii_digit())
+    }
+    match step {
+        HdcStep::Executable => output.lines().any(version),
+        HdcStep::Server => output
+            .split_once("server version:")
+            .is_some_and(|(_, server)| version(server)),
+        HdcStep::Targets => false,
+    }
+}
+
+fn verbose_targets(stdout: &str) -> Vec<DeviceInfo> {
+    // Diagnostics require verbose transport information. A banner
+    // on stdout is not a connected device.
+    let rows = stdout
+        .lines()
+        .filter(|line| {
+            let mut cols = line.split_whitespace();
+            let Some(id) = cols.next() else { return false };
+            let Some(kind) = cols.next() else {
+                return false;
+            };
+            (!id.starts_with('[') || id.parse::<std::net::SocketAddrV6>().is_ok())
+                && [
+                    "usb",
+                    "tcp",
+                    "ip",
+                    "uart",
+                    "wifi",
+                    "wi-fi",
+                    "bluetooth",
+                    "unknown",
+                ]
+                .contains(&kind.to_ascii_lowercase().as_str())
+                && cols.next().is_some()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    parse_list_targets(&rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_checks_require_a_reply_from_the_requested_component() {
+        assert!(version_reported(HdcStep::Executable, "ver: 3.2.0f"));
+        assert!(version_reported(
+            HdcStep::Server,
+            "client version:ver: 3.2.0f, server version:ver: 3.2.0f"
+        ));
+        assert!(version_reported(HdcStep::Server, "server version: 3.1.0"));
+        assert!(!version_reported(HdcStep::Server, "client version: 3.1.0"));
+        for step in [HdcStep::Executable, HdcStep::Server] {
+            assert!(!version_reported(step, "server startup error 8710"));
+            assert!(!version_reported(
+                step,
+                "server version: unavailable at 127.0.0.1"
+            ));
+        }
+    }
+
+    #[test]
+    fn verbose_targets_keep_ipv6_sockets_and_exclude_banner_lines() {
+        let tcp = "[::1]:5555 TCP Connected";
+        let targets = verbose_targets(tcp);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].id, "[::1]:5555");
+        assert_eq!(targets[0].state, DeviceState::Online);
+
+        let targets = verbose_targets(&format!(
+            "[Info] TCP listening\nserial USB Connected\n{tcp}\n[2001:db8::2]:8710 TCP Offline"
+        ));
+        assert_eq!(targets.len(), 3);
+        assert_eq!(targets[0].id, "serial");
+        assert_eq!(targets[1].id, "[::1]:5555");
+        assert_eq!(targets[2].state, DeviceState::Offline);
+    }
 
     #[test]
     fn explicit_path_failure_and_cancellation_are_not_reported_as_no_targets() {
@@ -186,8 +249,8 @@ mod tests {
             r#"#!/bin/sh
 case "$*" in
   "-v") echo 'Ver: 3.2.0f';;
-  "checkserver") echo '[Fail] Address already in use' >&2;;
-  "list targets -v") printf 'serial USB Connected\n192.0.2.1:8710 TCP Unauthorized\n';;
+  "-p checkserver") echo '[Fail] Address already in use' >&2;;
+  "-p list targets -v") printf 'serial USB Connected\n192.0.2.1:8710 TCP Unauthorized\n';;
   *) exit 1;;
 esac
 "#,

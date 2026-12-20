@@ -122,6 +122,16 @@ fn start(restart: bool) {
     });
 }
 
+fn targets_ready(checks: &[HdcCheck]) -> bool {
+    checks.len() == STEPS.len()
+        && checks.last().is_some_and(|check| {
+            matches!(
+                check.status,
+                HealthStatus::Passed | HealthStatus::Missing | HealthStatus::Incomplete
+            )
+        })
+}
+
 fn poll() {
     let Some(task) = state().with_untracked(|s| s.task.clone()) else {
         return;
@@ -135,24 +145,14 @@ fn poll() {
         match event {
             Event::Result(check) => state().update(|s| s.checks.push(check)),
             Event::Finished | Event::Failed => {
-                let ready = state().with_untracked(|s| s.checks.len() == STEPS.len());
+                let ready = !matches!(event, Event::Failed)
+                    && state().with_untracked(|s| targets_ready(&s.checks));
                 state().update(|s| {
                     s.task = None;
                     s.failed = matches!(event, Event::Failed);
-                    s.details |= s.failed || !ready;
+                    s.details |= !ready;
                 });
-                if ready
-                    && state().with_untracked(|s| {
-                        s.checks.last().is_some_and(|c| {
-                            matches!(
-                                c.status,
-                                HealthStatus::Passed
-                                    | HealthStatus::Missing
-                                    | HealthStatus::Incomplete
-                            )
-                        })
-                    })
-                {
+                if ready {
                     store::refresh_devices()
                 }
                 return;
@@ -531,6 +531,28 @@ mod tests {
         app.press("id:hdc-ok")?;
         app.wait_for_gone("id:hdc-ok", Duration::from_secs(1))?;
         Ok(())
+    }
+
+    #[test]
+    fn a_failed_target_query_opens_diagnostics_instead_of_an_empty_list() {
+        let mut checks = STEPS.map(|_| HdcCheck {
+            status: HealthStatus::Passed,
+            path: None,
+            detail: String::new(),
+            devices: Vec::new(),
+        });
+        assert!(!targets_ready(&checks[..2]));
+        for (status, ready) in [
+            (HealthStatus::Passed, true),
+            (HealthStatus::Incomplete, true),
+            (HealthStatus::Missing, true),
+            (HealthStatus::Unavailable, false),
+            (HealthStatus::TimedOut, false),
+            (HealthStatus::Failed, false),
+        ] {
+            checks[2].status = status;
+            assert_eq!(targets_ready(&checks), ready);
+        }
     }
 
     #[test]
