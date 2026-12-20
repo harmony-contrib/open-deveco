@@ -72,6 +72,9 @@ pub fn preview_state_label() -> SharedString {
 }
 
 pub fn trigger_sync() {
+    if crate::companion::needs_node() {
+        return;
+    }
     let services = app_services();
     let req = state().with(|s| configurations::request(s, BuildTask::Build));
     if build_busy() {
@@ -143,7 +146,10 @@ fn start_task(task: BuildTask, output: Option<BuildTarget>) {
 }
 
 pub(super) fn start_request(req: std::sync::Arc<BuildRequest>) {
-    if build_busy() || req.workspace_root != current_project_root() {
+    if build_busy()
+        || req.workspace_root != current_project_root()
+        || crate::companion::needs_node()
+    {
         return;
     }
     let services = app_services();

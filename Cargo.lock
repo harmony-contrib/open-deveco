@@ -8102,6 +8102,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "open-deveco-companion"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "open-deveco-core",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "ureq",
+]
+
+[[package]]
 name = "open-deveco-core"
 version = "0.1.0"
 dependencies = [
@@ -8148,6 +8164,7 @@ dependencies = [
  "open-deveco-ai",
  "open-deveco-build",
  "open-deveco-cj",
+ "open-deveco-companion",
  "open-deveco-core",
  "open-deveco-cpp",
  "open-deveco-dap",
@@ -8205,14 +8222,18 @@ dependencies = [
  "nsh-engine",
  "nsh-platform-harmonyos",
  "nsh-testing",
+ "open-deveco-ai",
+ "open-deveco-companion",
  "open-deveco-core",
  "open-deveco-log",
  "open-deveco-lsp",
+ "open-deveco-plugin",
  "open-deveco-preview",
  "open-deveco-project",
  "open-deveco-syntax",
  "open-deveco-ui",
  "tempfile",
+ "wat",
 ]
 
 [[package]]

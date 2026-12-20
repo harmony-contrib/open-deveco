@@ -126,6 +126,10 @@ fn target() -> Option<(String, String, Option<u32>)> {
     })
 }
 fn start() {
+    if crate::companion::supported() {
+        super::error(tr("companion.desktop")());
+        return;
+    }
     let Some((id, bundle, pid)) = target() else {
         return;
     };

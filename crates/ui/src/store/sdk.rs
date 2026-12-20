@@ -193,6 +193,9 @@ pub fn open_sdk_manager() {
 
 /// 扫描本地 SDK 根目录下的 API 版本与组件状态。
 pub fn refresh_sdk_installed() {
+    if crate::companion::supported() {
+        return;
+    }
     if sdk_busy() {
         return;
     }

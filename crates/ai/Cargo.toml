@@ -7,7 +7,9 @@ license.workspace = true
 [dependencies]
 open-deveco-core = { workspace = true, features = ["ide"] }
 ureq.workspace = true
-keyring.workspace = true
 sha2.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))'.dependencies]
+keyring.workspace = true

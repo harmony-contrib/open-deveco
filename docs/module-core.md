@@ -281,6 +281,10 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 `ProjectInfo.arkui_x` 记录可选的桥接目录、配置及 Android、iOS 子目录。普通工程使用 `None`。`LanguageId::Hml` 和 `LanguageId::Css` 供工程扫描、编辑器和语言服务共享。
 
+## 鸿蒙宿主与远程开发
+
+`BuildService::companion()` 可选返回 `CompanionService`，提供连接、断开、当前配对工程和本地终端能力。工程路径和会话凭据分别由宿主与客户端管理。 连接过程和适用范围见[远程开发节点](module-companion.md)。
+
 ## [MCP 服务端](module-mcp.md)
 
 `mcp::Service` 负责列出客户端和工具、启动单个工作区的服务。`mcp::Session` 在 IDE 和协议工作线程之间传递快照、一次性审批和调用摘要。服务端凭据不进入共享设置模型。

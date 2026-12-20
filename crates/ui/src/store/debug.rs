@@ -163,6 +163,9 @@ pub fn trigger_debug() {
 }
 
 pub(super) fn deploy(debug: bool) {
+    if crate::companion::needs_node() {
+        return;
+    }
     if super::arkui_x::running() {
         set_status_custom(nsh_core::t!("cross.stop_first"));
         return;

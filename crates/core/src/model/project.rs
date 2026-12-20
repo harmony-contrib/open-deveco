@@ -230,7 +230,7 @@ pub struct UnusedResource {
 }
 
 /// 文件结构大纲符号（用于左侧 Structure 面板）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OutlineSymbol {
     pub name: String,
     pub kind: String,

@@ -81,7 +81,7 @@ fn embedded_surface_opens_a_sandbox_project_and_uses_local_services() -> Result<
     assert!(!snapshot.nodes.is_empty());
     assert!(matches!(
         services.build.build(&project.root, BuildTarget::Hap, false),
-        Err(CoreError::NotImplemented(_))
+        Err(CoreError::ProcessFailed(_))
     ));
     assert!(matches!(
         services.sdk.scan_installed_versions(&sdk),
@@ -90,7 +90,11 @@ fn embedded_surface_opens_a_sandbox_project_and_uses_local_services() -> Result<
     assert!(services.device.list_devices().unwrap().is_empty());
     assert!(matches!(
         services.terminal.open_session(&project.root, None, 80, 24),
-        Err(CoreError::NotImplemented(_))
+        Err(CoreError::ProcessFailed(_))
+    ));
+    assert!(matches!(
+        services.dap.start_session(Default::default()),
+        Err(CoreError::ProcessFailed(_))
     ));
 
     let mut config = EngineConfig::new(Root::of::<Surface>());
@@ -107,9 +111,174 @@ fn embedded_surface_opens_a_sandbox_project_and_uses_local_services() -> Result<
     ui.press("id:folder-confirm")?;
     ui.wait_for("id:project-node:")?;
     ui.wait_for("Index.ets")?;
+    ui.press("终端")?;
+    ui.wait_for("id:companion-guide")?;
+    ui.press("id:companion-guide")?;
+    ui.wait_for("id:node-endpoint")?;
+    ui.type_text("id:node-endpoint", "http://example.invalid")?;
+    ui.type_text("id:node-key", "not-a-real-code")?;
+    ui.press("id:node-connect")?;
+    ui.wait_for("id:node-failed")?;
+    ui.press("取消")?;
+    ui.wait_for("id:companion-guide")?;
+    ui.press("终端")?;
+    ui.press("id:toolbar.project")?;
+    ui.press("远程开发节点")?;
+    ui.wait_for("id:node-key")?;
+    ui.press("取消")?;
     assert_eq!(
         services.project.list_recent_projects().unwrap()[0].root,
         project.root
     );
+    // All paths, including the process-global logger, belong to the same
+    // temporary ability profile throughout this host integration test.
+    sandboxed_assistant(&services, &files);
+    wasm_command_and_theme(&services, &project.root)?;
+    Ok(())
+}
+
+fn sandboxed_assistant(services: &AppServices, files: &Path) {
+    use open_deveco_core::ai::{AiRequest, AiSettings, Task};
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        sync::atomic::AtomicBool,
+        time::Duration,
+    };
+    let ai = services.ai.as_ref().expect("Sandboxed assistant");
+    assert!(ai.provider().is_err());
+    // Model the two supported client paths on loopback. Never send
+    // requests to an external model or consult a system keychain.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for reply in ["answer", "completion"] {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut header = String::new();
+            while !header.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut header).unwrap(), 0);
+            }
+            assert!(header.starts_with("POST /v1/chat/completions "));
+            let len = header
+                .to_lowercase()
+                .lines()
+                .find_map(|s| s.strip_prefix("content-length: "))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let mut bytes = vec![0; len];
+            reader.read_exact(&mut bytes).unwrap();
+            assert!(String::from_utf8(bytes).unwrap().contains("local-model"));
+            let body = format!(
+                "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{reply}\"}}}}]}}\n\ndata: [DONE]\n\n"
+            );
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+    });
+    let profile = AiSettings {
+        enabled: true,
+        endpoint,
+        model: "local-model".into(),
+        ..Default::default()
+    };
+    assert!(
+        ai.configure(
+            AiSettings {
+                mcp_command: "not-permitted".into(),
+                ..profile.clone()
+            },
+            String::new()
+        )
+        .is_err()
+    );
+    ai.configure(profile, "dummy-session-secret".into())
+        .unwrap();
+    let provider = ai.provider().unwrap();
+    for (task, expected) in [(Task::Ask, "answer"), (Task::Complete, "completion")] {
+        let request = AiRequest {
+            task,
+            prompt: "Example".into(),
+            ..Default::default()
+        };
+        let mut response = String::new();
+        provider
+            .stream(&request, &AtomicBool::new(false), &mut |delta| {
+                response.push_str(delta)
+            })
+            .unwrap();
+        assert_eq!(response, expected);
+    }
+    server.join().unwrap();
+    let profile = open_deveco_core::AppPaths::harmonyos(files)
+        .config_dir
+        .join("assistant.json");
+    assert!(
+        !std::fs::read_to_string(profile)
+            .unwrap()
+            .contains("dummy-session-secret")
+    );
+}
+
+fn wasm_command_and_theme(services: &AppServices, workspace: &Path) -> Result<(), String> {
+    use open_deveco_core::plugin::Request;
+    let package = tempfile::tempdir().unwrap();
+    std::fs::write(
+        package.path().join("extension.toml"),
+        r#"
+id = "sample"
+name = "Sandbox"
+version = "1.0.0"
+api_version = "1"
+schema_version = 1
+themes = ["theme.json"]
+component = "status.wasm"
+[[commands]]
+id = "sample.status"
+title = "Sandbox Status"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        package.path().join("theme.json"),
+        r##"{"name":"Aqua","id":"sample.aqua","colors":{"primary":"#105588"}}"##,
+    )
+    .unwrap();
+    // Canonical ABI for Ok({"message":"sandbox"}). The component has no
+    // imports, filesystem access or platform process dependencies.
+    let wasm=wat::parse_str(r#"(component
+        (core module $m
+            (memory (export "mem") 1)
+            (data (i32.const 0) "\00\00\00\00\10\00\00\00\15\00\00\00")
+            (data (i32.const 16) "{\22message\22:\22sandbox\22}")
+            (func (export "alloc") (param i32 i32 i32 i32) (result i32) i32.const 256)
+            (func (export "run") (param i32 i32) (result i32) i32.const 0))
+        (core instance $i (instantiate $m))
+        (func (export "invoke-v1") (param "request" string)
+            (result (result string (error string)))
+            (canon lift (core func $i "run") (memory (core memory $i "mem")) (realloc (core func $i "alloc")))))"#).unwrap();
+    std::fs::write(package.path().join("status.wasm"), wasm).unwrap();
+    let host = &services.plugins;
+    host.set_workspace(Some(workspace));
+    let id = host.install(package.path())?;
+    host.set_theme(Some("sample.aqua"))?;
+    let catalog = host.catalog();
+    assert_eq!(catalog.active_theme.as_deref(), Some("sample.aqua"));
+    assert_eq!(catalog.themes[0].colors["primary"], "#105588");
+    let invoke = || {
+        host.invoke(Request {
+            kind: "command".into(),
+            command: "sample.status".into(),
+            ..Default::default()
+        })
+    };
+    assert_eq!(invoke()?.message.as_deref(), Some("sandbox"));
+    assert!(services.plugin_tools.actions(workspace).is_empty());
+    host.set_enabled(&id, false)?;
+    assert!(host.catalog().active_theme.is_none());
+    assert!(invoke().is_err());
     Ok(())
 }

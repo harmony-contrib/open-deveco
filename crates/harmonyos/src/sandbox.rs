@@ -39,42 +39,6 @@ impl SdkService for Sandbox {
     }
 }
 
-impl BuildService for Sandbox {
-    fn name(&self) -> &'static str {
-        "harmonyos-unavailable-build"
-    }
-    fn sync_project(&self, _: &Path) -> CoreResult<()> {
-        Err(CoreError::NotImplemented("arkdown sync"))
-    }
-    fn build(&self, _: &Path, _: BuildTarget, _: bool) -> CoreResult<BuildArtifact> {
-        Err(CoreError::NotImplemented("arkdown build"))
-    }
-}
-
-impl DeviceService for Sandbox {
-    fn name(&self) -> &'static str {
-        "harmonyos-unavailable-device"
-    }
-    fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
-        Ok(Vec::new())
-    }
-    fn install_package(&self, _: &str, _: &Path) -> CoreResult<()> {
-        Err(CoreError::NotImplemented("hdc install"))
-    }
-}
-
-impl DapService for Sandbox {
-    fn name(&self) -> &'static str {
-        "harmonyos-unavailable-dap"
-    }
-    fn start_session(&self, _: DebugSessionConfig) -> CoreResult<DebugSessionHandle> {
-        Err(CoreError::NotImplemented("arkts-dap"))
-    }
-    fn stop_session(&self, _: &DebugSessionHandle) -> CoreResult<()> {
-        Ok(())
-    }
-}
-
 impl ProfilerService for Sandbox {
     fn name(&self) -> &'static str {
         "harmonyos-unavailable-profiler"
@@ -84,27 +48,6 @@ impl ProfilerService for Sandbox {
     }
     fn stop_capture(&self, _: &str) -> CoreResult<()> {
         Ok(())
-    }
-}
-
-impl TerminalService for Sandbox {
-    fn name(&self) -> &'static str {
-        "harmonyos-unavailable-terminal"
-    }
-    fn open_session(&self, _: &Path, _: Option<&Path>, _: u16, _: u16) -> CoreResult<u64> {
-        Err(CoreError::NotImplemented("terminal"))
-    }
-    fn write_input(&self, _: u64, _: &[u8]) -> CoreResult<()> {
-        Err(CoreError::NotImplemented("terminal"))
-    }
-    fn resize_session(&self, _: u64, _: u16, _: u16) -> CoreResult<()> {
-        Err(CoreError::NotImplemented("terminal"))
-    }
-    fn drain_output(&self, _: u64) -> CoreResult<Option<Vec<u8>>> {
-        Err(CoreError::NotImplemented("terminal"))
-    }
-    fn close_session(&self, _: u64) -> CoreResult<()> {
-        Err(CoreError::NotImplemented("terminal"))
     }
 }
 

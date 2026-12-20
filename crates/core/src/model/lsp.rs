@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::plugin::Catalog;
 
 /// 支持的语言类型标识。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum LanguageId {
     ArkTs,
     TypeScript,
@@ -80,7 +80,7 @@ pub struct LintRuleInfo {
 }
 
 /// 诊断严重级别。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DiagnosticSeverity {
     Error,
     Warning,
@@ -89,7 +89,7 @@ pub enum DiagnosticSeverity {
 }
 
 /// 跨模块传递的代码诊断 DTO。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Diagnostic {
     pub file: PathBuf,
     pub line: u32,
@@ -102,14 +102,18 @@ pub struct Diagnostic {
 }
 
 /// 编辑器文本位置（0-based 行/列）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct TextPosition {
     pub line: u32,
     pub column: u32,
 }
 
 /// 编辑器文本范围（0-based）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct TextRange {
     pub start: TextPosition,
     pub end: TextPosition,
@@ -136,13 +140,13 @@ pub struct StructureSymbol {
 }
 
 /// Uses LSP UTF-16 document positions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct DocumentHighlight {
     pub range: TextRange,
     pub kind: HighlightKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum HighlightKind {
     Text,
     Read,
@@ -150,14 +154,14 @@ pub enum HighlightKind {
 }
 
 /// The host navigates known lens actions and never executes a server-supplied command.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum LensAction {
     References(usize),
     Implementations(usize),
     Information(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct CodeLens {
     /// The original symbol location for lookups and navigation.
     pub range: TextRange,
@@ -169,7 +173,7 @@ pub struct CodeLens {
     pub targets: Option<Vec<TextRange>>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LinkedEditingRanges {
     pub ranges: Vec<TextRange>,
     pub word_pattern: Option<String>,
@@ -186,7 +190,9 @@ pub struct SaveActions {
 }
 
 /// 代码补全条目类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
 pub enum CompletionKind {
     Keyword,
     Function,
@@ -202,7 +208,7 @@ pub enum CompletionKind {
 }
 
 /// 跨模块传递的代码补全建议 DTO。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CompletionItem {
     pub label: String,
     pub kind: CompletionKind,
@@ -215,21 +221,21 @@ pub struct CompletionItem {
 }
 
 /// 跳转到定义位置链接 DTO。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LocationLink {
     pub file: PathBuf,
     pub range: TextRange,
 }
 
 /// 悬浮提示信息 DTO。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HoverInfo {
     pub contents: String,
     pub range: Option<TextRange>,
 }
 
 /// 单处文本替换（LSP `TextEdit` 语义，0-based 行列）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TextEdit {
     pub range: TextRange,
     pub new_text: String,
@@ -298,7 +304,7 @@ impl TextEdit {
 }
 
 /// 单个文件的编辑集合。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileEdit {
     pub file: PathBuf,
     pub edits: Vec<TextEdit>,
@@ -339,14 +345,14 @@ pub struct CodeAction {
 }
 
 /// 函数签名的单个参数说明。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ParameterInfo {
     pub label: String,
     pub documentation: Option<String>,
 }
 
 /// 单个函数签名描述。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SignatureInfo {
     pub label: String,
     pub documentation: Option<String>,
@@ -354,7 +360,7 @@ pub struct SignatureInfo {
 }
 
 /// 函数参数签名帮助 DTO（`textDocument/signatureHelp`）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SignatureHelp {
     pub signatures: Vec<SignatureInfo>,
     pub active_signature: u32,
@@ -362,7 +368,7 @@ pub struct SignatureHelp {
 }
 
 /// 内联提示（推断类型 / 参数名，`textDocument/inlayHint`）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InlayHint {
     pub position: TextPosition,
     pub label: String,
@@ -370,7 +376,7 @@ pub struct InlayHint {
 }
 
 /// 代码折叠范围（0-based 行号，`textDocument/foldingRange`）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FoldingRange {
     pub start_line: u32,
     pub end_line: u32,
@@ -378,7 +384,7 @@ pub struct FoldingRange {
 }
 
 /// 工作区符号（`workspace/symbol`）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorkspaceSymbol {
     pub name: String,
     pub kind: CompletionKind,

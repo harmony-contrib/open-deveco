@@ -609,6 +609,13 @@ fn runtime_toolchain_group(query: Signal<String>) -> impl IntoElement {
 }
 
 fn sdk_manager(query: Signal<String>) -> impl IntoElement {
+    if crate::companion::supported() {
+        return view().w_full().flex_col().p_3().child(
+            text(tr("companion.desktop"))
+                .text_size(px(13.))
+                .text_color(|| theme().muted_foreground),
+        );
+    }
     view()
         .w_full()
         .flex_col()

@@ -357,6 +357,10 @@ fn process_picker() -> impl IntoElement {
 }
 
 fn record() {
+    if crate::companion::supported() {
+        error(tr("companion.desktop")());
+        return;
+    }
     if let Some(id) = state().with_untracked(|s| s.target.as_ref().map(|t| t.device_id.clone())) {
         dispatch(Action::Stop(id));
         return;

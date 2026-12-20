@@ -4,8 +4,7 @@ mod sandbox;
 use std::{path::Path, sync::Arc};
 
 use open_deveco_core::{
-    AppServices, CoreError, CoreResult, LanguageId, LogRecordLevel, ProjectService,
-    plugin::{NoPlugins, NoTools},
+    AppServices, CoreError, CoreResult, LanguageId, LogRecordLevel, ProjectService, plugin::NoTools,
 };
 use open_deveco_log::{LogConfig, LogLevel, init_global_logger};
 use open_deveco_lsp::LspManager;
@@ -16,6 +15,15 @@ use sandbox::{Sandbox, Toolchain};
 
 /// Assemble the local IDE without a desktop SDK, command interpreter or device bridge.
 pub fn assemble_services(files: &Path) -> CoreResult<AppServices> {
+    assemble_with_terminal(files, None)
+}
+
+/// Only inject a PTY granted by the developer host. Ordinary ArkUI abilities
+/// use the paired terminal and never try to launch a system shell.
+pub fn assemble_with_terminal(
+    files: &Path,
+    terminal: Option<Arc<dyn open_deveco_core::TerminalService>>,
+) -> CoreResult<AppServices> {
     if !files.is_absolute() {
         return Err(CoreError::InvalidInput(
             "Ability filesDir must be absolute".into(),
@@ -42,22 +50,30 @@ pub fn assemble_services(files: &Path) -> CoreResult<AppServices> {
         ..Default::default()
     })?;
     let sandbox = Arc::new(Sandbox);
+    let assistant =
+        open_deveco_ai::Assistant::open_sandboxed(paths.config_dir.join("assistant.json"))?;
+    let plugins =
+        open_deveco_plugin::PluginHost::open(root.join("plugins")).map_err(CoreError::Internal)?;
+    let client = Arc::new(open_deveco_companion::Client::new(
+        Arc::new(LspManager::in_process()),
+        terminal,
+    ));
     Ok(AppServices {
-        ai: None,
-        plugins: Arc::new(NoPlugins),
+        ai: Some(Arc::new(assistant)),
+        plugins: Arc::new(plugins),
         plugin_tools: Arc::new(NoTools),
         syntax: Arc::new(SyntaxManager::default()),
-        lsp: Arc::new(LspManager::in_process()),
+        lsp: client.clone(),
         sdk: sandbox.clone(),
         project,
         preview: Arc::new(ArkPreviewService::in_process()),
         log,
-        build: sandbox.clone(),
-        device: sandbox.clone(),
-        terminal: sandbox.clone(),
+        build: client.clone(),
+        device: client.clone(),
+        terminal: client.clone(),
         tests: sandbox.clone(),
-        profiler: sandbox.clone(),
-        dap: sandbox,
+        profiler: sandbox,
+        dap: client,
         cj: Arc::new(Toolchain(LanguageId::Cangjie, "cj")),
         rs: Arc::new(Toolchain(LanguageId::Rust, "rs")),
         cpp: Arc::new(Toolchain(LanguageId::Cpp, "cpp")),

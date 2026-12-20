@@ -349,6 +349,20 @@ run_config:
   hot_start: "Watch for Changes"
   hot_tip: "Build patches for a Debug HAP. Stop in the Build panel."
 
+companion:
+  example: "http://127.0.0.1:8831"
+  title: "Remote Development Node"
+  guide: "Run open-deveco --companion on your computer. Enter the HTTPS address or the local address of an SSH tunnel, then the one-time pairing code."
+  trust: "Only pair trusted devices. This sends project files to the node and grants access to its shell, builds and connected devices. Check your project for secrets first."
+  code: "Pairing code"
+  endpoint: "Node address"
+  connect: "Connect and Sync"
+  connecting: "Pairing and syncing project…"
+  disconnect: "Disconnect"
+  failed: "Could not connect or sync. Check the tunnel, restart the node and use a new pairing code."
+  sandbox: "The HarmonyOS sandbox supports local editing and preview. Connect a development node to use a terminal, build or debug."
+  desktop: "Manage SDKs and run Hypium and Profiler on the desktop host. The paired node uses its own SDK."
+
 terminal:
   hdc: "HDC Shell"
   session_name: "Session name"

@@ -152,10 +152,10 @@ pub use model::{
 };
 #[cfg(feature = "ide")]
 pub use services::{
-    AppServices, BuildService, DapService, DebugServer, DeviceService, EmulatorService,
-    LanguageToolchainService, LogService, LspService, PreviewService, ProfilerService,
-    ProjectService, RemoteSigner, SdkService, SigningProvider, TerminalLaunch, TerminalService,
-    TerminalTarget, TestService,
+    AppServices, BuildService, CompanionService, DapService, DebugServer, DeviceService,
+    EmulatorService, LanguageToolchainService, LogService, LspService, PreviewService,
+    ProfilerService, ProjectService, RemoteSigner, SdkService, SigningProvider, TerminalLaunch,
+    TerminalService, TerminalTarget, TestService,
 };
 
 #[cfg(all(test, feature = "ide"))]

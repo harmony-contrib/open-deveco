@@ -162,3 +162,30 @@ fn failed_profile_write_preserves_previous_keys_and_disable_removes_them() {
     assert!(store.values.lock().unwrap().is_empty());
     assert_eq!(assistant.credential_state().api, CredentialStatus::Empty);
 }
+
+#[test]
+fn sandbox_ignores_imported_stdio_and_never_persists_session_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("assistant.json");
+    let mut profile = settings();
+    profile.mcp_endpoint.clear();
+    profile.mcp_command = std::env::current_exe()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    profile.mcp_args = vec!["--version".into()];
+    fs::write(&path, serde_json::to_vec(&profile).unwrap()).unwrap();
+    let assistant = Assistant::open_sandboxed(path.clone()).unwrap();
+    assert!(assistant.settings().mcp_command.is_empty());
+    assert!(assistant.settings().mcp_args.is_empty());
+    assert!(assistant.configure(profile, String::new()).is_err());
+    assistant
+        .configure(settings(), "session-secret".into())
+        .unwrap();
+    assert!(assistant.provider().is_ok());
+    assert!(
+        !fs::read_to_string(&path)
+            .unwrap()
+            .contains("session-secret")
+    );
+}

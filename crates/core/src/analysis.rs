@@ -2,7 +2,7 @@
 use crate::CertificateInfo;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BuildTaskTiming {
     pub module: String,
     pub task: String,

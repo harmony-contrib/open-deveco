@@ -47,7 +47,7 @@ def substitutions(version):
         "sdkVersions": '"compatibleSdkVersion": "6.1.0(23)", "targetSdkVersion": "6.1.0(23)",',
         "runtimeOS": "HarmonyOS",
         "extraModules": "",
-        "requestPermissions": "[]",
+        "requestPermissions": '[{"name":"ohos.permission.INTERNET"}]',
         "abilities": json.dumps([ability]),
         "moduleExtras": "",
         "startWindowBackground": "#F5F5F5",

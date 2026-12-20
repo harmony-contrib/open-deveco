@@ -208,7 +208,7 @@
    - [x] [#16](https://github.com/harmony-contrib/open-deveco/issues/16) [混合调试](docs/module-dap.md) 支持附加应用进程、管理端侧 LLDB 服务、在 ArkTS 与 Native（C/C++、Rust、仓颉）之间切换调试上下文。
    - [x] [#80](https://github.com/harmony-contrib/open-deveco/issues/80) 支持同线程混合帧、异步调用链、智能步入、数据断点、内存与转储查看、多设备运行和 [Hypium 测试扩展](docs/module-test.md)。
    - [x] [#21](https://github.com/harmony-contrib/open-deveco/issues/21) [CI](.github/workflows/ci.yml) 覆盖 Windows、Linux 和 Apple Silicon Mac 的编译、静态检查、工作区测试与桌面宿主自检。[发布工作流](.github/workflows/release.yml) 按版本标签打包并生成 SHA-256 清单。
-   - [#24](https://github.com/harmony-contrib/open-deveco/issues/24) [鸿蒙宿主](docs/module-harmonyos.md) 在 ArkUI 表面复用欢迎页与工作区，提供应用内代码分析、编辑和预览。设备桥接、终端与远程构建另行接入。
+   - [#24](https://github.com/harmony-contrib/open-deveco/issues/24) [鸿蒙宿主](docs/module-harmonyos.md) 在 ArkUI 表面复用欢迎页与工作区，提供应用内代码分析、编辑和预览。支持沙箱 AI 和 Wasm 插件，通过[远程开发节点](docs/module-companion.md)接入终端、设备桥接、语言服务、远程构建与调试 [#166](https://github.com/harmony-contrib/open-deveco/issues/166)。
 
 ---
 

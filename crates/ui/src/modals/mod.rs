@@ -2,6 +2,7 @@
 
 pub(crate) fn is_open() -> bool {
     crate::projects::asking()
+        || crate::companion::visible()
         || crate::welcome::samples::visible()
         || crate::welcome::recent::editing()
         || crate::store::dialog_open()
