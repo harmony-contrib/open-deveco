@@ -526,6 +526,7 @@ fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
             move || session.with(|s| s.cancelling),
             move || {
                 crate::controls::modal_backdrop(
+                    tr("vcs.discard_prompt"),
                     crate::controls::modal_shell(430.)
                         .child(text(tr("vcs.discard_prompt")).text_color(|| theme().foreground))
                         .child(
@@ -599,6 +600,7 @@ pub(crate) fn conflicts() -> AnyElement {
         );
     }
     crate::controls::modal_backdrop(
+        tr("vcs.conflict_list"),
         crate::controls::modal_shell(680.)
             .child(
                 text(tr("vcs.conflict_list"))

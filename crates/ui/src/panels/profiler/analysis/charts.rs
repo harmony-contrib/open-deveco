@@ -1,11 +1,13 @@
 //! NSH plot primitives and transient view state. The backend supplies all
 //! sampling, timing, dominance and cost calculations.
 use crate::{
-    controls::{context_menu_action, scope_chip, secondary_button, text_field, with_context_menu},
+    controls::{
+        button, context_menu_action, scope_chip, secondary_button, text_field, with_context_menu,
+    },
     i18n::{tr, tr_string},
     store,
 };
-use nsh_base::{button, theme, tooltip};
+use nsh_base::{theme, tooltip};
 use nsh_core::{KeyEvent, MouseButton, MouseEvent, PressEvent, WheelEvent, prelude::*};
 use open_deveco_core::{
     FlameNode, HeapSnapshotReport, LaunchStage, ProfilePoint, ProfileReport,
@@ -244,7 +246,7 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
                             })
                         })
                         .text_size(px(11.))
-                        .text_color(|| theme().primary),
+                        .text_color(crate::theme::link),
                     )
                     .child(
                         secondary_button(tr("panels.profiler_clear_window"), clear_brush)
@@ -427,8 +429,14 @@ fn flame(
         let matched = !q.is_empty() && n.symbol.to_lowercase().contains(&q);
         let is_active = active == Some(i);
         let shade = (i + depth * 3) % 13;
+        let show_symbol = w > 18.;
         let block_btn = view()
+            .test_id(&format!("profile-flame-{i}"))
             .role(AccessibilityRole::Button)
+            .accessible(true)
+            .label(label.clone())
+            .focusable(show_symbol)
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
             .absolute()
             .left(px(left))
             .top(px((levels - depth - 1) as f32 * 20.))
@@ -448,7 +456,7 @@ fn flame(
                     zoom_subtree(i, &label);
                 }
             })
-            .when(w > 18., |v| {
+            .when(show_symbol, |v| {
                 v.child(
                     text(n.symbol.clone())
                         .truncate()
@@ -524,6 +532,8 @@ fn flame(
         view()
             .w_full()
             .focusable(true)
+            .label(tr("panels.profiler_flame"))
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
             .on_key_down(move |e: &KeyEvent| {
                 let current = options().with_untracked(|s| s.active_node);
                 match e.key.as_str() {
@@ -622,11 +632,16 @@ impl<'a> Rows<'a> {
                 "▾"
             };
             line = line.child(
-                button().w(px(17.)).on_press(move || toggle(id)).child(
-                    text(mark)
-                        .text_size(px(12.))
-                        .text_color(|| theme().muted_foreground),
-                ),
+                button()
+                    .w(px(17.))
+                    .accessibility_label(crate::controls::disclosure_label(title.clone()))
+                    .expanded(Some(!self.s.expanded.contains(&id)))
+                    .on_press(move || toggle(id))
+                    .child(
+                        text(mark)
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground),
+                    ),
             );
         }
         self.add(
@@ -897,6 +912,7 @@ fn timeline_and_lanes(
                         if in_window { base } else { base.opacity(0.28) }
                     })
                     .hover(|s| s.bg(|| theme().foreground))
+                    .accessibility_label(SharedString::from(tip.clone()))
                     .tooltip(tooltip().child(text(tip.clone())))
                     .on_press(move || select(&tip)),
             );
@@ -1021,6 +1037,7 @@ fn timeline_and_lanes(
                                             theme().ring
                                         }
                                     })
+                                    .accessibility_label(SharedString::from(label.clone()))
                                     .tooltip(tooltip().child(text(label.clone())))
                                     .on_press(move || select(&label)),
                             ),
@@ -1115,6 +1132,57 @@ mod tests {
         app.press("▸ renderPage")?;
         app.wait_for("▾ renderPage")?;
         Ok(())
+    }
+
+    #[component]
+    fn NarrowFrame() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let report = ProfileReport {
+            flame_roots: vec![0],
+            flame_nodes: vec![
+                FlameNode {
+                    symbol: "outer".into(),
+                    total_ms: 20.,
+                    children: vec![1],
+                    ..Default::default()
+                },
+                FlameNode {
+                    symbol: "inner".into(),
+                    total_ms: 1.,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let done = signal(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(flame(Arc::new(report), 240., "", None, None))
+            .child(secondary_button("After", move || done.set(true)))
+            .child(when(move || done.get(), || text("Reached")))
+    }
+
+    #[test]
+    fn narrow_frames_are_named_but_skipped_during_tab_traversal() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<NarrowFrame>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:profile-flame-1")?;
+        let bar = app
+            .screen()
+            .accessibility(Some("id:profile-flame-1"))?
+            .unwrap();
+        assert_eq!(bar.role, Some(AccessibilityRole::Button));
+        assert!(bar.name.contains("inner"));
+        // Canvas, wide frame, then the button after the chart.
+        for _ in 0..3 {
+            app.press_key("tab")?;
+        }
+        app.press_key("return")?;
+        app.wait_for("Reached")
     }
 
     #[test]

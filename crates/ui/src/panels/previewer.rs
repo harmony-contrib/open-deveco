@@ -3,13 +3,14 @@ mod console;
 mod profiles;
 use super::error_banner;
 use crate::controls::{
-    config_menu, icon_button, icon_menu, lucide_icon, menu_action, text_field, version_badge,
+    button, config_menu, icon_button, icon_menu, lucide_icon, menu_action, text_field,
+    version_badge,
 };
 use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::services::app_services;
 use crate::store;
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use nsh_core::{KeyEvent, LineHeight, TouchEvent, TouchPhase, WheelEvent, element::ImageSrc};
 use open_deveco_core::{

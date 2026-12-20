@@ -258,6 +258,7 @@ impl<Page: Clone + Default + 'static> Tool<Page> {
         };
         let disabled = move || folder && Self::state().with(|s| !browser::valid_name(&s.name));
         modal_backdrop(
+            tr(key),
             modal_shell(440.)
                 .child(
                     text(tr(key))

@@ -23,6 +23,8 @@ pub(in crate::plugins::vcs) fn review(
     request: &Request,
     draft: &Draft,
     task: Option<&open_deveco_core::TaskContext>,
+    source_error: String,
+    expired: String,
 ) -> Result<(Response, Vec<String>), String> {
     let call = |req: &Request| {
         match task {
@@ -44,7 +46,7 @@ pub(in crate::plugins::vcs) fn review(
         ..request.clone()
     })?
     else {
-        return Err("Unexpected Git sources".into());
+        return Err(source_error);
     };
     let mut warnings = Vec::new();
     let mut after = before.clone();
@@ -72,7 +74,7 @@ pub(in crate::plugins::vcs) fn review(
         }
     }
     if plan != call(request)? {
-        return Err("Git commit preview expired".into());
+        return Err(expired);
     }
     if before != after {
         let updated = call(&Request {

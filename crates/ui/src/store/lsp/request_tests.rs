@@ -265,6 +265,7 @@ mod refactoring {
         ui.wait_for("The files or plugins changed. Preview again.")?;
         ui.wait_for("Buffers first first")?;
         ui.press("Cancel")?;
+        ui.wait_for_gone("Apply changes", Duration::from_secs(1))?;
         ui.press("Change source")?;
         ui.wait_for("Buffers edited first")?;
         ui.press("Refactor")?;

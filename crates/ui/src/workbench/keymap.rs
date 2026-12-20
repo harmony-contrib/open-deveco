@@ -2,10 +2,10 @@
 //! bindings never disagree with what the next launch will load.
 use super::*;
 use crate::{
-    controls::{item_background, primary_button, secondary_button, text_field},
+    controls::{button, item_background, primary_button, secondary_button, text_field},
     i18n::{tr, tr_string},
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::keymap::Key;
 
 fn settings() -> KeymapSettings {

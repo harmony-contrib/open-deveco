@@ -139,7 +139,7 @@ pub(super) fn tool_tab(
     selected: impl Fn() -> bool + Copy + 'static,
     action: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    nsh_base::button()
+    crate::controls::button()
         .selected(selected)
         .on_press(action)
         .h(px(32.))

@@ -5,7 +5,7 @@ mod git;
 use std::{path::PathBuf, rc::Rc, sync::LazyLock, time::Duration};
 
 use nsh_base::{
-    ColorChannel, ColorPickerEvent, PopoverEvent, button, color_area, color_field, color_picker,
+    ColorChannel, ColorPickerEvent, PopoverEvent, color_area, color_field, color_picker,
     color_slider,
     editor::{Editor, EditorApi, EditorEdit, EditorFoldRange, EditorPosition, EditorRange},
     theme,
@@ -15,7 +15,7 @@ use open_deveco_core::{FoldingRange, MediaKind, ResourceEntry};
 use regex::Regex;
 
 use crate::{
-    controls::{hint_tooltip, lucide_icon, popup, primary_button, secondary_button},
+    controls::{button, hint_tooltip, lucide_icon, popup, primary_button, secondary_button},
     i18n::tr,
     icons::Lucide,
     services::app_services,
@@ -243,6 +243,7 @@ fn picker(mark: Mark, split: bool, handle: Handle, value: Hsla) -> impl IntoElem
                 .size(px(16.))
                 .items_center()
                 .justify_center()
+                .accessibility_label(SharedString::from(mark.text.clone()))
                 .tooltip(hint_tooltip(SharedString::from(mark.text)))
                 .child(chip(value)),
         )
@@ -301,6 +302,7 @@ fn icon(mark: Mark, split: bool, handle: Handle) -> AnyElement {
             .size(px(16.))
             .items_center()
             .justify_center()
+            .accessibility_label(SharedString::from(mark.text.clone()))
             .tooltip(hint_tooltip(SharedString::from(mark.text)))
             .on_press(move || {
                 store::focus_group(split);
@@ -492,6 +494,7 @@ pub(crate) fn overlay(split: bool, handle: Handle, focused: Signal<bool>) -> imp
             }
             button()
                 .test_id("editor-lightbulb")
+                .accessibility_label(tr("modals.code_actions_title"))
                 .absolute()
                 .left(px(17.))
                 .top(visible.caret + visible.row / 2. - px(8.))
@@ -500,12 +503,15 @@ pub(crate) fn overlay(split: bool, handle: Handle, focused: Signal<bool>) -> imp
                 .items_center()
                 .justify_center()
                 .tooltip(hint_tooltip(tr("modals.code_actions_title")))
+                .bg(|| theme().popover)
                 .hover(|s| s.bg(|| theme().accent))
                 .on_press(move || {
                     store::focus_group(split);
                     store::request_code_actions(range);
                 })
-                .child(lucide_icon(Lucide::Lightbulb, 15., || color(rgb(0xd99618))))
+                .child(lucide_icon(Lucide::Lightbulb, 15., || {
+                    color(crate::theme::warning())
+                }))
                 .into_element()
         }))
         .child(dynamic(move || {

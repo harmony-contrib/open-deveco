@@ -38,6 +38,7 @@ pub(super) fn load(state: Log, append: bool, finish: impl FnOnce(Result<Page, St
     let project = app_services().project;
     let roots = store::git::roots().repos;
     let active = state.root.clone();
+    let log_error = nsh_core::t!("failures.git_log");
     background_task(
         move |_| {
             let mut queues = Vec::new();
@@ -69,7 +70,7 @@ pub(super) fn load(state: Log, append: bool, finish: impl FnOnce(Result<Page, St
                 );
                 let (rows, more) = match response {
                     Ok(Response::Graph { rows, more }) => (rows, more),
-                    Ok(_) => return Err("Unexpected Git log result".into()),
+                    Ok(_) => return Err(log_error),
                     Err(e) => {
                         // One inaccessible worktree must not hide the other logs.
                         errors.push(format!("{} · {e}", root.display()));

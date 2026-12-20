@@ -3,7 +3,7 @@ mod inspect;
 use super::console;
 use crate::{
     controls::{
-        command_button, icon_button, icon_menu, lucide_icon, menu_action, popup_menu,
+        button, command_button, icon_button, icon_menu, lucide_icon, menu_action, popup_menu,
         secondary_button, text_field, with_context_menu,
     },
     i18n::{tr, tr_string},
@@ -11,7 +11,7 @@ use crate::{
     store,
     windows::breakpoints,
 };
-use nsh_base::{button, h_resizable, resizable_panel, theme};
+use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::{LineHeight, prelude::*};
 use open_deveco_core::{DebugSessionStatus as Status, DebugVariable};
 use std::{
@@ -498,8 +498,10 @@ fn frames() -> impl IntoElement {
         })))
 }
 
-fn disclosure(open: Signal<bool>, toggle: impl Fn() + 'static) -> impl IntoElement {
+fn disclosure(name: &str, open: Signal<bool>, toggle: impl Fn() + 'static) -> impl IntoElement {
     button()
+        .accessibility_label(crate::controls::disclosure_label(name.to_owned()))
+        .expanded(move || Some(open.get()))
         .on_press(toggle)
         .w(px(16.))
         .h(px(20.))
@@ -652,7 +654,7 @@ fn variable(
             _ => {}
         });
     if child > 0 {
-        line = line.child(disclosure(open, toggle));
+        line = line.child(disclosure(&var.name, open, toggle));
     } else {
         line = line.child(view().w(px(16.)));
     }
@@ -698,7 +700,7 @@ fn variable(
             .min_w(px(0.))
             .truncate()
             .text_size(px(12.))
-            .text_color(|| theme().primary),
+            .text_color(crate::theme::link),
         );
     let copy_name = name.clone();
     let copy = menu_action(tr("debugger.copy_json"), move || {
@@ -862,7 +864,7 @@ fn variables() -> impl IntoElement {
                         row()
                             .rounded(px(4.))
                             .hover(|v| v.bg(|| theme().accent))
-                            .child(disclosure(open, toggle))
+                            .child(disclosure(&scope.name, open, toggle))
                             .child(
                                 button()
                                     .flex_1()

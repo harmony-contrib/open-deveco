@@ -1,9 +1,9 @@
 //! Caret queries are independent of document lenses. Each editor owns a
 //! debounced lane and only the current snapshot may change its decorations.
 use super::{requests::Query, *};
+use crate::controls::button;
 use crate::plugins::EditorTarget;
 use nsh_base::{
-    button,
     editor::{
         EditorBlock, EditorDecoration, EditorOverviewRulerLane, EditorOverviewRulerMark,
         EditorPosition, EditorRange,

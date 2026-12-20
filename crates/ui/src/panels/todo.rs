@@ -1,14 +1,14 @@
 //! TODO tool window: configurable literal/regex markers grouped by file,
 //! supporting filtering, jump-to-location and incremental single-file refresh.
 use crate::{
-    controls::{icon_button, option_checkbox, secondary_button, text_field},
+    controls::{button, icon_button, option_checkbox, secondary_button, text_field},
     i18n::{tr, tr_string},
     icons::Lucide,
     plugins::background_task,
     services::app_services,
     store,
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::{TodoMatch, TodoPattern};
 use std::{collections::BTreeMap, path::PathBuf};

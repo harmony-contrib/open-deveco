@@ -269,7 +269,10 @@ fn transfer(root: &Path, entries: &[(PathBuf, PathBuf)], copy: bool) -> CoreResu
         s.chosen.clear();
         s.anchor = None;
     });
-    super::project::refresh_workspace_tree_inner("[fs] Transferred project entries");
+    super::project::refresh_workspace_tree_inner(&format!(
+        "[fs] {}",
+        nsh_core::t!("activity.transferred")
+    ));
     if let Some((_, dest)) = entries.first()
         && let Some(index) = super::project::search_file_index(&root.join(dest))
     {

@@ -5,15 +5,15 @@ mod requests;
 use super::error_banner;
 use crate::{
     controls::{
-        config_menu, icon_button, lucide_icon, menu_action, primary_icon_button, scope_chip,
-        secondary_icon_button, text_field, version_badge,
+        button, config_menu, icon_button, lucide_icon, menu_action, primary_icon_button,
+        scope_chip, secondary_icon_button, text_field, version_badge,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
     services::app_services,
     store,
 };
-use nsh_base::{button, resizable_panel, resizable_panel_group, theme};
+use nsh_base::{resizable_panel, resizable_panel_group, theme};
 use nsh_core::{
     file_dialog::{FileFilter, OpenDialog},
     geometry::Axis,
@@ -81,6 +81,7 @@ fn collect(
     profiler: &dyn ProfilerService,
     action: Action,
     previous: Option<Arc<ProfileReport>>,
+    no_data: String,
 ) -> CoreResult<ResultView> {
     let mut report = match action {
         Action::Import(path) => profiler.import_profile(&path)?,
@@ -103,7 +104,7 @@ fn collect(
             profiler.stop_capture(&id)?;
             profiler
                 .latest_report()
-                .ok_or_else(|| open_deveco_core::CoreError::Internal("No profile data".into()))?
+                .ok_or(open_deveco_core::CoreError::Internal(no_data))?
         }
     };
     if let Some(old) = previous.as_ref().and_then(|r| r.heap.as_ref())
@@ -122,6 +123,7 @@ fn dispatch(action: Action) {
     let tools = store::current_toolchain();
     let process = state().with_untracked(|s| s.selected.clone());
     let stale = nsh_core::t!("attach.stale");
+    let no_data = nsh_core::t!("failures.profile");
     let previous = state().with_untracked(|s| s.previous_heap.clone());
     state().update(|s| {
         s.busy = true;
@@ -143,7 +145,8 @@ fn dispatch(action: Action) {
                     return Err(stale);
                 }
             }
-            collect(services.profiler.as_ref(), action, previous).map_err(|e| e.to_string())
+            collect(services.profiler.as_ref(), action, previous, no_data)
+                .map_err(|e| e.to_string())
         },
         |outcome| {
             if outcome.is_ok() {

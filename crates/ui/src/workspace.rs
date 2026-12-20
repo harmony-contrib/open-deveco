@@ -121,7 +121,7 @@ pub(crate) fn hover_tooltip_popup() -> impl IntoElement {
     use nsh_base::text_view::{Image, Parser, TextView, TextViewImageContext};
 
     fn action(key: &'static str, on_press: fn()) -> impl IntoElement {
-        nsh_base::button()
+        crate::controls::button()
             .on_press(on_press)
             .h(px(24.))
             .px_1p5()
@@ -540,9 +540,11 @@ fn toolbar_pill_trigger(
     leading: impl IntoElement,
     label: impl IntoReactive<SharedString>,
 ) -> View {
+    let label = label.into_reactive();
     view()
         .test_id(id)
         .accessible(true)
+        .label(label.clone())
         .focusable(true)
         .cursor_pointer()
         .h(px(28.))
@@ -562,6 +564,7 @@ fn toolbar_pill_trigger(
         .child(leading)
         .child(
             text(label)
+                .test_id(&format!("{id}.label"))
                 .min_w(px(0.))
                 .flex_shrink(1.)
                 .truncate()
@@ -581,7 +584,9 @@ fn inline_mini_button(
     disabled: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
+    let tip = tip.into_reactive();
     nsh_base::button()
+        .accessibility_label(tip.clone().map(Some))
         .on_press(on_press)
         .disabled(disabled)
         .w(px(22.))
@@ -1208,7 +1213,7 @@ fn module_config_menu() -> impl IntoElement {
                                     .bg(move || item_background(active, false))
                                     .hover(move |s| s.bg(move || item_background(active, true)))
                                     .child(
-                                        nsh_base::button()
+                                        crate::controls::button()
                                             .flex_1()
                                             .min_w(px(0.))
                                             .h_full()
@@ -1446,7 +1451,7 @@ fn status_items() -> impl IntoElement {
                         .text_color(|| theme().muted_foreground)
                 }))
                 .child(
-                    nsh_base::button()
+                    crate::controls::button()
                         .accessibility_label(tr("tabs.problems"))
                         .on_press(|| store::select_bottom_stripe_tab(BottomTab::Problems))
                         .h(px(18.0))
@@ -1519,7 +1524,7 @@ fn status_items() -> impl IntoElement {
                 .child(when(
                     move || store::sdk_notice().is_some(),
                     || {
-                        nsh_base::button()
+                        crate::controls::button()
                             .on_press(store::open_sdk_manager)
                             .h(px(18.0))
                             .px_1p5()

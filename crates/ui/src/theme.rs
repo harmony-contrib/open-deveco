@@ -1,9 +1,10 @@
 //! Adaptive IDE surfaces, editor scheme and Ghostty palette.
 mod controls;
 pub(crate) mod display;
+pub(crate) mod interface;
 mod palette;
 mod preferences;
-pub(crate) use controls::{combo, selector};
+pub(crate) use controls::{combo, preference, selector};
 #[cfg(test)]
 use nsh_base::theme_overrides;
 use nsh_core::prelude::*;
@@ -20,6 +21,42 @@ pub(crate) fn success() -> AdaptiveColor {
 }
 pub(crate) fn warning() -> AdaptiveColor {
     role("warning")
+}
+pub(crate) fn link() -> AdaptiveColor {
+    role("link-foreground")
+}
+
+pub(crate) const GIT_LANES: [&str; 6] = [
+    "link-foreground",
+    "icon-success",
+    "icon-warning",
+    "icon-data",
+    "destructive",
+    "icon-code",
+];
+
+/// Keep the label fully opaque when hovering or pressing a filled button.
+pub(crate) fn action_fill(
+    background: AdaptiveColor,
+    foreground: AdaptiveColor,
+    amount: f32,
+) -> AdaptiveColor {
+    let shade = |bg: Hsla, fg: Hsla| {
+        if bg.luminance() > fg.luminance() {
+            bg.lighten(amount)
+        } else {
+            bg.darken(amount)
+        }
+    };
+    AdaptiveColor::new(
+        shade(background.light, foreground.light),
+        shade(background.dark, foreground.dark),
+    )
+}
+
+const MODAL_OPACITY: f32 = 0.34;
+pub(crate) fn modal_overlay() -> AdaptiveColor {
+    role("modal-overlay").opacity(MODAL_OPACITY)
 }
 
 #[cfg(test)]

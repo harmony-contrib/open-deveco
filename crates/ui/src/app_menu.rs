@@ -53,7 +53,7 @@ fn action_if(enabled: bool, key: &'static str, run: impl Fn() + 'static) -> Item
     with_shortcut(command(tr_string(key)(), enabled, run), key)
 }
 
-fn editor_command(id: &'static str) -> Item {
+fn registered_action(id: &'static str) -> Item {
     let action = crate::workbench::action(id);
     action_if((action.enabled)(), id, action.run)
 }
@@ -165,7 +165,7 @@ fn file(workspace: bool, document: bool) -> Item {
                 "editor.close_tab",
                 store::close_active_tab,
             ),
-            editor_command("editor.reopen_tab"),
+            registered_action("editor.reopen_tab"),
             action("menu.back_welcome", store::back_to_welcome),
         ]);
     }
@@ -186,14 +186,14 @@ fn edit(workspace: bool) -> Item {
     if workspace {
         items.extend([
             Item::separator(),
-            editor_command("editing.expand"),
-            editor_command("editing.shrink"),
-            editor_command("navigation.next_match"),
+            registered_action("editing.expand"),
+            registered_action("editing.shrink"),
+            registered_action("navigation.next_match"),
             Item::separator(),
-            editor_command("editing.join"),
-            editor_command("editing.duplicate"),
-            editor_command("editing.duplicate_up"),
-            editor_command("editing.delete"),
+            registered_action("editing.join"),
+            registered_action("editing.duplicate"),
+            registered_action("editing.duplicate_up"),
+            registered_action("editing.delete"),
             Item::separator(),
             action("lookup.find", || crate::editor::find::open(false)),
             action("lookup.replace", || crate::editor::find::open(true)),
@@ -202,6 +202,24 @@ fn edit(workspace: bool) -> Item {
         ]);
     }
     menu("menu.edit", items)
+}
+
+fn zoom_menu() -> Item {
+    use crate::theme::display;
+    let mut items = vec![
+        registered_action("appearance.zoom_in"),
+        registered_action("appearance.zoom_out"),
+        registered_action("appearance.zoom_reset"),
+        Item::separator(),
+    ];
+    let current = display::zoom();
+    items.extend(display::ZOOM_LEVELS.map(|percent| {
+        command(format!("{percent}%"), percent != current, move || {
+            display::set_zoom(percent)
+        })
+        .checked(percent == current)
+    }));
+    menu("customize.zoom", items)
 }
 
 fn view_menu() -> Item {
@@ -294,6 +312,9 @@ fn view_menu() -> Item {
                     toggle_distraction_free,
                 ),
                 Item::role(Role::ToggleFullScreen),
+                zoom_menu(),
+                registered_action("appearance.ui_font"),
+                Item::separator(),
                 menu("navigation.bar", positions),
             ],
         ),
@@ -302,10 +323,11 @@ fn view_menu() -> Item {
         entries.push(menu(
             "menu.active_editor",
             [
-                editor_command("editor.soft_wrap").checked(store::presentation_controls().wrapped),
-                editor_command("editor.increase_font_size"),
-                editor_command("editor.decrease_font_size"),
-                editor_command("editor.reset_font_size"),
+                registered_action("editor.soft_wrap")
+                    .checked(store::presentation_controls().wrapped),
+                registered_action("editor.increase_font_size"),
+                registered_action("editor.decrease_font_size"),
+                registered_action("editor.reset_font_size"),
             ],
         ));
     }
@@ -519,7 +541,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
         menu(
             "menu.navigate",
             [
-                editor_command("navigation.bar"),
+                registered_action("navigation.bar"),
                 action_if(
                     store::navigation::can_back(),
                     "navigation.back",
@@ -531,8 +553,8 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                     store::navigation::forward,
                 ),
                 action_if(document, "navigation.goto", crate::editor::navigation::open),
-                editor_command("navigation.next_error"),
-                editor_command("navigation.previous_error"),
+                registered_action("navigation.next_error"),
+                registered_action("navigation.previous_error"),
                 action_if(store::cpp::is_cpp(), "cpp.switch", store::cpp::switch),
                 action_if(store::cpp::is_cpp(), "cpp.import", store::cpp::hierarchy),
                 action_if(
@@ -573,11 +595,11 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
         menu(
             "menu.code",
             [
-                editor_command("editing.complete"),
-                editor_command("editing.line_comment"),
-                editor_command("editing.block_comment"),
-                editor_command("editing.move_down"),
-                editor_command("editing.move_up"),
+                registered_action("editing.complete"),
+                registered_action("editing.line_comment"),
+                registered_action("editing.block_comment"),
+                registered_action("editing.move_down"),
+                registered_action("editing.move_up"),
                 Item::separator(),
                 menu(
                     "inspection.linter",
@@ -860,6 +882,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 store::log_level(),
                 store::breadcrumbs::position(),
                 store::breadcrumbs::members(),
+                crate::theme::display::zoom(),
                 distraction_free(),
                 store::can_undo_plugin_workspace_edit(),
                 store::can_redo_plugin_workspace_edit(),

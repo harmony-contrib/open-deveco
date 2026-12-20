@@ -1,3 +1,4 @@
+use crate::theme::role;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
@@ -87,28 +88,32 @@ pub(super) fn preview(tile: Tile, large: bool) -> impl IntoElement {
         .flex_col()
         .overflow_hidden()
         .rounded(px(4.))
-        .bg(|| rgb(0xffffff))
+        .style_when(
+            move || large,
+            |s| s.border_1().border_color(|| role("preview-frame")),
+        )
+        .bg(|| role("preview-surface"))
         .child((!large).then(|| {
             view()
                 .w_full()
                 .h(px(20.))
                 .px_2()
                 .justify_center()
-                .bg(|| rgb(0x6289ef))
-                .child(view().w(px(32.)).h(px(5.)).bg(|| rgb(0xffffff)))
+                .bg(|| role("preview-button"))
+                .child(view().w(px(32.)).h(px(5.)).bg(|| role("preview-on-button")))
         }))
         .child(if tile == Tile::Empty {
             body.child(large.then(|| {
                 text("Hello World")
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(19.))
-                    .text_color(|| rgb(0x202124))
+                    .text_color(|| role("preview-content"))
             }))
         } else {
             body.child(lucide_icon(
                 tile.icon(),
                 if large { 54. } else { 34. },
-                || color(rgb(0x8296bf)),
+                || color(role("preview-muted")),
             ))
         })
 }
@@ -137,13 +142,12 @@ fn card(tile: Tile) -> impl IntoElement {
             view()
                 .p_2()
                 .rounded(px(5.))
-                .border_2()
-                .border_color(move || {
-                    if selected() {
-                        theme().ring
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
+                .border_1()
+                .border_color(|| role("preview-frame"))
+                .style_when(selected, |s| {
+                    s.border_color(|| role("preview-focus"))
+                        .outline(px(1.))
+                        .outline_color(|| role("preview-focus"))
                 })
                 .child(preview(tile, false)),
         )

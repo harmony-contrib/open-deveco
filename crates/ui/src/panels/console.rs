@@ -154,7 +154,7 @@ fn row(value: SharedString, wrap: bool, tint: impl Fn() -> AdaptiveColor + 'stat
             .child(text(value[..span.start].to_owned()))
             .child(
                 text(value[span.clone()].to_owned())
-                    .text_color(|| theme().ring)
+                    .text_color(crate::theme::link)
                     .underline()
                     .cursor_pointer()
                     .on_press(move |_: &PressEvent| hilog::jump(&link)),

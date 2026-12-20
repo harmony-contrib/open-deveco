@@ -117,6 +117,7 @@ pub(crate) fn compare_modal() -> impl IntoElement {
             });
             let patch_shared = SharedString::from(patch.clone());
             modal_backdrop(
+                title.clone(),
                 modal_shell(860.)
                     .h(px(560.))
                     .gap_2()

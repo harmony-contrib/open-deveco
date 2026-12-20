@@ -1,10 +1,10 @@
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::{LineHeight, desktop::WindowKind, prelude::*};
 use open_deveco_core::plugin::Action;
 use serde_json::Value;
 
 use crate::{
-    controls::{lucide_icon, secondary_button, text_field},
+    controls::{button, lucide_icon, secondary_button, text_field},
     i18n::{tr, tr_string},
     icons::Lucide,
     store,

@@ -188,7 +188,7 @@ fn render_inline(children: &[Node], base_file: &Path) -> AnyElement {
                 .child(
                     text(c.value.clone())
                         .text_size(px(12.5))
-                        .text_color(|| theme().primary),
+                        .text_color(crate::theme::link),
                 )
                 .into_element(),
             Node::Link(link) => {
@@ -198,7 +198,7 @@ fn render_inline(children: &[Node], base_file: &Path) -> AnyElement {
                 text(if label.is_empty() { url.clone() } else { label })
                     .text_size(px(13.5))
                     .underline()
-                    .text_color(|| theme().ring)
+                    .text_color(crate::theme::link)
                     .on_press(move || open_link(&base, &url))
                     .into_element()
             }
@@ -431,7 +431,7 @@ fn render_block(node: &Node, base_file: &Path, depth: usize) -> AnyElement {
             .flex_col()
             .gap_0p5()
             .child(
-                text("Front Matter (YAML)")
+                text(tr("markdown.front_matter"))
                     .text_size(px(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(|| theme().muted_foreground),

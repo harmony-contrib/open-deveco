@@ -5,11 +5,11 @@ mod pages;
 mod references;
 use super::*;
 use crate::{
-    controls::{icon_button, item_background, lucide_icon, text_field},
+    controls::{button, icon_button, item_background, lucide_icon, text_field},
     i18n::tr_string,
     icons::Lucide,
 };
-use nsh_base::{button, h_resizable, resizable_panel, theme};
+use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::element::{ImageSrc, KeyOptions, on_key_with};
 use std::fmt::Write;
 use vcs::GraphRow;
@@ -278,7 +278,13 @@ fn branch_action(icon: Lucide, key: &'static str, op: Operation) -> AnyElement {
 struct Lanes(Vec<String>);
 
 impl Lanes {
-    fn row(&mut self, row: &GraphRow, scope: usize) -> (String, f32) {
+    fn row(
+        &mut self,
+        row: &GraphRow,
+        scope: usize,
+        colors: &[String; 6],
+        background: &str,
+    ) -> (String, f32) {
         let key = |id: &str| {
             if scope == 0 {
                 id.to_owned()
@@ -288,9 +294,6 @@ impl Lanes {
         };
         let head = key(&row.commit.id);
         let parents = row.parents.iter().map(|id| key(id)).collect::<Vec<_>>();
-        const COLORS: [&str; 6] = [
-            "#568dff", "#20b782", "#e39736", "#a67bfa", "#e36182", "#2db0cc",
-        ];
         let index = self
             .0
             .iter()
@@ -319,7 +322,7 @@ impl Lanes {
             let _ = write!(
                 svg,
                 r#"<path d="M{a} {y1} C{a} {mid} {b} {mid} {b} {y2}" fill="none" stroke="{}" stroke-width="1.8"/>"#,
-                COLORS[color % COLORS.len()]
+                colors[color % colors.len()]
             );
         };
         for (i, id) in before.iter().enumerate() {
@@ -334,8 +337,12 @@ impl Lanes {
                 edge(index, j, 14, 28, j);
             }
         }
-        let tint = COLORS[index % COLORS.len()];
-        let fill = if row.parents.len() > 1 { "white" } else { tint };
+        let tint = colors[index % colors.len()].as_str();
+        let fill = if row.parents.len() > 1 {
+            background
+        } else {
+            tint
+        };
         let _ = write!(
             svg,
             r#"<circle cx="{}" cy="14" r="3.7" fill="{fill}" stroke="{tint}" stroke-width="2"/></svg>"#,
@@ -378,6 +385,9 @@ fn commits() -> AnyElement {
             );
         }
         let mut lanes = Lanes::default();
+        // Resolve once per snapshot and regenerate SVGs on an appearance change.
+        let colors = crate::theme::GIT_LANES.map(|key| color(crate::theme::role(key)).to_hex());
+        let background = color(theme().background).to_hex();
         const SUBJECT: f32 = 180.;
         const AUTHOR: f32 = 96.;
         const WHEN: f32 = 112.;
@@ -398,7 +408,7 @@ fn commits() -> AnyElement {
             };
             // Text search omits arbitrary rows, so adjacent hits may be unrelated.
             let (marker, lane_width) = if graph {
-                let (art, width) = lanes.row(&row.graph, row.scope);
+                let (art, width) = lanes.row(&row.graph, row.scope, &colors, &background);
                 (
                     svg(ImageSrc::svg_markup(&art))
                         .w(px(width))
@@ -1050,6 +1060,8 @@ fn branch_filter_invalidates_pending_comparisons_even_with_shared_history() {
 #[test]
 fn merge_lanes_rejoin_at_common_ancestor() {
     let mut lanes = Lanes::default();
+    let colors = crate::theme::GIT_LANES.map(|key| crate::theme::role(key).dark.to_hex());
+    let background = crate::theme::role("background").dark.to_hex();
     for (id, parents, expected) in [
         ("m", vec!["a", "b"], vec!["a", "b"]),
         ("a", vec!["base"], vec!["base", "b"]),
@@ -1067,9 +1079,13 @@ fn merge_lanes_rejoin_at_common_ancestor() {
                 date: String::new(),
             },
         };
-        let (art, _) = lanes.row(&row, 0);
+        let (art, _) = lanes.row(&row, 0, &colors, &background);
         assert_eq!(lanes.0, expected);
         assert!(art.contains("<circle"));
+        if row.parents.len() > 1 {
+            assert!(art.contains(&format!(r#"fill="{background}""#)));
+            assert!(art.contains(&format!(r#"stroke="{}""#, colors[1])));
+        }
     }
 }
 

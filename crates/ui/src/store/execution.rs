@@ -26,20 +26,23 @@ pub(super) struct Job {
     response: Option<std::rc::Rc<std::sync::mpsc::Receiver<super::BuildJobOutcome>>>,
 }
 
-#[derive(Clone, Default)]
-pub(super) struct Cancellation(Arc<AtomicBool>);
+#[derive(Clone)]
+pub(super) struct Cancellation {
+    flag: Arc<AtomicBool>,
+    message: Arc<str>,
+}
 
 impl Cancellation {
     pub(super) fn flag(&self) -> &AtomicBool {
-        &self.0
+        &self.flag
     }
     pub(super) fn requested(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.flag.load(Ordering::Acquire)
     }
     pub(super) fn check(&self) -> open_deveco_core::CoreResult<()> {
         if self.requested() {
             Err(open_deveco_core::CoreError::ProcessFailed(
-                "Deployment cancelled".into(),
+                self.message.to_string(),
             ))
         } else {
             Ok(())
@@ -51,7 +54,10 @@ impl Job {
     pub(super) fn new(kind: Activity) -> Self {
         Self {
             kind,
-            cancel: Cancellation::default(),
+            cancel: Cancellation {
+                flag: Arc::default(),
+                message: nsh_core::t!("failures.cancelled").into(),
+            },
             response: None,
         }
     }
@@ -73,7 +79,7 @@ impl Job {
     }
 
     pub(super) fn cancel_flag(&self) -> Arc<AtomicBool> {
-        self.cancel.0.clone()
+        self.cancel.flag.clone()
     }
     pub(super) fn token(&self) -> Cancellation {
         self.cancel.clone()
@@ -147,7 +153,7 @@ pub fn cancel_active_build() {
     }
     state().update(|s| {
         if let Some(job) = &s.job {
-            job.cancel.0.store(true, Ordering::Release);
+            job.cancel.flag.store(true, Ordering::Release);
         } else if let Some(job) = &s.native_job {
             job.cancel.store(true, Ordering::Release);
         }

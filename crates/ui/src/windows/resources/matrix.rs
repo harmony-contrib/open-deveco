@@ -2,11 +2,11 @@
 
 use std::path::PathBuf;
 
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::{ResourceEdit, ResourceTable, ResourceTableCell};
 
-use crate::controls::{badge_pill, icon_button, section_header, text_field};
+use crate::controls::{badge_pill, button, icon_button, section_header, text_field};
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
 use crate::services::app_services;

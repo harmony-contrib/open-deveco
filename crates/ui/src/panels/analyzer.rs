@@ -1,14 +1,15 @@
 //! Build History, Overview and Tasks share the Build tool window.
 use crate::{
     controls::{
-        icon_button, icon_menu_check_action, lucide_icon, popup_menu, scope_chip, text_field,
+        button, icon_button, icon_menu_check_action, lucide_icon, popup_menu, scope_chip,
+        text_field,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
     services::app_services,
     store::{self, analysis},
 };
-use nsh_base::{button, h_resizable, resizable_panel, theme};
+use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::{
     file_dialog::{FileFilter, OpenDialog},
     prelude::*,
@@ -482,7 +483,7 @@ fn overview(report: Arc<BuildAnalysis>, mode: Signal<usize>) -> impl IntoElement
                             .on_press(move || mode.set(1))
                             .child(
                                 text(tr("analysis.tasks"))
-                                    .text_color(|| theme().ring)
+                                    .text_color(crate::theme::link)
                                     .text_size(px(12.)),
                             )
                             .child(lucide_icon(Lucide::ChevronRight, 12., || {

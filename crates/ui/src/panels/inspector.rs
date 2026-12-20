@@ -9,15 +9,15 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use nsh_base::{button, h_resizable, resizable_panel, theme, v_resizable};
+use nsh_base::{h_resizable, resizable_panel, theme, v_resizable};
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 use nsh_core::{LineHeight, PointerEvents, PressEvent};
 use open_deveco_core::{UiInspectorNode, UiInspectorSnapshot, UiRect, WorkspaceSearchMatch};
 
 use crate::controls::{
-    badge_pill, empty_state_card, icon_button, item_background, lucide_icon, primary_icon_button,
-    secondary_icon_button, text_field, version_badge,
+    badge_pill, button, empty_state_card, icon_button, item_background, lucide_icon,
+    primary_icon_button, secondary_icon_button, text_field, version_badge,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
@@ -802,7 +802,7 @@ fn inspector_canvas() -> impl IntoElement {
                                                             .text_size(px(11.0))
                                                             .text_color(move || {
                                                                 if online_count > 0 {
-                                                                    theme().primary
+                                                                    crate::theme::link()
                                                                 } else {
                                                                     theme().muted_foreground
                                                                 }
@@ -1212,7 +1212,10 @@ fn inspector_tree_pane() -> impl IntoElement {
                                             v.child(badge_pill(format!("{b} B"), || theme().ring))
                                         })
                                         .when(clickable, |v| {
-                                            v.child(badge_pill("Click", crate::theme::success))
+                                            v.child(badge_pill(
+                                                tr("inspector.click"),
+                                                crate::theme::success,
+                                            ))
                                         }),
                                 )
                                 .when(!bounds.is_empty(), |v| {
@@ -1326,13 +1329,33 @@ fn inspector_props_pane() -> impl IntoElement {
                         Some(node) => {
                             let rect = node.rect;
                             let core_rows = vec![
-                                ("id".to_owned(), display_or_dash(&node.id)),
-                                ("widget_type".to_owned(), display_or_dash(&node.widget_type)),
-                                ("text".to_owned(), display_or_dash(&node.text)),
-                                ("bounds".to_owned(), display_or_dash(&node.bounds)),
-                                ("depth".to_owned(), node.depth.to_string()),
-                                ("clickable".to_owned(), node.clickable.to_string()),
-                                ("visible".to_owned(), node.visible.to_string()),
+                                (nsh_core::t!("inspector.node_id"), display_or_dash(&node.id)),
+                                (
+                                    nsh_core::t!("inspector.node_type"),
+                                    display_or_dash(&node.widget_type),
+                                ),
+                                (nsh_core::t!("inspector.text"), display_or_dash(&node.text)),
+                                (
+                                    nsh_core::t!("inspector.bounds"),
+                                    display_or_dash(&node.bounds),
+                                ),
+                                (nsh_core::t!("inspector.depth"), node.depth.to_string()),
+                                (
+                                    nsh_core::t!("inspector.clickable"),
+                                    nsh_core::t!(if node.clickable {
+                                        "debugger.yes"
+                                    } else {
+                                        "debugger.no"
+                                    }),
+                                ),
+                                (
+                                    nsh_core::t!("inspector.visible"),
+                                    nsh_core::t!(if node.visible {
+                                        "debugger.yes"
+                                    } else {
+                                        "debugger.no"
+                                    }),
+                                ),
                             ];
 
                             let mut col = view().w_full().min_w(px(0.0)).p_2().flex_col().gap_1();
@@ -1354,10 +1377,16 @@ fn inspector_props_pane() -> impl IntoElement {
                                 let mut rows = vec![
                                     ("x".to_owned(), format!("{:.1}", rect.left as f32)),
                                     ("y".to_owned(), format!("{:.1}", rect.top as f32)),
-                                    ("width".to_owned(), format!("{:.1}", rect.width() as f32)),
-                                    ("height".to_owned(), format!("{:.1}", rect.height() as f32)),
                                     (
-                                        "margin".to_owned(),
+                                        nsh_core::t!("inspector.width"),
+                                        format!("{:.1}", rect.width() as f32),
+                                    ),
+                                    (
+                                        nsh_core::t!("inspector.height"),
+                                        format!("{:.1}", rect.height() as f32),
+                                    ),
+                                    (
+                                        nsh_core::t!("inspector.margin"),
                                         format!(
                                             "{} {} {} {}",
                                             one_dp(padding_value(&node, "margin-top")),
@@ -1367,7 +1396,7 @@ fn inspector_props_pane() -> impl IntoElement {
                                         ),
                                     ),
                                     (
-                                        "padding".to_owned(),
+                                        nsh_core::t!("inspector.padding"),
                                         format!(
                                             "{} {} {} {}",
                                             one_dp(padding_value(&node, "padding-top")),
@@ -1381,16 +1410,16 @@ fn inspector_props_pane() -> impl IntoElement {
                                     &node,
                                     &["backgroundColor", "background_color", "background-color"],
                                 ) {
-                                    rows.push(("background".to_owned(), bg));
+                                    rows.push((nsh_core::t!("inspector.background"), bg));
                                 }
                                 if let Some(radius) = attribute_value(
                                     &node,
                                     &["borderRadius", "border_radius", "border-radius"],
                                 ) {
-                                    rows.push(("radius".to_owned(), radius));
+                                    rows.push((nsh_core::t!("inspector.radius"), radius));
                                 }
                                 if let Some(opacity) = attribute_value(&node, &["opacity"]) {
-                                    rows.push(("opacity".to_owned(), opacity));
+                                    rows.push((nsh_core::t!("inspector.opacity"), opacity));
                                 }
                                 for (k, v) in rows {
                                     col = col.child(inspector_kv_row(k, v, false));
@@ -1426,7 +1455,7 @@ fn inspector_props_pane() -> impl IntoElement {
                             if !node.attributes.is_empty() {
                                 col = col.child(
                                     view().w_full().pt_1().pb_0p5().child(
-                                        text("attributes")
+                                        text(tr("inspector.attrs"))
                                             .text_size(px(10.5))
                                             .line_height(LineHeight::Normal)
                                             .font_weight(FontWeight::SEMIBOLD)

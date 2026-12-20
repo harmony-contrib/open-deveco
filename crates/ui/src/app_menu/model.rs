@@ -151,21 +151,40 @@ pub(crate) fn main_menu(icon: Lucide) -> impl IntoElement {
 }
 
 pub(crate) fn expanded_menu() -> impl IntoElement {
-    let groups = menus(false);
+    // Keep the focusable triggers mounted when editing a buffer changes
+    // undo availability. Replacing them between pointer down and pointer
+    // up would drop the click and dismiss the popup.
+    let groups = std::rc::Rc::new(menus(false));
+    let headings = computed({
+        let groups = groups.clone();
+        move || {
+            groups()
+                .into_iter()
+                .map(|group| (group.key, group.label))
+                .collect::<Vec<_>>()
+        }
+    });
     view()
         .flex_row()
         .items_center()
         .pr_1()
         .child(app_icon(19.))
         .child(dynamic(move || {
-            groups()
+            headings
+                .get()
                 .into_iter()
-                .map(|group| {
-                    top_menu(
-                        SharedString::from(group.label),
-                        group.children.into_iter().map(Item::custom).collect(),
-                    )
-                    .into_element()
+                .map(|(key, label)| {
+                    let groups = groups.clone();
+                    let items = dynamic(move || {
+                        groups()
+                            .into_iter()
+                            .find(|item| item.key == key)
+                            .into_iter()
+                            .flat_map(|group| group.children)
+                            .map(Item::custom)
+                            .collect::<Vec<_>>()
+                    });
+                    top_menu(SharedString::from(label), vec![items.into_element()]).into_element()
                 })
                 .collect::<Vec<_>>()
         }))
@@ -219,6 +238,63 @@ mod tests {
             );
         }
         text("Menus match")
+    }
+
+    #[component]
+    fn ZoomCommands() -> impl IntoElement {
+        use crate::theme::display;
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        for zoom in [100, 80, 125, 200] {
+            display::set_zoom(zoom);
+            let menu = super::super::zoom_menu();
+            for (item, (key, disabled)) in menu.children.iter().zip([
+                ("ctrl+alt+=", zoom == 200),
+                ("ctrl+alt+-", zoom == 80),
+                ("ctrl+alt+0", zoom == 100),
+            ]) {
+                assert_eq!(item.shortcut.as_deref(), Some(key));
+                assert_eq!(item.disabled, disabled);
+                assert_eq!(item.run.is_none(), disabled);
+            }
+            let choices = &menu.children[4..];
+            assert_eq!(choices.len(), display::ZOOM_LEVELS.len());
+            for (item, value) in choices.iter().zip(display::ZOOM_LEVELS) {
+                assert_eq!(item.checked, Some(zoom == value));
+                assert_eq!(item.disabled, zoom == value);
+            }
+        }
+        let mut keys = crate::workbench::settings();
+        keys.overrides
+            .entry(keys.preset)
+            .or_default()
+            .insert("appearance.zoom_reset".into(), "ctrl+alt+8".into());
+        crate::workbench::apply_keymap(keys);
+        let menu = super::super::zoom_menu();
+        let reset = &menu.children[2];
+        assert_eq!(reset.shortcut.as_deref(), Some("ctrl+alt+8"));
+        reset.run.as_ref().unwrap()();
+        assert_eq!(display::zoom(), 100);
+        store::open_preferences();
+        let disabled = super::super::zoom_menu();
+        assert!(
+            disabled
+                .children
+                .iter()
+                .filter(|i| !i.separator)
+                .all(|i| i.disabled && i.run.is_none())
+        );
+        text("Zoom commands checked")
+    }
+
+    #[test]
+    fn zoom_menu_respects_bounds_keymap_overrides_and_modal_blocking() -> Result<(), String> {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<ZoomCommands>());
+        Headless::start(config)
+            .expect("zoom menu model")
+            .wait_for("Zoom commands checked")
     }
 
     #[test]

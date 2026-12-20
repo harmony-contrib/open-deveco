@@ -3,7 +3,7 @@ mod console;
 mod tree;
 
 use crate::{
-    controls::{icon_button, icon_menu, icon_menu_action, lucide_icon, spinner_icon},
+    controls::{button, icon_button, icon_menu, icon_menu_action, lucide_icon, spinner_icon},
     i18n::tr,
     icons::Lucide,
     store::{
@@ -11,7 +11,7 @@ use crate::{
         build_output::{self as output, Page, Status, Summary},
     },
 };
-use nsh_base::{button, h_resizable, resizable_panel, theme};
+use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::prelude::*;
 use std::sync::Arc;
 

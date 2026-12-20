@@ -1,10 +1,10 @@
 //! Tools → MCP Server → Exposed Tools.
 use super::*;
+use crate::controls::button;
 use crate::{
     controls::{labeled_checkbox, option_checkbox, state_checkbox},
     store::mcp as model,
 };
-use nsh_base::button;
 use nsh_core::Checked;
 use open_deveco_core::mcp::{Outcome, Tool, Transport};
 
@@ -234,6 +234,8 @@ pub(super) fn exposed() -> impl IntoElement {
                     .rounded(px(3.))
                     .hover(|s| s.bg(|| theme().accent))
                     .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                    .accessibility_label(crate::controls::disclosure_label(group))
+                    .expanded(move || Some(expanded.get()))
                     .on_press(move || expanded.update(|v| *v = !*v))
                     .child(lucide_icon(
                         move || {

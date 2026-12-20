@@ -2,13 +2,13 @@
 //! supplied by a runner directly. Resolve it against the current project.
 use super::{coverage, launch_operation, launch_tool, tool_running};
 use crate::{
-    controls::{secondary_button, secondary_icon_button},
+    controls::{button, secondary_button, secondary_icon_button},
     i18n::tr,
     icons::Lucide,
     services::app_services,
     store,
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::plugin::{ChangeKind, TestRequest, TestStatus, ToolAction, ToolReport};
 use std::{collections::BTreeMap, sync::Arc};
