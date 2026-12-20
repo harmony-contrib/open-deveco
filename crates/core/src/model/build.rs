@@ -141,10 +141,20 @@ pub struct RunConfiguration {
     pub sync_before_build: bool,
     pub clean_before_build: bool,
     pub sanitizer: Option<Sanitizer>,
+    /// Emit source line information with the Hvigor compiler plugin.
+    pub debug_line: bool,
     pub black_coverage: bool,
     pub binxo: bool,
     pub ability_name: String,
     pub launch_args: Vec<String>,
+}
+
+impl RunConfiguration {
+    pub fn supports_debug_line(&self, default_backend: BuildBackend) -> bool {
+        self.target == BuildTarget::Hap
+            && self.deployment != Deployment::LaunchOnly
+            && self.build_backend.unwrap_or(default_backend) == BuildBackend::Hvigor
+    }
 }
 
 impl Default for RunConfiguration {
@@ -182,6 +192,7 @@ impl Default for RunConfiguration {
             sync_before_build: false,
             clean_before_build: false,
             sanitizer: None,
+            debug_line: false,
             black_coverage: false,
             binxo: false,
             ability_name: "EntryAbility".into(),
@@ -271,6 +282,8 @@ pub struct BuildRequest {
     pub package_registry: Option<String>,
     pub environment: Vec<(String, String)>,
     pub sanitizer: Option<Sanitizer>,
+    /// Emit source line information with the Hvigor compiler plugin.
+    pub debug_line: bool,
     pub black_coverage: bool,
     pub binxo: bool,
 }

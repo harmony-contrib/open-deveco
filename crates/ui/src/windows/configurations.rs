@@ -581,6 +581,44 @@ mod tests {
             .child(window())
     }
 
+    #[component]
+    fn DebugLineHarness() -> impl IntoElement {
+        use open_deveco_core::BuildBackend;
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        profiles::open();
+        view()
+            .size_full()
+            .flex_col()
+            .child(primary_button("Use Hvigor", || {
+                profiles::update(|d| d.config.build_backend = Some(BuildBackend::Hvigor))
+            }))
+            .child(primary_button("Use Arkdown", || {
+                profiles::update(|d| d.config.build_backend = Some(BuildBackend::Arkdown))
+            }))
+            .child(text(|| {
+                format!("enabled={}", profiles::draft().config.debug_line)
+            }))
+            .child(pages::general())
+    }
+
+    #[test]
+    fn debug_line_only_appears_for_a_supported_backend() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DebugLineHarness>());
+        config.viewport = Size::new(px(920.), px(1080.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("enabled=false")?;
+        app.press("Use Hvigor")?;
+        app.wait_for("Enable DebugLine")?;
+        app.press("Enable DebugLine")?;
+        app.wait_for("enabled=true")?;
+        app.press("Use Arkdown")?;
+        app.wait_for_gone("Enable DebugLine", Duration::from_secs(1))?;
+        app.press("Use Hvigor")?;
+        app.wait_for("Enable DebugLine")?;
+        app.wait_for("enabled=true")
+    }
+
     #[test]
     fn dialog_keeps_unsaved_edits_local_and_escape_discards_them() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<ConfigurationHarness>());

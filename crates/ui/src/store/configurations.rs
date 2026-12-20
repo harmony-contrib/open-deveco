@@ -227,6 +227,7 @@ pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
         environment: c.environment.clone(),
         sanitizer: c.sanitizer,
         binxo: c.binxo,
+        debug_line: c.debug_line && c.supports_debug_line(s.toolchain.build_backend),
         black_coverage: c.black_coverage,
     }
 }

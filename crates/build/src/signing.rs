@@ -63,7 +63,7 @@ impl SigningProvider for BuildRunner {
         certificates::verify(path)
     }
     fn remote(&self) -> Option<&dyn RemoteSigner> {
-        self.remote.as_deref()
+        self.adapters.remote()
     }
 }
 
@@ -235,7 +235,7 @@ impl BuildRunner {
             return Err(invalid("Signing certificate is not currently valid"));
         }
         let loaded = if let Some(alias) = key_alias.strip_prefix("agc:") {
-            let remote = self.remote.clone().ok_or_else(|| {
+            let remote = self.adapters.snapshot().signer.ok_or_else(|| {
                 invalid("Install an AGC RemoteSigner in the desktop host or select local signing")
             })?;
             hapsigner::SigningMaterial::from_external(

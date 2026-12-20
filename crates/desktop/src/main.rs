@@ -88,12 +88,19 @@ fn assemble_workspace(
         [cj.clone(), rs.clone(), cpp.clone()],
     );
     let sdk: Arc<dyn SdkService> = project.clone();
-    let mut build = BuildRunner::new();
-    if let Some(path) = std::env::var_os("OPEN_DEVECO_AGC_CLI").filter(|p| !p.is_empty()) {
-        build = build
-            .with_agc_cli(path.clone().into())
-            .with_cloud_cli(path.into());
-    }
+    let build = BuildRunner::new();
+    let build = match project.load_preferences() {
+        Ok(prefs) => build.with_agc_settings(
+            &prefs.agc_cli,
+            std::env::var_os("OPEN_DEVECO_AGC_CLI")
+                .filter(|path| !path.is_empty())
+                .map(Into::into),
+        ),
+        Err(error) => {
+            log::warn!("Cannot restore desktop AGC preferences: {error}");
+            build
+        }
+    };
     let build = Arc::new(build);
     let ai = Some({
         let path = open_deveco_core::AppPaths::discover()
@@ -294,6 +301,7 @@ mod tests {
     #[test]
     fn desktop_assembles_all_independent_modules() {
         let (services, _) = assemble_services().expect("desktop services");
+        assert!(services.build.agc_adapter().is_some());
         let state = inspect_shell_state(&services).expect("assembled shell should inspect");
         assert_eq!(state.lsp_backend, "lsp-manager(oxc+json5+sidecar)");
         assert_eq!(state.cj_backend, "cj-manager(cjc+cjpm+LSPServer)");

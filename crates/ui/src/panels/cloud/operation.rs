@@ -309,27 +309,36 @@ pub(crate) fn analyzer() -> View {
                 .child(super::super::panel_title(BottomTab::Operation))
                 .child(super::super::hide_tool()),
         )
-        .child(
-            col().flex_1().w_full().bg(|| theme().background).child(
-                h_resizable()
-                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-                    .child(
-                        resizable_panel()
-                            .size(Some(px(250.)))
-                            .min_size(px(150.))
-                            .child(side()),
-                    )
-                    .child(
-                        resizable_panel().min_size(px(324.)).child(
-                            col()
-                                .size_full()
-                                .child(filters())
-                                .child(when(|| get(|s| s.category != 4), reports))
-                                .child(when(|| get(|s| s.category == 4), || dynamic(metrics))),
-                        ),
-                    ),
+        .child(when(cloud::configured, analysis_panels).otherwise(|| {
+            col()
+                .size_full()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(col().w_full().max_w(px(360.)).p_3().child(setup()))
+        }))
+}
+
+fn analysis_panels() -> View {
+    col().flex_1().w_full().bg(|| theme().background).child(
+        h_resizable()
+            .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+            .child(
+                resizable_panel()
+                    .size(Some(px(250.)))
+                    .min_size(px(150.))
+                    .child(side()),
+            )
+            .child(
+                resizable_panel().min_size(px(324.)).child(
+                    col()
+                        .size_full()
+                        .child(filters())
+                        .child(when(|| get(|s| s.category != 4), reports))
+                        .child(when(|| get(|s| s.category == 4), || dynamic(metrics))),
+                ),
             ),
-        )
+    )
 }
 
 #[cfg(test)]
@@ -343,7 +352,36 @@ mod tests {
     fn Operation() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
-        analyzer()
+        col().size_full().child(analysis_panels())
+    }
+
+    #[component]
+    fn Unconfigured() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        col()
+            .size_full()
+            .child(view().w_full().h(px(280.)).child(analyzer()))
+            .child(super::super::sidebar())
+    }
+
+    #[test]
+    fn unconfigured_panels_keep_local_tools_and_hide_remote_actions() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Unconfigured>());
+        config.viewport = Size::new(px(900.), px(740.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:cloud.explorer")?;
+        assert_eq!(app.screen().count("id:agc.guidance")?, 2);
+        for id in [
+            "cloud.categories",
+            "cloud.apps",
+            "cloud.deploy",
+            "cloud.connect",
+            "cloud.fingerprint",
+        ] {
+            assert_eq!(app.screen().count(&format!("id:{id}"))?, 0);
+        }
+        Ok(())
     }
 
     #[component]

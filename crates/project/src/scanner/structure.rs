@@ -657,8 +657,12 @@ mod tests {
         prefs.editor_font = "monospace".into();
         prefs.terminal_env.insert("COLOR".into(), "1".into());
         prefs.tab_width = 4;
+        prefs.agc_cli = tmp.path().join("external adapter").display().to_string();
         pm.save_preferences(&prefs).unwrap();
         let expected = prefs.clone();
+        prefs.agc_cli = "./project-adapter".into();
+        assert!(pm.save_preferences(&prefs).is_err());
+        prefs.agc_cli.clone_from(&expected.agc_cli);
         prefs.terminal_env.insert("X=Y".into(), "ignored".into());
         assert!(pm.save_preferences(&prefs).is_err());
         assert_eq!(

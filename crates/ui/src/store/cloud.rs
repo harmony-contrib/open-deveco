@@ -52,7 +52,8 @@ pub(crate) struct State {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Job {
-    Other,
+    Local,
+    Account,
     Debug,
     AutomaticMapping,
 }
@@ -87,12 +88,69 @@ pub(crate) fn edit(write: impl FnOnce(&mut State)) {
 pub(crate) fn busy() -> bool {
     get(|s| s.operation.is_some())
 }
+/// Every project has its own BuildService. Prepare all replacements before
+/// saving global settings so neither a rejected project root nor a failed
+/// preferences write can leave an adapter active in only some windows.
+pub(super) fn configure_adapter(
+    path: &str,
+    persist: impl FnOnce() -> CoreResult<()>,
+) -> CoreResult<()> {
+    let hosts = std::cell::RefCell::new(Vec::new());
+    let collect = || {
+        hosts
+            .borrow_mut()
+            .push((app_services().build, current_project_root()))
+    };
+    collect();
+    crate::projects::other_windows(collect);
+    apply_adapters(path, &hosts.into_inner(), || {
+        persist()?;
+        // Cancel work tied to the old account before exposing a new provider.
+        adapter_changed();
+        crate::projects::other_windows(adapter_changed);
+        Ok(())
+    })
+}
+
+fn apply_adapters(
+    path: &str,
+    hosts: &[(Arc<dyn open_deveco_core::BuildService>, PathBuf)],
+    persist: impl FnOnce() -> CoreResult<()>,
+) -> CoreResult<()> {
+    let updates = hosts
+        .iter()
+        .map(|(build, root)| {
+            build
+                .agc_adapter()
+                .ok_or(CoreError::NotImplemented("AGC adapter"))?
+                .prepare(path, root)
+        })
+        .collect::<CoreResult<Vec<_>>>()?;
+    if updates.windows(2).any(|pair| pair[0].path != pair[1].path) {
+        return Err(CoreError::InvalidInput(
+            "The AGC adapter resolves to different paths across open projects".into(),
+        ));
+    }
+    persist()?;
+    for update in updates {
+        (update.apply)();
+    }
+    Ok(())
+}
+
+fn adapter_changed() {
+    edit(State::adapter_changed);
+}
+
 pub(crate) fn configured() -> bool {
-    app_services()
-        .build
-        .cloud_runtime()
-        .and_then(|r| r.provider())
-        .is_some()
+    // The provider itself is held by the host, outside NSH's reactive state.
+    state().with(|_| {
+        app_services()
+            .build
+            .cloud_runtime()
+            .and_then(|r| r.provider())
+            .is_some()
+    })
 }
 pub(crate) fn cancel() {
     get(|s| {
@@ -134,6 +192,23 @@ fn start(
     });
 }
 impl State {
+    fn adapter_changed(&mut self) {
+        // Discard callbacks carrying the previous account. Local function
+        // requests, inventory scans and debugging have no AGC dependency.
+        if self
+            .operation
+            .as_ref()
+            .is_some_and(|op| matches!(op.kind, Job::Account | Job::AutomaticMapping))
+            && let Some(op) = self.operation.take()
+        {
+            op.cancel.store(true, Ordering::Release);
+        }
+        self.account = None;
+        self.apps.clear();
+        self.select_app(None);
+        self.mapping = None;
+    }
+
     fn cancel_job(&self, kind: Job) {
         if let Some(op) = &self.operation
             && op.kind == kind
@@ -350,7 +425,7 @@ fn scan(request: Option<Scaffold>) {
         }
         s.loaded = true
     });
-    start(Job::Other, move |svc, _, _| {
+    start(Job::Local, move |svc, _, _| {
         let project = svc
             .project
             .cloud_project()
@@ -402,7 +477,7 @@ pub(crate) fn invoke(debug: bool) {
         )
     });
     edit(|s| s.response.clear());
-    let kind = if debug { Job::Debug } else { Job::Other };
+    let kind = if debug { Job::Debug } else { Job::Local };
     let missing = nsh_core::t!("failures.snapshot");
     let closed = nsh_core::t!("failures.workspace_closed");
     start(kind, move |svc, cancel, tx| {
@@ -434,7 +509,7 @@ fn remote(work: impl FnOnce(&dyn Agc, &AtomicBool) -> CoreResult<Event> + Send +
         return;
     }
     let account = get(|s| s.account.clone());
-    start(Job::Other, move |svc, cancel, _| {
+    start(Job::Account, move |svc, cancel, _| {
         let provider = svc
             .build
             .cloud_runtime()
@@ -490,7 +565,7 @@ pub(crate) fn inspect(index: usize) {
         s.trace = None;
     });
     let root = current_project_root();
-    start(Job::Other, move |svc, cancel, _| {
+    start(Job::Account, move |svc, cancel, _| {
         svc.profiler
             .symbolicate_cloud_fault(&fault, &root, archive.as_deref(), &tools, cancel)
             .map(|r| Event::Trace(index, r))

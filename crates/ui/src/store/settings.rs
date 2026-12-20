@@ -217,7 +217,8 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
         }),
         Network => state().with(|s| s.pref_draft.http_proxy != s.preferences.http_proxy),
         Build => state().with(|s| {
-            s.toolchain_draft.build_backend != s.toolchain.build_backend
+            s.pref_draft.agc_cli != s.preferences.agc_cli
+                || s.toolchain_draft.build_backend != s.toolchain.build_backend
                 || s.toolchain_draft.build_jobs != s.toolchain.build_jobs
                 || s.toolchain_draft.disable_build_cache != s.toolchain.disable_build_cache
         }),
@@ -536,15 +537,14 @@ fn persist_toolchain(close: bool) {
         .project
         .normalize_toolchain_settings(state().with(|s| s.toolchain_draft.clone()));
     let prefs = draft_pref(Clone::clone);
+    let previous = preferences();
+    let agc_changed = prefs.agc_cli != previous.agc_cli;
     let changes = pending().get_untracked();
     let tools_changed = toolchain_changed();
     let cross_changed = state().with_untracked(|s| s.toolchain.arkui_x != draft.arkui_x);
     let sdk_changed = state().with_untracked(|s| s.toolchain.sdk_path != draft.sdk_path);
     let sdk_cfg_changed = super::sdk::sdk_config_changed();
     let persist = || -> open_deveco_core::CoreResult<()> {
-        if prefs != preferences() {
-            services.project.save_preferences(&prefs)?;
-        }
         if tools_changed {
             services.project.save_toolchain_settings(&draft)?;
         }
@@ -565,9 +565,18 @@ fn persist_toolchain(close: bool) {
         } else {
             crate::theme::restore();
         }
-        mcp::apply()
+        mcp::apply()?;
+        if prefs != previous {
+            services.project.save_preferences(&prefs)?;
+        }
+        Ok(())
     };
-    match persist() {
+    let result = if agc_changed {
+        super::cloud::configure_adapter(&prefs.agc_cli, persist)
+    } else {
+        persist()
+    };
+    match result {
         Ok(()) => {
             if let Some(keys) = changes.keys {
                 crate::workbench::apply_keymap(keys);
@@ -676,6 +685,9 @@ fn sync_windows(reload_sdk: bool) {
                     &s.preferences.interface,
                     &prefs.interface,
                 );
+                if s.pref_draft.agc_cli == s.preferences.agc_cli {
+                    s.pref_draft.agc_cli.clone_from(&prefs.agc_cli);
+                }
                 if s.pref_draft.editor_font == s.preferences.editor_font {
                     s.pref_draft.editor_font.clone_from(&prefs.editor_font);
                 }

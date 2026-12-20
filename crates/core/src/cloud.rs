@@ -54,6 +54,30 @@ pub struct Inspector {
     pub port: u16,
     pub target: String,
 }
+/// A prepared adapter for one host. Dropping the plan leaves its current
+/// selection untouched. Applying only installs the already validated services.
+pub struct AgcUpdate<'a> {
+    pub path: Option<PathBuf>,
+    pub apply: Box<dyn FnOnce() + 'a>,
+}
+
+/// Desktop-owned AGC selection. These operations never launch an adapter.
+/// Supply the current workspace root, or an empty path on the welcome screen.
+pub trait AgcAdapter: Send + Sync {
+    /// Check a nonempty override without affecting the live session.
+    fn validate(&self, path: &str, root: &Path) -> CoreResult<()>;
+    /// Resolve the path against the host policy and prepare both providers
+    /// without changing the live session. An empty path selects the fallback.
+    fn prepare(&self, path: &str, root: &Path) -> CoreResult<AgcUpdate<'_>>;
+    /// Install both cloud and signing capabilities together. An empty string
+    /// resets to the launch environment or disconnects if no fallback is usable.
+    fn configure(&self, path: &str, root: &Path) -> CoreResult<()> {
+        (self.prepare(path, root)?.apply)();
+        Ok(())
+    }
+    fn active_path(&self) -> Option<PathBuf>;
+}
+
 pub trait CloudRuntime: Send + Sync {
     fn invoke(
         &self,

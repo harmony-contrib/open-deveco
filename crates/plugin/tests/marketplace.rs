@@ -374,3 +374,61 @@ fn competing_repositories_cannot_replace_pinned_plugins_and_incompatible_version
             .installable
     );
 }
+
+#[test]
+fn checking_a_repository_is_offline_and_saving_rechecks_the_input() {
+    use MarketplaceSourceError::*;
+    let tmp = tempfile::tempdir().unwrap();
+    let host = PluginHost::open(tmp.path().into()).unwrap();
+    let repo = Repository::new();
+    let source = repo.source("team.tools");
+    let before = host.marketplace_settings();
+    assert_eq!(host.validate_marketplace_source(&source), Ok(()));
+    let mut bad_url = source.clone();
+    bad_url.index_url.push_str("?token=secret");
+    let mut bad_key = source.clone();
+    bad_key.public_key.replace_range(..1, "g");
+    for (bad, error) in [
+        (repo.source("team..tools"), InvalidId),
+        (repo.source("official"), DuplicateId),
+        (bad_url, InvalidUrl),
+        (bad_key, InvalidKey),
+    ] {
+        assert_eq!(host.validate_marketplace_source(&bad), Err(error));
+        let mut settings = before.clone();
+        settings.sources.push(bad);
+        assert!(host.configure_marketplace(settings).is_err());
+        assert_eq!(host.marketplace_settings(), before);
+    }
+    let mut settings = before;
+    settings.sources.push(source.clone());
+    host.configure_marketplace(settings).unwrap();
+    assert_eq!(host.validate_marketplace_source(&source), Err(DuplicateId));
+    assert_eq!(repo.data.lock().unwrap().requests, 0);
+}
+
+#[test]
+fn a_removed_repository_can_only_be_readded_with_its_pinned_identity() {
+    let repo = Repository::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let host = repo.host(&tmp);
+    repo.publish(1, &[repo.entry("1.0.0", false)]);
+    let entry = list(&host).entries.remove(0);
+    host.install_marketplace(&entry, None).unwrap();
+    host.configure_marketplace(MarketplaceSettings::default())
+        .unwrap();
+    let mut source = repo.source("demo");
+    assert_eq!(host.validate_marketplace_source(&source), Ok(()));
+    source.index_url = "https://plugins.example.org/index.json".into();
+    assert_eq!(
+        host.validate_marketplace_source(&source),
+        Err(MarketplaceSourceError::Pinned)
+    );
+    assert!(
+        host.configure_marketplace(MarketplaceSettings {
+            sources: vec![source],
+            ..Default::default()
+        })
+        .is_err()
+    );
+}

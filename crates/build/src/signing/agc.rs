@@ -28,23 +28,12 @@ struct AgcCli {
 }
 
 impl BuildRunner {
-    /// Only the desktop host can select an adapter. Do not search a project or PATH.
-    pub fn with_agc_cli(mut self, path: PathBuf) -> Self {
-        if path.is_absolute()
-            && path.is_file()
-            && let Ok(base) = self.signing_dir()
-        {
-            self.remote = Some(Arc::new(AgcCli {
-                path,
-                base,
-                cancel: self.cancel_flag.clone(),
-            }))
-        } else {
-            log::warn!(
-                "AGC signing requires an absolute adapter executable and a local data directory"
-            )
-        }
-        self
+    pub(crate) fn agc_signer(&self, path: PathBuf) -> CoreResult<Arc<dyn RemoteSigner>> {
+        Ok(Arc::new(AgcCli {
+            path,
+            base: self.signing_dir()?,
+            cancel: self.cancel_flag.clone(),
+        }))
     }
 }
 
@@ -84,7 +73,11 @@ fn verified_profile(bytes: &[u8], bundle: &str, udid: &str, cert: &str) -> CoreR
 
 impl RemoteSigner for AgcCli {
     fn provision(&self, _: &str, _: &str, _: &str) -> CoreResult<SigningConfig> {
-        Err(invalid("Select a device for AGC debug provisioning"))
+        // The CLI contract has no release CSR/profile operation. In particular,
+        // never repurpose a debug request or fake a device identifier here.
+        Err(open_deveco_core::CoreError::NotImplemented(
+            "AGC CLI release provisioning (use a release signing configuration)",
+        ))
     }
     fn provision_debug(
         &self,

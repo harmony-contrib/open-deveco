@@ -165,28 +165,13 @@ fn deploy_options() -> impl IntoElement {
                     .child(indented(check!("replace", replace)))
                     .child(indented(check!("dependencies", auto_dependencies)))
                     .child(indented(check!("webview", auto_webview)))
-                    .child(row(
-                        "run_config.debug_line",
-                        view()
-                            .flex_row()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                nsh_base::checkbox()
-                                    .disabled(true)
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .opacity(0.55)
-                                    .indicator_style(|s| {
-                                        s.size(px(16.))
-                                            .border_1()
-                                            .border_color(|| theme().input)
-                                            .rounded(px(3.))
-                                    })
-                                    .child(text(tr("run_config.enable_line")).text_size(px(13.))),
-                            )
-                            .child(hint("run_config.line_reason")),
+                    .child(when(
+                        || {
+                            profiles::draft()
+                                .config
+                                .supports_debug_line(store::current_toolchain().build_backend)
+                        },
+                        || row("run_config.debug_line", check!("enable_line", debug_line)),
                     ))
                     .child(row(
                         "run_config.install_flags",

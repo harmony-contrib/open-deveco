@@ -421,6 +421,16 @@ impl ProjectDb {
         prefs: &open_deveco_core::IdePreferences,
     ) -> CoreResult<()> {
         validate_preferences(prefs)?;
+        // Keep the database portable and readable if an installed tool is
+        // removed. Executability and workspace checks belong to the host.
+        if !prefs.agc_cli.is_empty()
+            && (!Path::new(&prefs.agc_cli).is_absolute()
+                || prefs.agc_cli.chars().any(char::is_control))
+        {
+            return Err(CoreError::InvalidInput(
+                "Expected an absolute AGC executable path".into(),
+            ));
+        }
         let json = serde_json::to_string(prefs).map_err(|e| CoreError::Internal(e.to_string()))?;
         self.save_setting("ide.preferences", Some(&json))
     }

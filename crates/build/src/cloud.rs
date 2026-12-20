@@ -53,7 +53,7 @@ fn function_path(root: &Path, name: &str) -> CoreResult<PathBuf> {
 
 impl CloudRuntime for BuildRunner {
     fn provider(&self) -> Option<&dyn Agc> {
-        self.cloud_cli.as_ref().map(|_| self as &dyn Agc)
+        self.adapters.has_cloud().then_some(self)
     }
     fn invoke(
         &self,
@@ -108,13 +108,6 @@ impl CloudRuntime for BuildRunner {
     }
 }
 impl BuildRunner {
-    /// Host-only choice. Never resolve an adapter using project files or PATH.
-    pub fn with_cloud_cli(mut self, cli: PathBuf) -> Self {
-        if cli.is_absolute() && cli.is_file() {
-            self.cloud_cli = cli.canonicalize().ok();
-        }
-        self
-    }
     fn cloud_call(
         &self,
         operation: &'static str,
@@ -122,14 +115,16 @@ impl BuildRunner {
         cancel: &AtomicBool,
     ) -> CoreResult<Value> {
         let cli = self
-            .cloud_cli
-            .as_ref()
-            .ok_or_else(|| invalid("Configure OPEN_DEVECO_AGC_CLI"))?;
+            .adapters
+            .snapshot()
+            .cloud
+            .ok_or_else(|| invalid("Configure an AGC adapter"))?;
+        crate::adapter::check_selected(&cli)?;
         let parent = cli
             .parent()
             .ok_or_else(|| invalid("Invalid cloud adapter"))?;
         let mut response = Process {
-            program: cli,
+            program: &cli,
             cwd: parent,
             args: &[operation],
             timeout: Duration::from_secs(120),
@@ -346,9 +341,11 @@ impl AppDistributionProvider for BuildRunner {
         {
             return Err(invalid("Select an APP package"));
         }
-        let release = self
-            .remote
-            .as_ref()
+        // Bind preflight and distribution to the same selection, even when
+        // the user switches adapters while a large package is being checked.
+        let selection = self.adapters.snapshot();
+        let release = selection
+            .signer
             .ok_or_else(|| invalid("No APP preflight and distribution provider"))?;
         progress(0);
         crate::paccheck::archive(package, None)?;
@@ -356,7 +353,7 @@ impl AppDistributionProvider for BuildRunner {
         if cancel.load(Ordering::Acquire) {
             return Err(invalid("Upload cancelled"));
         }
-        if let Some(cli) = &self.cloud_cli {
+        if let Some(cli) = &selection.cloud {
             crate::signing::distribute(cli, team, package, cancel)?;
         } else {
             release.distribute(team, package)?;
