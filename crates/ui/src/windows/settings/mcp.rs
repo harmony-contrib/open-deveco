@@ -283,6 +283,10 @@ pub(super) fn exposed() -> impl IntoElement {
     table
 }
 
+pub(crate) fn approval_open() -> bool {
+    model::approval().is_some()
+}
+
 pub(crate) fn approval_window() -> impl IntoElement {
     tool_window(
         "mcp-approval",

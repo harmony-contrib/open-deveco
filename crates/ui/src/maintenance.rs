@@ -1,7 +1,7 @@
 //! Host maintenance actions shared by the desktop menu, settings and status bar.
 mod notices;
 use notices::{Notice, show};
-pub(super) use notices::{notice_window, report};
+pub(super) use notices::{is_open as notice_open, notice_window, report};
 
 use crate::{
     controls::{

@@ -56,7 +56,7 @@ struct State {
 }
 
 fn state() -> Signal<State> {
-    global::<State>()
+    crate::projects::local::<State>()
 }
 fn busy() -> bool {
     state().with(|s| s.task.is_some())

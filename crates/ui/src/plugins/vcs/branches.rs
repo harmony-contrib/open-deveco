@@ -64,7 +64,7 @@ fn vcs_setup_menu(room: Memo<f32>) -> AnyElement {
             Some(Lucide::FolderGit2),
             tr("vcs.init"),
             None,
-            || crate::plugins::vcs::graph::open(None),
+            crate::plugins::vcs::open,
         ))
         .child(command_menu_action(
             Some(Lucide::GitGraph),
@@ -565,7 +565,7 @@ fn list(
                         .hover(|s| s.bg(|| theme().accent))
                         .on_press(move || {
                             shown.set(false);
-                            open()
+                            crate::plugins::vcs::graph::open(None);
                         })
                         .child(lucide_icon(Lucide::GitGraph, 13.5, || color(theme().ring)))
                         .child(

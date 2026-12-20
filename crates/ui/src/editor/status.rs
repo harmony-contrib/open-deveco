@@ -117,20 +117,17 @@ pub(crate) fn controls() -> impl IntoElement {
                         .child(heading("navigation.ending"))
                         .children([Ending::Lf, Ending::Crlf, Ending::Cr].into_iter().map(
                             |value| {
-                                when(
-                                    move || format::ending() != value,
-                                    move || {
-                                        let name = match value {
-                                            Ending::Lf => "navigation.lf",
-                                            Ending::Crlf => "navigation.crlf",
-                                            Ending::Cr => "navigation.cr",
-                                        };
-                                        icon_menu_action(None, tr(name), None, move || {
-                                            format::set_ending(value)
-                                        })
-                                        .disabled(|| format::locked(false))
-                                    },
+                                let name = match value {
+                                    Ending::Lf => "navigation.lf",
+                                    Ending::Crlf => "navigation.crlf",
+                                    Ending::Cr => "navigation.cr",
+                                };
+                                icon_menu_check_action(
+                                    move || format::ending() == value,
+                                    tr(name),
+                                    move || format::set_ending(value),
                                 )
+                                .disabled(|| format::locked(false))
                             },
                         )),
                 )

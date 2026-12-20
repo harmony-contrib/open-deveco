@@ -875,12 +875,13 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     store::testing::can_run(),
                     store::testing::can_rerun(),
                     store::testing::can_cover(),
+                    store::testing::can_generate(),
                     store::can_smart_step(),
                     store::can_restart(),
                     store::can_jump(),
                 ),
             ),
-            store::split_mode().is_some(),
+            (store::split_mode().is_some(), store::can_split_active()),
             (
                 store::selected_module_label(),
                 profiles::sign_action(),
@@ -910,7 +911,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
         )
     });
     move || {
-        let (_, workspace, (document, _), busy, split, _, _, refactor, git, _, blocked) =
+        let (_, workspace, (document, _), busy, (split, _), _, _, refactor, git, _, blocked) =
             context.get();
         untracked(|| {
             // Keep menu titles in place as dialogs open. Edit and native

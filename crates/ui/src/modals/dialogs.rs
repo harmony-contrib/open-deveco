@@ -669,6 +669,12 @@ fn save_local_history_label() {
     if rel_path.is_empty() {
         return;
     }
+    if label.is_empty() {
+        local_history_state().update(|s| {
+            s.error = Some(nsh_core::t!("modals.local_history_label_placeholder").into());
+        });
+        return;
+    }
     let services = app_services();
     let root = store::current_project_root();
     if let Err(err) =

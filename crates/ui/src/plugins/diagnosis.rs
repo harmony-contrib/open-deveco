@@ -24,6 +24,9 @@ fn state() -> Signal<Diagnosis> {
 fn close() {
     state().update(|s| s.open = false)
 }
+pub(crate) fn is_open() -> bool {
+    state().with(|s| s.open)
+}
 pub(crate) fn show() {
     state().update(|s| {
         s.open = true;

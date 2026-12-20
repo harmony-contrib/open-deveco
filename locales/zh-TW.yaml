@@ -1409,8 +1409,6 @@ status:
   pty_unavailable: "PTY 無法使用"
   root_dir_label: "<根目錄>"
   no_modules_detected: "未偵測到 build-profile.json5 模組"
-  local_history_stub: "本機歷史記錄預留入口"
-  git_stub: "Git 功能預留入口"
   err_open_dialog: "開啟專案對話方塊無法使用"
   err_create_project: "建立範例工程失敗"
   err_pick_new_dir: "選擇新建目錄失敗"

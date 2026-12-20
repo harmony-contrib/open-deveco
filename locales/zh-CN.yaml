@@ -1409,8 +1409,6 @@ status:
   pty_unavailable: "PTY 不可用"
   root_dir_label: "<根目录>"
   no_modules_detected: "未检测到 build-profile.json5 模块"
-  local_history_stub: "本地历史记录预留入口"
-  git_stub: "Git 功能预留入口"
   err_open_dialog: "打开项目对话框不可用"
   err_create_project: "创建示例工程失败"
   err_pick_new_dir: "选择新建目录失败"

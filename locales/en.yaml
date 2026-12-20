@@ -1409,8 +1409,6 @@ status:
   pty_unavailable: "PTY unavailable"
   root_dir_label: "<root>"
   no_modules_detected: "No build-profile.json5 modules detected"
-  local_history_stub: "Local History placeholder"
-  git_stub: "Git placeholder"
   err_open_dialog: "Open project dialog unavailable"
   err_create_project: "Failed to create sample project"
   err_pick_new_dir: "Failed to select directory"
