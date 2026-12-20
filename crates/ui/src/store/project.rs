@@ -1822,7 +1822,11 @@ mod tests {
             );
         }
         let device = "A very long device model and operating system version [workstation]";
-        let label = ui.screen().layout("id:toolbar.device.label")?.unwrap().bounds;
+        let label = ui
+            .screen()
+            .layout("id:toolbar.device.label")?
+            .unwrap()
+            .bounds;
         let run = ui.screen().layout("id:toolbar.run")?.unwrap().bounds;
         assert!(
             label.origin.x + label.size.width + px(18.) <= run.origin.x,
