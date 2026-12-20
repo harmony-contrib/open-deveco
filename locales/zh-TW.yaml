@@ -381,6 +381,14 @@ terminal:
   select_all: "全選"
 
 explorer:
+  project_files: "專案檔案"
+  open_files: "已開啟的檔案"
+  problems: "問題檔案"
+  ohos: "Ohos"
+  external_libraries: "外部程式庫"
+  follow: "一律選取已開啟的檔案"
+  compact: "壓縮中間目錄"
+  excluded: "顯示隱藏目錄與建置產物"
   expand_all: "全部展開"
   options: "專案檢視選項"
   new_entry: "新增檔案或資料夾"
@@ -397,6 +405,9 @@ explorer:
   restart_terminal: "重新啟動終端機工作階段"
 
 tree_menu:
+  same_root: "請選取同一專案根目錄下的檔案"
+  unsaved: "請先儲存所選檔案的變更"
+  duplicate: "製作副本…"
   new_file: "新建檔案…"
   new_folder: "新建資料夾…"
   rename_file: "重新命名檔案…"
@@ -2416,6 +2427,14 @@ prefs:
   proxy: "HTTP 代理"
 
 structure:
+  filter: "篩選符號"
+  sort: "依字母排序"
+  group: "依類型分組"
+  fields: "顯示欄位"
+  from_source: "一律選取已開啟檔案中的符號"
+  to_source: "按一下開啟"
+  options: "結構檢視選項"
+  no_match: "找不到相符的符號"
   basic: "基本資訊"
   deps: "相依性"
   products: "產品"

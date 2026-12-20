@@ -241,3 +241,70 @@ fn merge_dialog_keeps_edits_until_discard_and_closes_only_the_child() -> Result<
     assert_eq!(app.window_ids()?, ["main"]);
     Ok(())
 }
+
+#[component]
+fn DirectoryChangesHarness() -> impl IntoElement {
+    init_i18n(LanguageOption::En);
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    let root = PathBuf::from("/work/project");
+    crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+        selected: root.clone(),
+        repos: vec![root.clone(), root.join("src/nested")],
+        ready: true,
+        ..Default::default()
+    });
+    crate::projects::local::<Window>().set(Window {
+        root: Some(root),
+        provider: Some(Provider::git()),
+        generation: catalog().generation,
+        operation: Some(Operation::Status),
+        directory: Some("src".into()),
+        ..Default::default()
+    });
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            nsh_base::button()
+                .on_press(|| {
+                    live_status(Ok(Response::Status {
+                        branch: "main".into(),
+                        changes: [
+                            "src/main/index.ets",
+                            "src-other/outside.ets",
+                            "src/nested/subrepo.ets",
+                        ]
+                        .into_iter()
+                        .map(|path| VcsChange {
+                            path: path.into(),
+                            status: ChangeKind::Modified,
+                            previous: None,
+                            staged: true,
+                            message: String::new(),
+                        })
+                        .collect(),
+                    }));
+                })
+                .child(text("Refresh status")),
+        )
+        .child(sidebar())
+}
+
+#[test]
+fn refreshing_directory_changes_keeps_the_scope_and_hides_repository_writes() -> Result<(), String>
+{
+    let mut app = Headless::start(nsh_engine::EngineConfig {
+        viewport: nsh_engine::Size::new(px(900.), px(640.)),
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<DirectoryChangesHarness>())
+    })
+    .expect("Scoped changes sidebar");
+    app.wait_for("Refresh status")?;
+    app.press("Refresh status")?;
+    app.wait_for("index.ets")?;
+    app.wait_for("Unstage")?;
+    for label in ["subrepo.ets", "outside.ets", "Commit and Push…"] {
+        app.wait_for_gone(label, std::time::Duration::from_secs(1))?;
+    }
+    Ok(())
+}

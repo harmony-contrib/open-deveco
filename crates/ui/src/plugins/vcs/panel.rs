@@ -488,8 +488,9 @@ pub(crate) fn toolbar() -> AnyElement {
             ));
         }
         if store::git::selected().is_some()
-            && crate::projects::local::<Window>()
-                .with(|w| w.provider.as_ref().is_none_or(|p| p.id.is_empty()))
+            && crate::projects::local::<Window>().with(|w| {
+                w.directory.is_none() && w.provider.as_ref().is_none_or(|p| p.id.is_empty())
+            })
         {
             bar = bar
                 .child(tool(Lucide::CloudDownload, "vcs.fetch", Operation::Fetch))
@@ -547,13 +548,14 @@ pub(super) fn render(w: Window) -> AnyElement {
     }
     if !native {
         shell = shell.child(tabs);
-    } else if !matches!(w.result.as_deref(), Some(Response::Preview(_))) {
+    } else if w.directory.is_none() && !matches!(w.result.as_deref(), Some(Response::Preview(_))) {
         shell = shell.child(workflows::tabs(&w));
         if let Some(state) = store::git::progress() {
             shell = shell.child(workflows::banner(state));
         }
     }
     if native
+        && w.directory.is_none()
         && w.changes.iter().any(|c| c.status == ChangeKind::Conflicted)
         && !matches!(w.result.as_deref(), Some(Response::Preview(_)))
     {

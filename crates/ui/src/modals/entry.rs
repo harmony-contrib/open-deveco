@@ -100,6 +100,7 @@ pub(crate) fn field(depth: usize, rename: bool) -> impl IntoElement {
 }
 
 pub(crate) fn delete(anchor: ElementRef, rel: &str) -> impl IntoElement + use<> {
+    let rel = store::tree_ops::delete_list(rel);
     let message = format!(
         "{}{rel}{}",
         nsh_core::t!("modals.delete_confirm_prefix"),

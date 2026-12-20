@@ -37,7 +37,10 @@ pub(crate) mod dock;
 mod editor;
 mod groups;
 mod presentation;
+pub(crate) mod structure;
 pub(crate) mod tasks;
+pub(crate) mod tree_ops;
+pub(crate) mod tree_view;
 pub(crate) use presentation::*;
 pub(crate) mod gutter;
 pub(crate) use groups::*;
@@ -383,6 +386,7 @@ pub(super) struct IdeState {
     welcome_notice: Option<SharedString>,
     project: ProjectInfo,
     tree_nodes: Vec<ProjectTreeNode>,
+    tree_view: tree_view::ViewState,
     collapsed_dirs: HashSet<SharedString>,
     files: Vec<FileEntry>,
     open_tabs: Vec<usize>,
@@ -676,6 +680,7 @@ impl Default for IdeState {
             welcome_notice: notice,
             project,
             tree_nodes: Vec::new(),
+            tree_view: Default::default(),
             collapsed_dirs: HashSet::new(),
             files: Vec::new(),
             open_tabs: Vec::new(),

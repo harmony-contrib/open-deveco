@@ -190,6 +190,7 @@ pub fn refresh_plugin_languages() {
                 node.language = (file.language != LanguageId::PlainText).then_some(file.language);
             }
         }
+        super::tree_view::changed(s);
         // Auxiliary providers may serve native languages too.
         if s.active_file_index.is_some() {
             s.code_actions.clear();
@@ -296,6 +297,7 @@ pub fn set_language(language: Option<LanguageId>) {
                 n.language = (next != LanguageId::PlainText).then_some(next);
             }
         }
+        super::tree_view::changed(s);
         s.signature_help = None;
         refresh_active_lsp_analysis(&services, s);
     })
@@ -927,10 +929,14 @@ pub fn open_local_history_stub(index: usize, action: &'static str) {
 }
 
 pub fn begin_rename_tab(index: usize) {
+    super::tree_ops::cancel();
     state().update(|s| {
         let Some(file) = s.files.get(index) else {
             return;
         };
+        if super::tree_view::readonly(s, &file.full_path) {
+            return;
+        }
         s.rename_target = Some(index);
         s.rename_draft = file.display_name.to_string();
         s.rename_error = None;
@@ -942,12 +948,17 @@ pub fn begin_rename_tab(index: usize) {
 
 pub fn set_rename_draft(next: String) {
     state().update(|s| {
-        s.rename_error = super::project::name_error(&next);
+        s.rename_error = if super::tree_ops::active_edit() == Some(super::tree_ops::Edit::Move) {
+            None
+        } else {
+            super::project::name_error(&next)
+        };
         s.rename_draft = next;
     });
 }
 
 pub fn cancel_rename_tab() {
+    super::tree_ops::cancel();
     state().update(|s| {
         s.rename_target = None;
         s.rename_draft.clear();
@@ -956,6 +967,9 @@ pub fn cancel_rename_tab() {
 }
 
 pub fn commit_rename_tab() {
+    if super::tree_ops::submit() {
+        return;
+    }
     let script_move = state().with_untracked(|s| {
         let file = s.files.get(s.rename_target?)?;
         let name = s.rename_draft.trim();
@@ -1039,15 +1053,18 @@ pub fn commit_rename_tab() {
         }
         for node in &mut s.tree_nodes {
             if node.file_index == Some(idx) {
+                let old_id = node.id.clone();
                 node.id = node.id.rsplit_once('/').map_or_else(
                     || new_name.clone().into(),
                     |(prefix, _)| format!("{prefix}/{new_name}").into(),
                 );
+                super::tree_ops::renamed(&old_id, &node.id);
                 node.name = new_name.clone().into();
                 node.language = (new_lang != LanguageId::PlainText).then_some(new_lang);
             }
         }
 
+        super::tree_view::changed(s);
         if s.active_file_index == Some(idx) {
             refresh_active_lsp_analysis(&services, s);
         }
@@ -1074,6 +1091,12 @@ pub fn update_active_content(next: SharedString) {
         let Some(idx) = s.active_file_index else {
             return;
         };
+        if s.files
+            .get(idx)
+            .is_some_and(|file| super::tree_view::readonly(s, &file.full_path))
+        {
+            return;
+        }
         let (full_path, language, next) = {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
@@ -1124,10 +1147,9 @@ pub(super) fn write_active_file() {
         let Some(idx) = s.active_file_index else {
             return;
         };
-        if s.files
-            .get(idx)
-            .is_none_or(|file| analysis::is_package(&file.full_path))
-        {
+        if s.files.get(idx).is_none_or(|file| {
+            analysis::is_package(&file.full_path) || super::tree_view::readonly(s, &file.full_path)
+        }) {
             return;
         }
         let changed = s.files[idx].dirty;
@@ -1351,6 +1373,12 @@ pub fn file_info_at(idx: usize) -> Option<(PathBuf, String, LanguageId, String)>
 pub fn apply_restored_file_content(idx: usize, new_content: String, status_msg: String) {
     let services = app_services();
     state().update(|s| {
+        if s.files
+            .get(idx)
+            .is_some_and(|file| super::tree_view::readonly(s, &file.full_path))
+        {
+            return;
+        }
         let Some(entry) = s.files.get_mut(idx) else {
             return;
         };

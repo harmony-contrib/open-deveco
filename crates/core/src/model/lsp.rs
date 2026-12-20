@@ -112,6 +112,18 @@ pub struct BreadcrumbSymbol {
     pub range: TextRange,
 }
 
+/// A declaration in source order. The half-open range spans the entire
+/// declaration, including decorators. Selection points at its identifier.
+/// Both use zero-based UTF-16 coordinates, unlike the one-based outline line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructureSymbol {
+    pub symbol: super::OutlineSymbol,
+    /// Parameter list or type annotation, separate from the copyable identifier.
+    pub detail: String,
+    pub range: TextRange,
+    pub selection: TextPosition,
+}
+
 /// Uses LSP UTF-16 document positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DocumentHighlight {

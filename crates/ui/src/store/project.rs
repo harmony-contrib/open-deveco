@@ -269,6 +269,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         }
     };
 
+    super::tree_ops::reset();
     let db_err = services.project.save_recent_project(&project).err();
     let mut folders = vec![project.root.clone()];
     let scanned = extend_roots(&mut folders, rest.to_vec()).and_then(|_| scan_folders(&folders));
@@ -424,6 +425,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         s.project = project;
         s.tree_nodes = tree_nodes;
         s.collapsed_dirs = collapsed_dirs;
+        tree_view::invalidate(s, true);
         s.native_projects = native::index(&files);
         s.files = files;
         s.open_tabs = open_tabs;
@@ -493,6 +495,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             push_log(s, format!("[sqlite] Saved recent project: {root_display}"));
         }
     });
+    tree_view::refresh_libraries();
     native::prepare(false);
     super::lsp::update_plugin_inventory();
     super::sdk::refresh_sdk_installed();
@@ -823,83 +826,40 @@ pub fn backend_diagnostics() -> Vec<(&'static str, SharedString)> {
 }
 
 pub fn visible_tree_nodes() -> Vec<ProjectTreeNode> {
-    state().with(|s| {
-        // The scanner emits each directory before its contiguous subtree.
-        // Skip hidden descendants without re-walking parents for every row.
-        let mut hidden_below = None;
-        s.tree_nodes
-            .iter()
-            .filter(|node| {
-                if hidden_below.is_some_and(|depth| node.depth > depth) {
-                    return false;
-                }
-                hidden_below =
-                    (node.is_dir && s.collapsed_dirs.contains(&node.id)).then_some(node.depth);
-                true
-            })
-            .cloned()
-            .collect()
-    })
+    state().with(|s| tree_view::project(s, false))
 }
 
 pub fn is_dir_collapsed(dir_id: &SharedString) -> bool {
-    state().with(|s| s.collapsed_dirs.contains(dir_id))
+    state().with(|s| tree_view::collapsed(s, dir_id))
 }
 
 pub fn toggle_dir(dir_id: SharedString) {
-    state().update(|s| {
-        if !s.collapsed_dirs.remove(&dir_id) {
-            s.collapsed_dirs.insert(dir_id);
-        }
-    });
+    tree_view::toggle(dir_id);
 }
 
 pub fn expand_all_dirs() {
-    state().update(|s| s.collapsed_dirs.clear());
+    tree_view::fold_all(false);
 }
 
 pub fn collapse_all_dirs() {
-    state().update(|s| {
-        s.collapsed_dirs = s
-            .tree_nodes
-            .iter()
-            .filter(|n| n.is_dir)
-            .map(|n| n.id.clone())
-            .collect();
-        s.status_message = StatusText::Key("status.collapsed_all");
-    });
+    tree_view::fold_all(true);
 }
 
 pub(super) fn reveal_active_ancestors(s: &mut IdeState) {
-    let Some(idx) = s.active_file_index else {
-        return;
-    };
-    reveal_ancestors(s, idx);
+    tree_view::reveal_active(s);
 }
 
 pub(super) fn reveal_ancestors(s: &mut IdeState, idx: usize) {
-    let mut parent = s
-        .tree_nodes
-        .iter()
-        .find(|n| n.file_index == Some(idx))
-        .and_then(|node| node.parent_id.as_ref());
-    while let Some(id) = parent {
-        s.collapsed_dirs.remove(id);
-        parent = s
-            .tree_nodes
-            .iter()
-            .find(|n| &n.id == id)
-            .and_then(|node| node.parent_id.as_ref());
-    }
+    tree_view::reveal(s, idx, true);
 }
 
 pub fn locate_active_file() {
     state().update(|s| {
         s.open_tool(LeftToolTab::Project);
-        reveal_active_ancestors(s);
         let Some(idx) = s.active_file_index else {
             return;
         };
+        reveal_ancestors(s, idx);
         if let Some(file) = s.files.get(idx) {
             s.status_message = StatusText::Custom(
                 format!("{}{}", nsh_core::t!("status.located_file"), file.path).into(),
@@ -1190,7 +1150,7 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         for p in old_tabs {
             if let Some(pos) = new_files.iter().position(|f| f.full_path == p) {
                 next_tabs.push(pos);
-            } else if analysis::is_package(&p) {
+            } else if analysis::is_package(&p) || tree_view::supplemental(s, &p) {
                 // External and ignored build outputs are absent from the project tree.
                 if p.is_file()
                     && let Some(previous) = old_by_path.iter().find(|f| f.full_path == p)
@@ -1223,6 +1183,7 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
             s.delete_target_rel = None;
         }
         s.tree_nodes = tree_nodes;
+        tree_view::invalidate(s, false);
         s.native_projects = native::index(&new_files);
         let remap = |i: usize| {
             let p = &old_by_path.get(i)?.full_path;
@@ -1273,6 +1234,7 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         s.reference_results.clear();
         push_log(s, log_owned);
     });
+    tree_view::refresh_libraries();
     native::prepare(false);
     super::lsp::update_plugin_inventory();
 }
@@ -1411,19 +1373,16 @@ pub fn deleting_entry(id: &str) -> bool {
 }
 
 pub fn cancel_delete_entry() {
+    super::tree_ops::cancel_delete();
     state().update(|s| s.delete_target_rel = None);
 }
 
 pub fn commit_delete_entry() {
-    let services = app_services();
     let target = state().with(|s| s.delete_target_rel.clone());
     let Some(rel) = target else {
         return;
     };
-    let Some((root, path)) = tree_target(&rel) else {
-        return;
-    };
-    match services.project.delete_project_entry(&root, &path) {
+    match super::tree_ops::delete(&rel) {
         Ok(()) => {
             state().update(|s| {
                 s.delete_target_rel = None;

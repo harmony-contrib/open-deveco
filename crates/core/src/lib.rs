@@ -44,7 +44,7 @@ pub mod transfer;
 pub use model::{
     BreadcrumbPosition, BreadcrumbSymbol, IdePreferences, Obfuscation, ProjectOpening,
     ProjectStructureSnapshot, PullStrategy, ReleaseArchive, ReleaseModule, ReleasePlan,
-    SampleProject, StructureModule, WelcomeSettings,
+    SampleProject, StructureModule, StructureSymbol, WelcomeSettings,
 };
 #[cfg(feature = "ide")]
 pub use model::{ManifestCatalog, ManifestKind, NewWidgetConfig, WidgetTemplate};
@@ -109,8 +109,8 @@ pub use model::{
     EmulatorCapabilities, EmulatorCommand, EmulatorControl, EmulatorDownload, EmulatorFoldState,
     EmulatorImageInfo, EmulatorInstance, EmulatorInventory, EmulatorKey, EmulatorSensor,
     EmulatorSnapshot, EmulatorSpec, EmulatorStatus, ExceptionBreakpoints,
-    ExtensionAbilityTemplateKind, FaultLogSummary, FileCoverage, FileEdit, FoldingRange,
-    FrameOrigin, GitCommitEntry, GpxPlayback, HiLogEntry, HiLogLevel, HighlightKind,
+    ExtensionAbilityTemplateKind, ExternalLibraryRoot, FaultLogSummary, FileCoverage, FileEdit,
+    FoldingRange, FrameOrigin, GitCommitEntry, GpxPlayback, HiLogEntry, HiLogLevel, HighlightKind,
     HotReloadPatch, HoverInfo, HvigorTask, IdeEvent, InlayHint, InsightIntentMode, KeyRequest,
     LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
     LanguageToolchainReport, LaunchConfig, LaunchJsonImport, LayeredIconRequest, LayeredIconResult,

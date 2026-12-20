@@ -381,6 +381,14 @@ terminal:
   select_all: "全选"
 
 explorer:
+  project_files: "项目文件"
+  open_files: "已打开的文件"
+  problems: "问题文件"
+  ohos: "Ohos"
+  external_libraries: "外部库"
+  follow: "始终选择打开的文件"
+  compact: "紧凑中间目录"
+  excluded: "显示隐藏目录和构建产物"
   expand_all: "全部展开"
   options: "项目视图选项"
   new_entry: "新建文件或文件夹"
@@ -397,6 +405,9 @@ explorer:
   restart_terminal: "重启终端会话"
 
 tree_menu:
+  same_root: "请选择同一工程根目录中的文件"
+  unsaved: "请先保存所选文件中的更改"
+  duplicate: "创建副本…"
   new_file: "新建文件…"
   new_folder: "新建文件夹…"
   rename_file: "重命名文件…"
@@ -2416,6 +2427,14 @@ prefs:
   proxy: "HTTP 代理"
 
 structure:
+  filter: "过滤符号"
+  sort: "按字母排序"
+  group: "按类型分组"
+  fields: "显示字段"
+  from_source: "始终选择已打开文件中的符号"
+  to_source: "单击打开"
+  options: "结构视图选项"
+  no_match: "未找到匹配符号"
   basic: "基本信息"
   deps: "依赖"
   products: "产品"

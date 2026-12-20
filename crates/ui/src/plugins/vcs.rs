@@ -5,7 +5,7 @@ mod menus;
 mod panel;
 mod repositories;
 pub(crate) use branches::{branch_menu, status_menu};
-pub(crate) use menus::{compare, file_floating_menu, file_menu};
+pub(crate) use menus::{compare, directory_menu, file_floating_menu, file_menu};
 pub(crate) use panel::{change_color, toolbar};
 pub(crate) mod graph;
 pub(crate) mod merge;
@@ -36,6 +36,7 @@ struct Window {
     hunk: Option<usize>,
     unified: bool,
     only: Option<String>,
+    directory: Option<String>,
     collapsed: std::collections::BTreeSet<String>,
     sidebar: Option<Arc<Response>>,
     saved_shelf: bool,
@@ -43,6 +44,24 @@ struct Window {
     warnings: Vec<String>,
     reviewed: bool,
     changes: Arc<Vec<VcsChange>>,
+}
+
+impl Window {
+    fn update_changes(&mut self, changes: &[VcsChange]) {
+        self.changes = match (self.directory.as_deref(), self.root.as_deref()) {
+            (Some(directory), Some(root)) => Arc::new(menus::directory_changes(
+                root,
+                directory,
+                &store::git::roots().repos,
+                changes,
+            )),
+            (None, _) => Arc::new(changes.to_vec()),
+            (Some(_), None) => Arc::default(),
+        };
+        self.page = self
+            .page
+            .min(self.changes.len().saturating_sub(1) / panel::PAGE);
+    }
 }
 
 #[derive(Clone, Default)]
@@ -146,13 +165,12 @@ pub(crate) fn live_status(answer: Result<Response, String>) {
     signal.update(|w| match answer {
         Ok(status @ Response::Status { .. }) => {
             if let Response::Status { changes, .. } = &status {
-                w.changes = Arc::new(changes.clone());
+                w.update_changes(changes);
             }
             if matches!(w.operation, Some(Operation::Status)) {
                 w.result = Some(Arc::new(status));
                 w.sidebar = w.result.clone();
                 w.error = None;
-                w.page = w.page.min(w.changes.len().saturating_sub(1) / panel::PAGE);
             }
         }
         Err(e) if matches!(w.operation, Some(Operation::Status)) => w.error = Some(e),
@@ -161,6 +179,10 @@ pub(crate) fn live_status(answer: Result<Response, String>) {
 }
 
 fn begin(provider: Provider, operation: Operation) {
+    begin_in(provider, operation, None);
+}
+
+fn begin_in(provider: Provider, operation: Operation, directory: Option<String>) {
     if provider.id.is_empty() && store::git::selected().is_none() {
         graph::open(None);
         return;
@@ -192,7 +214,12 @@ fn begin(provider: Provider, operation: Operation) {
         crate::projects::local::<Draft>().set(Draft::default());
     }
     crate::projects::local::<Window>().set(Window {
-        changes: if same { window.changes } else { Arc::default() },
+        changes: if same && directory == window.directory {
+            window.changes
+        } else {
+            Arc::default()
+        },
+        directory,
         collapsed: if same {
             window.collapsed
         } else {
@@ -295,6 +322,12 @@ fn submit(operation: Operation, intent: Intent) {
         || !provider.supports(operation.name())
         || !generation_is_current(window.generation)
         || Some(&root) != target(&provider).as_ref()
+        || (window.directory.is_some()
+            && operation.writes()
+            && operation.path().is_none_or(|path| {
+                !window.changes.iter().any(|c| c.path == path)
+                    || store::git::locate(&root.join(path)).is_none_or(|(owner, _)| owner != root)
+            }))
     {
         return;
     }
@@ -451,7 +484,7 @@ fn submit(operation: Operation, intent: Intent) {
                             merge::load(source);
                         }
                         if let Response::Status { changes, .. } = &data {
-                            w.changes = Arc::new(changes.clone());
+                            w.update_changes(changes);
                         }
                         w.result = Some(Arc::new(data));
                         if matches!(

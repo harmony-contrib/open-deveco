@@ -126,6 +126,15 @@ pub trait LspService: Send + Sync {
     ) -> CoreResult<Vec<crate::BreadcrumbSymbol>> {
         Ok(Vec::new())
     }
+    /// Nested declarations in source order with an exact identifier target.
+    /// An empty result delegates to the existing document outline.
+    fn structure_symbols(
+        &self,
+        _path: &Path,
+        _content: &str,
+    ) -> CoreResult<Vec<crate::StructureSymbol>> {
+        Ok(Vec::new())
+    }
     fn document_highlight(
         &self,
         _path: &Path,
@@ -439,6 +448,55 @@ pub trait ProjectService: Send + Sync {
     }
     fn save_recent_project(&self, project: &ProjectInfo) -> CoreResult<()>;
     fn list_project_files(&self, workspace_root: &Path) -> CoreResult<Vec<ProjectTreeItem>>;
+    /// Direct children, with the same root-relative paths as the full inventory.
+    /// An empty directory path selects the workspace root.
+    fn list_project_children(
+        &self,
+        root: &Path,
+        relative_dir: &Path,
+        _show_excluded: bool,
+    ) -> CoreResult<Vec<ProjectTreeItem>> {
+        Ok(self
+            .list_project_files(root)?
+            .into_iter()
+            .filter(|item| {
+                Path::new(item.parent_relative_path.as_deref().unwrap_or_default()) == relative_dir
+            })
+            .collect())
+    }
+    fn external_library_roots(
+        &self,
+        _root: &Path,
+        _tools: &ToolchainSettings,
+    ) -> CoreResult<Vec<crate::ExternalLibraryRoot>> {
+        Ok(Vec::new())
+    }
+    /// List one level under a read-only root returned by external_library_roots.
+    fn list_library_children(
+        &self,
+        _library_root: &Path,
+        _relative_dir: &Path,
+    ) -> CoreResult<Vec<ProjectTreeItem>> {
+        Ok(Vec::new())
+    }
+    /// Pairs of source and destination paths, relative to a single workspace
+    /// root. A move may also rename entries. Never overwrite existing files.
+    fn transfer_project_entries(
+        &self,
+        _root: &Path,
+        _entries: &[(PathBuf, PathBuf)],
+        _copy: bool,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("project transfer"))
+    }
+    /// Preflight the entire selection before removing any entry.
+    fn delete_project_entries(&self, root: &Path, entries: &[PathBuf]) -> CoreResult<()> {
+        match entries {
+            [one] => self.delete_project_entry(root, one),
+            [] => Ok(()),
+            _ => Err(crate::CoreError::NotImplemented("batch deletion")),
+        }
+    }
     fn read_project_file(&self, file_path: &Path) -> CoreResult<String>;
     fn write_project_file(&self, file_path: &Path, content: &str) -> CoreResult<()>;
     fn prepare_resource(

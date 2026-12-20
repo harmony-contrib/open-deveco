@@ -57,7 +57,40 @@ pub(crate) fn reset() {
     reference::reset();
 }
 pub(crate) fn available() -> bool {
-    crate::plugins::source_open() && active_file_snapshot().is_some_and(|(p, _)| script(&p))
+    crate::plugins::source_open()
+        && active_file_snapshot().is_some_and(|(p, _)| editable_script(&p))
+}
+
+fn editable_script(path: &Path) -> bool {
+    script(path) && state().with(|s| !tree_view::readonly(s, path))
+}
+
+pub(super) fn blocked(s: &IdeState, path: &Path) -> bool {
+    tree_view::readonly(s, path)
+        || path.iter().any(|part| {
+            part == ".."
+                || part
+                    .to_str()
+                    .is_some_and(|p| p.eq_ignore_ascii_case(".git"))
+        })
+}
+
+// Check every path before a batch can change the first document. A relative
+// traversal could otherwise disguise a dependency under a writable prefix.
+pub(super) fn check_writable<'a>(
+    s: &IdeState,
+    paths: impl IntoIterator<Item = &'a Path>,
+) -> Result<(), String> {
+    for path in paths {
+        if blocked(s, path) {
+            return Err(format!(
+                "{} · {}",
+                nsh_core::t!("plugins.editor_readonly"),
+                path.display()
+            ));
+        }
+    }
+    Ok(())
 }
 pub(crate) fn script(p: &Path) -> bool {
     matches!(p.extension().and_then(|e| e.to_str()), Some("ets" | "ts"))
@@ -96,7 +129,7 @@ fn selection() -> TextRange {
     })
 }
 pub(crate) fn start(action: ArkAction) {
-    let Some((path, source)) = active_file_snapshot().filter(|(p, _)| script(p)) else {
+    let Some((path, source)) = active_file_snapshot().filter(|(p, _)| editable_script(p)) else {
         return;
     };
     let Some(&(_, title, param)) = REFACTOR.iter().chain(GENERATE).find(|e| e.0 == action) else {
@@ -123,6 +156,12 @@ pub(crate) fn move_active() {
     }
 }
 pub(crate) fn move_entry(path: PathBuf, to: Option<PathBuf>) {
+    if let Err(msg) = state()
+        .with_untracked(|s| check_writable(s, std::iter::once(path.as_path()).chain(to.as_deref())))
+    {
+        set_status_custom(msg);
+        return;
+    }
     close();
     let target = to.as_ref().unwrap_or(&path);
     let parameter = target
@@ -277,6 +316,7 @@ fn relocate(path: &Path, from: &Path, to: &Path) -> PathBuf {
     }
 }
 fn apply_disk(root: &Path, plan: &SourcePlan, undo: bool) -> Result<(), String> {
+    state().with_untracked(|s| check_plan(s, plan))?;
     let rename = plan
         .rename
         .as_ref()
@@ -340,6 +380,17 @@ fn apply_disk(root: &Path, plan: &SourcePlan, undo: bool) -> Result<(), String> 
     project::files_written(&paths);
     Ok(())
 }
+
+fn check_plan(s: &IdeState, plan: &SourcePlan) -> Result<(), String> {
+    let ends = plan
+        .rename
+        .iter()
+        .flat_map(|(from, to)| [from.as_path(), to.as_path()]);
+    check_writable(
+        s,
+        ends.chain(plan.changes.iter().map(|change| change.path.as_path())),
+    )
+}
 pub(crate) fn can_undo() -> bool {
     crate::projects::local::<History>().with(|h| h.0.is_some())
 }
@@ -356,6 +407,45 @@ pub(crate) fn undo() {
 mod tests {
     use super::*;
     use open_deveco_core::source::SourceChange;
+
+    #[component]
+    fn ProtectedRefactor() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let root = Path::new("sample");
+        let plain = root.join("Index.ets");
+        let dependency = root.join("entry/oh_modules/pkg/Index.ets");
+        let mut plan = SourcePlan {
+            rename: Some((plain.clone(), dependency.clone())),
+            ..Default::default()
+        };
+        for undo in [false, true] {
+            assert!(
+                apply_disk(root, &plan, undo)
+                    .unwrap_err()
+                    .contains("Read-only preview")
+            );
+        }
+        plan.rename = Some((dependency.clone(), plain.clone()));
+        assert!(state().with_untracked(|s| check_plan(s, &plan)).is_err());
+        plan.rename = Some((plain, root.join("pages/Index.ets")));
+        assert!(state().with_untracked(|s| check_plan(s, &plan)).is_ok());
+        plan.changes.push(SourceChange {
+            path: dependency,
+            before: Some("before".into()),
+            after: "after".into(),
+        });
+        assert!(state().with_untracked(|s| check_plan(s, &plan)).is_err());
+        text("Protected refactor")
+    }
+
+    #[test]
+    fn source_moves_and_undo_protect_both_paths_and_rewritten_dependencies() -> Result<(), String> {
+        nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ProtectedRefactor,
+        >()))
+        .expect("Source refactor")
+        .wait_for("Protected refactor")
+    }
     #[test]
     fn source_preview_includes_rename_and_changed_lines_only() {
         let root = Path::new("sample");

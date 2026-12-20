@@ -224,6 +224,44 @@ impl ProjectService for ProjectManager {
         })
     }
 
+    fn list_project_children(
+        &self,
+        root: &Path,
+        relative_dir: &Path,
+        show_excluded: bool,
+    ) -> CoreResult<Vec<ProjectTreeItem>> {
+        scanner::files::project_children(root, relative_dir, show_excluded)
+    }
+
+    fn external_library_roots(
+        &self,
+        root: &Path,
+        tools: &ToolchainSettings,
+    ) -> CoreResult<Vec<open_deveco_core::ExternalLibraryRoot>> {
+        scanner::files::library_roots(root, tools)
+    }
+
+    fn list_library_children(
+        &self,
+        library_root: &Path,
+        relative_dir: &Path,
+    ) -> CoreResult<Vec<ProjectTreeItem>> {
+        scanner::files::library_children(library_root, relative_dir)
+    }
+
+    fn transfer_project_entries(
+        &self,
+        root: &Path,
+        entries: &[(PathBuf, PathBuf)],
+        copy: bool,
+    ) -> CoreResult<()> {
+        scanner::entries::transfer(root, entries, copy)
+    }
+
+    fn delete_project_entries(&self, root: &Path, entries: &[PathBuf]) -> CoreResult<()> {
+        scanner::entries::delete(root, entries)
+    }
+
     fn read_project_file(&self, file_path: &Path) -> CoreResult<String> {
         scanner::read_project_file(file_path).inspect_err(|err| {
             log::error!("Failed to read file {}: {err}", file_path.display());

@@ -201,10 +201,17 @@ pub(crate) fn controls() -> impl IntoElement {
                     || {
                         icon_button(
                             Lucide::Lock,
-                            tr("navigation.unlock"),
+                            || {
+                                if format::immutable() {
+                                    tr("plugins.editor_readonly")()
+                                } else {
+                                    tr("navigation.unlock")()
+                                }
+                            },
                             || true,
                             format::toggle_lock,
                         )
+                        .disabled(format::immutable)
                         .test_id("status-unlock")
                     },
                 ))

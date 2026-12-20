@@ -57,6 +57,12 @@
 
 - **测试命令**：`cargo test -p open-deveco-project`
 
+### 项目清单与外部库
+
+[目录扫描](../crates/project/src/scanner/files.rs)保留常规工程目录的完整清单。排除目录和外部库通过单层目录接口按需读取。外部库按实际安装位置聚合 OHPM 包、SDK 声明和 NDK 头文件，解析依赖链接时限制在对应库根之内。
+
+[批量文件操作](../crates/project/src/scanner/entries.rs)使用同一工程根下的相对路径。移动和复制先校验整个批次，拒绝重叠源、越界路径和已有目标。复制通过临时目录准备内容，发布过程中目标发生冲突时回退已移动的条目。
+
 ## 插件 API 1.6
 
 `ProjectService::git_vcs` 处理[本地 Git 操作](../crates/project/src/git/vcs.rs)。读取状态、历史和差异时限制输出量。暂存、提交和分支操作使用[两阶段复核](../crates/project/src/git/vcs/review.rs)，将用户选中的操作与仓库状态绑定。冲突可在三栏合并窗口处理，也可以从列表选取一侧的完整文件。两条路径均需要预览和确认。
