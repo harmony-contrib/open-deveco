@@ -10,11 +10,22 @@ use crate::{
 use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::{NetworkCapture, NetworkCaptureEntry as Entry};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+mod waterfall;
 
 #[derive(Default, Clone)]
 struct Session {
     capture: Option<Arc<dyn NetworkCapture>>,
+    cancel: Option<Arc<AtomicBool>>,
+    hilog: bool,
+    cleared_through: u64,
     events: Vec<Arc<Entry>>,
     selected: Option<Arc<Entry>>,
     busy: bool,
@@ -25,12 +36,46 @@ struct Session {
 }
 impl Session {
     fn stop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
         self.epoch += 1;
         self.busy = false;
         self.capture = None;
     }
+    fn clear(&mut self) {
+        self.cleared_through = self
+            .events
+            .iter()
+            .filter_map(|e| e.request_id)
+            .max()
+            .unwrap_or(self.cleared_through);
+        self.events.clear();
+        self.selected = None;
+        self.error.clear();
+    }
+
     fn append(&mut self, events: Vec<Entry>) {
-        self.events.extend(events.into_iter().map(Arc::new));
+        for item in events {
+            let item = Arc::new(item);
+            if let Some(id) = item.request_id {
+                if id <= self.cleared_through {
+                    continue;
+                }
+                if self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|e| e.request_id == Some(id))
+                {
+                    self.selected = Some(item.clone());
+                }
+                if let Some(row) = self.events.iter_mut().find(|e| e.request_id == Some(id)) {
+                    *row = item;
+                    continue;
+                }
+            }
+            self.events.push(item);
+        }
         self.events.sort_by_key(|e| e.start_ms);
         self.events.drain(..self.events.len().saturating_sub(256));
     }
@@ -62,36 +107,53 @@ impl Session {
 fn session() -> Signal<Session> {
     crate::projects::local::<Session>()
 }
-fn target() -> (String, String) {
-    let bundle = state().with(|s| s.bundle.trim().to_owned());
-    (
-        device().unwrap_or_default(),
-        if bundle.is_empty() {
-            store::hilog::active_bundle()
+fn target() -> Option<(String, String, Option<u32>)> {
+    let id = device()?;
+    state().with(|s| {
+        let bundle = s.bundle.trim();
+        if id.is_empty() || bundle.is_empty() {
+            return None;
+        }
+        let pid = if let Some((selected_id, process)) = &s.selected {
+            if selected_id != &id || process.bundle_name != bundle {
+                return None;
+            }
+            Some(process.pid)
         } else {
-            bundle
-        },
-    )
+            None
+        };
+        Some((id, bundle.to_owned(), pid))
+    })
 }
 fn start() {
-    let (id, bundle) = target();
+    let Some((id, bundle, pid)) = target() else {
+        return;
+    };
     let services = app_services();
     let tools = store::current_toolchain();
+    let cancel = Arc::new(AtomicBool::new(false));
     session().update(|s| {
         s.stop();
+        s.cancel = Some(cancel.clone());
+        s.clear();
+        s.cleared_through = 0;
         s.busy = true;
-        s.error.clear();
-        s.events.clear();
-        s.selected = None;
     });
-    let epoch = session().with_untracked(|s| s.epoch);
+    let (epoch, hilog) = session().with_untracked(|s| (s.epoch, s.hilog));
     background_task(
         move |_| {
             services.device.configure_toolchain(&tools);
-            services
-                .profiler
-                .inspect_network(&id, &bundle)
-                .map_err(|e| e.to_string())
+            if cancel.load(Ordering::Acquire) {
+                return Err(String::new());
+            }
+            if hilog {
+                services.profiler.inspect_network(&id, &bundle)
+            } else {
+                services
+                    .profiler
+                    .inspect_ark_network(&id, &bundle, pid, cancel)
+            }
+            .map_err(|e| e.to_string())
         },
         move |result| {
             session().update(|s| {
@@ -101,7 +163,10 @@ fn start() {
                 s.busy = false;
                 match result {
                     Ok(log) => s.capture = Some(log),
-                    Err(e) => s.error = e,
+                    Err(e) => {
+                        s.stop();
+                        s.error = e
+                    }
                 }
             });
             poll();
@@ -135,9 +200,53 @@ fn poll() {
     );
 }
 
-fn recording() -> bool {
+pub(super) fn recording() -> bool {
     session().with(|s| s.capture.is_some() || s.busy)
 }
+pub(super) fn can_toggle() -> bool {
+    recording() || target().is_some()
+}
+
+pub(super) fn toggle() {
+    if recording() {
+        session().update(Session::stop);
+    } else {
+        start();
+    }
+}
+
+fn source(hilog: bool) -> impl IntoElement {
+    let key = if hilog {
+        "net_capture.hilog"
+    } else {
+        "net_capture.inspector"
+    };
+    scope_chip(
+        tr(key),
+        move || session().with(|s| s.hilog == hilog),
+        move || {
+            if !recording() && session().with_untracked(|s| s.hilog != hilog) {
+                reset();
+                session().update(|s| s.hilog = hilog);
+            }
+        },
+    )
+    .test_id(key)
+    .disabled(recording)
+}
+
+fn failed(item: &Entry) -> bool {
+    !item.error.is_empty() || item.status >= 400 || (item.complete && item.status == 0)
+}
+
+fn status(item: &Entry) -> String {
+    match (item.status, item.complete) {
+        (0, false) => "…".into(),
+        (0, true) => "×".into(),
+        (s, _) => s.to_string(),
+    }
+}
+
 fn toolbar() -> impl IntoElement {
     view()
         .w_full()
@@ -145,6 +254,8 @@ fn toolbar() -> impl IntoElement {
         .items_center()
         .gap_1()
         .flex_wrap()
+        .child(source(false))
+        .child(source(true))
         .child(
             secondary_button(
                 || {
@@ -154,25 +265,13 @@ fn toolbar() -> impl IntoElement {
                         tr("sandbox.start")()
                     }
                 },
-                || {
-                    if recording() {
-                        session().update(Session::stop)
-                    } else {
-                        start()
-                    }
-                },
+                toggle,
             )
-            .disabled(|| {
-                let (id, bundle) = target();
-                id.is_empty() || bundle.is_empty()
-            }),
+            .test_id("network-record")
+            .disabled(|| !can_toggle()),
         )
         .child(secondary_button(tr("sandbox.clear"), || {
-            session().update(|s| {
-                s.events.clear();
-                s.selected = None;
-                s.error.clear()
-            })
+            session().update(Session::clear)
         }))
         .child(
             text_field()
@@ -212,16 +311,15 @@ fn timeline() -> impl IntoElement {
                 .map(|e| e.start_ms.saturating_add(e.duration_ms))
                 .max()
                 .unwrap_or(0);
-            let scale = 103. / end.saturating_sub(first).max(1) as f32;
+            let total = end.saturating_sub(first);
             let mut rows = view().w_full().flex_col();
-            for item in events.into_iter().rev() {
+            for (index, item) in events.into_iter().rev().enumerate() {
                 let select = item.clone();
                 let active = item.clone();
-                let offset = item.start_ms.saturating_sub(first) as f32 * scale;
-                let width = (item.duration_ms as f32 * scale).clamp(3., 103.);
-                let failed = item.status == 0 || item.status >= 400;
+                let failed = failed(&item);
                 rows = rows.child(
                     button()
+                        .test_id(&format!("network-row-{index}"))
                         .h(px(24.))
                         .w_full()
                         .flex_row()
@@ -247,7 +345,7 @@ fn timeline() -> impl IntoElement {
                                 .truncate(),
                         )
                         .child(
-                            text(item.status.to_string())
+                            text(status(&item))
                                 .w(px(50.))
                                 .text_size(px(12.))
                                 .text_color(move || {
@@ -263,21 +361,7 @@ fn timeline() -> impl IntoElement {
                                 .text_size(px(12.))
                                 .w(px(68.)),
                         )
-                        .child(
-                            view()
-                                .w(px(108.))
-                                .flex_row()
-                                .child(view().w(px(offset)))
-                                .child(view().w(px(width)).h(px(8.)).rounded(px(2.)).bg(
-                                    move || {
-                                        if failed {
-                                            theme().destructive
-                                        } else {
-                                            theme().ring
-                                        }
-                                    },
-                                )),
-                        ),
+                        .child(waterfall::summary(&item, first, total)),
                 );
             }
             rows
@@ -286,15 +370,23 @@ fn timeline() -> impl IntoElement {
 
 fn details() -> impl IntoElement {
     let mut tabs = view().w_full().flex_row().gap_1().flex_wrap();
-    for (i, key) in ["sandbox.headers", "sandbox.request", "sandbox.response"]
-        .into_iter()
-        .enumerate()
+    for (i, key) in [
+        "sandbox.headers",
+        "sandbox.request",
+        "sandbox.response",
+        "sandbox.waterfall",
+    ]
+    .into_iter()
+    .enumerate()
     {
-        tabs = tabs.child(scope_chip(
-            tr(key),
-            move || session().with(|s| s.tab == i),
-            move || session().update(|s| s.tab = i),
-        ));
+        tabs = tabs.child(
+            scope_chip(
+                tr(key),
+                move || session().with(|s| s.tab == i),
+                move || session().update(|s| s.tab = i),
+            )
+            .test_id(&format!("network-tab-{i}")),
+        );
     }
     view()
         .w_full()
@@ -308,12 +400,21 @@ fn details() -> impl IntoElement {
                         .map(|e| {
                             format!(
                                 "{} {}   {}   {} ms",
-                                e.method, e.url, e.status, e.duration_ms
+                                e.method,
+                                e.url,
+                                if e.error.is_empty() {
+                                    status(e)
+                                } else {
+                                    e.error.clone()
+                                },
+                                e.duration_ms
                             )
                         })
                         .unwrap_or_default()
                 })
             })
+            .w_full()
+            .truncate()
             .text_size(px(12.)),
         )
         .child(tabs.child(crate::controls::icon_button(
@@ -322,36 +423,46 @@ fn details() -> impl IntoElement {
             || false,
             || session().update(|s| s.selected = None),
         )))
-        .child(
-            scroll().w_full().max_h(px(155.)).child(
-                text(|| {
-                    session().with(|s| {
-                        let Some(e) = s.selected.as_ref() else {
-                            return String::new();
-                        };
-                        match s.tab {
-                            1 => e.request_body.clone(),
-                            2 => e.response_body.clone(),
-                            _ => format!(
-                                "{}\n{}\n\n{}\n{}",
-                                tr("sandbox.request_headers")(),
-                                e.request_headers,
-                                tr("sandbox.response_headers")(),
-                                e.response_headers
-                            ),
-                        }
+        .child(scroll().w_full().max_h(px(170.)).child(
+            when(|| session().with(|s| s.tab == 3), waterfall::detail).otherwise(|| {
+                view().w_full().selectable(true).child(
+                    text(|| {
+                        session().with(|s| {
+                            let Some(e) = s.selected.as_ref() else {
+                                return String::new();
+                            };
+                            let content = match s.tab {
+                                1 => e.request_body.clone(),
+                                2 => e.response_body.clone(),
+                                _ => format!(
+                                    "{}\n{}\n\n{}\n{}",
+                                    tr("sandbox.request_headers")(),
+                                    e.request_headers,
+                                    tr("sandbox.response_headers")(),
+                                    e.response_headers
+                                ),
+                            };
+                            if content.is_empty() {
+                                tr_string("net_capture.empty")()
+                            } else {
+                                content
+                            }
+                        })
                     })
-                })
-                .text_size(px(12.))
-                .text_color(|| theme().foreground),
-            ),
-        )
+                    .w_full()
+                    .text_size(px(12.))
+                    .text_color(|| theme().foreground),
+                )
+            }),
+        ))
 }
 
 fn reset() {
     session().update(|s| {
+        s.stop();
         *s = Session {
-            epoch: s.epoch + 1,
+            epoch: s.epoch,
+            hilog: s.hilog,
             ..Default::default()
         }
     });
@@ -368,12 +479,18 @@ pub(super) fn body() -> impl IntoElement {
         })
     });
     cleanup(reset);
-    let _poll = set_interval(Duration::from_millis(750), poll);
+    let _poll = set_interval(Duration::from_millis(350), poll);
     view()
         .w_full()
         .flex_col()
         .gap_1()
         .child(toolbar())
+        .child(
+            text(tr("net_capture.privacy"))
+                .w_full()
+                .text_size(px(11.))
+                .text_color(|| theme().muted_foreground),
+        )
         .child(when(
             || session().with(|s| !s.error.is_empty()),
             || super::error_banner(|| session().with(|s| s.error.clone().into())),
@@ -382,9 +499,22 @@ pub(super) fn body() -> impl IntoElement {
             when(
                 || session().with(|s| s.events.is_empty()),
                 || {
-                    text(tr("sandbox.diagnostics"))
-                        .text_size(px(12.))
-                        .text_color(|| theme().muted_foreground)
+                    text(|| {
+                        session().with(|s| {
+                            if s.capture.is_some() {
+                                tr("net_capture.waiting")()
+                            } else if s.busy {
+                                tr("net_capture.connecting")()
+                            } else if s.hilog {
+                                tr("sandbox.diagnostics")()
+                            } else {
+                                tr("net_capture.authorize")()
+                            }
+                        })
+                    })
+                    .w_full()
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground)
                 },
             )
             .otherwise(|| {
@@ -393,11 +523,11 @@ pub(super) fn body() -> impl IntoElement {
                     .flex_row()
                     .flex_wrap()
                     .gap_1()
+                    .child(view().flex_1().min_w(px(276.)).child(timeline()))
                     .child(when(
                         || session().with(|s| s.selected.is_some()),
                         || view().flex_1().min_w(px(254.)).child(details()),
                     ))
-                    .child(view().flex_1().min_w(px(267.)).child(timeline()))
             }),
         )
 }
@@ -418,6 +548,8 @@ fn orders_bounded_requests_and_filters_without_changing_selection() {
                 response_body: String::new(),
                 request_headers: String::new(),
                 response_headers: String::new(),
+                complete: true,
+                ..Default::default()
             })
             .collect(),
     );
@@ -428,3 +560,6 @@ fn orders_bounded_requests_and_filters_without_changing_selection() {
     assert_eq!(s.filtered(None)[0].start_ms, 12);
     assert_eq!(s.selected.unwrap().start_ms, 4);
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,7 +1,9 @@
-//! Decode structured, app-provided diagnostics. No proxy or TLS interception.
+//! Inspector and optional app-provided diagnostics share one redaction boundary.
 use open_deveco_core::{CoreResult, HiLogEntry, NetworkCapture, NetworkCaptureEntry, NetworkLog};
 use serde_json::Value;
 use std::sync::Arc;
+
+pub(super) mod inspector;
 
 pub(super) struct Capture(pub Arc<dyn NetworkLog>);
 
@@ -12,7 +14,17 @@ impl NetworkCapture for Capture {
 }
 
 fn sensitive(key: &str) -> bool {
+    // An encoded query key can disguise an otherwise recognizable secret.
+    if key.contains('%') {
+        return true;
+    }
     let key = key.to_ascii_lowercase().replace('_', "-");
+    if matches!(
+        key.as_str(),
+        "key" | "code" | "sig" | "auth" | "pwd" | "passwd" | "pin"
+    ) {
+        return true;
+    }
     [
         "authorization",
         "cookie",
@@ -24,6 +36,8 @@ fn sensitive(key: &str) -> bool {
         "session",
         "signature",
         "credential",
+        "csrf",
+        "xsrf",
     ]
     .iter()
     .any(|s| key.contains(s))
@@ -41,11 +55,42 @@ fn redact(value: &mut Value) {
             }
         }
         Value::Array(items) => items.iter_mut().for_each(redact),
+        Value::String(s) => *s = plain(s),
         _ => (),
     }
 }
 
+fn plain(s: &str) -> String {
+    if let Some(url) = url(s) {
+        return url;
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("bearer ")
+        || lower.starts_with("basic ")
+        || s.contains("://") && s.contains('@')
+        || s.split(['&', ';', '\n']).any(|part| {
+            part.split_once(['=', ':'])
+                .is_some_and(|(key, _)| sensitive(key.trim()))
+        })
+        || lower.contains("content-disposition: form-data")
+    {
+        return "•••".into();
+    }
+    s.to_owned()
+}
+
 fn preview(value: &Value, headers: bool) -> String {
+    let mut text = rendered(value, headers);
+    const MAX: usize = 16 * 1024;
+    if text.len() > MAX {
+        text.truncate(text.floor_char_boundary(MAX));
+        text.push('…');
+        text.shrink_to_fit();
+    }
+    text
+}
+
+fn rendered(value: &Value, headers: bool) -> String {
     if value.is_null() {
         return String::new();
     }
@@ -57,12 +102,13 @@ fn preview(value: &Value, headers: bool) -> String {
                 .lines()
                 .map(|row| match row.split_once(':') {
                     Some((key, _)) if sensitive(key) => format!("{key}: •••"),
-                    _ => row.to_owned(),
+                    Some((key, value)) => format!("{key}: {}", plain(value.trim())),
+                    None => "•••".to_owned(),
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
         } else {
-            return s.to_owned();
+            return plain(s);
         }
     } else {
         value.clone()
@@ -87,7 +133,10 @@ fn preview(value: &Value, headers: bool) -> String {
 
 fn url(raw: &str) -> Option<String> {
     let (scheme, body) = raw.split_once("://")?;
-    if !matches!(scheme, "http" | "https") || raw.contains(char::is_whitespace) {
+    if !matches!(scheme, "http" | "https")
+        || raw.contains(char::is_whitespace)
+        || raw.contains(char::is_control)
+    {
         return None;
     }
     let body = body.split('#').next()?;
@@ -172,6 +221,8 @@ fn parse(log: &HiLogEntry) -> Option<NetworkCaptureEntry> {
         response_headers: preview(value("responseHeaders", "response", "headers"), true),
         request_body: preview(value("requestBody", "request", "body"), false),
         response_body: preview(value("responseBody", "response", "body"), false),
+        complete: true,
+        ..Default::default()
     })
 }
 

@@ -4,10 +4,12 @@
 //! 设备侧 FaultLog 摘要反解，以及基于 `Mutex` 状态机的采集会话生命周期管理。
 
 pub mod cpuprofile;
+mod energy;
 pub mod faultlog;
 mod heap;
 mod network;
 mod quality;
+mod rawheap;
 mod timeline;
 
 mod capture;
@@ -159,6 +161,22 @@ impl ProfilerService for ArkProfilerService {
     ) -> CoreResult<String> {
         quality::report::render(report, format)
     }
+    fn inspect_ark_network(
+        &self,
+        id: &str,
+        bundle: &str,
+        pid: Option<u32>,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    ) -> CoreResult<Arc<dyn open_deveco_core::NetworkCapture>> {
+        let sources = self
+            .sources
+            .as_ref()
+            .ok_or(CoreError::NotImplemented("network source"))?;
+        let transport = sources
+            .dap
+            .subscribe_network(id, bundle, pid, cancel.clone())?;
+        network::inspector::capture(transport, cancel)
+    }
     fn inspect_network(
         &self,
         id: &str,
@@ -213,6 +231,15 @@ impl ProfilerService for ArkProfilerService {
     fn cancel_capture(&self) {
         self.state.lock().unwrap().active.take();
     }
+    fn live_energy(&self) -> Vec<open_deveco_core::energy::EnergySample> {
+        self.state
+            .lock()
+            .unwrap()
+            .active
+            .as_ref()
+            .map(capture::Session::energy)
+            .unwrap_or_default()
+    }
     fn live_timeline(&self) -> Vec<ProfilePoint> {
         self.state
             .lock()
@@ -223,6 +250,12 @@ impl ProfilerService for ArkProfilerService {
             .unwrap_or_default()
     }
     fn import_profile(&self, path: &Path) -> CoreResult<ProfileReport> {
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("rawheap"))
+        {
+            return rawheap::import(path);
+        }
         let size = fs::metadata(path)
             .map_err(|e| CoreError::InvalidInput(e.to_string()))?
             .len();

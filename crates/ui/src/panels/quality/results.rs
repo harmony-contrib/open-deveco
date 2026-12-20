@@ -19,6 +19,8 @@ pub(super) fn rule_key(rule: Rule) -> &'static str {
         MainThreadMs => "quality.main",
         DecodedImageMiB => "quality.image",
         BackgroundLockMs => "quality.lock",
+        FrequentTimer => "energy_view.timer",
+        FrequentLocation => "energy_view.wake",
         MemoryGrowthMiB => "quality.memory",
         JsCrash => "quality.js",
         NativeCrash => "quality.native",

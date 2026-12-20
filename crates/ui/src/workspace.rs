@@ -1795,7 +1795,7 @@ mod tests {
         app.press("预览器")?;
         app.wait_for("刷新预览")?;
         app.press("Profiler")?;
-        app.wait_for("采集 CPU")?;
+        app.wait_for("id:profiler.create")?;
         app.wait_for("刷新预览")?;
         let dock = "id:profiler-dock";
         let original = app.screen().layout(dock)?.unwrap().bounds;

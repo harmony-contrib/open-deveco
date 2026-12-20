@@ -1,5 +1,9 @@
 //! NSH plot primitives and transient view state. The backend supplies all
 //! sampling, timing, dominance and cost calculations.
+#[path = "energy.rs"]
+mod energy;
+#[path = "heap.rs"]
+mod heap;
 use crate::{
     controls::{
         button, context_menu_action, scope_chip, secondary_button, text_field, with_context_menu,
@@ -10,8 +14,7 @@ use crate::{
 use nsh_base::{theme, tooltip};
 use nsh_core::{KeyEvent, MouseButton, MouseEvent, PressEvent, WheelEvent, prelude::*};
 use open_deveco_core::{
-    FlameNode, HeapSnapshotReport, LaunchStage, ProfilePoint, ProfileReport,
-    ProfileSampleKind as Kind,
+    FlameNode, LaunchStage, ProfilePoint, ProfileReport, ProfileSampleKind as Kind,
 };
 use std::{collections::HashSet, sync::Arc};
 
@@ -26,6 +29,7 @@ enum Mode {
 #[derive(Default, Clone)]
 struct Options {
     zoom: u8,
+    energy_time: Option<f64>,
     high_rate: bool,
     query: String,
     expanded: HashSet<usize>,
@@ -41,6 +45,7 @@ fn options() -> Signal<Options> {
 }
 pub(super) fn reset() {
     options().set(Options::default());
+    heap::reset();
 }
 pub(super) fn active_window() -> Option<(f64, f64)> {
     options().with(|s| s.brush)
@@ -172,7 +177,9 @@ fn scale() -> impl IntoElement {
 
 pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
     let cpu = matches!(kind, Kind::Cpu | Kind::NativeCpu);
-    let heap = kind == Kind::Heap;
+    if kind == Kind::Heap && r.heap.is_some() {
+        return heap::panel(r).into_element();
+    }
     let mut controls = view()
         .w_full()
         .flex_row()
@@ -184,10 +191,6 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
             .child(mode("panels.profiler_flame", Mode::Plot))
             .child(mode("panels.profiler_tree", Mode::Tree))
             .child(mode("panels.profiler_callers", Mode::Callers));
-    } else if heap {
-        controls = controls
-            .child(mode("panels.profiler_classes", Mode::Plot))
-            .child(mode("panels.profiler_dominators", Mode::Tree));
     } else if !r.frames.is_empty() {
         for high in [false, true] {
             controls = controls.child(scope_chip(
@@ -197,13 +200,11 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
             ));
         }
     }
-    if !heap {
-        controls = controls.child(when(
-            move || !cpu || options().with(|s| s.mode == Mode::Plot),
-            scale,
-        ));
-    }
-    if cpu || heap || !r.launch.is_empty() {
+    controls = controls.child(when(
+        move || !cpu || options().with(|s| s.mode == Mode::Plot),
+        scale,
+    ));
+    if cpu || !r.launch.is_empty() {
         controls = controls.child(
             text_field()
                 .flex_1()
@@ -266,49 +267,39 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
         .child(dynamic(move || {
             let s = options().get();
             let width = viewport.get().max(1.) * (1 << s.zoom) as f32;
+            if kind == Kind::Energy {
+                return energy::panel(r.clone(), width, s.energy_time).into_element();
+            }
             let mut out = view().w_full().flex_col().gap_1();
             let mut rows = Rows::new(&s);
-            if let Some(h) = &r.heap {
-                out = out.child(caption(format!(
-                    "{} · {:.2} MiB",
-                    h.objects,
-                    h.shallow_bytes as f64 / 1048576.
-                )));
-                if h.compared && s.mode == Mode::Plot {
-                    out = out.child(caption(nsh_core::t!("panels.profiler_diff")));
-                }
-                heap_rows(&mut rows, h);
-            } else {
-                out = out.child(caption(format!("{} ms", r.duration_ms)));
-                if cpu {
-                    match s.mode {
-                        Mode::Plot => {
-                            out = out.child(flame(
-                                r.clone(),
-                                width,
-                                &s.query,
-                                s.focus_node,
-                                s.active_node,
-                            ))
-                        }
-                        Mode::Tree => tree(&mut rows, r.clone()),
-                        Mode::Callers => callers(&mut rows, r.clone()),
-                    }
-                } else {
-                    if !r.timeline.is_empty() || !r.launch.is_empty() {
-                        out = out.child(timeline_and_lanes(
+            out = out.child(caption(format!("{} ms", r.duration_ms)));
+            if cpu {
+                match s.mode {
+                    Mode::Plot => {
+                        out = out.child(flame(
                             r.clone(),
-                            kind,
                             width,
-                            s.high_rate,
-                            s.brush,
                             &s.query,
-                        ));
+                            s.focus_node,
+                            s.active_node,
+                        ))
                     }
+                    Mode::Tree => tree(&mut rows, r.clone()),
+                    Mode::Callers => callers(&mut rows, r.clone()),
                 }
+            } else if !r.timeline.is_empty() || !r.launch.is_empty() {
+                out = out.child(timeline_and_lanes(
+                    r.clone(),
+                    kind,
+                    width,
+                    s.high_rate,
+                    s.brush,
+                    &s.query,
+                ));
             }
             out.child(rows.finish()).into_element()
         }))
+        .into_element()
 }
 fn caption(label: String) -> impl IntoElement {
     text(label)
@@ -753,60 +744,6 @@ fn callers(rows: &mut Rows<'_>, r: Arc<ProfileReport>) {
     }
 }
 
-fn heap_rows(rows: &mut Rows<'_>, h: &HeapSnapshotReport) {
-    let shallow = nsh_core::t!("panels.profiler_shallow");
-    let retained = nsh_core::t!("panels.profiler_retained");
-    if rows.s.mode == Mode::Tree && !h.dominators.is_empty() {
-        let mut stack = vec![(0, 0)];
-        while let Some((i, depth)) = stack.pop() {
-            let n = &h.dominators[i];
-            if rows.matches(&n.class_name) {
-                let title = format!("{} #{}", n.class_name, i);
-                let info = format!(
-                    "{shallow} {} B · {retained} {} B",
-                    n.shallow_bytes, n.retained_bytes
-                );
-                let label = format!("{title}\n{info}");
-                rows.row(
-                    depth,
-                    (!n.children.is_empty()).then_some(i),
-                    title,
-                    info,
-                    move || select(&label),
-                );
-                if rows.more() {
-                    break;
-                }
-            }
-            if !rows.s.expanded.contains(&i) || !rows.query.is_empty() {
-                stack.extend(n.children.iter().rev().map(|&c| (c, depth + 1)));
-            }
-        }
-        return;
-    }
-    for c in &h.classes {
-        if !rows.matches(&c.name) {
-            continue;
-        }
-        let pct = 100. * c.shallow_bytes as f64 / h.shallow_bytes.max(1) as f64;
-        let title = format!("{}  × {}  ·  {pct:.1}%", c.name, c.count);
-        let mut info = format!(
-            "{shallow} {} B · {retained} {} B",
-            c.shallow_bytes, c.retained_bytes
-        );
-        if h.compared {
-            info.push_str(&format!(
-                "\nΔ {:+} · {:+} B · {:+} B",
-                c.count_delta, c.shallow_delta, c.retained_delta
-            ));
-        }
-        let label = format!("{title}\n{info}");
-        rows.row(0, None, title, info, move || select(&label));
-        if rows.more() {
-            break;
-        }
-    }
-}
 fn budget(high: bool) -> f64 {
     if high { 8.3 } else { 16.6 }
 }

@@ -52,7 +52,12 @@ impl Run<'_> {
                 rule,
                 pass_max: 0.,
                 warn_max: match rule {
-                    Rule::JsCrash | Rule::NativeCrash | Rule::Freeze | Rule::Debuggable => 0.,
+                    Rule::JsCrash
+                    | Rule::NativeCrash
+                    | Rule::Freeze
+                    | Rule::Debuggable
+                    | Rule::FrequentTimer
+                    | Rule::FrequentLocation => 0.,
                     _ => 1.,
                 },
             });

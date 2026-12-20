@@ -29,6 +29,7 @@ enum Acquisition {
     External(Option<Box<ProfileReport>>),
     Recording(Box<dyn ProfileRecorder>),
     Metrics(Metrics),
+    Energy(crate::energy::Recording),
 }
 
 impl Session {
@@ -48,6 +49,10 @@ impl Session {
                 }
             }
             match target.kind {
+                Kind::Energy => Acquisition::Energy(crate::energy::Recording::start(
+                    s.device.clone(),
+                    target.clone(),
+                )?),
                 Kind::Memory | Kind::Network => {
                     Acquisition::Metrics(Metrics::new(s.device.clone(), target.clone())?)
                 }
@@ -77,8 +82,15 @@ impl Session {
             Err(invalid("Cannot replace a live capture with imported data"))
         }
     }
+    pub fn energy(&self) -> Vec<open_deveco_core::energy::EnergySample> {
+        match &self.data {
+            Acquisition::Energy(recording) => recording.live(),
+            _ => Vec::new(),
+        }
+    }
     pub fn timeline(&self) -> Vec<ProfilePoint> {
         match &self.data {
+            Acquisition::Energy(recording) => recording.timeline(),
             Acquisition::Metrics(m) => m.points.lock().unwrap().clone(),
             _ => Vec::new(),
         }
@@ -87,6 +99,7 @@ impl Session {
         let kind = self.target.kind;
         let elapsed = self.started.elapsed().as_millis() as u64;
         let mut report = match self.data {
+            Acquisition::Energy(recording) => recording.finish()?,
             Acquisition::External(raw) => *raw.ok_or_else(|| invalid("No CPU data supplied"))?,
             Acquisition::Recording(session) => {
                 let raw = session.finish()?;
