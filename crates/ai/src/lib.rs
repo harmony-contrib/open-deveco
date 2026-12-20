@@ -1,12 +1,14 @@
 //! User-configured HTTP adapters. Only explicit requests carry editor context.
+mod credentials;
 mod mcp;
 mod stream;
+mod transport;
+mod turns;
 
 use open_deveco_core::{CoreError, CoreResult, ai::*};
 use serde_json::{Value, json};
 use std::{
-    fs,
-    io::{Read, Write},
+    io::Read,
     path::PathBuf,
     sync::{
         RwLock,
@@ -15,18 +17,26 @@ use std::{
     time::Duration,
 };
 
+#[cfg(test)]
+use std::{fs, io::Write};
+
 const MAX_REPLY: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Default)]
 struct Session {
     settings: AiSettings,
     key: String,
+    mcp_key: String,
+    credentials: credentials::Bindings,
 }
 
 #[derive(Default)]
 pub struct Assistant {
     path: Option<PathBuf>,
     session: RwLock<Session>,
+    // Serialize credential transactions without holding the session lock during OS prompts.
+    configuring: std::sync::Mutex<()>,
+    vault: Option<std::sync::Arc<dyn credentials::Vault>>,
 }
 
 fn invalid(message: impl ToString) -> CoreError {
@@ -63,23 +73,6 @@ fn local(url: &str) -> CoreResult<bool> {
     Ok(loopback)
 }
 
-impl Assistant {
-    pub fn open(path: PathBuf) -> CoreResult<Self> {
-        let settings: AiSettings = match fs::File::open(&path) {
-            Ok(f) => serde_json::from_reader(f.take(64 * 1024)).map_err(invalid)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => AiSettings::default(),
-            Err(e) => return Err(failed(e)),
-        };
-        Ok(Self {
-            path: Some(path),
-            session: RwLock::new(Session {
-                settings,
-                key: String::new(),
-            }),
-        })
-    }
-}
-
 impl AiService for Assistant {
     fn provider(&self) -> CoreResult<std::sync::Arc<dyn AiProvider>> {
         let s = self
@@ -99,47 +92,27 @@ impl AiService for Assistant {
             .settings
             .clone()
     }
-    fn configure(&self, mut settings: AiSettings, mut key: String) -> CoreResult<()> {
-        settings.endpoint = settings.endpoint.trim().trim_end_matches('/').to_owned();
-        settings.model = settings.model.trim().to_owned();
-        settings.mcp_endpoint = settings.mcp_endpoint.trim().to_owned();
-        if settings.enabled || !settings.endpoint.is_empty() {
-            local(&settings.endpoint)?;
-        }
-        if !settings.mcp_endpoint.is_empty() {
-            local(&settings.mcp_endpoint)?;
-        }
-        if settings.enabled
-            && (settings.model.is_empty()
-                || settings.model.len() > 256
-                || key.chars().any(char::is_control))
-        {
-            return Err(invalid("Invalid model name or API key"));
-        }
-        let data = serde_json::to_vec_pretty(&settings).map_err(invalid)?;
-        if data.len() > 64 * 1024 {
-            return Err(invalid("Assistant settings exceed 64 KiB"));
-        }
-        let mut current = self.session.write().unwrap_or_else(|e| e.into_inner());
-        if !settings.enabled {
-            key.clear()
-        } else if key.is_empty()
-            && settings.endpoint == current.settings.endpoint
-            && settings.provider == current.settings.provider
-        {
-            key = current.key.clone();
-        }
-        if let Some(path) = &self.path {
-            let dir = path
-                .parent()
-                .ok_or_else(|| invalid("Invalid settings path"))?;
-            fs::create_dir_all(dir).map_err(failed)?;
-            let mut f = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
-            f.write_all(&data).map_err(failed)?;
-            f.persist(path).map_err(failed)?;
-        }
-        *current = Session { settings, key };
-        Ok(())
+    fn credential_state(&self) -> CredentialState {
+        self.session
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .credentials
+            .state
+    }
+    fn redact_chat(&self, chat: &mut ChatRecord) {
+        let session = self.session.read().unwrap_or_else(|e| e.into_inner());
+        credentials::redact(chat, &session);
+    }
+    fn configure(&self, settings: AiSettings, key: String) -> CoreResult<()> {
+        self.configure_with_mcp(settings, key, String::new())
+    }
+    fn configure_with_mcp(
+        &self,
+        settings: AiSettings,
+        key: String,
+        mcp_key: String,
+    ) -> CoreResult<()> {
+        self.update_settings(settings, key, mcp_key)
     }
 }
 
@@ -194,11 +167,20 @@ fn messages(request: &AiRequest, settings: &AiSettings) -> CoreResult<Value> {
         }
     }
     result.push(json!({"role":"user","content":content}));
-    let mut body = json!({"model":settings.model,"stream":true,"messages":result});
+    let mut body = if settings.provider == Provider::Anthropic {
+        let system = result.remove(0);
+        json!({"model":settings.model, "stream":true, "messages":result,
+            "system":system["content"], "max_tokens":8192})
+    } else {
+        json!({"model":settings.model,"stream":true,"messages":result})
+    };
     if request.thinking {
         match settings.provider {
             Provider::Ollama => body["think"] = json!(true),
             Provider::OpenAi => body["reasoning_effort"] = json!("high"),
+            Provider::Anthropic => {
+                body["thinking"] = json!({"type":"enabled","budget_tokens":1024})
+            }
         }
     }
     if body.to_string().len() > 512 * 1024 {
@@ -209,50 +191,33 @@ fn messages(request: &AiRequest, settings: &AiSettings) -> CoreResult<Value> {
 
 impl AiProvider for Session {
     fn tools(&self, cancel: &AtomicBool) -> CoreResult<Vec<McpTool>> {
-        mcp::tools(&self.settings.mcp_endpoint, cancel)
+        mcp::tools(self, cancel)
     }
+
     fn call_tool(&self, name: &str, arguments: &str, cancel: &AtomicBool) -> CoreResult<String> {
-        mcp::call(&self.settings.mcp_endpoint, name, arguments, cancel)
+        mcp::call(self, name, arguments, cancel)
     }
+
     fn stream(
         &self,
         request: &AiRequest,
         cancel: &AtomicBool,
         emit: &mut dyn FnMut(&str),
     ) -> CoreResult<()> {
-        check(cancel)?;
-        let Session { settings, key } = self;
-        let base = &settings.endpoint;
-        if !local(base)? && key.is_empty() {
-            return Err(invalid("Enter an API key for the remote provider"));
-        }
-        let suffix = match settings.provider {
-            Provider::OpenAi => "/chat/completions",
-            Provider::Ollama => "/api/chat",
-        };
-        let url = if base.ends_with(suffix) {
-            base.clone()
-        } else {
-            format!("{base}{suffix}")
-        };
-        let mut post = agent(&url)?
-            .post(url)
-            .header("Content-Type", "application/json");
-        if !key.is_empty() {
-            post = post.header("Authorization", format!("Bearer {key}"))
-        }
-        let payload = messages(request, settings)?.to_string();
-        check(cancel)?;
-        let response = post.send(payload.as_bytes()).map_err(failed)?;
-        if !response.status().is_success() {
-            return Err(failed(response.status()));
-        }
-        stream::read(
-            response.into_body().into_reader(),
-            settings.provider,
-            cancel,
-            emit,
-        )
+        self.agent(request, cancel, &[], emit, &mut |_, _| {
+            Err(invalid("No tools enabled"))
+        })
+    }
+
+    fn agent(
+        &self,
+        request: &AiRequest,
+        cancel: &AtomicBool,
+        tools: &[McpTool],
+        emit: &mut dyn FnMut(&str),
+        call: &mut dyn FnMut(&str, &str) -> CoreResult<String>,
+    ) -> CoreResult<()> {
+        turns::run(self, request, cancel, tools, emit, call)
     }
 }
 

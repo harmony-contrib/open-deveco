@@ -55,6 +55,10 @@ pub(crate) fn changed() -> bool {
                 .is_some_and(|p| p != &s.mcp.settings.port.to_string())
     })
 }
+pub(crate) fn hidden_tools() -> std::collections::BTreeSet<String> {
+    state().with_untracked(|s| s.mcp.settings.hidden.clone())
+}
+
 pub(crate) fn draft<T>(get: impl FnOnce(&Settings) -> T) -> T {
     state().with(|s| get(s.mcp.draft.as_ref().unwrap_or(&s.mcp.settings)))
 }
@@ -142,7 +146,7 @@ pub(super) fn apply() -> CoreResult<()> {
     Ok(())
 }
 
-fn snapshot() -> View {
+pub(super) fn snapshot() -> View {
     let busy = build_busy() || debug_active();
     let diagnostics = diagnostics();
     // The general output pane may still contain messages from a previous

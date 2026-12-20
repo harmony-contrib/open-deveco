@@ -697,6 +697,19 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
         }
     }
 
+    if source_open() {
+        push_divider(&mut items);
+        items.push(FloatingMenuItem::action(
+            Some(Lucide::Sparkles),
+            nsh_core::t!("editing.inline_ai"),
+            editor_shortcut("editing.inline_ai"),
+            store::format::locked((editor == EditorTarget::Split) != store::split_focused()),
+            move || {
+                editor.focused();
+                store::ai::edit::begin();
+            },
+        ));
+    }
     if source_open() && ctx.has_selection {
         use open_deveco_core::ai::Task;
         push_divider(&mut items);

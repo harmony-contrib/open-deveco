@@ -596,6 +596,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
             "menu.code",
             [
                 registered_action("editing.complete"),
+                registered_action("editing.inline_ai"),
                 registered_action("editing.line_comment"),
                 registered_action("editing.block_comment"),
                 registered_action("editing.move_down"),

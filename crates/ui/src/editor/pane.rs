@@ -561,6 +561,8 @@ fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoEleme
     let companion = move || !active();
     let editor_ref = target.mount();
     let source = computed(move || store::pane_content(split));
+    let path = computed(move || store::pane_path(split));
+    let suggestions = computed(move || store::ai::edit::blocks(split, source, path));
     let focused = super::find::source_focus(target);
     reveal_on_keyboard(target, focused);
     effect(move || {
@@ -800,12 +802,15 @@ fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoEleme
                             } else {
                                 Vec::new()
                             };
+                            blocks.extend(suggestions.get());
                             blocks.extend(store::vision::blocks(split));
                             blocks.extend(crate::panels::testing::lenses(split));
                             blocks
                         })
                         .render_block(move |block| {
-                            if block.id.starts_with("vision:") {
+                            if block.id.starts_with("ai:") {
+                                store::ai::edit::render(block)
+                            } else if block.id.starts_with("vision:") {
                                 store::vision::render(split, block)
                             } else if block.id.starts_with("hypium:") {
                                 crate::panels::testing::render_lens(block)

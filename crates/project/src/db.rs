@@ -1,5 +1,7 @@
 //! SQLite 本地工程记录持久化存储（记录用户打开与导入的项目列表）。
 
+mod chats;
+
 use open_deveco_core::path::{normalize_workspace_path, to_posix_rel_path};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -61,6 +63,16 @@ impl ProjectDb {
                 workspace_root TEXT PRIMARY KEY,
                 snapshot TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS ai_chats (
+                workspace_root TEXT NOT NULL,
+                id INTEGER NOT NULL,
+                revision INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                exchanges TEXT NOT NULL,
+                PRIMARY KEY(workspace_root, id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_chats_workspace_revision
+                ON ai_chats (workspace_root, revision DESC);
             CREATE TABLE IF NOT EXISTS local_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 workspace_root TEXT NOT NULL,

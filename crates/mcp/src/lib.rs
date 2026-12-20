@@ -1,6 +1,7 @@
 //! One disabled-by-default MCP server per workspace. UI access is mediated
 //! by a request queue. All side effects require a one-shot grant or explicit
 //! tool-specific authorization.
+mod agent;
 mod bridge;
 mod catalog;
 mod execution;
@@ -123,6 +124,21 @@ fn serve_stdio(
 }
 
 impl Service for Host {
+    fn agent(
+        &self,
+        project: ProjectInfo,
+        hidden: std::collections::BTreeSet<String>,
+    ) -> CoreResult<Arc<dyn AgentSession>> {
+        let settings = Settings {
+            hidden,
+            ..Settings::default()
+        };
+        let server = self
+            .server(project, settings, Arc::new(Bridge::interactive()))
+            .map_err(CoreError::InvalidInput)?;
+        Ok(Arc::new(agent::Local(server)))
+    }
+
     fn tools(&self) -> Vec<Tool> {
         catalog::TOOLS.iter().map(|s| s.tool).collect()
     }

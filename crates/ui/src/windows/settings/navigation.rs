@@ -104,7 +104,7 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
             "inspections linter rules code-linter arkts c++ i18n security performance 代码检查 规则 檢查 規則 проверки"
         }
         Plugins => "plugins wasm install permissions 插件 权限 權限 плагины",
-        Assistant => "ai assistant codegenie mcp openai ollama 助手 智能 ассистент",
+        Assistant => "ai assistant codegenie mcp openai ollama anthropic stdio 助手 智能 ассистент",
         Git => "git version control pull merge rebase 版本控制 拉取 合并 变基",
         Build => "build execution deployment jobs cache 构建 并发 缓存 構建 併發 快取 сборка",
         Toolchains => {
