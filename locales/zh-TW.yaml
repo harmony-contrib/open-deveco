@@ -2079,6 +2079,23 @@ signing:
   sent: "已上傳至 AGC"
   csr_folder: "選擇 CSR 儲存路徑"
 
+debug_capabilities:
+  no_targets: "目前的堆疊框架無法使用智慧步入。"
+  empty_line: "目前這一行沒有可步入的呼叫。"
+  no_data: "目前的堆疊框架無法使用資料中斷點。"
+  no_exceptions: "目前的偵錯工具不支援這些例外狀況篩選條件。"
+  all_only: "目前的偵錯工具僅支援遇到任何例外狀況時暫停。"
+  uncaught_only: "目前的偵錯工具僅支援遇到未攔截的例外狀況時暫停。"
+
+format_tool:
+  unsupported: "目前的檔案類型不支援格式化。"
+  missing: "找不到格式化工具。請安裝工具或檢查語言工具鏈路徑。"
+  remote: "配對的電腦上找不到格式化工具。請在該電腦上安裝或設定工具。"
+  unchanged: "無需變更格式。"
+
+rust_tests:
+  run: "在主機上執行測試"
+
 debugger:
   smart: "智慧步入"
   multiple: "選取多部裝置…"
@@ -2140,7 +2157,7 @@ debugger:
   add_point: "新增行中斷點"
   remove: "移除"
   group: "依檔案分組"
-  exceptions: "ArkTS/JS 例外中斷點"
+  exceptions: "例外中斷點"
   on_exception: "發生例外時暫停"
   enabled: "已啟用"
   edit: "編輯中斷點…"

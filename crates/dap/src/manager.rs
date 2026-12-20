@@ -85,14 +85,15 @@ impl DapManager {
         if backend != DebugBackendKind::LldbDap {
             client.configure_maps(config.workspace_root.as_deref(), config.product.as_deref());
         }
-        let (mut buffered, initial_bps) = crate::adapter::Startup::attach().configure(
-            &client,
-            &ev_rx,
-            "attach",
-            attach_args,
-            caps["supportsConfigurationDoneRequest"] == true,
-            config,
-        )?;
+        let (mut buffered, initial_bps, exception_mode) = crate::adapter::Startup::attach()
+            .configure(
+                &client,
+                &ev_rx,
+                "attach",
+                attach_args,
+                caps["supportsConfigurationDoneRequest"] == true,
+                config,
+            )?;
         if config.core_dump.is_some() && !buffered.iter().any(|event| event["event"] == "stopped") {
             let list = client.threads_named()?;
             let first = list
@@ -108,6 +109,7 @@ impl DapManager {
                 session_id,
                 backend,
                 offline: config.core_dump.is_some(),
+                exception_mode,
                 status: DebugSessionStatus::Running,
                 active_thread_id: Some(1),
                 breakpoints: initial_bps,
@@ -129,7 +131,9 @@ impl DapManager {
         initial: DebugSessionSnapshot,
     ) -> CoreResult<DebugSessionHandle> {
         let mut initial = initial;
-        initial.capabilities = *client.capabilities.lock().unwrap();
+        if !initial.offline {
+            initial.capabilities = client.capabilities.lock().unwrap().clone();
+        }
         let session_id = initial.session_id.clone();
         let snapshot = Arc::new(Mutex::new(initial));
         // The event pump cannot own the adapter indefinitely. Dropping the
@@ -234,8 +238,10 @@ impl DapManager {
             backend: DebugBackendKind::ArkCdp,
             capabilities: open_deveco_core::DebugCapabilities {
                 restart_frame: true,
-                goto_targets: false,
+                supported_exception_filters: vec!["all".into(), "uncaught".into()],
+                ..Default::default()
             },
+            exception_mode: config.exceptions,
             status: DebugSessionStatus::Running,
             active_thread_id: Some(1),
             threads: client.threads_named()?,

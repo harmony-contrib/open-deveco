@@ -17,6 +17,8 @@ use open_deveco_core::{
     ToolchainSettings,
 };
 
+mod host;
+
 /// Rust-on-OpenHarmony 工具链与工程探测管理器。
 #[derive(Debug, Default)]
 pub struct RustOhosManager;
@@ -152,27 +154,37 @@ impl LanguageToolchainService for RustOhosManager {
         let mut cmd = match action {
             LanguageBuildAction::GenerateBindings => return self.generate_bindings(job),
             LanguageBuildAction::Build => build_command(builder(job.toolchain)?, job.toolchain),
-            LanguageBuildAction::Clean => {
+            LanguageBuildAction::Clean | LanguageBuildAction::Test => {
                 let mut cmd = Command::new(
                     Self::resolve_bin(job.toolchain, &["cargo", "cargo.exe"])
                         .ok_or_else(|| tools::failure("cargo not found"))?,
                 );
-                cmd.arg("clean");
+                if action == LanguageBuildAction::Test {
+                    host::test_command(&mut cmd);
+                } else {
+                    cmd.arg("clean");
+                }
                 cmd
             }
-            LanguageBuildAction::Test => return Err(CoreError::NotImplemented("OHOS test runner")),
         };
         cargo_env(&mut cmd, job.toolchain);
         let root = job.root;
         let mut messages = tools::CompilerMessages::default();
         let mut report = LanguageBuildReport::default();
         let mut missing_build = false;
+        let mut failures = host::Failures::default();
         report.success = tools::stream(&mut cmd, job, |line| {
             missing_build |= line.contains("unrecognized subcommand 'build'");
+            if action == LanguageBuildAction::Test {
+                failures.observe(root, line);
+            }
             if let Some(d) = rustc(root, line).or_else(|| messages.parse(root, line)) {
                 report.diagnostics.push(d);
             }
         })?;
+        if action == LanguageBuildAction::Test {
+            failures.finish(root, &mut report);
+        }
         if !report.success && missing_build && action == LanguageBuildAction::Build {
             return Err(tools::failure(format!(
                 "{}: native builds require ohpm-rs >= 0.7.0 (ToolchainSettings.ohpm_path)",
@@ -205,7 +217,7 @@ impl LanguageToolchainService for RustOhosManager {
         settings: &ToolchainSettings,
     ) -> CoreResult<String> {
         let bin = Self::resolve_bin(settings, &["rustfmt", "rustfmt.exe"])
-            .ok_or(CoreError::NotImplemented("rustfmt"))?;
+            .ok_or(CoreError::MissingFormatter("rustfmt"))?;
         let mut cmd = Command::new(bin);
         cargo_env(&mut cmd, settings);
         if let Some(dir) = path.parent() {

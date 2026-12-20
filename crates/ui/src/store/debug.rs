@@ -6,6 +6,8 @@ use crate::services::app_services;
 
 use super::*;
 
+#[cfg(test)]
+mod capability_tests;
 mod controls;
 pub(crate) use controls::*;
 
@@ -573,7 +575,7 @@ pub fn toggle_breakpoint_at_line(line0: u32) {
     } else {
         points.push(point.clone())
     }
-    update_breakpoints(points, exceptions());
+    update_breakpoints(points, None);
     let msg = if removed {
         nsh_core::t!("status.bp_removed")
     } else {
@@ -603,15 +605,60 @@ pub(crate) fn line_breakpoint(line0: u32) -> Option<SourceBreakpoint> {
     })
 }
 
+// A paused adapter can publish its capabilities before stackTrace has
+// returned a usable frame. Frame IDs and thread IDs may legitimately be 0.
+fn frame_supports(check: impl FnOnce(&DebugCapabilities) -> bool) -> bool {
+    can_resume()
+        && read_debug(|s| {
+            s.active_thread_id.is_some() && s.selected_frame_id.is_some() && check(&s.capabilities)
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) fn can_smart_step() -> bool {
+    frame_supports(|caps| caps.supports_step_in_targets)
+}
+
+pub(crate) fn can_watch_data() -> bool {
+    frame_supports(|caps| caps.supports_data_breakpoints)
+}
+
+/// Outside a session the dialog edits preferences for the next launch.
+pub(crate) fn supports_exceptions(mode: ExceptionBreakpoints) -> bool {
+    mode == ExceptionBreakpoints::None
+        || !debug_active()
+        || read_debug(|s| !s.offline && s.capabilities.supports_exceptions(mode)).unwrap_or(false)
+}
+
+pub(crate) fn displayed_exceptions() -> ExceptionBreakpoints {
+    if debug_active() {
+        read_debug(|s| s.exception_mode).unwrap_or_default()
+    } else {
+        exceptions()
+    }
+}
+
 pub(crate) fn exceptions() -> ExceptionBreakpoints {
     state().with(|s| s.exceptions)
 }
 
-pub(crate) fn update_breakpoints(points: Vec<SourceBreakpoint>, mode: ExceptionBreakpoints) {
-    let (old, previous) = state().with(|s| (s.breakpoints.clone(), s.exceptions));
+/// A line-only edit must not apply a preference from a different engine.
+/// An explicit choice may retry a mode already saved but rejected on the wire.
+pub(crate) fn update_breakpoints(
+    points: Vec<SourceBreakpoint>,
+    mode: Option<ExceptionBreakpoints>,
+) {
+    let mode = mode.filter(|&value| supports_exceptions(value));
+    let old = all_breakpoints();
+    if old == points && mode.is_none() {
+        return;
+    }
+    let change = mode.filter(|&value| value != displayed_exceptions());
     state().update(|s| {
         s.breakpoints = points.clone();
-        s.exceptions = mode
+        if let Some(mode) = mode {
+            s.exceptions = mode;
+        }
     });
     dispatch(move |dap, sid| {
         let paths: std::collections::BTreeSet<_> =
@@ -626,7 +673,7 @@ pub(crate) fn update_breakpoints(points: Vec<SourceBreakpoint>, mode: ExceptionB
                 dap.set_source_breakpoints(sid, path, &group)?;
             }
         }
-        if mode != previous {
+        if let Some(mode) = change {
             dap.set_exception_breakpoints(sid, mode)?;
         }
         Ok(())
@@ -878,7 +925,7 @@ pub(crate) fn toggle_breakpoint_enabled_at_line(line0: u32) {
         .find(|p| p.file == point.file && p.line == point.line)
     {
         p.enabled = !p.enabled;
-        update_breakpoints(items, exceptions());
+        update_breakpoints(items, None);
     }
 }
 
@@ -892,7 +939,7 @@ pub(crate) fn update_single_breakpoint(updated: SourceBreakpoint) {
     } else {
         items.push(updated);
     }
-    update_breakpoints(items, exceptions());
+    update_breakpoints(items, None);
 }
 
 pub(crate) fn add_watch(expr: impl Into<String>) {
@@ -1154,7 +1201,7 @@ pub(crate) struct Inspection {
     pub error: String,
 }
 pub(crate) fn inspection() -> Inspection {
-    let value = global::<Inspection>().get();
+    let value = crate::projects::local::<Inspection>().get();
     if read_debug(|s| s.session_id == value.session && s.revision == value.revision) == Some(true) {
         value
     } else {
@@ -1162,9 +1209,14 @@ pub(crate) fn inspection() -> Inspection {
     }
 }
 pub(crate) fn dismiss_inspection() {
-    global::<Inspection>().set(Inspection::default());
+    crate::projects::local::<Inspection>().set(Inspection::default());
 }
 pub(crate) fn inspect(command: DebugCommand) {
+    match &command {
+        DebugCommand::Watch { .. } | DebugCommand::RemoveWatch(_) if !can_watch_data() => return,
+        DebugCommand::StepTargets | DebugCommand::StepInto(_) if !can_smart_step() => return,
+        _ => {}
+    }
     let Some((id, revision)) = read_debug(|s| (s.session_id.clone(), s.revision)) else {
         return;
     };
@@ -1177,7 +1229,7 @@ pub(crate) fn inspect(command: DebugCommand) {
         pending: true,
         ..Default::default()
     };
-    global::<Inspection>().set(value.clone());
+    crate::projects::local::<Inspection>().set(value.clone());
     let dap = app_services().dap;
     crate::plugins::background_task(
         move |_| {
@@ -1185,7 +1237,7 @@ pub(crate) fn inspect(command: DebugCommand) {
                 .map_err(|e| e.to_string())
         },
         move |reply| {
-            if global::<Inspection>().get_untracked() != value {
+            if crate::projects::local::<Inspection>().get_untracked() != value {
                 return;
             }
             value.pending = false;
@@ -1201,12 +1253,12 @@ pub(crate) fn inspect(command: DebugCommand) {
                     value.error = e;
                 }
             }
-            global::<Inspection>().set(value);
+            crate::projects::local::<Inspection>().set(value);
         },
     )
 }
 pub(crate) fn smart_step() {
-    if !can_resume() {
+    if !can_smart_step() {
         return;
     }
     if !BottomTab::Debug.visible() {

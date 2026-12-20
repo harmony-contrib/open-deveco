@@ -275,10 +275,27 @@ impl DapService for DapManager {
         Ok(())
     }
     fn set_exception_breakpoints(&self, sid: &str, mode: ExceptionBreakpoints) -> CoreResult<()> {
-        match &self.session_for(sid, Some(false))?.transport {
-            TransportHandle::Dap(c) => c.exceptions(mode),
-            TransportHandle::ArkCdp(c) => c.exceptions(mode),
+        let session = self.get_session(sid)?;
+        {
+            let snapshot = session.snapshot.lock().unwrap();
+            if snapshot.exception_mode == mode {
+                return Ok(());
+            }
+            if snapshot.offline || !snapshot.capabilities.supports_exceptions(mode) {
+                return Err(open_deveco_core::CoreError::InvalidInput(format!(
+                    "Debugger does not support {mode:?} exception breakpoints"
+                )));
+            }
         }
+        match &session.transport {
+            TransportHandle::Dap(c) => c.exceptions(mode)?,
+            TransportHandle::ArkCdp(c) => c.exceptions(mode)?,
+        }
+        let mut snapshot = session.snapshot.lock().unwrap();
+        if snapshot.capabilities.supports_exceptions(mode) {
+            snapshot.exception_mode = mode;
+        }
+        Ok(())
     }
     fn list_threads(&self, sid: &str) -> CoreResult<Vec<DebugThread>> {
         let session = self.get_session(sid)?;

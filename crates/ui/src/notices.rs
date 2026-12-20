@@ -24,6 +24,9 @@ fn action(n: &Notice, transient: bool) -> Option<AnyElement> {
         }),
         Action::ArkUiX => ("cross.title", store::arkui_x::open_settings),
         Action::Toolchain => ("interaction.tools", store::open_toolchain_settings),
+        Action::LanguageToolchain => ("interaction.tools", || {
+            store::select_settings_page(store::SettingsPage::Languages)
+        }),
         Action::Git => ("vcs.open", || crate::plugins::vcs::graph::open(None)),
     };
     Some(

@@ -39,7 +39,7 @@ fn transform(
     fixes: impl FnOnce(&str) -> CoreResult<Vec<TextEdit>>,
     format: impl FnOnce(&str) -> CoreResult<String>,
     restrict: impl FnOnce(&str, &str) -> CoreResult<String>,
-) -> CoreResult<String> {
+) -> CoreResult<(String, Option<CoreError>)> {
     let mut next = if actions.optimize_imports {
         optimize()?
     } else {
@@ -52,14 +52,21 @@ fn transform(
         }
     }
     if actions.reformat {
-        let formatted = format(&next)?;
+        // An unavailable formatter must not discard earlier cleanups or
+        // trigger a Git change query for an unformatted buffer.
+        let formatted = match format(&next) {
+            Err(e @ (CoreError::MissingFormatter(_) | CoreError::UnsupportedFormatting(_))) => {
+                return Ok((next, Some(e)));
+            }
+            result => result?,
+        };
         next = if actions.changed_lines_only {
             restrict(&next, &formatted)?
         } else {
             formatted
         };
     }
-    Ok(next)
+    Ok((next, None))
 }
 
 fn run(actions: SaveActions, save: bool) {
@@ -71,6 +78,7 @@ fn run(actions: SaveActions, save: bool) {
     } else {
         None
     };
+    let source = path.clone();
     let before = text.clone();
     request(
         Query::Format,
@@ -111,6 +119,12 @@ fn run(actions: SaveActions, save: bool) {
             )
         },
         move |result| {
+            let result = result.map(|(new, skipped)| {
+                if let Some(error) = skipped {
+                    format_problem(&source, &error);
+                }
+                new
+            });
             let status = match result {
                 Ok(new) if new != before.as_str() => {
                     if !apply(before, new) {
@@ -233,10 +247,34 @@ mod tests {
                 Ok(new.into())
             },
         );
-        assert_eq!(result.unwrap(), "const a = 1\n");
+        assert_eq!(result.unwrap(), ("const a = 1\n".into(), None));
         assert_eq!(
             caret_line("import X\nimport Y\nlet a\n", "import Y\nlet a\n", 2),
             1
+        );
+    }
+    #[test]
+    fn missing_formatter_preserves_successful_save_actions() {
+        let actions = SaveActions {
+            reformat: true,
+            optimize_imports: true,
+            changed_lines_only: true,
+            ..Default::default()
+        };
+        let result = transform(
+            actions,
+            "import X\nlet a=1",
+            || Ok("let a=1".into()),
+            |_| panic!(),
+            |_| Err(CoreError::MissingFormatter("rustfmt")),
+            |_, _| panic!(),
+        );
+        assert_eq!(
+            result.unwrap(),
+            (
+                "let a=1".into(),
+                Some(CoreError::MissingFormatter("rustfmt"))
+            )
         );
     }
     #[test]
@@ -261,7 +299,7 @@ mod tests {
                 |_, _| panic!()
             )
             .unwrap(),
-            "unmodified"
+            ("unmodified".into(), None)
         );
     }
 }

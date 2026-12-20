@@ -144,7 +144,10 @@ fn plugin_language_and_provider_contracts() {
     });
     assert!(stale.complete(pos).is_err());
     assert_eq!(manager.infer_language(path), LanguageId::PlainText);
-    assert_eq!(manager.format_document(path, "todo ").unwrap(), "todo ");
+    assert_eq!(
+        manager.format_document(path, "todo "),
+        Err(CoreError::UnsupportedFormatting(LanguageId::PlainText))
+    );
     assert!(manager.lint_document(path, "todo ").unwrap().is_empty());
     assert!(manager.complete(path, "todo ", pos).unwrap().is_empty());
 }

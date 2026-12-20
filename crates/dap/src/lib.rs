@@ -241,6 +241,13 @@ mod tests {
                 && !snap.variables.is_empty()
             {
                 paused = true;
+                assert!(
+                    snap.capabilities
+                        .supports_exceptions(ExceptionBreakpoints::All)
+                );
+                assert_eq!(snap.exception_mode, ExceptionBreakpoints::Uncaught);
+                assert!(!snap.capabilities.supports_step_in_targets);
+                assert!(!snap.capabilities.supports_data_breakpoints);
                 assert_eq!(snap.frames[0].name, "Index.build");
                 assert_eq!(snap.frames[0].line, 12);
                 assert_eq!(snap.variables[0].name, "message");
@@ -256,8 +263,16 @@ mod tests {
         let snap = dap.snapshot(id).unwrap();
         dap.set_exception_breakpoints(id, ExceptionBreakpoints::All)
             .unwrap();
+        assert_eq!(
+            dap.snapshot(id).unwrap().exception_mode,
+            ExceptionBreakpoints::All
+        );
         dap.set_exception_breakpoints(id, ExceptionBreakpoints::None)
             .unwrap();
+        assert_eq!(
+            dap.snapshot(id).unwrap().exception_mode,
+            ExceptionBreakpoints::None
+        );
         assert_eq!(snap.scopes.len(), 3);
         assert_eq!(snap.children[&105][0].value, "6");
         assert!(
@@ -320,6 +335,7 @@ mod tests {
                 w.flush().unwrap();
             }
 
+            let mut stepped = false;
             let mut assigned = false;
             let mut resumes = 0;
             while let Ok(Some((opcode, raw))) = cdp_bridge::read_ws_frame(&mut reader) {
@@ -350,7 +366,7 @@ mod tests {
                                         "callFrameId": "cf-0",
                                         "functionName": "onClick",
                                         "url": "/tmp/Index.ets",
-                                        "location": { "lineNumber": 9, "columnNumber": 3 },
+                                        "location": { "scriptId":"script", "lineNumber": 9, "columnNumber": 3 },
                                         "scopeChain": [{
                                             "type": "local",
                                             "object": { "objectId": "obj-1" }
@@ -361,6 +377,30 @@ mod tests {
                             .unwrap(),
                         );
                         continue;
+                    }
+                    "Debugger.getPossibleBreakpoints"
+                        if msg["params"]["start"]["scriptId"] == "bytecode" =>
+                    {
+                        json!({"locations":[
+                            {"type":"call","scriptId":"bytecode","lineNumber":0,"columnNumber":2},
+                            {"type":"call","scriptId":"bytecode","lineNumber":0,"columnNumber":8}
+                        ]})
+                    }
+                    "Debugger.getPossibleBreakpoints" => {
+                        assert_eq!(msg["params"]["start"]["scriptId"], "script");
+                        assert_eq!(msg["params"]["end"]["lineNumber"], 10);
+                        json!({"locations":[
+                            {"type":"return","scriptId":"script","lineNumber":9,"columnNumber":4},
+                            {"type":"call","scriptId":"script","lineNumber":10,"columnNumber":3}
+                        ]})
+                    }
+                    "Debugger.getScriptSource" => {
+                        assert_eq!(msg["params"]["scriptId"], "bytecode");
+                        json!({"scriptSource":"  first(second())"})
+                    }
+                    "Debugger.stepInto" => {
+                        stepped = true;
+                        json!({})
                     }
                     "Debugger.setPauseOnExceptions" => {
                         assert_eq!(msg["params"]["state"], "all");
@@ -396,7 +436,7 @@ mod tests {
                                 &mut stream,
                                 &serde_json::to_vec(&json!({"method":"Debugger.resumed"})).unwrap(),
                             );
-                            send_server_ws(&mut stream,&serde_json::to_vec(&json!({"method":"Debugger.paused","params":{"reason":"breakpoint","hitBreakpoints":["bp-1"],"callFrames":[{"callFrameId":"counted","functionName":format!("hit-{resumes}"),"url":"app.abc","location":{"lineNumber":0,"columnNumber":2}}]}})).unwrap());
+                            send_server_ws(&mut stream,&serde_json::to_vec(&json!({"method":"Debugger.paused","params":{"reason":"breakpoint","hitBreakpoints":["bp-1"],"callFrames":[{"callFrameId":"counted","functionName":format!("hit-{resumes}"),"url":"app.abc","location":{"scriptId":"bytecode","lineNumber":0,"columnNumber":2}}]}})).unwrap());
                         }
                         json!({})
                     }
@@ -432,6 +472,7 @@ mod tests {
                     &serde_json::to_vec(&json!({ "id": id, "result": result })).unwrap(),
                 );
             }
+            assert!(stepped);
         });
 
         let dap = DapManager::new();
@@ -478,6 +519,22 @@ mod tests {
         assert!(hit, "CDP session should process Debugger.paused");
         let id = &handle.session_id;
         let snap = dap.snapshot(id).unwrap();
+        assert!(snap.capabilities.supports_step_in_targets);
+        assert!(!snap.capabilities.supports_data_breakpoints);
+        assert!(
+            snap.capabilities
+                .supports_exceptions(ExceptionBreakpoints::Uncaught)
+        );
+        assert_eq!(snap.exception_mode, ExceptionBreakpoints::All);
+        assert_eq!(
+            dap.debug_command(
+                id,
+                snap.revision,
+                open_deveco_core::DebugCommand::StepTargets
+            )
+            .unwrap(),
+            open_deveco_core::DebugResponse::StepTargets(Vec::new())
+        );
         assert_eq!(snap.scopes.len(), 3);
         let entries = dap
             .expand_variables(id, snap.variables[1].variables_reference)
@@ -496,6 +553,12 @@ mod tests {
         assert_eq!(threads[1].name, "Worker");
         dap.switch_thread(id, threads[1].id).unwrap();
         assert!(dap.snapshot(id).unwrap().frames.is_empty());
+        assert!(
+            !dap.snapshot(id)
+                .unwrap()
+                .capabilities
+                .supports_step_in_targets
+        );
         dap.switch_thread(id, 1).unwrap();
         let eval_out = dap
             .evaluate(&handle.session_id, None, "count + 1")
@@ -519,12 +582,9 @@ mod tests {
         .unwrap();
         dap.continue_execution(id).expect("resume");
         for _ in 0..60 {
-            if dap
-                .snapshot(id)
-                .unwrap()
-                .frames
-                .first()
-                .is_some_and(|f| f.name == "hit-2")
+            let snapshot = dap.snapshot(id).unwrap();
+            if snapshot.selected_frame_id.is_some()
+                && snapshot.frames.first().is_some_and(|f| f.name == "hit-2")
             {
                 break;
             }
@@ -540,6 +600,21 @@ mod tests {
         assert!(
             dap.expand_variables(id, snap.variables[1].variables_reference)
                 .is_err()
+        );
+        use open_deveco_core::{DebugCommand, DebugResponse};
+        let DebugResponse::StepTargets(targets) = dap
+            .debug_command(id, stopped.revision, DebugCommand::StepTargets)
+            .unwrap()
+        else {
+            panic!("Expected CDP call targets");
+        };
+        assert_eq!(targets.len(), 2);
+        assert!(targets[0].label.contains("first("));
+        assert!(targets[1].label.contains("second("));
+        assert_eq!(
+            dap.debug_command(id, stopped.revision, DebugCommand::StepInto(targets[0].id))
+                .unwrap(),
+            DebugResponse::Done
         );
         dap.stop_session(&handle).expect("stop");
         server.join().unwrap();

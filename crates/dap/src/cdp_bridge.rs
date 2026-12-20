@@ -603,24 +603,70 @@ impl CdpClient {
         self.request("Debugger.stepInto", json!({}))?;
         Ok(())
     }
+    /// CDP does not negotiate DAP flags. Only an active script location
+    /// can be passed to Debugger.getPossibleBreakpoints.
+    pub(super) fn can_query_calls(&self, frame: i64) -> bool {
+        let s = self.state.lock().unwrap();
+        s.targets
+            .get(&s.active)
+            .and_then(|t| t.frame(frame).ok())
+            .is_some_and(|f| {
+                !f.raw.is_null()
+                    && f.location["scriptId"]
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty())
+                    && f.location["lineNumber"]
+                        .as_u64()
+                        .is_some_and(|n| n < u64::from(u32::MAX))
+            })
+    }
+
     pub(super) fn step_targets(&self, frame: i64) -> CoreResult<Vec<open_deveco_core::StepTarget>> {
         let (thread, start) = {
-            let s = self.state.lock().unwrap();
-            let f = s.targets[&s.active].frame(frame)?;
-            (s.active, f.location.clone())
+            let mut s = self.state.lock().unwrap();
+            let thread = s.active;
+            let target = s.target(thread)?;
+            let start = target.frame(frame)?.location.clone();
+            target.calls.clear();
+            (thread, start)
         };
-        let line = start["lineNumber"].as_i64().ok_or_else(invalid)?;
-        let end = json!({"scriptId":start["scriptId"],"lineNumber":line.saturating_add(1),"columnNumber":0});
+        let Some(script) = start["scriptId"].as_str().filter(|id| !id.is_empty()) else {
+            // Some generated or native frames have no addressable script.
+            return Ok(Vec::new());
+        };
+        let line = start["lineNumber"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(invalid)?;
+        let end = json!({"scriptId":script,"lineNumber":line.checked_add(1).ok_or_else(invalid)?,"columnNumber":0});
         let response = self.send(
             thread,
             "Debugger.getPossibleBreakpoints",
             json!({"start":start,"end":end,"restrictToFunction":true}),
         )?;
-        let source = self.send(
-            thread,
-            "Debugger.getScriptSource",
-            json!({"scriptId":start["scriptId"]}),
-        )?;
+        let mut calls = response["locations"]
+            .as_array()
+            .ok_or_else(invalid)?
+            .iter()
+            .filter(|loc| {
+                loc["type"] == "call" && loc["scriptId"] == script && loc["lineNumber"] == line
+            })
+            .peekable();
+        if calls.peek().is_none() {
+            return Ok(Vec::new());
+        }
+        // Bytecode-only runtimes can expose locations without the source
+        // text. Keep the targets usable with a line:column label.
+        let source = self
+            .send(
+                thread,
+                "Debugger.getScriptSource",
+                json!({"scriptId":script}),
+            )
+            .unwrap_or_else(|e| {
+                log::debug!("Cannot label CDP step targets with source text: {e}");
+                Value::Null
+            });
         let text = source["scriptSource"]
             .as_str()
             .and_then(|v| v.lines().nth(line as usize))
@@ -628,15 +674,12 @@ impl CdpClient {
         let mut s = self.state.lock().unwrap();
         let target = s.target(thread)?;
         target.frame(frame)?;
-        target.calls.clear();
         let mut choices = vec![];
-        for loc in response["locations"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|l| l["type"] == "call" && l["lineNumber"] == line)
-        {
-            let col = loc["columnNumber"].as_u64().ok_or_else(invalid)?;
+        for loc in calls {
+            let col = loc["columnNumber"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(invalid)?;
             let label = String::from_utf16_lossy(
                 &text
                     .encode_utf16()
@@ -647,7 +690,9 @@ impl CdpClient {
             let id = self.handle();
             choices.push(open_deveco_core::StepTarget {
                 id,
-                label: format!("{}:{}  {label}", line + 1, col + 1),
+                label: format!("{}:{}  {label}", line + 1, u64::from(col) + 1)
+                    .trim_end()
+                    .into(),
             });
             target.calls.insert(
                 id,
@@ -656,9 +701,6 @@ impl CdpClient {
                     json!({"scriptId":loc["scriptId"],"lineNumber":line,"columnNumber":col}),
                 ),
             );
-        }
-        if choices.is_empty() {
-            return Err(CoreError::NotImplemented("Smart Step Into for this line"));
         }
         Ok(choices)
     }

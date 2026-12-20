@@ -107,6 +107,9 @@ fn step_targets_native_views_and_data_breakpoints_use_the_selected_stop() {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(10));
     };
+    assert!(snapshot.capabilities.supports_step_in_targets);
+    assert!(snapshot.capabilities.supports_data_breakpoints);
+    assert!(snapshot.capabilities.supported_exception_filters.is_empty());
     let address = snapshot.frames[0].instruction_pointer.clone().unwrap();
     let send = |cmd| dap.debug_command(id, snapshot.revision, cmd).unwrap();
     assert!(
@@ -133,6 +136,19 @@ fn step_targets_native_views_and_data_breakpoints_use_the_selected_stop() {
         }),
         Reply::Instructions(vec![(address, "ret".into())])
     );
+    assert!(
+        dap.debug_command(
+            id,
+            snapshot.revision,
+            Command::Watch {
+                parent: 20,
+                name: "pc".into(),
+                access: WatchAccess::Read
+            }
+        )
+        .is_err()
+    );
+    assert!(dap.snapshot(id).unwrap().data_breakpoints.is_empty());
     assert_eq!(
         send(Command::Watch {
             parent: 20,
@@ -145,6 +161,10 @@ fn step_targets_native_views_and_data_breakpoints_use_the_selected_stop() {
     send(Command::RemoveWatch("byte".into()));
     assert!(dap.snapshot(id).unwrap().data_breakpoints.is_empty());
     assert!(matches!(send(Command::StepTargets),Reply::StepTargets(t) if t.len()==2));
+    assert!(
+        dap.debug_command(id, snapshot.revision, Command::StepInto(99))
+            .is_err()
+    );
     send(Command::StepInto(5));
     dap.stop_session(&h).unwrap();
     server.join().unwrap();
@@ -223,6 +243,7 @@ fn legacy_lldb_core_uses_numeric_command_arguments_and_keeps_the_faulting_thread
         thread::sleep(Duration::from_millis(10));
     };
     assert!(s.offline);
+    assert_eq!(s.capabilities, Default::default());
     assert_eq!(s.active_thread_id, Some(11));
     assert_eq!(s.frames[0].instruction_pointer.as_deref(), Some("0x400000"));
     assert!(dap.set_variable(id, 2, "x", "1").is_err());
@@ -260,4 +281,134 @@ fn legacy_lldb_core_uses_numeric_command_arguments_and_keeps_the_faulting_thread
     );
     dap.stop_session(&h).unwrap();
     server.join().unwrap();
+}
+
+#[test]
+fn unsupported_requests_never_reach_dap_until_the_adapter_advertises_them() {
+    use open_deveco_core::{CoreError, ExceptionBreakpoints};
+    for native in [false, true] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut advertised = false;
+            while let Some(req) = read_dap_frame(&mut reader).unwrap() {
+                let command = req["command"].as_str().unwrap();
+                let body = match command {
+                    "initialize" => json!({"supportsRestartFrame":true}),
+                    "attach" => {
+                        // No filters and no configurationDone: don't wait for initialized.
+                        write_dap_frame(&mut stream,&json!({"type":"event","event":"stopped","body":{"threadId":2,"reason":"breakpoint"}})).unwrap();
+                        json!({})
+                    }
+                    "threads" => json!({"threads":[{"id":2,"name":"main"}]}),
+                    "stackTrace" => {
+                        json!({"stackFrames":[{"id":4,"line":3,"column":1,"name":"entry","instructionPointerReference":"0x100"}]})
+                    }
+                    "scopes" => json!({"scopes":[]}),
+                    "setBreakpoints" => {
+                        advertised = true;
+                        write_dap_frame(
+                            &mut stream,
+                            &json!({
+                                "type":"event", "event":"capabilities",
+                                "body":{"capabilities":{
+                                    "supportsStepInTargetsRequest":true,
+                                    "exceptionBreakpointFilters":[{"filter":"uncaught"}]
+                                }}
+                            }),
+                        )
+                        .unwrap();
+                        json!({"breakpoints":[]})
+                    }
+                    "stepInTargets" if advertised => json!({"targets":[]}),
+                    "setExceptionBreakpoints" if advertised => {
+                        assert_eq!(req["arguments"]["filters"], json!(["uncaught"]));
+                        json!({})
+                    }
+                    "disconnect" => json!({}),
+                    other => panic!("Unexpected DAP request: {other}"),
+                };
+                write_dap_frame(&mut stream,&json!({"type":"response","success":true,"request_seq":req["seq"],"command":command,"body":body})).unwrap();
+                if command == "disconnect" {
+                    break;
+                }
+            }
+        });
+        let dap = DapManager::new();
+        let h = dap
+            .connect_dap_tcp(
+                &address,
+                DebugSessionConfig {
+                    enable_native_lldb: native,
+                    pid: Some(9),
+                    exceptions: ExceptionBreakpoints::All,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let id = &h.session_id;
+        let pause = |available: bool| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let s = dap.snapshot(id).unwrap();
+                if s.selected_frame_id == Some(4)
+                    && s.capabilities.supports_step_in_targets == available
+                {
+                    break s;
+                }
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let s = pause(false);
+        assert_eq!(s.exception_mode, ExceptionBreakpoints::None);
+        assert!(!s.capabilities.supports_data_breakpoints);
+        for command in [
+            Command::StepTargets,
+            Command::StepInto(1),
+            Command::Watch {
+                parent: 1,
+                name: "v".into(),
+                access: WatchAccess::Write,
+            },
+            Command::RemoveWatch("x".into()),
+        ] {
+            assert!(matches!(
+                dap.debug_command(id, s.revision, command),
+                Err(CoreError::InvalidInput(_))
+            ));
+        }
+        dap.set_exception_breakpoints(id, ExceptionBreakpoints::None)
+            .unwrap();
+        assert!(
+            dap.set_exception_breakpoints(id, ExceptionBreakpoints::All)
+                .is_err()
+        );
+
+        let source = if native { "test.cpp" } else { "test.ets" };
+        dap.set_source_breakpoints(id, std::path::Path::new(source), &[])
+            .unwrap();
+        let updated = pause(true);
+        assert_ne!(updated.revision, s.revision);
+        assert!(updated.capabilities.restart_frame);
+        assert!(
+            dap.set_exception_breakpoints(id, ExceptionBreakpoints::All)
+                .is_err()
+        );
+        dap.set_exception_breakpoints(id, ExceptionBreakpoints::Uncaught)
+            .unwrap();
+        assert_eq!(
+            dap.snapshot(id).unwrap().exception_mode,
+            ExceptionBreakpoints::Uncaught
+        );
+        assert_eq!(
+            dap.debug_command(id, updated.revision, Command::StepTargets)
+                .unwrap(),
+            Reply::StepTargets(vec![])
+        );
+        dap.stop_session(&h).unwrap();
+        server.join().unwrap();
+    }
 }
