@@ -348,9 +348,40 @@ fn pane(doc: Arc<MergeDocument>, id: usize, refs: Handles, language: SharedStrin
         .into_element()
 }
 
+fn navigate(refs: Handles, forward: bool) {
+    let session = crate::projects::local::<Session>();
+    if session.with_untracked(|s| s.cancelling || s.spans.len() < 2) {
+        return;
+    }
+    session.update(|s| {
+        let n = s.spans.len();
+        s.at = (s.at + if forward { 1 } else { n - 1 }) % n;
+    });
+    let line = session.with_untracked(|s| line(&s.text, s.spans[s.at].start));
+    for handle in refs {
+        if let Some(api) = handle.api::<EditorApi>() {
+            api.scroll_to_line(line);
+        }
+    }
+}
+
+fn navigation_keys(refs: Handles) {
+    for (key, forward) in [("f7", true), ("shift+f7", false)] {
+        nsh_core::element::on_key_with(
+            key,
+            nsh_core::element::KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                ..Default::default()
+            },
+            move |_| navigate(refs, forward),
+        );
+    }
+}
+
 fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
     let session = crate::projects::local::<Session>();
     let refs = std::array::from_fn(|_| component_ref::<Editor>());
+    navigation_keys(refs);
     let target = std::path::Path::new(&path);
     let lang = crate::highlighter::editor_language_name(
         target,
@@ -369,25 +400,7 @@ fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
                 "vcs.prev_hunk"
             }),
             || false,
-            move || {
-                session.update(|s| {
-                    let n = s.spans.len();
-                    if n > 0 {
-                        s.at = (s.at + if forward { 1 } else { n - 1 }) % n;
-                    }
-                });
-                let line = session.with_untracked(|s| {
-                    s.spans
-                        .get(s.at)
-                        .map(|p| line(&s.text, p.start))
-                        .unwrap_or_default()
-                });
-                for handle in refs {
-                    if let Some(api) = handle.api::<EditorApi>() {
-                        api.scroll_to_line(line);
-                    }
-                }
-            },
+            move || navigate(refs, forward),
         )
         .disabled(move || session.with(|s| s.spans.len() < 2))
     };
@@ -660,4 +673,49 @@ fn editing_across_two_conflicts_keeps_the_third_unresolved() {
     s.at = 2;
     assert!(s.can_choose());
     assert_eq!(&s.text[s.spans[2].clone()], "c\n");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn MergeNavigation() -> impl IntoElement {
+        let session = crate::projects::local::<Session>();
+        session.set(Session {
+            spans: vec![0..2, 2..4, 4..6],
+            text: "a\nb\nc\n".into(),
+            ..Default::default()
+        });
+        navigation_keys(std::array::from_fn(|_| component_ref::<Editor>()));
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || {
+                session.with(|s| format!("Conflict {}", s.at + 1))
+            }))
+            .child(
+                nsh_base::button()
+                    .child(text("Request discard"))
+                    .on_press(move || session.update(|s| s.cancelling = true)),
+            )
+    }
+
+    #[test]
+    fn f7_and_shift_f7_cycle_until_discard_is_requested() -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<MergeNavigation>(),
+        ))
+        .unwrap();
+        app.wait_for("Conflict 1")?;
+        app.press_key("f7")?;
+        app.wait_for("Conflict 2")?;
+        app.press_key("shift+f7")?;
+        app.wait_for("Conflict 1")?;
+        app.press_key("shift+f7")?;
+        app.wait_for("Conflict 3")?;
+        app.press("Request discard")?;
+        app.press_key("f7")?;
+        app.wait_for("Conflict 3")
+    }
 }

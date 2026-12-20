@@ -1,0 +1,464 @@
+//! Git has a hit strip of its own, next to the code. It never forwards a
+//! press to the editor's line numbers (which toggle breakpoints).
+use super::*;
+use crate::{controls::icon_button, plugins::vcs};
+use nsh_core::element::{KeyOptions, on_key_with};
+use open_deveco_core::plugin::vcs::{GitEditorInfo, GitLineChange, HunkAction, Operation};
+use std::sync::Arc;
+
+#[derive(Clone, Copy)]
+struct Pane {
+    split: bool,
+    handle: Handle,
+    info: Memo<Arc<GitEditorInfo>>,
+    active: Signal<Option<usize>>,
+    viewport: Signal<Option<Viewport>>,
+    doc: Memo<Option<Rc<Document>>>,
+}
+
+fn destination(
+    changes: &[GitLineChange],
+    current: Option<usize>,
+    line: u32,
+    next: bool,
+) -> Option<usize> {
+    if let Some(index) = current {
+        return if next {
+            (index + 1 < changes.len()).then_some(index + 1)
+        } else {
+            index.checked_sub(1)
+        };
+    }
+    if next {
+        let index = changes.partition_point(|c| c.start <= line);
+        (index < changes.len()).then_some(index)
+    } else {
+        changes.partition_point(|c| c.start < line).checked_sub(1)
+    }
+}
+
+impl Pane {
+    fn select(self, index: usize) {
+        let Some(api) = self.handle.api::<EditorApi>() else {
+            return;
+        };
+        let Some(line) = self
+            .info
+            .with_untracked(|i| i.changes.get(index).map(|c| c.start))
+        else {
+            return;
+        };
+        store::focus_group(self.split);
+        api.focus();
+        api.go_to_line(line);
+        api.reveal_position(EditorPosition::new(line, 0), false);
+        self.active.set(Some(index));
+    }
+
+    fn step(self, next: bool) {
+        let Some(api) = self.handle.api::<EditorApi>() else {
+            return;
+        };
+        let line = api.selections().last().map_or(0, |s| s.head.line);
+        let active = self.active.get_untracked();
+        if let Some(i) = self
+            .info
+            .with_untracked(|v| destination(&v.changes, active, line, next))
+        {
+            self.select(i);
+        }
+    }
+
+    fn close(self) {
+        self.active.set(None);
+        if let Some(api) = self.handle.api::<EditorApi>() {
+            api.focus();
+        }
+    }
+
+    fn keys(self, focused: Signal<bool>) {
+        effect(move || {
+            if (!focused.get() && self.active.get().is_none())
+                || store::split_focused() != self.split
+            {
+                return;
+            }
+            let opts = KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                over_focused: nsh_core::keymap::OverFocused::Always,
+                ..Default::default()
+            };
+            for (key, next) in [("ctrl+alt+shift+up", false), ("ctrl+alt+shift+down", true)] {
+                on_key_with(key, opts, move |_| {
+                    if !crate::modals::is_open() {
+                        self.step(next);
+                    }
+                });
+            }
+        });
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Bar {
+    index: usize,
+    line: u32,
+    top: Points,
+    height: Points,
+    left: Points,
+    color: u32,
+}
+
+fn visible(pane: Pane) -> Vec<Bar> {
+    let Some(view) = pane.viewport.get() else {
+        return vec![];
+    };
+    let Some(doc) = pane.doc.get() else {
+        return vec![];
+    };
+    let Some(api) = pane.handle.api::<EditorApi>() else {
+        return vec![];
+    };
+    let info = pane.info.get();
+    let last = doc.lines.len().saturating_sub(1) as u32;
+    let first = info
+        .changes
+        .partition_point(|c| c.start + c.added.max(1) <= view.first);
+    let mut result = Vec::new();
+    for (index, change) in info.changes.iter().enumerate().skip(first) {
+        let line = change.start.min(last);
+        if line > view.last {
+            break;
+        }
+        let from = line.max(view.first);
+        if view
+            .folded
+            .iter()
+            .any(|f| from > f.start_line && from <= f.end_line)
+        {
+            continue;
+        }
+        let Some(bounds) = row(&api, from) else {
+            continue;
+        };
+        let (top, height, color) = if change.added == 0 {
+            // At EOF without a trailing LF the gap follows the last row.
+            let edge = if change.start > last {
+                bounds.bottom()
+            } else {
+                bounds.top()
+            };
+            ((edge - px(3.)).max(px(0.)), px(6.), 0xd15050)
+        } else {
+            let end = (line + change.added - 1).min(view.last);
+            let pos = EditorPosition::new(end, u32::MAX);
+            let bottom = api
+                .range_bounds(EditorRange::new(pos, pos))
+                .first()
+                .map_or(bounds.bottom(), |r| r.bounds.bottom());
+            let color = if change.removed == 0 {
+                0x21865b
+            } else {
+                0x3775bc
+            };
+            (bounds.top(), (bottom - bounds.top()).max(view.row), color)
+        };
+        result.push(Bar {
+            index,
+            line,
+            left: px(WIDTH) + view.gutter - px(5.),
+            top,
+            height,
+            color,
+        });
+    }
+    result
+}
+
+fn original(value: Arc<str>, split: bool) -> impl IntoElement {
+    let lines = value.lines().count().clamp(1, 7);
+    nsh_base::editor()
+        .test_id("git-hunk-original")
+        .read_only(true)
+        .line_numbers(false)
+        .auto_focus(false)
+        .classes(crate::theme::editor_classes())
+        .value(Some(store::format::display(value.into())))
+        .language(Some(store::pane_language(split)))
+        .font_size(px(store::pane_font_size(split)))
+        .line_height(px(20.))
+        .w_full()
+        .h(px(20. * lines as f32 + 12.))
+}
+
+// Binding a write lazily keeps the normal decoration pass independent of
+// the index. The service revalidates the snapshot again at review/apply.
+fn operation(pane: Pane, change: GitLineChange) -> Signal<Option<Operation>> {
+    let result = signal(None);
+    let Some(file) = store::pane_file_index(pane.split).and_then(store::plugin_file) else {
+        return result;
+    };
+    if file.dirty || store::format::locked(store::split_focused() != pane.split) {
+        return result;
+    }
+    let (Some((root, path)), Some(buffer)) = (store::git::locate(&file.full_path), file.content)
+    else {
+        return result;
+    };
+    let service = app_services().project;
+    spawn(async move {
+        match blocking(move || service.git_editor_hunk(&root, &path, &buffer, &change)).await {
+            Ok(Ok(action)) => result.set(action),
+            Ok(Err(e)) => store::set_status_custom(e.to_string()),
+            Err(e) => store::set_status_custom(e.to_string()),
+        }
+    });
+    result
+}
+
+fn tools(pane: Pane, index: usize, info: Arc<GitEditorInfo>, doc: Rc<Document>) -> View {
+    let change = info.changes[index].clone();
+    let last = index + 1 == info.changes.len();
+    let action = operation(pane, change.clone());
+    let staged = move || {
+        action.with(|op| {
+            matches!(
+                op,
+                Some(Operation::Hunk {
+                    action: HunkAction::Unstage,
+                    ..
+                })
+            )
+        })
+    };
+    let path = doc.path.clone();
+    let write = move |discard: bool| {
+        let Some(mut op) = action.get_untracked() else {
+            return;
+        };
+        let Some((root, _)) = store::git::locate(&doc.path) else {
+            return;
+        };
+        if pane.doc.get_untracked().as_deref() != Some(doc.as_ref())
+            || !Arc::ptr_eq(&info, &store::git::editor_info(pane.split))
+            || store::format::locked(store::split_focused() != pane.split)
+            || store::pane_file_index(pane.split)
+                .and_then(store::plugin_file)
+                .is_none_or(|f| f.dirty || f.full_path != doc.path)
+        {
+            store::set_status_custom(nsh_core::t!("vcs.save_first"));
+            pane.close();
+            return;
+        }
+        let accepted = if discard {
+            let Operation::Hunk { action, .. } = &mut op else {
+                return;
+            };
+            if *action != HunkAction::Stage {
+                return;
+            }
+            *action = HunkAction::Discard;
+            vcs::review_hunk(&root, op)
+        } else {
+            vcs::stage_hunk(&root, op)
+        };
+        if accepted {
+            pane.active.set(None);
+        }
+    };
+    let rollback = write.clone();
+    let old = change.original.clone();
+    view()
+        .flex_row()
+        .items_center()
+        .px_1()
+        .h(px(34.))
+        .child(
+            icon_button(
+                Lucide::ArrowUp,
+                tr("vcs.prev_hunk"),
+                || false,
+                move || pane.step(false),
+            )
+            .test_id("git-hunk-prev")
+            .disabled(index == 0),
+        )
+        .child(
+            icon_button(
+                Lucide::ArrowDown,
+                tr("vcs.next_hunk"),
+                || false,
+                move || pane.step(true),
+            )
+            .test_id("git-hunk-next")
+            .disabled(last),
+        )
+        .child(
+            icon_button(
+                Lucide::Undo2,
+                tr("vcs.rollback_lines"),
+                || false,
+                move || rollback(true),
+            )
+            .test_id("git-hunk-rollback")
+            .tooltip(hint_tooltip(tr("vcs.confirm_rollback_lines")))
+            .disabled(move || action.with(Option::is_none) || staged()),
+        )
+        .child(
+            icon_button(
+                Lucide::GitCompare,
+                tr("vcs.diff_lines"),
+                || false,
+                move || {
+                    if let Some((root, _)) = store::git::locate(&path) {
+                        pane.active.set(None);
+                        vcs::diff_tabs::gutter_diff(root, path.clone(), change.start as usize + 1);
+                    }
+                },
+            )
+            .test_id("git-hunk-diff"),
+        )
+        .child(
+            icon_button(
+                Lucide::Copy,
+                tr("vcs.copy_original"),
+                || false,
+                move || {
+                    drop(set_clipboard_text(old.to_string()));
+                },
+            )
+            .test_id("git-hunk-copy")
+            .disabled(change.removed == 0),
+        )
+        .child(dynamic(move || {
+            let (icon, key) = if staged() {
+                (Lucide::Minus, "vcs.unstage_hunk")
+            } else {
+                (Lucide::Plus, "vcs.stage_hunk")
+            };
+            let stage = write.clone();
+            icon_button(icon, tr(key), || false, move || stage(false))
+                .test_id("git-hunk-stage")
+                .disabled(move || action.with(Option::is_none))
+        }))
+        .child(view().flex_1())
+        .child(
+            text(format!(
+                "{} / {}",
+                index + 1,
+                pane.info.with_untracked(|i| i.changes.len())
+            ))
+            .text_size(px(12.))
+            .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            icon_button(
+                Lucide::X,
+                tr("tab_menu.close"),
+                || false,
+                move || pane.close(),
+            )
+            .test_id("git-hunk-close"),
+        )
+}
+
+fn popover(pane: Pane, index: usize) -> Option<impl IntoElement> {
+    let info = pane.info.get();
+    let doc = pane.doc.get()?;
+    let change = info.changes.get(index)?.clone();
+    let line = change.start.min(doc.lines.len().saturating_sub(1) as u32);
+    let anchor = move || {
+        let _ = pane.viewport.get();
+        let api = pane.handle.api::<EditorApi>()?;
+        let start = EditorPosition::new(line, 0);
+        let b = api
+            .range_bounds(EditorRange::new(start, start))
+            .first()?
+            .page_bounds;
+        Some(Bounds::new(
+            Point::new(b.left() + api.scroll_offset().x, b.top()),
+            b.size,
+        ))
+    };
+    let mut body = view()
+        .test_id("git-hunk-popup")
+        .flex_col()
+        .w(px(430.))
+        .max_w(relative(1.))
+        .rounded_sm()
+        .border_1()
+        .border_color(|| theme().border)
+        .shadow_md()
+        .bg(|| theme().popover)
+        .child(tools(pane, index, info, doc));
+    if change.removed > 0 {
+        body = body.child(original(change.original, pane.split));
+    }
+    Some(
+        nsh_core::prelude::overlay()
+            .anchor_bounds(move || anchor().unwrap_or_default())
+            .align(Align::Start)
+            .placement(Placement::Bottom)
+            .margin(px(5.))
+            .offset(px(1.))
+            .on_press_outside(move |_: &Point<Points>| pane.active.set(None))
+            .on_cancel(move || pane.close())
+            .child(body),
+    )
+}
+
+pub(super) fn layer(
+    split: bool,
+    handle: Handle,
+    focused: Signal<bool>,
+    viewport: Signal<Option<Viewport>>,
+    doc: Memo<Option<Rc<Document>>>,
+) -> impl IntoElement {
+    let info = computed(move || store::git::editor_info(split));
+    let active = signal(None);
+    let pane = Pane {
+        split,
+        handle,
+        info,
+        active,
+        viewport,
+        doc,
+    };
+    pane.keys(focused);
+    effect(move || {
+        doc.with(|_| ());
+        info.with(|_| ());
+        active.set(None);
+    });
+    let bars = computed(move || visible(pane));
+    view()
+        .absolute()
+        .inset_0()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(each(
+            move || bars.get(),
+            |bar| (bar.index, bar.line),
+            move |bar, _| {
+                let bar_value = bar.get_untracked();
+                let id = if split {
+                    "split-git-change"
+                } else {
+                    "git-change"
+                };
+                view()
+                    .absolute()
+                    .test_id(&format!("{id}-{}", bar_value.line + 1))
+                    .left(move || bar.get().left)
+                    .top(move || bar.get().top)
+                    .h(move || bar.get().height)
+                    .w(px(5.))
+                    .rounded(px(2.))
+                    .cursor_pointer()
+                    .bg(move || rgb(bar.get().color))
+                    .on_press(move |_: &PressEvent| pane.select(bar.get_untracked().index))
+            },
+        ))
+        .child(dynamic(move || {
+            active.get().and_then(|i| untracked(|| popover(pane, i)))
+        }))
+}

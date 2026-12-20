@@ -22,6 +22,7 @@ use crate::plugins::{self, EditorTarget};
 use crate::store::{self, SplitDirection, breadcrumbs::Position};
 
 pub fn editor_pane() -> impl IntoElement {
+    use plugins::vcs::diff_tabs;
     // Switching buffers can reuse the editor without firing its hover-end event.
     let active = computed(store::active_file_index);
     store::watch_companion();
@@ -31,12 +32,18 @@ pub fn editor_pane() -> impl IntoElement {
         let split = split_mode.get().is_some();
         if was_split.replace(split) && !split {
             untracked(|| {
+                diff_tabs::close_group(true);
                 store::focus_group(false);
                 nsh_core::element::after_render(|| EditorTarget::Primary.focus_source());
             });
         }
     });
-    let package = computed(store::analysis::active_package);
+    let package = computed(|| {
+        (!diff_tabs::visible(store::split_focused()))
+            .then(store::analysis::active_package)
+            .flatten()
+    });
+    let occupied = computed(|| store::active_file_index().is_some() || diff_tabs::has_tabs(false));
     effect(move || {
         let _ = active.get();
         store::clear_hover_tooltip();
@@ -61,7 +68,7 @@ pub fn editor_pane() -> impl IntoElement {
             },
         ))
         .child(when(
-            move || store::active_file_index().is_some() && package.get().is_none(),
+            move || occupied.get() && package.get().is_none(),
             || {
                 let extent = signal((0_f32, 0_f32));
                 view()
@@ -117,7 +124,7 @@ pub fn editor_pane() -> impl IntoElement {
             },
         ))
         .child(when(
-            move || store::active_file_index().is_none(),
+            move || !occupied.get(),
             || {
                 view()
                     .flex_1()
@@ -146,17 +153,34 @@ pub(super) fn split_editor_view() -> impl IntoElement {
 }
 
 fn group_editor(split: bool) -> impl IntoElement {
-    let markdown =
-        move || store::pane_path(split).is_some_and(|p| super::markdown::is_markdown_path(&p));
-    let mode = signal(super::markdown::PreviewMode::Split);
-    let scroll = signal(0f32);
-    let breadcrumbs = super::breadcrumbs::Bar::new(split);
+    use plugins::vcs::diff_tabs;
     view()
         .size_full()
         .min_w(px(0.))
         .min_h(px(0.))
         .flex_col()
         .child(super::group_tabs::tab_bar(split))
+        // The editor instance owns selection, viewport and undo history.
+        // A comparison covers the group temporarily without recreating it.
+        .child(source_editor(split).style_when(move || diff_tabs::visible(split), |s| s.hidden()))
+        .child(when(
+            move || diff_tabs::visible(split),
+            move || diff_tabs::content(split),
+        ))
+}
+
+fn source_editor(split: bool) -> View {
+    let markdown =
+        move || store::pane_path(split).is_some_and(|p| super::markdown::is_markdown_path(&p));
+    let mode = signal(super::markdown::PreviewMode::Split);
+    let scroll = signal(0f32);
+    let breadcrumbs = super::breadcrumbs::Bar::new(split);
+    view()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
         .child(breadcrumbs.slot(Position::Top))
         .child(
             when(
@@ -963,7 +987,7 @@ fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoEleme
                             }
                         }),
                 )
-                .child(super::gutter::overlay(split, editor_ref)),
+                .child(super::gutter::overlay(split, editor_ref, focused)),
         )
         .child(when(
             move || cond_popover.with(|c| c.is_some()),

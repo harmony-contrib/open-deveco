@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::VecDeque;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Entry {
     pub root: PathBuf,
     pub scope: usize,

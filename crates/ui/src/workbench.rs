@@ -34,7 +34,7 @@ pub(crate) fn action(id: &'static str) -> &'static Action {
 }
 
 fn document() -> bool {
-    store::active_file_index().is_some()
+    store::active_file_index().is_some() && !plugins::vcs::diff_tabs::focused()
 }
 fn idle() -> bool {
     !store::build_busy()
@@ -114,7 +114,7 @@ actions! {
         "menu.open_project", "mod+o", "mod+o", always, store::open_project_dialog;
         "menu.save_file", "mod+s", "mod+s", document, store::save_active_file;
         "editor.reopen_tab", "mod+shift+t", "mod+shift+t", store::can_reopen_tab, store::reopen_tab;
-        "editor.close_tab", "ctrl+f4", "mod+w", document, store::close_active_tab;
+        "editor.close_tab", "ctrl+f4", "mod+w", || store::active_file_index().is_some() || plugins::vcs::diff_tabs::focused(), store::close_active_tab;
         "menu.back_welcome", "", "", always, store::back_to_welcome;
         "menu.settings", "ctrl+alt+s", "mod+,", always, store::open_preferences;
     }

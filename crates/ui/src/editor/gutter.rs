@@ -1,5 +1,7 @@
 //! Interactive marks share the editor's measured row geometry. The built-in
 //! line numbers, fold controls, Git and breakpoint strips stay clickable.
+mod git;
+
 use std::{path::PathBuf, rc::Rc, sync::LazyLock, time::Duration};
 
 use nsh_base::{
@@ -426,7 +428,7 @@ fn sticky(
     stack
 }
 
-pub(crate) fn overlay(split: bool, handle: Handle) -> impl IntoElement {
+pub(crate) fn overlay(split: bool, handle: Handle, focused: Signal<bool>) -> impl IntoElement {
     let viewport_state = signal(None::<Viewport>);
     // EditorApi reports scroll and visible rows via snapshot reads only.
     // Check geometry independently of the (debounced) document requests.
@@ -465,6 +467,7 @@ pub(crate) fn overlay(split: bool, handle: Handle) -> impl IntoElement {
         .inset_0()
         .overflow_hidden()
         .pointer_events(PointerEvents::BoxNone)
+        .child(git::layer(split, handle, focused, viewport_state, doc))
         .child(each(
             move || marks.get(),
             |(mark, _)| mark.line,

@@ -20,7 +20,8 @@ pub(super) fn target() -> EditorTarget {
 }
 
 pub(crate) fn available() -> bool {
-    (target() == EditorTarget::Split || plugins::source_open())
+    !plugins::vcs::diff_tabs::focused()
+        && (target() == EditorTarget::Split || plugins::source_open())
         && store::active_file_snapshot().is_some()
 }
 

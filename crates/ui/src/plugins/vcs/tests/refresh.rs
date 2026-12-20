@@ -1,0 +1,170 @@
+use super::*;
+use open_deveco_core::{
+    CoreError, CoreResult, LogRecordLevel, OutlineSymbol, ProjectInfo, ProjectService,
+    ProjectTreeItem, RecentProjectRecord, ResourceEntry, ToolchainSettings,
+};
+use std::time::Duration;
+
+#[derive(Default)]
+struct GitProject(AtomicUsize);
+
+impl ProjectService for GitProject {
+    fn name(&self) -> &'static str {
+        "git-test"
+    }
+    fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+        Ok(ProjectInfo {
+            arkui_x: None,
+            name: "open-deveco".into(),
+            root: root.to_path_buf(),
+            bundle_name: Some("com.opendeveco.sample".into()),
+            modules: Vec::new(),
+            products: Vec::new(),
+            build_modes: Vec::new(),
+        })
+    }
+    fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+        Ok(Vec::new())
+    }
+    fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+        Ok(())
+    }
+    fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+        Ok(Vec::new())
+    }
+    fn read_project_file(&self, _: &Path) -> CoreResult<String> {
+        Ok(String::new())
+    }
+    fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
+        Ok(())
+    }
+    fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+        Ok(())
+    }
+    fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+        Ok(())
+    }
+    fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+        Ok(())
+    }
+    fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
+        Ok(Vec::new())
+    }
+    fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+        Ok(Vec::new())
+    }
+    fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+        Ok(ToolchainSettings::default())
+    }
+    fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+        Ok(())
+    }
+    fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+        Ok(())
+    }
+    fn load_log_level(&self) -> CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
+        Ok(())
+    }
+    fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+        Ok(ToolchainSettings::default())
+    }
+    fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+        Ok(())
+    }
+    fn take_workspace_changed(&self) -> bool {
+        false
+    }
+    fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+        Ok(None)
+    }
+
+    fn git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>> {
+        Ok(folders.to_vec())
+    }
+
+    fn git_vcs(&self, _: &Path, request: &Request) -> CoreResult<Response> {
+        match &request.operation {
+            Operation::Status => {
+                let call = self.0.fetch_add(1, Ordering::Relaxed);
+                if call == 1 {
+                    return Err(CoreError::ProcessFailed("temporary status error".into()));
+                }
+                Ok(Response::Status {
+                    branch: "main".into(),
+                    changes: vec![VcsChange {
+                        path: format!("change{call}.ets"),
+                        status: ChangeKind::Modified,
+                        previous: None,
+                        staged: call > 0,
+                        message: String::new(),
+                    }],
+                })
+            }
+            Operation::References => Ok(Response::References { items: vec![] }),
+            Operation::Query(vcs::Query::Progress) => {
+                Ok(Response::Snapshot(vcs::Snapshot::Progress(None)))
+            }
+            _ => Err(CoreError::NotImplemented("unexpected Git request")),
+        }
+    }
+}
+
+#[component]
+fn RefreshHarness() -> impl IntoElement {
+    init_i18n(LanguageOption::En);
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    store::seed_sample_workspace_tree();
+    store::git::watch();
+    effect(|| {
+        if let Some(root) = store::git::selected() {
+            crate::projects::local::<Window>().set(Window {
+                root: Some(root),
+                provider: Some(Provider::git()),
+                generation: catalog().generation,
+                operation: Some(Operation::Status),
+                ..Default::default()
+            });
+        }
+    });
+    view()
+        .size_full()
+        .flex_col()
+        .child(toolbar())
+        .child(sidebar())
+}
+
+#[test]
+fn manual_refresh_publishes_one_snapshot_and_recovers_after_failure() -> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    let project = Arc::new(GitProject::default());
+    set_app_services(AppServices {
+        project: project.clone(),
+        ..original
+    });
+    let mut app = Headless::start(nsh_engine::EngineConfig {
+        viewport: nsh_engine::Size::new(px(720.), px(680.)),
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RefreshHarness>())
+    })
+    .expect("Git refresh sidebar");
+    app.wait_for("change0.ets")?;
+    app.type_text("id:commit-message", "draft")?;
+    app.press("id:vcs-reload")?;
+    app.wait_for("process failed: temporary status error")?;
+    app.wait_for_gone("Working…", Duration::from_secs(1))?;
+    app.press("id:vcs-reload")?;
+    app.wait_for("change2.ets")?;
+    app.wait_for("Unstage")?;
+    app.wait_for_gone("change0.ets", Duration::from_secs(1))?;
+    app.wait_for_gone("Working…", Duration::from_secs(1))?;
+    assert_eq!(app.screen().input_text("id:commit-message")?, Some("draft"));
+    assert_eq!(project.0.load(Ordering::Relaxed), 3);
+    Ok(())
+}

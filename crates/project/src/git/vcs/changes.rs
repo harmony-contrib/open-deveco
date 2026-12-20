@@ -68,11 +68,17 @@ fn line_changes(original: &str, buffer: &str) -> Vec<GitLineChange> {
     let input = InternedInput::new(original, buffer);
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_lines(&input);
+    let offsets = std::iter::once(0)
+        .chain(original.match_indices('\n').map(|(i, _)| i + 1))
+        .chain(std::iter::once(original.len()))
+        .collect::<Vec<_>>();
     diff.hunks()
         .map(|h| GitLineChange {
             start: h.after.start,
             removed: h.before.end - h.before.start,
             added: h.after.end - h.after.start,
+            original: original[offsets[h.before.start as usize]..offsets[h.before.end as usize]]
+                .into(),
         })
         .collect()
 }
@@ -196,6 +202,7 @@ fn format_only_changed_buffer_lines() {
         start: 1,
         removed: 1,
         added: 1,
+        original: "b=2\n".into(),
     }];
     assert_eq!(
         format_changes("a=1\nb=2\nc=3", "a = 1\nb = 2\nc = 3\n", &changes),
@@ -213,7 +220,7 @@ fn format_only_changed_buffer_lines() {
 
 // Only split ordinary text modifications. A partial add/delete, mode change,
 // binary patch or rename would also change metadata for the entire file.
-fn hunks(patch: &str) -> Vec<usize> {
+pub(super) fn hunks(patch: &str) -> Vec<usize> {
     let offsets = patch
         .match_indices("\n@@ ")
         .map(|(n, _)| n + 1)
@@ -317,7 +324,7 @@ impl Repository<'_> {
         }
         let patch = self.patch(Some(path), staged)?;
         if patch != snapshot {
-            return Err(invalid("The diff changed. Select the hunk again."));
+            return self.selected_editor_hunk(path, action, index, snapshot);
         }
         let offsets = hunks(&patch);
         let &start = offsets
@@ -329,6 +336,9 @@ impl Repository<'_> {
 
     pub(super) fn apply_hunk(&self, action: HunkAction, patch: &str) -> CoreResult<String> {
         let mut args = vec!["apply", "--whitespace=nowarn"];
+        if !patch.lines().any(|line| line.starts_with(' ')) {
+            args.push("--unidiff-zero");
+        }
         if action != HunkAction::Discard {
             args.push("--cached");
         }

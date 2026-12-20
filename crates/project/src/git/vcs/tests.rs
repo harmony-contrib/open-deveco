@@ -811,3 +811,185 @@ fn stopping_a_transfer_interrupts_the_running_git_process() {
     worker.join().unwrap();
     assert!(matches!(result,Err(CoreError::ProcessFailed(reason)) if reason.contains("cancelled")));
 }
+
+#[test]
+fn editor_hunks_do_not_stage_adjacent_changes_or_apply_stale_selections() {
+    let repo = Repo::new("editor-nearby");
+    let path = "Index.ets";
+    let file = repo.0.join(path);
+    let original = "first\nsecond\nthird\nfourth\nfifth\n";
+    std::fs::write(&file, original).unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "base"]);
+    let edited = "first\ninserted\nsecond\nTHIRD\nfourth\nlast\nfifth\n";
+    std::fs::write(&file, edited).unwrap();
+    let info = editor_info(&repo.0, path, edited, false).unwrap();
+    assert_eq!(info.changes.len(), 3);
+    assert_eq!(&*info.changes[1].original, "third\n");
+    let operation = |i: usize| {
+        editor_hunk(&repo.0, path, edited, &info.changes[i])
+            .unwrap()
+            .unwrap()
+    };
+    let index = || Repository(&repo.0).git(&["show", ":Index.ets"]).unwrap();
+    let stale = operation(1);
+    // The first insertion shifts the last one by one line in the worktree.
+    repo.apply(operation(2));
+    assert_eq!(index(), "first\nsecond\nthird\nfourth\nlast\nfifth\n");
+    assert!(execute(&repo.0, &request(stale)).is_err());
+    let unstage = operation(2);
+    assert!(matches!(
+        unstage,
+        Operation::Hunk {
+            action: HunkAction::Unstage,
+            ..
+        }
+    ));
+    repo.apply(unstage);
+    assert_eq!(index(), original);
+    repo.apply(operation(1));
+    assert_eq!(index(), original.replace("third", "THIRD"));
+    let mut discard = operation(0);
+    let Operation::Hunk { action, .. } = &mut discard else {
+        panic!()
+    };
+    *action = HunkAction::Discard;
+    repo.apply(discard);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        edited.replace("inserted\n", "")
+    );
+    assert!(editor_hunk(&repo.0, path, edited, &info.changes[0]).is_err());
+}
+
+#[test]
+fn editor_hunks_bind_deletions_to_the_gap_and_reject_overlapping_index_edits() {
+    let repo = Repo::new("editor-gap");
+    let path = "sample.txt";
+    let file = repo.0.join(path);
+    std::fs::write(&file, "a\nb\nc\nd\ne\n").unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "base"]);
+    std::fs::write(&file, "a\nb\nc\nd\nstaged\n").unwrap();
+    repo.git(&["add", "."]);
+    let edited = "a\nc\nd\nother\n";
+    std::fs::write(&file, edited).unwrap();
+    let info = editor_info(&repo.0, path, edited, false).unwrap();
+    assert_eq!(&*info.changes[0].original, "b\n");
+    assert_eq!(info.changes[0].added, 0);
+    let edit = |i: usize| editor_hunk(&repo.0, path, edited, &info.changes[i]).unwrap();
+    assert!(edit(1).is_none());
+    repo.apply(edit(0).unwrap());
+    assert_eq!(
+        Repository(&repo.0).git(&["show", ":sample.txt"]).unwrap(),
+        "a\nc\nd\nstaged\n"
+    );
+}
+
+#[test]
+fn group_checkboxes_review_one_exact_atomic_set_in_an_unborn_repository() {
+    let repo = Repo::new("group-initial");
+    for file in ["a[1].txt", "a1.txt", "--option.txt"] {
+        std::fs::write(repo.0.join(file), file).unwrap();
+    }
+    let changes = || Repository(&repo.0).status().unwrap();
+    let selection = changes()
+        .into_iter()
+        .filter(|c| c.path != "a1.txt")
+        .collect::<Vec<_>>();
+    let group = Operation::StageGroup {
+        changes: selection.clone(),
+    };
+    assert!(group.writes());
+    assert!(serde_json::to_string(&group).is_err());
+    let mut guest = request(group.clone());
+    guest.provider = "extension".into();
+    assert!(execute(&repo.0, &guest).is_err());
+    let Response::Preview(plan) = repo.read(group.clone()) else {
+        panic!()
+    };
+    std::fs::write(repo.0.join("a[1].txt"), "changed after review").unwrap();
+    let mut stale = request(group.clone());
+    stale.confirmation = Some(plan);
+    assert!(execute(&repo.0, &stale).is_err());
+    assert!(changes().iter().all(|c| !c.staged));
+
+    for bad in [
+        vec![],
+        vec![selection[0].clone(), selection[0].clone()],
+        vec![
+            selection[0].clone(),
+            VcsChange {
+                path: "../escape".into(),
+                ..selection[1].clone()
+            },
+        ],
+        vec![
+            selection[0].clone(),
+            VcsChange {
+                staged: true,
+                ..selection[1].clone()
+            },
+        ],
+    ] {
+        assert!(execute(&repo.0, &request(Operation::StageGroup { changes: bad })).is_err());
+    }
+    repo.apply(group);
+    let current = changes();
+    assert_eq!(current.len(), 3);
+    assert!(current.iter().all(|c| c.staged == (c.path != "a1.txt")));
+    repo.apply(Operation::StageGroup {
+        changes: current.into_iter().filter(|c| c.staged).collect(),
+    });
+    assert!(changes().iter().all(|c| c.status == ChangeKind::Untracked));
+}
+
+#[test]
+fn restoring_a_group_uses_the_reviewed_rename_source_and_preserves_unrelated_changes() {
+    let repo = Repo::new("group-rename");
+    for dir in ["src", "dst"] {
+        std::fs::create_dir(repo.0.join(dir)).unwrap();
+    }
+    for name in ["src/old.txt", "keep.txt", "edit.txt"] {
+        std::fs::write(repo.0.join(name), name).unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "initial"]);
+    repo.git(&["mv", "src/old.txt", "dst/new.txt"]);
+    for name in ["keep.txt", "edit.txt"] {
+        std::fs::write(repo.0.join(name), "pending").unwrap();
+    }
+    repo.git(&["add", "keep.txt", "edit.txt"]);
+    let changes = || Repository(&repo.0).status().unwrap();
+    let selection = changes()
+        .into_iter()
+        .filter(|c| c.path != "keep.txt")
+        .collect::<Vec<_>>();
+    assert_eq!(selection.len(), 2);
+    let mut forged = selection.clone();
+    let rename = forged
+        .iter_mut()
+        .find(|c| c.status == ChangeKind::Renamed)
+        .unwrap();
+    assert_eq!(rename.previous.as_deref(), Some("src/old.txt"));
+    rename.previous = Some("keep.txt".into());
+    assert!(execute(&repo.0, &request(Operation::StageGroup { changes: forged })).is_err());
+    let group = Operation::StageGroup { changes: selection };
+    let Response::Preview(preview) = repo.read(group.clone()) else {
+        panic!()
+    };
+    std::fs::write(repo.0.join("edit.txt"), "new index").unwrap();
+    repo.git(&["add", "edit.txt"]);
+    let mut stale = request(group.clone());
+    stale.confirmation = Some(preview);
+    assert!(execute(&repo.0, &stale).is_err());
+    repo.apply(group);
+    let current = changes();
+    assert!(current.iter().any(|c| c.path == "keep.txt" && c.staged));
+    assert!(current.iter().all(|c| !c.staged || c.path == "keep.txt"));
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("dst/new.txt")).unwrap(),
+        "src/old.txt"
+    );
+    assert!(!repo.0.join("src/old.txt").exists());
+}

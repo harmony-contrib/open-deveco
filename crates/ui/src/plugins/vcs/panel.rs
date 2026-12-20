@@ -239,7 +239,7 @@ pub(crate) fn change_color(kind: ChangeKind) -> AdaptiveColor {
     }
 }
 
-fn diff(patch: &str) -> AnyElement {
+pub(super) fn diff(patch: &str) -> AnyElement {
     if patch.is_empty() {
         return note(tr("vcs.no_diff")).into_element();
     }
@@ -497,23 +497,32 @@ pub(crate) fn toolbar() -> AnyElement {
                 .child(tool(Lucide::ArrowDownToLine, "vcs.pull", Operation::Pull))
                 .child(tool(Lucide::ArrowUpFromLine, "vcs.push", Operation::Push));
         }
-        bar.child(crate::controls::command_button(
-            Lucide::RefreshCw,
-            "explorer.refresh",
-            || false,
-            || {
-                store::git::rescan();
-                if crate::projects::local::<Window>().with_untracked(current) {
-                    run(Operation::Status);
-                }
-            },
-        ))
+        bar.child(
+            crate::controls::command_button(
+                Lucide::RefreshCw,
+                "explorer.refresh",
+                || false,
+                || {
+                    // Native status is already delivered by the rescan's GitStatus
+                    // request. A second submit marks the window busy and prevents
+                    // live_status from publishing that snapshot (including errors).
+                    if crate::projects::local::<Window>().with_untracked(|w| {
+                        current(w) && w.provider.as_ref().is_some_and(|p| !p.id.is_empty())
+                    }) {
+                        run(Operation::Status);
+                    } else {
+                        store::git::rescan();
+                    }
+                },
+            )
+            .test_id("vcs-reload"),
+        )
         .into_element()
     })
     .into_element()
 }
 
-pub(super) fn render(w: Window) -> AnyElement {
+pub(super) fn render(w: Window, cursor: tree::Cursor) -> AnyElement {
     let Some(provider) = w.provider.as_ref() else {
         return view().into_element();
     };
@@ -549,7 +558,16 @@ pub(super) fn render(w: Window) -> AnyElement {
     if !native {
         shell = shell.child(tabs);
     } else if w.directory.is_none() && !matches!(w.result.as_deref(), Some(Response::Preview(_))) {
-        shell = shell.child(workflows::tabs(&w));
+        shell = shell.child(
+            view()
+                .w_full()
+                .h(px(35.))
+                .flex_shrink_0()
+                .justify_center()
+                .border_b_1()
+                .border_color(|| theme().sidebar_border)
+                .child(workflows::tabs(&w)),
+        );
         if let Some(state) = store::git::progress() {
             shell = shell.child(workflows::banner(state));
         }
@@ -594,7 +612,7 @@ pub(super) fn render(w: Window) -> AnyElement {
             Some(Response::Snapshot(vcs::Snapshot::Changes(items))) => {
                 workflows::saved(w.saved_shelf, items)
             }
-            _ => tree::changes(&w, provider),
+            _ => tree::changes(&w, provider, cursor),
         }
     };
     shell = shell.child(

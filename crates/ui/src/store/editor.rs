@@ -371,6 +371,7 @@ pub(super) fn select(index: usize, record: bool) {
     if active_file_index() != Some(index) && !crate::editor::manifest::apply_if_open() {
         return;
     }
+    crate::plugins::vcs::diff_tabs::source(super::split_focused());
     if let Some(path) = state().with_untracked(|s| {
         let file = &s.files.get(index)?.full_path;
         file.extension()?
@@ -559,6 +560,9 @@ fn close_one(index: usize, record: bool) {
 }
 
 pub fn close_active_tab() {
+    if crate::plugins::vcs::diff_tabs::close_active(super::split_focused()) {
+        return;
+    }
     if let Some(idx) = active_file_index() {
         close_tab(idx);
     }
@@ -662,6 +666,7 @@ pub fn close_other_tabs(keep_index: usize) {
 }
 
 pub fn close_all_tabs() {
+    crate::plugins::vcs::diff_tabs::close_group(super::split_focused());
     state().update(|s| {
         let previous = s.active_file_index;
         retain_tabs(s, |_, _| false);

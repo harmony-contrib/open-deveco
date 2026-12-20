@@ -1,6 +1,9 @@
 //! Shared workbench for native Git, project context actions and plugin providers.
-//! A write always opens a host-owned confirmation before it can be applied.
+//! Native index checkboxes apply an exact reviewed selection in one step.
+//! Guest writes and destructive actions still require host confirmation.
 mod branches;
+pub(crate) mod diff_tabs;
+use diff_tabs::{edit_change, preview_change};
 mod menus;
 mod panel;
 mod repositories;
@@ -37,7 +40,6 @@ struct Window {
     unified: bool,
     only: Option<String>,
     directory: Option<String>,
-    collapsed: std::collections::BTreeSet<String>,
     sidebar: Option<Arc<Response>>,
     saved_shelf: bool,
     commit: workflows::CommitIntent,
@@ -77,6 +79,7 @@ struct Draft {
 struct Messages(std::collections::BTreeMap<PathBuf, String>);
 
 pub(crate) fn reset_workspace() {
+    diff_tabs::reset();
     crate::projects::local::<Messages>().set(Messages::default());
     reset_repository(None);
 }
@@ -137,8 +140,163 @@ pub(crate) fn toggle() {
 }
 
 pub(crate) fn writing() -> bool {
-    crate::projects::local::<Window>()
-        .with_untracked(|w| w.busy && w.operation.as_ref().is_some_and(Operation::writes))
+    index_busy()
+        || crate::projects::local::<Window>()
+            .with_untracked(|w| w.busy && w.operation.as_ref().is_some_and(Operation::writes))
+}
+
+// Keep index activity independent of the panel's preview, selection, and
+// draft. A gutter action also works without opening the Commit tool window.
+#[derive(Clone, Default)]
+struct IndexWrite(bool);
+
+fn index_busy() -> bool {
+    crate::projects::local::<IndexWrite>().with(|write| write.0)
+}
+
+fn owned_file(root: &std::path::Path, path: &str) -> bool {
+    vcs::valid_path(path)
+        && store::git::locate(&root.join(path))
+            .is_some_and(|(owner, relative)| owner == root && relative == path)
+}
+
+pub(crate) fn review_hunk(root: &std::path::Path, operation: Operation) -> bool {
+    if !matches!(&operation, Operation::Hunk { path, action: HunkAction::Discard, .. } if owned_file(root, path))
+        || writing()
+        || !store::git::select(root.to_owned())
+    {
+        return false;
+    }
+    begin(Provider::git(), operation);
+    true
+}
+
+pub(crate) fn stage_hunk(root: &std::path::Path, operation: Operation) -> bool {
+    if !matches!(&operation, Operation::Hunk { path, action: HunkAction::Stage | HunkAction::Unstage, .. } if owned_file(root, path))
+    {
+        return false;
+    }
+    apply_index(root, operation)
+}
+
+fn stage_selection(root: &std::path::Path, changes: Vec<VcsChange>) {
+    let window = crate::projects::local::<Window>().get_untracked();
+    if !current(&window)
+        || window.busy
+        || window.root.as_deref() != Some(root)
+        || window.provider.is_none_or(|p| !p.id.is_empty())
+        || changes.is_empty()
+    {
+        return;
+    }
+    // Only accept rows still present in this exact (possibly directory-
+    // scoped) view, including both paths of a rename.
+    let visible = window
+        .changes
+        .iter()
+        .map(|c| ((c.path.as_str(), c.staged), c))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    if changes.iter().any(|c| {
+        c.status == ChangeKind::Conflicted
+            || visible.get(&(c.path.as_str(), c.staged)).copied() != Some(c)
+            || !owned_file(root, &c.path)
+            || c.previous
+                .as_deref()
+                .is_some_and(|old| !owned_file(root, old))
+    }) {
+        return;
+    }
+    apply_index(root, Operation::StageGroup { changes });
+}
+
+fn apply_index(root: &std::path::Path, operation: Operation) -> bool {
+    if writing() {
+        return false;
+    }
+    let touches = |path: &std::path::Path| match &operation {
+        Operation::StageGroup { changes } => changes.iter().any(|c| {
+            path == root.join(&c.path)
+                || c.previous
+                    .as_deref()
+                    .is_some_and(|old| path == root.join(old))
+        }),
+        Operation::Hunk { path: name, .. } => path == root.join(name),
+        _ => false,
+    };
+    if store::open_tabs().into_iter().any(|index| {
+        store::plugin_file(index).is_some_and(|file| file.dirty && touches(&file.full_path))
+    }) {
+        store::notices::post(
+            store::notices::Level::Error,
+            nsh_core::t!("vcs.save_first"),
+            Some(store::notices::Action::Git),
+        );
+        return false;
+    }
+    let generation = catalog().generation;
+    let project = app_services().project;
+    let root = root.to_owned();
+    let pending = crate::projects::local::<IndexWrite>();
+    pending.set(IndexWrite(true));
+    background_task(
+        move |_| {
+            let call =
+                |request: &Request| project.git_vcs(&root, request).map_err(|e| e.to_string());
+            apply_index_snapshot(operation, generation, call)
+        },
+        move |result| {
+            pending.set(IndexWrite(false));
+            store::git::refresh();
+            if let Err(error) = result {
+                store::notices::post(
+                    store::notices::Level::Error,
+                    error,
+                    Some(store::notices::Action::Git),
+                );
+            }
+        },
+    );
+    true
+}
+
+// The backend rechecks the entire plan under its write lock. Do not accept
+// a provider-supplied preview or a replacement operation here.
+fn apply_index_snapshot(
+    operation: Operation,
+    generation: u64,
+    call: impl Fn(&Request) -> Result<Response, String>,
+) -> Result<(), String> {
+    if !matches!(
+        operation,
+        Operation::StageGroup { .. }
+            | Operation::Hunk {
+                action: HunkAction::Stage | HunkAction::Unstage,
+                ..
+            }
+    ) {
+        return Err("Expected native Git index selection".into());
+    }
+    let mut request = Request {
+        operation,
+        provider: String::new(),
+        generation,
+        confirmation: None,
+        git: None,
+    };
+    let Response::Preview(plan) = call(&request)? else {
+        return Err("Missing Git index snapshot".into());
+    };
+    if !plan.provider.is_empty()
+        || plan.generation != generation
+        || plan.operation != request.operation
+    {
+        return Err("Git index selection changed".into());
+    }
+    request.confirmation = Some(plan);
+    match call(&request)? {
+        Response::Applied { .. } => Ok(()),
+        _ => Err("Git index was not updated".into()),
+    }
 }
 
 fn target(provider: &Provider) -> Option<PathBuf> {
@@ -159,6 +317,15 @@ pub(crate) fn live_status(answer: Result<Response, String>) {
     let signal = crate::projects::local::<Window>();
     if !signal.with_untracked(|w| {
         current(w) && !w.busy && w.provider.as_ref().is_some_and(|p| p.id.is_empty())
+    }) {
+        return;
+    }
+    // A periodic status poll must not remount a focused message field or
+    // jump a scrolled tree back to the first row when nothing changed.
+    if signal.with_untracked(|w| {
+        w.error.is_none()
+            && matches!(w.operation, Some(Operation::Status))
+            && matches!(&answer, Ok(status) if w.result.as_deref() == Some(status))
     }) {
         return;
     }
@@ -202,7 +369,11 @@ fn begin_in(provider: Provider, operation: Operation, directory: Option<String>)
         return;
     };
     let window = crate::projects::local::<Window>().get_untracked();
-    if current(&window) && window.busy && window.operation.as_ref().is_some_and(Operation::writes) {
+    if index_busy()
+        || (current(&window)
+            && window.busy
+            && window.operation.as_ref().is_some_and(Operation::writes))
+    {
         return;
     }
     let same = current(&window)
@@ -220,11 +391,6 @@ fn begin_in(provider: Provider, operation: Operation, directory: Option<String>)
             Arc::default()
         },
         directory,
-        collapsed: if same {
-            window.collapsed
-        } else {
-            Default::default()
-        },
         unified: window.unified,
         root: Some(root),
         generation: catalog().generation,
@@ -319,6 +485,7 @@ fn submit(operation: Operation, intent: Intent) {
         return;
     };
     if window.busy
+        || (index_busy() && operation.writes())
         || !provider.supports(operation.name())
         || !generation_is_current(window.generation)
         || Some(&root) != target(&provider).as_ref()
@@ -647,7 +814,8 @@ pub(crate) fn detail() -> AnyElement {
 }
 
 pub(crate) fn sidebar() -> AnyElement {
-    dynamic(|| {
+    let cursor = tree::Cursor::new();
+    dynamic(move || {
         let w = crate::projects::local::<Window>().get();
         if w.provider.as_ref().is_none_or(|p| p.id.is_empty()) && store::git::selected().is_none() {
             return repositories::empty();
@@ -655,7 +823,7 @@ pub(crate) fn sidebar() -> AnyElement {
         if !current(&w) {
             return secondary_button(tr("vcs.open"), open).into_element();
         }
-        panel::render(w)
+        panel::render(w, cursor)
     })
     .into_element()
 }

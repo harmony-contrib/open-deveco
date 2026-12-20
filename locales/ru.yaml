@@ -1591,6 +1591,14 @@ coverage:
   next: "Далее"
 
 vcs:
+  jump_source: "Перейти к исходному коду"
+  branch_actions: "Действия с веткой"
+  rollback_lines: "Откатить строки"
+  diff_lines: "Показать различия строк"
+  copy_original: "Копировать исходный текст"
+  confirm_rollback_lines: "Откатить эти строки?"
+  stage_all: "Проиндексировать всё"
+  unstage_all: "Убрать всё из индекса"
   toolbar_label: "Контроль версий"
   enable_hint: "Включить контроль версий или управлять Git-репозиториями"
   refresh_roots: "Повторно сканировать репозитории"
