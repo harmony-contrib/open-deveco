@@ -1077,7 +1077,7 @@ fn field_row(
     placeholder_text: impl IntoReactive<String>,
     picker_kind: PathPickerKind,
     get_val: fn() -> String,
-    set_val: impl Fn(String) + 'static,
+    set_val: fn(String),
 ) -> impl IntoElement {
     view()
         .w_full()
@@ -1217,10 +1217,10 @@ mod tests {
                 app.type_text("id:cross.location", "discarded-sdk-path")?;
                 app.wait_for("discarded-sdk-path")?;
             } else {
-                app.wait_for_gone("discarded-sdk-path")?;
+                app.wait_for_gone("discarded-sdk-path", std::time::Duration::from_secs(1))?;
             }
             app.press("取消")?;
-            app.wait_for_gone("id:cross.location")?;
+            app.wait_for_gone("id:cross.location", std::time::Duration::from_secs(1))?;
         }
         Ok(())
     }
