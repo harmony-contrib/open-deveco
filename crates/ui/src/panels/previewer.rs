@@ -1308,13 +1308,7 @@ fn device_view(panel: Panel, height: Signal<f32>) -> impl IntoElement {
                 .rounded(move || px(radius()))
                 .overflow_hidden()
                 .bg(|| color(crate::theme::role("preview-surface")))
-                .child(canvas_view(
-                    panel,
-                    width,
-                    v_scroll.clone(),
-                    h_scroll.clone(),
-                    scroll_pos,
-                )),
+                .child(canvas_view(panel, width, v_scroll, h_scroll, scroll_pos)),
         );
     scroll()
         .w_full()
@@ -1505,7 +1499,7 @@ fn canvas_view(
                             .h(relative(rh / h.max(1) as f32))
                             .border_1()
                             .border_dashed()
-                            .border_color(|| crate::theme::warning())
+                            .border_color(crate::theme::warning)
                             .bg(|| crate::theme::warning().opacity(0.12)),
                     )
                     .child(

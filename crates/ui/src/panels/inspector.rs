@@ -902,7 +902,7 @@ fn inspector_canvas() -> impl IntoElement {
                                                     .h(relative((bottom - top).max(0.0)))
                                                     .border_1()
                                                     .border_dashed()
-                                                    .border_color(|| crate::theme::warning())
+                                                    .border_color(crate::theme::warning)
                                                     .bg(|| crate::theme::warning().opacity(0.12))
                                                     .pointer_events(PointerEvents::None),
                                             )

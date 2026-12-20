@@ -204,7 +204,7 @@ fn decode_file_uri(uri: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let trimmed = decoded.strip_prefix('/').unwrap_or(&decoded);
-        return Some(PathBuf::from(trimmed));
+        Some(PathBuf::from(trimmed))
     }
     #[cfg(not(windows))]
     {
@@ -578,20 +578,12 @@ fn file_row(item: Entry, depth: usize) -> impl IntoElement {
         ]
         .map(|(key, action)| {
             let entry = item.clone();
-            context_menu_action(
-                None,
-                tr(key),
-                None,
-                move || Files::unavailable(),
-                move || {
-                    if !Files::state()
-                        .with_untracked(|s| s.page.selection.contains_key(&entry.path))
-                    {
-                        set(entry.clone());
-                    }
-                    action();
-                },
-            )
+            context_menu_action(None, tr(key), None, Files::unavailable, move || {
+                if !Files::state().with_untracked(|s| s.page.selection.contains_key(&entry.path)) {
+                    set(entry.clone());
+                }
+                action();
+            })
             .into_element()
         }),
     )
