@@ -249,10 +249,10 @@ mod tests {
     use super::*;
 
     fn node(
-        id: &str,
-        name: &str,
-        parent: Option<&str>,
-        root_path: Option<&str>,
+        id: &'static str,
+        name: &'static str,
+        parent: Option<&'static str>,
+        root_path: Option<&'static str>,
         is_dir: bool,
         file_index: Option<usize>,
     ) -> ProjectTreeNode {
