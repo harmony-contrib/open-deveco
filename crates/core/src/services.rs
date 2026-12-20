@@ -166,6 +166,22 @@ pub trait LspService: Send + Sync {
         Err(crate::CoreError::NotImplemented("Kit code"))
     }
     fn format_document(&self, path: &Path, content: &str) -> CoreResult<String>;
+    fn format_document_with_options(
+        &self,
+        path: &Path,
+        content: &str,
+        _options: &crate::EditorConfigOptions,
+    ) -> CoreResult<String> {
+        self.format_document(path, content)
+    }
+    fn spell_check_document(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _extra_words: &[String],
+    ) -> CoreResult<Vec<Diagnostic>> {
+        Ok(Vec::new())
+    }
     /// Set the product for API compatibility checks in the configured workspace.
     fn set_workspace_product(&self, _workspace_root: &Path, _product: &str) {}
     /// Selectable API levels and display names from installed SDK metadata.
@@ -894,6 +910,71 @@ pub trait ProjectService: Send + Sync {
         _label: Option<&str>,
     ) -> CoreResult<()> {
         Ok(())
+    }
+    fn editorconfig_for_file(&self, _root: &Path, _file: &Path) -> crate::EditorConfigOptions {
+        crate::EditorConfigOptions::default()
+    }
+    fn load_copyright_settings(&self, _root: &Path) -> CoreResult<crate::CopyrightSettings> {
+        Ok(crate::CopyrightSettings::default())
+    }
+    fn save_copyright_settings(
+        &self,
+        _root: &Path,
+        _settings: &crate::CopyrightSettings,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
+    fn format_copyright_header(
+        &self,
+        _path: &Path,
+        _settings: &crate::CopyrightSettings,
+        _project_name: &str,
+        _year: u32,
+    ) -> Option<String> {
+        None
+    }
+    fn update_copyright_headers(
+        &self,
+        _root: &Path,
+        _settings: &crate::CopyrightSettings,
+        _year: u32,
+    ) -> CoreResult<crate::CopyrightUpdate> {
+        Ok(crate::CopyrightUpdate::default())
+    }
+    fn load_todo_patterns(&self, _root: &Path) -> CoreResult<Vec<crate::TodoPattern>> {
+        Ok(crate::TodoPattern::defaults())
+    }
+    fn save_todo_patterns(&self, _root: &Path, _patterns: &[crate::TodoPattern]) -> CoreResult<()> {
+        Ok(())
+    }
+    fn scan_todos(
+        &self,
+        _root: &Path,
+        _patterns: &[crate::TodoPattern],
+    ) -> CoreResult<Vec<crate::TodoMatch>> {
+        Ok(Vec::new())
+    }
+    fn scan_todos_in_file(
+        &self,
+        _path: &Path,
+        _patterns: &[crate::TodoPattern],
+    ) -> CoreResult<Vec<crate::TodoMatch>> {
+        Ok(Vec::new())
+    }
+    fn load_spell_dictionary(&self, _root: &Path) -> CoreResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+    fn save_spell_dictionary(&self, _root: &Path, _words: &[String]) -> CoreResult<()> {
+        Ok(())
+    }
+    fn unified_diff(
+        &self,
+        _left_label: &str,
+        _left: &str,
+        _right_label: &str,
+        _right: &str,
+    ) -> String {
+        String::new()
     }
     fn list_local_history(
         &self,

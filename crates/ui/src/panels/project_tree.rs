@@ -678,6 +678,59 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                             menu_items.push(menu_divider().into_element());
                             menu_items.push(tree_local_history_submenu(idx));
                             menu_items.push(crate::plugins::vcs::file_menu(idx));
+                            let cmp_path = path.clone();
+                            let cmp_sel = path.clone();
+                            let cmp_clip = path.clone();
+                            let mut compare_items = vec![
+                                context_menu_action(
+                                    None,
+                                    tr("compare.select"),
+                                    None,
+                                    || false,
+                                    move || {
+                                        crate::editor::compare::select_for_compare(cmp_sel.clone())
+                                    },
+                                )
+                                .into_element(),
+                            ];
+                            if crate::editor::compare::has_selected() {
+                                compare_items.push(
+                                    context_menu_action(
+                                        None,
+                                        tr("compare.with_selected"),
+                                        None,
+                                        || false,
+                                        move || {
+                                            crate::editor::compare::compare_with_selected(
+                                                cmp_path.clone(),
+                                            )
+                                        },
+                                    )
+                                    .into_element(),
+                                );
+                            }
+                            compare_items.push(
+                                context_menu_action(
+                                    None,
+                                    tr("compare.with_clipboard"),
+                                    None,
+                                    || false,
+                                    move || {
+                                        crate::editor::compare::compare_with_clipboard(
+                                            cmp_clip.clone(),
+                                        )
+                                    },
+                                )
+                                .into_element(),
+                            );
+                            menu_items.push(
+                                context_submenu(
+                                    Some(Lucide::GitCompare),
+                                    tr("compare.title"),
+                                    compare_items,
+                                )
+                                .into_element(),
+                            );
                             menu_items.push(
                                 context_menu_action(
                                     Some(Lucide::Pencil),

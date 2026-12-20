@@ -8,6 +8,10 @@ pub fn tab_language(idx: usize) -> Option<LanguageId> {
     state().with(|s| s.files.get(idx).map(|f| f.language))
 }
 
+pub fn tab_file_path(idx: usize) -> Option<PathBuf> {
+    state().with(|s| s.files.get(idx).map(|f| f.full_path.clone()))
+}
+
 pub fn breadcrumb_segments() -> Vec<(SharedString, bool)> {
     state().with(|s| {
         let mut out: Vec<(SharedString, bool)> = vec![(s.project.name.clone().into(), false)];

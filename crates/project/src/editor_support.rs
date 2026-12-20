@@ -1,0 +1,756 @@
+//! Editor ecosystem services: `.editorconfig` resolution, copyright headers,
+//! TODO scanning, project spell dictionary persistence and unified diffs.
+use globset::{GlobBuilder, GlobSetBuilder};
+use ignore::WalkBuilder;
+use imara_diff::{Algorithm, Diff, InternedInput};
+use open_deveco_core::{
+    CopyrightSettings, CopyrightUpdate, CoreError, CoreResult, EditorConfigOptions, EndOfLine,
+    IndentStyle, TodoMatch, TodoPattern,
+};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+const MAX_SCAN_FILE_BYTES: u64 = 1024 * 1024;
+const SKIP_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    "oh_modules",
+    "build",
+    ".hvigor",
+];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct StoredConfig {
+    copyright: CopyrightSettings,
+    todos: Option<Vec<TodoPattern>>,
+    spell_words: Vec<String>,
+}
+
+fn config_path(root: &Path) -> PathBuf {
+    root.join(".opendeveco").join("editor-support.json")
+}
+
+fn read_config(root: &Path) -> StoredConfig {
+    let path = config_path(root);
+    let Ok(raw) = fs::read_to_string(path) else {
+        return StoredConfig::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn write_config(root: &Path, config: &StoredConfig) -> CoreResult<()> {
+    let path = config_path(root);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| CoreError::Internal(e.to_string()))?;
+    }
+    let json =
+        serde_json::to_string_pretty(config).map_err(|e| CoreError::Internal(e.to_string()))?;
+    fs::write(path, json).map_err(|e| CoreError::Internal(e.to_string()))
+}
+
+// ---------------------------------------------------------------------------
+// EditorConfig
+// ---------------------------------------------------------------------------
+
+/// Resolve effective `.editorconfig` properties for `file` under `root`.
+/// Walks upward from `file.parent()` to `root` and stops at `root = true`.
+pub fn resolve_editorconfig(root: &Path, file: &Path) -> EditorConfigOptions {
+    let mut dirs = Vec::new();
+    let mut current = file.parent();
+    while let Some(dir) = current {
+        dirs.push(dir.to_path_buf());
+        if dir == root {
+            break;
+        }
+        current = dir.parent();
+    }
+    // Parse nearest-first to discover `root = true`, then apply outermost-first.
+    let mut configs = Vec::new();
+    for dir in dirs {
+        let candidate = dir.join(".editorconfig");
+        if let Ok(text) = fs::read_to_string(&candidate) {
+            let parsed = parse_editorconfig(&text);
+            let stop = parsed.is_root;
+            configs.push((dir, parsed));
+            if stop {
+                break;
+            }
+        }
+    }
+    configs.reverse();
+
+    let mut effective = EditorConfigOptions::default();
+    let mut pending_indent_tab = false;
+    for (dir, parsed) in configs {
+        let rel = file
+            .strip_prefix(&dir)
+            .unwrap_or(file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let file_name = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        for section in parsed.sections {
+            if !section_matches(&section.pattern, &rel, file_name) {
+                continue;
+            }
+            for (key, value) in section.pairs {
+                match key.as_str() {
+                    "indent_style" => match value.as_str() {
+                        "tab" => effective.indent_style = Some(IndentStyle::Tab),
+                        "space" => effective.indent_style = Some(IndentStyle::Space),
+                        _ => {}
+                    },
+                    "indent_size" => {
+                        if value == "tab" {
+                            pending_indent_tab = true;
+                            effective.indent_size = effective.tab_width;
+                        } else if let Ok(n) = value.parse::<u32>() {
+                            pending_indent_tab = false;
+                            effective.indent_size = Some(n.clamp(1, 16));
+                        }
+                    }
+                    "tab_width" => {
+                        if let Ok(n) = value.parse::<u32>() {
+                            effective.tab_width = Some(n.clamp(1, 16));
+                        }
+                    }
+                    "end_of_line" => match value.as_str() {
+                        "lf" => effective.end_of_line = Some(EndOfLine::Lf),
+                        "crlf" => effective.end_of_line = Some(EndOfLine::Crlf),
+                        "cr" => effective.end_of_line = Some(EndOfLine::Cr),
+                        _ => {}
+                    },
+                    "charset" => {
+                        if !value.is_empty() && value != "unset" {
+                            effective.charset = Some(value);
+                        }
+                    }
+                    "trim_trailing_whitespace" => match value.as_str() {
+                        "true" => effective.trim_trailing_whitespace = Some(true),
+                        "false" => effective.trim_trailing_whitespace = Some(false),
+                        _ => {}
+                    },
+                    "insert_final_newline" => match value.as_str() {
+                        "true" => effective.insert_final_newline = Some(true),
+                        "false" => effective.insert_final_newline = Some(false),
+                        _ => {}
+                    },
+                    "max_line_length" => {
+                        if value == "off" {
+                            effective.max_line_length = None;
+                        } else if let Ok(n) = value.parse::<u32>() {
+                            effective.max_line_length = Some(n);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if pending_indent_tab {
+        effective.indent_size = effective.tab_width;
+    } else if effective.indent_style == Some(IndentStyle::Tab) && effective.indent_size.is_none() {
+        effective.indent_size = effective.tab_width;
+    }
+    if effective.tab_width.is_none() && effective.indent_size.is_some() {
+        effective.tab_width = effective.indent_size;
+    }
+    effective
+}
+
+struct ParsedEditorConfig {
+    is_root: bool,
+    sections: Vec<EditorConfigSection>,
+}
+
+struct EditorConfigSection {
+    pattern: String,
+    pairs: Vec<(String, String)>,
+}
+
+fn parse_editorconfig(text: &str) -> ParsedEditorConfig {
+    let mut is_root = false;
+    let mut sections: Vec<EditorConfigSection> = Vec::new();
+    let mut current: Option<EditorConfigSection> = None;
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(inner) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            if let Some(sec) = current.take() {
+                sections.push(sec);
+            }
+            current = Some(EditorConfigSection {
+                pattern: inner.trim().to_owned(),
+                pairs: Vec::new(),
+            });
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=').or_else(|| line.split_once(':')) else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let value = v.trim().to_ascii_lowercase();
+        if let Some(sec) = current.as_mut() {
+            sec.pairs.push((key, value));
+        } else if key == "root" && value == "true" {
+            is_root = true;
+        }
+    }
+    if let Some(sec) = current {
+        sections.push(sec);
+    }
+    ParsedEditorConfig { is_root, sections }
+}
+
+fn expand_numeric_ranges(pattern: &str) -> Vec<String> {
+    let re = Regex::new(r"\{(-?\d+)\.\.(-?\d+)\}").expect("valid range regex");
+    let Some(caps) = re.captures(pattern) else {
+        return vec![pattern.to_owned()];
+    };
+    let (Ok(start), Ok(end)) = (caps[1].parse::<i64>(), caps[2].parse::<i64>()) else {
+        return vec![pattern.to_owned()];
+    };
+    if (end - start).unsigned_abs() > 64 {
+        return vec![pattern.to_owned()];
+    }
+    let full = caps.get(0).unwrap();
+    let mut out = Vec::new();
+    let range: Vec<i64> = if start <= end {
+        (start..=end).collect()
+    } else {
+        (end..=start).rev().collect()
+    };
+    for n in range {
+        let replaced = format!("{}{n}{}", &pattern[..full.start()], &pattern[full.end()..]);
+        out.extend(expand_numeric_ranges(&replaced));
+    }
+    out
+}
+
+fn section_matches(pattern: &str, rel_path: &str, file_name: &str) -> bool {
+    let patterns = expand_numeric_ranges(pattern);
+    for pat in patterns {
+        let has_slash = pat.contains('/');
+        let normalized = if has_slash {
+            pat.trim_start_matches('/').to_owned()
+        } else {
+            pat.clone()
+        };
+        let target = if has_slash { rel_path } else { file_name };
+        let Ok(glob) = GlobBuilder::new(&normalized)
+            .literal_separator(false)
+            .build()
+        else {
+            continue;
+        };
+        if glob.compile_matcher().is_match(target) {
+            return true;
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Copyright headers
+// ---------------------------------------------------------------------------
+
+pub fn load_copyright(root: &Path) -> CoreResult<CopyrightSettings> {
+    Ok(read_config(root).copyright)
+}
+
+pub fn save_copyright(root: &Path, settings: &CopyrightSettings) -> CoreResult<()> {
+    let mut cfg = read_config(root);
+    cfg.copyright = settings.clone();
+    write_config(root, &cfg)
+}
+
+fn expand_copyright_template(
+    settings: &CopyrightSettings,
+    project_name: &str,
+    year: u32,
+) -> String {
+    settings
+        .template
+        .replace("{year}", &year.to_string())
+        .replace("{author}", &settings.author)
+        .replace("{project}", project_name)
+}
+
+fn wrap_comment(path: &Path, body: &str) -> Option<String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let lines: Vec<&str> = body.lines().collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let wrapped = match ext.as_str() {
+        "ets" | "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" | "rs" | "c" | "h"
+        | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "java" | "go" | "cj" | "json5"
+        | "jsonc" => lines
+            .into_iter()
+            .map(|l| {
+                if l.is_empty() {
+                    "//".to_owned()
+                } else {
+                    format!("// {l}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "css" => {
+            if lines.len() == 1 {
+                format!("/* {} */", lines[0])
+            } else {
+                let mut out = vec!["/*".to_owned()];
+                out.extend(lines.into_iter().map(|l| format!(" * {l}")));
+                out.push(" */".to_owned());
+                out.join("\n")
+            }
+        }
+        "py" | "sh" | "bash" | "yaml" | "yml" | "toml" | "cmake" => lines
+            .into_iter()
+            .map(|l| {
+                if l.is_empty() {
+                    "#".to_owned()
+                } else {
+                    format!("# {l}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "html" | "htm" | "hml" | "xml" | "md" | "markdown" => {
+            if lines.len() == 1 {
+                format!("<!-- {} -->", lines[0])
+            } else {
+                let mut out = vec!["<!--".to_owned()];
+                out.extend(lines.into_iter().map(|l| l.to_owned()));
+                out.push("-->".to_owned());
+                out.join("\n")
+            }
+        }
+        _ => return None,
+    };
+    Some(format!("{wrapped}\n\n"))
+}
+
+pub fn format_copyright_header(
+    path: &Path,
+    settings: &CopyrightSettings,
+    project_name: &str,
+    year: u32,
+) -> Option<String> {
+    if !settings.enabled || settings.template.trim().is_empty() {
+        return None;
+    }
+    let body = expand_copyright_template(settings, project_name, year);
+    wrap_comment(path, &body)
+}
+
+fn scope_matcher(scope: &[String]) -> Option<globset::GlobSet> {
+    if scope.is_empty() {
+        return None;
+    }
+    let mut builder = GlobSetBuilder::new();
+    for raw in scope {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(glob) = GlobBuilder::new(trimmed).build() {
+            builder.add(glob);
+        }
+    }
+    builder.build().ok()
+}
+
+fn refresh_copyright_year(content: &str, year: u32) -> Option<String> {
+    let re = Regex::new(r"(?i)(copyright\s+(?:\(c\)\s+|©\s*)?)(\d{4})(?:\s*[-–]\s*(\d{4}))?")
+        .expect("valid copyright regex");
+    let head_len = content
+        .lines()
+        .take(20)
+        .map(|l| l.len() + 1)
+        .sum::<usize>()
+        .min(content.len());
+    let head = &content[..head_len];
+    let caps = re.captures(head)?;
+    let start_year: u32 = caps[2].parse().ok()?;
+    let end_year: u32 = caps
+        .get(3)
+        .and_then(|m| m.as_str().parse().ok())
+        .unwrap_or(start_year);
+    if end_year >= year {
+        return None;
+    }
+    let replacement = if start_year == year {
+        format!("{}{year}", &caps[1])
+    } else {
+        format!("{}{start_year}-{year}", &caps[1])
+    };
+    let full = caps.get(0).unwrap();
+    let mut updated = String::with_capacity(content.len() + 8);
+    updated.push_str(&content[..full.start()]);
+    updated.push_str(&replacement);
+    updated.push_str(&content[full.end()..]);
+    Some(updated)
+}
+
+pub fn update_copyright_headers(
+    root: &Path,
+    settings: &CopyrightSettings,
+    year: u32,
+) -> CoreResult<CopyrightUpdate> {
+    let matcher = scope_matcher(&settings.scope);
+    let mut updated = Vec::new();
+    let walker = WalkBuilder::new(root)
+        .hidden(false)
+        .filter_entry(|entry| {
+            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+                let name = entry.file_name().to_string_lossy();
+                return !SKIP_DIRS.contains(&name.as_ref());
+            }
+            true
+        })
+        .build();
+    for entry in walker.flatten() {
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        if let Some(m) = matcher.as_ref() {
+            let rel = path.strip_prefix(root).unwrap_or(path);
+            if !m.is_match(rel) {
+                continue;
+            }
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.len() > MAX_SCAN_FILE_BYTES {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(path) else {
+            continue;
+        };
+        if let Some(next) = refresh_copyright_year(&content, year) {
+            fs::write(path, next).map_err(|e| CoreError::Internal(e.to_string()))?;
+            updated.push(path.to_path_buf());
+        }
+    }
+    Ok(CopyrightUpdate { updated })
+}
+
+// ---------------------------------------------------------------------------
+// TODO scanning
+// ---------------------------------------------------------------------------
+
+pub fn load_todo_patterns(root: &Path) -> CoreResult<Vec<TodoPattern>> {
+    Ok(read_config(root)
+        .todos
+        .unwrap_or_else(TodoPattern::defaults))
+}
+
+pub fn save_todo_patterns(root: &Path, patterns: &[TodoPattern]) -> CoreResult<()> {
+    let mut cfg = read_config(root);
+    cfg.todos = Some(patterns.to_vec());
+    write_config(root, &cfg)
+}
+
+struct CompiledTodo {
+    name: String,
+    regex: Regex,
+}
+
+fn compile_todos(patterns: &[TodoPattern]) -> Vec<CompiledTodo> {
+    let mut compiled = Vec::new();
+    for p in patterns {
+        let trimmed = p.pattern.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let expr = if p.regex {
+            trimmed.to_owned()
+        } else {
+            format!(r"(?i)\b{}\b", regex::escape(trimmed))
+        };
+        if let Ok(regex) = Regex::new(&expr) {
+            compiled.push(CompiledTodo {
+                name: if p.name.trim().is_empty() {
+                    trimmed.to_owned()
+                } else {
+                    p.name.trim().to_owned()
+                },
+                regex,
+            });
+        }
+    }
+    compiled
+}
+
+fn scan_text(path: &Path, content: &str, compiled: &[CompiledTodo], out: &mut Vec<TodoMatch>) {
+    for (line_idx, line) in content.lines().enumerate() {
+        for pat in compiled {
+            if let Some(m) = pat.regex.find(line) {
+                let col = line[..m.start()].chars().count() as u32 + 1;
+                out.push(TodoMatch {
+                    path: path.to_path_buf(),
+                    line: line_idx as u32 + 1,
+                    column: col,
+                    name: pat.name.clone(),
+                    text: line[m.start()..].trim().chars().take(160).collect(),
+                });
+                break;
+            }
+        }
+    }
+}
+
+pub fn scan_todos_in_file(path: &Path, patterns: &[TodoPattern]) -> CoreResult<Vec<TodoMatch>> {
+    let compiled = compile_todos(patterns);
+    if compiled.is_empty() {
+        return Ok(Vec::new());
+    }
+    let meta = match fs::metadata(path) {
+        Ok(m) if m.is_file() && m.len() <= MAX_SCAN_FILE_BYTES => m,
+        _ => return Ok(Vec::new()),
+    };
+    let _ = meta;
+    let Ok(content) = fs::read_to_string(path) else {
+        return Ok(Vec::new());
+    };
+    if content.contains('\0') {
+        return Ok(Vec::new());
+    }
+    let mut matches = Vec::new();
+    scan_text(path, &content, &compiled, &mut matches);
+    Ok(matches)
+}
+
+pub fn scan_todos(root: &Path, patterns: &[TodoPattern]) -> CoreResult<Vec<TodoMatch>> {
+    let compiled = compile_todos(patterns);
+    if compiled.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut matches = Vec::new();
+    let walker = WalkBuilder::new(root)
+        .hidden(false)
+        .filter_entry(|entry| {
+            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+                let name = entry.file_name().to_string_lossy();
+                return !SKIP_DIRS.contains(&name.as_ref());
+            }
+            true
+        })
+        .build();
+    for entry in walker.flatten() {
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.len() > MAX_SCAN_FILE_BYTES {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        if content.contains('\0') {
+            continue;
+        }
+        scan_text(entry.path(), &content, &compiled, &mut matches);
+    }
+    matches.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
+    Ok(matches)
+}
+
+// ---------------------------------------------------------------------------
+// Spell-check dictionary persistence
+// ---------------------------------------------------------------------------
+
+pub fn load_spell_dictionary(root: &Path) -> CoreResult<Vec<String>> {
+    Ok(read_config(root).spell_words)
+}
+
+pub fn save_spell_dictionary(root: &Path, words: &[String]) -> CoreResult<()> {
+    let mut cfg = read_config(root);
+    let mut cleaned: Vec<String> = words
+        .iter()
+        .map(|w| w.trim().to_ascii_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    cleaned.sort();
+    cleaned.dedup();
+    cfg.spell_words = cleaned;
+    write_config(root, &cfg)
+}
+
+// ---------------------------------------------------------------------------
+// Unified diff
+// ---------------------------------------------------------------------------
+
+pub fn unified_diff(left_label: &str, left: &str, right_label: &str, right: &str) -> String {
+    let input = InternedInput::new(left, right);
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    diff.postprocess_lines(&input);
+    let hunks: Vec<_> = diff.hunks().collect();
+    if hunks.is_empty() {
+        return String::new();
+    }
+    let before: Vec<&str> = left.lines().collect();
+    let after: Vec<&str> = right.lines().collect();
+    let context = 3usize;
+    let mut out = format!("--- {left_label}\n+++ {right_label}\n");
+    for hunk in hunks {
+        let b_start = (hunk.before.start as usize).saturating_sub(context);
+        let b_end = ((hunk.before.end as usize) + context).min(before.len());
+        let a_start = (hunk.after.start as usize).saturating_sub(context);
+        let a_end = ((hunk.after.end as usize) + context).min(after.len());
+        out.push_str(&format!(
+            "@@ -{},{} +{},{} @@\n",
+            b_start + 1,
+            b_end.saturating_sub(b_start),
+            a_start + 1,
+            a_end.saturating_sub(a_start),
+        ));
+        for line in &before[b_start..hunk.before.start as usize] {
+            out.push(' ');
+            out.push_str(line);
+            out.push('\n');
+        }
+        for line in &before[hunk.before.start as usize..hunk.before.end as usize] {
+            out.push('-');
+            out.push_str(line);
+            out.push('\n');
+        }
+        for line in &after[hunk.after.start as usize..hunk.after.end as usize] {
+            out.push('+');
+            out.push_str(line);
+            out.push('\n');
+        }
+        for line in &before[hunk.before.end as usize..b_end] {
+            out.push(' ');
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn resolves_editorconfig_hierarchy_root_flag_and_globs() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join(".editorconfig"),
+            "root = true\n[*]\nindent_style = space\nindent_size = 4\nend_of_line = lf\ntrim_trailing_whitespace = true\ninsert_final_newline = true\n[*.md]\ntrim_trailing_whitespace = false\n",
+        )
+        .unwrap();
+        let sub = root.join("src");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(
+            sub.join(".editorconfig"),
+            "[*.{ets,ts}]\nindent_style = tab\ntab_width = 2\nindent_size = tab\n",
+        )
+        .unwrap();
+
+        let ets = resolve_editorconfig(root, &sub.join("Index.ets"));
+        assert_eq!(ets.indent_style, Some(IndentStyle::Tab));
+        assert_eq!(ets.tab_width, Some(2));
+        assert_eq!(ets.indent_size, Some(2));
+        assert_eq!(ets.end_of_line, Some(EndOfLine::Lf));
+        assert_eq!(ets.insert_final_newline, Some(true));
+
+        let md = resolve_editorconfig(root, &root.join("README.md"));
+        assert_eq!(md.indent_style, Some(IndentStyle::Space));
+        assert_eq!(md.indent_size, Some(4));
+        assert_eq!(md.trim_trailing_whitespace, Some(false));
+    }
+
+    #[test]
+    fn expands_copyright_header_and_updates_years_idempotently() {
+        let settings = CopyrightSettings {
+            enabled: true,
+            template: "Copyright (c) {year} {author} - {project}".into(),
+            author: "Open-DevEco".into(),
+            scope: vec!["**/*.ets".into()],
+        };
+        let header =
+            format_copyright_header(Path::new("Index.ets"), &settings, "Demo", 2026).unwrap();
+        assert_eq!(header, "// Copyright (c) 2026 Open-DevEco - Demo\n\n");
+        let md_header =
+            format_copyright_header(Path::new("README.md"), &settings, "Demo", 2026).unwrap();
+        assert_eq!(
+            md_header,
+            "<!-- Copyright (c) 2026 Open-DevEco - Demo -->\n\n"
+        );
+
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("Main.ets");
+        fs::write(&file, "// Copyright (c) 2023 Open-DevEco\nexport {}\n").unwrap();
+        let report = update_copyright_headers(dir.path(), &settings, 2026).unwrap();
+        assert_eq!(report.updated, vec![file.clone()]);
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "// Copyright (c) 2023-2026 Open-DevEco\nexport {}\n"
+        );
+        // Second run is a no-op.
+        assert!(
+            update_copyright_headers(dir.path(), &settings, 2026)
+                .unwrap()
+                .updated
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn scans_literal_and_regex_todos_and_builds_unified_diff() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("app.ets");
+        fs::write(
+            &file,
+            "let x = 1; // TODO: clean up\n// BUG-42: fix crash\n",
+        )
+        .unwrap();
+        let patterns = vec![
+            TodoPattern {
+                name: "TODO".into(),
+                pattern: "TODO".into(),
+                regex: false,
+            },
+            TodoPattern {
+                name: "BUG".into(),
+                pattern: r"BUG-\d+".into(),
+                regex: true,
+            },
+        ];
+        let found = scan_todos(dir.path(), &patterns).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].line, found[0].name.as_str()), (1, "TODO"));
+        assert_eq!((found[1].line, found[1].name.as_str()), (2, "BUG"));
+
+        let diff = unified_diff("a.txt", "hello\nworld\n", "b.txt", "hello\narkui\n");
+        assert!(diff.contains("--- a.txt"));
+        assert!(diff.contains("-world"));
+        assert!(diff.contains("+arkui"));
+    }
+}

@@ -90,12 +90,29 @@ pub(super) fn encode(formats: &Formats, f: &FileEntry, next: SharedString) -> Sh
         text
     }
 }
+fn editorconfig_for(s: &IdeState, f: &FileEntry) -> open_deveco_core::EditorConfigOptions {
+    let root = s.project.root.clone();
+    if root.as_os_str().is_empty() || !is_text(&f.full_path) {
+        return open_deveco_core::EditorConfigOptions::default();
+    }
+    crate::services::app_services()
+        .project
+        .editorconfig_for_file(&root, &f.full_path)
+}
+
 pub(crate) fn ending() -> Ending {
     state().with(|s| {
         file(s, false)
             .map(|f| {
                 options(s, f)
                     .ending
+                    .or_else(|| {
+                        editorconfig_for(s, f).end_of_line.map(|eol| match eol {
+                            open_deveco_core::EndOfLine::Lf => Ending::Lf,
+                            open_deveco_core::EndOfLine::Crlf => Ending::Crlf,
+                            open_deveco_core::EndOfLine::Cr => Ending::Cr,
+                        })
+                    })
                     .unwrap_or_else(|| Ending::detect(f.content.as_deref().unwrap_or("")))
             })
             .unwrap_or_default()
@@ -129,9 +146,13 @@ pub(crate) fn toggle_bom() {
 }
 pub(crate) fn indent(split: bool) -> (u32, bool) {
     state().with(|s| {
-        file(s, split)
-            .and_then(|f| options(s, f).indent)
-            .unwrap_or((s.preferences.tab_width.into(), s.preferences.spaces))
+        let Some(f) = file(s, split) else {
+            return (s.preferences.tab_width.into(), s.preferences.spaces);
+        };
+        if let Some(explicit) = options(s, f).indent {
+            return explicit;
+        }
+        editorconfig_for(s, f).indentation(s.preferences.tab_width.into(), s.preferences.spaces)
     })
 }
 pub(crate) fn set_indent(value: Option<(u32, bool)>) {
