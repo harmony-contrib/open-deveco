@@ -281,6 +281,7 @@ pub(super) fn modal() -> impl IntoElement {
                 .absolute()
                 .inset_0()
                 .test_id("signing.backdrop")
+                .label(tr("modals.cancel"))
                 .on_press(dismiss),
         )
         .child(
