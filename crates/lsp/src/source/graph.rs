@@ -188,13 +188,19 @@ impl LspManager {
         let mut paths = self
             .root_for(file)
             .map(|root| {
-                open_deveco_toolchain::discover(&root, false, |f| {
-                    (f.ends_with(".ets") || f.ends_with(".ts"))
-                        && !f.ends_with(".d.ets")
-                        && !f.ends_with(".d.ts")
-                })
+                // Keep the incremental workspace symbol/inheritance index warm for unopened files.
+                self.workspace_index
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .refresh(&root)
             })
             .unwrap_or_default();
+        paths.retain(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            (name.ends_with(".ets") || name.ends_with(".ts"))
+                && !name.ends_with(".d.ets")
+                && !name.ends_with(".d.ts")
+        });
         if !paths.iter().any(|p| p == file) {
             paths.push(file.into());
         }

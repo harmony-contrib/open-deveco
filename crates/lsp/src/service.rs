@@ -424,6 +424,7 @@ impl LspService for LspManager {
                         })
                         .unwrap_or_default();
                     result.extend(self.compatibility(path, content, None).0);
+                    result.extend(self.interop_diagnostics(path, content, None).0);
                     result
                 }
             },
@@ -617,13 +618,30 @@ impl LspService for LspManager {
             |d| d.references(pos, include_declaration),
             |native| {
                 if !native && route.script() {
-                    oxc_engine::references_local(
-                        path,
-                        content,
-                        pos,
-                        include_declaration,
-                        &self.open_docs_snapshot(),
-                    )
+                    let docs = self.open_docs_snapshot();
+                    let summaries = self
+                        .workspace_root_snapshot()
+                        .filter(|r| path.starts_with(r))
+                        .map(|root| {
+                            let mut idx = self
+                                .workspace_index
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            idx.refresh(&root);
+                            idx.snapshot_summaries(&docs)
+                        });
+                    if let Some(summaries) = summaries {
+                        oxc_engine::references_in_workspace(
+                            path,
+                            content,
+                            pos,
+                            include_declaration,
+                            &docs,
+                            &summaries,
+                        )
+                    } else {
+                        oxc_engine::references_local(path, content, pos, include_declaration, &docs)
+                    }
                 } else {
                     vec![]
                 }
@@ -663,13 +681,23 @@ impl LspService for LspManager {
             |d| d.rename(pos, new_name),
         )?;
         if result.is_none() && route.script() {
-            return oxc_engine::rename_local(
-                path,
-                content,
-                pos,
-                new_name,
-                &self.open_docs_snapshot(),
-            );
+            let docs = self.open_docs_snapshot();
+            let summaries = self
+                .workspace_root_snapshot()
+                .filter(|r| path.starts_with(r))
+                .map(|root| {
+                    let mut idx = self
+                        .workspace_index
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    idx.refresh(&root);
+                    idx.snapshot_summaries(&docs)
+                });
+            return if let Some(summaries) = summaries {
+                oxc_engine::rename_in_workspace(path, content, pos, new_name, &docs, &summaries)
+            } else {
+                oxc_engine::rename_local(path, content, pos, new_name, &docs)
+            };
         }
         Ok(result)
     }
@@ -713,6 +741,7 @@ impl LspService for LspManager {
                         vec![]
                     };
                     actions.extend(self.compatibility(path, content, Some(range)).1);
+                    actions.extend(self.interop_diagnostics(path, content, Some(range)).1);
                     actions
                 }
             },
