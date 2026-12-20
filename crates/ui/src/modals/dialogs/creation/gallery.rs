@@ -6,10 +6,10 @@ pub(super) fn preview(
     large: bool,
     greeting: String,
 ) -> impl IntoElement {
-    let width = if large { 212. } else { 122. };
+    let width = if large { 212. } else { 104. };
     let mut sheet = view()
         .w(px(width))
-        .h(px(172.))
+        .h(px(118.))
         .style_when(move || large, |s| s.h_full().flex_1().min_h(px(0.)))
         .flex_col()
         .overflow_hidden()
@@ -96,7 +96,8 @@ fn card(meta: ProjectTemplateMeta) -> impl IntoElement {
         .selected(move || active.get())
         .on_press(move || draft().update(|s| s.select(item.clone())))
         .w(relative(0.32))
-        .min_w(px(0.))
+        .min_w(px(140.))
+        .flex_shrink_0()
         .flex_col()
         .items_center()
         .gap_1p5()
@@ -106,7 +107,7 @@ fn card(meta: ProjectTemplateMeta) -> impl IntoElement {
         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .child(
             view()
-                .p_2()
+                .p_1p5()
                 .rounded(px(5.))
                 .border_1()
                 .border_color(|| role("preview-frame"))
@@ -125,7 +126,7 @@ fn card(meta: ProjectTemplateMeta) -> impl IntoElement {
                 .max_w(relative(1.))
                 .truncate()
                 .text_center()
-                .text_size(px(13.))
+                .text_size(px(12.5))
                 .text_color(|| theme().foreground),
         )
 }
@@ -325,9 +326,11 @@ pub(super) fn gallery(
     let cards = scroll().flex_1().min_h(px(0.)).w_full().child(
         view()
             .w_full()
+            .pb_2()
             .flex_row()
             .flex_wrap()
-            .gap_1()
+            .items_start()
+            .gap_2()
             .child(each(
                 move || matches.get(),
                 |item| (item.source.clone(), item.id.clone(), item.name.clone()),

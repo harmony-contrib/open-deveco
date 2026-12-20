@@ -26,11 +26,11 @@ fn resize(expanded: bool) {
 }
 
 fn request(s: &Session) -> Result<KeyRequest, String> {
-    let folder = PathBuf::from(s.field("signing.folder"));
+    let folder = open_deveco_core::path::expand_user_input_path(&s.field("signing.folder"));
     let alias = s.field("signing.alias");
     let password = s.field("signing.password");
     let store = if s.existing {
-        PathBuf::from(s.field("signing.store"))
+        open_deveco_core::path::expand_user_input_path(&s.field("signing.store"))
     } else {
         let name = filename(&s.field("signing.keystore"), ".p12")
             .ok_or_else(tr_string("signing.required"))?;
@@ -78,7 +78,7 @@ fn request(s: &Session) -> Result<KeyRequest, String> {
         }
     }
     let csr_folder = if s.step_two {
-        PathBuf::from(s.field("signing.csr_folder"))
+        open_deveco_core::path::expand_user_input_path(&s.field("signing.csr_folder"))
     } else {
         folder.clone()
     };
@@ -135,7 +135,7 @@ fn next() {
         run(
             move |p| p.generate_key_and_csr(&request),
             move |()| {
-                close();
+                close_wizard();
                 let message = format!("{} {path}", nsh_core::t!("signing.created"));
                 store::notices::post(store::notices::Level::Success, message.clone(), None);
                 store::set_status_custom(message);
@@ -357,7 +357,7 @@ pub(super) fn body() -> AnyElement {
                     }),
                 )
                 .child(view().flex_1())
-                .child(cancel())
+                .child(secondary_button(tr("modals.cancel"), close_wizard).min_w(px(82.)))
                 .child(
                     primary_button(
                         || {

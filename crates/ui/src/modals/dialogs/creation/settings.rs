@@ -97,7 +97,8 @@ fn sdk_menu(compile: bool) -> impl IntoElement {
         .trigger(
             crate::controls::field_frame()
                 .element_ref(&trigger)
-                .focusable(move || draft().with(|s| s.sdk_open))
+                .accessible(true)
+                .focusable(true)
                 .hover(|s| {
                     s.bg(|| theme().accent)
                         .border_color(|| theme().ring.opacity(0.65))
@@ -364,15 +365,47 @@ pub(super) fn form() -> impl IntoElement {
                 .child(text(tr("wizard.advanced")).text_size(px(13.))),
         )
         .child(when(move || advanced_open.get(), advanced))
-        .child(
-            text(if missing.is_empty() {
-                String::new()
-            } else {
-                format!("{} {missing}", nsh_core::t!("wizard.missing"))
-            })
-            .text_size(px(12.))
-            .text_color(|| theme().muted_foreground),
-        );
+        .child({
+            let has_missing = !missing.is_empty();
+            let sdk_missing = summary.missing.contains(&"SDK");
+            when(
+                move || has_missing,
+                move || {
+                    let missing = missing.clone();
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            text(format!("{} {missing}", nsh_core::t!("wizard.missing")))
+                                .text_size(px(12.))
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(when(
+                            move || sdk_missing,
+                            || {
+                                button()
+                                    .test_id("wizard-open-sdk-manager")
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(px(4.))
+                                    .hover(|s| s.bg(|| theme().accent))
+                                    .focus_visible(|s| {
+                                        s.outline(px(2.)).outline_color(|| theme().ring)
+                                    })
+                                    .on_press(store::open_sdk_settings)
+                                    .child(
+                                        text(tr("menu.sdk_manager"))
+                                            .text_size(px(12.))
+                                            .text_color(|| theme().primary),
+                                    )
+                            },
+                        ))
+                },
+            )
+        });
     let compact = signal(false);
     view()
         .on_layout(move |b: &Bounds<Points>| {

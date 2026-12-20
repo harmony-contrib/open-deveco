@@ -529,7 +529,12 @@ pub(super) struct IdeState {
     sdk_notice: Option<SharedString>,
     sdk_mirror_url: String,
     sdk_proxy_url: String,
+    sdk_mirror_saved: String,
+    sdk_proxy_saved: String,
+    sdk_config_loaded: bool,
     sdk_active_version: Option<String>,
+    settings_history: Vec<SettingsPage>,
+    settings_history_pos: usize,
     preview_watched: bool,
 }
 
@@ -830,7 +835,12 @@ impl Default for IdeState {
             sdk_notice: None,
             sdk_mirror_url: String::new(),
             sdk_proxy_url: String::new(),
+            sdk_mirror_saved: String::new(),
+            sdk_proxy_saved: String::new(),
+            sdk_config_loaded: false,
             sdk_active_version: None,
+            settings_history: vec![SettingsPage::Appearance],
+            settings_history_pos: 0,
             preview_watched: false,
         }
     }

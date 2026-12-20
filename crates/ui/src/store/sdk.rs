@@ -68,11 +68,78 @@ pub fn set_sdk_mirror_url(url: String) {
 }
 
 pub fn sdk_proxy_url() -> String {
-    state().with(|s| s.sdk_proxy_url.clone())
+    state().with(|s| {
+        if !s.pref_draft.http_proxy.trim().is_empty() {
+            s.pref_draft.http_proxy.clone()
+        } else {
+            s.sdk_proxy_url.clone()
+        }
+    })
 }
 
 pub fn set_sdk_proxy_url(url: String) {
-    state().update(|s| s.sdk_proxy_url = url);
+    state().update(|s| {
+        s.sdk_proxy_url = url.clone();
+        s.pref_draft.http_proxy = url;
+        s.preference_error = None;
+    });
+}
+
+pub fn sdk_config_changed() -> bool {
+    state().with(|s| {
+        s.sdk_config_loaded
+            && (s.sdk_mirror_url != s.sdk_mirror_saved || s.sdk_proxy_url != s.sdk_proxy_saved)
+    })
+}
+
+pub(super) fn load_sdk_config(force: bool) {
+    let already_loaded = state().with_untracked(|s| s.sdk_config_loaded);
+    if already_loaded && !force {
+        return;
+    }
+    if let Ok(config) = app_services().sdk.load_sdk_manager_config() {
+        let mirror = config.mirror_url.unwrap_or_default();
+        let proxy = config.proxy_url.unwrap_or_default();
+        state().update(|s| {
+            if let Some(dir) = config.install_dir
+                && s.toolchain_draft.sdk_path.is_none()
+            {
+                s.toolchain_draft.sdk_path = Some(dir);
+            }
+            if force || (!s.sdk_config_loaded && s.sdk_mirror_url.is_empty()) {
+                s.sdk_mirror_url = mirror.clone();
+            }
+            if force || (!s.sdk_config_loaded && s.sdk_proxy_url.is_empty()) {
+                s.sdk_proxy_url = proxy.clone();
+            }
+            if force && !proxy.trim().is_empty() && s.pref_draft.http_proxy.trim().is_empty() {
+                s.pref_draft.http_proxy = proxy.clone();
+            }
+            s.sdk_mirror_saved = mirror;
+            s.sdk_proxy_saved = proxy;
+            s.sdk_active_version = config.active_version;
+            s.sdk_config_loaded = true;
+        });
+    }
+}
+
+pub(super) fn revert_sdk_config() {
+    state().update(|s| {
+        s.sdk_mirror_url = s.sdk_mirror_saved.clone();
+        s.sdk_proxy_url = s.sdk_proxy_saved.clone();
+        s.sdk_config_loaded = false;
+    });
+}
+
+pub(super) fn commit_sdk_config() {
+    if !state().with_untracked(|s| s.sdk_config_loaded) {
+        return;
+    }
+    persist_sdk_config();
+    state().update(|s| {
+        s.sdk_mirror_saved = s.sdk_mirror_url.clone();
+        s.sdk_proxy_saved = s.sdk_proxy_url.clone();
+    });
 }
 
 pub fn sdk_active_version() -> Option<String> {
@@ -93,9 +160,14 @@ pub fn sdk_root() -> PathBuf {
 fn persist_sdk_config() {
     let services = app_services();
     let (mirror, proxy, root, active) = state().with(|s| {
+        let proxy = if !s.pref_draft.http_proxy.trim().is_empty() {
+            s.pref_draft.http_proxy.trim().to_owned()
+        } else {
+            s.sdk_proxy_url.trim().to_owned()
+        };
         (
             s.sdk_mirror_url.trim().to_owned(),
-            s.sdk_proxy_url.trim().to_owned(),
+            proxy,
             s.toolchain_draft
                 .sdk_path
                 .clone()
@@ -114,19 +186,7 @@ fn persist_sdk_config() {
 
 /// 打开 SDK Manager 设置页并加载本地已安装版本与持久化配置。
 pub fn open_sdk_manager() {
-    let services = app_services();
-    if let Ok(config) = services.sdk.load_sdk_manager_config() {
-        state().update(|s| {
-            if let Some(dir) = config.install_dir
-                && s.toolchain_draft.sdk_path.is_none()
-            {
-                s.toolchain_draft.sdk_path = Some(dir);
-            }
-            s.sdk_mirror_url = config.mirror_url.unwrap_or_default();
-            s.sdk_proxy_url = config.proxy_url.unwrap_or_default();
-            s.sdk_active_version = config.active_version;
-        });
-    }
+    load_sdk_config(true);
     refresh_sdk_installed();
     super::settings::select_settings_page(SettingsPage::Sdk);
 }
@@ -190,7 +250,7 @@ pub fn fetch_sdk_packages() {
     if sdk_busy() {
         return;
     }
-    persist_sdk_config();
+    load_sdk_config(false);
     let services = app_services();
     let root = sdk_root();
     let mirror = state().with(|s| {
@@ -198,10 +258,12 @@ pub fn fetch_sdk_packages() {
         (!m.is_empty()).then_some(m)
     });
     let proxy = state().with(|s| {
-        let p = if s.sdk_proxy_url.trim().is_empty() {
-            s.preferences.http_proxy.trim()
-        } else {
+        let p = if !s.pref_draft.http_proxy.trim().is_empty() {
+            s.pref_draft.http_proxy.trim()
+        } else if !s.sdk_proxy_url.trim().is_empty() {
             s.sdk_proxy_url.trim()
+        } else {
+            s.preferences.http_proxy.trim()
         }
         .to_owned();
         (!p.is_empty()).then_some(p)
@@ -254,7 +316,7 @@ pub fn install_sdk_selected() {
         });
         return;
     }
-    persist_sdk_config();
+    load_sdk_config(false);
     let services = app_services();
     let root = sdk_root();
     let mirror = state().with(|s| {
@@ -262,10 +324,12 @@ pub fn install_sdk_selected() {
         (!m.is_empty()).then_some(m)
     });
     let proxy = state().with(|s| {
-        let p = if s.sdk_proxy_url.trim().is_empty() {
-            s.preferences.http_proxy.trim()
-        } else {
+        let p = if !s.pref_draft.http_proxy.trim().is_empty() {
+            s.pref_draft.http_proxy.trim()
+        } else if !s.sdk_proxy_url.trim().is_empty() {
             s.sdk_proxy_url.trim()
+        } else {
+            s.preferences.http_proxy.trim()
         }
         .to_owned();
         (!p.is_empty()).then_some(p)

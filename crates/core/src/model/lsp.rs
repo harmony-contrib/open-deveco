@@ -68,6 +68,17 @@ pub enum LintFormat {
     Junit,
 }
 
+/// Configurable rule entry exposed from `code-linter.json5` for graphical Inspections settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LintRuleInfo {
+    pub code: String,
+    pub group: String,
+    pub enabled: bool,
+    pub severity: DiagnosticSeverity,
+    pub default_enabled: bool,
+    pub default_severity: DiagnosticSeverity,
+}
+
 /// 诊断严重级别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticSeverity {

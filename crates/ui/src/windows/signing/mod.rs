@@ -53,6 +53,7 @@ struct Session {
     original: SigningSettings,
     config: usize,
     fields: BTreeMap<&'static str, String>,
+    wizard_open: bool,
     adding: bool,
     automatic: bool,
     advanced: bool,
@@ -183,8 +184,29 @@ fn load_signing(root: &std::path::Path) {
 pub(crate) fn open_structure() {
     open(Page::Structure)
 }
+pub(crate) fn close_wizard() {
+    if state().with_untracked(|s| s.page == Page::Structure) {
+        state().update(|s| {
+            s.wizard_open = false;
+            s.message.clear();
+        });
+    } else {
+        close();
+    }
+}
 pub(crate) fn open_wizard() {
-    open(Page::Wizard)
+    if state().with_untracked(|s| s.page == Page::Structure) {
+        state().update(|s| {
+            s.wizard_open = true;
+            s.step_two = false;
+            s.fields
+                .entry("signing.years")
+                .or_insert_with(|| "25".into());
+            s.message.clear();
+        });
+    } else {
+        open(Page::Wizard);
+    }
 }
 pub(crate) fn open_upload() {
     open(Page::Upload)
@@ -239,13 +261,38 @@ pub(crate) fn structure() -> impl IntoElement {
     )
 }
 pub(crate) fn wizard() -> impl IntoElement {
-    window(
-        Page::Wizard,
+    tool_window(
         "key-and-csr",
-        "signing.wizard",
+        WindowKind::Dialog,
         (650., 398.),
-        Lucide::KeyRound,
-        keys::body,
+        tr_string("signing.wizard"),
+        move || state().with(|s| s.page == Page::Wizard || s.wizard_open),
+        move |show| {
+            if !show && state().with_untracked(|s| s.page == Page::Wizard || s.wizard_open) {
+                close_wizard()
+            }
+        },
+        move || {
+            view()
+                .flex_1()
+                .w_full()
+                .h_full()
+                .flex_col()
+                .bg(|| theme().sidebar)
+                .relative()
+                .child(window_title_bar(
+                    Lucide::KeyRound,
+                    tr("signing.wizard"),
+                    None,
+                ))
+                .child(keys::body())
+                .child(when(busy, || {
+                    modal_backdrop(
+                        tr("signing.working"),
+                        secondary_button(tr("signing.working"), || {}).disabled(true),
+                    )
+                }))
+        },
     )
 }
 pub(crate) fn upload() -> impl IntoElement {
@@ -643,7 +690,10 @@ mod tests {
         app.press("构建模式")?;
         app.wait_for("staging")?;
         app.press("签名配置")?;
-        app.wait_for("切换签名配置页前，请先应用当前修改。")?;
+        app.wait_for("点击 + 添加签名配置。")?;
+        app.wait_for("生成密钥和 CSR")?;
+        app.press("构建模式")?;
+        app.wait_for("staging")?;
         app.press("取消")?;
         app.press("项目结构")?;
         app.press("模块")?;

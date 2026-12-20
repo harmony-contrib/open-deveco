@@ -79,7 +79,7 @@ fn module_picker() -> impl IntoElement {
     });
     popup_menu()
         .trigger(
-            field_frame()
+            select_trigger()
                 .w_full()
                 .child(
                     text(|| draft().with(|d| d.modules.join(", ")))
@@ -262,6 +262,40 @@ fn content(mode: Mode) -> impl IntoElement {
         )
         .child(
             dialog_footer()
+                .child(when(
+                    move || !done.get() && disabled(),
+                    move || {
+                        text(move || {
+                            draft().with(|d| {
+                                if d.paths.is_empty() && mode != Mode::Migrate {
+                                    tr("transfer.hint_select_path")()
+                                } else if mode == Mode::Scope
+                                    && let Some(plan) = &d.review
+                                    && !plan.conflicts.is_empty()
+                                {
+                                    let remaining =
+                                        d.choices.iter().filter(|c| c.is_none()).count();
+                                    if remaining > 0 {
+                                        SharedString::from(
+                                            nsh_core::t!("transfer.hint_resolve_conflicts")
+                                                .replace("{count}", &remaining.to_string()),
+                                        )
+                                    } else {
+                                        SharedString::default()
+                                    }
+                                } else {
+                                    SharedString::default()
+                                }
+                            })
+                        })
+                        .test_id("transfer-disabled-reason")
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground)
+                    },
+                ))
                 .child(when(
                     move || {
                         done.get()

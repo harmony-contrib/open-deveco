@@ -383,24 +383,25 @@ fn content() -> AnyElement {
                 .collect();
             let kind = table.kind.clone();
             let qualifiers = table.qualifiers.clone();
+            let table_width = px(140.0 + qualifiers.len() as f32 * 120.0);
             let mut body = view()
                 .flex_1()
                 .w_full()
-                .min_w(px(0.0))
+                .min_w(table_width)
                 .min_h(px(0.0))
                 .flex_col()
                 .overflow_hidden();
             // Header row
             let mut header = view()
                 .w_full()
-                .min_w(px(0.0))
+                .min_w(table_width)
                 .flex_row()
                 .bg(|| theme().card)
                 .border_b_1()
                 .border_color(|| theme().border)
                 .flex_shrink_0()
                 .child(
-                    view().w(px(140.0)).px_2().py_1p5().child(
+                    view().w(px(140.0)).flex_shrink_0().px_2().py_1p5().child(
                         text(tr("lookup.name"))
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -411,7 +412,7 @@ fn content() -> AnyElement {
                 header = header.child(
                     view()
                         .flex_1()
-                        .min_w(px(90.0))
+                        .min_w(px(120.0))
                         .px_2()
                         .py_1p5()
                         .border_l_1()
@@ -424,67 +425,65 @@ fn content() -> AnyElement {
                         ),
                 );
             }
-            body =
-                body.child(header).child(
-                    scroll()
-                        .flex_1()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .min_h(px(0.0))
-                        .child(view().w_full().flex_col().children(rows.into_iter().map(
-                            move |row| {
-                                let name = row.name.clone();
-                                let mut line = view()
-                                    .w_full()
-                                    .min_w(px(0.0))
-                                    .flex_row()
-                                    .items_center()
-                                    .border_b_1()
+            body = body.child(header).child(
+                scroll()
+                    .flex_1()
+                    .w_full()
+                    .min_w(table_width)
+                    .min_h(px(0.0))
+                    .child(view().w_full().min_w(table_width).flex_col().children(
+                        rows.into_iter().map(move |row| {
+                            let name = row.name.clone();
+                            let mut line = view()
+                                .w_full()
+                                .min_w(table_width)
+                                .flex_row()
+                                .items_center()
+                                .border_b_1()
+                                .border_color(|| theme().border.opacity(0.5))
+                                .child(
+                                    view().w(px(140.0)).flex_shrink_0().px_2().py_1().child(
+                                        text(SharedString::from(row.name.clone()))
+                                            .truncate()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(|| theme().foreground),
+                                    ),
+                                );
+                            let qualifiers = table.qualifiers.clone();
+                            for q in qualifiers {
+                                let cell = row.cells.iter().find(|c| c.qualifier == q).cloned();
+                                let missing = cell.as_ref().is_none_or(|c| c.value.is_none());
+                                let is_editing = {
+                                    let name = name.clone();
+                                    let q = q.clone();
+                                    let editing = editing_signal();
+                                    move || {
+                                        editing.with(|e| {
+                                            e.as_ref()
+                                                .is_some_and(|e| e.name == name && e.qualifier == q)
+                                        })
+                                    }
+                                };
+                                let mut cell_view = view()
+                                    .flex_1()
+                                    .min_w(px(120.0))
+                                    .px_2()
+                                    .py_1()
+                                    .border_l_1()
                                     .border_color(|| theme().border.opacity(0.5))
-                                    .child(
-                                        view().w(px(140.0)).px_2().py_1().child(
-                                            text(SharedString::from(row.name.clone()))
-                                                .truncate()
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(|| theme().foreground),
-                                        ),
+                                    .style_when(
+                                        move || missing,
+                                        |s| s.bg(|| theme().destructive.opacity(0.08)),
                                     );
-                                let qualifiers = table.qualifiers.clone();
-                                for q in qualifiers {
-                                    let cell = row.cells.iter().find(|c| c.qualifier == q).cloned();
-                                    let missing = cell.as_ref().is_none_or(|c| c.value.is_none());
-                                    let is_editing = {
-                                        let name = name.clone();
-                                        let q = q.clone();
-                                        let editing = editing_signal();
-                                        move || {
-                                            editing.with(|e| {
-                                                e.as_ref().is_some_and(|e| {
-                                                    e.name == name && e.qualifier == q
-                                                })
-                                            })
-                                        }
-                                    };
-                                    let mut cell_view = view()
-                                        .flex_1()
-                                        .min_w(px(90.0))
-                                        .px_2()
-                                        .py_1()
-                                        .border_l_1()
-                                        .border_color(|| theme().border.opacity(0.5))
-                                        .style_when(
-                                            move || missing,
-                                            |s| s.bg(|| theme().destructive.opacity(0.08)),
-                                        );
-                                    let edit_name = name.clone();
-                                    let edit_qualifier = q.clone();
-                                    let display_cell = cell.clone();
-                                    let display_name = name.clone();
-                                    let display_qualifier = q.clone();
-                                    let display_kind = kind.clone();
-                                    let edit_view = move || {
-                                        view()
+                                let edit_name = name.clone();
+                                let edit_qualifier = q.clone();
+                                let display_cell = cell.clone();
+                                let display_name = name.clone();
+                                let display_qualifier = q.clone();
+                                let display_kind = kind.clone();
+                                let edit_view = move || {
+                                    view()
                                     .w_full()
                                     .flex_row()
                                     .items_center()
@@ -494,6 +493,7 @@ fn content() -> AnyElement {
                                             .test_id(&format!(
                                                 "resource-table.edit:{edit_name}:{edit_qualifier}"
                                             ))
+                                            .auto_focus(true)
                                             .flex_1()
                                             .value(|| {
                                                 editing_signal()
@@ -509,6 +509,12 @@ fn content() -> AnyElement {
                                                         e.value = v.to_owned();
                                                     }
                                                 })
+                                            })
+                                            .on_submit(|_: &str| save_edit())
+                                            .on_key_down(|ev: &nsh_core::KeyEvent| {
+                                                if ev.key.as_ref().eq_ignore_ascii_case("escape") {
+                                                    editing_signal().set(None);
+                                                }
                                             }),
                                     )
                                     .child(
@@ -537,89 +543,95 @@ fn content() -> AnyElement {
                                             },
                                         ),
                                     )
-                                    };
-                                    let display_view = move || {
-                                        if let Some(value) =
-                                            display_cell.as_ref().and_then(|c| c.value.clone())
-                                        {
-                                            let color_cell = display_kind == "color";
-                                            let cell_for_edit_action = display_cell.clone();
-                                            let cell_for_actions = display_cell.clone();
-                                            let qualifier_for_delete = display_qualifier.clone();
-                                            let row_for_delete = display_name.clone();
-                                            let edit_name = display_name.clone();
-                                            let edit_qualifier = display_qualifier.clone();
-                                            view()
-                                                .w_full()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap_1p5()
-                                                .when(color_cell, |v| v.child(color_swatch(&value)))
-                                                .child(
-                                                    text(SharedString::from(value.clone()))
-                                                        .flex_1()
-                                                        .min_w(px(0.0))
-                                                        .truncate()
-                                                        .text_size(px(12.0))
-                                                        .text_color(|| theme().foreground),
-                                                )
-                                                .child(icon_button(
-                                                    Lucide::Pencil,
-                                                    tr("menu.edit"),
-                                                    || false,
-                                                    move || {
-                                                        start_edit(
-                                                            &edit_name,
-                                                            &edit_qualifier,
-                                                            cell_for_edit_action.as_ref(),
-                                                        )
-                                                    },
-                                                ))
-                                                .child(icon_button(
-                                                    Lucide::Trash,
-                                                    tr("tree_menu.delete"),
-                                                    || false,
-                                                    move || {
-                                                        if let Some(cell) = cell_for_actions.clone()
-                                                        {
-                                                            delete_cell(
-                                                                &row_for_delete,
-                                                                &qualifier_for_delete,
-                                                                &cell,
-                                                            )
-                                                        }
-                                                    },
-                                                ))
-                                                .into_element()
-                                        } else {
-                                            let edit_name = display_name.clone();
-                                            let edit_qualifier = display_qualifier.clone();
-                                            let cell_for_edit = display_cell.clone();
-                                            button()
-                                                .on_press(move || {
+                                };
+                                let display_view = move || {
+                                    if let Some(value) =
+                                        display_cell.as_ref().and_then(|c| c.value.clone())
+                                    {
+                                        let color_cell = display_kind == "color";
+                                        let cell_for_edit_action = display_cell.clone();
+                                        let cell_for_actions = display_cell.clone();
+                                        let qualifier_for_delete = display_qualifier.clone();
+                                        let row_for_delete = display_name.clone();
+                                        let edit_name = display_name.clone();
+                                        let edit_qualifier = display_qualifier.clone();
+                                        view()
+                                            .w_full()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .when(color_cell, |v| v.child(color_swatch(&value)))
+                                            .child(
+                                                text(SharedString::from(value.clone()))
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .truncate()
+                                                    .text_size(px(12.0))
+                                                    .text_color(|| theme().foreground),
+                                            )
+                                            .child(icon_button(
+                                                Lucide::Pencil,
+                                                tr("menu.edit"),
+                                                || false,
+                                                move || {
                                                     start_edit(
                                                         &edit_name,
                                                         &edit_qualifier,
-                                                        cell_for_edit.as_ref(),
+                                                        cell_for_edit_action.as_ref(),
                                                     )
-                                                })
-                                                .child(
-                                                    text(tr("lookup.missing"))
-                                                        .text_size(px(11.0))
-                                                        .text_color(|| theme().destructive),
+                                                },
+                                            ))
+                                            .child(icon_button(
+                                                Lucide::Trash,
+                                                tr("tree_menu.delete"),
+                                                || false,
+                                                move || {
+                                                    if let Some(cell) = cell_for_actions.clone() {
+                                                        delete_cell(
+                                                            &row_for_delete,
+                                                            &qualifier_for_delete,
+                                                            &cell,
+                                                        )
+                                                    }
+                                                },
+                                            ))
+                                            .into_element()
+                                    } else {
+                                        let edit_name = display_name.clone();
+                                        let edit_qualifier = display_qualifier.clone();
+                                        let cell_for_edit = display_cell.clone();
+                                        button()
+                                            .on_press(move || {
+                                                start_edit(
+                                                    &edit_name,
+                                                    &edit_qualifier,
+                                                    cell_for_edit.as_ref(),
                                                 )
-                                                .into_element()
-                                        }
-                                    };
-                                    cell_view = cell_view
-                                        .child(when(is_editing, edit_view).otherwise(display_view));
-                                    line = line.child(cell_view);
-                                }
-                                line
-                            },
-                        ))),
-                );
-            body.into_element()
+                                            })
+                                            .child(
+                                                text(tr("lookup.missing"))
+                                                    .text_size(px(11.0))
+                                                    .text_color(|| theme().destructive),
+                                            )
+                                            .into_element()
+                                    }
+                                };
+                                cell_view = cell_view
+                                    .child(when(is_editing, edit_view).otherwise(display_view));
+                                line = line.child(cell_view);
+                            }
+                            line
+                        }),
+                    )),
+            );
+            scroll()
+                .horizontal()
+                .flex_1()
+                .w_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .child(body)
+                .into_element()
         }))
         .into_element()
 }

@@ -12,6 +12,71 @@ use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::modals::dialogs::form_row;
 
+fn directory_input(key: &'static str) -> View {
+    let browse = move || {
+        let initial = draft().with_untracked(|d| {
+            let dir = std::path::PathBuf::from(&d.directory);
+            if dir.is_absolute() {
+                dir
+            } else if let Some(project) = &d.project {
+                project.root.join(dir)
+            } else {
+                dir
+            }
+        });
+        let title = nsh_core::t!(key);
+        let confirm = nsh_core::t!("interaction.pick_confirm_label");
+        spawn(async move {
+            let mut dialog = nsh_core::file_dialog::OpenDialog::folders()
+                .title(title)
+                .button_label(confirm);
+            if initial.is_dir() {
+                dialog = dialog.directory(initial);
+            }
+            if let Ok(Some(paths)) = pick_paths(dialog).await
+                && let Some(path) = paths.into_iter().next()
+            {
+                change(|d| {
+                    let value = d
+                        .project
+                        .as_ref()
+                        .and_then(|p| path.strip_prefix(&p.root).ok())
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .replace(std::path::MAIN_SEPARATOR, "/");
+                    d.directory = value;
+                });
+            }
+        });
+    };
+    form_row(
+        key,
+        view()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(
+                text_field()
+                    .flex_1()
+                    .test_id(key)
+                    .h(px(28.))
+                    .value(|| draft().with(|d| d.directory.clone()))
+                    .on_change(|v: &str| change(|d| d.directory = v.into()))
+                    .on_submit(|_: &str| advance()),
+            )
+            .child(
+                crate::controls::icon_button(
+                    Lucide::FolderOpen,
+                    tr("modals.browse"),
+                    || false,
+                    browse,
+                )
+                .test_id(&format!("{key}-browse")),
+            ),
+    )
+}
+
 pub(super) fn input(
     key: &'static str,
     focus: bool,
@@ -265,12 +330,7 @@ fn module(tile: Tile) -> impl IntoElement {
             )
         }))
         .child(choices(false))
-        .child(input(
-            "scaffold.parent",
-            false,
-            |d| &d.directory,
-            |d, v| d.directory = v.into(),
-        ))
+        .child(directory_input("scaffold.parent"))
         .child(form_row("scaffold.location", path_preview()))
         .child(view().w_full().h(px(1.)).bg(|| theme().border))
         .child(choices(true))
@@ -360,12 +420,7 @@ fn stage(kind: Kind) -> View {
     form = match kind {
         Kind::Worker => return form,
         Kind::Extension => form
-            .child(input(
-                "scaffold.directory",
-                false,
-                |d| &d.directory,
-                |d, v| d.directory = v.into(),
-            ))
+            .child(directory_input("scaffold.directory"))
             .child(exported())
             .child(when(
                 || {
@@ -459,12 +514,7 @@ fn source(kind: Kind) -> impl IntoElement {
             |d| &d.name,
             |d, v| d.name = v.into(),
         ))
-        .child(input(
-            "scaffold.directory",
-            false,
-            |d| &d.directory,
-            |d, v| d.directory = v.into(),
-        ))
+        .child(directory_input("scaffold.directory"))
         .child(ability.then(exported))
         .child(path_preview())
         .child(

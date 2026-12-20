@@ -323,6 +323,17 @@ impl LspService for LspManager {
     fn generate_lint_config(&self, root: &Path) -> CoreResult<std::path::PathBuf> {
         crate::inspection::generate(root)
     }
+    fn load_lint_rules(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::LintRuleInfo>> {
+        let policy = self.lint_policy.load(root)?;
+        Ok(policy.rules_info())
+    }
+    fn save_lint_rules(
+        &self,
+        root: &Path,
+        rules: &[open_deveco_core::LintRuleInfo],
+    ) -> CoreResult<std::path::PathBuf> {
+        crate::oxc_engine::policy::save_rules(root, rules)
+    }
     fn export_lint(
         &self,
         root: &Path,

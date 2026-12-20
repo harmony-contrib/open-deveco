@@ -533,6 +533,15 @@ pub(crate) fn window() -> impl IntoElement {
                                         .text_size(px(12.))
                                         .text_color(|| theme().muted_foreground),
                                 )
+                                .child(when(
+                                    || state().with(|s| s.parent.trim().is_empty()),
+                                    || {
+                                        text(tr("samples.hint_dir_required"))
+                                            .test_id("samples-disabled-reason")
+                                            .text_size(px(12.))
+                                            .text_color(crate::theme::warning)
+                                    },
+                                ))
                                 .child(status())
                         }))
                         .child(
