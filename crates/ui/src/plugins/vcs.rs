@@ -242,12 +242,12 @@ fn apply_index(root: &std::path::Path, operation: Operation) -> bool {
         move |_| {
             let call =
                 |request: &Request| project.git_vcs(&root, request).map_err(|e| e.to_string());
-            apply_index_snapshot(operation, generation, call)
+            Ok(apply_index_snapshot(operation, generation, call))
         },
         move |result| {
             pending.set(IndexWrite(false));
             store::git::refresh();
-            if let Err(error) = result {
+            if let Err(error) = result.unwrap_or_else(|detail| Err(IndexFailure::Backend(detail))) {
                 let message = match error {
                     IndexFailure::State(key) => nsh_core::t!(key),
                     IndexFailure::Backend(detail) => detail,
