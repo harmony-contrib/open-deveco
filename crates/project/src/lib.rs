@@ -969,6 +969,12 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::LayeredIconResult> {
         scanner::resource_edit::layered_icon(self, root, request)
     }
+    fn list_ai_chats(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::ai::ChatRecord>> {
+        self.db.list_ai_chats(root)
+    }
+    fn save_ai_chat(&self, root: &Path, chat: &open_deveco_core::ai::ChatRecord) -> CoreResult<()> {
+        self.db.save_ai_chat(root, chat)
+    }
     fn save_local_history(
         &self,
         workspace_root: &Path,

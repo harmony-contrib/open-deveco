@@ -13,6 +13,7 @@ open-deveco-core = { workspace = true, features = ["ide"] }
 nsh-core.workspace = true
 nsh-base.workspace = true
 nsh-ghostty = { workspace = true, optional = true }
+imara-diff.workspace = true
 log.workspace = true
 markdown.workspace = true
 chrono.workspace = true

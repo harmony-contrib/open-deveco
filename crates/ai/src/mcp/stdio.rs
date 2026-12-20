@@ -1,0 +1,134 @@
+//! A private newline-delimited JSON-RPC connection for one tool operation.
+//! Only the configured executable and its explicit argument vector are used.
+use super::*;
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::Instant,
+};
+
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // Drop also runs on malformed output, interruption and handshake failure.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub(super) struct Pipe {
+    _child: Process,
+    request: mpsc::SyncSender<(String, Option<u32>)>,
+    reply: mpsc::Receiver<CoreResult<Value>>,
+    started: Instant,
+}
+
+impl Pipe {
+    pub(super) fn open(settings: &AiSettings) -> CoreResult<Self> {
+        let mut command = Command::new(&settings.mcp_command);
+        command
+            .args(&settings.mcp_args)
+            .current_dir(std::env::temp_dir())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .env_clear();
+        for name in [
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "SystemRoot",
+            "LANG",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        let mut child = Process(command.spawn().map_err(failed)?);
+        let mut input = child
+            .0
+            .stdin
+            .take()
+            .ok_or_else(|| failed("Missing MCP stdin"))?;
+        let output = child
+            .0
+            .stdout
+            .take()
+            .ok_or_else(|| failed("Missing MCP stdout"))?;
+        let (request, requests) = mpsc::sync_channel::<(String, Option<u32>)>(1);
+        let (replies, reply) = mpsc::sync_channel(1);
+        // Keep both reads and writes off the waiting thread. A stalled peer
+        // can stop draining stdin just as easily as it can stop replying.
+        thread::Builder::new()
+            .name("mcp-stdio".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(output.take(MAX_REPLY + 1));
+                for (data, id) in requests {
+                    let result = (|| {
+                        writeln!(input, "{data}").map_err(failed)?;
+                        input.flush().map_err(failed)?;
+                        let Some(id) = id else { return Ok(Value::Null) };
+                        let mut line = String::new();
+                        loop {
+                            line.clear();
+                            if reader.read_line(&mut line).map_err(failed)? == 0 {
+                                return Err(failed("MCP server closed its output"));
+                            }
+                            if reader.get_ref().limit() == 0 {
+                                return Err(failed("MCP response exceeds 4 MiB"));
+                            }
+                            let item: Value = serde_json::from_str(&line).map_err(invalid)?;
+                            if item["id"] == id {
+                                return Ok(item);
+                            }
+                            if !item["method"].is_string() || item.get("id").is_some() {
+                                return Err(invalid("Unexpected MCP response ID"));
+                            }
+                        }
+                    })();
+                    let failed = result.is_err();
+                    if replies.send(result).is_err() || failed {
+                        break;
+                    }
+                }
+            })
+            .map_err(failed)?;
+        Ok(Self {
+            _child: child,
+            request,
+            reply,
+            started: Instant::now(),
+        })
+    }
+
+    pub(super) fn send(
+        &self,
+        data: String,
+        id: Option<u32>,
+        cancel: &AtomicBool,
+    ) -> CoreResult<Value> {
+        check(cancel)?;
+        self.request
+            .send((data, id))
+            .map_err(|_| failed("MCP server stopped"))?;
+        loop {
+            check(cancel)?;
+            if self.started.elapsed() >= Duration::from_secs(120) {
+                return Err(failed("MCP server timed out"));
+            }
+            match self.reply.recv_timeout(Duration::from_millis(35)) {
+                Ok(value) => return value,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(failed("MCP server stopped"));
+                }
+            }
+        }
+    }
+}

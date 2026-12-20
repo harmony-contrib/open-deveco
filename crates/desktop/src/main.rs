@@ -99,12 +99,16 @@ fn assemble_workspace(
         let path = open_deveco_core::AppPaths::discover()
             .config_dir
             .join("assistant.json");
-        Arc::new(
-            open_deveco_ai::Assistant::open(path).unwrap_or_else(|error| {
-                log::error!("Cannot load assistant settings: {error}");
-                open_deveco_ai::Assistant::default()
-            }),
-        ) as Arc<dyn open_deveco_core::ai::AiService>
+        // Service tests and headless diagnostics must never prompt for system credentials.
+        let assistant = if cfg!(test) || std::env::args_os().any(|arg| arg == "--headless") {
+            open_deveco_ai::Assistant::open(path)
+        } else {
+            open_deveco_ai::Assistant::open_with_system_credentials(path)
+        };
+        Arc::new(assistant.unwrap_or_else(|error| {
+            log::error!("Cannot load assistant settings: {error}");
+            open_deveco_ai::Assistant::default()
+        })) as Arc<dyn open_deveco_core::ai::AiService>
     });
     let services = AppServices {
         ai,

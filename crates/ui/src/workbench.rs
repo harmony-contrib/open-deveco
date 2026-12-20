@@ -149,6 +149,7 @@ actions! {
         "source.api", "", "", always, source::reference::open;
     }
     "menu.code" {
+        "editing.inline_ai", "mod+i", "mod+i", editing::writable, store::ai::edit::begin;
         "editing.complete", "ctrl+space", "ctrl+space", editing::writable, || editing::run(EditorCommand::ShowCompletions);
         "editing.line_comment", "mod+/", "mod+/", editing::writable, || editing::run(EditorCommand::ToggleComment);
         "editing.block_comment", "mod+shift+/", "shift+alt+a", editing::writable, || editing::run(EditorCommand::ToggleBlockComment);

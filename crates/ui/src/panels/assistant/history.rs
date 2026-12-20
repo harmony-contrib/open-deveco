@@ -1,0 +1,139 @@
+use super::*;
+use ai::history as archive;
+
+pub(super) fn panel() -> View {
+    let query = signal(String::new());
+    let editing = signal(None::<i64>);
+    let title = signal(String::new());
+    let rows = computed(move || {
+        chat().with(|c| {
+            let history = &c.history;
+            (
+                history.search(&query.get()),
+                history.loading,
+                history.error.clone(),
+            )
+        })
+    });
+    col()
+        .gap_2()
+        .p_3()
+        .child(label(tr("ai.history")))
+        .child(
+            text_field()
+                .test_id("assistant-history-search")
+                .w_full()
+                .placeholder(tr_string("ai.history_search"))
+                .value(move || query.get())
+                .on_change(move |text: &str| {
+                    editing.set(None);
+                    query.set(text.to_owned())
+                }),
+        )
+        .child(dynamic(move || {
+            let (records, loading, error) = rows.get();
+            let edit = editing.get();
+            let mut list = col().gap_1();
+            if !error.is_empty() {
+                list = list.child(label(error));
+            } else if loading {
+                list = list.child(muted(tr("ai.history_loading")));
+            } else if records.is_empty() {
+                list = list.child(muted(tr(if query.get().trim().is_empty() {
+                    "ai.no_history"
+                } else {
+                    "ai.history_empty"
+                })));
+            }
+            for (id, name) in records {
+                if edit == Some(id) {
+                    let submit = move || {
+                        let value = title.get_untracked();
+                        if archive::valid_title(&value) {
+                            archive::rename(id, &value);
+                            editing.set(None);
+                        }
+                    };
+                    list = list
+                        .child(
+                            row()
+                                .w_full()
+                                .child(
+                                    text_field()
+                                        .test_id("assistant-history-title")
+                                        .flex_1()
+                                        .value(move || title.get())
+                                        .on_change(move |text: &str| title.set(text.to_owned()))
+                                        .on_submit(move |_: &str| submit()),
+                                )
+                                .child(
+                                    icon_button(
+                                        Lucide::Check,
+                                        tr("ai.history_rename"),
+                                        || false,
+                                        submit,
+                                    )
+                                    .disabled(move || !archive::valid_title(&title.get())),
+                                )
+                                .child(icon_button(
+                                    Lucide::X,
+                                    tr("modals.cancel"),
+                                    || false,
+                                    move || editing.set(None),
+                                )),
+                        )
+                        .child(when(
+                            move || !archive::valid_title(&title.get()),
+                            || muted(tr("ai.history_invalid")),
+                        ));
+                } else {
+                    list = list.child(
+                        row()
+                            .w_full()
+                            .child(
+                                button()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .h(px(28.))
+                                    .px_2()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .rounded(px(4.))
+                                    .hover(|s| s.bg(|| theme().accent))
+                                    .focus_visible(|s| {
+                                        s.outline(px(2.)).outline_color(|| theme().ring)
+                                    })
+                                    .on_press(move || ai::new_chat(Some(id)))
+                                    .child(lucide_icon(Lucide::Clock, 13., || {
+                                        color(theme().muted_foreground)
+                                    }))
+                                    .child(
+                                        text(name.clone())
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .text_size(px(13.))
+                                            .truncate(),
+                                    ),
+                            )
+                            .child(icon_button(
+                                Lucide::Pencil,
+                                tr("ai.history_rename"),
+                                || false,
+                                move || {
+                                    title.set(name.clone());
+                                    editing.set(Some(id));
+                                },
+                            ))
+                            .child(icon_button(
+                                Lucide::Download,
+                                tr("ai.export_chat"),
+                                || false,
+                                move || archive::export(id),
+                            )),
+                    );
+                }
+            }
+            list
+        }))
+}

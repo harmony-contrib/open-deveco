@@ -142,7 +142,7 @@ pub(super) fn apply() -> CoreResult<()> {
     Ok(())
 }
 
-fn snapshot() -> View {
+pub(super) fn snapshot() -> View {
     let busy = build_busy() || debug_active();
     let diagnostics = diagnostics();
     // The general output pane may still contain messages from a previous

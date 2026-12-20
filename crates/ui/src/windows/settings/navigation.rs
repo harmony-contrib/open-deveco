@@ -90,7 +90,7 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         Editor => "editor tab spaces indent wrap format on save inlay hints inline debug values",
         Font => "editor font size line height ligatures",
         Plugins => "plugins wasm install permissions",
-        Assistant => "ai assistant codegenie mcp openai ollama",
+        Assistant => "ai assistant codegenie mcp openai ollama anthropic stdio",
         Git => "git version control pull merge rebase",
         Build => "build execution deployment jobs cache",
         Toolchains => "sdk node.js arkdown java_home hdc toolchain hvigorw stage previewbuild",
