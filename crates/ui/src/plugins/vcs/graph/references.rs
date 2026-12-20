@@ -1,6 +1,7 @@
 //! Folder identities include their namespace and entire prefix. A leaf
 //! displays the final component but always sends the full ref to Project.
 use super::*;
+use crate::controls::{icon_menu, icon_menu_action, menu_divider, with_context_menu};
 use std::collections::BTreeSet;
 use vcs::{GitRef, RefKind};
 
@@ -94,6 +95,66 @@ fn folder(id: GitRef, depth: usize, closed: bool) -> AnyElement {
         .into_element()
 }
 
+// The hover button and secondary click offer exactly the same operations.
+// begin() keeps writes on the existing review and confirmation path.
+fn actions(reference: &GitRef) -> Vec<AnyElement> {
+    let item = |icon, key, op: Operation| {
+        icon_menu_action(Some(icon), tr(key), None, move || {
+            begin(Provider::git(), op.clone())
+        })
+        .into_element()
+    };
+    let name = reference.name.clone();
+    match reference.kind {
+        RefKind::Local => vec![
+            item(
+                Lucide::ArrowRight,
+                "vcs.switch",
+                Operation::SwitchBranch { name: name.clone() },
+            ),
+            item(
+                Lucide::GitMerge,
+                "vcs.merge_into",
+                Operation::Merge { name: name.clone() },
+            ),
+            menu_divider().into_element(),
+            item(
+                Lucide::Trash,
+                "vcs.delete_branch",
+                Operation::DeleteBranch { name },
+            ),
+        ],
+        RefKind::Remote => vec![item(
+            Lucide::ArrowDownToLine,
+            "vcs.track",
+            Operation::Track { name },
+        )],
+        RefKind::Tag => vec![
+            item(
+                Lucide::ArrowRight,
+                "vcs.checkout",
+                Operation::Workflow(vcs::Workflow::Checkout {
+                    id: format!("refs/tags/{name}"),
+                }),
+            ),
+            item(
+                Lucide::ArrowUpFromLine,
+                "vcs.push_tag",
+                Operation::Workflow(vcs::Workflow::PushTag {
+                    name: name.clone(),
+                    remote: "origin".into(),
+                }),
+            ),
+            menu_divider().into_element(),
+            item(
+                Lucide::Trash,
+                "vcs.delete_tag",
+                Operation::Workflow(vcs::Workflow::DeleteTag { name }),
+            ),
+        ],
+    }
+}
+
 fn leaf(
     reference: Option<GitRef>,
     depth: usize,
@@ -110,7 +171,8 @@ fn leaf(
         .map(|r| r.name.clone())
         .unwrap_or_else(|| nsh_core::t!("vcs.all_branches"));
     let label = full.rsplit('/').next().unwrap_or_default().to_owned();
-    let mut row = view()
+    let row = view()
+        .group()
         .w_full()
         .min_w(px(0.))
         .flex_row()
@@ -151,55 +213,21 @@ fn leaf(
                         .text_color(|| theme().foreground),
                 ),
         );
-    if let Some(GitRef { kind, name }) = reference
-        && !checked
-    {
-        row = match kind {
-            RefKind::Local => row
-                .child(branch_action(
-                    Lucide::ArrowRight,
-                    "vcs.switch",
-                    Operation::SwitchBranch { name: name.clone() },
-                ))
-                .child(branch_action(
-                    Lucide::GitMerge,
-                    "vcs.merge_into",
-                    Operation::Merge { name: name.clone() },
-                ))
-                .child(branch_action(
-                    Lucide::Trash,
-                    "vcs.delete_branch",
-                    Operation::DeleteBranch { name },
-                )),
-            RefKind::Remote => row.child(branch_action(
-                Lucide::ArrowDownToLine,
-                "vcs.track",
-                Operation::Track { name },
-            )),
-            RefKind::Tag => row
-                .child(branch_action(
-                    Lucide::ArrowRight,
-                    "vcs.checkout",
-                    Operation::Workflow(vcs::Workflow::Checkout {
-                        id: format!("refs/tags/{name}"),
-                    }),
-                ))
-                .child(branch_action(
-                    Lucide::ArrowUpFromLine,
-                    "vcs.push_tag",
-                    Operation::Workflow(vcs::Workflow::PushTag {
-                        name: name.clone(),
-                        remote: "origin".into(),
-                    }),
-                ))
-                .child(branch_action(
-                    Lucide::Trash,
-                    "vcs.delete_tag",
-                    Operation::Workflow(vcs::Workflow::DeleteTag { name }),
-                )),
-        };
-    }
-    row.into_element()
+    let Some(reference) = reference.filter(|_| !checked) else {
+        return row.into_element();
+    };
+    let more = icon_menu(Lucide::Ellipsis, "vcs.branch_actions", 24.).children(actions(&reference));
+    with_context_menu(
+        row.child(
+            view()
+                .opacity(0.)
+                .group_hover(|s| s.opacity(1.))
+                .group_focus_within(|s| s.opacity(1.))
+                .child(more),
+        ),
+        actions(&reference),
+    )
+    .into_element()
 }
 
 #[derive(Default, Clone)]
@@ -303,4 +331,42 @@ fn slash_folders_keep_nested_names_distinct_and_collapse_independently() {
     assert!(hidden.contains(&Row::Leaf(local("hotfix/ui/log"), 3)));
     assert!(hidden.contains(&Row::Leaf(remote, 4)));
     assert!(hidden.contains(&Row::Leaf(local("main"), 1)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn ReferenceRows() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        let local = |name: &str| {
+            Some(GitRef {
+                kind: RefKind::Local,
+                name: name.into(),
+            })
+        };
+        view()
+            .size_full()
+            .flex_col()
+            .child(leaf(local("main"), 1, &None, "main"))
+            .child(leaf(local("topic/feature"), 2, &None, "main"))
+    }
+
+    #[test]
+    fn destructive_branch_operations_stay_in_the_menu() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ReferenceRows>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("feature")?;
+        assert!(!app.shows("Delete merged branch"));
+        app.right_click("feature")?;
+        app.wait_for("Switch branch")?;
+        app.wait_for("Delete merged branch")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Delete merged branch", std::time::Duration::from_secs(1))?;
+        app.wait_for("main")
+    }
 }

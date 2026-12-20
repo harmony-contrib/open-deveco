@@ -10,7 +10,7 @@ use crate::{
     icons::Lucide,
 };
 use nsh_base::{button, h_resizable, resizable_panel, theme};
-use nsh_core::element::ImageSrc;
+use nsh_core::element::{ImageSrc, KeyOptions, on_key_with};
 use std::fmt::Write;
 use vcs::GraphRow;
 
@@ -154,7 +154,11 @@ pub(crate) fn refresh_if_open() {
     }
 }
 
-fn read(root: PathBuf, op: Operation, complete: impl FnOnce(Result<Response, String>) + 'static) {
+pub(super) fn read(
+    root: PathBuf,
+    op: Operation,
+    complete: impl FnOnce(Result<Response, String>) + 'static,
+) {
     let project = app_services().project;
     let source = root.clone();
     background_task(
@@ -250,14 +254,12 @@ fn select(root: PathBuf, id: String) {
     });
 }
 
-fn show_patch(root: PathBuf, id: String, base: Option<String>, path: Option<String>) {
+fn show_patch(root: PathBuf, id: String, base: Option<String>, path: Option<String>, jump: bool) {
     let op = match base.filter(|b| b != &id) {
         Some(from) => Operation::CompareCommits { from, to: id, path },
         None => Operation::CommitDiff { id, path },
     };
-    if store::git::select(root) {
-        begin(Provider::git(), op);
-    }
+    super::diff_tabs::history_detail(root, op, jump);
 }
 
 fn branch_action(icon: Lucide, key: &'static str, op: Operation) -> AnyElement {
@@ -344,138 +346,296 @@ impl Lanes {
 }
 
 fn commits() -> AnyElement {
-    let state = crate::projects::local::<Log>().get();
-    let search = state.filter.search.text.trim();
-    let multi = store::git::roots().repos.len() > 1;
-    let mut list = view().w_full().min_w(px(0.)).flex_col();
-    let failed = state.error.is_some() || !state.root_errors.is_empty();
-    for message in state.root_errors.into_iter().chain(state.error) {
-        list = list.child(
-            text(SharedString::from(message))
-                .text_color(|| theme().destructive)
-                .text_size(px(12.)),
-        );
-    }
-    let mut lanes = Lanes::default();
-    let mut shown = 0;
-    for row in state.rows.iter() {
-        let c = &row.commit;
-        let caption = format!(
-            "{}  ·  {}  ·  {}  ·  {}  {}",
-            c.message, c.author, c.date, c.id, row.refs
-        );
-        let caption = if multi {
-            format!("{} · {caption}", row.root.display())
-        } else {
-            caption
-        };
-        shown += 1;
-        // Text search omits arbitrary rows, so adjacent hits may be unrelated.
-        let marker = if search.is_empty() {
-            let (art, width) = lanes.row(&row.graph, row.scope);
-            svg(ImageSrc::svg_markup(&art))
-                .w(px(width))
-                .h(px(28.))
-                .flex_shrink_0()
-                .into_element()
-        } else {
-            let icon = if row.parents.len() > 1 {
-                Lucide::GitMerge
-            } else {
-                Lucide::GitCommitHorizontal
-            };
-            lucide_icon(icon, 14., || color(theme().ring)).into_element()
-        };
-        let id = c.id.clone();
-        let root = row.root.clone();
-        let active = state.selected_root == root && state.selected.as_ref() == Some(&id);
-        let mut line = button()
+    let log = crate::projects::local::<Log>();
+    // File selection only changes the highlight. Keep the scroll offsets and
+    // the lane artwork mounted while a revision's file list is loading.
+    let snapshot = computed(move || {
+        log.with(|s| {
+            (
+                s.rows.clone(),
+                s.filter.search.text.trim().is_empty(),
+                s.more,
+                s.busy,
+                s.error.clone(),
+                s.root_errors.clone(),
+            )
+        })
+    });
+    dynamic(move || {
+        let (rows, graph, more, busy, error, root_errors) = snapshot.get();
+        let multi = store::git::roots().repos.len() > 1;
+        let mut list = view()
+            .test_id("git.log.rows")
             .w_full()
             .min_w(px(0.))
-            .h(px(28.))
-            .flex_shrink_0()
-            .pr_2()
-            .flex_row()
-            .items_center()
-            .gap_1p5()
-            .on_press(move || select(root.clone(), id.clone()))
-            .tooltip(crate::controls::hint_tooltip(SharedString::from(caption)))
-            .bg(move || item_background(active, false))
-            .hover(move |s| s.bg(move || item_background(active, true)))
-            .child(marker);
-        if multi {
-            let index = row.scope;
-            line = line.child(
-                text(SharedString::from(
-                    row.root
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                ))
-                .max_w(px(84.))
-                .truncate()
-                .text_size(px(11.))
-                .text_color(move || {
-                    if index % 2 == 0 {
-                        theme().ring
-                    } else {
-                        crate::theme::success()
-                    }
-                }),
+            .flex_col();
+        let failed = error.is_some() || !root_errors.is_empty();
+        for message in root_errors.into_iter().chain(error) {
+            list = list.child(
+                text(SharedString::from(message))
+                    .text_color(|| theme().destructive)
+                    .text_size(px(12.)),
             );
         }
-        if !row.refs.is_empty() {
-            line = line.child(
-                text(SharedString::from(row.refs.clone()))
-                    .max_w(px(128.))
+        let mut lanes = Lanes::default();
+        const SUBJECT: f32 = 180.;
+        const AUTHOR: f32 = 96.;
+        const WHEN: f32 = 112.;
+        const REFS: f32 = 108.;
+        const REPO: f32 = 76.;
+        const GAP: f32 = 6.;
+        let mut minimum = 0_f32;
+        for (index, row) in rows.iter().enumerate() {
+            let c = &row.commit;
+            let caption = format!(
+                "{}  ·  {}  ·  {}  ·  {}  {}",
+                c.message, c.author, c.date, c.id, row.refs
+            );
+            let caption = if multi {
+                format!("{} · {caption}", row.root.display())
+            } else {
+                caption
+            };
+            // Text search omits arbitrary rows, so adjacent hits may be unrelated.
+            let (marker, lane_width) = if graph {
+                let (art, width) = lanes.row(&row.graph, row.scope);
+                (
+                    svg(ImageSrc::svg_markup(&art))
+                        .w(px(width))
+                        .h(px(27.))
+                        .flex_shrink_0()
+                        .into_element(),
+                    width,
+                )
+            } else {
+                let icon = if row.parents.len() > 1 {
+                    Lucide::GitMerge
+                } else {
+                    Lucide::GitCommitHorizontal
+                };
+                (
+                    lucide_icon(icon, 14., || color(theme().ring)).into_element(),
+                    14.,
+                )
+            };
+            // One horizontal extent for all rows keeps the trailing columns aligned.
+            let mut needed = lane_width + SUBJECT + AUTHOR + WHEN + 3. * GAP + 8.;
+            if multi {
+                needed += REPO + GAP;
+            }
+            if !row.refs.is_empty() {
+                needed += REFS + GAP;
+            }
+            minimum = minimum.max(needed);
+            let id = c.id.clone();
+            let root = row.root.clone();
+            let active_rows = rows.clone();
+            let active = computed(move || {
+                log.with(|s| {
+                    let row = &active_rows[index];
+                    s.selected_root == row.root && s.selected.as_ref() == Some(&row.commit.id)
+                })
+            });
+            let mut line = button()
+                .w_full()
+                .min_w(px(needed))
+                .h(px(27.))
+                .flex_shrink_0()
+                .pr(px(8.))
+                .flex_row()
+                .items_center()
+                .gap(px(GAP))
+                .on_press(move || select(root.clone(), id.clone()))
+                .tooltip(crate::controls::hint_tooltip(SharedString::from(caption)))
+                .bg(move || item_background(active.get(), false))
+                .hover(move |s| s.bg(move || item_background(active.get(), true)))
+                .child(marker);
+            if multi {
+                let index = row.scope;
+                line = line.child(
+                    text(SharedString::from(
+                        row.root
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                    ))
+                    .w(px(REPO))
+                    .flex_shrink_0()
                     .truncate()
                     .text_size(px(11.))
-                    .text_color(crate::theme::success),
-            );
-        }
-        line = line
-            .child(
+                    .text_color(move || {
+                        if index % 2 == 0 {
+                            theme().ring
+                        } else {
+                            crate::theme::success()
+                        }
+                    }),
+                );
+            }
+            line = line.child(
                 text(SharedString::from(c.message.clone()))
+                    .test_id(&format!("git.subject.{index}"))
                     .flex_1()
-                    .min_w(px(0.))
+                    .min_w(px(SUBJECT))
                     .text_left()
                     .truncate()
                     .text_size(px(12.5))
                     .text_color(|| theme().foreground),
-            )
-            .child(
-                text(SharedString::from(c.author.clone()))
-                    .w(px(94.))
+            );
+            if !row.refs.is_empty() {
+                line = line.child(
+                    text(SharedString::from(row.refs.clone()))
+                        .max_w(px(REFS))
+                        .flex_shrink_0()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(crate::theme::success),
+                );
+            }
+            line = line
+                .child(
+                    text(SharedString::from(c.author.clone()))
+                        .w(px(AUTHOR))
+                        .flex_shrink_0()
+                        .truncate()
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    text(SharedString::from(
+                        c.date
+                            .chars()
+                            .take(16)
+                            .collect::<String>()
+                            .replace('T', " "),
+                    ))
+                    .test_id(&format!("git.timestamp.{index}"))
+                    .w(px(WHEN))
+                    .flex_shrink_0()
                     .truncate()
-                    .text_size(px(11.5))
+                    .text_size(px(11.))
                     .text_color(|| theme().muted_foreground),
-            )
-            .child(
-                text(SharedString::from(
-                    c.date.chars().take(10).collect::<String>(),
-                ))
+                );
+            list = list.child(crate::controls::with_context_menu(
+                line,
+                workflows::log_menu(&row.root, &row.commit.id),
+            ));
+        }
+        if rows.is_empty() && !busy && !failed {
+            list = list.child(super::super::manager::note(tr("vcs.no_history")));
+        }
+        if more {
+            list = list.child(secondary_button(tr("vcs.more"), || load(true)).disabled(busy));
+        }
+        crate::controls::viewport::horizontal(minimum, scroll().size_full().child(list))
+    })
+}
+
+fn history_file(
+    rows: crate::controls::rows::Rows,
+    index: usize,
+    change: &VcsChange,
+    open: impl Fn(bool) + 'static,
+    compare: impl Fn() + 'static,
+) -> AnyElement {
+    let anchor = element_ref();
+    let focused = signal(false);
+    let open = stored(open);
+    let request = move |jump| open.with(|open| open(jump));
+    rows.bind(move || index, 0, anchor, || None, || {});
+    anchor.on_focus_in(move || focused.set(true));
+    anchor.on_focus_out(move || focused.set(false));
+    effect(move || {
+        if focused.get() {
+            for (key, jump) in [("f4", true), ("mod+d", false)] {
+                on_key_with(
+                    key,
+                    KeyOptions {
+                        for_focus: true,
+                        ..Default::default()
+                    },
+                    move |_| request(jump),
+                );
+            }
+        }
+    });
+    let kind = change.status;
+    let path = &change.path;
+    let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let row = view()
+        .role(AccessibilityRole::TreeItem)
+        .test_id(&format!("git.history.file.{index}"))
+        .element_ref(&anchor)
+        .focusable(true)
+        .label(SharedString::from(path.clone()))
+        .w_full()
+        .min_w(px(0.))
+        .h(px(24.))
+        .px_1()
+        .gap_1()
+        .flex_row()
+        .items_center()
+        .rounded(px(4.))
+        .bg(move || item_background(focused.get(), false))
+        .hover(move |s| s.bg(move || item_background(focused.get(), true)))
+        .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
+        .tooltip(crate::controls::hint_tooltip(SharedString::from(
+            path.clone(),
+        )))
+        .on_press(move |event: &PressEvent| {
+            anchor.focus();
+            request(event.clicks >= 2);
+        })
+        .child(crate::controls::semantic_icon(
+            crate::icons::file_icon_for_path(path, None),
+            14.,
+        ))
+        .child(
+            text(name.to_owned())
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(12.5))
+                .text_color(move || change_color(kind)),
+        )
+        .child(
+            text(directory.to_owned())
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
                 .text_size(px(11.))
                 .text_color(|| theme().muted_foreground),
+        );
+    crate::controls::with_context_menu(
+        row,
+        [
+            crate::controls::context_menu_action(
+                Some(Lucide::GitCompare),
+                tr("vcs.diff"),
+                None,
+                || false,
+                move || request(false),
             )
-            .child(
-                text(SharedString::from(c.id.chars().take(8).collect::<String>()))
-                    .w(px(64.))
-                    .text_size(px(11.5))
-                    .text_color(|| theme().ring),
-            );
-        list = list.child(crate::controls::with_context_menu(
-            line,
-            workflows::log_menu(&row.root, &row.commit.id),
-        ));
-    }
-    if shown == 0 && !state.busy && !failed {
-        list = list.child(super::super::manager::note(tr("vcs.no_history")));
-    }
-    if state.more {
-        list = list.child(secondary_button(tr("vcs.more"), || load(true)).disabled(state.busy));
-    }
-    scroll().size_full().child(list).into_element()
+            .into_element(),
+            crate::controls::context_menu_action(
+                Some(Lucide::FileCode),
+                tr("vcs.jump_source"),
+                Some("F4"),
+                || false,
+                move || request(true),
+            )
+            .into_element(),
+            crate::controls::context_menu_action(
+                Some(Lucide::GitCompare),
+                tr("modals.git_compare_ws"),
+                None,
+                || false,
+                compare,
+            )
+            .into_element(),
+        ],
+    )
+    .into_element()
 }
 
 fn files() -> AnyElement {
@@ -494,123 +654,122 @@ fn files() -> AnyElement {
     let source = id.clone();
     let compare = s.compare.clone();
     let current = compare.as_ref() == Some(&id);
-    let mut list = view().w_full().flex_col().p_1().gap_1().child(
-        view()
-            .w_full()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .child(
-                text(SharedString::from(row.commit.message.clone()))
-                    .flex_1()
-                    .truncate()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(|| theme().foreground),
-            )
-            .child(icon_button(
-                Lucide::GitCompare,
-                tr("vcs.diff"),
-                || false,
-                move || show_patch(root.clone(), source.clone(), compare.clone(), None),
-            ))
-            .child(icon_button(
-                Lucide::Pin,
-                tr("vcs.compare_base"),
-                move || current,
-                move || {
-                    crate::projects::local::<Log>()
-                        .update(|s| s.compare = if current { None } else { s.selected.clone() });
-                    if let Some(id) =
-                        crate::projects::local::<Log>().with_untracked(|s| s.selected.clone())
-                    {
-                        select(
-                            crate::projects::local::<Log>()
-                                .with_untracked(|s| s.selected_root.clone()),
-                            id,
-                        );
-                    }
-                },
-            )),
-    );
-    if let Some(from) = &s.compare {
-        list = list.child(
-            text(SharedString::from(format!("{} → {}", &from[..8], &id[..8])))
-                .text_size(px(11.))
-                .text_color(|| theme().ring),
-        );
-    }
-    list = list.child(
-        text(SharedString::from(format!(
-            "{} · {} · {}",
-            &id[..8],
-            row.commit.author,
-            row.commit.date.get(..10).unwrap_or_default()
-        )))
-        .text_size(px(11.))
-        .text_color(|| theme().muted_foreground),
-    );
-    for f in s.files.iter() {
+    let mut list = view().w_full().min_w(px(0.)).flex_col().p_1();
+    let rows = crate::controls::rows::Rows::new();
+    for (index, f) in s.files.iter().enumerate() {
         let origin = s.selected_root.clone();
-        let target = s.selected_root.clone();
+        let target = origin.clone();
         let id = id.clone();
         let from = s.compare.clone();
         let path = f.path.clone();
-        let kind = f.status;
         let compare_file = Operation::Compare {
             path: path.clone(),
             id: Some(id.clone()),
         };
-        list = list.child(
+        list = list.child(history_file(
+            rows,
+            index,
+            f,
+            move |jump| {
+                show_patch(
+                    origin.clone(),
+                    id.clone(),
+                    from.clone(),
+                    Some(path.clone()),
+                    jump,
+                )
+            },
+            move || super::diff_tabs::history_detail(target.clone(), compare_file.clone(), false),
+        ));
+    }
+    let author = format!(
+        "{} · {}",
+        row.commit.author,
+        row.commit
+            .date
+            .chars()
+            .take(16)
+            .collect::<String>()
+            .replace('T', " ")
+    );
+    let hashes = match &s.compare {
+        Some(from) => format!("{from:.8} → {id:.8}"),
+        None => format!("{id:.8}"),
+    };
+    view()
+        .size_full()
+        .min_h(px(0.))
+        .flex_col()
+        .child(scroll().w_full().min_h(px(0.)).flex_1().child(list))
+        .child(
             view()
                 .w_full()
-                .min_w(px(0.))
-                .flex_row()
-                .items_center()
+                .flex_col()
+                .px_2()
+                .py_1()
+                .border_t_1()
+                .border_color(|| theme().border)
                 .child(
-                    button()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .h(px(24.))
+                    view()
+                        .w_full()
                         .flex_row()
-                        .items_center()
                         .gap_1()
-                        .px_1()
-                        .hover(|s| s.bg(|| theme().accent))
-                        .tooltip(crate::controls::hint_tooltip(SharedString::from(
-                            path.clone(),
-                        )))
-                        .on_press(move || {
-                            show_patch(origin.clone(), id.clone(), from.clone(), Some(path.clone()))
-                        })
-                        .child(crate::controls::semantic_icon(
-                            crate::icons::file_icon_for_path(&f.path, None),
-                            14.,
-                        ))
+                        .items_center()
                         .child(
-                            text(SharedString::from(
-                                f.path.rsplit('/').next().unwrap_or_default().to_owned(),
-                            ))
-                            .flex_1()
-                            .text_left()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(move || change_color(kind)),
-                        ),
+                            text(hashes)
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(|| theme().ring),
+                        )
+                        .child(icon_button(
+                            Lucide::GitCompare,
+                            tr("vcs.diff"),
+                            || false,
+                            move || {
+                                show_patch(
+                                    root.clone(),
+                                    source.clone(),
+                                    compare.clone(),
+                                    None,
+                                    false,
+                                )
+                            },
+                        ))
+                        .child(icon_button(
+                            Lucide::Pin,
+                            tr("vcs.compare_base"),
+                            move || current,
+                            move || {
+                                let log = crate::projects::local::<Log>();
+                                log.update(|s| {
+                                    s.compare = if current { None } else { s.selected.clone() }
+                                });
+                                let state = log.get_untracked();
+                                if let Some(id) = state.selected {
+                                    select(state.selected_root, id);
+                                }
+                            },
+                        )),
                 )
-                .child(icon_button(
-                    Lucide::GitCompare,
-                    tr("modals.git_compare_ws"),
-                    || false,
-                    move || {
-                        if store::git::select(target.clone()) {
-                            begin(Provider::git(), compare_file.clone());
-                        }
-                    },
-                )),
-        );
-    }
-    scroll().size_full().child(list).into_element()
+                .child(
+                    text(row.commit.message.clone())
+                        .w_full()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(12.5))
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    text(author)
+                        .w_full()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+        .into_element()
 }
 
 pub(crate) fn panel() -> AnyElement {
@@ -638,36 +797,21 @@ pub(crate) fn panel() -> AnyElement {
         .into_element()
 }
 
-fn workbench() -> AnyElement {
+fn log_filters() -> impl IntoElement {
     let filter = crate::projects::local::<Log>();
-    let creating = signal(false);
-    let bar = crate::panels::tool_header()
-        .child(crate::panels::panel_title(store::BottomTab::Git).pr_2())
-        .h(px(40.))
+    let width = signal(px(0.));
+    let controls = view()
+        .flex_row()
+        .items_center()
         .gap_1()
-        .border_b_1()
-        .border_color(|| theme().border)
-        .child(
-            view()
-                .w(px(212.))
-                .flex_row()
-                .gap_1()
-                .items_center()
-                .child(
-                    when(move || creating.get(), || super::panel::branch_form(true))
-                        .otherwise(references::search),
-                )
-                .child(icon_button(
-                    Lucide::Plus,
-                    tr("vcs.create"),
-                    move || creating.get(),
-                    move || creating.set(!creating.get_untracked()),
-                )),
-        )
+        .px_1()
+        .h_full()
+        .min_w(move || width.get())
         .child(
             text_field()
+                .test_id("git.log.search")
                 .flex_1()
-                .min_w(px(0.))
+                .min_w(px(102.))
                 .h(px(26.))
                 .placeholder(tr_string("vcs.search"))
                 .value(move || filter.with(|f| f.filter.search.text.clone()))
@@ -722,7 +866,30 @@ fn workbench() -> AnyElement {
             move || filter.with(|f| f.filter.search.jump),
             || edit_search(|f| f.jump = !f.jump, true),
         ))
-        .child(dynamic(filters::controls))
+        .child(dynamic(filters::controls));
+    scroll()
+        .horizontal()
+        .test_id("git.log.filters")
+        .w_full()
+        .h(px(36.))
+        .flex_shrink_0()
+        .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
+        .child(controls)
+}
+
+fn branch_tools(creating: Signal<bool>) -> impl IntoElement {
+    let tools = view()
+        .w_full()
+        .flex_col()
+        .py_1()
+        .gap_1()
+        .items_center()
+        .child(icon_button(
+            Lucide::Plus,
+            tr("vcs.create"),
+            move || creating.get(),
+            move || creating.set(!creating.get_untracked()),
+        ))
         .child(branch_action(
             Lucide::CloudDownload,
             "vcs.fetch",
@@ -746,23 +913,36 @@ fn workbench() -> AnyElement {
                 store::git::rescan();
                 load(false)
             },
-        ))
-        .child(crate::panels::hide_tool());
-    view()
-        .size_full()
-        .min_h(px(0.))
-        .flex_col()
-        .bg(|| theme().card)
-        .border_t_1()
+        ));
+    scroll()
+        .w(px(39.))
+        .h_full()
+        .flex_shrink_0()
+        .border_r_1()
         .border_color(|| theme().border)
+        .child(tools)
+}
+
+fn workbench() -> AnyElement {
+    let creating = signal(false);
+    let bar = crate::panels::tool_header()
+        .child(crate::panels::panel_title(store::BottomTab::Git).pr_2())
+        .h(px(40.))
+        .gap_1()
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(
+            text(tr("vcs.log"))
+                .text_size(px(13.))
+                .text_color(|| theme().foreground),
+        )
+        .child(view().flex_1())
         .child(when(repositories::multiple, || {
             view()
-                .w_full()
-                .h(px(28.))
-                .px_2()
-                .gap_1()
                 .flex_row()
                 .items_center()
+                .min_w(px(0.))
+                .gap_1()
                 .child(lucide_icon(Lucide::GitBranch, 13., || color(theme().ring)))
                 .child(
                     text(tr("vcs.active_repo"))
@@ -771,28 +951,79 @@ fn workbench() -> AnyElement {
                 )
                 .child(dynamic(repositories::picker))
         }))
-        .child(bar)
-        .child(dynamic(filters::entry))
+        .child(crate::panels::hide_tool());
+    let branches = view()
+        .size_full()
+        .min_h(px(0.))
+        .flex_col()
         .child(
-            view().w_full().flex_1().min_h(px(0.)).child(
-                h_resizable()
-                    .handle_class("bg-border group-hover:bg-primary")
-                    .child(
-                        resizable_panel()
-                            .fixed(true)
-                            .size(px(230.))
-                            .min_size(px(160.))
-                            .child(dynamic(references::branches)),
-                    )
-                    .child(resizable_panel().min_size(px(310.)).child(dynamic(commits)))
-                    .child(
-                        resizable_panel()
-                            .fixed(true)
-                            .size(px(236.))
-                            .min_size(px(150.))
-                            .child(dynamic(files)),
-                    ),
-            ),
+            view()
+                .w_full()
+                .h(px(36.))
+                .px_2()
+                .flex_row()
+                .items_center()
+                .child(
+                    when(move || creating.get(), || super::panel::branch_form(true))
+                        .otherwise(references::search),
+                ),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_1()
+                .min_h(px(0.))
+                .child(dynamic(references::branches)),
+        );
+    let history = view()
+        .size_full()
+        .min_h(px(0.))
+        .flex_col()
+        .child(log_filters())
+        .child(dynamic(filters::entry))
+        .child(view().w_full().flex_1().min_h(px(0.)).child(commits()));
+    let columns = h_resizable()
+        .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+        .child(
+            resizable_panel()
+                .size(px(384.))
+                .min_size(px(152.))
+                .child(branches),
+        )
+        .child(
+            resizable_panel()
+                .size(px(627.))
+                .min_size(px(248.))
+                .child(history),
+        )
+        .child(
+            resizable_panel()
+                .size(px(269.))
+                .min_size(px(148.))
+                .child(dynamic(files)),
+        );
+    view()
+        .size_full()
+        .min_h(px(0.))
+        .flex_col()
+        .bg(|| theme().card)
+        .border_t_1()
+        .border_color(|| theme().border)
+        .child(bar)
+        .child(
+            view()
+                .w_full()
+                .flex_1()
+                .min_h(px(0.))
+                .flex_row()
+                .child(branch_tools(creating))
+                .child(
+                    view()
+                        .h_full()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(crate::controls::viewport::horizontal(550., columns)),
+                ),
         )
         .into_element()
 }
@@ -841,3 +1072,6 @@ fn merge_lanes_rejoin_at_common_ancestor() {
         assert!(art.contains("<circle"));
     }
 }
+
+#[cfg(test)]
+mod tests;

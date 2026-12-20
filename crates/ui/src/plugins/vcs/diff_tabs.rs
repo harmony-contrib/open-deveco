@@ -1,0 +1,657 @@
+//! Git previews are editor-group tabs. Keep the source buffer and its split
+//! partner mounted in the workbench model, independent of the Commit tool.
+use super::*;
+use crate::{
+    controls::{hint_tooltip, icon_button, lucide_icon},
+    icons::Lucide,
+};
+use nsh_base::{DiffLayout, DiffView, DiffViewApi, diff_view, theme};
+use std::path::Path;
+
+#[derive(Clone)]
+struct Preview {
+    root: PathBuf,
+    operation: Operation,
+    result: Option<Result<Arc<Response>, String>>,
+    line: Option<u32>,
+    unified: bool,
+}
+
+impl Preview {
+    fn path(&self) -> Option<&str> {
+        self.operation.path()
+    }
+
+    fn label(&self) -> String {
+        let prefix = match &self.operation {
+            Operation::Inspect { .. } => nsh_core::t!("vcs.commit_tab"),
+            Operation::CommitDiff { id, .. } => id.chars().take(8).collect(),
+            Operation::CompareCommits { from, to, .. } => format!(
+                "{} ↔ {}",
+                from.chars().take(8).collect::<String>(),
+                to.chars().take(8).collect::<String>()
+            ),
+            _ => nsh_core::t!("vcs.git"),
+        };
+        match self.path().and_then(|p| p.rsplit('/').next()) {
+            Some(name) => format!("{prefix}: {name}"),
+            None => prefix,
+        }
+    }
+
+    fn patch(&self) -> Option<&str> {
+        match self.result.as_ref()?.as_ref().ok()?.as_ref() {
+            Response::Patch { patch, .. } => Some(patch),
+            Response::Diff { patch } => Some(patch),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct Group {
+    serial: u64,
+    active: bool,
+    preview: Option<Preview>,
+}
+#[derive(Clone, Default)]
+struct Tabs {
+    groups: [Group; 2],
+    hidden_review: Option<u64>,
+}
+
+fn tabs() -> Signal<Tabs> {
+    crate::projects::local()
+}
+
+pub(super) fn reset() {
+    close_group(false);
+    close_group(true);
+}
+
+pub(crate) fn close_group(split: bool) {
+    tabs().update(|t| {
+        let g = &mut t.groups[split as usize];
+        g.serial += 1;
+        g.preview = None;
+        g.active = false;
+    });
+}
+
+fn review(split: bool) -> bool {
+    !split
+        && has_detail()
+        && tabs().with(|t| t.hidden_review)
+            != Some(crate::projects::local::<Window>().with(|w| w.serial))
+}
+
+pub(crate) fn has_tabs(split: bool) -> bool {
+    (!split && has_detail()) || tabs().with(|t| t.groups[split as usize].preview.is_some())
+}
+
+pub(crate) fn visible(split: bool) -> bool {
+    review(split)
+        || tabs().with(|t| {
+            let g = &t.groups[split as usize];
+            g.preview.is_some() && (g.active || store::pane_file_index(split).is_none())
+        })
+}
+
+fn activate(split: bool, active: bool) {
+    let serial = (!split).then(|| crate::projects::local::<Window>().with_untracked(|w| w.serial));
+    tabs().update(|t| {
+        if !split {
+            t.hidden_review = serial;
+        }
+        let g = &mut t.groups[split as usize];
+        g.active = active;
+    });
+}
+
+pub(crate) fn source(split: bool) {
+    if crate::projects::try_local::<Tabs>().is_some() {
+        activate(split, false);
+    }
+}
+
+pub(crate) fn focused() -> bool {
+    visible(store::split_focused())
+}
+
+pub(crate) fn close_active(split: bool) -> bool {
+    if review(split) {
+        close_detail();
+    } else if visible(split) {
+        close_group(split);
+    } else {
+        return false;
+    }
+    true
+}
+
+pub(super) fn preview_change(change: &VcsChange) {
+    change_detail(change, false);
+}
+pub(super) fn edit_change(change: &VcsChange) {
+    change_detail(change, true);
+}
+fn change_detail(change: &VcsChange, jump: bool) {
+    if let Some(root) = store::git::selected() {
+        if jump && change.status == ChangeKind::Conflicted {
+            jump_source(store::split_focused(), &root, &change.path, 1);
+            return;
+        }
+        open(
+            root,
+            Operation::Inspect {
+                path: change.path.clone(),
+                staged: change.staged,
+            },
+            jump,
+            None,
+        );
+    }
+}
+
+pub(super) fn history_detail(root: PathBuf, operation: Operation, jump: bool) {
+    open(root, operation, jump, None);
+}
+
+pub(crate) fn gutter_diff(root: PathBuf, path: PathBuf, line: usize) {
+    let path = root.join(path);
+    let Some((owner, path)) = store::git::locate(&path) else {
+        return;
+    };
+    if owner == root {
+        open(
+            root,
+            Operation::Compare { path, id: None },
+            false,
+            Some(line as u32),
+        );
+    }
+}
+
+// Hunk headers include context. F4 should land on the first changed
+// line, or the line immediately after a deletion.
+fn first_change(patch: &str) -> Option<u32> {
+    let mut lines = patch.lines();
+    let header = lines.find(|line| line.starts_with("@@ -"))?;
+    let (_, range) = header.split_once(" +")?;
+    let start: u32 = range.split([',', ' ']).next()?.parse().ok()?;
+    let context = lines.take_while(|line| line.starts_with(' ')).count();
+    Some(start.saturating_add(context as u32).max(1))
+}
+
+fn jump_source(split: bool, root: &Path, path: &str, line: u32) {
+    if !owned_file(root, path) {
+        return;
+    }
+    let file = root.join(path);
+    if !file.is_file() {
+        return;
+    }
+    store::focus_group(split);
+    activate(split, false);
+    store::open_diagnostic_location(file, line, 1);
+}
+
+fn open(root: PathBuf, operation: Operation, jump: bool, line: Option<u32>) {
+    if !matches!(
+        operation,
+        Operation::Inspect { .. }
+            | Operation::CommitDiff { .. }
+            | Operation::CompareCommits { .. }
+            | Operation::Compare { .. }
+    ) || operation.path().is_some_and(|p| !owned_file(&root, p))
+    {
+        return;
+    }
+    let split = store::split_focused();
+    let slot = split as usize;
+    let state = tabs();
+    let serial = state.with_untracked(|t| t.groups[slot].serial + 1);
+    state.update(|t| {
+        let g = &mut t.groups[slot];
+        g.serial = serial;
+        g.preview = Some(Preview {
+            root: root.clone(),
+            operation: operation.clone(),
+            result: None,
+            line,
+            unified: g.preview.as_ref().is_some_and(|p| p.unified),
+        });
+    });
+    activate(split, true);
+    graph::read(root, operation, move |result| {
+        let mut target = None;
+        state.update(|t| {
+            let g = &mut t.groups[slot];
+            if g.serial != serial {
+                return;
+            }
+            let Some(p) = &mut g.preview else { return };
+            p.result = Some(result.map(Arc::new));
+            if jump
+                && g.active
+                && let Some(path) = p.path()
+            {
+                target = Some((
+                    p.root.clone(),
+                    path.to_owned(),
+                    p.patch().and_then(first_change).unwrap_or(1),
+                ));
+            }
+        });
+        if let Some((root, path, line)) = target
+            && store::split_focused() == split
+            && !review(split)
+        {
+            jump_source(split, &root, &path, line);
+        }
+    });
+}
+
+fn tab(split: bool, is_review: bool, title: String, path: String) -> impl IntoElement {
+    let active = computed(move || visible(split) && review(split) == is_review);
+    let anchor = element_ref();
+    effect(move || {
+        if active.get() {
+            anchor.reveal(Default::default());
+        }
+    });
+    let close = move || {
+        if is_review {
+            close_detail()
+        } else {
+            close_group(split)
+        }
+    };
+    view()
+        .element_ref(&anchor)
+        .h(px(40.))
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .pr_1()
+        .bg(move || {
+            if active.get() {
+                theme().background
+            } else {
+                theme().sidebar
+            }
+        })
+        .border_b(px(2.))
+        .border_color(move || {
+            if active.get() {
+                theme().ring
+            } else {
+                theme().sidebar
+            }
+        })
+        .on_mouse_up(move |e: &nsh_core::MouseEvent| {
+            if e.button == Some(nsh_core::MouseButton::Middle) {
+                close()
+            }
+        })
+        .child(
+            view()
+                .role(AccessibilityRole::Tab)
+                .accessibility_state(move || AccessibilityState {
+                    selected: active.get(),
+                    ..Default::default()
+                })
+                .focusable(true)
+                .test_id(if is_review {
+                    "git-review-tab"
+                } else if split {
+                    "split-git-diff-tab"
+                } else {
+                    "git-diff-tab"
+                })
+                .tooltip(hint_tooltip(move || SharedString::from(path.clone())))
+                .h_full()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .px_2()
+                .on_press(move |_: &PressEvent| {
+                    store::focus_group(split);
+                    if is_review {
+                        tabs().update(|t| t.hidden_review = None)
+                    } else {
+                        activate(split, true)
+                    }
+                })
+                .child(lucide_icon(Lucide::GitCompare, 15., || color(theme().ring)))
+                .child(
+                    text(SharedString::from(title))
+                        .max_w(px(228.))
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(|| theme().foreground),
+                ),
+        )
+        .child(icon_button(
+            Lucide::X,
+            tr("tab_menu.close"),
+            || false,
+            close,
+        ))
+}
+
+pub(crate) fn strip(split: bool) -> impl IntoElement {
+    let title = computed(move || {
+        tabs().with(|t| {
+            t.groups[split as usize]
+                .preview
+                .as_ref()
+                .map(|p| (p.label(), p.path().unwrap_or_default().to_owned()))
+        })
+    });
+    view()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .child(dynamic(move || {
+            title
+                .get()
+                .map(|(label, path)| tab(split, false, label, path))
+        }))
+        .child(when(
+            move || !split && has_detail(),
+            || {
+                dynamic(|| {
+                    let path = crate::projects::local::<Window>().with(|w| {
+                        w.operation
+                            .as_ref()
+                            .and_then(Operation::path)
+                            .unwrap_or_default()
+                            .to_owned()
+                    });
+                    let name = path
+                        .rsplit('/')
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Git");
+                    tab(false, true, format!("Git: {name}"), path)
+                })
+            },
+        ))
+}
+
+pub(crate) fn content(split: bool) -> impl IntoElement {
+    view().flex_1().w_full().min_w(px(0.)).min_h(px(0.)).child(
+        when(move || review(split), detail).otherwise(move || {
+            dynamic(move || {
+                tabs()
+                    .with(|t| t.groups[split as usize].preview.clone())
+                    .map(move |p| render(split, p))
+            })
+        }),
+    )
+}
+
+fn hunk_line(api: &DiffViewApi, h: &nsh_base::DiffHunk) -> Option<u32> {
+    api.line_info(nsh_base::DiffSide::New, h.new_start)
+        .map(|l| l.number as u32)
+        .or_else(|| {
+            api.line_info(nsh_base::DiffSide::Old, h.old_start)
+                .map(|l| l.number as u32)
+        })
+}
+
+fn render(split: bool, p: Preview) -> AnyElement {
+    use super::super::manager::note;
+    let Some(result) = &p.result else {
+        return note(tr("vcs.busy")).into_element();
+    };
+    if let Err(message) = result {
+        return note(SharedString::from(message.clone())).into_element();
+    }
+    let Some(patch) = p.patch() else {
+        return note(tr("vcs.no_diff")).into_element();
+    };
+    let initial = p.line.or_else(|| first_change(patch)).unwrap_or(1);
+    let dv = component_ref::<DiffView>();
+    let body = if !patch.contains("\n@@ ") {
+        super::panel::diff(patch)
+    } else {
+        let value = SharedString::from(patch.to_owned());
+        let target = p.line;
+        diff_view()
+            .classes(crate::theme::diff_classes())
+            .component_ref(&dv)
+            .soft_wrap(true)
+            .size_full()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .layout(if p.unified {
+                DiffLayout::Unified
+            } else {
+                DiffLayout::Split
+            })
+            .patch(move || Some(value.clone()))
+            .on_stats_change(move |_: &nsh_base::DiffStats| {
+                if let Some(line) = target {
+                    let owner = Owner::current();
+                    nsh_core::element::after_render(move || {
+                        if owner.is_live()
+                            && let Some(api) = dv.api::<DiffViewApi>()
+                            && let Some(h) = api
+                                .hunks()
+                                .into_iter()
+                                .min_by_key(|h| hunk_line(&api, h).unwrap_or(1).abs_diff(line))
+                        {
+                            api.go_to_hunk(h.index);
+                        }
+                    });
+                }
+            })
+            .into_element()
+    };
+    let mut toolbar = view()
+        .w_full()
+        .h(px(36.))
+        .items_center()
+        .flex_row()
+        .px_2()
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(icon_button(
+            Lucide::ChevronUp,
+            tr("vcs.prev_hunk"),
+            || false,
+            move || {
+                if let Some(api) = dv.api::<DiffViewApi>() {
+                    api.previous_hunk();
+                }
+            },
+        ))
+        .child(icon_button(
+            Lucide::ChevronDown,
+            tr("vcs.next_hunk"),
+            || false,
+            move || {
+                if let Some(api) = dv.api::<DiffViewApi>() {
+                    api.next_hunk();
+                }
+            },
+        ))
+        .child(icon_button(
+            if p.unified {
+                Lucide::Columns2
+            } else {
+                Lucide::Rows2
+            },
+            tr(if p.unified {
+                "vcs.split"
+            } else {
+                "vcs.unified"
+            }),
+            || false,
+            move || {
+                tabs().update(|t| {
+                    if let Some(p) = &mut t.groups[split as usize].preview {
+                        p.unified = !p.unified;
+                    }
+                });
+            },
+        ))
+        .child(
+            text(SharedString::from(
+                p.path().map(str::to_owned).unwrap_or_else(|| p.label()),
+            ))
+            .flex_1()
+            .min_w(px(0.))
+            .truncate()
+            .text_size(px(12.5))
+            .text_color(|| theme().foreground),
+        );
+    let anchor = element_ref();
+    if let Some(path) = p.path().map(str::to_owned) {
+        let root = p.root.clone();
+        let jump = stored(move || {
+            let line = dv
+                .api::<DiffViewApi>()
+                .and_then(|api| {
+                    let index = api.current_hunk()?;
+                    let h = api.hunks().into_iter().find(|h| h.index == index)?;
+                    hunk_line(&api, &h)
+                })
+                .unwrap_or(initial);
+            jump_source(split, &root, &path, line)
+        });
+        let focus = signal(false);
+        anchor.on_focus_in(move || {
+            store::focus_group(split);
+            focus.set(true)
+        });
+        anchor.on_focus_out(move || focus.set(false));
+        effect(move || {
+            if focus.get() {
+                on_key_with(
+                    "f4",
+                    KeyOptions {
+                        for_focus: true,
+                        ..Default::default()
+                    },
+                    move |_| jump.with(|f| f()),
+                );
+            }
+        });
+        toolbar = toolbar.child(icon_button(
+            Lucide::FileCode,
+            tr("vcs.jump_source"),
+            || false,
+            move || jump.with(|f| f()),
+        ));
+    }
+    if matches!(p.operation, Operation::Inspect { .. })
+        && matches!(result,Ok(r) if matches!(r.as_ref(), Response::Patch{hunks,..} if !hunks.is_empty()))
+    {
+        toolbar = toolbar.child(secondary_button(tr("vcs.review_hunks"), move || {
+            if store::git::select(p.root.clone()) {
+                begin(Provider::git(), p.operation.clone());
+            }
+        }));
+    }
+    view()
+        .size_full()
+        .flex_col()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .focusable(true)
+        .element_ref(&anchor)
+        .child(toolbar)
+        .child(
+            view()
+                .flex_1()
+                .w_full()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .child(body),
+        )
+        .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_testing::Headless;
+
+    const PATCH: &str = "diff --git a/active.ets b/active.ets\n--- a/active.ets\n+++ b/active.ets\n@@ -2,3 +2,3 @@\n same\n-before\n+after\n next\n";
+
+    #[test]
+    fn jump_skips_leading_context_and_handles_deletions() {
+        assert_eq!(first_change(PATCH), Some(3));
+        assert_eq!(first_change("@@ -1 +0,0 @@\n-gone\n"), Some(1));
+        assert_eq!(first_change("@@ -1,0 +2 @@\n+insert\n"), Some(2));
+        assert_eq!(first_change("Binary files differ"), None);
+    }
+
+    #[component]
+    fn Harness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor_arkts("original");
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(nsh_base::button().child(text("Review patch")).on_press(|| {
+                let split = store::split_focused();
+                tabs().update(|t| {
+                    t.groups[split as usize].preview = Some(Preview {
+                        root: "/root".into(),
+                        operation: Operation::Inspect {
+                            path: "active.ets".into(),
+                            staged: false,
+                        },
+                        line: None,
+                        result: Some(Ok(Arc::new(Response::Patch {
+                            patch: PATCH.into(),
+                            hunks: vec![],
+                        }))),
+                        unified: false,
+                    });
+                });
+                activate(split, true);
+            }))
+            .child(text(|| format!("Shared: {}", store::pane_content(false))))
+            .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn diff_is_scoped_to_one_split_and_closes_without_closing_source() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(1280.), px(720.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:workspace-editor")?;
+        app.press("Split Right")?;
+        app.wait_for("id:split-editor")?;
+        app.press_key("x")?;
+        app.wait_for("Shared: xoriginal")?;
+        app.press("Review patch")?;
+        app.wait_for("id:split-git-diff-tab")?;
+        app.wait_for("id:editor-tab-0")?;
+        app.wait_for("id:editor-tab-1")?;
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for_gone("id:split-editor", std::time::Duration::from_secs(1))?;
+        app.press("Unified")?;
+        app.wait_for("Side by side")?;
+        app.press("id:split-editor-tab-0")?;
+        app.wait_for("id:split-editor")?;
+        app.press_key("y")?;
+        app.wait_for("Shared: xyoriginal")?;
+        app.press("id:split-git-diff-tab")?;
+        app.wait_for("Side by side")?;
+        app.press_key("mod+w")?;
+        app.wait_for_gone("id:split-git-diff-tab", std::time::Duration::from_secs(1))?;
+        app.wait_for("id:split-editor")?;
+        app.wait_for("Shared: xyoriginal")
+    }
+}

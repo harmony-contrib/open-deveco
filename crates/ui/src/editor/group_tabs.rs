@@ -56,7 +56,9 @@ fn accepts(value: &DragValue) -> bool {
 fn tab_item(tab: Tab) -> impl IntoElement {
     let Tab { index, split } = tab;
     let prefix = if split { "split-" } else { "" };
-    let active = computed(move || store::pane_file_index(split) == Some(index));
+    let active = computed(move || {
+        !plugins::vcs::diff_tabs::visible(split) && store::pane_file_index(split) == Some(index)
+    });
     let hovered = signal(false);
     let drop_before = signal(None::<bool>);
     let anchor = element_ref();
@@ -285,7 +287,8 @@ pub(super) fn tab_bar(split: bool) -> impl IntoElement {
                         split,
                     })
                 },
-            )),
+            ))
+            .child(plugins::vcs::diff_tabs::strip(split)),
     );
     view()
         .test_id(if split {

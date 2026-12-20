@@ -1591,6 +1591,14 @@ coverage:
   next: "Next"
 
 vcs:
+  jump_source: "Jump to Source"
+  branch_actions: "Branch Actions"
+  rollback_lines: "Rollback Lines"
+  diff_lines: "Show Diff for Lines"
+  copy_original: "Copy Original Text"
+  confirm_rollback_lines: "Roll back these lines?"
+  stage_all: "Stage All"
+  unstage_all: "Unstage All"
   toolbar_label: "Version Control"
   enable_hint: "Enable Git or manage workspace repositories"
   refresh_roots: "Rescan Repositories"

@@ -2,13 +2,13 @@
 //! and drops late answers after a document or project switch.
 use super::{requests::Query, *};
 use nsh_base::editor::{
-    EditorDecoration, EditorGutterMark, EditorGutterPlacement, EditorPosition, EditorRange,
+    EditorDecoration, EditorOverviewRulerLane, EditorOverviewRulerMark, EditorPosition, EditorRange,
 };
 use open_deveco_core::plugin::{
     ChangeKind, VcsChange,
     vcs::{GitEditorInfo, Operation, Progress, Query as GitQuery, Request, Response, Snapshot},
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default, Clone)]
 struct Tree {
@@ -22,8 +22,8 @@ struct Refresh(u64);
 #[derive(Default, Clone)]
 struct Overlay {
     annotated: bool,
-    primary: GitEditorInfo,
-    split: GitEditorInfo,
+    primary: Arc<GitEditorInfo>,
+    split: Arc<GitEditorInfo>,
 }
 
 pub(crate) fn show() {
@@ -357,9 +357,9 @@ fn watch_editor(split: bool) {
             let publish = move |data| {
                 crate::projects::local::<Overlay>().update(|o| {
                     if split {
-                        o.split = data
+                        o.split = Arc::new(data)
                     } else {
-                        o.primary = data
+                        o.primary = Arc::new(data)
                     }
                 })
             };
@@ -415,19 +415,30 @@ pub(crate) fn annotation() -> String {
     })
 }
 
-fn marks(data: &GitEditorInfo) -> Vec<EditorDecoration> {
-    data.changes
+pub(crate) fn editor_info(split: bool) -> Arc<GitEditorInfo> {
+    crate::projects::local::<Overlay>().with(|o| {
+        if split {
+            o.split.clone()
+        } else {
+            o.primary.clone()
+        }
+    })
+}
+
+pub(crate) fn decorations(split: bool) -> Vec<EditorDecoration> {
+    // Interactive bars are drawn by the pane, separately from breakpoints.
+    // Use the editor's ruler for folding, wrapping and scroll geometry.
+    editor_info(split)
+        .changes
         .iter()
         .map(|change| {
-            let mut gutter = EditorGutterMark::default();
-            gutter.class = Some(
-                if change.added == 0 {
-                    gutter.placement = EditorGutterPlacement::Before;
-                    "bg-red-500"
-                } else if change.removed == 0 {
-                    "bg-green-500"
-                } else {
-                    "bg-blue-500"
+            let mut ruler = EditorOverviewRulerMark::default();
+            ruler.lane = EditorOverviewRulerLane::Left;
+            ruler.class = Some(
+                match (change.added, change.removed) {
+                    (0, _) => "bg-red-500",
+                    (_, 0) => "bg-green-500",
+                    _ => "bg-blue-500",
                 }
                 .into(),
             );
@@ -438,14 +449,10 @@ fn marks(data: &GitEditorInfo) -> Vec<EditorDecoration> {
                 EditorPosition::new(start, 0),
                 EditorPosition::new(end, u32::from(start != end)),
             );
-            mark.gutter = Some(gutter);
+            mark.overview_ruler = Some(ruler);
             mark
         })
         .collect()
-}
-
-pub(crate) fn decorations(split: bool) -> Vec<EditorDecoration> {
-    crate::projects::local::<Overlay>().with(|o| marks(if split { &o.split } else { &o.primary }))
 }
 
 #[test]
@@ -505,3 +512,6 @@ fn changes_bubble_to_the_repo_root_with_conflicts_first_and_rename_sources_inclu
     assert!(colors.keys().all(|path| path.starts_with(root)));
     assert!(!colors.contains_key(&root.join("../outside")));
 }
+
+#[cfg(test)]
+mod tests;

@@ -308,3 +308,108 @@ fn refreshing_directory_changes_keeps_the_scope_and_hides_repository_writes() ->
     }
     Ok(())
 }
+
+#[test]
+fn index_writes_accept_only_the_exact_native_plan() {
+    let operation = Operation::StageGroup {
+        changes: vec![VcsChange {
+            path: "note.txt".into(),
+            status: ChangeKind::Modified,
+            staged: false,
+            previous: None,
+            message: String::new(),
+        }],
+    };
+    let plan = Preview {
+        provider: String::new(),
+        generation: 3,
+        operation: operation.clone(),
+        detail: "index".into(),
+        patch: None,
+        revision: "snapshot".into(),
+        target_revision: None,
+    };
+    let calls = AtomicUsize::new(0);
+    apply_index_snapshot(operation.clone(), 3, |request| {
+        assert!(request.provider.is_empty());
+        assert_eq!(request.operation, operation);
+        if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+            assert!(request.confirmation.is_none());
+            Ok(Response::Preview(plan.clone()))
+        } else {
+            assert_eq!(request.confirmation.as_ref(), Some(&plan));
+            Ok(Response::Applied {
+                summary: String::new(),
+            })
+        }
+    })
+    .unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+
+    for invalid in [
+        Preview {
+            provider: "extension".into(),
+            ..plan.clone()
+        },
+        Preview {
+            generation: 4,
+            ..plan.clone()
+        },
+        Preview {
+            operation: Operation::Push,
+            ..plan.clone()
+        },
+    ] {
+        assert!(
+            apply_index_snapshot(operation.clone(), 3, |request| {
+                assert!(request.confirmation.is_none());
+                Ok(Response::Preview(invalid.clone()))
+            })
+            .is_err()
+        );
+    }
+    for forbidden in [
+        Operation::Push,
+        Operation::Discard {
+            path: "note.txt".into(),
+        },
+        Operation::Hunk {
+            action: HunkAction::Discard,
+            path: "note.txt".into(),
+            index: 0,
+            snapshot: "".into(),
+        },
+    ] {
+        assert!(apply_index_snapshot(forbidden, 3, |_| panic!("unexpected write")).is_err());
+    }
+}
+
+#[test]
+fn commit_tree_uses_one_tab_stop_and_space_keeps_extension_review() -> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    let tools = Arc::new(Tools::default());
+    set_app_services(AppServices {
+        plugin_tools: tools.clone(),
+        ..original
+    });
+    let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    config.viewport = nsh_engine::Size::new(px(462.), px(720.));
+    let mut app = Headless::start(config).expect("Keyboard changes sidebar");
+    app.wait_for("Review changes")?;
+    app.press("Review changes")?;
+    app.wait_for("note.txt")?;
+    app.type_text("id:commit-message", " ")?;
+    app.press_key("shift+tab")?;
+    app.press_key("shift+tab")?;
+    app.press_key("left")?;
+    app.wait_for_gone("note.txt", std::time::Duration::from_secs(1))?;
+    app.press_key("right")?;
+    app.wait_for("note.txt")?;
+    app.press_key("down")?;
+    app.press_key("space")?;
+    app.wait_for("Review note.txt")?;
+    assert_eq!(tools.0.load(Ordering::Relaxed), 0);
+    Ok(())
+}

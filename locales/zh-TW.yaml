@@ -1591,6 +1591,14 @@ coverage:
   next: "下一頁"
 
 vcs:
+  jump_source: "跳至原始碼"
+  branch_actions: "分支操作"
+  rollback_lines: "回復這些行"
+  diff_lines: "顯示行差異"
+  copy_original: "複製原始文字"
+  confirm_rollback_lines: "回復這些行？"
+  stage_all: "全部暫存"
+  unstage_all: "全部取消暫存"
   toolbar_label: "版本控制"
   enable_hint: "啟用版本控制或管理工作區 Git 存放庫"
   refresh_roots: "重新掃描存放庫"

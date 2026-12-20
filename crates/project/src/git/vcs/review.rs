@@ -142,6 +142,10 @@ impl Repository<'_> {
             Operation::Workflow(flow) => {
                 return self.plan(request, flow, head, branch, revision, changes);
             }
+            Operation::StageGroup { changes: selection } => {
+                self.review_group(selection, &changes, &mut revision)?;
+                format!("{branch} · {}", selection.len())
+            }
             Operation::SaveResolution {
                 path,
                 original,
@@ -397,6 +401,7 @@ impl Repository<'_> {
         }
         let summary = match &request.operation {
             Operation::Workflow(flow) => self.execute_flow(&current, flow, &head)?,
+            Operation::StageGroup { changes } => self.apply_group(changes, &head)?,
             Operation::Stage { path } | Operation::Resolve { path } => {
                 self.git(&["add", "--", path])?
             }

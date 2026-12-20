@@ -20,6 +20,8 @@ pub struct GitLineChange {
     pub start: u32,
     pub removed: u32,
     pub added: u32,
+    /// Replaced or deleted HEAD lines, including their original line endings.
+    pub original: std::sync::Arc<str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +124,12 @@ pub enum Operation {
     },
     Unstage {
         path: String,
+    },
+    /// Host checkbox selection, all from the same side of the index.
+    /// The full status rows pin the original path of any rename as well.
+    #[serde(skip)]
+    StageGroup {
+        changes: Vec<VcsChange>,
     },
     Resolve {
         path: String,
@@ -268,6 +276,7 @@ impl Operation {
             Self::Conflict { .. } => "conflict",
             Self::Stage { .. } => "stage",
             Self::Unstage { .. } => "unstage",
+            Self::StageGroup { .. } => "stageGroup",
             Self::Resolve { .. } => "resolve",
             Self::Commit { .. } => "commit",
             Self::CreateBranch { .. } => "createBranch",
@@ -424,6 +433,7 @@ const LOCAL_READS: &[&str] = &[
     "compare",
 ];
 const LOCAL_WRITES: &[&str] = &[
+    "stageGroup",
     "workflow",
     "track",
     "merge",

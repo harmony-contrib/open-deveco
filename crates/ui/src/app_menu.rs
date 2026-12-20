@@ -160,7 +160,11 @@ fn file(workspace: bool, document: bool) -> Item {
             action("signing.structure", crate::windows::signing::open_structure),
             Item::separator(),
             action_if(document, "menu.save_file", store::save_active_file),
-            action_if(document, "editor.close_tab", store::close_active_tab),
+            action_if(
+                document || (workspace && plugins::vcs::diff_tabs::focused()),
+                "editor.close_tab",
+                store::close_active_tab,
+            ),
             editor_command("editor.reopen_tab"),
             action("menu.back_welcome", store::back_to_welcome),
         ]);
@@ -825,7 +829,12 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 store::cpp::available(),
             ),
             workspace,
-            workspace && store::active_file_index().is_some(),
+            (
+                workspace
+                    && store::active_file_index().is_some()
+                    && !plugins::vcs::diff_tabs::focused(),
+                workspace && plugins::vcs::diff_tabs::focused(),
+            ),
             (
                 store::activity(),
                 store::cancelling(),
@@ -860,7 +869,8 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
         )
     });
     move || {
-        let (_, workspace, document, busy, split, _, _, refactor, git, _, blocked) = context.get();
+        let (_, workspace, (document, _), busy, split, _, _, refactor, git, _, blocked) =
+            context.get();
         untracked(|| {
             // Keep menu titles in place as dialogs open. Edit and native
             // window actions continue to target the focused child.

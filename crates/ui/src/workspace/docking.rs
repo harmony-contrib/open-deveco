@@ -275,10 +275,7 @@ fn main_row(focus: [ElementRef; 6]) -> View {
                                 || !(store::show_left_sidebar() || store::show_right_panel())
                         })
                         .min_size(move || px(width.get().min(260.)))
-                        .child(
-                            when(crate::plugins::vcs::has_detail, crate::plugins::vcs::detail)
-                                .otherwise(editor_pane),
-                        ),
+                        .child(editor_pane()),
                 )
                 .child(side_panel(RightTop, false)),
         )

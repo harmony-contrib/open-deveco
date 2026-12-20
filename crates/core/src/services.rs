@@ -1135,6 +1135,18 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::plugin::vcs::GitEditorInfo> {
         Ok(Default::default())
     }
+    /// Resolve a saved editor change to a precise, repository-generated
+    /// Stage/Unstage request. Overlapping index edits are not actionable.
+    fn git_editor_hunk(
+        &self,
+        _workspace_root: &Path,
+        _relative_path: &str,
+        _buffer: &str,
+        _change: &crate::plugin::vcs::GitLineChange,
+    ) -> CoreResult<Option<crate::plugin::vcs::Operation>> {
+        Ok(None)
+    }
+
     fn git_branch(&self, _workspace_root: &Path) -> CoreResult<Option<String>> {
         Ok(None)
     }

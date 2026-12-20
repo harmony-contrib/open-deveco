@@ -6,7 +6,10 @@ mod history;
 mod merge;
 mod remote;
 pub(crate) use changes::{editor_info, format_changes, lint_changes};
+mod editor_hunk;
+pub(crate) use editor_hunk::editor_hunk;
 mod review;
+mod stage;
 mod workflows;
 pub use workflows::edit_rebase_sequence;
 #[cfg(test)]
@@ -320,7 +323,7 @@ pub(crate) fn execute(workspace: &Path, request: &Request) -> CoreResult<Respons
     if !request.provider.is_empty()
         && matches!(
             request.operation,
-            Operation::Query(_) | Operation::Workflow(_)
+            Operation::Query(_) | Operation::Workflow(_) | Operation::StageGroup { .. }
         )
     {
         return Err(invalid("Native Git operation required"));
