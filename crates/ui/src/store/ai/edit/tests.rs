@@ -59,7 +59,7 @@ fn Harness() -> impl IntoElement {
         .child(crate::editor::editor_pane())
 }
 
-fn harness() -> Result<Headless, String> {
+fn start_editor() -> Result<Headless, String> {
     let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
     config.viewport = nsh_engine::Size::new(px(1050.), px(730.));
     let mut app = Headless::start(config).unwrap();
@@ -69,7 +69,7 @@ fn harness() -> Result<Headless, String> {
 
 #[test]
 fn inline_shortcut_opens_and_escape_restores_editor() -> Result<(), String> {
-    let mut app = harness()?;
+    let mut app = start_editor()?;
     app.press("id:workspace-editor")?;
     app.press_key("mod+i")?;
     app.wait_for("0/8000")?;
@@ -88,7 +88,7 @@ fn inline_shortcut_opens_and_escape_restores_editor() -> Result<(), String> {
 #[test]
 fn cursor_movement_preserves_the_selection_and_accepting_one_hunk_is_undoable() -> Result<(), String>
 {
-    let mut app = harness()?;
+    let mut app = start_editor()?;
     app.press("Review changes")?;
     app.wait_for("id:ai-reject-1")?;
     app.press("id:ai-accept-0")?;
@@ -103,7 +103,7 @@ fn cursor_movement_preserves_the_selection_and_accepting_one_hunk_is_undoable() 
 
 #[test]
 fn accept_all_does_not_partially_apply_a_conflicting_plan() -> Result<(), String> {
-    let mut app = harness()?;
+    let mut app = start_editor()?;
     app.press("Review changes")?;
     app.wait_for("id:ai-accept-1")?;
     app.press("Change last line")?;
@@ -119,7 +119,7 @@ fn accept_all_does_not_partially_apply_a_conflicting_plan() -> Result<(), String
 
 #[test]
 fn an_inline_reply_uses_the_original_caret_even_after_a_move() -> Result<(), String> {
-    let mut app = harness()?;
+    let mut app = start_editor()?;
     app.press("Generate at caret")?;
     app.wait_for("id:ai-accept-0")?;
     app.wait_for("Buffer one|two|three")?;
@@ -129,7 +129,7 @@ fn an_inline_reply_uses_the_original_caret_even_after_a_move() -> Result<(), Str
 
 #[test]
 fn accepting_all_changes_is_one_editor_undo() -> Result<(), String> {
-    let mut app = harness()?;
+    let mut app = start_editor()?;
     app.press("Review changes")?;
     app.wait_for("id:ai-accept-all-0")?;
     app.press("id:ai-accept-all-0")?;

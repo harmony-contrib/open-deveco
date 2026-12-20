@@ -58,7 +58,7 @@ pub(super) fn connect() -> CoreResult<Local> {
     let service =
         crate::store::mcp::service().ok_or(CoreError::NotImplemented("workspace tools"))?;
     let project = state().with_untracked(|s| s.project.clone());
-    service.agent(project, crate::store::mcp::saved(|s| s.hidden.clone()))
+    service.agent(project, crate::store::mcp::hidden_tools())
 }
 
 pub(super) struct Runner {
@@ -253,5 +253,106 @@ pub(super) fn poll() {
     });
     if save {
         history::save();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct Tools(Mutex<Vec<String>>);
+
+    impl AgentSession for Tools {
+        fn tools(&self) -> Vec<McpTool> {
+            vec![]
+        }
+        fn call(&self, _: &str, _: &str, _: &AtomicBool) -> CoreResult<String> {
+            panic!("remote tools must not be forwarded to the workspace")
+        }
+        fn decide(&self, _: u64, _: bool) {
+            panic!("unexpected local consent");
+        }
+        fn stop(&self) {}
+        fn poll(
+            &self,
+            _: &mut dyn FnMut() -> open_deveco_core::mcp::View,
+        ) -> Option<open_deveco_core::mcp::Approval> {
+            None
+        }
+    }
+
+    impl AiProvider for Tools {
+        fn stream(&self, _: &AiRequest, _: &AtomicBool, _: &mut dyn FnMut(&str)) -> CoreResult<()> {
+            panic!("agent must request tool support")
+        }
+        fn agent(
+            &self,
+            _: &AiRequest,
+            _: &AtomicBool,
+            tools: &[McpTool],
+            emit: &mut dyn FnMut(&str),
+            call: &mut dyn FnMut(&str, &str) -> CoreResult<String>,
+        ) -> CoreResult<()> {
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0].name, "mcp_update");
+            assert!(call("update", "{}").is_err());
+            emit(&call("mcp_update", r#"{"path":"a"}"#)?);
+            call("mcp_update", r#"{"path":"b"}"#)?;
+            Ok(())
+        }
+        fn tools(&self, _: &AtomicBool) -> CoreResult<Vec<McpTool>> {
+            Ok(vec![McpTool {
+                name: "update".into(),
+                description: String::new(),
+                input_schema: "{}".into(),
+            }])
+        }
+        fn call_tool(&self, name: &str, args: &str, _: &AtomicBool) -> CoreResult<String> {
+            assert_eq!(name, "update");
+            self.0.lock().unwrap().push(args.into());
+            Ok("updated".into())
+        }
+    }
+
+    #[test]
+    fn remote_permission_cannot_be_reused_for_another_call() {
+        let tools = Arc::new(Tools(Mutex::new(vec![])));
+        let (tx, rx) = mpsc::sync_channel(8);
+        let runner = Runner {
+            provider: tools.clone(),
+            local: Some(tools.clone()),
+            denied: "denied".into(),
+            cancelled: "cancelled".into(),
+            external: true,
+            tx,
+            cancel: Arc::default(),
+        };
+        let worker = std::thread::spawn(move || runner.run(&AiRequest::default(), true));
+        let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let ask = || {
+            assert!(matches!(next(),Event::Start(name) if name=="mcp_update"));
+            let Event::Ask(item) = next() else {
+                panic!("missing approval")
+            };
+            let Permit::External(reply) = item.permit else {
+                panic!("wrong authority")
+            };
+            (item.id, item.details, reply)
+        };
+        let (first, details, allow) = ask();
+        assert_eq!(details, r#"{"path":"a"}"#);
+        assert!(tools.0.lock().unwrap().is_empty());
+        allow.send(true).unwrap();
+        assert!(matches!(next(), Event::Finish(true)));
+        assert!(matches!(next(),Event::Text(result) if result=="updated"));
+        let (second, details, deny) = ask();
+        assert_ne!(first, second);
+        assert_eq!(details, r#"{"path":"b"}"#);
+        assert!(allow.send(true).is_err());
+        deny.send(false).unwrap();
+        assert!(matches!(next(), Event::Finish(false)));
+        assert!(worker.join().unwrap().is_err());
+        assert_eq!(*tools.0.lock().unwrap(), [r#"{"path":"a"}"#]);
     }
 }

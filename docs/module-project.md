@@ -271,3 +271,7 @@ registry = "https://packages.example.org/ohpm/"
 ```
 
 `permissions`、`compatibility`、`api` 和 `registry` 可以省略。未指定仓库时使用 OHPM 默认来源。自定义仓库使用无凭据的 HTTPS 地址，回环测试服务也支持 `http://127.0.0.1`。安装前核对包的实际来源，确认后将其追加到工程根目录 `.ohpmrc` 的 `registry` 列表。已有顺序、作用域、注释和其他配置会保留。
+
+## 助手对话
+
+[会话存储](../crates/project/src/db/chats.rs)使用工程根路径和会话 ID 隔离本地问答。较旧的异步保存不会覆盖更新版本。模型连接、凭据和工具授权由[助手服务](module-ai.md)单独管理。

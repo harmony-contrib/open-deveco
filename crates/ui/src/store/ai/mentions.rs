@@ -309,4 +309,85 @@ mod tests {
         assert_eq!(command("/arkui"), Some((Task::Component, "")));
         assert_eq!(command("/testing"), None);
     }
+
+    struct Files;
+    impl open_deveco_core::mcp::AgentSession for Files {
+        fn tools(&self) -> Vec<open_deveco_core::ai::McpTool> {
+            vec![]
+        }
+        fn call(
+            &self,
+            name: &str,
+            arguments: &str,
+            cancel: &AtomicBool,
+        ) -> open_deveco_core::CoreResult<String> {
+            assert!(!cancel.load(Ordering::Acquire));
+            let args: serde_json::Value = serde_json::from_str(arguments).unwrap();
+            match name {
+                "read_file" => {
+                    assert_eq!(args["path"], "entry/main.ets");
+                    Ok("build() {}".into())
+                }
+                "list_directory_tree" => {
+                    assert_eq!(args["path"], "entry");
+                    Ok("main.ets".into())
+                }
+                other => panic!("unexpected tool {other}"),
+            }
+        }
+        fn poll(
+            &self,
+            _: &mut dyn FnMut() -> open_deveco_core::mcp::View,
+        ) -> Option<open_deveco_core::mcp::Approval> {
+            None
+        }
+        fn decide(&self, _: u64, _: bool) {
+            panic!("unexpected permission request")
+        }
+        fn stop(&self) {}
+    }
+
+    #[test]
+    fn explicit_context_is_ordered_atomic_bounded_and_cancellable() {
+        let services = crate::services::default_services();
+        let local: agent::Local = Arc::new(Files);
+        let cancel = AtomicBool::new(false);
+        let items = vec![
+            Item {
+                title: "@folder entry".into(),
+                source: Source::Folder("entry".into()),
+            },
+            Item {
+                title: "@file entry/main.ets".into(),
+                source: Source::File("entry/main.ets".into()),
+            },
+            Item {
+                title: "@problems".into(),
+                source: Source::Text("missing symbol".into()),
+            },
+        ];
+        let mut req = AiRequest::default();
+        req.context.tool_result = "prior".into();
+        let attach = |req: &mut AiRequest| {
+            resolve(
+                req,
+                items.clone(),
+                Some(&local),
+                &services,
+                &cancel,
+                "limit",
+                "absent",
+            )
+        };
+        req.context.code = "a".repeat(MAX_BYTES - 45);
+        assert_eq!(attach(&mut req).unwrap_err(), "limit");
+        assert_eq!(req.context.tool_result, "prior");
+        req.context.code.clear();
+        attach(&mut req).unwrap();
+        let result = "prior\n@folder entry\nmain.ets\n\n@file entry/main.ets\nbuild() {}\n\n@problems\nmissing symbol\n";
+        assert_eq!(req.context.tool_result, result);
+        cancel.store(true, Ordering::Release);
+        assert_eq!(attach(&mut req).unwrap_err(), "absent");
+        assert_eq!(req.context.tool_result, result);
+    }
 }

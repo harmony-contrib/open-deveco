@@ -4,6 +4,7 @@ mod history;
 mod mentions;
 mod settings;
 use super::console::{at_end, copy, selection::Selection};
+use crate::controls::button;
 use crate::{
     controls::{
         icon_button, icon_menu_action, icon_menu_check_action, inline_input, lucide_icon,
@@ -17,7 +18,7 @@ use crate::{
         ai::{self, Context, Page, Turn, chat},
     },
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::{
     element::{ScrollEvent, list},
     prelude::*,
@@ -737,6 +738,38 @@ mod tests {
         );
         ui.press("Back to chat")?;
         ui.wait_for("Work with AI Assistant")?;
+        Ok(())
+    }
+
+    #[test]
+    fn chat_picker_keeps_the_question_and_allows_removing_context() -> Result<(), String> {
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<AssistantHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(520.), px(820.));
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let field = "id:assistant-prompt";
+        ui.wait_for(field)?;
+        ui.type_text(field, "Explain @prob")?;
+        ui.wait_for("id:assistant-choices")?;
+        ui.press_key("tab")?;
+        ui.wait_for("@problems")?;
+        assert_eq!(ui.screen().input_text(field)?, Some("Explain "));
+        ui.press("@problems")?;
+        ui.wait_for_gone("@problems", std::time::Duration::from_secs(1))?;
+        ui.type_text(field, "@file")?;
+        ui.wait_for("id:assistant-choices")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:assistant-choices", std::time::Duration::from_secs(1))?;
+        assert!(
+            ui.screen()
+                .input_text(field)?
+                .is_some_and(|t| t.ends_with("@file"))
+        );
+        ui.clear(field)?;
+        ui.type_text(field, "/ex")?;
+        ui.press("/explain")?;
+        assert_eq!(ui.screen().input_text(field)?, Some(""));
         Ok(())
     }
 }

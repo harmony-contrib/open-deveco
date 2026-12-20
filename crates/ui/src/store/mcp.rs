@@ -55,6 +55,10 @@ pub(crate) fn changed() -> bool {
                 .is_some_and(|p| p != &s.mcp.settings.port.to_string())
     })
 }
+pub(crate) fn hidden_tools() -> std::collections::BTreeSet<String> {
+    state().with_untracked(|s| s.mcp.settings.hidden.clone())
+}
+
 pub(crate) fn draft<T>(get: impl FnOnce(&Settings) -> T) -> T {
     state().with(|s| get(s.mcp.draft.as_ref().unwrap_or(&s.mcp.settings)))
 }
