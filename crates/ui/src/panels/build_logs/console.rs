@@ -58,7 +58,10 @@ fn detail(m: Model, lines: Vec<SharedString>) -> Vec<SharedString> {
 
 fn tone(line: &str) -> Tone {
     let lower = line.to_ascii_lowercase();
-    if lower.contains("error") || lower.contains("failed") {
+    // Successful libtest summaries also contain the words "0 failed".
+    if lower.trim_start().starts_with("test result: ok.") {
+        Tone::Success
+    } else if lower.contains("error") || lower.contains("failed") {
         Tone::Error
     } else if lower.contains("warn") {
         Tone::Warning
@@ -175,4 +178,23 @@ pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
                         ),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rust_test_summaries_follow_the_result_before_the_counts() {
+        for passed in [0, 2] {
+            assert_eq!(
+                tone(&format!(
+                    "test result: ok. {passed} passed; 0 failed; 0 ignored"
+                )),
+                Tone::Success
+            );
+        }
+        assert_eq!(tone("test result: FAILED. 1 passed; 1 failed"), Tone::Error);
+        assert_eq!(tone("error: test failed, to rerun pass --lib"), Tone::Error);
+    }
 }
