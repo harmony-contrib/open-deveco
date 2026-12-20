@@ -167,6 +167,13 @@ pub(crate) fn locked(split: bool) -> bool {
         })
     })
 }
+pub(crate) fn immutable() -> bool {
+    state().with(|s| {
+        file(s, false).is_some_and(|file| {
+            !is_text(&file.full_path) || super::tree_view::readonly(s, &file.full_path)
+        })
+    })
+}
 pub(crate) fn toggle_lock() {
     edit(|o| o.locked = !o.locked);
 }

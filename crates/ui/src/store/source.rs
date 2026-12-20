@@ -65,6 +65,16 @@ fn editable_script(path: &Path) -> bool {
     script(path) && state().with(|s| !tree_view::readonly(s, path))
 }
 
+pub(super) fn blocked(s: &IdeState, path: &Path) -> bool {
+    tree_view::readonly(s, path)
+        || path.iter().any(|part| {
+            part == ".."
+                || part
+                    .to_str()
+                    .is_some_and(|p| p.eq_ignore_ascii_case(".git"))
+        })
+}
+
 // Check every path before a batch can change the first document. A relative
 // traversal could otherwise disguise a dependency under a writable prefix.
 pub(super) fn check_writable<'a>(
@@ -72,14 +82,7 @@ pub(super) fn check_writable<'a>(
     paths: impl IntoIterator<Item = &'a Path>,
 ) -> Result<(), String> {
     for path in paths {
-        if tree_view::readonly(s, path)
-            || path.iter().any(|part| {
-                part == ".."
-                    || part
-                        .to_str()
-                        .is_some_and(|p| p.eq_ignore_ascii_case(".git"))
-            })
-        {
+        if blocked(s, path) {
             return Err(format!(
                 "{} · {}",
                 nsh_core::t!("plugins.editor_readonly"),

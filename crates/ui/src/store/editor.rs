@@ -1053,10 +1053,12 @@ pub fn commit_rename_tab() {
         }
         for node in &mut s.tree_nodes {
             if node.file_index == Some(idx) {
+                let old_id = node.id.clone();
                 node.id = node.id.rsplit_once('/').map_or_else(
                     || new_name.clone().into(),
                     |(prefix, _)| format!("{prefix}/{new_name}").into(),
                 );
+                super::tree_ops::renamed(&old_id, &node.id);
                 node.name = new_name.clone().into();
                 node.language = (new_lang != LanguageId::PlainText).then_some(new_lang);
             }

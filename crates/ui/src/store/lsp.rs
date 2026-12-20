@@ -1573,7 +1573,6 @@ impl PluginUndo {
     /// Stage every replacement from the immutable pre-edit snapshot. Reject
     /// a stale input even if the provider chose not to edit that input.
     fn prepare(s: &IdeState, edit: &WorkspaceEdit, catalog: &Catalog) -> Result<Self, String> {
-        super::source::check_writable(s, edit.file_edits.iter().map(|f| f.file.as_path()))?;
         let stale = "plugin edit no longer matches the open buffers";
         let snapshot = edit.snapshot.as_ref().ok_or(stale)?;
         if s.screen != AppScreen::Workspace || snapshot.root.as_ref() != Some(&s.project.root) {
@@ -1615,6 +1614,9 @@ impl PluginUndo {
         let mut changes = Vec::new();
         for item in &edit.file_edits {
             let (index, before, was_dirty, was_open) = opened.remove(&item.file).ok_or(stale)?;
+            if super::source::blocked(s, &item.file) {
+                return Err("plugin edit targets a read-only path".into());
+            }
             let after =
                 TextEdit::apply_all(before.as_str(), &item.edits).map_err(|e| e.to_string())?;
             if after != before.as_str() {

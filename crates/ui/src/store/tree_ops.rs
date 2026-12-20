@@ -37,6 +37,24 @@ pub(crate) fn follow(id: &SharedString) {
         select(id, false, false);
     }
 }
+pub(super) fn renamed(old: &SharedString, new: &SharedString) {
+    model().update(|s| {
+        for id in &mut s.chosen {
+            if id == old {
+                *id = new.clone();
+            }
+        }
+        if s.anchor.as_ref() == Some(old) {
+            s.anchor = Some(new.clone());
+        }
+        if s.clipboard
+            .as_ref()
+            .is_some_and(|batch| &batch.source == old)
+        {
+            s.clipboard = None;
+        }
+    });
+}
 pub(crate) fn reset_selection() {
     model().update(|s| {
         s.chosen.clear();
@@ -478,6 +496,11 @@ mod tests {
         seed_sample_workspace_tree();
         let entry = SharedString::from("entry");
         let index = SharedString::from("entry/src/Index.ets");
+        let next = SharedString::from("entry/src/Another.ets");
+        select(&index, false, false);
+        renamed(&index, &next);
+        assert!(selected(&next, Some(0)));
+        assert!(!selected(&index, Some(0)));
         let root = current_project_root();
         select(&entry, false, false);
         select(&index, false, true);
