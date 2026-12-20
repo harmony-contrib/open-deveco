@@ -2338,6 +2338,7 @@ ai:
   key_session: "系統憑證庫無法使用，金鑰僅在本次工作階段保留。"
   key_unavailable: "無法從系統憑證庫讀取金鑰。請解鎖憑證庫或重新輸入金鑰。"
   key_cleanup: "請在系統憑證庫中手動移除未能刪除的舊金鑰。"
+  mcp_stdio: "標準輸入輸出 (stdio)"
   mcp_off: "關閉"
   mcp_header: "驗證請求標頭名稱（選填）"
   mcp_header_hint: "留空使用 Bearer 驗證。自訂標頭會原樣傳送下方金鑰。"

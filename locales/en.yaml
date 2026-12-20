@@ -2338,6 +2338,7 @@ ai:
   key_session: "System credential storage is unavailable. The key is kept for this session only."
   key_unavailable: "Cannot read the saved key. Unlock the system credential store or enter the key again."
   key_cleanup: "The previous key could not be removed. Delete it in the system credential store."
+  mcp_stdio: "Standard I/O (stdio)"
   mcp_off: "Off"
   mcp_header: "Authentication header name (optional)"
   mcp_header_hint: "Leave blank for Bearer authentication. A custom header sends the key exactly as entered."

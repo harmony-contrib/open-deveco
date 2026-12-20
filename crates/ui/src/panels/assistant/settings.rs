@@ -191,7 +191,7 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                                 move || transport.set(Transport::Http),
                             ))
                             .child(scope_chip(
-                                "stdio",
+                                tr("ai.mcp_stdio"),
                                 move || transport.get() == Transport::Stdio,
                                 move || {
                                     transport.set(Transport::Stdio);
@@ -480,7 +480,7 @@ mod tests {
         );
         ui.press("HTTP")?;
         ui.wait_for("id:ai.mcp_key")?;
-        ui.press("stdio")?;
+        ui.press("Standard I/O (stdio)")?;
         ui.wait_for("id:ai.mcp_command")?;
         ui.wait_for_gone("id:ai.mcp_key", std::time::Duration::from_secs(1))?;
         assert_eq!(ui.screen().input_text("id:ai.mcp_args")?, Some("[]"));

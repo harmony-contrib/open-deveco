@@ -21,6 +21,9 @@ fn Harness() -> impl IntoElement {
         .child(text(|| {
             format!("Buffer {}", store::active_content().replace('\n', "|"))
         }))
+        .child(secondary_button("Focus editor", || {
+            editor().focus();
+        }))
         .child(secondary_button("Review changes", || {
             let api = editor();
             api.set_selections(vec![EditorSelection::new(
@@ -70,7 +73,7 @@ fn start_editor() -> Result<Headless, String> {
 #[test]
 fn inline_shortcut_opens_and_escape_restores_editor() -> Result<(), String> {
     let mut app = start_editor()?;
-    app.press("id:workspace-editor")?;
+    app.press("Focus editor")?;
     app.press_key("mod+i")?;
     app.wait_for("0/8000")?;
     assert!(!app.screen().enabled("id:ai-submit")?);

@@ -2338,6 +2338,7 @@ ai:
   key_session: "系统凭据库不可用，密钥仅在本次会话中保留。"
   key_unavailable: "无法从系统凭据库读取密钥。请解锁凭据库或重新输入密钥。"
   key_cleanup: "请在系统凭据库中手动移除未能删除的旧密钥。"
+  mcp_stdio: "标准输入输出 (stdio)"
   mcp_off: "关闭"
   mcp_header: "认证请求头名称（可选）"
   mcp_header_hint: "留空使用 Bearer 认证。自定义请求头会原样发送下方密钥。"
