@@ -150,19 +150,12 @@ fn toolbar(console: Signal<bool>) -> impl IntoElement {
                     paused,
                     store::debug_step_out,
                 ))
-                .child(
-                    icon_button(
-                        Lucide::Crosshair,
-                        tr("debugger.cursor"),
-                        || false,
-                        || {
-                            if paused() {
-                                store::run_to_cursor()
-                            }
-                        },
-                    )
-                    .disabled(|| !paused()),
-                )
+                .child(command(
+                    Lucide::Crosshair,
+                    "debugger.cursor",
+                    paused,
+                    store::run_to_cursor,
+                ))
                 .child(when(
                     || store::read_debug(|s| s.capabilities.restart_frame).unwrap_or(false),
                     || {
@@ -176,12 +169,22 @@ fn toolbar(console: Signal<bool>) -> impl IntoElement {
                 ))
                 .child(when(store::can_jump, || {
                     command(
-                        Lucide::ArrowDownToLine,
+                        Lucide::ArrowUpRight,
                         "debugger.goto",
                         store::can_jump,
                         store::jump_to_cursor,
                     )
                 }))
+                .child(
+                    crate::controls::command_button(
+                        Lucide::Calculator,
+                        "debugger.evaluate",
+                        crate::windows::evaluate::is_open,
+                        crate::windows::evaluate::open,
+                    )
+                    .test_id("debugger.evaluate")
+                    .disabled(|| !paused()),
+                )
                 .child(
                     crate::controls::command_button(
                         Lucide::CircleDot,
@@ -378,7 +381,35 @@ fn frames() -> impl IntoElement {
         )
         .child(scroll().flex_1().min_h(px(0.)).child(dynamic(move || {
             let (selected, frames) = stack.get();
-            let mut list = view().w_full().p_1().flex_col();
+            let nav_frames = frames.clone();
+            let mut list =
+                view()
+                    .w_full()
+                    .p_1()
+                    .flex_col()
+                    .on_key_down(move |e: &nsh_core::KeyEvent| {
+                        if nav_frames.is_empty() {
+                            return;
+                        }
+                        let delta = match e.key.as_ref() {
+                            "ArrowDown" => 1isize,
+                            "ArrowUp" => -1isize,
+                            _ => return,
+                        };
+                        let current = selected
+                            .and_then(|id| nav_frames.iter().position(|f| f.id == id))
+                            .unwrap_or(0) as isize;
+                        let next =
+                            (current + delta).clamp(0, nav_frames.len() as isize - 1) as usize;
+                        let f = &nav_frames[next];
+                        if f.origin == open_deveco_core::FrameOrigin::Async {
+                            if let Some(path) = f.file.clone() {
+                                store::open_diagnostic_location(path, f.line, f.column);
+                            }
+                        } else {
+                            store::debug_select_frame(f.id, f.file.clone(), f.line, f.column);
+                        }
+                    });
             for f in frames {
                 use open_deveco_core::FrameOrigin;
                 let engine = match f.origin {
@@ -453,7 +484,60 @@ fn disclosure(open: Signal<bool>, toggle: impl Fn() + 'static) -> impl IntoEleme
         ))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowKind {
+    Watch,
+    Variable,
+    Eval,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditAction {
+    WatchExpression,
+    VariableValue,
+    ToggleExpand,
+}
+
+fn double_click_action(kind: RowKind, writable_value: bool) -> EditAction {
+    match kind {
+        RowKind::Watch => EditAction::WatchExpression,
+        RowKind::Variable if writable_value => EditAction::VariableValue,
+        RowKind::Variable | RowKind::Eval => EditAction::ToggleExpand,
+    }
+}
+
+pub(crate) fn filter_variables(vars: &[DebugVariable], query: &str) -> Vec<DebugVariable> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return vars.to_vec();
+    }
+    vars.iter()
+        .filter(|v| {
+            v.name.to_ascii_lowercase().contains(&q)
+                || v.value.to_ascii_lowercase().contains(&q)
+                || v.var_type
+                    .as_deref()
+                    .is_some_and(|t| t.to_ascii_lowercase().contains(&q))
+        })
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn variable_tree_row(var: DebugVariable, revision: u64, depth: usize) -> AnyElement {
+    variable(var, 0, revision, depth, RowKind::Eval)
+}
+
 fn children(parent: i64, revision: u64, depth: usize) -> AnyElement {
+    children_filtered(parent, revision, depth, String::new(), RowKind::Variable)
+}
+
+fn children_filtered(
+    parent: i64,
+    revision: u64,
+    depth: usize,
+    filter: String,
+    kind: RowKind,
+) -> AnyElement {
     let data = computed(move || {
         store::read_debug(|s| {
             if s.revision == revision {
@@ -467,8 +551,13 @@ fn children(parent: i64, revision: u64, depth: usize) -> AnyElement {
     dynamic(move || {
         let mut list = view().w_full().flex_col();
         if let Some(vars) = data.get() {
-            for var in vars {
-                list = list.child(variable(var, parent, revision, depth));
+            let shown = if depth == 1 && !filter.trim().is_empty() {
+                filter_variables(&vars, &filter)
+            } else {
+                vars
+            };
+            for var in shown {
+                list = list.child(variable(var, parent, revision, depth, kind));
             }
         }
         list
@@ -476,10 +565,19 @@ fn children(parent: i64, revision: u64, depth: usize) -> AnyElement {
     .into_element()
 }
 
-fn variable(var: DebugVariable, parent: i64, revision: u64, depth: usize) -> AnyElement {
+fn variable(
+    var: DebugVariable,
+    parent: i64,
+    revision: u64,
+    depth: usize,
+    kind: RowKind,
+) -> AnyElement {
     let open = signal(false);
     let editing = signal(false);
-    let writable = parent > 0 && !store::read_debug(|s| s.offline).unwrap_or_default();
+    let offline = store::read_debug(|s| s.offline).unwrap_or_default();
+    let writable_value = kind == RowKind::Variable && parent > 0 && !offline;
+    let editable_watch = kind == RowKind::Watch;
+    let action_on_dblclick = double_click_action(kind, writable_value);
     let name = var.name.clone();
     let key = name.clone();
     let previous = Cell::new(None::<Instant>);
@@ -493,11 +591,29 @@ fn variable(var: DebugVariable, parent: i64, revision: u64, depth: usize) -> Any
         }
         open.set(!open.get_untracked());
     };
+    let child_kind = match kind {
+        RowKind::Eval => RowKind::Eval,
+        RowKind::Watch | RowKind::Variable => RowKind::Variable,
+    };
     let mut line = row()
         .w_full()
         .pl(px(6. + 14. * depth as f32))
         .h(px(23.))
-        .hover(|v| v.bg(|| theme().accent));
+        .hover(|v| v.bg(|| theme().accent))
+        .on_key_down(move |e: &nsh_core::KeyEvent| match e.key.as_ref() {
+            "ArrowRight" if child > 0 && !open.get_untracked() => {
+                store::expand_variables(child, revision);
+                open.set(true);
+            }
+            "ArrowLeft" if child > 0 && open.get_untracked() => {
+                open.set(false);
+            }
+            "Enter" if editable_watch || writable_value => {
+                editing.set(true);
+            }
+            "Enter" if child > 0 => toggle(),
+            _ => {}
+        });
     if child > 0 {
         line = line.child(disclosure(open, toggle));
     } else {
@@ -515,15 +631,19 @@ fn variable(var: DebugVariable, parent: i64, revision: u64, depth: usize) -> Any
         .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
         .on_press(move || {
             let now = Instant::now();
-            if writable
-                && previous
-                    .replace(Some(now))
-                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(450))
-            {
+            let is_double = previous
+                .replace(Some(now))
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(450));
+            if is_double {
                 previous.set(None);
-                editing.set(true);
-            } else if parent == 0 {
-                toggle()
+                match action_on_dblclick {
+                    EditAction::WatchExpression | EditAction::VariableValue => {
+                        editing.set(true);
+                    }
+                    EditAction::ToggleExpand => toggle(),
+                }
+            } else if child > 0 {
+                toggle();
             }
         })
         .child(
@@ -549,28 +669,42 @@ fn variable(var: DebugVariable, parent: i64, revision: u64, depth: usize) -> Any
     })
     .into_element();
     let mut menu = vec![copy];
+    if kind != RowKind::Watch {
+        let watch_expr = name.clone();
+        menu.insert(
+            0,
+            menu_action(tr("debugger.add_watch"), move || {
+                store::add_watch(watch_expr.clone())
+            })
+            .into_element(),
+        );
+    }
     inspect::memory_item(&mut menu, &var, revision);
-    if writable {
+    if writable_value {
         let mut items =
             vec![menu_action(tr("debugger.set_value"), move || editing.set(true)).into_element()];
         items.extend(menu);
         inspect::watch_items(&mut items, &name, parent, revision);
         line = line.child(with_context_menu(display, items));
-    } else if parent > 0 {
-        line = line.child(with_context_menu(display, menu));
-    } else {
+    } else if editable_watch {
+        let mut items =
+            vec![menu_action(tr("debugger.edit_watch"), move || editing.set(true)).into_element()];
+        items.extend(menu);
+        let remove_name = name.clone();
         line = line
-            .child(with_context_menu(display, menu))
+            .child(with_context_menu(display, items))
             .child(icon_button(
                 Lucide::Minus,
                 tr("debugger.remove"),
                 || false,
                 move || {
                     let mut items = store::watches();
-                    items.retain(|v| v != &name);
+                    items.retain(|v| v != &remove_name);
                     store::update_watches(items)
                 },
             ));
+    } else {
+        line = line.child(with_context_menu(display, menu));
     }
     view()
         .flex_col()
@@ -580,12 +714,20 @@ fn variable(var: DebugVariable, parent: i64, revision: u64, depth: usize) -> Any
             move || editing.get(),
             move || {
                 let key = key.clone();
-                let original = var.value.clone();
+                let original = if editable_watch {
+                    var.name.clone()
+                } else {
+                    var.value.clone()
+                };
                 let input = signal(original);
                 let commit = move || {
                     let value = input.get_untracked();
-                    if !value.is_empty() {
-                        store::set_variable(parent, revision, key.clone(), value);
+                    if !value.trim().is_empty() {
+                        if editable_watch {
+                            store::rename_watch(&key, value);
+                        } else {
+                            store::set_variable(parent, revision, key.clone(), value);
+                        }
                         editing.set(false);
                     }
                 };
@@ -597,6 +739,11 @@ fn variable(var: DebugVariable, parent: i64, revision: u64, depth: usize) -> Any
                             .flex_1()
                             .min_w(px(0.))
                             .auto_focus(true)
+                            .test_id(if editable_watch {
+                                "debugger.watch_edit_input"
+                            } else {
+                                "debugger.variable_edit_input"
+                            })
                             .value(move || input.get())
                             .on_change(move |v: &str| input.set(v.into()))
                             .on_submit(move |_: &str| submit()),
@@ -617,12 +764,13 @@ fn variable(var: DebugVariable, parent: i64, revision: u64, depth: usize) -> Any
         ))
         .child(when(
             move || open.get(),
-            move || children(child, revision, depth + 1),
+            move || children_filtered(child, revision, depth + 1, String::new(), child_kind),
         ))
         .into_element()
 }
 
 fn variables() -> impl IntoElement {
+    let filter = signal(String::new());
     let scopes =
         computed(|| store::read_debug(|s| (s.revision, s.scopes.clone())).unwrap_or_default());
     pane()
@@ -634,7 +782,29 @@ fn variables() -> impl IntoElement {
                     .child(option("debugger.parameters", |d| &mut d.parameter_types))
                     .child(option("debugger.modules", |d| &mut d.module_name))
                     .child(option("debugger.sources", |d| &mut d.source_name))
-                    .child(option("debugger.mute", |d| &mut d.mute)),
+                    .child(option("debugger.mute", |d| &mut d.mute))
+                    .child(menu_action(
+                        || -> SharedString {
+                            let check = if store::editor_pref(|p| p.inline_debug_values) {
+                                "✓ "
+                            } else {
+                                "   "
+                            };
+                            format!("{check}{}", nsh_core::t!("debugger.inline_values")).into()
+                        },
+                        store::toggle_inline_debug_values,
+                    )),
+            ),
+        )
+        .child(
+            row().px_2().child(
+                text_field()
+                    .min_w(px(0.))
+                    .flex_1()
+                    .test_id("debugger.variables_filter")
+                    .placeholder(tr_string("debugger.filter_variables"))
+                    .value(move || filter.get())
+                    .on_change(move |v: &str| filter.set(v.into())),
             ),
         )
         .child(when(
@@ -643,11 +813,13 @@ fn variables() -> impl IntoElement {
         ))
         .child(scroll().flex_1().min_h(px(0.)).child(dynamic(move || {
             let (revision, scopes) = scopes.get();
+            let query = filter.get();
             let mut list = view().w_full().flex_col().px_1();
             for scope in scopes {
                 let parent = scope.variables_reference;
                 let open = signal(!scope.expensive);
                 let toggle = move || open.set(!open.get_untracked());
+                let scope_filter = query.clone();
                 list = list
                     .child(
                         row()
@@ -672,7 +844,15 @@ fn variables() -> impl IntoElement {
                     )
                     .child(when(
                         move || open.get(),
-                        move || children(parent, revision, 1),
+                        move || {
+                            children_filtered(
+                                parent,
+                                revision,
+                                1,
+                                scope_filter.clone(),
+                                RowKind::Variable,
+                            )
+                        },
                     ));
             }
             list
@@ -732,7 +912,7 @@ fn watches() -> impl IntoElement {
                         var_type: None,
                         variables_reference: 0,
                     });
-                list = list.child(variable(v, 0, revision, 0));
+                list = list.child(variable(v, 0, revision, 0, RowKind::Watch));
             }
             list
         })))
@@ -829,5 +1009,92 @@ mod display_tests {
             frame_label(&frame, Display::default()),
             "read(int)  main.cpp:12"
         );
+    }
+
+    #[test]
+    fn watch_editing_and_variable_filtering_follow_row_kind() {
+        assert_eq!(
+            double_click_action(RowKind::Watch, false),
+            EditAction::WatchExpression
+        );
+        assert_eq!(
+            double_click_action(RowKind::Variable, true),
+            EditAction::VariableValue
+        );
+        assert_eq!(
+            double_click_action(RowKind::Variable, false),
+            EditAction::ToggleExpand
+        );
+        assert_eq!(
+            double_click_action(RowKind::Eval, true),
+            EditAction::ToggleExpand
+        );
+        let vars = vec![
+            DebugVariable {
+                memory_reference: None,
+                name: "count".into(),
+                value: "42".into(),
+                var_type: Some("number".into()),
+                variables_reference: 0,
+            },
+            DebugVariable {
+                memory_reference: None,
+                name: "user".into(),
+                value: "Alice".into(),
+                var_type: Some("string".into()),
+                variables_reference: 0,
+            },
+        ];
+        assert_eq!(filter_variables(&vars, "COU").len(), 1);
+        assert_eq!(filter_variables(&vars, "str")[0].name, "user");
+        assert_eq!(filter_variables(&vars, "").len(), 2);
+    }
+
+    #[test]
+    fn inline_debug_values_match_identifiers_and_respect_mute_and_hex() {
+        let source = "// count ignored\nconst count = 42;\nconst label = obj.count;\n";
+        let vars = vec![
+            DebugVariable {
+                memory_reference: None,
+                name: "count".into(),
+                value: "42".into(),
+                var_type: Some("int".into()),
+                variables_reference: 0,
+            },
+            DebugVariable {
+                memory_reference: None,
+                name: "this".into(),
+                value: "Page".into(),
+                var_type: None,
+                variables_reference: 1,
+            },
+        ];
+        let items =
+            store::compute_inline_debug_values(source, Some(2), &vars, Display::default(), None);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].line0, 1);
+        assert_eq!(items[0].label, "count: 42");
+        let hex = store::compute_inline_debug_values(
+            source,
+            Some(2),
+            &vars,
+            Display {
+                hex: true,
+                ..Default::default()
+            },
+            None,
+        );
+        assert_eq!(hex[0].label, "count: 0x2a");
+        let muted = store::compute_inline_debug_values(
+            source,
+            Some(2),
+            &vars,
+            Display {
+                mute: true,
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(muted.is_empty());
     }
 }

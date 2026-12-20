@@ -26,6 +26,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "prefs.wrap",
             "prefs.format",
             "prefs.hints",
+            "prefs.inline_debug_values",
         ],
         Font => &[
             "prefs.family",
@@ -188,6 +189,12 @@ fn editor(query: Signal<String>) -> View {
             "prefs.hints",
             |p| p.inlay_hints,
             |p, v| p.inlay_hints = v,
+        ))
+        .child(check(
+            query,
+            "prefs.inline_debug_values",
+            |p| p.inline_debug_values,
+            |p, v| p.inline_debug_values = v,
         ))
         .child(editor_ecosystem_section())
 }

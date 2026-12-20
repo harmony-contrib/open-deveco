@@ -16,7 +16,7 @@ use nsh_core::prelude::*;
 use open_deveco_core::{CompletionKind, DiagnosticSeverity, MediaKind, TextPosition, TextRange};
 
 use crate::controls::{hint_tooltip, lucide_icon, with_context_menu};
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
 use crate::plugins::{self, EditorTarget, Target};
 use crate::store::{self, SplitDirection};
@@ -555,6 +555,172 @@ fn hint_labels(split: bool) -> impl Iterator<Item = EditorDecoration> {
     })
 }
 
+fn inline_debug_labels() -> Vec<EditorDecoration> {
+    store::active_inline_debug_values()
+        .into_iter()
+        .map(|entry| {
+            let pos = EditorPosition::new(entry.line0, entry.col_utf16);
+            let mut d = EditorDecoration::default();
+            d.range = EditorRange::new(pos, pos);
+            d.label = Some(format!("  // {}", entry.label).into());
+            d.label_class = Some(
+                "text-amber-600 dark:text-amber-400/90 italic text-xs pl-2 select-none".into(),
+            );
+            d
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GutterBpAction {
+    TogglePresence,
+    ToggleEnabled,
+}
+
+pub(crate) fn gutter_breakpoint_action(has_breakpoint: bool, shift: bool) -> GutterBpAction {
+    if has_breakpoint && shift {
+        GutterBpAction::ToggleEnabled
+    } else {
+        GutterBpAction::TogglePresence
+    }
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct ConditionDraft {
+    point: open_deveco_core::SourceBreakpoint,
+    x: f32,
+    y: f32,
+}
+
+fn condition_popover(slot: Signal<Option<ConditionDraft>>) -> impl IntoElement {
+    use crate::controls::{primary_button, secondary_button, text_field};
+    overlay()
+        .anchor_point(move || {
+            slot.with(|d| {
+                d.as_ref()
+                    .map(|c| Point::new(px(c.x), px(c.y)))
+                    .unwrap_or_default()
+            })
+        })
+        .placement(Placement::Bottom)
+        .align(Align::Start)
+        .offset(px(6.))
+        .margin(px(8.))
+        .child(dynamic(move || {
+            let Some(draft) = slot.get() else {
+                return view().into_element();
+            };
+            let cond = signal(draft.point.condition.clone().unwrap_or_default());
+            let hits = signal(draft.point.hit_condition.clone().unwrap_or_default());
+            let log = signal(draft.point.log_message.clone().unwrap_or_default());
+            let point = draft.point.clone();
+            let save = move || {
+                let hit_raw = hits.get_untracked();
+                let hit_trimmed = hit_raw.trim();
+                if !hit_trimmed.is_empty() && !hit_trimmed.parse::<u64>().is_ok_and(|n| n > 0) {
+                    return;
+                }
+                let mut updated = point.clone();
+                let c = cond.get_untracked();
+                updated.condition = (!c.trim().is_empty()).then(|| c.trim().to_owned());
+                updated.hit_condition = (!hit_trimmed.is_empty()).then(|| hit_trimmed.to_owned());
+                let l = log.get_untracked();
+                updated.log_message = (!l.trim().is_empty()).then(|| l.trim().to_owned());
+                store::update_single_breakpoint(updated);
+                slot.set(None);
+            };
+            let submit = save.clone();
+            let file_label = draft
+                .point
+                .file
+                .file_name()
+                .map(|n| format!("{}:{}", n.to_string_lossy(), draft.point.line))
+                .unwrap_or_else(|| format!(":{}", draft.point.line));
+            view()
+                .test_id("breakpoint-condition-popover")
+                .w(px(300.))
+                .p_2p5()
+                .flex_col()
+                .gap_2()
+                .rounded(move || theme().radius)
+                .bg(move || theme().popover)
+                .border_1()
+                .border_color(move || theme().border)
+                .shadow_lg()
+                .on_key_down(move |e: &nsh_core::KeyEvent| {
+                    if e.key.as_ref() == "Escape" {
+                        slot.set(None);
+                    }
+                })
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text(file_label)
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(
+                            nsh_base::button()
+                                .accessibility_label(tr("debugger.cancel"))
+                                .on_press(move || slot.set(None))
+                                .w(px(20.))
+                                .h(px(20.))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(3.))
+                                .hover(|s| s.bg(|| theme().accent))
+                                .child(lucide_icon(Lucide::X, 12., || {
+                                    color(theme().muted_foreground)
+                                })),
+                        ),
+                )
+                .child(
+                    text_field()
+                        .w_full()
+                        .auto_focus(true)
+                        .test_id("bp-popover-condition")
+                        .placeholder(tr_string("debugger.condition"))
+                        .value(move || cond.get())
+                        .on_change(move |v: &str| cond.set(v.to_owned()))
+                        .on_submit(move |_: &str| submit()),
+                )
+                .child(
+                    text_field()
+                        .w_full()
+                        .test_id("bp-popover-hits")
+                        .placeholder(tr_string("debugger.hits"))
+                        .value(move || hits.get())
+                        .on_change(move |v: &str| hits.set(v.to_owned())),
+                )
+                .child(
+                    text_field()
+                        .w_full()
+                        .test_id("bp-popover-log")
+                        .placeholder(tr_string("debugger.log"))
+                        .value(move || log.get())
+                        .on_change(move |v: &str| log.set(v.to_owned())),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .justify_end()
+                        .gap_1p5()
+                        .child(secondary_button(tr("debugger.cancel"), move || {
+                            slot.set(None)
+                        }))
+                        .child(primary_button(tr("debugger.done"), save).disabled(move || {
+                            let raw = hits.get();
+                            let t = raw.trim();
+                            !t.is_empty() && !t.parse::<u64>().is_ok_and(|n| n > 0)
+                        })),
+                )
+                .into_element()
+        }))
+}
+
 pub(crate) fn font_features(on: bool) -> nsh_core::FontFeatureSettings {
     nsh_core::FontFeatureSettings::new(&[(*b"liga", on as u32), (*b"calt", on as u32)])
         .expect("valid OpenType features")
@@ -611,6 +777,7 @@ fn primary_editor_view() -> impl IntoElement {
     });
     let comp_ref = editor_ref;
     let def_ref = editor_ref;
+    let cond_popover = signal(None::<ConditionDraft>);
 
     view()
         // NSH sends text-area context menus to the editor and gutter
@@ -649,6 +816,33 @@ fn primary_editor_view() -> impl IntoElement {
                         move || store::toggle_breakpoint_at_line(line),
                     ));
                     if let Some(bp) = bp {
+                        let bp_for_cond = bp.clone();
+                        let bp_enabled = bp.enabled;
+                        let pos = ev.page_position;
+                        items.push(FloatingMenuItem::action(
+                            Some(Lucide::Pencil),
+                            nsh_core::t!("debugger.edit_condition"),
+                            None,
+                            false,
+                            move || {
+                                cond_popover.set(Some(ConditionDraft {
+                                    point: bp_for_cond.clone(),
+                                    x: pos.x.0,
+                                    y: pos.y.0,
+                                }));
+                            },
+                        ));
+                        items.push(FloatingMenuItem::action(
+                            Some(if bp_enabled {
+                                Lucide::CircleOff
+                            } else {
+                                Lucide::CircleDot
+                            }),
+                            nsh_core::t!("debugger.toggle"),
+                            None,
+                            false,
+                            move || store::toggle_breakpoint_enabled_at_line(line),
+                        ));
                         items.push(FloatingMenuItem::action(
                             Some(Lucide::SlidersHorizontal),
                             nsh_core::t!("debugger.view"),
@@ -667,7 +861,7 @@ fn primary_editor_view() -> impl IntoElement {
                 plugins::editor_menu_at(EditorTarget::Primary, pos, ev.page_position);
             }
         })
-        .on_mouse_leave(|_: &MouseEvent| store::clear_hover_tooltip())
+        .on_mouse_leave(|_: &MouseEvent| store::schedule_clear_hover_tooltip())
         .relative()
         .flex_1()
         .w_full()
@@ -734,6 +928,7 @@ fn primary_editor_view() -> impl IntoElement {
                     }));
                     decorations.extend(store::git::decorations(false));
                     decorations.extend(hint_labels(false));
+                    decorations.extend(inline_debug_labels());
                     decorations.extend(store::vision::decorations(false));
                     decorations
                 })
@@ -876,11 +1071,25 @@ fn primary_editor_view() -> impl IntoElement {
                         ev.page_position.y.0,
                     );
                 })
-                .on_hover_end(store::clear_hover_tooltip)
+                .on_hover_end(store::schedule_clear_hover_tooltip)
                 .on_line_number_press(move |line0: &u32| {
-                    store::toggle_breakpoint_at_line(*line0);
+                    let has_bp = store::active_points()
+                        .iter()
+                        .any(|p| p.line == line0.saturating_add(1));
+                    match gutter_breakpoint_action(has_bp, crate::workbench::shift_held()) {
+                        GutterBpAction::ToggleEnabled => {
+                            store::toggle_breakpoint_enabled_at_line(*line0);
+                        }
+                        GutterBpAction::TogglePresence => {
+                            store::toggle_breakpoint_at_line(*line0);
+                        }
+                    }
                 }),
         )
+        .child(when(
+            move || cond_popover.with(|c| c.is_some()),
+            move || condition_popover(cond_popover),
+        ))
         .child(when(
             move || {
                 store::signature_help().is_some()
@@ -1077,4 +1286,25 @@ fn split_text_view() -> impl IntoElement {
                     store::update_split_content(store::vision::edit(true, next));
                 }),
         )
+}
+
+#[cfg(test)]
+mod debug_gutter_tests {
+    use super::*;
+
+    #[test]
+    fn shift_click_toggles_enabled_only_when_breakpoint_exists() {
+        assert_eq!(
+            gutter_breakpoint_action(true, true),
+            GutterBpAction::ToggleEnabled
+        );
+        assert_eq!(
+            gutter_breakpoint_action(true, false),
+            GutterBpAction::TogglePresence
+        );
+        assert_eq!(
+            gutter_breakpoint_action(false, true),
+            GutterBpAction::TogglePresence
+        );
+    }
 }

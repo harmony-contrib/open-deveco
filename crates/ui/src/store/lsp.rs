@@ -298,7 +298,7 @@ pub fn request_completions_async(
 }
 
 // Hover only identifiers and dotted access. Never evaluate calls or assignments.
-fn hover_name(text: &str, line: u32, column: u32) -> Option<&str> {
+pub(crate) fn hover_name(text: &str, line: u32, column: u32) -> Option<&str> {
     let line = text.lines().nth(line as usize)?;
     let at = line.char_indices().nth(column as usize)?.0;
     let ident = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$');
@@ -313,6 +313,19 @@ fn hover_name(text: &str, line: u32, column: u32) -> Option<&str> {
     name.split('.')
         .all(|part| part.starts_with(|ch: char| ch.is_alphabetic() || matches!(ch, '_' | '$')))
         .then_some(name)
+}
+
+pub(crate) fn hover_name_at_cursor() -> Option<String> {
+    let (_, text) = active_file_snapshot()?;
+    let (line1, col1) = editor_cursor_pos();
+    let line0 = line1.saturating_sub(1);
+    let col0 = col1.saturating_sub(1);
+    hover_name(&text, line0, col0)
+        .or_else(|| {
+            col0.checked_sub(1)
+                .and_then(|c| hover_name(&text, line0, c))
+        })
+        .map(str::to_owned)
 }
 
 pub fn request_hover(line: u32, column: u32, diagnostics: &[String], page_x: f32, page_y: f32) {
@@ -339,33 +352,33 @@ pub fn request_hover(line: u32, column: u32, diagnostics: &[String], page_x: f32
         &path,
         &text,
         move |services, path, text, _| {
-            let value = debug.and_then(|(id, frame, _)| {
+            let debug_var = debug.and_then(|(id, frame, _)| {
                 let expr = hover_name(text, line, column)?;
-                services
-                    .dap
-                    .hover(&id, frame, expr)
-                    .ok()
-                    .map(|value| format!("{expr} = {value}"))
+                services.dap.hover_variable(&id, frame, expr).ok()
             });
             let info = services
                 .lsp
                 .hover(path, text, TextPosition { line, column })
                 .ok()
                 .flatten();
-            Ok((value, info))
+            Ok((debug_var, info))
         },
         move |result| {
-            let Ok((value, info)) = result else { return };
+            let Ok((debug_var, info)) = result else {
+                return;
+            };
             let mut parts = diagnostics;
+            let mut active_debug_var = None;
             if let Some((id, _, revision)) = context
-                && let Some(value) = value
+                && let Some(var) = debug_var
                 && state().with_untracked(|s| {
                     s.debug_snapshot
                         .as_ref()
                         .is_some_and(|snap| snap.session_id == id && snap.revision == revision)
                 })
             {
-                parts.insert(0, value);
+                parts.insert(0, format!("{} = {}", var.name, var.value));
+                active_debug_var = Some((var, revision));
             }
             if let Some(hover) = &info {
                 let hover_text = hover.contents.trim();
@@ -373,7 +386,7 @@ pub fn request_hover(line: u32, column: u32, diagnostics: &[String], page_x: f32
                     parts.push(hover_text.to_owned());
                 }
             }
-            if parts.is_empty() {
+            if parts.is_empty() && active_debug_var.is_none() {
                 state().update(|s| s.hover_tooltip = None);
                 return;
             }
@@ -392,6 +405,7 @@ pub fn request_hover(line: u32, column: u32, diagnostics: &[String], page_x: f32
                     text: combined.into(),
                     x: page_x,
                     y: page_y,
+                    debug_var: active_debug_var,
                 });
                 s.status_message = StatusText::Custom(
                     format!("{}{first_line}", nsh_core::t!("status.hover_prefix")).into(),
@@ -410,6 +424,40 @@ pub fn clear_hover_tooltip() {
     if state().with_untracked(|s| s.hover_tooltip.is_some()) {
         state().update(|s| s.hover_tooltip = None);
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct HoverCardState {
+    hovered: bool,
+    generation: u64,
+}
+
+pub(crate) fn set_hover_card_hovered(hovered: bool) {
+    let slot = crate::projects::local::<HoverCardState>();
+    slot.update(|s| {
+        s.hovered = hovered;
+        s.generation = s.generation.wrapping_add(1);
+    });
+}
+
+pub(crate) fn schedule_clear_hover_tooltip() {
+    let is_debug = state().with_untracked(|s| {
+        s.hover_tooltip
+            .as_ref()
+            .is_some_and(|t| t.debug_var.is_some())
+    });
+    if !is_debug {
+        clear_hover_tooltip();
+        return;
+    }
+    let slot = crate::projects::local::<HoverCardState>();
+    let generation = slot.with_untracked(|s| s.generation);
+    let _ = nsh_core::prelude::set_timeout(std::time::Duration::from_millis(220), move || {
+        let still_valid = slot.with_untracked(|s| s.generation == generation && !s.hovered);
+        if still_valid {
+            clear_hover_tooltip();
+        }
+    });
 }
 
 pub fn lookup_definition_async(

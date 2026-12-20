@@ -1621,6 +1621,21 @@ pub trait DapService: Send + Sync {
     fn hover(&self, _session_id: &str, _frame_id: i64, _expression: &str) -> CoreResult<String> {
         Err(crate::CoreError::NotImplemented("debug hover"))
     }
+    fn hover_variable(
+        &self,
+        session_id: &str,
+        frame_id: i64,
+        expression: &str,
+    ) -> CoreResult<crate::DebugVariable> {
+        self.hover(session_id, frame_id, expression)
+            .map(|value| crate::DebugVariable {
+                memory_reference: None,
+                name: expression.to_owned(),
+                value,
+                var_type: None,
+                variables_reference: 0,
+            })
+    }
     fn continue_execution(&self, _session_id: &str) -> CoreResult<()> {
         Ok(())
     }
@@ -1646,6 +1661,21 @@ pub trait DapService: Send + Sync {
         _expression: &str,
     ) -> CoreResult<String> {
         Err(crate::CoreError::NotImplemented("dap evaluate"))
+    }
+    fn evaluate_variable(
+        &self,
+        session_id: &str,
+        frame_id: Option<i64>,
+        expression: &str,
+    ) -> CoreResult<crate::DebugVariable> {
+        self.evaluate(session_id, frame_id, expression)
+            .map(|value| crate::DebugVariable {
+                memory_reference: None,
+                name: expression.to_owned(),
+                value,
+                var_type: None,
+                variables_reference: 0,
+            })
     }
     fn snapshot(&self, _session_id: &str) -> Option<DebugSessionSnapshot> {
         None

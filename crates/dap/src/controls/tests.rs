@@ -63,6 +63,9 @@ fn negotiated_execution_requests_temporarily_replace_then_restore_breakpoints() 
                 "variables" => {
                     json!({"variables":[{"name":"x","value":"42"},{"name":"id","value":"42","type":"string"}]})
                 }
+                "evaluate" => {
+                    json!({"result":"Point","type":"struct Point","variablesReference":11})
+                }
                 "restartFrame" => {
                     assert_eq!(a, &json!({"frameId":17}));
                     requests.push("restart");
@@ -131,6 +134,13 @@ fn negotiated_execution_requests_temporarily_replace_then_restore_breakpoints() 
     );
     let object: Value = serde_json::from_str(&dap.variable_json(sid, 10, "p").unwrap()).unwrap();
     assert_eq!(object, json!({"x":42,"id":"42"}));
+    let hovered = dap.hover_variable(sid, 17, "p").unwrap();
+    assert_eq!(hovered.name, "p");
+    assert_eq!(hovered.variables_reference, 11);
+    let evaluated = dap.evaluate_variable(sid, Some(17), "p").unwrap();
+    assert_eq!(evaluated.value, "Point");
+    assert_eq!(evaluated.var_type.as_deref(), Some("struct Point"));
+    assert_eq!(evaluated.variables_reference, 11);
     dap.variable_display(
         sid,
         VariableDisplayOptions {

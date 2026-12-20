@@ -653,6 +653,15 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
             move || store::toggle_breakpoint_at_line(pos.line),
         ));
         items.extend(store::cursor_floating_menu(pos.line));
+        if store::can_resume() {
+            items.push(FloatingMenuItem::action(
+                Some(Lucide::Calculator),
+                nsh_core::t!("debugger.evaluate"),
+                editor_shortcut("debugger.evaluate"),
+                false,
+                crate::windows::evaluate::open,
+            ));
+        }
         items.extend(super::annotations::menu(pos));
 
         if let Some(file) = editor.index().and_then(store::plugin_file)

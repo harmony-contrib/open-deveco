@@ -768,12 +768,282 @@ pub fn debug_select_frame(frame_id: i64, _file: Option<PathBuf>, _line: u32, _co
     dispatch(move |d, id| d.select_frame(id, frame_id))
 }
 
+pub(crate) fn toggle_breakpoint_enabled_at_line(line0: u32) {
+    let Some(point) = line_breakpoint(line0) else {
+        return;
+    };
+    let mut items = all_breakpoints();
+    if let Some(p) = items
+        .iter_mut()
+        .find(|p| p.file == point.file && p.line == point.line)
+    {
+        p.enabled = !p.enabled;
+        update_breakpoints(items, exceptions());
+    }
+}
+
+pub(crate) fn update_single_breakpoint(updated: SourceBreakpoint) {
+    let mut items = all_breakpoints();
+    if let Some(p) = items
+        .iter_mut()
+        .find(|p| p.file == updated.file && p.line == updated.line)
+    {
+        *p = updated;
+    } else {
+        items.push(updated);
+    }
+    update_breakpoints(items, exceptions());
+}
+
+pub(crate) fn add_watch(expr: impl Into<String>) {
+    let text = expr.into().trim().to_owned();
+    if text.is_empty() {
+        return;
+    }
+    let mut items = watches();
+    if !items.contains(&text) {
+        items.push(text);
+        update_watches(items);
+    }
+}
+
+pub(crate) fn rename_watch(old: &str, new: impl Into<String>) {
+    let next = new.into().trim().to_owned();
+    if next.is_empty() || next == old {
+        return;
+    }
+    let mut items = watches();
+    if let Some(pos) = items.iter().position(|v| v == old) {
+        if items
+            .iter()
+            .enumerate()
+            .any(|(i, v)| i != pos && v == &next)
+        {
+            items.remove(pos);
+        } else {
+            items[pos] = next;
+        }
+        update_watches(items);
+    }
+}
+
+pub(crate) fn toggle_inline_debug_values() {
+    let mut next = state().with(|s| s.preferences.clone());
+    next.inline_debug_values = !next.inline_debug_values;
+    if let Err(err) = app_services().project.save_preferences(&next) {
+        report_error(err.to_string());
+        return;
+    }
+    state().update(|s| {
+        s.preferences.inline_debug_values = next.inline_debug_values;
+        s.pref_draft.inline_debug_values = next.inline_debug_values;
+    });
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InlineDebugValue {
+    pub line0: u32,
+    pub col_utf16: u32,
+    pub label: String,
+}
+
+fn format_inline_value(var: &DebugVariable, display: VariableDisplayOptions) -> String {
+    let mut value = var.value.trim().replace('\n', " ");
+    if display.hex
+        && !matches!(
+            var.var_type.as_deref(),
+            Some("string" | "String" | "std::string")
+        )
+        && let Ok(n) = value.parse::<i128>()
+    {
+        value = format!("{}0x{:x}", if n < 0 { "-" } else { "" }, n.unsigned_abs());
+    }
+    const MAX_VAL: usize = 40;
+    if value.chars().count() > MAX_VAL {
+        let mut s: String = value.chars().take(MAX_VAL.saturating_sub(1)).collect();
+        s.push('…');
+        value = s;
+    }
+    format!("{}: {value}", var.name)
+}
+
+fn contains_identifier(line: &str, ident: &str) -> bool {
+    if ident.is_empty() {
+        return false;
+    }
+    let is_ident = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$');
+    let mut offset = 0;
+    while let Some(rel) = line[offset..].find(ident) {
+        let start = offset + rel;
+        let end = start + ident.len();
+        let before_ok = line[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_ident(c));
+        let after_ok = line[end..].chars().next().is_none_or(|c| !is_ident(c));
+        // Skip field accesses like `obj.ident` so we don't mislabel unrelated properties.
+        let dot_before = line[..start].ends_with('.');
+        if before_ok && after_ok && !dot_before {
+            return true;
+        }
+        offset = start + line[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+/// Map current paused frame variables to end-of-line inline debugger labels.
+pub(crate) fn compute_inline_debug_values(
+    source: &str,
+    paused_line1: Option<u32>,
+    variables: &[DebugVariable],
+    display: VariableDisplayOptions,
+    visible: Option<(u32, u32)>,
+) -> Vec<InlineDebugValue> {
+    let Some(paused_line1) = paused_line1 else {
+        return Vec::new();
+    };
+    if display.mute || variables.is_empty() {
+        return Vec::new();
+    }
+    let paused_line0 = paused_line1.saturating_sub(1);
+    let min_line = paused_line0.saturating_sub(120);
+    let max_line = paused_line0.saturating_add(40);
+    let (vis_start, vis_end) = visible.unwrap_or((min_line, max_line));
+    let start = min_line.max(vis_start);
+    let end = max_line.min(vis_end);
+
+    let candidates: Vec<&DebugVariable> = variables
+        .iter()
+        .filter(|v| {
+            let name = v.name.as_str();
+            !name.is_empty()
+                && !v.value.trim().is_empty()
+                && !matches!(name, "this" | "__proto__" | "arguments")
+                && name
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '$'))
+                && name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    for (idx, line) in source.lines().enumerate() {
+        let line0 = idx as u32;
+        if line0 < start || line0 > end {
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("/*") {
+            continue;
+        }
+        let mut parts = Vec::new();
+        for var in &candidates {
+            if contains_identifier(line, &var.name) {
+                parts.push(format_inline_value(var, display));
+                if parts.len() >= 4 {
+                    break;
+                }
+            }
+        }
+        if !parts.is_empty() {
+            let col_utf16 = line.trim_end().encode_utf16().count() as u32;
+            out.push(InlineDebugValue {
+                line0,
+                col_utf16,
+                label: parts.join(", "),
+            });
+        }
+    }
+    out
+}
+
+pub(crate) fn active_inline_debug_values() -> Vec<InlineDebugValue> {
+    let enabled = state().with(|s| s.preferences.inline_debug_values);
+    if !enabled {
+        return Vec::new();
+    }
+    let paused = active_debug_paused_line();
+    let Some(paused_line) = paused else {
+        return Vec::new();
+    };
+    let (source, vars, display) = state().with(|s| {
+        let source = s
+            .active_file_index
+            .and_then(|i| s.files.get(i))
+            .and_then(|f| f.content.as_deref().map(str::to_owned))
+            .unwrap_or_default();
+        let Some(snap) = s.debug_snapshot.as_ref() else {
+            return (source, Vec::new(), VariableDisplayOptions::default());
+        };
+        let mut vars = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for scope in snap.scopes.iter().filter(|sc| !sc.expensive) {
+            if let Some(list) = snap.children.get(&scope.variables_reference) {
+                for v in list {
+                    if seen.insert(v.name.clone()) {
+                        vars.push(v.clone());
+                    }
+                }
+            }
+        }
+        if vars.is_empty() {
+            for v in &snap.variables {
+                if seen.insert(v.name.clone()) {
+                    vars.push(v.clone());
+                }
+            }
+        }
+        (source, vars, snap.display)
+    });
+    compute_inline_debug_values(&source, Some(paused_line), &vars, display, None)
+}
+
 pub fn debug_evaluate_expr() {
     let expr = debug_eval_input().trim().to_string();
     if expr.is_empty() {
         return;
     }
     dispatch(move |d, id| d.evaluate(id, None, &expr).map(|_| ()))
+}
+
+pub(crate) fn evaluate_variable_async(
+    expr: String,
+    on_done: impl FnOnce(Result<(DebugVariable, u64), String>) + 'static,
+) {
+    let trimmed = expr.trim().to_owned();
+    if trimmed.is_empty() {
+        on_done(Err("Expression is empty".into()));
+        return;
+    }
+    let Some((sid, frame_id, revision)) =
+        read_debug(|s| (s.session_id.clone(), s.selected_frame_id, s.revision))
+    else {
+        on_done(Err(nsh_core::t!("panels.debug_idle")));
+        return;
+    };
+    let dap = app_services().dap;
+    let id = sid.clone();
+    crate::plugins::background_task(
+        move |_| {
+            let var = dap
+                .evaluate_variable(&id, frame_id, &trimmed)
+                .map_err(|e| e.to_string())?;
+            Ok((var, revision))
+        },
+        move |result| {
+            if live_session_id().as_ref() != Some(&sid) {
+                return;
+            }
+            poll_runtime_streams();
+            on_done(result);
+        },
+    );
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]

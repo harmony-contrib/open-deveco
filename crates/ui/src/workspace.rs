@@ -99,6 +99,7 @@ pub fn workspace_shell() -> impl IntoElement {
         ))
         .child(local_history_modal())
         .child(crate::editor::compare::compare_modal())
+        .child(crate::windows::evaluate::dialog())
         .child(when(crate::plugins::vcs::workflows::visible, || {
             crate::modals::dismiss_on_escape(crate::plugins::vcs::workflows::close);
             dynamic(crate::plugins::vcs::workflows::dialog)
@@ -125,25 +126,112 @@ fn hover_tooltip_popup() -> impl IntoElement {
         .align(Align::Start)
         .offset(px(12.))
         .margin(px(5.))
-        .child(
-            view()
-                .test_id("editor-hover")
-                .overflow_hidden()
-                .max_w(px(460.0))
-                .p_2p5()
-                .rounded(move || theme().radius)
-                .bg(move || theme().popover)
-                .border_1()
-                .border_color(move || theme().border)
-                .shadow_lg()
-                .pointer_events(PointerEvents::None)
-                .child(
-                    text(move || store::hover_tooltip().map(|t| t.text).unwrap_or_default())
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().popover_foreground),
-                ),
-        )
+        .child(dynamic(|| {
+            let Some(tip) = store::hover_tooltip() else {
+                return view().into_element();
+            };
+            if let Some((var, revision)) = tip.debug_var {
+                let copy_value = var.value.clone();
+                let watch_name = var.name.clone();
+                let lsp_text = tip.text;
+                let has_extra = lsp_text.contains('\n');
+                view()
+                    .test_id("editor-debug-hover")
+                    .overflow_hidden()
+                    .min_w(px(220.))
+                    .max_w(px(480.))
+                    .max_h(px(320.))
+                    .p_2()
+                    .flex_col()
+                    .gap_1p5()
+                    .rounded(move || theme().radius)
+                    .bg(move || theme().popover)
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .shadow_lg()
+                    .on_mouse_enter(|_: &MouseEvent| store::set_hover_card_hovered(true))
+                    .on_mouse_leave(|_: &MouseEvent| {
+                        store::set_hover_card_hovered(false);
+                        store::schedule_clear_hover_tooltip();
+                    })
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                text(tr("debugger.debugger"))
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(|| theme().muted_foreground),
+                            )
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(icon_button(
+                                        Lucide::Copy,
+                                        tr("context.copy"),
+                                        || false,
+                                        move || {
+                                            let _ = set_clipboard_text(copy_value.clone());
+                                        },
+                                    ))
+                                    .child(icon_button(
+                                        Lucide::Plus,
+                                        tr("debugger.add_watch"),
+                                        || false,
+                                        move || {
+                                            store::add_watch(watch_name.clone());
+                                        },
+                                    )),
+                            ),
+                    )
+                    .child(
+                        scroll()
+                            .max_h(px(220.))
+                            .w_full()
+                            .child(crate::panels::debug::variable_tree_row(var, revision, 0)),
+                    )
+                    .child(when(
+                        move || has_extra,
+                        move || {
+                            view()
+                                .pt_1()
+                                .border_t_1()
+                                .border_color(|| theme().border)
+                                .child(
+                                    text(lsp_text.clone())
+                                        .text_size(px(11.))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(|| theme().muted_foreground),
+                                )
+                        },
+                    ))
+                    .into_element()
+            } else {
+                view()
+                    .test_id("editor-hover")
+                    .overflow_hidden()
+                    .max_w(px(460.0))
+                    .p_2p5()
+                    .rounded(move || theme().radius)
+                    .bg(move || theme().popover)
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .shadow_lg()
+                    .pointer_events(PointerEvents::None)
+                    .child(
+                        text(tip.text)
+                            .text_size(px(11.5))
+                            .line_height(LineHeight::Normal)
+                            .text_color(move || theme().popover_foreground),
+                    )
+                    .into_element()
+            }
+        }))
 }
 
 /// The two presentations share all commands, including plugin contributions.

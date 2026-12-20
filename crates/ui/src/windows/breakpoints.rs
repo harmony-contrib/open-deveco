@@ -2,13 +2,14 @@
 use super::{tool_window, window_title_bar};
 use crate::{
     controls::{
-        icon_button, icon_menu_action, lucide_icon, primary_button, text_field, with_context_menu,
+        icon_button, icon_menu_action, lucide_icon, primary_button, secondary_icon_button,
+        text_field, with_context_menu,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
     store,
 };
-use nsh_base::{button, theme};
+use nsh_base::{button, h_resizable, resizable_panel, theme};
 use nsh_core::{desktop::WindowKind, prelude::*};
 use open_deveco_core::{ExceptionBreakpoints as Exceptions, SourceBreakpoint as Point};
 
@@ -276,6 +277,40 @@ fn file_group(path: std::path::PathBuf, name: String, collapsed: bool) -> impl I
     )
 }
 
+fn jump_selected() {
+    let target = draft().with_untracked(|s| s.selected.and_then(|i| s.points.get(i)).cloned());
+    if let Some(p) = target {
+        store::open_diagnostic_location(p.file, p.line, 1);
+    }
+}
+
+pub(crate) fn source_preview_lines(
+    content: &str,
+    line1: u32,
+    context: usize,
+) -> Vec<(u32, String, bool)> {
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let idx = line1.saturating_sub(1) as usize;
+    let start = idx.saturating_sub(context);
+    let end = (idx + context + 1).min(lines.len());
+    (start..end)
+        .map(|i| {
+            let num = (i + 1) as u32;
+            (num, lines[i].to_owned(), i == idx)
+        })
+        .collect()
+}
+
+fn preview_for_point(path: &std::path::Path, line1: u32) -> Vec<(u32, String, bool)> {
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    source_preview_lines(&content, line1, 5)
+}
+
 fn list() -> impl IntoElement {
     let rows = computed(|| {
         draft().with(|s| {
@@ -292,8 +327,9 @@ fn list() -> impl IntoElement {
         })
     });
     view()
-        .w(px(288.))
+        .w_full()
         .h_full()
+        .min_w(px(0.))
         .flex_col()
         .gap_1()
         .child(
@@ -414,6 +450,7 @@ fn list() -> impl IntoElement {
                                     }
                                 }
                                 let select = move || draft().update(|s| s.selected = Some(i));
+                                let last_click = std::cell::Cell::new(None::<std::time::Instant>);
                                 let enabled = move || {
                                     draft().with(|s| s.points.get(i).is_some_and(|p| p.enabled))
                                 };
@@ -466,7 +503,17 @@ fn list() -> impl IntoElement {
                                             .focus_visible(|s| {
                                                 s.outline(px(2.)).outline_color(|| theme().ring)
                                             })
-                                            .on_press(select)
+                                            .on_press(move || {
+                                                select();
+                                                let now = std::time::Instant::now();
+                                                if last_click.replace(Some(now)).is_some_and(|t| {
+                                                    now.duration_since(t)
+                                                        < std::time::Duration::from_millis(450)
+                                                }) {
+                                                    last_click.set(None);
+                                                    jump_selected();
+                                                }
+                                            })
                                             .flex_row()
                                             .items_center()
                                             .gap_1p5()
@@ -573,7 +620,89 @@ fn options() -> impl IntoElement {
                 )
                 .child(when(invalid, || {
                     text(tr("debugger.invalid")).text_color(|| theme().destructive)
-                }));
+                }))
+                .child(
+                    view()
+                        .flex_col()
+                        .gap_1()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(|| theme().border)
+                        .child(
+                            row()
+                                .justify_between()
+                                .child(
+                                    text(tr("debugger.source_preview"))
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(|| theme().muted_foreground),
+                                )
+                                .child(
+                                    secondary_icon_button(
+                                        Lucide::ExternalLink,
+                                        tr("debugger.jump_to_source"),
+                                        jump_selected,
+                                    )
+                                    .test_id("debugger.jump_to_source"),
+                                ),
+                        )
+                        .child(dynamic(move || {
+                            let point = draft().with(|s| s.points.get(i).cloned());
+                            let lines = point
+                                .map(|p| preview_for_point(&p.file, p.line))
+                                .unwrap_or_default();
+                            if lines.is_empty() {
+                                return view()
+                                    .p_2()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(|| theme().border)
+                                    .child(
+                                        text(tr("debugger.no_preview"))
+                                            .text_size(px(12.))
+                                            .text_color(|| theme().muted_foreground),
+                                    );
+                            }
+                            let mut box_view = view()
+                                .w_full()
+                                .flex_col()
+                                .p_1p5()
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(|| theme().border)
+                                .bg(|| theme().background);
+                            for (num, code, is_target) in lines {
+                                box_view = box_view.child(
+                                    row()
+                                        .w_full()
+                                        .px_1()
+                                        .rounded(px(2.))
+                                        .style_when(move || is_target, |v| v.bg(|| theme().accent))
+                                        .child(
+                                            text(format!("{num:>4}"))
+                                                .w(px(36.))
+                                                .text_size(px(11.5))
+                                                .text_color(|| theme().muted_foreground),
+                                        )
+                                        .child(
+                                            text(code)
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .truncate()
+                                                .text_size(px(11.5))
+                                                .text_color(move || {
+                                                    if is_target {
+                                                        theme().foreground
+                                                    } else {
+                                                        theme().muted_foreground
+                                                    }
+                                                }),
+                                        ),
+                                );
+                            }
+                            box_view
+                        })),
+                );
         } else {
             body = body
                 .child(
@@ -631,21 +760,33 @@ pub(crate) fn window() -> impl IntoElement {
                 .flex_col()
                 .bg(|| theme().sidebar)
                 .text_color(|| theme().foreground)
+                .on_key_down(|e: &nsh_core::KeyEvent| {
+                    if e.key.as_ref() == "F4" {
+                        jump_selected();
+                    }
+                })
                 .child(window_title_bar(
                     Lucide::CircleDot,
                     tr("debugger.title"),
                     None,
                 ))
                 .child(
-                    view()
-                        .flex_row()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .gap_3()
-                        .px_3()
-                        .pt_2()
-                        .child(list())
-                        .child(view().flex_1().min_w(px(0.)).py_1().child(options())),
+                    view().flex_1().min_h(px(0.)).w_full().px_3().pt_2().child(
+                        h_resizable()
+                            .handle_class(
+                                "bg-border group-hover:bg-primary group-active:bg-primary",
+                            )
+                            .child(
+                                resizable_panel()
+                                    .min_size(px(200.))
+                                    .child(view().pr_2().w_full().h_full().child(list())),
+                            )
+                            .child(resizable_panel().min_size(px(320.)).child(
+                                scroll().w_full().h_full().child(
+                                    view().flex_1().min_w(px(0.)).pl_3().py_1().child(options()),
+                                ),
+                            )),
+                    ),
                 )
                 .child(
                     row().w_full().p_3().justify_end().child(
@@ -711,5 +852,17 @@ mod tests {
         app.press("id:debugger.done")?;
         app.wait_for("All")?;
         Ok(())
+    }
+
+    #[test]
+    fn source_preview_centers_and_marks_breakpoint_line() {
+        let content = "l1\nl2\nl3\nl4\nl5\nl6\nl7\n";
+        let preview = source_preview_lines(content, 4, 2);
+        assert_eq!(preview.len(), 5);
+        assert_eq!(preview[0], (2, "l2".into(), false));
+        assert_eq!(preview[2], (4, "l4".into(), true));
+        assert_eq!(preview[4], (6, "l6".into(), false));
+        let edge = source_preview_lines(content, 1, 2);
+        assert_eq!(edge[0], (1, "l1".into(), true));
     }
 }
