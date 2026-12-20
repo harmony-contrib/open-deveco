@@ -1411,19 +1411,22 @@ mod tests {
         app.wait_for("id:settings-search")?;
         app.type_text("id:settings-search", "Zoom IDE")?;
         app.wait_for("id:appearance.zoom")?;
-        app.press("id:appearance.zoom")?;
-        app.press("150%")?;
-        app.wait_for("150%")?;
-        app.press("id:appearance.zoom")?;
-        app.press("100%")?;
-        app.wait_for("100%")?;
-        app.press("id:appearance.zoom")?;
-        app.press("125%")?;
+        // The selected value is also a menu item. Wait for the popup to
+        // leave the hit-test tree before checking the trigger or the footer.
+        let choose = |app: &mut Headless, value: &str| -> Result<(), String> {
+            app.press("id:appearance.zoom")?;
+            app.wait_for("80%")?;
+            app.press(value)?;
+            app.wait_for_gone("80%", std::time::Duration::from_secs(1))?;
+            app.wait_for(value)
+        };
+        choose(&mut app, "150%")?;
+        choose(&mut app, "100%")?;
+        choose(&mut app, "125%")?;
         app.press("取消")?;
         app.press_key("mod+,")?;
         app.wait_for("100%")?;
-        app.press("id:appearance.zoom")?;
-        app.press("125%")?;
+        choose(&mut app, "125%")?;
         app.press("id:settings-ok")?;
         app.press("自定义")?;
         app.wait_for("125%")?;
