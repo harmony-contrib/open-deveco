@@ -182,7 +182,7 @@ fn picker_with_anchor(anchor: ElementRef) -> AnyElement {
                 .accessible(true)
                 .focusable(true)
                 .cursor_pointer()
-                .label(SharedString::from(folder.display().to_string()))
+                .label(SharedString::from(label.clone()))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .flex_row()
                 .items_center()

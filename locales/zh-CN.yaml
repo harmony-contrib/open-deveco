@@ -3440,3 +3440,4 @@ merge_view:
   deleted: "已删除"
   added: "已添加"
   group: "按目录分组文件"
+  bpp: "位/像素"

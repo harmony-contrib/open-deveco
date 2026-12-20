@@ -104,7 +104,8 @@ pub(super) fn observe() {
 
 fn show(page: Page) {
     if !writing()
-        && !model().with_untracked(|m| m.busy)
+        && !model()
+            .with_untracked(|m| m.busy && !(matches!(page, Page::New) && m.data.lists.is_empty()))
         && let Some(root) = store::git::selected()
     {
         model().update(|m| {
@@ -123,7 +124,8 @@ fn error(message: String) {
 }
 
 fn submit(request: ListRequest) {
-    let w = crate::projects::local::<Window>().get_untracked();
+    let window = crate::projects::local::<Window>();
+    let w = window.get_untracked();
     let Some(root) = w.root.clone() else { return };
     if !current(&w)
         || w.directory.is_some()
@@ -157,6 +159,10 @@ fn submit(request: ListRequest) {
         }
     }
     let state = model();
+    // The task can outlive a dialog or a transient menu. Capture the
+    // originating repository signals, not the focused project at completion.
+    let roots = crate::projects::local::<store::git::Roots>();
+    let original_page = state.with_untracked(|m| m.page.clone());
     let serial = state.with_untracked(|m| m.serial + 1);
     state.update(|m| {
         if m.root.as_ref() != Some(&root) {
@@ -166,6 +172,7 @@ fn submit(request: ListRequest) {
             };
         }
         m.busy = true;
+        m.page = None;
         m.serial = serial;
         m.changes = Some(w.changes.clone());
     });
@@ -201,28 +208,40 @@ fn submit(request: ListRequest) {
             if state.with_untracked(|m| m.serial != serial) {
                 return;
             }
-            if store::git::selected().as_ref() != Some(&root)
-                || !generation_is_current(w.generation)
+            if !roots.with_untracked(|r| r.selected == root && r.repos.contains(&root))
+                || !window.with_untracked(|latest| {
+                    latest.root.as_ref() == Some(&root)
+                        && latest.generation == w.generation
+                        && latest.provider.as_ref().is_some_and(|p| p.id.is_empty())
+                })
             {
-                reset();
+                state.set(Model {
+                    serial: serial + 1,
+                    ..Default::default()
+                });
                 return;
             }
-            state.update(|m| m.busy = false);
             match result {
                 Err(detail) => {
+                    state.update(|m| {
+                        m.busy = false;
+                        if !apply && !refresh {
+                            m.page = original_page;
+                        }
+                    });
                     if !refresh
                         || state.with_untracked(|m| m.mode == Some(true) || m.data.lists.len() > 1)
                     {
                         error(detail);
                     }
                     if apply {
-                        close();
                         store::git::refresh();
                     }
                 }
                 Ok(result) => {
                     let data = Arc::new(result);
                     state.update(|m| {
+                        m.busy = false;
                         if activate
                             || m.data.lists.is_empty()
                             || m.checked

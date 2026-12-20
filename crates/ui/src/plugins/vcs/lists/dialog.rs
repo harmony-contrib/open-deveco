@@ -176,6 +176,7 @@ fn edit(shell: View, moving: bool, already_active: bool) -> View {
                         f.comment = note.clone();
                     })
                 })
+                .test_id(&format!("list-choice:{}", l.id))
                 .into_element()
             })
             .collect();
@@ -461,7 +462,8 @@ mod tests {
         app.press("Move page")?;
         app.wait_for("Move to Another Changelist")?;
         app.press("Choose Changelist")?;
-        app.press("Fix")?;
+        app.press("id:list-choice:1")?;
+        assert_eq!(app.screen().input_text("id:list-name")?, Some("Fix"));
         app.press("Cancel")?;
         app.wait_for("Target Some(1)")
     }

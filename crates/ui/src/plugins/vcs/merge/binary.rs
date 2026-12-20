@@ -90,8 +90,12 @@ fn picture(img: &MergeImage) -> View {
         .child(tools)
         .child(
             text(format!(
-                "{}×{} {} · {} bpp",
-                img.width, img.height, img.format, img.bits
+                "{}×{} {} · {} {}",
+                img.width,
+                img.height,
+                img.format,
+                img.bits,
+                nsh_core::t!("merge_view.bpp")
             ))
             .text_size(px(12.))
             .px_2(),

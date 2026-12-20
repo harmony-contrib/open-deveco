@@ -3440,3 +3440,4 @@ merge_view:
   deleted: "Deleted"
   added: "Added"
   group: "Group files by directory"
+  bpp: "bpp"

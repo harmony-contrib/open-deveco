@@ -88,6 +88,26 @@ impl ProjectService for GitProject {
         Ok(folders.to_vec())
     }
 
+    fn git_change_lists(
+        &self,
+        _: &Path,
+        request: &open_deveco_core::change_lists::Request,
+    ) -> CoreResult<open_deveco_core::change_lists::Snapshot> {
+        use open_deveco_core::change_lists::{List, Request, Snapshot};
+        let mut lists = vec![List::default()];
+        if let Request::Create { name, comment, .. } = request {
+            lists.push(List {
+                id: 1,
+                name: name.clone(),
+                comment: comment.clone(),
+            });
+        }
+        Ok(Snapshot {
+            lists,
+            ..Default::default()
+        })
+    }
+
     fn git_vcs(&self, _: &Path, request: &Request) -> CoreResult<Response> {
         match &request.operation {
             Operation::Status => {
@@ -135,9 +155,38 @@ fn RefreshHarness() -> impl IntoElement {
     });
     view()
         .size_full()
-        .flex_col()
-        .child(toolbar())
-        .child(sidebar())
+        .child(
+            view()
+                .size_full()
+                .flex_col()
+                .child(toolbar())
+                .child(sidebar()),
+        )
+        .child(when(workflows::visible, || dynamic(workflows::dialog)))
+}
+
+#[test]
+fn saving_from_a_temporary_dialog_updates_the_original_commit_tree() -> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    set_app_services(AppServices {
+        project: Arc::new(GitProject::default()),
+        ..original
+    });
+    let mut app = Headless::start(nsh_engine::EngineConfig {
+        viewport: nsh_engine::Size::new(px(720.), px(680.)),
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RefreshHarness>())
+    })
+    .expect("Git changelist dialog");
+    app.wait_for("change0.ets")?;
+    app.press("id:list-new")?;
+    app.wait_for("id:list-name")?;
+    app.type_text("id:list-name", "Feature")?;
+    app.press("id:list-submit")?;
+    app.wait_for("id:commit-title:list:1")?;
+    app.wait_for_gone("id:list-name", Duration::from_secs(1))?;
+    app.press("id:list-new")?;
+    app.wait_for("id:list-name")
 }
 
 #[test]
