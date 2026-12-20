@@ -5,14 +5,14 @@ use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use nsh_base::{DiffLayout, button, diff_view, theme};
+use nsh_base::{DiffLayout, diff_view, theme};
 use nsh_core::LineHeight;
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 use open_deveco_core::{LocalHistoryEntry, NewProjectConfig, ProjectTemplateKind};
 
 use crate::controls::{
-    badge_pill, empty_state_card, icon_button, lucide_icon, modal_backdrop, modal_shell,
+    badge_pill, button, empty_state_card, icon_button, lucide_icon, modal_backdrop, modal_shell,
     primary_icon_button, scope_chip, secondary_button, secondary_icon_button, text_field,
 };
 use crate::i18n::{tr, tr_string};
@@ -142,12 +142,12 @@ fn diff_layout_toggle_bar(
                 .items_center()
                 .gap_1()
                 .child(scope_chip(
-                    "Split",
+                    tr("compare.split"),
                     move || current_layout() == DiffLayout::Split,
                     move || on_select(DiffLayout::Split),
                 ))
                 .child(scope_chip(
-                    "Unified",
+                    tr("compare.unified"),
                     move || current_layout() == DiffLayout::Unified,
                     move || on_select(DiffLayout::Unified),
                 )),
@@ -387,7 +387,7 @@ fn poll_clone_repo_result() {
                 Some(CloneOutcome {
                     job_id: rx_job,
                     target_dir: PathBuf::new(),
-                    result: Err("Clone task terminated unexpectedly".to_owned()),
+                    result: Err(nsh_core::t!("failures.clone")),
                 })
             }
             Err(mpsc::TryRecvError::Empty) => None,
@@ -612,7 +612,7 @@ fn load_local_history_for(idx: usize, action: String) {
             s.current_content.clear();
             s.entries.clear();
             s.selected_id = None;
-            s.error = Some("File metadata unavailable".into());
+            s.error = Some(nsh_core::t!("failures.file_info").into());
         });
         return;
     };
@@ -765,6 +765,7 @@ pub fn local_history_modal() -> impl IntoElement {
             .when(is_put_label, |el| el.auto_focus(true));
 
             modal_backdrop(
+                tr("modals.history_title"),
                 modal_shell(960.0)
                     .h(px(590.0))
                     .p_0()
@@ -1087,39 +1088,12 @@ pub fn local_history_modal() -> impl IntoElement {
                                         close_local_history,
                                     ))
                                     .child(
-                                        button()
-                                            .disabled(move || selected_history_entry().is_none())
-                                            .on_press(restore_selected_history)
-                                            .h(px(28.0))
-                                            .px_2p5()
-                                            .flex_row()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap_1p5()
-                                            .rounded(move || theme().radius)
-                                            .bg(move || theme().primary)
-                                            .hover(|s| s.opacity(0.9))
-                                            .active(|s| s.opacity(0.8))
-                                            .style_when(
-                                                move || selected_history_entry().is_none(),
-                                                |s| s.opacity(0.45),
-                                            )
-                                            .focus_visible(|s| {
-                                                s.outline(px(2.0))
-                                                    .outline_color(move || theme().ring)
-                                            })
-                                            .child(lucide_icon(
-                                                Lucide::RotateCcw,
-                                                13.5,
-                                                move || color(theme().primary_foreground),
-                                            ))
-                                            .child(
-                                                text(tr("modals.history_restore"))
-                                                    .text_size(px(12.5))
-                                                    .line_height(LineHeight::Normal)
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(move || theme().primary_foreground),
-                                            ),
+                                        primary_icon_button(
+                                            Lucide::RotateCcw,
+                                            tr("modals.history_restore"),
+                                            restore_selected_history,
+                                        )
+                                        .disabled(move || selected_history_entry().is_none()),
                                     ),
                             ),
                     ),

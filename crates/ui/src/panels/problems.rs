@@ -3,7 +3,7 @@ pub(crate) mod linter;
 use super::console::{copy, selection::Selection};
 use crate::{
     controls::{
-        FloatingMenuItem, icon_button, lucide_icon, primary_button, secondary_button,
+        FloatingMenuItem, button, icon_button, lucide_icon, primary_button, secondary_button,
         semantic_icon, show_floating_context_menu, text_field,
     },
     i18n::{tr, tr_string},
@@ -13,7 +13,7 @@ use crate::{
         inspection::{self, report},
     },
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::{Diagnostic, DiagnosticSeverity as Severity};
 use std::{

@@ -13,6 +13,7 @@ use crate::store::source::{
     self,
     navigation::{self, Navigate},
 };
+use crate::theme::display;
 use open_deveco_core::source::ArkAction;
 mod keymap;
 pub(crate) use keymap::settings_page;
@@ -171,6 +172,10 @@ actions! {
         "modals.rename_symbol_title", "shift+f6", "f2", document, store::begin_rename_symbol_at_cursor;
     }
     "menu.view" {
+        "appearance.zoom_in", "ctrl+alt+=", "ctrl+alt+=", || display::can_step(1), || display::step(1);
+        "appearance.zoom_out", "ctrl+alt+-", "ctrl+alt+-", || display::can_step(-1), || display::step(-1);
+        "appearance.zoom_reset", "ctrl+alt+0", "ctrl+alt+0", || display::can_step(0), || display::step(0);
+        "appearance.ui_font", "", "", always, store::open_preferences;
         "editor.soft_wrap", "", "alt+z", editing::available, store::toggle_soft_wrap;
         "editor.increase_font_size", "", "", || editing::available() && store::presentation_controls().increase, || store::zoom_pane(store::split_focused(), 1);
         "editor.decrease_font_size", "", "", || editing::available() && store::presentation_controls().decrease, || store::zoom_pane(store::split_focused(), -1);
@@ -485,7 +490,17 @@ pub(crate) fn bind(welcome: bool) {
             {
                 continue;
             }
-            if !welcome || matches!(action.id, "menu.settings" | "menu.open_project") {
+            if !welcome
+                || matches!(
+                    action.id,
+                    "menu.settings"
+                        | "menu.open_project"
+                        | "appearance.zoom_in"
+                        | "appearance.zoom_out"
+                        | "appearance.zoom_reset"
+                        | "appearance.ui_font"
+                )
+            {
                 crate::bind_main_shortcut(&key, move || {
                     if (action.enabled)() {
                         (action.run)()

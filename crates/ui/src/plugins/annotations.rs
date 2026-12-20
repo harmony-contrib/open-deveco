@@ -8,13 +8,12 @@ use std::{
 };
 
 use crate::{
-    controls::{FloatingMenuItem, lucide_icon},
+    controls::{FloatingMenuItem, button, lucide_icon},
     icons::Lucide,
     services::app_services,
     store,
 };
 use nsh_base::{
-    button,
     editor::{
         EditorBlock, EditorDecoration, EditorGutterMark, EditorPosition, EditorRange,
         EditorSelection,

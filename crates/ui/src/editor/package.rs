@@ -1,11 +1,11 @@
 //! Read-only package editor. No source buffer or language server document is created.
 use crate::{
-    controls::{lucide_icon, scope_chip},
+    controls::{button, lucide_icon, scope_chip},
     i18n::tr,
     icons::Lucide,
     services::app_services,
 };
-use nsh_base::{button, editor, resizable_panel, resizable_panel_group, theme};
+use nsh_base::{editor, resizable_panel, resizable_panel_group, theme};
 use nsh_core::{geometry::Axis, prelude::*};
 use open_deveco_core::{PackageAnalysisReport as Report, PackageEntry, PackageSignature};
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
@@ -314,6 +314,7 @@ fn body(report: Arc<Report>) -> impl IntoElement {
                             .rounded(px(4.))
                             .hover(|s| s.bg(|| theme().accent))
                             .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                            .accessibility_label(tr("panels.ohpm_prev_page"))
                             .disabled(move || page.get() == 0)
                             .on_press(move || page.update(|n| *n = n.saturating_sub(1)))
                             .child(lucide_icon(Lucide::ChevronLeft, 14., || {
@@ -336,6 +337,7 @@ fn body(report: Arc<Report>) -> impl IntoElement {
                             .rounded(px(4.))
                             .hover(|s| s.bg(|| theme().accent))
                             .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                            .accessibility_label(tr("panels.ohpm_next_page"))
                             .disabled(move || (page.get() + 1) * PAGE >= paths.with(Vec::len))
                             .on_press(move || page.update(|n| *n += 1))
                             .child(lucide_icon(Lucide::ChevronRight, 14., || {

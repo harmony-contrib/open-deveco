@@ -1,13 +1,13 @@
 use super::{local_state, store};
 use crate::{
     controls::{
-        hint_tooltip, lucide_icon, primary_button, scope_chip, secondary_button, text_field,
+        button, hint_tooltip, lucide_icon, primary_button, scope_chip, secondary_button, text_field,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
     services::app_services,
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::{OhpmAnalysis, OhpmDependencyNode as Node, OhpmVersionConflict as Conflict};
 use std::{collections::HashSet, sync::Arc};

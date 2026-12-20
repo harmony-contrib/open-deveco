@@ -242,7 +242,10 @@ fn window(
                 .child(window_title_bar(glyph, tr(title), None))
                 .child(content())
                 .child(when(busy, || {
-                    modal_backdrop(secondary_button(tr("signing.working"), || {}).disabled(true))
+                    modal_backdrop(
+                        tr("signing.working"),
+                        secondary_button(tr("signing.working"), || {}).disabled(true),
+                    )
                 }))
         },
     )
@@ -284,7 +287,10 @@ pub(crate) fn wizard() -> impl IntoElement {
                 ))
                 .child(keys::body())
                 .child(when(busy, || {
-                    modal_backdrop(secondary_button(tr("signing.working"), || {}).disabled(true))
+                    modal_backdrop(
+                        tr("signing.working"),
+                        secondary_button(tr("signing.working"), || {}).disabled(true),
+                    )
                 }))
         },
     )
@@ -373,7 +379,11 @@ fn link(key: &'static str, action: impl Fn() + 'static) -> impl IntoElement {
         .hover(|s| s.bg(|| theme().accent))
         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .accessibility_label(tr(key))
-        .child(text(tr(key)).text_color(|| theme().ring).text_size(px(13.)))
+        .child(
+            text(tr(key))
+                .text_color(crate::theme::link)
+                .text_size(px(13.)),
+        )
 }
 fn check(
     key: &'static str,

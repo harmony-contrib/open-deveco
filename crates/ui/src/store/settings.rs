@@ -1,5 +1,6 @@
 use crate::i18n::{self, LanguageOption};
 use crate::services::app_services;
+use open_deveco_core::model::InterfacePreferences;
 
 use super::*;
 
@@ -43,7 +44,19 @@ pub fn set_log_level(level: LogRecordLevel) {
     state().update(|s| {
         s.log_level = level;
         s.status_message = StatusText::Key("status.log_level_switched");
-        push_log(s, format!("[log] Level switched to {}", level.as_str()));
+        let label = match level {
+            LogRecordLevel::Error => "welcome.log_error",
+            LogRecordLevel::Warning => "welcome.log_warning",
+            LogRecordLevel::Info => "welcome.log_info",
+        };
+        push_log(
+            s,
+            format!(
+                "[log] {}: {}",
+                s.status_message.resolve(),
+                nsh_core::t!(label)
+            ),
+        );
     });
     sync_settings();
 }
@@ -579,7 +592,7 @@ fn persist_toolchain(close: bool) {
                 s.toolchain = draft;
                 s.show_settings_modal = !close;
                 s.status_message = StatusText::Key("status.saved_toolchain");
-                push_log(s, "[settings] Saved toolchain settings to sqlite");
+                push_log(s, format!("[settings] {}", s.status_message.resolve()));
             });
             sync_settings();
             if sdk_changed {
@@ -598,7 +611,7 @@ fn persist_toolchain(close: bool) {
                 s.status_message = StatusText::Custom(
                     format!("{}: {err}", nsh_core::t!("status.save_failed")).into(),
                 );
-                push_log(s, format!("[settings] Save error: {err}"));
+                push_log(s, format!("[settings] {}", s.status_message.resolve()));
             });
         }
     }
@@ -613,6 +626,26 @@ pub(super) fn sync_sdk() {
     super::tree_view::refresh_libraries();
     super::migration::inputs_changed();
     sync_windows(true);
+}
+
+// A pending font edit in one project must not undo a zoom command in another.
+fn sync_interface(
+    draft: &mut InterfacePreferences,
+    saved: &InterfacePreferences,
+    incoming: &InterfacePreferences,
+) {
+    if draft.zoom_percent == saved.zoom_percent {
+        draft.zoom_percent = incoming.zoom_percent;
+    }
+    if draft.font_family == saved.font_family {
+        draft.font_family.clone_from(&incoming.font_family);
+    }
+    if draft.font_size == saved.font_size {
+        draft.font_size = incoming.font_size;
+    }
+    if draft.red_green == saved.red_green {
+        draft.red_green = incoming.red_green;
+    }
 }
 
 fn sync_windows(reload_sdk: bool) {
@@ -632,9 +665,11 @@ fn sync_windows(reload_sdk: bool) {
                 s.pref_draft = prefs.clone();
             } else {
                 // A settings draft in another project can outlive a quick change on Welcome.
-                if s.pref_draft.interface == s.preferences.interface {
-                    s.pref_draft.interface.clone_from(&prefs.interface);
-                }
+                sync_interface(
+                    &mut s.pref_draft.interface,
+                    &s.preferences.interface,
+                    &prefs.interface,
+                );
                 if s.pref_draft.editor_font == s.preferences.editor_font {
                     s.pref_draft.editor_font.clone_from(&prefs.editor_font);
                 }
@@ -747,4 +782,32 @@ pub fn reset_stripe_pins() {
         s.dock.saved.pins = Some(default_stripe_pins().map(str::to_owned).collect());
         s.dock.clear_temporary();
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn syncing_zoom_respects_unapplied_font_edits() {
+        let saved = InterfacePreferences::default();
+        let mut draft = InterfacePreferences {
+            font_size: 18,
+            ..saved.clone()
+        };
+        let incoming = InterfacePreferences {
+            zoom_percent: 125,
+            font_size: 16,
+            font_family: "Arial".into(),
+            red_green: true,
+        };
+        sync_interface(&mut draft, &saved, &incoming);
+        assert_eq!(
+            draft,
+            InterfacePreferences {
+                font_size: 18,
+                ..incoming
+            }
+        );
+    }
 }

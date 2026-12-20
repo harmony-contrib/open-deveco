@@ -314,9 +314,12 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
     let (mut open_tabs, mut active_file_index) =
         super::session::open_tabs(&services, &project.root, &mut files, session.as_ref());
     let mut initial_log = format!(
-        "[project] Opened {} ({} entries)",
-        project.root.display(),
-        tree_nodes.len()
+        "[project] {}",
+        nsh_core::t!(
+            "activity.opened",
+            root = project.root.display(),
+            count = tree_nodes.len()
+        )
     );
 
     if open_tabs.is_empty()
@@ -334,7 +337,11 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
                 active_file_index = Some(idx);
             }
             Err(err) => {
-                initial_log = format!("[project] Failed to read {}: {err}", entry.path);
+                initial_log = format!(
+                    "[project] {} {}: {err}",
+                    nsh_core::t!("status.err_read_file"),
+                    entry.path
+                );
             }
         }
     }
@@ -491,15 +498,30 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         push_log(s, initial_log);
         push_log(
             s,
-            format!("[resource] Indexed {} resource entry(s)", s.resources.len()),
+            format!(
+                "[resource] {}",
+                nsh_core::t!("activity.indexed", count = s.resources.len())
+            ),
         );
         if let Some(err) = watch_err {
-            push_log(s, format!("[watch] Warning: {err}"));
+            push_log(
+                s,
+                format!("[watch] {}: {err}", nsh_core::t!("activity.watch_error")),
+            );
         }
         if let Some(err) = db_err {
-            push_log(s, format!("[sqlite] Warning: {err}"));
+            push_log(
+                s,
+                format!("[sqlite] {}: {err}", nsh_core::t!("status.err_sqlite_warn")),
+            );
         } else {
-            push_log(s, format!("[sqlite] Saved recent project: {root_display}"));
+            push_log(
+                s,
+                format!(
+                    "[sqlite] {}: {root_display}",
+                    nsh_core::t!("activity.saved_recent")
+                ),
+            );
         }
     });
     tree_view::refresh_libraries();
@@ -1013,7 +1035,7 @@ pub fn poll_workspace_fs_changes() {
     }
     if services.project.take_workspace_changed() {
         super::migration::profile_changed();
-        refresh_workspace_tree_inner("[watch] Refreshed workspace tree after disk change");
+        refresh_workspace_tree_inner(&format!("[watch] {}", nsh_core::t!("activity.tree_change")));
         state().with_untracked(|s| super::lsp::schedule_active_analysis(&services, s));
     } else if git_changed {
         super::git::rescan();
@@ -1133,7 +1155,10 @@ pub(crate) fn refresh_structure(project: ProjectInfo) {
 }
 
 pub fn refresh_workspace_tree() {
-    refresh_workspace_tree_inner("[project] Workspace tree refreshed");
+    refresh_workspace_tree_inner(&format!(
+        "[project] {}",
+        nsh_core::t!("activity.tree_refresh")
+    ));
 }
 
 /// A normal watcher refresh preserves editor buffers. A user-confirmed
@@ -1452,7 +1477,7 @@ pub fn commit_new_entry() {
         let p_id: SharedString = parent.into();
         s.collapsed_dirs.remove(&p_id);
     });
-    refresh_workspace_tree_inner("[fs] Created entry");
+    refresh_workspace_tree_inner(&format!("[fs] {}", nsh_core::t!("activity.created")));
     if !is_dir {
         let idx = state().with(|s| {
             s.files
@@ -1493,7 +1518,10 @@ pub fn commit_delete_entry() {
                     format!("{}{rel}", nsh_core::t!("status.deleted_entry")).into(),
                 );
             });
-            refresh_workspace_tree_inner(&format!("[fs] Deleted {rel}"));
+            refresh_workspace_tree_inner(&format!(
+                "[fs] {}{rel}",
+                nsh_core::t!("status.deleted_entry")
+            ));
         }
         Err(err) => {
             state().update(|s| {
@@ -1501,7 +1529,13 @@ pub fn commit_delete_entry() {
                 s.status_message = StatusText::Custom(
                     format!("{}: {err}", nsh_core::t!("status.delete_failed")).into(),
                 );
-                push_log(s, format!("[fs] Delete failed {rel}: {err}"));
+                push_log(
+                    s,
+                    format!(
+                        "[fs] {} ({rel}): {err}",
+                        nsh_core::t!("status.delete_failed")
+                    ),
+                );
             });
         }
     }
@@ -1788,7 +1822,11 @@ mod tests {
             );
         }
         let device = "A very long device model and operating system version [workstation]";
-        let label = ui.screen().layout(device)?.unwrap().bounds;
+        let label = ui
+            .screen()
+            .layout("id:toolbar.device.label")?
+            .unwrap()
+            .bounds;
         let run = ui.screen().layout("id:toolbar.run")?.unwrap().bounds;
         assert!(
             label.origin.x + label.size.width + px(18.) <= run.origin.x,

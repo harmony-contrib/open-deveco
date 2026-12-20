@@ -1,6 +1,7 @@
 //! Project Structure edits a snapshot. Signing owns its own material and
 //! refreshes the shared build profile after a successful write.
 use super::*;
+use crate::controls::button;
 use crate::controls::{config_menu, item_background, labeled_checkbox};
 use nsh_base::{h_resizable, resizable_panel};
 use open_deveco_core::{

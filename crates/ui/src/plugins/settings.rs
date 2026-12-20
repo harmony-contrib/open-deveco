@@ -1,11 +1,11 @@
 //! Embedded Settings pages. The settings host owns navigation, padding and scrolling.
-use nsh_base::{button, theme, theme_overrides};
+use nsh_base::{theme, theme_overrides};
 use nsh_core::{file_dialog::OpenDialog, prelude::*};
 use open_deveco_core::plugin::{Catalog, DependencyState, PluginInfo, Theme};
 
 use crate::{
     controls::{
-        badge_pill, empty_state_card, lucide_icon, primary_button, primary_icon_button,
+        badge_pill, button, empty_state_card, lucide_icon, primary_button, primary_icon_button,
         secondary_button, secondary_icon_button, text_field, version_badge,
     },
     i18n::{tr, tr_string},
@@ -585,7 +585,14 @@ fn theme_choice(candidate: Option<&Theme>, active: bool, base: &Tokens) -> impl 
         ),
     };
     button()
+        .test_id(&id.clone().map_or_else(
+            || "appearance.builtin".to_owned(),
+            |id| format!("appearance.theme.{id}"),
+        ))
+        .accessibility_label(title.clone())
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .w_full()
+        .min_w(px(0.))
         .p_3()
         .flex_row()
         .items_center()

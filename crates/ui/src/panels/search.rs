@@ -429,7 +429,7 @@ fn header() -> View {
                                     Lucide::Square
                                 },
                                 14.,
-                                || color(theme().primary),
+                                || color(crate::theme::link()),
                             )
                         }))
                         .child(text(tr("lookup.ignore")).text_size(px(12.))),

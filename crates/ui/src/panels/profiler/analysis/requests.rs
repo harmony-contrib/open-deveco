@@ -1,13 +1,13 @@
 //! Per-application requests alongside the existing device traffic counters.
 use super::{device, state};
 use crate::{
-    controls::{scope_chip, secondary_button, text_field},
+    controls::{button, scope_chip, secondary_button, text_field},
     i18n::{tr, tr_string},
     plugins::background_task,
     services::app_services,
     store,
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::{NetworkCapture, NetworkCaptureEntry as Entry};
 use std::{sync::Arc, time::Duration};

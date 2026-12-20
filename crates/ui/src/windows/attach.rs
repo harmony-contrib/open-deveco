@@ -2,15 +2,15 @@
 use super::{tool_window, window_title_bar};
 use crate::{
     controls::{
-        config_menu, icon_button, menu_action, option_checkbox, primary_button, secondary_button,
-        text_field,
+        button, config_menu, icon_button, menu_action, option_checkbox, primary_button,
+        secondary_button, text_field,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
     services::app_services,
     store,
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::{desktop::WindowKind, prelude::*};
 use open_deveco_core::{
     DebuggerType as Mode, DeviceInfo, DeviceProcessInfo as Process, DeviceState,

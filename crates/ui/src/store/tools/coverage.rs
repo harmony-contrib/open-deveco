@@ -2,13 +2,12 @@
 //! A stale run keeps its rerun button but cannot navigate or paint the editor.
 use super::{results, run_coverage, tool_running};
 use crate::{
-    controls::{secondary_button, secondary_icon_button},
+    controls::{button, secondary_button, secondary_icon_button},
     i18n::tr,
     icons::Lucide,
     store,
 };
 use nsh_base::{
-    button,
     editor::{EditorDecoration, EditorGutterMark, EditorPosition, EditorRange},
     theme,
 };

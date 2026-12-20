@@ -177,12 +177,13 @@ fn settings_window_content() -> impl IntoElement {
             None,
         ))
         .child(crate::controls::viewport::horizontal(
-            660.,
+            // Allow the sidebar to shrink before introducing horizontal
+            // scrolling, including at 150% and 200% on the default window.
+            470.,
             h_resizable()
                 .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
                 .child(
                     resizable_panel()
-                        .fixed(true)
                         .size(px(280.))
                         .size_range(px(190.)..px(440.))
                         .child(navigation::sidebar(query)),
@@ -303,6 +304,7 @@ fn page(body: impl IntoElement) -> impl IntoElement {
                 .w_full()
                 .min_w(px(0.0))
                 .flex_col()
+                .flex_shrink_0()
                 .px_5()
                 .pb_4()
                 .child(body),
@@ -325,15 +327,34 @@ fn group(title: &'static str, content: impl IntoElement) -> impl IntoElement {
 }
 
 fn appearance(query: Signal<String>) -> impl IntoElement {
+    use crate::theme::{interface::Form, preference};
+    let interface = Form::Settings;
     view()
         .w_full()
         .flex_col()
         .gap_5()
+        .flex_shrink_0()
         .child(options::highlight(
             query,
             "plugins.colors",
             crate::theme::selector(true),
         ))
+        .child(options::highlight(
+            query,
+            "customize.zoom",
+            preference("customize.zoom", interface.zoom()),
+        ))
+        .child(options::highlight(
+            query,
+            "customize.font_family",
+            preference("customize.font_family", interface.font_family()),
+        ))
+        .child(options::highlight(
+            query,
+            "customize.font_size",
+            preference("customize.font_size", interface.font_size()),
+        ))
+        .child(interface.red_green())
         .child(options::highlight(
             query,
             "welcome.language_title",
@@ -1267,6 +1288,108 @@ mod tests {
         app.clear("id:settings-search")?;
         app.wait_for("id:mcp.exposed")?;
         app.press("取消")
+    }
+
+    #[test]
+    fn new_settings_windows_inherit_the_existing_surface_scale() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.ui_scale = 1.25;
+        let mut app = Headless::start(config).expect("desktop surface");
+        app.wait_for("Open-DevEco")?;
+        for scale in [1.25, 1.5, 1.] {
+            app.set_environment("desktop zoom", |env| env.ui_scale = scale)?;
+            app.press_key("mod+,")?;
+            app.wait_for("id:appearance.zoom")?;
+            let height = app
+                .screen()
+                .layout("id:appearance.zoom")?
+                .unwrap()
+                .bounds
+                .size
+                .height
+                .0;
+            assert!((height - 27. * scale).abs() <= 1., "{height} at {scale}");
+            app.press_window_close("open-deveco-preferences")?;
+            assert_eq!(app.window_ids()?, ["main"]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_appearance_preserves_control_spacing_and_scheme_actions() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.ui_scale = 1.5;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Open-DevEco")?;
+        app.press_key("mod+,")?;
+        app.wait_for("id:appearance.zoom")?;
+        app.set_viewport(Size::new(px(940.), px(708.)))?;
+        let screen = app.screen();
+        let bounds = |id: &str| {
+            screen
+                .layout(id)
+                .unwrap()
+                .unwrap_or_else(|| panic!("missing {id}"))
+                .bounds
+        };
+        for (control, label) in [
+            ("id:appearance.zoom", "界面字体"),
+            ("id:appearance.font_family", "界面字号"),
+            ("id:appearance.font_size", "为红绿色觉障碍调整颜色"),
+        ] {
+            let field = bounds(control);
+            let next = bounds(label);
+            assert!(
+                field.size.height >= px(39.) && field.bottom() + px(4.) <= next.top(),
+                "{control} {field:?}, {label} {next:?}"
+            );
+        }
+        let gear = bounds("配色方案操作");
+        let scheme = bounds("id:appearance.scheme");
+        assert!(
+            scheme.right() <= gear.left() && gear.right() <= px(940.) && gear.size.width >= px(37.),
+            "{scheme:?} {gear:?}"
+        );
+        let card = bounds("id:appearance.builtin");
+        assert!(
+            card.right() <= px(925.),
+            "theme card overlaps the scroll bar: {card:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn appearance_cancels_and_applies_zoom_independently() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(px(1120.), px(800.)),
+            ..EngineConfig::new(Root::of::<crate::App>())
+        })
+        .expect("settings");
+        app.wait_for("Open-DevEco")?;
+        app.press_key("mod+,")?;
+        app.wait_for("id:settings-search")?;
+        app.type_text("id:settings-search", "Zoom IDE")?;
+        app.wait_for("id:appearance.zoom")?;
+        app.press("id:appearance.zoom")?;
+        app.press("150%")?;
+        app.wait_for("150%")?;
+        app.press("id:appearance.zoom")?;
+        app.press("100%")?;
+        app.wait_for("100%")?;
+        app.press("id:appearance.zoom")?;
+        app.press("125%")?;
+        app.press("取消")?;
+        app.press_key("mod+,")?;
+        app.wait_for("100%")?;
+        app.press("id:appearance.zoom")?;
+        app.press("125%")?;
+        app.press("id:settings-ok")?;
+        app.press("自定义")?;
+        app.wait_for("125%")?;
+        app.press_key("ctrl+alt+0")?;
+        app.wait_for("100%")
     }
 
     #[test]

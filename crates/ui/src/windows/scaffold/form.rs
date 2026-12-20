@@ -120,7 +120,7 @@ fn entry_option(entry: bool) -> impl IntoElement {
             16.,
             move || {
                 color(if selected() {
-                    theme().primary
+                    crate::theme::link()
                 } else {
                     theme().muted_foreground
                 })

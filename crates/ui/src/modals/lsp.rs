@@ -180,7 +180,7 @@ pub fn actions_popup() -> impl IntoElement {
             }
         });
         list = list.child(
-            nsh_base::button()
+            crate::controls::button()
                 .element_ref(&row)
                 .w_full()
                 .h(px(27.))
@@ -280,7 +280,9 @@ pub(crate) fn signature() -> impl IntoElement {
 
 pub fn workspace_symbol_modal() -> impl IntoElement {
     super::dismiss_on_escape(store::close_workspace_symbol_modal);
-    modal_layer(140).child(
+    modal_layer(
+        tr("modals.workspace_symbol_title"),
+        140,
         modal_shell(680.0)
             .child(
                 text(tr("modals.workspace_symbol_title"))
@@ -335,7 +337,7 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                             .unwrap_or("file")
                             .to_owned();
                         let location = format!("{}:{}", file_name, symbol.range.start.line + 1);
-                        nsh_base::button()
+                        crate::controls::button()
                             .flex_row()
                             .items_center()
                             .gap_2()

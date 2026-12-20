@@ -97,7 +97,8 @@ pub fn trigger_sync() {
         push_log(
             s,
             format!(
-                "[sync] Starting project sync at {}",
+                "[sync] {} {}",
+                nsh_core::t!("status.syncing"),
                 req.workspace_root.display()
             ),
         );
@@ -586,9 +587,14 @@ pub fn poll_runtime_streams() {
                                     push_log(
                                         s,
                                         format!(
-                                            "[build] Artifact ready (signed={}): {}",
-                                            art.signed,
-                                            art.output_path.display()
+                                            "[build] {}{} ({})",
+                                            nsh_core::t!("status.built_artifact"),
+                                            art.output_path.display(),
+                                            nsh_core::t!(if art.signed {
+                                                "build_log.signed"
+                                            } else {
+                                                "build_log.unsigned"
+                                            })
                                         ),
                                     );
                                 } else {
@@ -691,9 +697,14 @@ pub fn poll_runtime_streams() {
                                     )
                                     .into(),
                                 );
-                                s.debug_console_logs
-                                    .push(format!("[dap] Error: {err}").into());
-                                push_log(s, format!("[dap] Debug failed: {err}"));
+                                s.debug_console_logs.push(
+                                    format!("[dap] {}: {err}", nsh_core::t!("interaction.error"))
+                                        .into(),
+                                );
+                                push_log(
+                                    s,
+                                    format!("[dap] {}: {err}", nsh_core::t!("status.debug_failed")),
+                                );
                                 s.open_tool(BottomTab::Debug);
                             }
                             None => {
@@ -725,7 +736,10 @@ pub fn poll_runtime_streams() {
                         .into(),
                     );
                     if !launch_only {
-                        push_log(s, format!("[build] Error: {err}"));
+                        push_log(
+                            s,
+                            format!("[build] {}: {err}", nsh_core::t!("status.build_failed")),
+                        );
                         s.output.finish(false, false, None);
                     }
                 }
@@ -917,17 +931,17 @@ fn apply(automatic: bool) {
     crate::plugins::app_owner().run(move || {
         spawn(async move {
             let build = deploy.clone();
+            let no_target = nsh_core::t!("failures.no_target");
+            let restarted = nsh_core::t!("failures.restarted");
             let prepared = blocking(move || {
                 let req = &build.request;
                 services.device.configure_toolchain(&req.toolchain);
                 let pid = services
                     .device
                     .resolve_pid(&build.device_id, &build.bundle)?
-                    .ok_or_else(|| CoreError::ProcessFailed("No running target".into()))?;
+                    .ok_or(CoreError::ProcessFailed(no_target))?;
                 if build.launch_pid.is_some_and(|launch| launch != pid) {
-                    return Err(CoreError::ProcessFailed(
-                        "Target changed since launch".into(),
-                    ));
+                    return Err(CoreError::ProcessFailed(restarted));
                 }
                 cancel.check()?;
                 services.project.validate_syscap(req, cancel.flag())?;
@@ -952,15 +966,14 @@ fn apply(automatic: bool) {
                 }
                 Ok((pid, patch, cancel)) => {
                     let services = app_services();
+                    let changed = nsh_core::t!("failures.changed");
                     blocking(move || {
                         if services
                             .device
                             .resolve_pid(&deploy.device_id, &deploy.bundle)?
                             != Some(pid)
                         {
-                            return Err(CoreError::ProcessFailed(
-                                "Target changed during build".into(),
-                            ));
+                            return Err(CoreError::ProcessFailed(changed));
                         }
                         cancel.check()?;
                         services

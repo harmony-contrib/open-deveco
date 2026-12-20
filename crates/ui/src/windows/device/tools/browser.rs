@@ -312,13 +312,12 @@ fn download() {
                 let Some(dest_root) = paths.into_iter().next() else {
                     return;
                 };
+                let invalid = nsh_core::t!("device_tools.invalid");
                 Files::run(
                     move |d, id| {
                         for entry in entries {
                             if !valid_name(&entry.name) {
-                                return Err(open_deveco_core::CoreError::InvalidInput(
-                                    "Invalid device entry name".into(),
-                                ));
+                                return Err(open_deveco_core::CoreError::InvalidInput(invalid));
                             }
                             let target_path = dest_root.join(&entry.name);
                             if entry.is_dir {
@@ -612,6 +611,7 @@ fn preview() -> impl IntoElement {
             .into_element(),
     };
     modal_backdrop(
+        name.clone(),
         modal_shell(720.)
             .h(px(460.))
             .child(
@@ -736,7 +736,7 @@ pub(super) fn body() -> impl IntoElement {
                         text(tr("device_tools.drop_upload"))
                             .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(|| theme().primary),
+                            .text_color(crate::theme::link),
                     )
             },
         ))

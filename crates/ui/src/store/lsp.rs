@@ -173,7 +173,11 @@ pub fn trigger_lint() {
                     );
                     push_log(
                         s,
-                        format!("[lsp] Linted {path} -> {} diagnostic(s)", diags.len()),
+                        format!(
+                            "[lsp] {}: {path} ({})",
+                            nsh_core::t!("status.lint_done"),
+                            diags.len()
+                        ),
                     );
                     s.diagnostics = diags;
                 }
@@ -186,7 +190,10 @@ pub fn trigger_lint() {
                         )
                         .into(),
                     );
-                    push_log(s, format!("[lsp] Lint error: {err}"));
+                    push_log(
+                        s,
+                        format!("[lsp] {}: {err}", nsh_core::t!("activity.lint_failure")),
+                    );
                 }
             })
         },
@@ -253,7 +260,10 @@ pub fn format_active_file() {
                             format!("{}{}", nsh_core::t!("status.formatted_file"), display_name)
                                 .into(),
                         );
-                        push_log(s, format!("[lsp] Formatted {rel_path}"));
+                        push_log(
+                            s,
+                            format!("[lsp] {}{rel_path}", nsh_core::t!("status.formatted_file")),
+                        );
                     }
                     Err(err) => {
                         s.status_message = StatusText::Custom(
@@ -264,7 +274,13 @@ pub fn format_active_file() {
                             )
                             .into(),
                         );
-                        push_log(s, format!("[lsp] Format error ({rel_path}): {err}"));
+                        push_log(
+                            s,
+                            format!(
+                                "[lsp] {} ({rel_path}): {err}",
+                                nsh_core::t!("status.format_failed")
+                            ),
+                        );
                     }
                 }
             });
@@ -500,15 +516,24 @@ pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
             Ok((diagnostics, ranges, symbols)) => state().update(|s| {
                 match diagnostics {
                     Ok(items) => s.diagnostics = items,
-                    Err(err) => push_log(s, format!("[lsp] Diagnostics: {err}")),
+                    Err(err) => push_log(
+                        s,
+                        format!("[lsp] {}: {err}", nsh_core::t!("activity.diagnostics")),
+                    ),
                 }
                 match ranges {
                     Ok(items) => s.folding_ranges = items,
-                    Err(err) => push_log(s, format!("[lsp] Folding: {err}")),
+                    Err(err) => push_log(
+                        s,
+                        format!("[lsp] {}: {err}", nsh_core::t!("activity.folding")),
+                    ),
                 }
                 match symbols {
                     Ok(items) => s.outline = items,
-                    Err(err) => push_log(s, format!("[lsp] Outline: {err}")),
+                    Err(err) => push_log(
+                        s,
+                        format!("[lsp] {}: {err}", nsh_core::t!("activity.outline")),
+                    ),
                 }
             }),
             Err(err) => log::warn!("Document analysis failed: {err}"),
@@ -683,7 +708,7 @@ fn search_locations(pos: TextPosition, lens: Option<&CodeLens>) {
                 )
                 .into(),
             );
-            push_log(s, format!("[lsp] Found {count} location(s) for '{symbol}'"));
+            push_log(s, format!("[lsp] {}", s.status_message.resolve()));
         });
     };
     if let Some(ranges) = lens.and_then(|l| l.targets.as_ref()) {
@@ -773,15 +798,24 @@ pub(super) struct PluginPreview {
 impl PluginPreview {
     fn new(edit: WorkspaceEdit) -> Result<Self, String> {
         use std::fmt::Write;
-        let snapshot = edit.snapshot.as_ref().ok_or("missing plugin snapshot")?;
-        let root = snapshot.root.as_ref().ok_or("missing workspace root")?;
+        let snapshot = edit
+            .snapshot
+            .as_ref()
+            .ok_or_else(|| nsh_core::t!("failures.plugin_snapshot"))?;
+        let root = snapshot
+            .root
+            .as_ref()
+            .ok_or_else(|| nsh_core::t!("failures.workspace_root"))?;
         let mut display = String::new();
         for file in &edit.file_edits {
             if file.edits.is_empty() {
                 continue;
             }
             let rel = file.file.strip_prefix(root).map_err(|e| e.to_string())?;
-            let (_, source) = snapshot.documents.get(&file.file).ok_or("invalid file")?;
+            let (_, source) = snapshot
+                .documents
+                .get(&file.file)
+                .ok_or_else(|| nsh_core::t!("failures.preview_source", file = rel.display()))?;
             let mut edits: Vec<_> = file.edits.iter().collect();
             edits.sort_by_key(|e| (e.range.start.line, e.range.start.column));
             let ranges = TextRange::byte_ranges(source, edits.iter().map(|e| e.range))
@@ -827,7 +861,7 @@ pub fn plugin_rename_request() -> bool {
 }
 
 fn apply_rename(services: &AppServices, edit: WorkspaceEdit, old_name: &str, new_name: &str) {
-    let result = apply_workspace_edit(services, edit, "symbol rename");
+    let result = apply_workspace_edit(services, edit, &nsh_core::t!("status.renamed_symbol"));
     if result.is_ok() {
         Query::References.cancel();
         nsh_core::element::after_render(|| crate::plugins::EditorTarget::Primary.focus_source());
@@ -1317,7 +1351,7 @@ pub fn apply_code_action(index: usize) {
         }
         return;
     }
-    match apply_workspace_edit(&services, edit, "code action") {
+    match apply_workspace_edit(&services, edit, &nsh_core::t!("status.code_action_applied")) {
         Ok(_) => {
             state().update(|s| {
                 s.status_message = StatusText::Custom(
@@ -1335,7 +1369,7 @@ pub fn apply_code_action(index: usize) {
                 s.status_message = StatusText::Custom(
                     format!("{}: {err}", nsh_core::t!("status.code_action_failed")).into(),
                 );
-                push_log(s, format!("[lsp] Code action error: {err}"));
+                push_log(s, format!("[lsp] {}", s.status_message.resolve()));
             });
         }
     }
@@ -1497,7 +1531,10 @@ pub fn set_workspace_symbol_query(query: String) {
                     Ok(items) => s.workspace_symbol_results = items,
                     Err(error) => {
                         s.workspace_symbol_results.clear();
-                        push_log(s, format!("[lsp] Workspace symbols: {error}"));
+                        push_log(
+                            s,
+                            format!("[lsp] {}: {error}", nsh_core::t!("activity.symbols")),
+                        );
                     }
                 }
             });
@@ -1544,6 +1581,12 @@ pub(super) struct PluginUndo {
     changes: Vec<PluginBuffer>,
 }
 
+#[derive(Debug)]
+enum PluginEditIssue {
+    Stale,
+    Invalid(String),
+}
+
 impl PluginUndo {
     pub(super) fn rebind(&mut self, files: &[FileEntry]) -> bool {
         for change in &mut self.changes {
@@ -1573,11 +1616,15 @@ impl PluginUndo {
 
     /// Stage every replacement from the immutable pre-edit snapshot. Reject
     /// a stale input even if the provider chose not to edit that input.
-    fn prepare(s: &IdeState, edit: &WorkspaceEdit, catalog: &Catalog) -> Result<Self, String> {
-        let stale = "plugin edit no longer matches the open buffers";
-        let snapshot = edit.snapshot.as_ref().ok_or(stale)?;
+    fn prepare(
+        s: &IdeState,
+        edit: &WorkspaceEdit,
+        catalog: &Catalog,
+    ) -> Result<Self, PluginEditIssue> {
+        use PluginEditIssue::Stale;
+        let snapshot = edit.snapshot.as_ref().ok_or(Stale)?;
         if s.screen != AppScreen::Workspace || snapshot.root.as_ref() != Some(&s.project.root) {
-            return Err(stale.into());
+            return Err(Stale);
         }
         let mut opened = std::collections::BTreeMap::new();
         for (path, (version, text)) in &snapshot.documents {
@@ -1586,37 +1633,37 @@ impl PluginUndo {
                     .components()
                     .any(|c| matches!(c, std::path::Component::ParentDir))
             {
-                return Err(stale.into());
+                return Err(Stale);
             }
             let (idx, file) = s
                 .files
                 .iter()
                 .enumerate()
                 .find(|(_, f)| f.full_path == *path && plugin_target(f, catalog))
-                .ok_or(stale)?;
+                .ok_or(Stale)?;
             let was_open = s.open_tabs.contains(&idx);
             let before = if *version < 0 {
                 if was_open || file.dirty || snapshot.inventory_revision != version.checked_neg() {
-                    return Err(stale.into());
+                    return Err(Stale);
                 }
                 SharedString::from(text.clone())
             } else {
                 if !was_open {
-                    return Err(stale.into());
+                    return Err(Stale);
                 }
                 file.content
                     .as_ref()
                     .filter(|c| c.as_str() == text)
-                    .ok_or(stale)?
+                    .ok_or(Stale)?
                     .clone()
             };
             opened.insert(path, (idx, before, file.dirty, was_open));
         }
         let mut changes = Vec::new();
         for item in &edit.file_edits {
-            let (index, before, was_dirty, was_open) = opened.remove(&item.file).ok_or(stale)?;
-            let after =
-                TextEdit::apply_all(before.as_str(), &item.edits).map_err(|e| e.to_string())?;
+            let (index, before, was_dirty, was_open) = opened.remove(&item.file).ok_or(Stale)?;
+            let after = TextEdit::apply_all(before.as_str(), &item.edits)
+                .map_err(|e| PluginEditIssue::Invalid(e.to_string()))?;
             if after != before.as_str() {
                 changes.push(PluginBuffer {
                     index,
@@ -1824,7 +1871,12 @@ fn apply_plugin_edit(services: &AppServices, edit: &WorkspaceEdit) -> Result<usi
     // Validate the whole request at the UI boundary, including closed targets.
     // Snapshot validation below must also run without a reactive runtime.
     check_workspace_edit(edit)?;
-    let prepared = state().with(|s| PluginUndo::prepare(s, edit, &services.plugins.catalog()))?;
+    let prepared = state()
+        .with(|s| PluginUndo::prepare(s, edit, &services.plugins.catalog()))
+        .map_err(|issue| match issue {
+            PluginEditIssue::Stale => nsh_core::t!("refactor.stale"),
+            PluginEditIssue::Invalid(detail) => detail,
+        })?;
     let count = prepared.changes.len();
     if count == 0 {
         return Ok(0);
@@ -1840,7 +1892,7 @@ fn apply_plugin_edit(services: &AppServices, edit: &WorkspaceEdit) -> Result<usi
         .as_ref()
         .is_none_or(|snapshot| snapshot.generation != services.plugins.catalog().generation)
     {
-        return Err("plugin generation changed".into());
+        return Err(nsh_core::t!("refactor.stale"));
     }
     state().update(|s| {
         prepared.commit(s, false);
@@ -1870,7 +1922,7 @@ fn check_workspace_edit(edit: &WorkspaceEdit) -> Result<(), String> {
 pub fn apply_workspace_edit(
     services: &AppServices,
     edit: WorkspaceEdit,
-    reason: &'static str,
+    reason: &str,
 ) -> Result<usize, String> {
     if edit.is_empty() {
         return Ok(0);
@@ -1900,10 +1952,13 @@ pub fn apply_workspace_edit(
         let (original, open) = match open_content {
             Some(content) => (content, true),
             None => (
-                services
-                    .project
-                    .read_project_file(&file)
-                    .map_err(|err| format!("failed to read {}: {err}", file.display()))?,
+                services.project.read_project_file(&file).map_err(|err| {
+                    format!(
+                        "{} {}: {err}",
+                        nsh_core::t!("status.err_read_file"),
+                        file.display()
+                    )
+                })?,
                 false,
             ),
         };
@@ -1931,12 +1986,17 @@ pub fn apply_workspace_edit(
                     .project
                     .write_project_file(&prepared[prev].file, &prepared[prev].original);
             }
-            return Err(format!("failed to write {}: {err}", item.file.display()));
+            return Err(format!(
+                "{} {}: {err}",
+                nsh_core::t!("failures.write_file"),
+                item.file.display()
+            ));
         }
         written.push(idx);
     }
 
     let applied = prepared.len();
+    let reason = SharedString::from(reason.to_owned());
     let file_list: Vec<(PathBuf, String, String, bool)> = prepared
         .into_iter()
         .map(|p| (p.file, p.original, p.updated, p.open))
@@ -1949,7 +2009,7 @@ pub fn apply_workspace_edit(
             s.local_history.push(LocalHistorySnapshot {
                 file: file.clone(),
                 previous_content: original.clone(),
-                reason: reason.into(),
+                reason: reason.clone(),
             });
             if *open && let Some(entry) = s.files.iter_mut().find(|f| f.full_path == *file) {
                 entry.content = Some(updated.clone().into());
@@ -1967,8 +2027,13 @@ pub fn apply_workspace_edit(
         push_log(
             s,
             format!(
-                "[lsp] Applied {reason}: {applied} file(s), {} local history snapshot(s)",
-                file_list.len()
+                "[lsp] {}",
+                nsh_core::t!(
+                    "activity.applied",
+                    action = reason,
+                    count = applied,
+                    snapshots = file_list.len()
+                )
             ),
         );
         refresh_active_lsp_analysis(services, s);

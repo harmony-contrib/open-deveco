@@ -1,13 +1,13 @@
 //! Evaluate Expression dialog (Alt+F8). Keeps history and expandable result trees.
 use super::{tool_window, window_title_bar};
 use crate::{
-    controls::{icon_button, primary_button, secondary_button, text_field},
+    controls::{button, icon_button, primary_button, secondary_button, text_field},
     i18n::{tr, tr_string},
     icons::Lucide,
     panels::debug::variable_tree_row,
     store,
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::{desktop::WindowKind, prelude::*};
 use open_deveco_core::DebugVariable;
 

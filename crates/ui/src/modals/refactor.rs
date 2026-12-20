@@ -7,20 +7,23 @@ use nsh_core::prelude::*;
 
 pub fn refactor_dialog() -> impl IntoElement {
     super::dismiss_on_escape(model::close);
-    modal_layer(125).child(
+    let title = || {
+        let title = model::title();
+        if title.is_empty() {
+            tr("refactor.open")()
+        } else {
+            title
+        }
+    };
+    modal_layer(
+        title,
+        125,
         modal_shell(600.0)
             .child(
-                text(|| {
-                    let title = model::title();
-                    if title.is_empty() {
-                        tr("refactor.open")()
-                    } else {
-                        title
-                    }
-                })
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(14.))
-                .text_color(|| theme().popover_foreground),
+                text(title)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(14.))
+                    .text_color(|| theme().popover_foreground),
             )
             .child(when(
                 || model::title().is_empty(),

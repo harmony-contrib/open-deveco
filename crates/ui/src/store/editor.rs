@@ -741,7 +741,7 @@ pub fn copy_tab_path(index: usize, kind: CopyPathKind) {
         s.status_message = StatusText::Custom(
             format!("{}{label}: {value}", nsh_core::t!("status.copied_prefix")).into(),
         );
-        push_log(s, format!("[clipboard] Copied {label}: {value}"));
+        push_log(s, format!("[clipboard] {}", s.status_message.resolve()));
     });
 }
 
@@ -804,7 +804,7 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
         };
         s.status_message =
             StatusText::Custom(format!("{}{display_name}", nsh_core::t!(dir_key)).into());
-        push_log(s, format!("[editor] Split -> {rel_path}"));
+        push_log(s, format!("[editor] {}{rel_path}", nsh_core::t!(dir_key)));
     });
     if pane_file_index(true) == Some(index) {
         nsh_core::element::after_render(|| crate::plugins::EditorTarget::Split.focus_source());
@@ -824,7 +824,7 @@ pub fn copy_text_to_clipboard(label: &str, value: String) {
         s.status_message = StatusText::Custom(
             format!("{}{label}: {value}", nsh_core::t!("status.copied_prefix")).into(),
         );
-        push_log(s, format!("[clipboard] Copied {label}: {value}"));
+        push_log(s, format!("[clipboard] {}", s.status_message.resolve()));
     });
 }
 
@@ -846,7 +846,7 @@ pub fn copy_path(path: &std::path::Path, kind: CopyPathKind) {
         s.status_message = StatusText::Custom(
             format!("{}{label}: {value}", nsh_core::t!("status.copied_prefix")).into(),
         );
-        push_log(s, format!("[clipboard] Copied {label}: {value}"));
+        push_log(s, format!("[clipboard] {}", s.status_message.resolve()));
     });
 }
 
@@ -858,7 +858,14 @@ pub fn open_path_in_file_manager(path: &std::path::Path) {
         s.status_message = StatusText::Custom(
             format!("{}{display}", nsh_core::t!("status.revealed_in_fm")).into(),
         );
-        push_log(s, format!("[os] Reveal path: {}", target.display()));
+        push_log(
+            s,
+            format!(
+                "[os] {}{}",
+                nsh_core::t!("status.revealed_in_fm"),
+                target.display()
+            ),
+        );
     });
 }
 
@@ -886,7 +893,14 @@ pub fn open_in_file_manager(index: usize) {
         s.status_message = StatusText::Custom(
             format!("{}{}", nsh_core::t!("status.revealed_in_fm"), file.path).into(),
         );
-        push_log(s, format!("[os] Reveal path: {}", file.full_path.display()));
+        push_log(
+            s,
+            format!(
+                "[os] {}{}",
+                nsh_core::t!("status.revealed_in_fm"),
+                file.full_path.display()
+            ),
+        );
     });
 }
 
@@ -904,7 +918,14 @@ pub fn open_in_system_app(index: usize) {
             )
             .into(),
         );
-        push_log(s, format!("[os] Open path: {}", file.full_path.display()));
+        push_log(
+            s,
+            format!(
+                "[os] {}{}",
+                nsh_core::t!("status.opened_in_app"),
+                file.full_path.display()
+            ),
+        );
     });
 }
 
@@ -1086,7 +1107,7 @@ pub fn commit_rename_tab() {
             )
             .into(),
         );
-        push_log(s, format!("[fs] Renamed {} -> {}", old_rel, new_rel));
+        push_log(s, format!("[fs] {}", s.status_message.resolve()));
     });
 }
 
@@ -1203,14 +1224,20 @@ pub(super) fn write_active_file() {
                 s.status_message = StatusText::Custom(
                     format!("{}{rel_path}", nsh_core::t!("status.saved_file")).into(),
                 );
-                push_log(s, format!("[fs] Saved {rel_path}"));
+                push_log(s, format!("[fs] {}", s.status_message.resolve()));
             }
             Err(err) => {
                 log::error!("Failed to save active file {rel_path}: {err}");
                 s.status_message = StatusText::Custom(
                     format!("{}: {err}", nsh_core::t!("status.save_file_failed")).into(),
                 );
-                push_log(s, format!("[fs] Save failed {rel_path}: {err}"));
+                push_log(
+                    s,
+                    format!(
+                        "[fs] {} ({rel_path}): {err}",
+                        nsh_core::t!("status.save_file_failed")
+                    ),
+                );
             }
         }
     });

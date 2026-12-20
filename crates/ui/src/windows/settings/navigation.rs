@@ -82,7 +82,9 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
     let tags = match page {
         Mcp => "mcp server clients approval audit 服务 客户端",
         Exposed => "mcp server exposed tools filter 暴露 工具",
-        Appearance => "appearance theme language color 外观 主题 语言 配色 語言 顏色 тема язык",
+        Appearance => {
+            "appearance theme language color zoom ide ui font family ui font size accessibility color blind 外观 主题 语言 配色 語言 顏色 тема язык"
+        }
         Network => "network http proxy https 网络 代理 網路 прокси",
         System => "memory usage warning threshold 内存 警告 記憶體 память",
         Updates => "updates channel stable preview beta release 更新 稳定 预览 通道 обновления",
@@ -123,6 +125,22 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
             .any(|k| nsh_core::t!(*k).to_lowercase().contains(q))
 }
 
+// An exact alias (e.g. "font size") wins over a substring in another
+// page's controls (e.g. "UI font size"). Both remain in the results.
+fn first_match(term: &str) -> Option<SettingsPage> {
+    if !term.is_empty()
+        && let Some(page) = PAGES.into_iter().find(|page| {
+            super::options::labels(*page).iter().any(|key| {
+                nsh_core::t!(*key).to_lowercase() == term
+                    || (*key == "prefs.size" && term == "font size")
+            }) && matches_page(*page, term)
+        })
+    {
+        return Some(page);
+    }
+    PAGES.into_iter().find(|page| matches_page(*page, term))
+}
+
 fn item(
     page: SettingsPage,
     expanded: Signal<Vec<SettingsPage>>,
@@ -153,6 +171,8 @@ fn item(
                 .hover(|s| s.bg(|| theme().accent))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .test_id(&format!("expand-{}", label(page)))
+                .accessibility_label(crate::controls::disclosure_label(tr(label(page))))
+                .expanded(move || Some(expanded_here()))
                 .on_press(move || {
                     expanded.update(|v| {
                         if v.contains(&page) {
@@ -312,9 +332,7 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
                                                 }
                                             });
                                         }
-                                    } else if let Some(p) =
-                                        PAGES.into_iter().find(|p| matches_page(*p, &q))
-                                    {
+                                    } else if let Some(p) = first_match(&q) {
                                         store::select_settings_page(p);
                                     }
                                 }),

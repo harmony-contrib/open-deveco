@@ -611,11 +611,20 @@ impl Default for IdeState {
             build_modes: Vec::new(),
         };
 
+        let ui_language = services
+            .project
+            .load_ui_locale()
+            .ok()
+            .flatten()
+            .and_then(|tag| LanguageOption::from_tag(&tag))
+            .unwrap_or(LanguageOption::ZhCn);
         let mut notice: Option<SharedString> = None;
         let recent_projects = match services.project.list_recent_projects() {
             Ok(records) => records.into_iter().map(record_to_recent).collect(),
             Err(err) => {
-                notice = Some(format!("读取历史项目数据库失败: {err}").into());
+                // State initialization runs before NSH installs its translations.
+                let message = crate::i18n::startup_message(ui_language, "failures.recent");
+                notice = Some(format!("{message}: {err}").into());
                 Vec::new()
             }
         };
@@ -669,13 +678,6 @@ impl Default for IdeState {
         }
         services.device.configure_toolchain(&toolchain);
 
-        let ui_language = services
-            .project
-            .load_ui_locale()
-            .ok()
-            .flatten()
-            .and_then(|tag| LanguageOption::from_tag(&tag))
-            .unwrap_or(LanguageOption::ZhCn);
         let log_level = services
             .project
             .load_log_level()

@@ -192,6 +192,13 @@ fn load_language_entries(lang: LanguageOption) -> HashMap<String, String> {
     entries
 }
 
+/// Read the selected language before the app has initialized NSH's bundle.
+pub(crate) fn startup_message(lang: LanguageOption, key: &'static str) -> String {
+    load_language_entries(lang)
+        .remove(key)
+        .unwrap_or_else(|| key.to_owned())
+}
+
 /// 加载全部 4 份 YAML 语言包并初始化当前语言（需在 `App()` 组件内调用）。
 pub fn init_i18n(initial: LanguageOption) {
     let mut bundles: HashMap<String, HashMap<String, String>> = HashMap::new();
@@ -220,27 +227,4 @@ pub fn apply_locale(lang: LanguageOption) {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeSet;
-
-    use super::*;
-
-    #[test]
-    fn all_four_locale_yaml_files_parse_with_matching_keys() {
-        let zh_cn = parse_yaml_translations(ZH_CN_YAML).expect("zh-CN.yaml must parse");
-        assert!(!zh_cn.is_empty());
-        let expected_keys: BTreeSet<&String> = zh_cn.keys().collect();
-
-        for lang in [LanguageOption::ZhTw, LanguageOption::En, LanguageOption::Ru] {
-            let map = parse_yaml_translations(lang.embedded_yaml())
-                .unwrap_or_else(|e| panic!("{} failed to parse: {e}", lang.file_name()));
-            let actual_keys: BTreeSet<&String> = map.keys().collect();
-            assert_eq!(
-                actual_keys,
-                expected_keys,
-                "key mismatch between zh-CN.yaml and {}",
-                lang.file_name()
-            );
-        }
-    }
-}
+mod tests;

@@ -297,6 +297,9 @@ fn tab(split: bool, is_review: bool, title: String, path: String) -> impl IntoEl
         .child(
             view()
                 .role(AccessibilityRole::Tab)
+                .accessible(true)
+                .label(title.clone())
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .accessibility_state(move || AccessibilityState {
                     selected: active.get(),
                     ..Default::default()

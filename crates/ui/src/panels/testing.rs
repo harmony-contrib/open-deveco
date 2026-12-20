@@ -1,7 +1,7 @@
 //! Hypium tool window and editor CodeLens actions.
 use super::console::selection::Selection;
 use crate::{
-    controls::{icon_button, lucide_icon, text_field},
+    controls::{button, icon_button, lucide_icon, text_field},
     i18n::{tr, tr_string},
     icons::Lucide,
     store::{
@@ -9,7 +9,7 @@ use crate::{
         testing::{self, tree},
     },
 };
-use nsh_base::{button, editor::EditorBlock, h_resizable, resizable_panel, theme};
+use nsh_base::{editor::EditorBlock, h_resizable, resizable_panel, theme};
 use nsh_core::{LineHeight, prelude::*};
 use open_deveco_core::{
     TestId, TestKind, TestStatus,
@@ -77,7 +77,7 @@ fn status_color(status: TestStatus) -> AdaptiveColor {
     match status {
         TestStatus::Passed => crate::theme::success(),
         TestStatus::Failed => theme().destructive,
-        TestStatus::Running => theme().primary,
+        TestStatus::Running => crate::theme::link(),
         TestStatus::Skipped => theme().muted_foreground,
     }
 }
@@ -505,11 +505,11 @@ fn details_for(t: &testing::Tree) -> View {
                     .on_press(move || source(path.clone(), row, col))
                     .test_id("hypium.source")
                     .child(lucide_icon(Lucide::FileCode, 12., || {
-                        color(theme().primary)
+                        color(crate::theme::link())
                     }))
                     .child(
                         text(SharedString::from(link))
-                            .text_color(|| theme().primary)
+                            .text_color(crate::theme::link)
                             .text_size(px(12.))
                             .underline(),
                     ),

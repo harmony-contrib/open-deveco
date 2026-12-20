@@ -1,14 +1,14 @@
 //! Right-hand build tool window. Keep tree state local to its owning panel.
 use crate::{
     controls::{
-        icon_button, icon_menu_check_action, lucide_icon, popup_menu, select_trigger, text_field,
-        tool_title,
+        button, icon_button, icon_menu_check_action, lucide_icon, popup_menu, select_trigger,
+        text_field, tool_title,
     },
     i18n::tr,
     icons::Lucide,
     store::{self, configurations, hvigor},
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::{BuildMode, HvigorTask};
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,14 +1,14 @@
 //! Project folder selection on hosts whose document picker cannot return directories.
 use std::path::PathBuf;
 
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::{desktop::WindowKind, file_dialog::OpenDialog, prelude::*};
 
 use super::dialogs::{dialog_footer, dialog_surface};
 use crate::{
     controls::{
-        icon_button, lucide_icon, modal_backdrop, modal_shell, primary_button, secondary_button,
-        text_field, tool_title,
+        button, icon_button, lucide_icon, modal_backdrop, modal_shell, primary_button,
+        secondary_button, text_field, tool_title,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -227,7 +227,7 @@ pub(crate) fn window() -> impl IntoElement {
         .pointer_events(PointerEvents::BoxNone)
         .child(when(
             || browser().with(|s| s.open && s.on_select.is_none()),
-            || modal_backdrop(content()),
+            || modal_backdrop(tr("welcome.open_project"), content()),
         ))
         .child(crate::windows::tool_window(
             "open-deveco-project-folder",

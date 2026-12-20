@@ -6,7 +6,14 @@ use open_deveco_core::{IdePreferences, PullStrategy};
 pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
     use SettingsPage::*;
     match page {
-        Appearance => &["welcome.language_title", "plugins.colors"],
+        Appearance => &[
+            "plugins.colors",
+            "customize.zoom",
+            "customize.font_family",
+            "customize.font_size",
+            "customize.red_green",
+            "welcome.language_title",
+        ],
         Logging => &[
             "welcome.log_level_title",
             "maintenance.recent",
@@ -482,7 +489,7 @@ fn editor_ecosystem_section() -> View {
             move || {
                 text(move || notice.get())
                     .text_size(px(11.5))
-                    .text_color(|| theme().primary)
+                    .text_color(crate::theme::link)
             },
         ))
 }

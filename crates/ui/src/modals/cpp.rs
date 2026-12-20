@@ -281,7 +281,9 @@ pub(crate) fn dialog() -> impl IntoElement {
         Some(Dialog::Insert { .. }) => ("cpp.insert", insert()),
         None => return view(),
     };
-    modal_layer(126).child(
+    modal_layer(
+        tr(title),
+        126,
         modal_shell(456.)
             .test_id("cpp.dialog")
             .gap_2()

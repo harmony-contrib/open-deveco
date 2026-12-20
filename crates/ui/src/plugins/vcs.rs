@@ -242,15 +242,19 @@ fn apply_index(root: &std::path::Path, operation: Operation) -> bool {
         move |_| {
             let call =
                 |request: &Request| project.git_vcs(&root, request).map_err(|e| e.to_string());
-            apply_index_snapshot(operation, generation, call)
+            Ok(apply_index_snapshot(operation, generation, call))
         },
         move |result| {
             pending.set(IndexWrite(false));
             store::git::refresh();
-            if let Err(error) = result {
+            if let Err(error) = result.unwrap_or_else(|detail| Err(IndexFailure::Backend(detail))) {
+                let message = match error {
+                    IndexFailure::State(key) => nsh_core::t!(key),
+                    IndexFailure::Backend(detail) => detail,
+                };
                 store::notices::post(
                     store::notices::Level::Error,
-                    error,
+                    message,
                     Some(store::notices::Action::Git),
                 );
             }
@@ -261,11 +265,17 @@ fn apply_index(root: &std::path::Path, operation: Operation) -> bool {
 
 // The backend rechecks the entire plan under its write lock. Do not accept
 // a provider-supplied preview or a replacement operation here.
+#[derive(Debug)]
+enum IndexFailure {
+    State(&'static str),
+    Backend(String),
+}
+
 fn apply_index_snapshot(
     operation: Operation,
     generation: u64,
     call: impl Fn(&Request) -> Result<Response, String>,
-) -> Result<(), String> {
+) -> Result<(), IndexFailure> {
     if !matches!(
         operation,
         Operation::StageGroup { .. }
@@ -274,7 +284,7 @@ fn apply_index_snapshot(
                 ..
             }
     ) {
-        return Err("Expected native Git index selection".into());
+        return Err(IndexFailure::State("failures.git_selection"));
     }
     let mut request = Request {
         operation,
@@ -283,19 +293,19 @@ fn apply_index_snapshot(
         confirmation: None,
         git: None,
     };
-    let Response::Preview(plan) = call(&request)? else {
-        return Err("Missing Git index snapshot".into());
+    let Response::Preview(plan) = call(&request).map_err(IndexFailure::Backend)? else {
+        return Err(IndexFailure::State("failures.git_snapshot"));
     };
     if !plan.provider.is_empty()
         || plan.generation != generation
         || plan.operation != request.operation
     {
-        return Err("Git index selection changed".into());
+        return Err(IndexFailure::State("failures.git_changed"));
     }
     request.confirmation = Some(plan);
-    match call(&request)? {
+    match call(&request).map_err(IndexFailure::Backend)? {
         Response::Applied { .. } => Ok(()),
-        _ => Err("Git index was not updated".into()),
+        _ => Err(IndexFailure::State("failures.git_update")),
     }
 }
 
@@ -570,6 +580,8 @@ fn submit(operation: Operation, intent: Intent) {
     let worker_root = root.clone();
     let services = app_services();
     let draft = crate::projects::local::<Draft>().get_untracked();
+    let source_error = nsh_core::t!("failures.git_sources");
+    let expired = nsh_core::t!("failures.git_expired");
     background_task(
         move |_| {
             if request.provider.is_empty() {
@@ -579,6 +591,8 @@ fn submit(operation: Operation, intent: Intent) {
                     &request,
                     &draft,
                     transfer.as_ref().map(|(_, task)| task),
+                    source_error,
+                    expired,
                 )
             } else {
                 services
