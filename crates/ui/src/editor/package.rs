@@ -64,6 +64,7 @@ enum Sort {
     Name,
     Size,
     Packed,
+    Percent,
 }
 
 // The outer APP stores a module as one file. Its expanded contents have a
@@ -93,7 +94,7 @@ fn visible(
     items.sort_by(|(_, a), (_, b)| {
         let order = match sort.0 {
             Sort::Name => a.name.cmp(&b.name),
-            Sort::Size => a.size.cmp(&b.size),
+            Sort::Size | Sort::Percent => a.size.cmp(&b.size),
             Sort::Packed => a.compressed.cmp(&b.compressed),
         };
         if sort.1 { order.reverse() } else { order }
@@ -124,7 +125,7 @@ fn body(report: Arc<Report>) -> impl IntoElement {
         ("analysis.file", Sort::Name, 0.),
         ("analysis.size", Sort::Size, 90.),
         ("analysis.packed", Sort::Packed, 94.),
-        ("analysis.percent", Sort::Size, 124.),
+        ("analysis.percent", Sort::Percent, 124.),
     ] {
         let mut item = button()
             .flex_row()
@@ -146,7 +147,7 @@ fn body(report: Arc<Report>) -> impl IntoElement {
                     .text_color(|| theme().foreground),
             )
             .child(when(
-                move || sort.get().0 == order && key != "analysis.percent",
+                move || sort.get().0 == order,
                 move || {
                     lucide_icon(
                         move || {
@@ -584,5 +585,10 @@ mod tests {
         ui.press("Signatures")?;
         ui.wait_for("entry.hap    No signing block")?;
         Ok(())
+    }
+
+    #[test]
+    fn percent_sort_is_distinct_from_size_sort() {
+        assert!(Sort::Percent != Sort::Size);
     }
 }

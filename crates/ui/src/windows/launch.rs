@@ -25,6 +25,9 @@ fn review() -> Signal<Review> {
 fn close() {
     review().set(Default::default());
 }
+pub(crate) fn is_open() -> bool {
+    review().with(|r| r.open)
+}
 pub(crate) fn open() {
     if store::debug_active() || store::build_busy() {
         return;

@@ -45,6 +45,10 @@ fn working() -> impl IntoElement {
         .text_size(px(12.))
         .text_color(|| theme().muted_foreground)
 }
+pub(crate) fn is_open() -> bool {
+    source::visible() || form().with(|s| s.visible)
+}
+
 pub(crate) fn editor_popup() -> impl IntoElement {
     use source::draft;
     crate::modals::dismiss_on_escape(source::dismiss);

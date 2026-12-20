@@ -181,6 +181,10 @@ fn content() -> View {
         )
 }
 
+pub(crate) fn is_open() -> bool {
+    current().is_some()
+}
+
 pub(crate) fn notice_window() -> impl IntoElement {
     tool_window(
         "ide-maintenance",

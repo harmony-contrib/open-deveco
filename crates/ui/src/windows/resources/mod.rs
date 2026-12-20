@@ -16,6 +16,10 @@ use super::{tool_window, window_title_bar};
 use crate::i18n::tr_string;
 use crate::icons::Lucide;
 
+pub(crate) fn is_open() -> bool {
+    icon::is_open() || matrix::is_open()
+}
+
 /// Drop the previous project's drafts before binding a new root in this window.
 /// Each tool advances its generation to retire callbacks already in flight.
 pub(crate) fn reset_workspace() {

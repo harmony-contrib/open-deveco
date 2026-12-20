@@ -1409,8 +1409,6 @@ status:
   pty_unavailable: "PTY недоступен"
   root_dir_label: "<корень>"
   no_modules_detected: "Модули build-profile.json5 не обнаружены"
-  local_history_stub: "Заглушка локальной истории"
-  git_stub: "Заглушка Git"
   err_open_dialog: "Диалог выбора проекта недоступен"
   err_create_project: "Не удалось создать проект"
   err_pick_new_dir: "Не удалось выбрать каталог"

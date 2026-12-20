@@ -267,7 +267,7 @@ fn set_override(which: Pick, value: Option<PathBuf>) {
         Pick::Log => unreachable!(),
     });
     if let Some(input) = state().with_untracked(|s| {
-        (!s.active.raw.is_empty() && !s.paste)
+        (!s.active.raw.is_empty())
             .then(|| Source::Text(s.active.selected.clone(), s.active.raw.clone()))
     }) {
         analyze(input)
