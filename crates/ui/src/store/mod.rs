@@ -21,6 +21,7 @@ use crate::services::app_services;
 pub(crate) mod ai;
 pub(crate) mod analysis;
 mod build;
+pub(crate) mod build_output;
 pub(crate) mod cloud;
 pub(crate) mod configurations;
 pub(crate) mod cpp;
@@ -415,7 +416,7 @@ pub(super) struct IdeState {
     job: Option<execution::Job>,
     status_message: StatusText,
     analysis: analysis::History,
-    output_logs: Vec<SharedString>,
+    output: build_output::Outputs,
     native_projects: Vec<native::NativeProject>,
     cpp: cpp::Session,
     native_job: Option<native::Job>,
@@ -645,18 +646,6 @@ impl Default for IdeState {
             .unwrap_or_default();
         let ohpm_use_custom_host = !ohpm_custom_host.trim().is_empty();
 
-        let output_logs: Vec<SharedString> = vec![
-            format!("[project] Backend: {}", services.project.name()).into(),
-            format!("[lsp] Backend: {}", services.lsp.name()).into(),
-            format!("[build] Backend: {}", services.build.name()).into(),
-            format!("[device] Backend: {}", services.device.name()).into(),
-            format!("[dap] Backend: {}", services.dap.name()).into(),
-            format!("[preview] Backend: {}", services.preview.name()).into(),
-            format!("[profiler] Backend: {}", services.profiler.name()).into(),
-            format!("[terminal] Backend: {}", services.terminal.name()).into(),
-            format!("[log] Backend: {}", services.log.name()).into(),
-        ];
-
         let profiles = configurations::defaults(&project);
         Self {
             ui_language,
@@ -720,7 +709,7 @@ impl Default for IdeState {
             job: None,
             status_message: StatusText::Key("status.ready"),
             analysis: Default::default(),
-            output_logs,
+            output: Default::default(),
             native_projects: Vec::new(),
             cpp: Default::default(),
             native_job: None,
@@ -831,11 +820,7 @@ pub(super) fn state() -> Signal<IdeState> {
 }
 
 pub(super) fn push_log(s: &mut IdeState, line: impl Into<SharedString>) {
-    s.output_logs.push(line.into());
-    if s.output_logs.len() > 200 {
-        let overflow = s.output_logs.len() - 200;
-        s.output_logs.drain(0..overflow);
-    }
+    s.output.push(line.into());
 }
 
 #[cfg(test)]

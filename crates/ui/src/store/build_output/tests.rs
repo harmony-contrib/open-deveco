@@ -1,0 +1,221 @@
+use super::*;
+use nsh_engine::{EngineConfig, Size};
+use nsh_testing::Headless;
+use std::time::Duration;
+
+#[component]
+fn Harness() -> impl IntoElement {
+    crate::theme::apply_ide_theme();
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    crate::plugins::initialize();
+    seed_plugin_editor();
+    state().update(|s| {
+        begin(s, Some(Rerun::Sync), true);
+        push_log(s, "Synced packages");
+        s.output.finish(true, false, None);
+        let request = configurations::request(s, open_deveco_core::BuildTask::Rebuild);
+        begin(s, Some(Rerun::Task(Arc::new(request))), true);
+        let report = BuildReport {
+            task_timings: vec![
+                BuildTaskTiming {
+                    task: "CompileArkTS".into(),
+                    elapsed_ms: 84,
+                    ..Default::default()
+                },
+                BuildTaskTiming {
+                    task: "worker".into(),
+                    nested: true,
+                    ..Default::default()
+                },
+            ],
+            elapsed_ms: 2040,
+            diagnostics: [DiagnosticSeverity::Error, DiagnosticSeverity::Warning]
+                .into_iter()
+                .enumerate()
+                .map(|(i, severity)| Diagnostic {
+                    severity,
+                    file: "active.ets".into(),
+                    line: i as u32 + 1,
+                    column: 3,
+                    message: format!("Message {i}"),
+                    range: None,
+                    code: None,
+                })
+                .collect(),
+            logs: vec!["CompileArkTS".into(), "ERROR: failed".into()],
+            ..Default::default()
+        };
+        s.output.finish(false, false, Some(&report));
+        s.analysis.record(&report);
+    });
+    view()
+        .flex_col()
+        .w_full()
+        .h_full()
+        .child(crate::panels::logs_panel())
+        .child(text(status_message))
+        .child(crate::controls::floating_context_menu_layer())
+}
+
+fn start() -> Headless {
+    let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.viewport = Size::new(px(990.), px(360.));
+    Headless::start(cfg).unwrap()
+}
+
+#[test]
+fn build_tabs_keep_separate_output_and_analyzer_history() -> Result<(), String> {
+    let mut app = start();
+    app.wait_for("id:build-task-0")?;
+    assert!(app.screen().layout("id:build-task-1")?.is_none());
+    app.press("id:build-tab-toolbar.sync")?;
+    app.wait_for("Synced packages")?;
+    app.press("id:build-tab-analysis.output")?;
+    app.press("id:build-copy")?;
+    assert_eq!(
+        app.screen().clipboard(),
+        Some("CompileArkTS\nERROR: failed")
+    );
+    app.press("id:build-filter")?;
+    app.type_text("id:build-filter-field", "error")?;
+    app.press("id:build-copy")?;
+    assert_eq!(app.screen().clipboard(), Some("ERROR: failed"));
+    app.press("id:build-clear")?;
+    app.press("id:build-tab-toolbar.sync")?;
+    app.wait_for("Synced packages")?;
+    app.press("id:close-toolbar.sync")?;
+    app.wait_for("id:build-task-0")?;
+    app.press("id:build-analyzer-open")?;
+    app.wait_for("id:build-analysis")?;
+    app.press("id:close-analysis.build")?;
+    app.wait_for("id:build-task-0")
+}
+
+#[test]
+fn tree_filters_and_problem_navigation_follow_visible_rows() -> Result<(), String> {
+    let mut app = start();
+    app.wait_for("id:build-issue-1")?;
+    app.press("id:build-collapse")?;
+    app.wait_for_gone("id:build-issue-1", Duration::from_secs(1))?;
+    app.press("id:build-expand")?;
+    app.press("id:build-previous")?;
+    app.wait_for("active.ets:2:3")?;
+    app.press("id:build-next")?;
+    app.wait_for("active.ets:1:3")?;
+    app.press("id:build-warnings")?;
+    app.wait_for_gone("id:build-issue-1", Duration::from_secs(1))?;
+    app.press("id:build-previous")?;
+    app.wait_for("active.ets:1:3")?;
+    app.press("id:build-task-0")?;
+    app.press("id:build-copy")?;
+    assert!(app.screen().clipboard().unwrap().contains("84 ms"));
+    Ok(())
+}
+
+#[test]
+fn tree_and_console_fit_the_dock() -> Result<(), String> {
+    let mut app = start();
+    app.wait_for("id:build-console")?;
+    for width in [990., 620., 1200.] {
+        app.set_viewport(Size::new(px(width), px(330.)))?;
+        let mut right = px(0.);
+        for id in ["build-rerun", "build-tree", "build-console"] {
+            let layout = app.screen().layout(&format!("id:{id}"))?.unwrap();
+            assert!(
+                !layout.clipped && layout.bounds.origin.x >= right,
+                "{width} {id} {layout:?}"
+            );
+            right = layout.bounds.origin.x + layout.bounds.size.width;
+            assert!(right <= px(width), "{width} {id} {layout:?}");
+        }
+    }
+    app.set_viewport(Size::new(px(430.), px(320.)))?;
+    app.press("id:build-toggle-tree")?;
+    app.wait_for("id:build-wrap")?;
+    app.press("id:build-wrap")?;
+    app.press("id:build-end")?;
+    assert!(!app.screen().layout("id:build-copy")?.unwrap().clipped);
+    Ok(())
+}
+
+#[test]
+fn rerun_uses_the_selected_job_and_stop_keeps_its_output() -> Result<(), String> {
+    let mut app = start();
+    app.wait_for("id:build-rerun")?;
+    app.press("id:build-rerun")?;
+    app.wait_for("Rebuild Project")?;
+    app.wait_for("id:build-stop")?;
+    app.press("id:build-stop")?;
+    app.wait_for("Stopping task…")?;
+    app.press("id:build-tab-toolbar.sync")?;
+    app.wait_for("Synced packages")?;
+    app.press("id:build-tab-analysis.output")?;
+    app.wait_for("Stopping task…")
+}
+
+#[test]
+fn live_output_is_bounded_and_is_never_replayed_by_a_report() {
+    let mut output = Outputs::default();
+    output.sync.summary = Arc::new(Summary {
+        status: Status::Running,
+        ..Default::default()
+    });
+    output.stream((0..=MAX_LINES).map(|i| i.to_string()).collect());
+    let report = BuildReport {
+        success: true,
+        logs: vec!["duplicate".into()],
+        ..Default::default()
+    };
+    output.finish(true, false, Some(&report));
+    assert_eq!(output.sync.lines.len(), MAX_LINES);
+    assert_eq!(output.sync.lines.front().unwrap().as_str(), "1");
+    assert_eq!(
+        output.sync.lines.back().unwrap().as_str(),
+        MAX_LINES.to_string()
+    );
+    output.stream(vec!["new build".to_string()]);
+    output.finish(false, true, None);
+    assert_eq!(output.build.summary.status, Status::Cancelled);
+    assert_eq!(output.sync.summary.status, Status::Success);
+    assert_eq!(output.build.lines.len(), 1);
+}
+
+#[component]
+fn EmptyPanel() -> impl IntoElement {
+    crate::theme::apply_ide_theme();
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    seed_plugin_editor();
+    crate::panels::logs_panel()
+}
+
+#[test]
+fn empty_analyzer_has_an_overview_without_a_phantom_build_tab() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<EmptyPanel>());
+    cfg.viewport = Size::new(px(960.), px(330.));
+    let mut app = Headless::start(cfg).unwrap();
+    app.wait_for("id:build-analyzer-open")?;
+    app.press("id:build-analyzer-open")?;
+    app.wait_for("Overview")?;
+    assert!(
+        app.screen()
+            .layout("id:build-tab-analysis.output")?
+            .is_none()
+    );
+    app.press("id:close-analysis.build")?;
+    app.wait_for("id:build-tab-analysis.output")
+}
+
+#[test]
+fn console_context_copy_does_not_write_back_into_the_log() -> Result<(), String> {
+    let mut app = start();
+    app.wait_for("id:build-log-text")?;
+    app.right_click("id:build-log-text")?;
+    app.wait_for("Copy Visible Output")?;
+    app.press("Copy Visible Output")?;
+    let expected = Some("CompileArkTS\nERROR: failed");
+    assert_eq!(app.screen().clipboard(), expected);
+    app.press("id:build-copy")?;
+    assert_eq!(app.screen().clipboard(), expected);
+    Ok(())
+}

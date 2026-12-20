@@ -38,32 +38,10 @@ fn empty() -> View {
     )
 }
 
-pub(super) fn tabs() -> impl IntoElement {
+pub(super) fn actions() -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
-        .gap_1()
-        .child(when(analysis::opened, || {
-            view()
-                .flex_row()
-                .items_center()
-                .child(super::tool_tab(
-                    "analysis.output",
-                    || !analysis::visible(),
-                    || analysis::hide(false),
-                ))
-                .child(super::tool_tab(
-                    "analysis.build",
-                    analysis::visible,
-                    analysis::show,
-                ))
-                .child(icon_button(
-                    Lucide::X,
-                    tr("tab_menu.close"),
-                    || false,
-                    || analysis::hide(true),
-                ))
-        }))
         .child(when(
             || !analysis::opened(),
             || {
@@ -292,7 +270,28 @@ pub(super) fn panel() -> impl IntoElement {
                 return if model.busy.get() {
                     label(tr("analysis.loading")).into_element()
                 } else {
-                    empty().into_element()
+                    column()
+                        .flex_1()
+                        .child(
+                            row()
+                                .h(px(36.))
+                                .px_3()
+                                .border_b_1()
+                                .border_color(|| theme().border)
+                                .child(
+                                    view()
+                                        .w(px(166.))
+                                        .h(px(25.))
+                                        .px_2()
+                                        .justify_center()
+                                        .border_1()
+                                        .border_color(|| theme().border)
+                                        .rounded(px(3.))
+                                        .child(label(tr("analysis.overview"))),
+                                ),
+                        )
+                        .child(empty())
+                        .into_element()
                 };
             };
             detail(report, history).into_element()
@@ -538,7 +537,7 @@ fn bar(name: String, ms: u64, ratio: f64) -> View {
         )
 }
 
-fn task_name(t: &BuildTaskTiming) -> String {
+pub(super) fn task_name(t: &BuildTaskTiming) -> String {
     if t.module.is_empty() {
         t.task.clone()
     } else {

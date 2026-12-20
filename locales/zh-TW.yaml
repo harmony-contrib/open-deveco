@@ -2157,6 +2157,16 @@ attach:
   native: "Native"
   arkts: "ArkTS"
 
+build_view:
+  rerun: "重新執行"
+  options: "建置選項"
+  toggle: "切換樹狀檢視和文字檢視"
+  previous: "上一個問題"
+  next: "下一個問題"
+  warnings: "顯示警告"
+  filter: "篩選建置輸出"
+  copy: "複製可見輸出"
+
 analysis:
   build: "建置分析器"
   package: "分析 HAP/APP…"

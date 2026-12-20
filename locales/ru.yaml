@@ -2157,6 +2157,16 @@ attach:
   native: "Native"
   arkts: "ArkTS"
 
+build_view:
+  rerun: "Запустить снова"
+  options: "Параметры сборки"
+  toggle: "Переключить дерево и текст"
+  previous: "Предыдущая проблема"
+  next: "Следующая проблема"
+  warnings: "Показать предупреждения"
+  filter: "Фильтр вывода сборки"
+  copy: "Копировать видимый вывод"
+
 analysis:
   build: "Анализ сборки"
   package: "Анализ HAP/APP…"
