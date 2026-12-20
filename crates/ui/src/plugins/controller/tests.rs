@@ -283,18 +283,19 @@ fn setup_with(enabled: bool, workspace_active: bool, configure: impl FnOnce(&mut
 }
 
 #[test]
-fn welcome_opens_settings_at_plugins_then_switches_to_appearance() -> Result<(), String> {
-    let mut ui = Headless::start(EngineConfig {
-        viewport: Size::new(px(980.0), px(720.0)),
-        ..EngineConfig::new(Root::of::<App>())
-    })
-    .expect("start App");
+fn welcome_embeds_plugins_and_keeps_settings_accessible() -> Result<(), String> {
+    let mut config = EngineConfig::new(Root::of::<App>());
+    config.environment.os = Os::MacOs;
+    let mut ui = Headless::start(config).expect("start App");
     ui.wait_for("插件")?;
-    ui.press("插件")?;
-    ui.wait_for("设置")?;
+    ui.press("id:welcome.plugins")?;
+    ui.wait_for("插件市场")?;
+    assert_eq!(ui.window_ids()?, ["main"]);
     ui.wait_for("已安装的插件")?;
     ui.wait_for("从目录安装")?;
     ui.wait_for("暂未安装插件")?;
+    ui.press_key("mod+,")?;
+    ui.wait_for("id:settings-search")?;
     ui.press("外观与行为")?;
     ui.wait_for("主题配色")?;
     ui.press("取消")

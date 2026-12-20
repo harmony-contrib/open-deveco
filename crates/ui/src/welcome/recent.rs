@@ -1,9 +1,6 @@
 use super::*;
 use crate::{
-    controls::{
-        config_menu, icon_menu, icon_menu_action, menu_action, primary_button, secondary_button,
-        text_field,
-    },
+    controls::{icon_menu, icon_menu_action, primary_button, secondary_button, text_field},
     projects,
 };
 use nsh_core::file_dialog::OpenDialog;
@@ -13,20 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Default)]
-struct Edit {
-    path: Option<PathBuf>,
-    name: String,
-}
-fn edit() -> Signal<Edit> {
-    projects::local()
-}
-pub(crate) fn editing() -> bool {
-    edit().with(|s| s.path.is_some())
-}
-fn close() {
-    edit().set(Edit::default())
-}
+mod group;
+pub(crate) use group::{clean, dialog, editing, new_group};
 
 fn toggle_pin(path: &Path) {
     projects::edit_settings(|s| {
@@ -34,86 +19,6 @@ fn toggle_pin(path: &Path) {
             s.pinned.insert(path.to_owned());
         }
     });
-}
-fn set_group(path: &Path, name: &str) {
-    if projects::edit_settings(|s| {
-        s.pinned.remove(path);
-        if name.is_empty() {
-            s.groups.remove(path);
-        } else {
-            s.groups.insert(path.to_owned(), name.into());
-            s.collapsed.remove(name);
-        }
-    }) {
-        close();
-    }
-}
-fn confirm() {
-    let e = edit().get_untracked();
-    if let Some(path) = e.path
-        && !e.name.trim().is_empty()
-    {
-        set_group(&path, e.name.trim());
-    }
-}
-pub(crate) fn dialog() -> impl IntoElement {
-    crate::windows::tool_window(
-        "project-group",
-        nsh_core::desktop::WindowKind::Dialog,
-        (390., 182.),
-        tr_string("projects.group"),
-        editing,
-        |v| {
-            if !v {
-                close()
-            }
-        },
-        || {
-            crate::modals::dismiss_on_escape(close);
-            view()
-                .size_full()
-                .p_5()
-                .gap_3()
-                .flex_col()
-                .bg(|| theme().background)
-                .child(text(tr("projects.name")).font_weight(FontWeight::MEDIUM))
-                .child(
-                    text_field()
-                        .auto_focus(true)
-                        .on_submit(|_: &str| confirm())
-                        .w_full()
-                        .value(|| edit().with(|e| e.name.clone()))
-                        .on_change(|s: &str| edit().update(|e| e.name = s.to_owned())),
-                )
-                .child(
-                    view().flex_row().gap_1().flex_wrap().children(
-                        projects::settings()
-                            .groups
-                            .into_values()
-                            .collect::<std::collections::BTreeSet<_>>()
-                            .into_iter()
-                            .map(|n| {
-                                crate::controls::scope_chip(
-                                    n.clone(),
-                                    || false,
-                                    move || edit().update(|e| e.name = n.clone()),
-                                )
-                            }),
-                    ),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .justify_end()
-                        .gap_2()
-                        .child(secondary_button(tr("projects.cancel"), close))
-                        .child(
-                            primary_button(tr("projects.apply"), confirm)
-                                .disabled(|| edit().with(|e| e.name.trim().is_empty())),
-                        ),
-                )
-        },
-    )
 }
 
 fn relocate(old: PathBuf) {
@@ -166,43 +71,116 @@ fn relocate(old: PathBuf) {
     });
 }
 
-fn row_menu_items(p: Signal<PathBuf>) -> Vec<AnyElement> {
+fn move_menu(path: Signal<PathBuf>) -> AnyElement {
+    let choices = dynamic(move || {
+        let settings = projects::settings();
+        let current = settings.groups.get(&path.get());
+        group::names(&settings)
+            .into_iter()
+            .map(|name| {
+                let checked = current == Some(&name);
+                let label = name.clone();
+                icon_menu_action(checked.then_some(Lucide::Check), label, None, move || {
+                    group::move_to(path.get(), &name)
+                })
+                .into_element()
+            })
+            .collect::<Vec<_>>()
+    });
+    crate::controls::context_submenu(
+        Some(Lucide::FolderPlus),
+        tr("projects.group"),
+        [
+            choices.into_element(),
+            icon_menu_action(
+                Some(Lucide::Plus),
+                tr("projects.new_group"),
+                None,
+                move || group::create(Some(path.get())),
+            )
+            .into_element(),
+        ],
+    )
+    .into_element()
+}
+
+fn reveal_label() -> &'static str {
+    use nsh_core::platform::Os;
+    match os() {
+        Os::MacOs => "projects.reveal_mac",
+        Os::Windows => "projects.reveal_windows",
+        _ => "projects.reveal",
+    }
+}
+
+pub(super) fn context_items(
+    path: SharedString,
+    on_open: std::rc::Rc<dyn Fn()>,
+    on_remove: std::rc::Rc<dyn Fn()>,
+) -> Vec<AnyElement> {
+    let p = signal(PathBuf::from(path.as_str()));
+    let missing = move || store::missing_recent(&p.get());
     let pinned = move || projects::settings().pinned.contains(&p.get());
     vec![
         icon_menu_action(
+            Some(Lucide::ArrowUpRight),
+            tr("context.open"),
+            None,
+            move || on_open(),
+        )
+        .into_element(),
+        icon_menu_action(
+            Some(Lucide::FolderOpen),
+            tr(reveal_label()),
+            None,
+            move || {
+                let answer = nsh_core::element::reveal_path(p.get());
+                crate::plugins::app_owner().run(|| {
+                    spawn(async move {
+                        if let Err(message) = answer.await {
+                            store::welcome_error(message);
+                        }
+                    })
+                });
+            },
+        )
+        .disabled(missing)
+        .into_element(),
+        icon_menu_action(
+            Some(Lucide::SquareTerminal),
+            tr("projects.terminal"),
+            None,
+            move || store::recent_terminal(p.get()),
+        )
+        .disabled(missing)
+        .into_element(),
+        icon_menu_action(
+            Some(Lucide::Copy),
+            tr("projects.copy_path"),
+            None,
+            move || store::copy_path(&p.get(), store::CopyPathKind::Absolute),
+        )
+        .into_element(),
+        menu_divider().into_element(),
+        icon_menu_action(
             Some(Lucide::Pin),
             move || {
-                if pinned() {
-                    tr("projects.unpin")()
+                tr(if pinned() {
+                    "projects.unpin"
                 } else {
-                    tr("projects.pin")()
-                }
+                    "projects.pin"
+                })()
             },
             None,
             move || toggle_pin(&p.get()),
         )
         .into_element(),
-        icon_menu_action(
-            Some(Lucide::FolderPlus),
-            tr("projects.group"),
-            None,
-            move || {
-                edit().set(Edit {
-                    path: Some(p.get()),
-                    name: projects::settings()
-                        .groups
-                        .get(&p.get())
-                        .cloned()
-                        .unwrap_or_default(),
-                })
-            },
-        )
-        .into_element(),
+        move_menu(p),
         icon_menu_action(
             Some(Lucide::CircleMinus),
             tr("projects.ungroup"),
             None,
-            move || set_group(&p.get(), ""),
+            move || group::move_to(p.get(), ""),
         )
         .disabled(move || !projects::settings().groups.contains_key(&p.get()))
         .into_element(),
@@ -213,35 +191,7 @@ fn row_menu_items(p: Signal<PathBuf>) -> Vec<AnyElement> {
             move || relocate(p.get()),
         )
         .into_element(),
-    ]
-}
-
-pub(super) fn context_items(
-    path: SharedString,
-    on_open: std::rc::Rc<dyn Fn()>,
-    on_remove: std::rc::Rc<dyn Fn()>,
-) -> Vec<AnyElement> {
-    let p = signal(PathBuf::from(path.as_str()));
-    let mut items = vec![
-        icon_menu_action(
-            Some(Lucide::ArrowUpRight),
-            tr("context.open"),
-            None,
-            move || on_open(),
-        )
-        .into_element(),
-        icon_menu_action(
-            Some(Lucide::FolderOpen),
-            tr("context.reveal_project"),
-            None,
-            move || drop(nsh_core::element::reveal_path(p.get())),
-        )
-        .into_element(),
         menu_divider().into_element(),
-    ];
-    items.extend(row_menu_items(p));
-    items.push(menu_divider().into_element());
-    items.push(
         icon_menu_action(
             Some(Lucide::X),
             tr("welcome.remove_recent"),
@@ -249,25 +199,27 @@ pub(super) fn context_items(
             move || on_remove(),
         )
         .into_element(),
-    );
-    items
+    ]
 }
 
-pub(super) fn actions(path: SharedString) -> impl IntoElement {
+pub(super) fn actions(
+    path: SharedString,
+    on_open: std::rc::Rc<dyn Fn()>,
+    on_remove: std::rc::Rc<dyn Fn()>,
+) -> impl IntoElement {
     let p = signal(PathBuf::from(path.as_str()));
-    let missing = move || store::missing_recent(&p.get());
-    let mut menu = icon_menu(Lucide::EllipsisVertical, "projects.more", 27.);
-    for item in row_menu_items(p) {
-        menu = menu.child(item);
-    }
     view()
         .flex_row()
         .items_center()
         .gap_1()
-        .child(when(missing, move || {
-            secondary_button(tr("projects.locate"), move || relocate(p.get()))
-        }))
-        .child(menu)
+        .child(when(
+            move || store::missing_recent(&p.get()),
+            move || secondary_button(tr("projects.locate"), move || relocate(p.get())),
+        ))
+        .child(
+            icon_menu(Lucide::EllipsisVertical, "projects.more", 27.)
+                .children(context_items(path, on_open, on_remove)),
+        )
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -284,6 +236,9 @@ struct Group {
 
 fn groups(items: Vec<store::RecentProject>, prefs: &WelcomeSettings) -> Vec<Group> {
     let mut result = BTreeMap::<Section, Vec<_>>::new();
+    for name in &prefs.group_names {
+        result.entry(Section::Group(name.clone())).or_default();
+    }
     for item in items {
         let path = Path::new(item.path.as_str());
         let section = if prefs.pinned.contains(path) {
@@ -302,8 +257,18 @@ fn groups(items: Vec<store::RecentProject>, prefs: &WelcomeSettings) -> Vec<Grou
 }
 
 pub(super) fn list(templates: Signal<HashMap<String, ProjectTemplateKind>>) -> impl IntoElement {
-    let data = computed(|| groups(store::filtered_recent_projects(), &projects::settings()));
-    each(
+    let data = computed(|| {
+        let mut sections = groups(store::filtered_recent_projects(), &projects::settings());
+        let filter = store::search_query().trim().to_lowercase();
+        if !filter.is_empty() {
+            sections.retain(|g| {
+                !g.rows.is_empty()
+                    || matches!(&g.section, Section::Group(n) if n.to_lowercase().contains(&filter))
+            });
+        }
+        sections
+    });
+    let rows = each(
         move || data.get(),
         |g| g.section.clone(),
         move |group, _| {
@@ -323,8 +288,11 @@ pub(super) fn list(templates: Signal<HashMap<String, ProjectTemplateKind>>) -> i
             let head = match name {
                 Section::Group(label) => {
                     let key = label.clone();
-                    button()
-                        .w_full()
+                    let menu = group::menu(&label);
+                    let context = group::menu(&label);
+                    let toggle = button()
+                        .flex_1()
+                        .min_w(px(0.))
                         .flex_row()
                         .justify_start()
                         .gap_2()
@@ -357,10 +325,23 @@ pub(super) fn list(templates: Signal<HashMap<String, ProjectTemplateKind>>) -> i
                         ))
                         .child(
                             text(label)
+                                .truncate()
                                 .text_size(px(13.))
                                 .font_weight(FontWeight::MEDIUM),
-                        )
-                        .into_element()
+                        );
+                    with_context_menu(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .child(toggle)
+                            .child(
+                                icon_menu(Lucide::EllipsisVertical, "projects.more", 27.)
+                                    .children(menu),
+                            ),
+                        context,
+                    )
+                    .into_element()
                 }
                 other => text(tr(if other == Section::Pinned {
                     "projects.pinned"
@@ -373,162 +354,162 @@ pub(super) fn list(templates: Signal<HashMap<String, ProjectTemplateKind>>) -> i
                 .text_color(|| theme().muted_foreground)
                 .into_element(),
             };
-            view().w_full().flex_col().child(head).child(when(
-                move || expanded.get(),
-                move || {
-                    each(
-                        move || group.get().rows,
-                        |item| item.path.clone(),
-                        move |item, _| {
-                            let path = item.get_untracked().path;
-                            let badge = path.clone();
-                            let open = path.clone();
-                            let remove = path.clone();
-                            recent_project_row(
-                                move || item.get().name,
-                                path,
-                                move || {
-                                    project_icon(
-                                        templates.with(|map| map.get(badge.as_str()).copied()),
-                                    )
-                                },
-                                move || store::open_recent_project(open.as_str()),
-                                move || store::remove_recent_project(remove.as_str()),
-                            )
-                        },
-                    )
-                },
-            ))
+            view()
+                .w_full()
+                .flex_col()
+                .child(head)
+                .child(when(
+                    move || expanded.get() && group.get().rows.is_empty(),
+                    || {
+                        text(tr("projects.empty_group"))
+                            .pl_8()
+                            .py_1()
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground)
+                    },
+                ))
+                .child(when(
+                    move || expanded.get(),
+                    move || {
+                        each(
+                            move || group.get().rows,
+                            |item| item.path.clone(),
+                            move |item, _| {
+                                let path = item.get_untracked().path;
+                                let badge = path.clone();
+                                let open = path.clone();
+                                let remove = path.clone();
+                                recent_project_row(
+                                    move || item.get().name,
+                                    path,
+                                    move || {
+                                        project_icon(
+                                            templates.with(|map| map.get(badge.as_str()).copied()),
+                                        )
+                                    },
+                                    move || store::open_recent_project(open.as_str()),
+                                    move || store::remove_recent_project(remove.as_str()),
+                                )
+                            },
+                        )
+                    },
+                ))
         },
-    )
-}
-
-fn row(key: &'static str, value: impl IntoElement) -> impl IntoElement {
+    );
     view()
         .w_full()
-        .flex_row()
-        .items_center()
-        .gap_3()
-        .child(text(tr(key)).flex_1().text_size(px(13.)))
-        .child(value)
+        .flex_col()
+        .child(when(
+            move || data.get().is_empty() && !store::search_query().trim().is_empty(),
+            || {
+                text(tr("projects.no_matches"))
+                    .py_8()
+                    .w_full()
+                    .text_center()
+                    .text_size(px(13.))
+                    .text_color(|| theme().muted_foreground)
+            },
+        ))
+        .child(rows)
 }
+
 pub(super) fn customize() -> impl IntoElement {
+    use super::customize::{heading, link, numbers, row};
+    use crate::{controls::icon_menu_check_action, theme::combo};
+
     let modes = [
         ("projects.ask", ProjectOpening::Ask),
         ("projects.new", ProjectOpening::New),
         ("projects.current", ProjectOpening::Current),
     ];
+    let mut opening = combo("projects.mode", move || {
+        tr(modes
+            .into_iter()
+            .find(|(_, choice)| *choice == projects::settings().opening)
+            .unwrap()
+            .0)()
+    });
+    for (key, mode) in modes {
+        opening = opening.child(icon_menu_check_action(
+            move || projects::settings().opening == mode,
+            tr(key),
+            move || {
+                projects::edit_settings(|prefs| prefs.opening = mode);
+            },
+        ));
+    }
+
+    let mut keys = combo("customize.preset", || {
+        match crate::workbench::settings().preset {
+            KeymapPreset::DevEco => "DevEco".into(),
+            KeymapPreset::VsCode => "VS Code".into(),
+        }
+    });
+    for (label, preset) in [
+        ("DevEco", KeymapPreset::DevEco),
+        ("VS Code", KeymapPreset::VsCode),
+    ] {
+        keys = keys.child(icon_menu_check_action(
+            move || crate::workbench::settings().preset == preset,
+            label,
+            move || {
+                let mut prefs = crate::workbench::settings();
+                prefs.preset = preset;
+                match app_services().project.save_keymap(&prefs) {
+                    Ok(()) => crate::workbench::apply_keymap(prefs),
+                    Err(e) => store::welcome_error(e.to_string()),
+                }
+            },
+        ));
+    }
+
+    let mut editor_font = combo("prefs.family", || {
+        store::editor_pref(|p| {
+            if p.editor_font.is_empty() {
+                "monospace".into()
+            } else {
+                p.editor_font.clone().into()
+            }
+        })
+    });
+    for name in [
+        "monospace",
+        "Menlo",
+        "Consolas",
+        "JetBrains Mono",
+        "DejaVu Sans Mono",
+        "Fira Code",
+    ] {
+        let family = if name == "monospace" { "" } else { name };
+        editor_font = editor_font.child(icon_menu_check_action(
+            move || store::editor_pref(|p| p.editor_font == family),
+            name,
+            move || store::quick_preference(|p| p.editor_font = family.to_owned()),
+        ));
+    }
+
     view()
         .w_full()
         .flex_col()
         .gap_2()
-        .child(row(
-            "prefs.family",
-            config_menu(
-                Lucide::Type,
-                || {
-                    store::editor_pref(|p| {
-                        if p.editor_font.is_empty() {
-                            "monospace".into()
-                        } else {
-                            p.editor_font.clone().into()
-                        }
-                    })
-                },
-                || px(255.),
-                [
-                    "monospace",
-                    "Menlo",
-                    "Consolas",
-                    "JetBrains Mono",
-                    "DejaVu Sans Mono",
-                    "Fira Code",
-                ]
-                .into_iter()
-                .map(|name| {
-                    menu_action(name, move || {
-                        store::quick_preference(|p| {
-                            p.editor_font = if name == "monospace" {
-                                String::new()
-                            } else {
-                                name.to_owned()
-                            }
-                        })
-                    })
-                    .into_element()
-                })
-                .collect(),
-            ),
-        ))
-        .child(row(
+        .child(heading("projects.keymap"))
+        .child(
+            row("customize.preset", keys).child(link("welcome.configure_action", || {
+                store::select_settings_page(store::SettingsPage::Keymap)
+            })),
+        )
+        .child(heading("prefs.editor"))
+        .child(row("prefs.family", editor_font))
+        .child(numbers(
             "projects.font",
-            config_menu(
-                Lucide::Type,
-                || store::editor_pref(|p| format!("{} px", p.font_size).into()),
-                || px(170.),
-                [11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24, 28, 32]
-                    .into_iter()
-                    .map(|n| {
-                        menu_action(format!("{n} px"), move || {
-                            store::quick_preference(|p| p.font_size = n)
-                        })
-                        .into_element()
-                    })
-                    .collect(),
-            ),
+            [11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24, 28, 32],
+            " px",
+            || store::editor_pref(|p| p.font_size),
+            |value| store::quick_preference(|p| p.font_size = value),
         ))
-        .child(row(
-            "projects.keymap",
-            config_menu(
-                Lucide::Settings,
-                || match crate::workbench::settings().preset {
-                    KeymapPreset::DevEco => "DevEco".into(),
-                    KeymapPreset::VsCode => "VS Code".into(),
-                },
-                || px(190.),
-                [
-                    ("DevEco", KeymapPreset::DevEco),
-                    ("VS Code", KeymapPreset::VsCode),
-                ]
-                .into_iter()
-                .map(|(label, preset)| {
-                    menu_action(label, move || {
-                        let mut prefs = crate::workbench::settings();
-                        prefs.preset = preset;
-                        match app_services().project.save_keymap(&prefs) {
-                            Ok(()) => crate::workbench::apply_keymap(prefs),
-                            Err(e) => store::welcome_error(e.to_string()),
-                        }
-                    })
-                    .into_element()
-                })
-                .collect(),
-            ),
-        ))
-        .child(row(
-            "projects.mode",
-            config_menu(
-                Lucide::FolderOpen,
-                move || {
-                    tr(modes
-                        .into_iter()
-                        .find(|(_, choice)| *choice == projects::settings().opening)
-                        .unwrap()
-                        .0)()
-                },
-                || px(200.),
-                modes
-                    .into_iter()
-                    .map(|(key, choice)| {
-                        menu_action(tr(key), move || {
-                            projects::edit_settings(|p| p.opening = choice);
-                        })
-                        .into_element()
-                    })
-                    .collect(),
-            ),
-        ))
+        .child(row("projects.mode", opening))
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,5 +529,89 @@ mod tests {
         let rows = groups(recent.to_vec(), &prefs);
         assert!(matches!(&rows[0].section,Section::Group(s) if s=="Studio"));
         assert_eq!(rows[0].rows, recent[2..]);
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+    use nsh_engine::{EngineConfig, Size};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn RecentMenus() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        let opened = signal(false);
+        view()
+            .w_full()
+            .flex_col()
+            .child(recent_project_row(
+                "Workspace",
+                "/test/project path".into(),
+                || project_icon(None),
+                move || opened.set(true),
+                || {},
+            ))
+            .child(when(move || opened.get(), || text("Opened")))
+            .child(dialog())
+    }
+
+    #[test]
+    fn project_menus_share_actions_and_copy_the_unabridged_path() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<RecentMenus>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(900.), px(680.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Workspace")?;
+        app.right_click("Workspace")?;
+        app.wait_for("Open in Terminal")?;
+        app.press("Copy Project Path")?;
+        assert_eq!(app.screen().clipboard(), Some("/test/project path"));
+        app.press("Project Actions")?;
+        app.wait_for("Open in Terminal")?;
+        app.wait_for("Copy Project Path")?;
+        app.press("Move to Group")?;
+        app.wait_for("New Project Group…")?;
+        app.press("New Project Group…")?;
+        app.wait_for("id:recent-group-name")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:recent-group-name", std::time::Duration::from_secs(1))?;
+        assert!(!app.shows("Opened"));
+        Ok(())
+    }
+
+    #[component]
+    fn StartProjects() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        view()
+            .size_full()
+            .flex_col()
+            .child(projects_panel())
+            .child(when(store::show_new_project_modal, || text("Creating")))
+            .child(when(store::show_clone_repo_modal, || text("Cloning")))
+            .child(when(samples::visible, || text("Browsing")))
+    }
+
+    #[test]
+    fn empty_list_has_four_shortcuts_and_search_has_its_own_message() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<StartProjects>());
+        config.viewport = Size::new(px(610.), px(520.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:welcome.quick.open")?;
+        for (action, result) in [
+            ("new", "Creating"),
+            ("clone", "Cloning"),
+            ("samples", "Browsing"),
+        ] {
+            app.press(&format!("id:welcome.quick.{action}"))?;
+            app.wait_for(result)?;
+        }
+        app.type_text("id:welcome-search", "unknown")?;
+        app.wait_for("No matching projects or groups")?;
+        app.wait_for_gone("id:welcome.quick.open", std::time::Duration::from_secs(1))
     }
 }

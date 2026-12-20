@@ -27,6 +27,8 @@ pub struct WelcomeSettings {
     pub opening: ProjectOpening,
     pub dark: Option<bool>,
     pub pinned: std::collections::BTreeSet<PathBuf>,
+    /// Named groups also exist before their first project is added.
+    pub group_names: std::collections::BTreeSet<String>,
     pub groups: BTreeMap<PathBuf, String>,
     pub collapsed: std::collections::BTreeSet<String>,
 }
@@ -39,9 +41,32 @@ pub enum BreadcrumbPosition {
     Hidden,
 }
 
+/// Application chrome settings, independent of the code editor's typeface.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InterfacePreferences {
+    pub zoom_percent: u16,
+    pub font_size: u16,
+    /// Empty uses the platform's default UI font.
+    pub font_family: String,
+    pub red_green: bool,
+}
+
+impl Default for InterfacePreferences {
+    fn default() -> Self {
+        Self {
+            zoom_percent: 100,
+            font_size: 14,
+            font_family: String::new(),
+            red_green: false,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IdePreferences {
+    pub interface: InterfacePreferences,
     pub breadcrumbs: BreadcrumbPosition,
     pub breadcrumb_members: bool,
     pub maintenance: crate::MaintenanceSettings,
@@ -70,6 +95,7 @@ pub struct IdePreferences {
 impl Default for IdePreferences {
     fn default() -> Self {
         Self {
+            interface: InterfacePreferences::default(),
             breadcrumbs: BreadcrumbPosition::Top,
             breadcrumb_members: true,
             maintenance: Default::default(),
@@ -141,4 +167,30 @@ pub struct ProjectStructureSnapshot {
     pub packages: BTreeMap<String, Vec<(String, String)>>,
     /// Names only. Signing materials remain in the signing service.
     pub signing_configs: Vec<String>,
+}
+
+#[cfg(test)]
+mod interface_tests {
+    use super::*;
+
+    #[test]
+    fn previous_preferences_keep_editor_typography_and_default_interface() {
+        let mut prefs: IdePreferences = serde_json::from_str(
+            r#"{"editor_font":"Menlo","font_size":19,"interface":{"zoom_percent":125}}"#,
+        )
+        .unwrap();
+        assert_eq!(prefs.interface.font_size, 14);
+        assert_eq!(prefs.interface.zoom_percent, 125);
+        assert_eq!(prefs.font_size, 19);
+        prefs.interface.red_green = true;
+        prefs.interface.font_family = "Arial".into();
+        let json = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(
+            serde_json::from_str::<IdePreferences>(&json).unwrap(),
+            prefs
+        );
+        let old: IdePreferences = serde_json::from_str(r#"{"font_size":16}"#).unwrap();
+        assert_eq!(old.interface, InterfacePreferences::default());
+        assert_eq!(old.font_size, 16);
+    }
 }

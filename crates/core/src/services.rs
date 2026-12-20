@@ -822,6 +822,15 @@ pub trait ProjectService: Send + Sync {
     fn remove_recent_project(&self, _root: &Path) -> CoreResult<()> {
         Ok(())
     }
+    /// Recheck the selected paths and forget only recent entries that no longer exist.
+    /// This never removes a project directory or its local history.
+    fn remove_missing_recent_projects(&self, _paths: &[PathBuf]) -> CoreResult<Vec<PathBuf>> {
+        Err(crate::CoreError::NotImplemented("clean recent projects"))
+    }
+    /// Start the host's terminal in an existing project directory without opening the IDE workspace.
+    fn open_project_terminal(&self, _root: &Path) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("project terminal"))
+    }
     fn add_module(
         &self,
         _root: &Path,

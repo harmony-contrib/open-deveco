@@ -97,7 +97,7 @@ pub(crate) fn use_plugin_syntax(active: Option<&str>) -> bool {
 }
 pub(crate) fn apply_plugin_theme(catalog: &Catalog) {
     let state = global::<AppearanceState>();
-    let (appearance, palette) = state.with_untracked(|s| {
+    let (appearance, mut palette) = state.with_untracked(|s| {
         let prefs = s.current();
         let plugin = match &s.preview {
             Some((_, _, id)) => id
@@ -117,6 +117,7 @@ pub(crate) fn apply_plugin_theme(catalog: &Catalog) {
         };
         (appearance, palette::compose(prefs, custom, plugin))
     });
+    super::display::apply_palette(&mut palette);
     set_tokens(palette);
     nsh_core::element::set_color_scheme(appearance);
 }

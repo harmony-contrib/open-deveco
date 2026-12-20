@@ -206,6 +206,8 @@
 
 ### 欢迎页与示例库
 
+最近项目的分组名与路径归属分别保存，移走最后一个项目后仍可继续使用该分组。清理失效记录时，`remove_missing_recent_projects` 重新确认目录状态并在数据库事务内移除记录，保留仍可用的项目和磁盘上的文件。[系统终端入口](../crates/project/src/project_terminal.rs)将工程目录作为启动参数或工作目录传给平台终端，路径不参与命令拼接。
+
 [示例服务](../crates/project/src/samples.rs)内置可离线浏览的目录。手动刷新会从 [OpenHarmony 应用示例库](https://github.com/openharmony/applications_app_samples)读取索引，解析成功后才替换 SQLite 缓存。仓颉互操作工程来自 [OpenHarmony 仓颉互操作仓库](https://github.com/openharmony/arkcompiler_cangjie_ark_interop)，Rust 示例标注为 [harmony-contrib 社区工程](https://github.com/harmony-contrib/openharmony-ability)。
 
 克隆使用限定的仓库和经过校验的相对路径，普通示例使用浅克隆和稀疏检出。Rust 示例保留它依赖的 Cargo 工作区。在临时目录确认清单后再发布到新目录，同名目标会阻止导入。示例工程保留上游 Git 仓库结构，可在工程目录的上级找到检出根目录 `source`。

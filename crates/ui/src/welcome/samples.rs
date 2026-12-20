@@ -279,73 +279,77 @@ fn picker() -> impl IntoElement {
                 .border_1()
                 .border_color(|| theme().border)
                 .child(
-                    scroll().w(relative(0.42)).h_full().child(
-                        view()
-                            .w_full()
-                            .flex_col()
-                            .p_1()
-                            .child(when(
-                                move || rows.get().is_empty(),
-                                || text(tr("samples.empty")).p_3(),
-                            ))
-                            .child(each(
-                                move || {
-                                    let mut list = rows.get();
-                                    list.truncate(PAGE + state().with(|s| s.extra));
-                                    list
-                                },
-                                |r| (r.repository.clone(), r.path.clone()),
-                                move |row, _| {
-                                    let chosen =
-                                        move || selected.get().as_ref() == Some(&row.get());
-                                    button()
-                                        .w_full()
-                                        .flex_col()
-                                        .items_start()
-                                        .px_3()
-                                        .py_2()
-                                        .gap_1()
-                                        .rounded(px(4.))
-                                        .selected(chosen)
-                                        .bg(move || {
-                                            if chosen() {
-                                                theme().accent
-                                            } else {
-                                                theme().background
-                                            }
-                                        })
-                                        .hover(|s| s.bg(|| theme().muted))
-                                        .on_press(move || {
-                                            state().update(|s| {
-                                                s.selected = Some(row.get());
-                                                s.readme = Arc::default();
-                                                s.reading = false;
-                                                s.error.clear()
+                    scroll()
+                        .test_id("learn.samples.list")
+                        .w(relative(0.42))
+                        .h_full()
+                        .child(
+                            view()
+                                .w_full()
+                                .flex_col()
+                                .p_1()
+                                .child(when(
+                                    move || rows.get().is_empty(),
+                                    || text(tr("samples.empty")).p_3(),
+                                ))
+                                .child(each(
+                                    move || {
+                                        let mut list = rows.get();
+                                        list.truncate(PAGE + state().with(|s| s.extra));
+                                        list
+                                    },
+                                    |r| (r.repository.clone(), r.path.clone()),
+                                    move |row, _| {
+                                        let chosen =
+                                            move || selected.get().as_ref() == Some(&row.get());
+                                        button()
+                                            .w_full()
+                                            .flex_col()
+                                            .items_start()
+                                            .px_3()
+                                            .py_2()
+                                            .gap_1()
+                                            .rounded(px(4.))
+                                            .selected(chosen)
+                                            .bg(move || {
+                                                if chosen() {
+                                                    theme().accent
+                                                } else {
+                                                    theme().background
+                                                }
                                             })
+                                            .hover(|s| s.bg(|| theme().muted))
+                                            .on_press(move || {
+                                                state().update(|s| {
+                                                    s.selected = Some(row.get());
+                                                    s.readme = Arc::default();
+                                                    s.reading = false;
+                                                    s.error.clear()
+                                                })
+                                            })
+                                            .child(
+                                                text(move || row.get().name)
+                                                    .number_of_lines(1u32)
+                                                    .text_size(px(13.))
+                                                    .font_weight(FontWeight::MEDIUM),
+                                            )
+                                            .child(
+                                                text(move || row.get().tags.join(" · "))
+                                                    .number_of_lines(1u32)
+                                                    .text_size(px(11.5))
+                                                    .text_color(|| theme().muted_foreground),
+                                            )
+                                    },
+                                ))
+                                .child(when(
+                                    move || rows.get().len() > state().with(|s| s.extra) + PAGE,
+                                    || {
+                                        secondary_button(tr("samples.more"), || {
+                                            state().update(|s| s.extra += PAGE)
                                         })
-                                        .child(
-                                            text(move || row.get().name)
-                                                .number_of_lines(1u32)
-                                                .text_size(px(13.))
-                                                .font_weight(FontWeight::MEDIUM),
-                                        )
-                                        .child(
-                                            text(move || row.get().tags.join(" · "))
-                                                .number_of_lines(1u32)
-                                                .text_size(px(11.5))
-                                                .text_color(|| theme().muted_foreground),
-                                        )
-                                },
-                            ))
-                            .child(when(
-                                move || rows.get().len() > state().with(|s| s.extra) + PAGE,
-                                || {
-                                    secondary_button(tr("samples.more"), || {
-                                        state().update(|s| s.extra += PAGE)
-                                    })
-                                },
-                            )),
-                    ),
+                                    },
+                                )),
+                        ),
                 )
                 .child(
                     scroll()
@@ -450,12 +454,7 @@ fn status() -> impl IntoElement {
 
 pub(super) fn learn() -> impl IntoElement {
     load(false);
-    view()
-        .w_full()
-        .flex_col()
-        .h(px(435.))
-        .gap_2()
-        .child(picker())
+    picker()
 }
 pub(crate) fn window() -> impl IntoElement {
     crate::windows::tool_window(

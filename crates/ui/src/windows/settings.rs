@@ -1253,8 +1253,9 @@ mod tests {
 
         app.wait_for("Open-DevEco")?;
         app.press("自定义")?;
-        app.wait_for("SDK 与工具链")?;
-        app.press("SDK 与工具链")?;
+        app.press("id:customize.all_settings")?;
+        app.press("id:prefs.build")?;
+        app.press("id:welcome.toolchain_title")?;
 
         app.wait_for("设置")?;
         app.wait_for("SDK 与构建工具链")?;
@@ -1468,10 +1469,7 @@ mod tests {
         );
         app.wait_for("Open-DevEco")?;
         app.press("自定义")?;
-        app.wait_for("SDK 与工具链")?;
-        app.press("SDK 与工具链")?;
-        app.wait_for("SDK 与构建工具链")?;
-        app.press("SDK 管理")?;
+        app.press("id:menu.sdk_manager")?;
         app.wait_for("SDK 来源与安装目录")?;
         app.wait_for("拉取在线清单")?;
         app.wait_for("已安装的 API 版本")?;

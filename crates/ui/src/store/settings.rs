@@ -238,17 +238,6 @@ pub fn current_toolchain() -> ToolchainSettings {
     state().with(|s| s.toolchain.clone())
 }
 
-pub fn toolchain_summary() -> SharedString {
-    state().with(|s| {
-        let not_configured = nsh_core::t!("settings.not_configured");
-        let not_detected = nsh_core::t!("settings.not_detected");
-        let sdk = s.toolchain.sdk_path.as_deref().unwrap_or(&not_configured);
-        let arkdown = s.toolchain.arkdown_path.as_deref().unwrap_or(&not_detected);
-        let hdc = s.toolchain.hdc_path.as_deref().unwrap_or(&not_detected);
-        format!("SDK: {sdk} · Arkdown: {arkdown} · hdc: {hdc}").into()
-    })
-}
-
 pub fn draft_sdk_path() -> String {
     state().with(|s| s.toolchain_draft.sdk_path.clone().unwrap_or_default())
 }
@@ -495,6 +484,17 @@ fn sync_windows(reload_sdk: bool) {
         state().update(|s| {
             if s.pref_draft == s.preferences {
                 s.pref_draft = prefs.clone();
+            } else {
+                // A settings draft in another project can outlive a quick change on Welcome.
+                if s.pref_draft.interface == s.preferences.interface {
+                    s.pref_draft.interface.clone_from(&prefs.interface);
+                }
+                if s.pref_draft.editor_font == s.preferences.editor_font {
+                    s.pref_draft.editor_font.clone_from(&prefs.editor_font);
+                }
+                if s.pref_draft.font_size == s.preferences.font_size {
+                    s.pref_draft.font_size = prefs.font_size;
+                }
             }
             if s.toolchain_draft == s.toolchain {
                 s.toolchain_draft = tools.clone();

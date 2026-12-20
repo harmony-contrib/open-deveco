@@ -11,6 +11,7 @@ mod manifest;
 
 pub use git::vcs::edit_rebase_sequence;
 mod ohpm;
+mod project_terminal;
 mod samples;
 mod scaffold;
 mod scanner;
@@ -745,6 +746,14 @@ impl ProjectService for ProjectManager {
         self.db.remove_recent_project(root).inspect_err(|err| {
             log::error!("Failed to remove recent project {}: {err}", root.display());
         })
+    }
+
+    fn remove_missing_recent_projects(&self, paths: &[PathBuf]) -> CoreResult<Vec<PathBuf>> {
+        self.db.remove_missing_recent_projects(paths)
+    }
+
+    fn open_project_terminal(&self, root: &Path) -> CoreResult<()> {
+        project_terminal::open(root)
     }
 
     fn add_module(

@@ -9,6 +9,7 @@ mod maintenance;
 mod plugins;
 mod tools;
 mod vcs;
+mod zoom;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -232,7 +233,7 @@ fn main() -> ExitCode {
     log::info!("Launching Open-DevEco GPUI desktop window");
     let status = platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<open_deveco_ui::App>()),
-        platform::AppOptions {
+        zoom::options(platform::AppOptions {
             // NSH uses the host title in native About, Hide and Quit labels.
             // The visible window sets its own localized title.
             title: "Open-DevEco".to_owned(),
@@ -240,7 +241,7 @@ fn main() -> ExitCode {
             size: (1160, 740),
             appearance: Appearance::System,
             ..Default::default()
-        },
+        }),
     );
     profiler.cancel_capture();
     dap.shutdown_device_sessions();

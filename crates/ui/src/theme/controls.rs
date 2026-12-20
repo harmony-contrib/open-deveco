@@ -78,7 +78,7 @@ fn choose_mode(settings: bool, mode: ThemeMode) {
     };
     prefs::choose(settings, value, None);
 }
-fn combo(
+pub(crate) fn combo(
     id: &'static str,
     label: impl Fn() -> SharedString + Copy + 'static,
 ) -> nsh_base::MenuElement {
@@ -206,14 +206,15 @@ fn scheme(settings: bool, terminal: bool) -> impl IntoElement {
     }
     menu
 }
-fn row(label: &'static str, indent: bool) -> View {
-    view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .pl(px(if indent { 20. } else { 0. }))
-        .child(text(tr(label)).text_size(px(13.5)).flex_shrink_0())
+fn row(label: &'static str, settings: bool, indent: bool) -> View {
+    let label = text(tr(label)).text_size(px(13.5));
+    let row = view().w_full().flex_row().items_center().gap_2();
+    if settings {
+        row.pl(px(if indent { 20. } else { 0. }))
+            .child(label.flex_shrink_0())
+    } else {
+        row.flex_wrap().child(label.w(px(140.)))
+    }
 }
 pub(crate) fn selector(settings: bool) -> impl IntoElement {
     let sync = move || current(settings).mode == ThemeMode::System;
@@ -222,7 +223,7 @@ pub(crate) fn selector(settings: bool) -> impl IntoElement {
         .flex_col()
         .gap_1p5()
         .child(
-            row("appearance.theme", false)
+            row("appearance.theme", settings, false)
                 .child(themes(settings))
                 .child(option_checkbox("appearance.sync", sync, move |enabled| {
                     adjust(settings, |prefs| {
@@ -260,7 +261,7 @@ pub(crate) fn selector(settings: bool) -> impl IntoElement {
                 )),
         )
         .child(
-            row("appearance.scheme", true)
+            row("appearance.scheme", settings, true)
                 .child(scheme(settings, false))
                 .child(
                     icon_menu(Lucide::Settings, "appearance.actions", 26.)
@@ -280,7 +281,7 @@ pub(crate) fn selector(settings: bool) -> impl IntoElement {
         )
         .child(when(
             move || settings,
-            move || row("appearance.terminal", true).child(scheme(settings, true)),
+            move || row("appearance.terminal", settings, true).child(scheme(settings, true)),
         ))
         .child(when(
             || !prefs::issue().is_empty(),
