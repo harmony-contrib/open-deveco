@@ -38,11 +38,6 @@ pub fn editor_pane() -> impl IntoElement {
             });
         }
     });
-    let package = computed(|| {
-        (!diff_tabs::visible(store::split_focused()))
-            .then(store::analysis::active_package)
-            .flatten()
-    });
     let occupied = computed(|| store::active_file_index().is_some() || diff_tabs::has_tabs(false));
     effect(move || {
         let _ = active.get();
@@ -55,20 +50,7 @@ pub fn editor_pane() -> impl IntoElement {
         .min_h(px(0.0))
         .flex_col()
         .child(when(
-            move || package.get().is_some(),
-            || super::group_tabs::tab_bar(store::split_focused()),
-        ))
-        .child(when(
-            move || package.get().is_some(),
-            move || {
-                dynamic(move || match package.get() {
-                    Some(path) => super::package::inspector(path).into_element(),
-                    None => view().into_element(),
-                })
-            },
-        ))
-        .child(when(
-            move || occupied.get() && package.get().is_none(),
+            move || occupied.get(),
             || {
                 let extent = signal((0_f32, 0_f32));
                 view()
@@ -185,91 +167,105 @@ fn source_editor(split: bool) -> View {
         .child(
             when(
                 move || {
-                    store::pane_path(split)
-                        .is_some_and(|path| MediaKind::from_path(&path).is_some())
+                    store::pane_path(split).is_some_and(|path| store::analysis::is_package(&path))
                 },
                 move || {
-                    dynamic(move || {
-                        let Some(path) = store::pane_path(split) else {
-                            return view().into_element();
-                        };
-                        if split {
-                            super::media::preview::<true>(&path).into_element()
-                        } else {
-                            super::media::media_preview_view(&path).into_element()
-                        }
+                    dynamic(move || match store::pane_path(split) {
+                        Some(path) => super::package::inspector(path).into_element(),
+                        None => view().into_element(),
                     })
                 },
             )
             .otherwise(move || {
-                view()
-                    .flex_1()
-                    .w_full()
-                    .min_h(px(0.))
-                    .flex_col()
-                    .child(when(markdown, move || {
-                        super::markdown::preview_toolbar(mode)
-                    }))
-                    .child(
-                        view()
-                            .flex_1()
-                            .w_full()
-                            .min_h(px(0.))
-                            .flex_row()
-                            .child(when(
-                                move || {
-                                    !markdown()
-                                        || mode.get() != super::markdown::PreviewMode::Preview
-                                },
-                                move || {
-                                    let source = each(
-                                        move || store::pane_document(split),
-                                        Clone::clone,
-                                        move |_, _| code_editor_pane(split, breadcrumbs.cursor),
-                                    );
-                                    let content = if split {
-                                        source.into_element()
-                                    } else {
-                                        plugins::editor_workspace(super::manifest::workspace(
-                                            source,
-                                        ))
-                                        .into_element()
-                                    };
-                                    view()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .h_full()
-                                        .flex_col()
-                                        .child(content)
-                                },
-                            ))
-                            .child(when(
-                                move || {
-                                    markdown() && mode.get() != super::markdown::PreviewMode::Editor
-                                },
-                                move || {
-                                    view()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .h_full()
-                                        .border_l_1()
-                                        .border_color(|| theme().border)
-                                        .child(dynamic(move || {
-                                            let Some(path) = store::pane_path(split) else {
-                                                return view().into_element();
-                                            };
-                                            super::markdown::markdown_preview_view(
-                                                path,
-                                                std::sync::Arc::from(
-                                                    store::pane_content(split).as_str(),
-                                                ),
-                                                scroll,
-                                            )
+                when(
+                    move || {
+                        store::pane_path(split)
+                            .is_some_and(|path| MediaKind::from_path(&path).is_some())
+                    },
+                    move || {
+                        dynamic(move || {
+                            let Some(path) = store::pane_path(split) else {
+                                return view().into_element();
+                            };
+                            if split {
+                                super::media::preview::<true>(&path).into_element()
+                            } else {
+                                super::media::media_preview_view(&path).into_element()
+                            }
+                        })
+                    },
+                )
+                .otherwise(move || {
+                    view()
+                        .flex_1()
+                        .w_full()
+                        .min_h(px(0.))
+                        .flex_col()
+                        .child(when(markdown, move || {
+                            super::markdown::preview_toolbar(mode)
+                        }))
+                        .child(
+                            view()
+                                .flex_1()
+                                .w_full()
+                                .min_h(px(0.))
+                                .flex_row()
+                                .child(when(
+                                    move || {
+                                        !markdown()
+                                            || mode.get() != super::markdown::PreviewMode::Preview
+                                    },
+                                    move || {
+                                        let source = each(
+                                            move || store::pane_document(split),
+                                            Clone::clone,
+                                            move |_, _| code_editor_pane(split, breadcrumbs.cursor),
+                                        );
+                                        let content = if split {
+                                            source.into_element()
+                                        } else {
+                                            plugins::editor_workspace(super::manifest::workspace(
+                                                source,
+                                            ))
                                             .into_element()
-                                        }))
-                                },
-                            )),
-                    )
+                                        };
+                                        view()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .h_full()
+                                            .flex_col()
+                                            .child(content)
+                                    },
+                                ))
+                                .child(when(
+                                    move || {
+                                        markdown()
+                                            && mode.get() != super::markdown::PreviewMode::Editor
+                                    },
+                                    move || {
+                                        view()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .h_full()
+                                            .border_l_1()
+                                            .border_color(|| theme().border)
+                                            .child(dynamic(move || {
+                                                let Some(path) = store::pane_path(split) else {
+                                                    return view().into_element();
+                                                };
+                                                super::markdown::markdown_preview_view(
+                                                    path,
+                                                    std::sync::Arc::from(
+                                                        store::pane_content(split).as_str(),
+                                                    ),
+                                                    scroll,
+                                                )
+                                                .into_element()
+                                            }))
+                                    },
+                                )),
+                        )
+                })
             }),
         )
         .child(breadcrumbs.slot(Position::Bottom))

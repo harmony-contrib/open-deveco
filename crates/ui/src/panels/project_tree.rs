@@ -486,7 +486,7 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
                 Some(Lucide::Columns2),
                 tr("tab_menu.split_right"),
                 None,
-                || false,
+                move || !store::can_split_tab(idx),
                 move || store::split_tab(idx, SplitDirection::Right),
             )
             .into_element(),
@@ -494,7 +494,7 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
                 Some(Lucide::Rows2),
                 tr("tab_menu.split_down"),
                 None,
-                || false,
+                move || !store::can_split_tab(idx),
                 move || store::split_tab(idx, SplitDirection::Down),
             )
             .into_element(),
