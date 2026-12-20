@@ -527,9 +527,17 @@ fn task_action(
         },
     )
     .otherwise(move || {
+        let disabled = move || {
+            store::build_busy()
+                || match key {
+                    "toolbar.debug" => !store::arkui_x::allows_debug(),
+                    "toolbar.run" => !store::arkui_x::allows_run(),
+                    _ => false,
+                }
+        };
         toolbar_action(icon, key, run)
-            .disabled(store::build_busy)
-            .style_when(store::build_busy, |s| s.opacity(0.38))
+            .disabled(disabled)
+            .style_when(disabled, |s| s.opacity(0.38))
     })
 }
 
@@ -722,7 +730,10 @@ pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> im
                         .into_element()
                     })
                     .collect();
-                let error = cross::device_error();
+                let mut error = cross::device_error();
+                if error.is_empty() && items.is_empty() && target.can_run() {
+                    error = nsh_core::t!("cross.no_devices");
+                }
                 if !error.is_empty() {
                     items.push(
                         crate::controls::menu_action(error, || {})
@@ -734,7 +745,7 @@ pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> im
                     items.push(
                         command_menu_action(
                             Some(Lucide::RefreshCw),
-                            "explorer.refresh",
+                            "panels.refresh_devices",
                             move || cross::refresh(target),
                         )
                         .into_element(),

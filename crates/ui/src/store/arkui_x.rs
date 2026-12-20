@@ -247,6 +247,12 @@ pub(crate) fn active() -> Option<ArkUiXTarget> {
         _ => None,
     }
 }
+pub(crate) fn allows_run() -> bool {
+    !running() && active().is_none_or(|t| t.can_run())
+}
+pub(crate) fn allows_debug() -> bool {
+    !running() && active().is_none()
+}
 pub(crate) fn refresh(target: ArkUiXTarget) {
     let key = (current_project_root(), target, current_toolchain().arkui_x);
     let old =
@@ -319,7 +325,7 @@ pub(crate) fn device_label() -> SharedString {
         } else if active().is_some_and(|t| !t.can_run()) {
             "cross.build_only"
         } else {
-            "cross.no_devices"
+            "cross.empty"
         })
         .into()
     })

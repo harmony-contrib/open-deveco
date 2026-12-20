@@ -532,7 +532,11 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
     }
     let run_item = |key, run: fn()| {
         with_shortcut(
-            command(store::run_action_label(key).to_string(), !busy, run),
+            command(
+                store::run_action_label(key).to_string(),
+                !busy && store::arkui_x::allows_run(),
+                run,
+            ),
             key,
         )
     };
@@ -688,7 +692,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                 with_shortcut(
                     command(
                         store::run_action_label("toolbar.debug").to_string(),
-                        !busy && !store::debug_active(),
+                        !busy && !store::debug_active() && store::arkui_x::allows_debug(),
                         store::trigger_debug,
                     ),
                     "toolbar.debug",
@@ -874,6 +878,8 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 store::selected_module_label(),
                 profiles::sign_action(),
                 store::arkui_x::targets(),
+                store::arkui_x::allows_run(),
+                store::arkui_x::allows_debug(),
             ),
             store::native::projects(),
             (

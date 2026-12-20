@@ -3236,6 +3236,7 @@ cross_wizard:
   creating: "Creating ArkUI-X project…"
 
 cross:
+  empty: "No target device"
   build_settings: "ArkUI-X Build"
   setup: "SDK Components Setup"
   review: "Review SDK"

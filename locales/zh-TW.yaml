@@ -3236,6 +3236,7 @@ cross_wizard:
   creating: "正在建立 ArkUI-X 專案…"
 
 cross:
+  empty: "沒有目標裝置"
   build_settings: "ArkUI-X 建置"
   setup: "SDK 元件設定"
   review: "確認 SDK"
