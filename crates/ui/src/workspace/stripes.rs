@@ -102,13 +102,6 @@ impl Entry {
         }
     }
 
-    fn open(self, shown: Signal<bool>) {
-        shown.set(false);
-        if !self.visible() {
-            self.toggle();
-        }
-    }
-
     fn group(self) -> usize {
         match self {
             Self::Panel(tool) => match tool.slot() {
@@ -255,7 +248,26 @@ fn search(query: &str) -> Vec<Entry> {
     entries
 }
 
-fn result_row(entry: Entry, index: usize, selected: Signal<usize>, shown: Signal<bool>) -> View {
+// Popup rows are transient. Keep commands in their project window's owner
+// even when closing the popover or changing a stripe disposes the row.
+#[derive(Clone, Copy)]
+struct Chooser {
+    owner: Owner,
+    shown: Signal<bool>,
+}
+
+impl Chooser {
+    fn open(self, entry: Entry) {
+        self.owner.run(|| {
+            if !entry.visible() {
+                entry.toggle();
+            }
+            self.shown.set(false);
+        });
+    }
+}
+
+fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Chooser) -> View {
     let key = entry.key();
     let shortcut = command_shortcut_label(key);
     let row = element_ref();
@@ -288,7 +300,7 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, shown: Signal
                 .justify_start()
                 .gap_2()
                 .cursor_pointer()
-                .on_press(move || entry.open(shown))
+                .on_press(move || popup.open(entry))
                 .child(lucide_icon(entry.icon(), 15., move || {
                     color(if entry.visible() {
                         theme().ring
@@ -325,7 +337,7 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, shown: Signal
                 .hover(|s| s.bg(|| theme().sidebar_primary))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .tooltip(hint_tooltip(move || entry.pin_label()))
-                .on_press(move || store::toggle_stripe_pin(key))
+                .on_press(move || popup.owner.run(|| store::toggle_stripe_pin(key)))
                 .child(lucide_icon(Lucide::Pin, 13.5, move || {
                     color(if store::stripe_tool_pinned(key) {
                         theme().ring
@@ -336,7 +348,7 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, shown: Signal
         )
 }
 
-fn chooser(shown: Signal<bool>) -> View {
+fn chooser(popup: Chooser) -> View {
     let query = signal(String::new());
     let results = computed(move || search(&query.get()));
     let selected = popup_selection(move || results.with(Vec::len));
@@ -362,7 +374,7 @@ fn chooser(shown: Signal<bool>) -> View {
                 .child(
                     nsh_base::button()
                         .test_id("stripe.reset")
-                        .on_press(store::reset_stripe_pins)
+                        .on_press(move || popup.owner.run(store::reset_stripe_pins))
                         .h(px(22.))
                         .px_1p5()
                         .flex_row()
@@ -396,7 +408,7 @@ fn chooser(shown: Signal<bool>) -> View {
                 })
                 .on_submit(move |_: &str| {
                     if let Some(entry) = results.with(|rows| rows.get(selected.get()).copied()) {
-                        entry.open(shown);
+                        popup.open(entry);
                     }
                 }),
         )
@@ -413,7 +425,7 @@ fn chooser(shown: Signal<bool>) -> View {
                             children
                                 .push(project_menu_heading(GROUPS[entry.group()]).into_element());
                         }
-                        children.push(result_row(entry, index, selected, shown).into_element());
+                        children.push(result_row(entry, index, selected, popup).into_element());
                     }
                     if children.is_empty() {
                         children.push(
@@ -431,6 +443,10 @@ fn chooser(shown: Signal<bool>) -> View {
 
 fn more_tools() -> impl IntoElement {
     let shown = signal(false);
+    let controls = Chooser {
+        owner: Owner::current(),
+        shown,
+    };
     popup(Placement::Right)
         .align(Align::Start)
         .open(move || Some(shown.get()))
@@ -471,7 +487,7 @@ fn more_tools() -> impl IntoElement {
                         })),
                 ),
         )
-        .child(when(move || shown.get(), move || chooser(shown)))
+        .child(when(move || shown.get(), move || chooser(controls)))
 }
 
 fn icon(entry: Entry, focused: Signal<bool>) -> View {
@@ -643,6 +659,35 @@ mod tests {
         app.wait_for("无匹配的工具窗口")?;
         app.press_key("escape")?;
         app.wait_for_gone("id:stripe.search", Duration::from_secs(1))
+    }
+
+    #[component]
+    fn ProjectHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        workspace_shell()
+    }
+
+    #[test]
+    fn clicking_a_result_changes_the_owning_project_after_the_popover_closes() -> Result<(), String>
+    {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ProjectHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("project tool windows");
+        app.wait_for("id:stripe.more")?;
+        app.press("id:stripe.more")?;
+        app.press("id:stripe.open.todo.title")?;
+        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        app.wait_for("id:stripe.tool.todo.title")?;
+        app.wait_for("id:todo.filter")?;
+        app.press("id:stripe.tool.tabs.debug >> 调试")?;
+        app.wait_for_gone("id:todo.filter", Duration::from_secs(1))?;
+        app.press("id:stripe.more")?;
+        app.type_text("id:stripe.search", "todo")?;
+        app.press("id:stripe.open.todo.title")?;
+        app.wait_for("id:todo.filter")
     }
 
     #[test]
