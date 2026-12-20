@@ -1,12 +1,12 @@
 //! Application deployment and the launched process have their own console.
 use super::console;
 use crate::{
-    controls::{hint_tooltip, icon_button},
+    controls::{button, hint_tooltip, icon_button},
     i18n::tr,
     icons::Lucide,
     store::{self, BottomTab, run_output as run},
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 
 fn empty() -> View {
@@ -34,7 +34,7 @@ fn empty() -> View {
                         .child(
                             text(tr("run_output.launch"))
                                 .text_size(px(14.))
-                                .text_color(|| theme().ring),
+                                .text_color(crate::theme::link),
                         ),
                 ),
         )

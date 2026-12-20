@@ -20,16 +20,21 @@ pub(crate) struct NativeProject {
 impl NativeProject {
     pub(crate) fn actions(&self) -> impl Iterator<Item = (LanguageBuildAction, &'static str)> {
         use LanguageBuildAction::{Build, Clean, GenerateBindings, Test};
-        [
-            (Build, "menu.native_build"),
-            (Test, "menu.native_test"),
-            (GenerateBindings, "menu.generate_bindings"),
-            (Clean, "menu.native_clean"),
-        ]
-        .into_iter()
-        .filter(|(action, _)| {
-            *action != Test || matches!(self.language, LanguageId::Cangjie | LanguageId::Cpp)
-        })
+        [Build, Test, GenerateBindings, Clean]
+            .into_iter()
+            .filter(|action| {
+                *action != Test || matches!(self.language, LanguageId::Cangjie | LanguageId::Cpp)
+            })
+            .map(|action| (action, action_label(action)))
+    }
+}
+
+fn action_label(action: LanguageBuildAction) -> &'static str {
+    match action {
+        LanguageBuildAction::Build => "menu.native_build",
+        LanguageBuildAction::Test => "menu.native_test",
+        LanguageBuildAction::GenerateBindings => "menu.generate_bindings",
+        LanguageBuildAction::Clean => "menu.native_clean",
     }
 }
 
@@ -226,7 +231,14 @@ fn launch(
         s.status_message = StatusText::Custom(
             format!("{}{}", nsh_core::t!("status.building"), project.label).into(),
         );
-        push_log(s, format!("[{action:?}] {}", root.display()));
+        push_log(
+            s,
+            format!(
+                "[{}] {}",
+                nsh_core::t!(action_label(action)),
+                root.display()
+            ),
+        );
     });
     crate::plugins::build_started("build");
     std::thread::spawn(move || {
@@ -259,9 +271,9 @@ pub(super) fn poll() {
             }
             Err(mpsc::TryRecvError::Empty) => break,
             Err(mpsc::TryRecvError::Disconnected) => {
-                finished = Some(Err(open_deveco_core::CoreError::Internal(
-                    "native build worker stopped".into(),
-                )));
+                finished = Some(Err(open_deveco_core::CoreError::Internal(nsh_core::t!(
+                    "status.task_lost"
+                ))));
                 break;
             }
         }

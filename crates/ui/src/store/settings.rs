@@ -43,7 +43,19 @@ pub fn set_log_level(level: LogRecordLevel) {
     state().update(|s| {
         s.log_level = level;
         s.status_message = StatusText::Key("status.log_level_switched");
-        push_log(s, format!("[log] Level switched to {}", level.as_str()));
+        let label = match level {
+            LogRecordLevel::Error => "welcome.log_error",
+            LogRecordLevel::Warning => "welcome.log_warning",
+            LogRecordLevel::Info => "welcome.log_info",
+        };
+        push_log(
+            s,
+            format!(
+                "[log] {}: {}",
+                s.status_message.resolve(),
+                nsh_core::t!(label)
+            ),
+        );
     });
     sync_settings();
 }
@@ -433,7 +445,7 @@ fn persist_toolchain(close: bool) {
                 s.toolchain = draft;
                 s.show_settings_modal = !close;
                 s.status_message = StatusText::Key("status.saved_toolchain");
-                push_log(s, "[settings] Saved toolchain settings to sqlite");
+                push_log(s, format!("[settings] {}", s.status_message.resolve()));
             });
             sync_settings();
             if sdk_changed {
@@ -452,7 +464,7 @@ fn persist_toolchain(close: bool) {
                 s.status_message = StatusText::Custom(
                     format!("{}: {err}", nsh_core::t!("status.save_failed")).into(),
                 );
-                push_log(s, format!("[settings] Save error: {err}"));
+                push_log(s, format!("[settings] {}", s.status_message.resolve()));
             });
         }
     }

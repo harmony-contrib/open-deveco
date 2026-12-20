@@ -1,9 +1,9 @@
 use super::*;
 use crate::{
-    controls::{lucide_icon, primary_button, scope_chip, secondary_button, text_field},
+    controls::{button, lucide_icon, primary_button, scope_chip, secondary_button, text_field},
     i18n::tr_string,
 };
-use nsh_base::{DataTableClasses, DataTableColumn, DataTableRows, button, data_table};
+use nsh_base::{DataTableClasses, DataTableColumn, DataTableRows, data_table};
 
 fn basename(path: &str) -> String {
     path.rsplit('/').next().unwrap_or_default().to_owned()

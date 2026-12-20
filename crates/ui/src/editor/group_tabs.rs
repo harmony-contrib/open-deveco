@@ -117,6 +117,8 @@ fn tab_item(tab: Tab) -> impl IntoElement {
             view()
                 .test_id(&format!("{prefix}editor-tab-{index}"))
                 .role(AccessibilityRole::Tab)
+                .accessible(true)
+                .label(move || title.get())
                 .focusable(true)
                 .accessibility_state(move || AccessibilityState {
                     selected: active.get(),
@@ -173,7 +175,9 @@ fn tab_item(tab: Tab) -> impl IntoElement {
         .child(
             nsh_base::button()
                 .test_id(&format!("{prefix}close-tab-{index}"))
-                .accessibility_label(tr("editor.close_tab"))
+                .accessibility_label(move || {
+                    SharedString::from(format!("{} {}", tr("editor.close_tab")(), title.get()))
+                })
                 .tooltip(controls::hint_tooltip_with_shortcut("editor.close_tab"))
                 .style_when(
                     move || !active.get() && !hovered.get() && !dirty.get(),
@@ -525,7 +529,17 @@ mod tests {
         drag_before(&mut app, "id:editor-tab-0", "id:split-editor-tab-1")?;
         app.wait_for("Tabs [1] [0, 1]")?;
         app.press("id:split-editor-tab-1")?;
-        assert!(app.screen().selected("id:split-editor-tab-1")?);
+        let tab = app
+            .screen()
+            .accessibility(Some("id:split-editor-tab-1"))?
+            .unwrap();
+        assert_eq!(tab.role, Some(AccessibilityRole::Tab));
+        assert!(tab.selected && !tab.name.is_empty());
+        let close = app
+            .screen()
+            .accessibility(Some("id:split-close-tab-1"))?
+            .unwrap();
+        assert!(close.name.contains(&tab.name));
         app.press("id:split-close-tab-1")?;
         app.wait_for("Tabs [1] [0]")
     }

@@ -45,7 +45,11 @@ fn link(key: &'static str, run: impl Fn() + 'static) -> impl IntoElement {
         .rounded(px(4.))
         .hover(|s| s.bg(|| theme().accent))
         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-        .child(text(tr(key)).text_size(px(12.)).text_color(|| theme().ring))
+        .child(
+            text(tr(key))
+                .text_size(px(12.))
+                .text_color(crate::theme::link),
+        )
 }
 
 fn item(n: Notice, transient: bool) -> View {

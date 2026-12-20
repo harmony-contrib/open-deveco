@@ -2,11 +2,11 @@
 mod controls;
 use super::*;
 use crate::controls::{
-    icon_button, icon_menu, menu_action, menu_divider, primary_button, primary_icon_button,
+    button, icon_button, icon_menu, menu_action, menu_divider, primary_button, primary_icon_button,
     progress_bar, secondary_button, text_field,
 };
 use crate::store::emulator::{self as model, Page, state};
-use nsh_base::button;
+
 use open_deveco_core::{EmulatorBackend, EmulatorCommand as Command, EmulatorStatus as Status};
 
 fn row() -> View {

@@ -1,5 +1,6 @@
 //! Sample selection and import. All access to upstream sources goes through ProjectService.
 use super::*;
+use crate::controls::button;
 use crate::controls::{primary_button, scope_chip, secondary_button, text_field};
 use nsh_core::file_dialog::OpenDialog;
 use open_deveco_core::SampleProject as Sample;

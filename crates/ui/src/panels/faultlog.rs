@@ -1,14 +1,16 @@
 //! Shared FaultLog tool for Log and Profiler. Resolve only the selected record.
 use super::console::selection::Selection;
 use crate::{
-    controls::{badge_pill, icon_button, primary_button, scope_chip, secondary_button, text_field},
+    controls::{
+        badge_pill, button, icon_button, primary_button, scope_chip, secondary_button, text_field,
+    },
     i18n::{tr, tr_string},
     icons::Lucide,
     plugins::background_task,
     services::app_services,
     store,
 };
-use nsh_base::{button, h_resizable, resizable_panel, theme};
+use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::{
     file_dialog::{OpenDialog, SaveDialog},
     prelude::*,
@@ -460,7 +462,7 @@ fn frame_item(frame: CrashStackFrame, index: usize, selection: Selection) -> imp
                                 .text_size(px(12.))
                                 .text_color(move || {
                                     if link {
-                                        theme().primary
+                                        crate::theme::link()
                                     } else {
                                         theme().foreground
                                     }
@@ -673,7 +675,7 @@ fn details() -> impl IntoElement {
                     .child(when(busy, || {
                         row()
                             .child(crate::controls::spinner_icon(14., || {
-                                color(theme().primary)
+                                color(crate::theme::link())
                             }))
                             .child(secondary_button(tr("modals.cancel"), cancel))
                     }))

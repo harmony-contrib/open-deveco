@@ -1,15 +1,15 @@
 //! Compare resource variants within one module/source set at a time.
 use crate::{
     controls::{
-        config_menu, icon_button, menu_action, primary_button, secondary_button, semantic_icon,
-        text_field,
+        button, config_menu, icon_button, menu_action, primary_button, secondary_button,
+        semantic_icon, text_field,
     },
     i18n::{tr, tr_string},
     icons::{Lucide, resource_icon},
     services::app_services,
     store,
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 use open_deveco_core::{ResourceCatalog, ResourceEdit, ResourceEntry};

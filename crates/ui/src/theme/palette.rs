@@ -51,24 +51,17 @@ fn overlay(out: &mut Tokens, colors: &BTreeMap<String, String>, dark: bool) {
     }
 }
 
+pub(super) fn high_contrast(prefs: &ThemeSettings, dark: bool) -> bool {
+    prefs.mode == ThemeMode::HighContrast
+        || (dark && prefs.mode == ThemeMode::System && prefs.contrast_at_night)
+}
+
 pub(super) fn compose(
     prefs: &ThemeSettings,
     custom: Option<&ThemeDocument>,
     plugin: Option<&Theme>,
 ) -> Tokens {
     let mut out = BASE.clone();
-    if prefs.mode == ThemeMode::HighContrast
-        || (prefs.mode == ThemeMode::System && prefs.contrast_at_night)
-    {
-        for (key, &ink) in HIGH.iter() {
-            let light = if prefs.mode == ThemeMode::HighContrast {
-                ink
-            } else {
-                BASE.color(key).unwrap().light
-            };
-            out.set_color(key, AdaptiveColor::new(light, ink));
-        }
-    }
     let mut syntax = None;
     if let Some(theme) = plugin {
         overlay(&mut out, &theme.colors, true);
@@ -82,6 +75,20 @@ pub(super) fn compose(
     if let Some(syntax) = syntax {
         crate::highlighter::apply_scheme(&mut out, syntax);
     }
+    // Protect the workbench and inherited syntax *after* importing colors.
+    // A scheduled switch must preserve the user's daytime theme.
+    let protect_light = high_contrast(prefs, false);
+    let protect_dark = high_contrast(prefs, true);
+    if protect_dark {
+        for (key, &ink) in HIGH.iter() {
+            let light = if protect_light {
+                ink
+            } else {
+                out.color(key).unwrap().light
+            };
+            out.set_color(key, AdaptiveColor::new(light, ink));
+        }
+    }
     for (key, _) in BASE.colors().filter(|(k, _)| k.starts_with("syntax-")) {
         out.set_color(key, scheme(prefs.editor, key, out.color(key).unwrap()));
     }
@@ -94,19 +101,21 @@ pub(super) fn compose(
             && plugin.is_none()
             && let Some(doc) = custom
         {
-            if let Some(ink) = doc
-                .colors
-                .light
-                .get(&name)
-                .and_then(|s| Hsla::parse_hex(s).ok())
+            if !protect_light
+                && let Some(ink) = doc
+                    .colors
+                    .light
+                    .get(&name)
+                    .and_then(|s| Hsla::parse_hex(s).ok())
             {
                 pair.light = ink;
             }
-            if let Some(ink) = doc
-                .colors
-                .dark
-                .get(&name)
-                .and_then(|s| Hsla::parse_hex(s).ok())
+            if !protect_dark
+                && let Some(ink) = doc
+                    .colors
+                    .dark
+                    .get(&name)
+                    .and_then(|s| Hsla::parse_hex(s).ok())
             {
                 pair.dark = ink;
             }
@@ -133,13 +142,22 @@ pub(super) fn compose(
         out.set_color(&key, scheme(prefs.terminal, &key, editor));
     }
     if plugin.is_none()
+        && !protect_light
         && prefs.terminal == ColorScheme::Inherit
         && prefs.editor == ColorScheme::Inherit
         && let Some(doc) = custom
     {
         for (i, value) in doc.ansi.iter().enumerate() {
             if let Ok(ink) = Hsla::parse_hex(value) {
-                out.set_color(&format!("ansi-{i}"), AdaptiveColor::new(ink, ink));
+                let key = format!("ansi-{i}");
+                // Retain the complete daytime palette. The active terminal
+                // uses only the contrast palette's 16 colors at night.
+                let dark = if protect_dark {
+                    HIGH.get(&key).copied().unwrap_or(ink)
+                } else {
+                    ink
+                };
+                out.set_color(&key, AdaptiveColor::new(ink, dark));
             }
         }
     }
@@ -179,8 +197,12 @@ fn ansi(tokens: &Tokens) -> Vec<String> {
 #[cfg(feature = "terminal")]
 pub(crate) fn terminal() -> SharedString {
     let hex = |key: &str| color(role(key)).to_hex();
+    let mut colors = ansi(&tokens());
+    if super::preferences::terminal_contrast() {
+        colors.truncate(16);
+    }
     serde_json::json!({
-        "palette":ansi(&tokens()),
+        "palette":colors,
         "background":hex("terminal-background"),
         "foreground":hex("terminal-foreground"),
         "cursor":hex("terminal-ring"),
@@ -203,6 +225,9 @@ pub(crate) fn editor_classes() -> EditorClasses {
     classes.active_line = Some("bg-editor-muted".into());
     classes
 }
+
+#[cfg(test)]
+mod contrast;
 
 #[cfg(test)]
 mod tests {

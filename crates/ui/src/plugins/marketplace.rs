@@ -3,7 +3,7 @@
 mod browser;
 mod repositories;
 
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::plugin::marketplace::*;
 use std::time::Duration;
@@ -14,7 +14,7 @@ use super::{
     settings::{self, busy},
 };
 use crate::{
-    controls::{icon_menu, menu_action, menu_divider, primary_button, secondary_button},
+    controls::{button, icon_menu, menu_action, menu_divider, primary_button, secondary_button},
     i18n::tr,
     icons::Lucide,
     store,

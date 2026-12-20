@@ -47,12 +47,15 @@ fn mode_key(mode: ThemeMode) -> &'static str {
     }
 }
 fn mode_label(settings: bool) -> SharedString {
+    let value = current(settings);
+    if super::palette::high_contrast(&value, nsh_core::element::dark()) {
+        return tr("appearance.contrast")();
+    }
     if let Some(id) = plugin(settings)
         && let Some(p) = plugins::catalog().themes.iter().find(|p| p.id == id)
     {
         return p.name.clone().into();
     }
-    let value = current(settings);
     if let Some(path) = value.custom {
         let name = prefs::name();
         if !name.is_empty() {
@@ -64,9 +67,6 @@ fn mode_label(settings: bool) -> SharedString {
             .to_string_lossy()
             .into_owned()
             .into();
-    }
-    if value.mode == ThemeMode::System && value.contrast_at_night && nsh_core::element::dark() {
-        return tr("appearance.contrast")();
     }
     tr(mode_key(value.mode))()
 }

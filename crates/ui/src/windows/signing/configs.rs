@@ -272,10 +272,9 @@ pub(super) fn modal() -> impl IntoElement {
                 .disabled(move || product.get().is_empty()),
         );
     // A sibling backdrop receives only presses outside the form.
-    let form = crate::controls::modal_layer(120)
+    let form = crate::controls::modal_surface(120)
         .top(px(34.))
         .pb(px(54.))
-        .bg(|| color(crate::theme::role("overlay")).opacity(0.5))
         .child(
             view()
                 .absolute()

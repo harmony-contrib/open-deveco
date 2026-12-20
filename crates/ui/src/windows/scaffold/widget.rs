@@ -1,3 +1,4 @@
+use crate::theme::role;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
@@ -123,7 +124,7 @@ fn preview(tile: Template) -> impl IntoElement {
             .w(px(w))
             .h(px(h))
             .rounded(px(1.))
-            .bg(|| rgb(0x99bdfd))
+            .bg(|| role("preview-focus"))
     };
     let image = |size| {
         view()
@@ -132,9 +133,9 @@ fn preview(tile: Template) -> impl IntoElement {
             .flex_row()
             .items_center()
             .justify_center()
-            .bg(|| rgb(0xd3e5ff))
+            .bg(|| role("preview-placeholder"))
             .child(lucide_icon(Lucide::Image, size * 0.4, || {
-                color(rgb(0x94b7f5))
+                color(role("preview-muted"))
             }))
     };
     let mut body = view()
@@ -146,13 +147,15 @@ fn preview(tile: Template) -> impl IntoElement {
         .p_2()
         .gap_2()
         .justify_center()
-        .bg(|| rgb(0xffffff));
+        .bg(|| role("preview-surface"));
     match tile {
         HelloWorld => body.child(bar(51., 7.)).child(bar(98., 7.)),
         Immersive => body
-            .bg(|| rgb(0xd3e5ff))
-            .child(lucide_icon(Lucide::Image, 88., || color(rgb(0x94b7f5))))
-            .child(view().w(px(82.)).h(px(10.)).bg(|| rgb(0xffffff))),
+            .bg(|| role("preview-placeholder"))
+            .child(lucide_icon(Lucide::Image, 88., || {
+                color(role("preview-muted"))
+            }))
+            .child(view().w(px(82.)).h(px(10.)).bg(|| role("preview-content"))),
         Image => body
             .child(image(114.))
             .child(bar(68., 6.))
@@ -171,13 +174,13 @@ fn preview(tile: Template) -> impl IntoElement {
             }
             body
         }
-        ControlSearch | ControlButton => body.bg(|| rgb(0xd3e5ff)).child(
+        ControlSearch | ControlButton => body.bg(|| role("preview-placeholder")).child(
             view()
                 .flex_col()
                 .p_2()
                 .w_full()
                 .gap_3()
-                .bg(|| rgb(0xffffff))
+                .bg(|| role("preview-surface"))
                 .child(bar(if tile == ControlButton { 42. } else { 83. }, 12.))
                 .child(
                     view()
@@ -190,7 +193,7 @@ fn preview(tile: Template) -> impl IntoElement {
         MusicControl => body
             .child(image(86.))
             .child(bar(75., 8.))
-            .child(text("◀    ▶    ▶▶").text_color(|| rgb(0x85adf5))),
+            .child(text("◀    ▶    ▶▶").text_color(|| role("preview-focus"))),
     }
 }
 fn card(tile: Template) -> impl IntoElement {
@@ -217,13 +220,12 @@ fn card(tile: Template) -> impl IntoElement {
             view()
                 .p_2()
                 .rounded(px(5.))
-                .border_2()
-                .border_color(move || {
-                    if selected() {
-                        theme().ring
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
+                .border_1()
+                .border_color(|| role("preview-frame"))
+                .style_when(selected, |s| {
+                    s.border_color(|| role("preview-focus"))
+                        .outline(px(1.))
+                        .outline_color(|| role("preview-focus"))
                 })
                 .child(preview(tile)),
         )
@@ -345,7 +347,7 @@ fn language(js: bool) -> impl IntoElement {
             15.,
             move || {
                 color(if active() {
-                    theme().primary
+                    crate::theme::link()
                 } else {
                     theme().muted_foreground
                 })

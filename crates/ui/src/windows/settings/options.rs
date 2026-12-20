@@ -405,7 +405,7 @@ fn editor_ecosystem_section() -> View {
             move || {
                 text(move || notice.get())
                     .text_size(px(11.5))
-                    .text_color(|| theme().primary)
+                    .text_color(crate::theme::link)
             },
         ))
 }

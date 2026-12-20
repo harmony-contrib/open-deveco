@@ -47,7 +47,7 @@ fn task_row(task: Task) -> View {
                 )
                 .when(task.cancellable, move |v| {
                     v.child(
-                        nsh_base::button()
+                        crate::controls::button()
                             .accessibility_label(tr("tasks.cancel"))
                             .on_press(move || store::tasks::cancel(cancel.clone()))
                             .w(px(22.))
@@ -107,7 +107,7 @@ fn content(open: Signal<Open>, tasks: Memo<Vec<Task>>) -> View {
                     ),
                 )
                 .child(
-                    nsh_base::button()
+                    crate::controls::button()
                         .accessibility_label(tr("tasks.hide"))
                         .w(px(24.))
                         .h(px(24.))
@@ -139,7 +139,9 @@ fn content(open: Signal<Open>, tasks: Memo<Vec<Task>>) -> View {
                                 .bg(crate::theme::success)
                                 .items_center()
                                 .justify_center()
-                                .child(lucide_icon(Lucide::Check, 12., || color(rgb(0xffffff)))),
+                                .child(lucide_icon(Lucide::Check, 12., || {
+                                    color(crate::theme::success()).readable_text()
+                                })),
                         )
                         .child(
                             text(tr("tasks.done"))

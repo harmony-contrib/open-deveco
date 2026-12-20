@@ -190,7 +190,10 @@ pub(super) fn integrate(result: ScaffoldResult, new_module: Option<&str>) {
         }
     });
     super::migration::product_changed(&previous);
-    project::refresh_workspace_tree_inner("[project] Created project sources");
+    project::refresh_workspace_tree_inner(&format!(
+        "[project] {}",
+        nsh_core::t!("activity.sources_created")
+    ));
     if primary && new_module.is_some() {
         refresh_ohpm_modules();
     }

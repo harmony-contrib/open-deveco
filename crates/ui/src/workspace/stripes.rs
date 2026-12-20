@@ -289,7 +289,7 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Choose
         .style_when(move || selected.get() == index, |s| s.bg(|| theme().accent))
         .hover(|s| s.bg(|| theme().accent))
         .child(
-            nsh_base::button()
+            crate::controls::button()
                 .test_id(&format!("stripe.open.{key}"))
                 .flex_1()
                 .min_w(px(0.))

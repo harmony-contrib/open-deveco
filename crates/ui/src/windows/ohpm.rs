@@ -9,14 +9,14 @@
 mod graph;
 use std::path::Path;
 
-use nsh_base::{button, h_resizable, resizable_panel, theme};
+use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::LineHeight;
 use nsh_core::desktop::WindowKind;
 use nsh_core::prelude::*;
 use open_deveco_core::{OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage};
 
 use crate::controls::{
-    badge_pill, empty_state_card, field_frame, icon_button, inline_input, lucide_icon,
+    badge_pill, button, empty_state_card, field_frame, icon_button, inline_input, lucide_icon,
     primary_button, primary_icon_button, scope_chip, secondary_icon_button, section_header,
     text_field, version_badge,
 };

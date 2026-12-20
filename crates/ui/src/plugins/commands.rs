@@ -1,9 +1,9 @@
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::{keymap::Keystroke, prelude::*};
 use open_deveco_core::plugin::{Action, Request};
 
 use crate::{
-    controls::{context_menu_action, menu_divider, top_menu},
+    controls::{button, context_menu_action, menu_divider, top_menu},
     i18n::tr,
     icons::Lucide,
     store,

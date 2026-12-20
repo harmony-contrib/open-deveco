@@ -245,6 +245,12 @@ pub(crate) fn watch() {
         let repos = roots().repos;
         let project = app_services().project;
         let source = root.clone();
+        let (changed, invalid) = untracked(|| {
+            (
+                nsh_core::t!("failures.workspace_changed"),
+                nsh_core::t!("failures.git_progress"),
+            )
+        });
         Query::GitStatus.schedule(
             move |_, ticket| {
                 let read = |source: &std::path::Path, operation| {
@@ -263,18 +269,18 @@ pub(crate) fn watch() {
                 };
                 let status = read(&source, Operation::Status)?;
                 if ticket.cancelled() {
-                    return Err("workspace changed".into());
+                    return Err(changed);
                 }
                 let branches = read(&source, Operation::References)?;
                 let Response::Snapshot(Snapshot::Progress(progress)) =
                     read(&source, Operation::Query(GitQuery::Progress))?
                 else {
-                    return Err("Unexpected Git operation state".into());
+                    return Err(invalid);
                 };
                 let mut colors = BTreeMap::new();
                 for base in &repos {
                     if ticket.cancelled() {
-                        return Err("workspace changed".into());
+                        return Err(changed);
                     }
                     let other;
                     let response = if base == &source {

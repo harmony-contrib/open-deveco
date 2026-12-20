@@ -218,6 +218,7 @@ fn prepare_preview(snippet: KitSnippet, reason: String) {
             return;
         }
     }
+    let missing = nsh_core::t!("failures.preview_snapshot");
     crate::plugins::background_task(
         move |_| {
             let mut plan = services
@@ -237,7 +238,7 @@ fn prepare_preview(snippet: KitSnippet, reason: String) {
                 let source = plan
                     .originals
                     .get(&item.file)
-                    .ok_or("Missing preview snapshot")?;
+                    .ok_or_else(|| missing.clone())?;
                 let next = TextEdit::apply_all(source, &item.edits).map_err(|e| e.to_string())?;
                 files.push((rel.to_string_lossy().into_owned(), next));
             }

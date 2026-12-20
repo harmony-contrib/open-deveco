@@ -86,7 +86,7 @@ fn message(value: String) -> AnyElement {
 }
 
 fn link(value: String, run: impl Fn() + 'static) -> AnyElement {
-    nsh_base::button()
+    crate::controls::button()
         .w_full()
         .min_w(px(0.))
         .h(px(27.))
@@ -599,6 +599,7 @@ pub(crate) fn dialog() -> AnyElement {
         _ => 620.,
     };
     modal_backdrop(
+        tr(page.key()),
         modal_shell(width)
             .child(
                 text(tr(page.key()))

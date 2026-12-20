@@ -59,6 +59,15 @@ pub(crate) fn saved() -> ThemeSettings {
 pub(super) fn issue() -> String {
     global::<AppearanceState>().with(|s| s.issue.clone())
 }
+#[cfg(feature = "terminal")]
+pub(super) fn terminal_contrast() -> bool {
+    global::<AppearanceState>().with(|s| {
+        let prefs = s.current();
+        prefs.terminal == ColorScheme::Inherit
+            && prefs.editor == ColorScheme::Inherit
+            && palette::high_contrast(prefs, nsh_core::element::dark())
+    })
+}
 fn report(message: impl ToString) {
     let state = global::<AppearanceState>();
     let message = message.to_string();
@@ -88,7 +97,8 @@ pub(super) fn name() -> String {
 pub(crate) fn use_plugin_syntax(active: Option<&str>) -> bool {
     global::<AppearanceState>().with(|s| {
         let prefs = s.current();
-        prefs.editor == ColorScheme::Inherit
+        !palette::high_contrast(prefs, nsh_core::element::dark())
+            && prefs.editor == ColorScheme::Inherit
             && prefs.custom.is_none()
             && s.preview
                 .as_ref()

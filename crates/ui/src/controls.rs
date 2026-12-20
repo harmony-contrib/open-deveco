@@ -10,8 +10,7 @@ mod preferences;
 pub(crate) use preferences::{language_choices, log_choices};
 
 use nsh_base::{
-    ButtonElement, button, context_menu, input, menu, menu_item, menu_separator, submenu, tab,
-    theme,
+    ButtonElement, context_menu, input, menu, menu_item, menu_separator, submenu, tab, theme,
 };
 pub(crate) mod viewport;
 use nsh_core::LineHeight;
@@ -19,6 +18,19 @@ use nsh_core::element::{ImageSrc, Input, IntoChild, IntoProp};
 use nsh_core::prelude::*;
 
 use crate::icons::{APP_ICON_SVG, Lucide};
+
+/// NSH buttons own keyboard activation but leave the visible focus style to the IDE.
+pub(crate) fn button() -> ButtonElement {
+    nsh_base::button().focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+}
+
+/// Distinguish a disclosure from the adjacent row that opens the item itself.
+pub(crate) fn disclosure_label(
+    name: impl IntoReactive<SharedString>,
+) -> impl Fn() -> SharedString + 'static {
+    let name = name.into_reactive();
+    move || format!("{} {}", crate::i18n::tr("source.expand")(), name.get()).into()
+}
 
 /// 欢迎页与工作区共用的应用图标，窄窗口下保持正方形。
 pub(crate) fn app_icon(size_px: f32) -> impl IntoElement {
@@ -76,19 +88,29 @@ pub(crate) fn tool_title(
         )
 }
 
-/// 主次动作共用尺寸和焦点样式。实心主色只用于强调主要操作。
+#[derive(Clone, Copy)]
+enum ActionTone {
+    Primary,
+    Secondary,
+    Destructive,
+}
+
+/// 主次动作与危险操作共用尺寸和焦点样式，各自使用配对的前景色和背景色。
 fn action_button(
     icon: Option<Reactive<Lucide>>,
     label: impl IntoReactive<SharedString>,
-    primary: bool,
+    tone: ActionTone,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
-    let foreground = move || {
-        if primary {
-            theme().primary_foreground
-        } else {
-            theme().secondary_foreground
-        }
+    let foreground = move || match tone {
+        ActionTone::Primary => theme().primary_foreground,
+        ActionTone::Secondary => theme().secondary_foreground,
+        ActionTone::Destructive => crate::theme::role("destructive-foreground"),
+    };
+    let background = move || match tone {
+        ActionTone::Primary => theme().primary,
+        ActionTone::Secondary => theme().secondary,
+        ActionTone::Destructive => theme().destructive,
     };
     let mut action = button()
         .on_press(on_press)
@@ -101,17 +123,21 @@ fn action_button(
         .gap_1p5()
         .rounded(px(4.0))
         .cursor_pointer()
-        .active(|s| s.opacity(0.8))
-        .disabled_style(|s| s.opacity(0.4))
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring));
-    action = if primary {
-        action.bg(move || theme().primary).hover(|s| s.opacity(0.9))
-    } else {
-        action
-            .bg(move || theme().secondary)
+        .bg(background)
+        .disabled_style(|s| s.opacity(0.4));
+    action = match tone {
+        ActionTone::Secondary => action
             .border_1()
-            .border_color(move || theme().input)
-            .hover(|s| s.bg(move || theme().accent))
+            .border_color(|| crate::theme::role("button-border"))
+            .hover(|s| s.bg(|| theme().accent))
+            .active(|s| s.bg(|| theme().sidebar_primary)),
+        _ => action
+            .hover(move |s| {
+                s.bg(move || crate::theme::action_fill(background(), foreground(), 0.08))
+            })
+            .active(move |s| {
+                s.bg(move || crate::theme::action_fill(background(), foreground(), 0.16))
+            }),
     };
     if let Some(icon) = icon {
         action = action.child(lucide_icon(icon, 13.5, move || color(foreground())));
@@ -129,7 +155,7 @@ pub fn primary_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
-    action_button(None, label, true, on_press)
+    action_button(None, label, ActionTone::Primary, on_press)
 }
 
 pub fn primary_icon_button(
@@ -137,14 +163,19 @@ pub fn primary_icon_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
-    action_button(Some(icon.into_reactive()), label, true, on_press)
+    action_button(
+        Some(icon.into_reactive()),
+        label,
+        ActionTone::Primary,
+        on_press,
+    )
 }
 
 pub fn secondary_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
-    action_button(None, label, false, on_press)
+    action_button(None, label, ActionTone::Secondary, on_press)
 }
 
 pub fn secondary_icon_button(
@@ -152,7 +183,12 @@ pub fn secondary_icon_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
-    action_button(Some(icon.into_reactive()), label, false, on_press)
+    action_button(
+        Some(icon.into_reactive()),
+        label,
+        ActionTone::Secondary,
+        on_press,
+    )
 }
 
 /// 带前缀图标或清除按钮时，输入框由外层容器绘制边框。
@@ -407,7 +443,6 @@ pub fn stripe_button(
                     })
                 })),
         )
-        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
 }
 
 fn tool_button<M>(
@@ -434,7 +469,6 @@ fn tool_button<M>(
         .hover(|s| s.bg(move || item_background(active(), true)))
         .active(|s| s.opacity(0.8))
         .disabled_style(|s| s.opacity(0.4))
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(lucide_icon(icon, icon_size, move || {
             color(item_color(active()))
         }))
@@ -488,6 +522,7 @@ pub fn config_menu(
         .trigger(
             view()
                 .accessible(true)
+                .label(label)
                 .focusable(true)
                 .cursor_pointer()
                 .h(px(28.0))
@@ -566,6 +601,7 @@ pub(crate) fn icon_menu(icon: Lucide, key: &'static str, size: f32) -> nsh_base:
             .h(px(size))
             .accessible(true)
             .label(label)
+            .focusable(true)
             .cursor_pointer()
             .items_center()
             .justify_center()
@@ -584,6 +620,7 @@ pub fn top_menu(
     label: impl IntoReactive<SharedString>,
     items: Vec<AnyElement>,
 ) -> impl IntoElement {
+    let label = label.into_reactive();
     let mut m = menu()
         .offset(px(4.0))
         .popup_style(|s| {
@@ -598,6 +635,7 @@ pub fn top_menu(
         .trigger(
             view()
                 .accessible(true)
+                .label(label.clone())
                 .focusable(true)
                 .cursor_pointer()
                 .h(px(24.0))
@@ -1086,7 +1124,6 @@ pub fn scope_chip(
         })
         .hover(|s| s.bg(move || item_background(active.get(), true)))
         .active(|s| s.opacity(0.84))
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(
             text(label)
                 .text_size(px(12.0))
@@ -1128,20 +1165,43 @@ pub fn progress_bar(
         )
 }
 
-/// 统一模态弹窗全屏半透明遮罩层（居中承载 `modal_shell`，并预留小屏安全边距）。
-pub fn modal_backdrop(content: impl IntoElement) -> View {
-    modal_layer(120).child(content)
+/// A named native dialog owns Tab traversal and restores the control that opened it.
+/// The caller still owns cancellation (for example, a pending merge can refuse Escape).
+pub(crate) fn modal_backdrop(
+    title: impl IntoReactive<SharedString>,
+    content: impl IntoElement,
+) -> View {
+    modal_layer(title, 120, content)
 }
 
-pub(crate) fn modal_layer(z_index: i32) -> View {
+pub(crate) fn modal_layer(
+    title: impl IntoReactive<SharedString>,
+    z_index: i32,
+    content: impl IntoElement,
+) -> View {
+    view().absolute().child(
+        nsh_base::dialog()
+            .label(title)
+            .animation(nsh_core::ModalAnimation::None)
+            .auto_focus(true)
+            .close_on_escape(false)
+            .close_on_swipe(false)
+            .close_on_backdrop_press(false)
+            .child(modal_surface(z_index).child(content)),
+    )
+}
+
+/// A native dialog uses the whole window, outside the padded workspace surface.
+pub(crate) fn modal_surface(z_index: i32) -> View {
     view()
         .absolute()
         .inset_0()
         .z_index(z_index)
+        .inset_padding(viewport::avoided)
         .p_4()
         .items_center()
         .justify_center()
-        .bg(|| color(crate::theme::role("overlay")).opacity(0.24))
+        .bg(crate::theme::modal_overlay)
 }
 
 /// 统一圆角、边框与阴影的模态弹窗容器外框（默认纵向布局，支持链式追加内容或覆盖内边距）。
@@ -1156,7 +1216,7 @@ pub fn modal_shell(width_px: f32) -> View {
         .rounded(px(7.0))
         .bg(move || theme().popover)
         .border_1()
-        .border_color(move || theme().input)
+        .border_color(|| crate::theme::role("modal-border"))
         .shadow_lg()
 }
 
@@ -1364,10 +1424,9 @@ pub(crate) fn confirm_delete(
     for action in options.actions {
         buttons = if action.role == nsh_base::AlertDialogRole::Destructive {
             buttons.child(
-                primary_button(action.label, yes)
+                action_button(None, action.label, ActionTone::Destructive, yes)
                     .element_ref(&confirm)
-                    .test_id("tree-delete")
-                    .bg(|| theme().destructive),
+                    .test_id("tree-delete"),
             )
         } else {
             buttons.child(secondary_button(action.label, no).element_ref(&cancel))
@@ -1532,6 +1591,115 @@ mod tests {
     use super::*;
 
     #[component]
+    fn KeyboardMenus() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        let selected = signal(0);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text_field().auto_focus(true).test_id("before-menus"))
+            .child(config_menu(
+                Lucide::Settings,
+                || "Configuration".into(),
+                || px(240.),
+                vec![menu_action("Debug profile", move || selected.set(1)).into_element()],
+            ))
+            .child(
+                popup_menu()
+                    .trigger(select_trigger().child(text("Device")))
+                    .child(menu_action("Local device", move || selected.set(2))),
+            )
+            .child(top_menu(
+                "File",
+                vec![menu_action("Open project", move || selected.set(3)).into_element()],
+            ))
+            .child(text(move || format!("Choice {}", selected.get())))
+    }
+
+    #[test]
+    fn tab_reaches_config_and_popup_triggers_and_arrows_open_the_list() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<KeyboardMenus>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:before-menus")?;
+        app.type_text("id:before-menus", "x")?;
+        app.press_key("tab")?;
+        app.press_key("down")?;
+        app.wait_for("Debug profile")?;
+        app.press_key("enter")?;
+        app.wait_for("Choice 1")?;
+        app.press_key("tab")?;
+        app.press_key("enter")?;
+        app.wait_for("Local device")?;
+        app.press_key("enter")?;
+        app.wait_for("Choice 2")?;
+        app.press_key("tab")?;
+        app.press_key("enter")?;
+        app.wait_for("Open project")?;
+        app.press_key("enter")?;
+        app.wait_for("Choice 3")
+    }
+
+    #[component]
+    fn KeyboardDialog() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        let open = signal(false);
+        let times = signal(0);
+        view()
+            .size_full()
+            .child(secondary_button("Before", || {}))
+            .child(secondary_button("Open", move || open.set(true)))
+            .child(secondary_button("After", || {}))
+            .child(when(
+                move || open.get(),
+                move || {
+                    crate::modals::dismiss_on_escape(move || open.set(false));
+                    modal_backdrop(
+                        "Document",
+                        modal_shell(320.)
+                            .child(secondary_button("Count", move || times.update(|n| *n += 1)))
+                            .child(secondary_button("Unavailable", || {}).disabled(true))
+                            .child(secondary_button("Close", move || open.set(false)))
+                            .child(text(move || format!("Pressed {}", times.get()))),
+                    )
+                },
+            ))
+    }
+
+    #[test]
+    fn modal_cycles_both_ways_and_restores_the_opener_after_close_or_escape() -> Result<(), String>
+    {
+        use nsh_core::platform::{Idiom, Os};
+        use std::time::Duration;
+        for os in [Os::MacOs, Os::Windows, Os::Linux] {
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<KeyboardDialog>());
+            config.environment.os = os;
+            config.environment.idiom = Idiom::Desktop;
+            let mut app = Headless::start(config).unwrap();
+            app.first_render()?;
+            app.press_key("tab")?;
+            app.press_key("tab")?;
+            app.press_key("return")?;
+            let dialog = "role:dialog[Document]";
+            app.wait_for(dialog)?;
+            app.press_key("return")?;
+            app.wait_for("Pressed 1")?;
+            app.press_key("tab")?;
+            app.press_key("tab")?;
+            app.press_key("return")?;
+            app.wait_for("Pressed 2")?;
+            app.press_key("shift+tab")?;
+            for key in ["return", "escape"] {
+                app.press_key(key)?;
+                app.wait_for_gone(dialog, Duration::from_secs(1))?;
+                app.press_key("return")?;
+                app.wait_for(dialog)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[component]
     fn ControlsShowcase() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         let scope_active = signal(false);
@@ -1596,7 +1764,12 @@ mod tests {
             )
             .child(when(
                 move || show_modal.get(),
-                || modal_backdrop(modal_shell(420.0).child(text("Modal Inside Shell"))),
+                || {
+                    modal_backdrop(
+                        "Modal",
+                        modal_shell(420.0).child(text("Modal Inside Shell")),
+                    )
+                },
             ))
     }
 

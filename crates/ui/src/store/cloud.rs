@@ -403,6 +403,8 @@ pub(crate) fn invoke(debug: bool) {
     });
     edit(|s| s.response.clear());
     let kind = if debug { Job::Debug } else { Job::Other };
+    let missing = nsh_core::t!("failures.snapshot");
+    let closed = nsh_core::t!("failures.workspace_closed");
     start(kind, move |svc, cancel, tx| {
         let runtime = svc
             .build
@@ -413,10 +415,9 @@ pub(crate) fn invoke(debug: bool) {
             let h = svc.dap.attach_node(&info, config.clone())?;
             let snap = svc.dap.snapshot(&h.session_id);
             handle = Some(h);
-            let snap =
-                snap.ok_or_else(|| CoreError::ProcessFailed("Missing debug snapshot".into()))?;
+            let snap = snap.ok_or_else(|| CoreError::ProcessFailed(missing.clone()))?;
             tx.send(Event::Debug(Box::new(snap)))
-                .map_err(|_| CoreError::ProcessFailed("Workspace closed".into()))
+                .map_err(|_| CoreError::ProcessFailed(closed.clone()))
         });
         if let Some(handle) = handle
             && let Err(err) = svc.dap.stop_session(&handle)

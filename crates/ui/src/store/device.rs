@@ -81,17 +81,15 @@ fn apply_devices(s: &mut IdeState, result: Result<Vec<DeviceInfo>, String>, anno
                 });
             }
             s.devices = list;
+            let found = format!(
+                "{}{}",
+                nsh_core::t!("status.devices_detected"),
+                s.devices.len()
+            );
+            push_log(s, format!("[hdc] {found}"));
             if announce {
-                s.status_message = StatusText::Custom(
-                    format!(
-                        "{}{}",
-                        nsh_core::t!("status.devices_detected"),
-                        s.devices.len()
-                    )
-                    .into(),
-                );
+                s.status_message = StatusText::Custom(found.into());
             }
-            push_log(s, format!("[hdc] Found {} device(s)", s.devices.len()));
         }
         Ok(_) => {
             s.devices.clear();
@@ -102,7 +100,7 @@ fn apply_devices(s: &mut IdeState, result: Result<Vec<DeviceInfo>, String>, anno
             if announce {
                 s.status_message = StatusText::Key("status.no_hdc_device");
             }
-            push_log(s, "[hdc] No connected device found");
+            push_log(s, format!("[hdc] {}", nsh_core::t!("status.no_hdc_device")));
         }
         Err(err) => {
             if announce {
@@ -115,7 +113,10 @@ fn apply_devices(s: &mut IdeState, result: Result<Vec<DeviceInfo>, String>, anno
                     .into(),
                 );
             }
-            push_log(s, format!("[hdc] Device refresh failed: {err}"));
+            push_log(
+                s,
+                format!("[hdc] {}: {err}", nsh_core::t!("failures.device_refresh")),
+            );
         }
     }
 }

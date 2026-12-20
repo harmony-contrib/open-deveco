@@ -4,7 +4,7 @@ use nsh_core::prelude::*;
 
 /// Narrow the usable rectangle to the largest contiguous pane around each
 /// hinge or camera. The OS reports physical edges in surface coordinates.
-fn avoided() -> EdgeInsets {
+pub(super) fn avoided() -> EdgeInsets {
     let mut edges = safe_area();
     edges.bottom = edges.bottom.max(keyboard_height());
     let regions = reserved_regions();

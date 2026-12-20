@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::role;
 
 pub(super) fn preview(
     kind: ProjectTemplateKind,
@@ -12,9 +13,11 @@ pub(super) fn preview(
         .style_when(move || large, |s| s.h_full().flex_1().min_h(px(0.)))
         .flex_col()
         .overflow_hidden()
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(rgb(0xffffff));
+        .style_when(
+            move || large,
+            |s| s.border_1().border_color(|| role("preview-frame")),
+        )
+        .bg(|| role("preview-surface"));
     if !large {
         sheet = sheet.child(
             view()
@@ -22,8 +25,8 @@ pub(super) fn preview(
                 .h(px(20.))
                 .px_2()
                 .justify_center()
-                .bg(|| theme().primary)
-                .child(view().w(px(30.)).h(px(3.)).bg(rgb(0xffffff))),
+                .bg(|| role("preview-button"))
+                .child(view().w(px(30.)).h(px(3.)).bg(|| role("preview-on-button"))),
         );
     }
     sheet
@@ -41,7 +44,7 @@ pub(super) fn preview(
                                 .text_center()
                                 .text_size(px(21.))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(0x222222))
+                                .text_color(|| role("preview-content"))
                         },
                     )
                     .otherwise(move || {
@@ -53,7 +56,7 @@ pub(super) fn preview(
                             _ => "",
                         })
                         .text_size(px(21.))
-                        .text_color(rgb(0x8194ab))
+                        .text_color(|| role("preview-muted"))
                     }),
                 ),
         )
@@ -71,13 +74,13 @@ pub(super) fn preview(
                             .w(px(32.))
                             .h(px(32.))
                             .rounded_full()
-                            .bg(rgb(0x96999d))
+                            .bg(|| role("preview-button"))
                             .items_center()
                             .justify_center()
                             .child(lucide_icon(
                                 crate::icons::project_icon(Some(kind)).glyph,
                                 19.,
-                                || rgb(0xffffff).into(),
+                                || color(role("preview-on-button")),
                             ))
                     },
                 )),
@@ -105,14 +108,16 @@ fn card(meta: ProjectTemplateMeta) -> impl IntoElement {
             view()
                 .p_2()
                 .rounded(px(5.))
-                .border(px(3.))
-                .border_color(move || {
-                    if active.get() {
-                        theme().primary
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
+                .border_1()
+                .border_color(|| role("preview-frame"))
+                .style_when(
+                    move || active.get(),
+                    |s| {
+                        s.border_color(|| role("preview-focus"))
+                            .outline(px(1.))
+                            .outline_color(|| role("preview-focus"))
+                    },
+                )
                 .child(preview(meta.template, false, String::new())),
         )
         .child(
@@ -274,11 +279,13 @@ pub(super) fn gallery(
                 .gap_2()
                 .hover(|s| s.bg(|| theme().accent))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                .child(lucide_icon(Lucide::Store, 16., || color(theme().primary)))
+                .child(lucide_icon(Lucide::Store, 16., || {
+                    color(crate::theme::link())
+                }))
                 .on_press(move || show_market.update(|v| *v = !*v))
                 .child(
                     text(tr("wizard.market"))
-                        .text_color(|| theme().primary)
+                        .text_color(crate::theme::link)
                         .text_size(px(13.)),
                 ),
         )

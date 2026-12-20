@@ -21,7 +21,7 @@ pub(crate) fn is_open() -> bool {
 }
 
 /// Bound to the modal's lifetime, including when an input owns focus.
-pub(crate) fn dismiss_on_escape(close: fn()) {
+pub(crate) fn dismiss_on_escape(close: impl Fn() + 'static) {
     nsh_core::element::on_key_with(
         "escape",
         nsh_core::element::KeyOptions {

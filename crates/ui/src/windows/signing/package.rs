@@ -83,20 +83,18 @@ fn upload() {
         )
     });
     let service = app_services().build;
+    let changed = nsh_core::t!("failures.package_changed");
+    let cancelled = nsh_core::t!("failures.upload_cancelled");
     let transfer = Transfer::default();
     state().update(|s| s.transfer = Some(transfer.clone()));
     run(
         move |p| {
             let current = p.verify(&path)?;
             if current.debug || Some(current) != report {
-                return Err(open_deveco_core::CoreError::InvalidInput(
-                    "APP changed".into(),
-                ));
+                return Err(open_deveco_core::CoreError::InvalidInput(changed));
             }
             if transfer.cancel.load(Ordering::Acquire) {
-                return Err(open_deveco_core::CoreError::ProcessFailed(
-                    "Upload cancelled".into(),
-                ));
+                return Err(open_deveco_core::CoreError::ProcessFailed(cancelled));
             }
             if let Some(provider) = service.cloud_runtime().and_then(|r| r.provider()) {
                 provider.upload(&team, &path, &transfer.cancel, &mut |n| {

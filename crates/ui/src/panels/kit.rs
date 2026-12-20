@@ -5,13 +5,13 @@ pub(crate) use partners::partners_window;
 
 use crate::{
     controls::{
-        icon_button, lucide_icon, primary_button, secondary_button, text_field, tool_title,
+        button, icon_button, lucide_icon, primary_button, secondary_button, text_field, tool_title,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
     store::{self, kit},
 };
-use nsh_base::{button, h_resizable, resizable_panel, theme};
+use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::prelude::*;
 use open_deveco_core::kit::*;
 use std::collections::BTreeSet;

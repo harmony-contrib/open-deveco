@@ -1,9 +1,9 @@
 //! Left tool window for navigating the active editor's declarations.
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::controls::{
-    context_menu_action, hint_tooltip, icon_button, icon_menu, icon_menu_check_action,
+    button, context_menu_action, hint_tooltip, icon_button, icon_menu, icon_menu_check_action,
     item_background, lucide_icon, rows::Rows, semantic_icon, text_field, with_context_menu,
 };
 use crate::i18n::{tr, tr_string};
@@ -136,7 +136,7 @@ fn row(
                 })
                 .text_color(move || {
                     if decorator {
-                        theme().primary
+                        crate::theme::link()
                     } else {
                         theme().muted_foreground
                     }

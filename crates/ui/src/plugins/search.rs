@@ -6,14 +6,14 @@ use super::{
 };
 use crate::{
     controls::{
-        field_frame, inline_input, item_background, lucide_icon, secondary_button, text_field,
+        button, field_frame, inline_input, item_background, lucide_icon, secondary_button,
+        text_field,
     },
     i18n::tr,
     icons::Lucide,
     store, workbench,
 };
 use nsh_base::{
-    button,
     editor::{EditorPosition, EditorSelection},
     theme,
 };

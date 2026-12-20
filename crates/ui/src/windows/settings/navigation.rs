@@ -131,6 +131,8 @@ fn item(
                 .hover(|s| s.bg(|| theme().accent))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .test_id(&format!("expand-{}", label(page)))
+                .accessibility_label(crate::controls::disclosure_label(tr(label(page))))
+                .expanded(move || Some(expanded_here()))
                 .on_press(move || {
                     expanded.update(|v| {
                         if v.contains(&page) {

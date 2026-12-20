@@ -39,13 +39,17 @@ fn debug_config(
     }
 }
 
-fn start(services: &AppServices, cfg: DebugSessionConfig) -> CoreResult<DebugSessionSnapshot> {
+fn start(
+    services: &AppServices,
+    cfg: DebugSessionConfig,
+    missing: &str,
+) -> CoreResult<DebugSessionSnapshot> {
     let handle = services.dap.start_session(cfg)?;
     if let Some(snap) = services.dap.snapshot(&handle.session_id) {
         return Ok(snap);
     }
     services.dap.stop_session(&handle)?;
-    Err(CoreError::ProcessFailed("Missing debugger snapshot".into()))
+    Err(CoreError::ProcessFailed(missing.into()))
 }
 
 pub(crate) fn attach_defaults() -> (String, DebuggerType) {
@@ -86,6 +90,7 @@ fn attach(cfg: DebugSessionConfig, target: Option<(String, DeviceProcessInfo)>) 
     let root = current_project_root();
     let services = app_services();
 
+    let missing = nsh_core::t!("failures.snapshot");
     let job = execution::Job::new(Activity::Debug);
     let cancel = job.token();
     state().update(|s| {
@@ -113,7 +118,7 @@ fn attach(cfg: DebugSessionConfig, target: Option<(String, DeviceProcessInfo)>) 
                 }
             }
             cancel.check().map_err(|e| e.to_string())?;
-            start(&services, cfg).map_err(|e| e.to_string())
+            start(&services, cfg, &missing).map_err(|e| e.to_string())
         },
         move |result| {
             let cancelled = cancelling()
@@ -289,6 +294,9 @@ pub(super) fn deploy(debug: bool) {
             format!("{}{}…", nsh_core::t!("status.running_deploy"), config.name).into(),
         );
     });
+    let missing = nsh_core::t!("failures.snapshot");
+    let output = nsh_core::t!("failures.output");
+    let no_process = nsh_core::t!("failures.no_process");
     let installed = nsh_core::t!("run_config.installed");
     let launched = nsh_core::t!("run_config.launched");
     crate::plugins::build_started(operation);
@@ -328,7 +336,7 @@ pub(super) fn deploy(debug: bool) {
                     break;
                 }
                 let artifact = result.artifact.ok_or_else(|| {
-                    CoreError::ProcessFailed(format!("Missing output for {}", request.module_name))
+                    CoreError::ProcessFailed(format!("{output}: {}", request.module_name))
                 })?;
                 packages.push(artifact.output_path.clone());
                 combined.artifact.get_or_insert(artifact);
@@ -483,7 +491,7 @@ pub(super) fn deploy(debug: bool) {
                             }
                             if !wait || std::time::Instant::now() >= deadline {
                                 if debug {
-                                    return Err(format!("No running process for {bundle_name}"));
+                                    return Err(format!("{no_process}: {bundle_name}"));
                                 }
                                 break None;
                             }
@@ -497,7 +505,8 @@ pub(super) fn deploy(debug: bool) {
                     }
                     if debug {
                         cancel.check().map_err(|e| e.to_string())?;
-                        let session = start(&services, settings).map_err(|e| e.to_string());
+                        let session =
+                            start(&services, settings, &missing).map_err(|e| e.to_string());
                         if session.is_ok() {
                             started_hilog = services.device.start_hilog(&device_id, None).is_ok();
                         }
@@ -840,7 +849,7 @@ pub fn debug_stop() {
         s.last_paused_location = None;
         s.status_message = StatusText::Key("status.debug_stopped");
         s.debug_console_logs
-            .push("[dap] Debug session stopped".into());
+            .push(format!("[dap] {}", nsh_core::t!("status.debug_stopped")).into());
     });
 }
 

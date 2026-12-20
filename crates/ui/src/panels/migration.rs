@@ -1,8 +1,8 @@
 //! Tools → API Change Assistant.
 use crate::{
     controls::{
-        icon_button, icon_menu, lucide_icon, menu_action, modal_backdrop, modal_shell, popup_menu,
-        primary_button, secondary_button, text_field,
+        button, icon_button, icon_menu, lucide_icon, menu_action, modal_backdrop, modal_shell,
+        popup_menu, primary_button, secondary_button, text_field,
     },
     i18n::tr,
     icons::Lucide,
@@ -11,7 +11,7 @@ use crate::{
         migration::{self, assistant},
     },
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use std::collections::BTreeSet;
 
@@ -354,6 +354,7 @@ pub(crate) fn settings() -> View {
     };
     let help = signal(false);
     modal_backdrop(
+        tr("migration.settings"),
         modal_shell(364.)
             .test_id("migration.dialog")
             .child(

@@ -4,15 +4,15 @@ mod settings;
 
 use crate::{
     controls::{
-        config_menu, icon_button, lucide_icon, menu_action, primary_icon_button, scope_chip,
-        secondary_button, secondary_icon_button, text_field,
+        button, config_menu, icon_button, lucide_icon, menu_action, primary_icon_button,
+        scope_chip, secondary_button, secondary_icon_button, text_field,
     },
     i18n::tr,
     icons::Lucide,
     services::app_services,
     store::{self, RightPanelTab, configurations as config},
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::{
     file_dialog::{FileFilter, OpenDialog, SaveDialog},
     prelude::*,
