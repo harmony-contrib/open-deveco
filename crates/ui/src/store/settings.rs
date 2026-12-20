@@ -78,6 +78,8 @@ pub enum SettingsPage {
     Updates,
     Editor,
     Font,
+    CodeStyle,
+    Inspections,
     Languages,
     Git,
     Terminal,
@@ -91,18 +93,156 @@ pub fn settings_page() -> SettingsPage {
 }
 
 pub fn select_settings_page(page: SettingsPage) {
-    if !show_settings_modal() {
+    let was_closed = !show_settings_modal();
+    if was_closed {
         pending().set(Pending::default());
     }
     state().update(|s| {
-        if !s.show_settings_modal {
+        if was_closed {
             s.toolchain_draft = s.toolchain.clone();
             s.pref_draft = s.preferences.clone();
             s.preference_error = None;
+            s.settings_history = vec![page];
+            s.settings_history_pos = 0;
+        } else if s.settings_page != page {
+            if s.settings_history_pos + 1 < s.settings_history.len() {
+                s.settings_history.truncate(s.settings_history_pos + 1);
+            }
+            s.settings_history.push(page);
+            s.settings_history_pos = s.settings_history.len() - 1;
         }
         s.settings_page = page;
         s.show_settings_modal = true;
     });
+    if page == SettingsPage::Sdk {
+        super::sdk::load_sdk_config(was_closed);
+        super::sdk::refresh_sdk_installed();
+    }
+}
+
+pub fn settings_can_back() -> bool {
+    state().with(|s| s.settings_history_pos > 0)
+}
+
+pub fn settings_can_forward() -> bool {
+    state().with(|s| s.settings_history_pos + 1 < s.settings_history.len())
+}
+
+pub fn settings_back() {
+    let target = state().with_untracked(|s| {
+        if s.settings_history_pos > 0 {
+            Some(s.settings_history_pos - 1)
+        } else {
+            None
+        }
+    });
+    if let Some(pos) = target {
+        let page = state().with_untracked(|s| s.settings_history[pos]);
+        state().update(|s| {
+            s.settings_history_pos = pos;
+            s.settings_page = page;
+        });
+        if page == SettingsPage::Sdk {
+            super::sdk::load_sdk_config(false);
+        }
+    }
+}
+
+pub fn settings_forward() {
+    let target = state().with_untracked(|s| {
+        if s.settings_history_pos + 1 < s.settings_history.len() {
+            Some(s.settings_history_pos + 1)
+        } else {
+            None
+        }
+    });
+    if let Some(pos) = target {
+        let page = state().with_untracked(|s| s.settings_history[pos]);
+        state().update(|s| {
+            s.settings_history_pos = pos;
+            s.settings_page = page;
+        });
+        if page == SettingsPage::Sdk {
+            super::sdk::load_sdk_config(false);
+        }
+    }
+}
+
+pub fn settings_page_modified(page: SettingsPage) -> bool {
+    use SettingsPage::*;
+    match page {
+        Appearance => {
+            pending().with(|p| p.theme.is_some() || p.appearance.is_some() || p.language.is_some())
+        }
+        Logging => pending().with(|p| p.log.is_some()),
+        Keymap => pending().with(|p| p.keys.is_some()),
+        Mcp | Exposed => mcp::changed(),
+        System => state().with(|s| {
+            s.pref_draft.maintenance.show_memory != s.preferences.maintenance.show_memory
+                || s.pref_draft.maintenance.memory_warning_mb
+                    != s.preferences.maintenance.memory_warning_mb
+        }),
+        Updates => state().with(|s| {
+            s.pref_draft.maintenance.channel != s.preferences.maintenance.channel
+                || s.pref_draft.maintenance.automatic != s.preferences.maintenance.automatic
+        }),
+        Editor => state().with(|s| {
+            s.pref_draft.tab_width != s.preferences.tab_width
+                || s.pref_draft.spaces != s.preferences.spaces
+                || s.pref_draft.wrap != s.preferences.wrap
+                || s.pref_draft.breadcrumbs != s.preferences.breadcrumbs
+                || s.pref_draft.breadcrumb_members != s.preferences.breadcrumb_members
+                || s.pref_draft.format_on_save != s.preferences.format_on_save
+                || s.pref_draft.inlay_hints != s.preferences.inlay_hints
+                || s.pref_draft.inline_debug_values != s.preferences.inline_debug_values
+        }),
+        Font => state().with(|s| {
+            s.pref_draft.editor_font != s.preferences.editor_font
+                || s.pref_draft.font_size != s.preferences.font_size
+                || s.pref_draft.line_height_percent != s.preferences.line_height_percent
+                || s.pref_draft.ligatures != s.preferences.ligatures
+        }),
+        CodeStyle => state().with(|s| {
+            s.pref_draft.tab_width != s.preferences.tab_width
+                || s.pref_draft.spaces != s.preferences.spaces
+                || s.pref_draft.wrap != s.preferences.wrap
+        }),
+        ActionsOnSave => state().with(|s| s.pref_draft.save_actions != s.preferences.save_actions),
+        Git => state().with(|s| {
+            s.pref_draft.git != s.preferences.git || s.pref_draft.pull != s.preferences.pull
+        }),
+        Terminal => state().with(|s| {
+            s.pref_draft.terminal_shell != s.preferences.terminal_shell
+                || s.pref_draft.terminal_env != s.preferences.terminal_env
+        }),
+        Network => state().with(|s| s.pref_draft.http_proxy != s.preferences.http_proxy),
+        Build => state().with(|s| {
+            s.toolchain_draft.build_backend != s.toolchain.build_backend
+                || s.toolchain_draft.build_jobs != s.toolchain.build_jobs
+                || s.toolchain_draft.disable_build_cache != s.toolchain.disable_build_cache
+        }),
+        Toolchains => state().with(|s| {
+            s.toolchain_draft.sdk_path != s.toolchain.sdk_path
+                || s.toolchain_draft.arkdown_path != s.toolchain.arkdown_path
+                || s.toolchain_draft.hdc_path != s.toolchain.hdc_path
+                || s.toolchain_draft.node_path != s.toolchain.node_path
+                || s.toolchain_draft.java_home != s.toolchain.java_home
+                || s.toolchain_draft.ohpm_path != s.toolchain.ohpm_path
+                || s.toolchain_draft.hvigorw_path != s.toolchain.hvigorw_path
+        }),
+        Languages => state().with(|s| {
+            s.toolchain_draft.cangjie_home != s.toolchain.cangjie_home
+                || s.toolchain_draft.cargo_home != s.toolchain.cargo_home
+                || s.toolchain_draft.ndk_path != s.toolchain.ndk_path
+                || s.toolchain_draft.cmake != s.toolchain.cmake
+                || s.toolchain_draft.clangd != s.toolchain.clangd
+        }),
+        Sdk => {
+            super::sdk::sdk_config_changed()
+                || state().with(|s| s.pref_draft.http_proxy != s.preferences.http_proxy)
+        }
+        Tools | Plugins | Assistant | Inspections => false,
+    }
 }
 
 pub fn open_preferences() {
@@ -210,6 +350,7 @@ pub(crate) fn preference_error() -> Option<SharedString> {
 }
 pub(crate) fn settings_changed() -> bool {
     mcp::changed()
+        || super::sdk::sdk_config_changed()
         || pending().with(|p| {
             p.theme.is_some()
                 || p.appearance.is_some()
@@ -227,6 +368,7 @@ pub fn toolchain_changed() -> bool {
 pub fn close_settings_modal() {
     crate::theme::restore();
     pending().set(Pending::default());
+    super::sdk::revert_sdk_config();
     state().update(|s| {
         mcp::discard(s);
         s.show_settings_modal = false;
@@ -397,12 +539,16 @@ fn persist_toolchain(close: bool) {
     let tools_changed = toolchain_changed();
     let cross_changed = state().with_untracked(|s| s.toolchain.arkui_x != draft.arkui_x);
     let sdk_changed = state().with_untracked(|s| s.toolchain.sdk_path != draft.sdk_path);
+    let sdk_cfg_changed = super::sdk::sdk_config_changed();
     let persist = || -> open_deveco_core::CoreResult<()> {
         if prefs != preferences() {
             services.project.save_preferences(&prefs)?;
         }
         if tools_changed {
             services.project.save_toolchain_settings(&draft)?;
+        }
+        if sdk_cfg_changed || prefs.http_proxy != preferences().http_proxy {
+            super::sdk::commit_sdk_config();
         }
         if let Some(keys) = &changes.keys {
             services.project.save_keymap(keys)?;

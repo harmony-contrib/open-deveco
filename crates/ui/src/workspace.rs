@@ -1758,7 +1758,7 @@ mod tests {
         app.press("文件")?;
         app.press("SDK 管理...")?;
         app.wait_for("SDK 来源与安装目录")?;
-        app.wait_for("SDK 根目录")?;
+        app.wait_for("SDK 根目录与构建工具路径统一在「构建 › 工具链」中配置。")?;
         app.wait_for("拉取在线清单")?;
         app.press("取消")?;
         app.wait_for_gone("id:settings-search", Duration::from_secs(1))

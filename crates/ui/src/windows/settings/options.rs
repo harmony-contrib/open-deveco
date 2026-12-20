@@ -43,6 +43,13 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "prefs.height",
             "prefs.ligatures",
         ],
+        CodeStyle => &[
+            "prefs.tab",
+            "prefs.spaces",
+            "prefs.wrap",
+            "settings.code_style",
+        ],
+        Inspections => &["settings.inspections"],
         Mcp => &["mcp.enable", "mcp.exposed", "mcp.port", "mcp.audit"],
         ArkUiX => &[
             "cross.location",
@@ -78,12 +85,26 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "prefs.ndk",
         ],
         Network => &["prefs.proxy"],
-        Build => &["run_config.jobs"],
+        Build => &["hvigor.backend", "run_config.cache", "run_config.jobs"],
+        Toolchains => &[
+            "settings.sdk_root",
+            "settings.arkdown_label",
+            "settings.hdc_label",
+            "settings.node_label",
+            "settings.java_label",
+            "settings.rust_build_label",
+            "settings.stage_preview_label",
+        ],
+        Sdk => &[
+            "settings.sdk_mirror",
+            "settings.sdk_proxy",
+            "settings.sdk_fetch",
+        ],
         _ => &[],
     }
 }
 
-fn highlight(query: Signal<String>, key: &'static str, body: impl IntoElement) -> View {
+pub(super) fn highlight(query: Signal<String>, key: &'static str, body: impl IntoElement) -> View {
     view()
         .w_full()
         .min_w(px(0.))
@@ -105,15 +126,59 @@ fn highlight(query: Signal<String>, key: &'static str, body: impl IntoElement) -
         .child(body)
 }
 
+fn decorated_row(
+    query: Signal<String>,
+    key: &'static str,
+    modified: impl Fn() -> bool + Copy + 'static,
+    on_reset: impl Fn() + Copy + 'static,
+    body: impl IntoElement,
+) -> View {
+    highlight(
+        query,
+        key,
+        view()
+            .w_full()
+            .min_w(px(0.))
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .pl_1()
+            .border_l(px(2.))
+            .border_color(move || {
+                if modified() {
+                    theme().primary
+                } else {
+                    AdaptiveColor::TRANSPARENT
+                }
+            })
+            .child(view().flex_1().min_w(px(0.)).child(body))
+            .child(when(modified, move || {
+                icon_button(
+                    Lucide::RotateCcw,
+                    tr("settings.reset_item"),
+                    || false,
+                    on_reset,
+                )
+                .test_id(&format!("reset-{key}"))
+            })),
+    )
+}
+
 fn field(
     query: Signal<String>,
     key: &'static str,
     get: fn(&IdePreferences) -> String,
     set: fn(&mut IdePreferences, String),
 ) -> impl IntoElement {
-    highlight(
+    let modified = move || store::draft_pref(get) != get(&store::preferences());
+    decorated_row(
         query,
         key,
+        modified,
+        move || {
+            let saved = get(&store::preferences());
+            store::edit_pref(|p| set(p, saved));
+        },
         form_row(
             key,
             text_field()
@@ -136,9 +201,15 @@ fn check(
     get: fn(&IdePreferences) -> bool,
     set: fn(&mut IdePreferences, bool),
 ) -> impl IntoElement {
-    highlight(
+    let modified = move || store::draft_pref(get) != get(&store::preferences());
+    decorated_row(
         query,
         key,
+        modified,
+        move || {
+            let saved = get(&store::preferences());
+            store::edit_pref(|p| set(p, saved));
+        },
         option_checkbox(
             key,
             move || store::draft_pref(get),
@@ -154,9 +225,15 @@ fn number(
     get: fn(&IdePreferences) -> u16,
     set: fn(&mut IdePreferences, u16),
 ) -> impl IntoElement {
-    highlight(
+    let modified = move || store::draft_pref(get) != get(&store::preferences());
+    decorated_row(
         query,
         key,
+        modified,
+        move || {
+            let saved = get(&store::preferences());
+            store::edit_pref(|p| set(p, saved));
+        },
         form_row(
             key,
             config_menu(
@@ -630,7 +707,7 @@ fn font(query: Signal<String>) -> View {
         )
 }
 
-fn git() -> View {
+fn git(query: Signal<String>) -> View {
     let label = |s| match s {
         PullStrategy::Configured => "prefs.configured",
         PullStrategy::Merge => "prefs.merge",
@@ -643,36 +720,56 @@ fn git() -> View {
         PullStrategy::Merge,
         PullStrategy::Rebase,
     ];
+    let git_mod = move || store::draft_pref(|p| p.git.clone()) != store::preferences().git;
+    let pull_mod = move || store::draft_pref(|p| p.pull) != store::preferences().pull;
     view()
         .w_full()
         .flex_col()
         .gap_4()
-        .child(field_row(
-            Lucide::GitBranch,
+        .child(decorated_row(
+            query,
             "prefs.git_path",
-            "git".to_owned(),
-            PathPickerKind::File,
-            || store::draft_pref(|p| p.git.clone()),
-            |v| store::edit_pref(|p| p.git = v),
-        ))
-        .child(form_row(
-            "prefs.pull",
-            config_menu(
+            git_mod,
+            || {
+                let saved = store::preferences().git;
+                store::edit_pref(|p| p.git = saved);
+            },
+            field_row(
                 Lucide::GitBranch,
-                move || tr(label(store::draft_pref(|p| p.pull)))(),
-                || px(320.),
-                choices
-                    .into_iter()
-                    .map(|s| {
-                        menu_action(tr(label(s)), move || store::edit_pref(|p| p.pull = s))
-                            .into_element()
-                    })
-                    .collect(),
+                "prefs.git_path",
+                "git".to_owned(),
+                PathPickerKind::File,
+                || store::draft_pref(|p| p.git.clone()),
+                |v| store::edit_pref(|p| p.git = v),
+            ),
+        ))
+        .child(decorated_row(
+            query,
+            "prefs.pull",
+            pull_mod,
+            || {
+                let saved = store::preferences().pull;
+                store::edit_pref(|p| p.pull = saved);
+            },
+            form_row(
+                "prefs.pull",
+                config_menu(
+                    Lucide::GitBranch,
+                    move || tr(label(store::draft_pref(|p| p.pull)))(),
+                    || px(320.),
+                    choices
+                        .into_iter()
+                        .map(|s| {
+                            menu_action(tr(label(s)), move || store::edit_pref(|p| p.pull = s))
+                                .into_element()
+                        })
+                        .collect(),
+                ),
             ),
         ))
 }
 
-fn terminal() -> View {
+fn terminal(query: Signal<String>) -> View {
     let key = signal(String::new());
     let value = signal(String::new());
     let invalid = move || {
@@ -682,19 +779,35 @@ fn terminal() -> View {
                 || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         })
     };
+    let shell_mod = move || {
+        store::draft_pref(|p| p.terminal_shell.clone()) != store::preferences().terminal_shell
+    };
     view()
         .w_full()
         .flex_col()
         .gap_3()
-        .child(field_row(
-            Lucide::Terminal,
+        .child(decorated_row(
+            query,
             "prefs.shell",
-            String::new(),
-            PathPickerKind::File,
-            || store::draft_pref(|p| p.terminal_shell.clone()),
-            |v| store::edit_pref(|p| p.terminal_shell = v),
+            shell_mod,
+            || {
+                let saved = store::preferences().terminal_shell;
+                store::edit_pref(|p| p.terminal_shell = saved);
+            },
+            field_row(
+                Lucide::Terminal,
+                "prefs.shell",
+                String::new(),
+                PathPickerKind::File,
+                || store::draft_pref(|p| p.terminal_shell.clone()),
+                |v| store::edit_pref(|p| p.terminal_shell = v),
+            ),
         ))
-        .child(text(tr("prefs.env")).font_weight(FontWeight::MEDIUM))
+        .child(highlight(
+            query,
+            "prefs.env",
+            text(tr("prefs.env")).font_weight(FontWeight::MEDIUM),
+        ))
         .child(
             text(tr("prefs.env_hint"))
                 .text_size(px(12.))
@@ -762,60 +875,439 @@ fn terminal() -> View {
         )
 }
 
-fn languages() -> View {
+fn languages(query: Signal<String>) -> View {
     use PathPickerKind::*;
     view()
         .w_full()
         .flex_col()
         .gap_3()
-        .child(field_row(
-            Lucide::Folder,
+        .child(highlight(
+            query,
             "prefs.cj",
-            String::new(),
-            Folder,
-            store::draft_cangjie_home,
-            store::set_draft_cangjie_home,
+            field_row(
+                Lucide::Folder,
+                "prefs.cj",
+                String::new(),
+                Folder,
+                store::draft_cangjie_home,
+                store::set_draft_cangjie_home,
+            ),
         ))
-        .child(field_row(
-            Lucide::Folder,
+        .child(highlight(
+            query,
             "prefs.cargo",
-            String::new(),
-            Folder,
-            store::draft_cargo_home,
-            store::set_draft_cargo_home,
+            field_row(
+                Lucide::Folder,
+                "prefs.cargo",
+                String::new(),
+                Folder,
+                store::draft_cargo_home,
+                store::set_draft_cargo_home,
+            ),
         ))
-        .child(field_row(
-            Lucide::Package,
-            "prefs.ohpm",
-            String::new(),
-            File,
-            store::draft_ohpm_path,
-            store::set_draft_ohpm_path,
-        ))
-        .child(field_row(
-            Lucide::Folder,
+        .child(highlight(
+            query,
             "prefs.ndk",
-            String::new(),
-            Folder,
-            store::draft_ndk_path,
-            store::set_draft_ndk_path,
+            field_row(
+                Lucide::Folder,
+                "prefs.ndk",
+                String::new(),
+                Folder,
+                store::draft_ndk_path,
+                store::set_draft_ndk_path,
+            ),
         ))
-        .child(field_row(
-            Lucide::Code,
+        .child(highlight(
+            query,
             "prefs.cmake",
-            String::new(),
-            File,
-            store::draft_cmake,
-            store::set_draft_cmake,
+            field_row(
+                Lucide::Code,
+                "prefs.cmake",
+                String::new(),
+                File,
+                store::draft_cmake,
+                store::set_draft_cmake,
+            ),
         ))
-        .child(field_row(
-            Lucide::Code,
+        .child(highlight(
+            query,
             "prefs.clangd",
-            String::new(),
-            File,
-            store::draft_clangd,
-            store::set_draft_clangd,
+            field_row(
+                Lucide::Code,
+                "prefs.clangd",
+                String::new(),
+                File,
+                store::draft_clangd,
+                store::set_draft_clangd,
+            ),
         ))
+        .child(
+            view()
+                .w_full()
+                .pt_2()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .border_t_1()
+                .border_color(|| theme().border)
+                .child(
+                    text(tr("settings.ohpm_moved_hint"))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(secondary_button(tr("welcome.toolchain_title"), || {
+                    store::select_settings_page(SettingsPage::Toolchains)
+                })),
+        )
+}
+
+fn build_page(query: Signal<String>) -> View {
+    view()
+        .w_full()
+        .flex_col()
+        .gap_4()
+        .child(highlight(
+            query,
+            "hvigor.backend",
+            group(
+                "hvigor.backend",
+                view().flex_row().gap_2().children(
+                    [
+                        (open_deveco_core::BuildBackend::Arkdown, "Arkdown"),
+                        (open_deveco_core::BuildBackend::Hvigor, "Hvigor (hvigorw)"),
+                    ]
+                    .map(|(backend, label)| {
+                        crate::controls::scope_chip(
+                            label,
+                            move || store::draft_backend() == backend,
+                            move || store::set_draft_backend(backend),
+                        )
+                        .into_element()
+                    }),
+                ),
+            ),
+        ))
+        .child(highlight(
+            query,
+            "run_config.cache",
+            option_checkbox(
+                "run_config.cache",
+                store::build_cache,
+                store::set_build_cache,
+            ),
+        ))
+        .child(highlight(
+            query,
+            "run_config.jobs",
+            form_row(
+                "run_config.jobs",
+                config_menu(
+                    Lucide::Cpu,
+                    store::build_jobs,
+                    || px(164.),
+                    [0, 1, 2, 4, 6, 8, 12, 16, 24, 32]
+                        .map(|n| {
+                            menu_action(
+                                move || -> SharedString {
+                                    if n == 0 {
+                                        nsh_core::t!("run_config.auto")
+                                    } else {
+                                        n.to_string()
+                                    }
+                                    .into()
+                                },
+                                move || store::set_build_jobs(n),
+                            )
+                            .into_element()
+                        })
+                        .into_iter()
+                        .collect(),
+                ),
+            ),
+        ))
+        .child(
+            view()
+                .w_full()
+                .pt_2()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .border_t_1()
+                .border_color(|| theme().border)
+                .child(
+                    text(tr("settings.sdk_moved_hint"))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(secondary_button(tr("welcome.toolchain_title"), || {
+                    store::select_settings_page(SettingsPage::Toolchains)
+                })),
+        )
+}
+
+fn code_style(query: Signal<String>) -> View {
+    let preview_code = move || {
+        let (tab_width, spaces, wrap) =
+            store::draft_pref(|p| (p.tab_width as usize, p.spaces, p.wrap));
+        let indent = if spaces {
+            " ".repeat(tab_width.max(1))
+        } else {
+            "\t".to_owned()
+        };
+        let long_line = if wrap {
+            format!("{indent}const note = \"Long lines wrap\";\n{indent}// wrap=true")
+        } else {
+            format!(
+                "{indent}const note = \"Long lines stay on one horizontal row in the editor viewport\";"
+            )
+        };
+        format!(
+            "@Entry\n@Component\nstruct Index {{\n{indent}@State count: number = 0;\n\n{indent}build() {{\n{indent}{indent}Column() {{\n{indent}{indent}{indent}Text(`Count: ${{this.count}}`)\n{indent}{indent}{indent}{long_line}\n{indent}{indent}}}\n{indent}}}\n}}"
+        )
+    };
+    view()
+        .w_full()
+        .flex_col()
+        .gap_4()
+        .child(number(
+            query,
+            "prefs.tab",
+            &[1, 2, 3, 4, 6, 8, 12, 16],
+            |p| p.tab_width.into(),
+            |p, v| p.tab_width = v as u8,
+        ))
+        .child(check(
+            query,
+            "prefs.spaces",
+            |p| p.spaces,
+            |p, v| p.spaces = v,
+        ))
+        .child(check(query, "prefs.wrap", |p| p.wrap, |p, v| p.wrap = v))
+        .child(
+            view()
+                .w_full()
+                .flex_col()
+                .gap_2()
+                .child(
+                    text(tr("settings.code_style_preview"))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .p_3()
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().card)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .child(
+                            text(preview_code)
+                                .test_id("code-style-preview")
+                                .font_family("monospace")
+                                .text_size(px(12.5))
+                                .text_color(move || theme().foreground),
+                        ),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .child(secondary_button(tr("prefs.restore"), || {
+                    let defaults = IdePreferences::default();
+                    store::edit_pref(|p| {
+                        p.tab_width = defaults.tab_width;
+                        p.spaces = defaults.spaces;
+                        p.wrap = defaults.wrap;
+                    });
+                })),
+        )
+}
+
+fn inspections(query: Signal<String>) -> View {
+    use open_deveco_core::{DiagnosticSeverity, LintRuleInfo};
+    let root = store::current_project_root();
+    let initial = crate::services::app_services()
+        .lsp
+        .load_lint_rules(&root)
+        .unwrap_or_default();
+    let rules: Signal<Vec<LintRuleInfo>> = signal(initial);
+    let notice = signal(String::new());
+    let local_filter = signal(String::new());
+
+    let save_rules = move || {
+        let root = store::current_project_root();
+        let snapshot = rules.get_untracked();
+        match crate::services::app_services()
+            .lsp
+            .save_lint_rules(&root, &snapshot)
+        {
+            Ok(path) => {
+                store::files_written(&[path]);
+                notice.set(nsh_core::t!("settings.inspections_saved"));
+            }
+            Err(err) => notice.set(err.to_string()),
+        }
+    };
+
+    view()
+        .w_full()
+        .flex_col()
+        .gap_3()
+        .child(
+            text(tr("settings.inspections_desc"))
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    text_field()
+                        .flex_1()
+                        .test_id("inspections-filter")
+                        .placeholder(tr_string("settings.inspections_filter"))
+                        .value(move || local_filter.get())
+                        .on_change(move |v: &str| local_filter.set(v.to_owned())),
+                )
+                .child(
+                    primary_button(tr("settings.inspections_save"), save_rules)
+                        .test_id("inspections-save"),
+                ),
+        )
+        .child(when(
+            move || !notice.with(String::is_empty),
+            move || {
+                text(move || notice.get())
+                    .text_size(px(12.))
+                    .text_color(|| theme().primary)
+            },
+        ))
+        .child(dynamic(move || {
+            let filter = {
+                let lf = local_filter.get().trim().to_lowercase();
+                if !lf.is_empty() {
+                    lf
+                } else {
+                    query.get().trim().to_lowercase()
+                }
+            };
+            let list = rules.get();
+            if list.is_empty() {
+                return text(tr("settings.inspections_unavailable"))
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground)
+                    .into_element();
+            }
+            let mut groups: std::collections::BTreeMap<String, Vec<(usize, LintRuleInfo)>> =
+                std::collections::BTreeMap::new();
+            for (idx, rule) in list.into_iter().enumerate() {
+                if !filter.is_empty()
+                    && !rule.code.to_lowercase().contains(&filter)
+                    && !rule.group.to_lowercase().contains(&filter)
+                {
+                    continue;
+                }
+                groups
+                    .entry(rule.group.clone())
+                    .or_default()
+                    .push((idx, rule));
+            }
+            let mut container = view().w_full().flex_col().gap_3();
+            for (group_name, entries) in groups {
+                let mut card = view()
+                    .w_full()
+                    .p_3()
+                    .flex_col()
+                    .gap_2()
+                    .rounded(move || theme().radius)
+                    .bg(move || theme().card)
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .child(
+                        text(SharedString::from(group_name))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme().foreground),
+                    );
+                for (idx, rule) in entries {
+                    let severity_label = match rule.severity {
+                        DiagnosticSeverity::Error => "Error",
+                        DiagnosticSeverity::Warning => "Warning",
+                        DiagnosticSeverity::Information => "Info",
+                        DiagnosticSeverity::Hint => "Hint",
+                    };
+                    let enabled = rule.enabled;
+                    let code = rule.code.clone();
+                    let modified = rule.enabled != rule.default_enabled
+                        || rule.severity != rule.default_severity;
+                    card = card.child(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .pl_1()
+                            .border_l(px(2.))
+                            .border_color(move || {
+                                if modified {
+                                    theme().primary
+                                } else {
+                                    AdaptiveColor::TRANSPARENT
+                                }
+                            })
+                            .child(view().flex_1().min_w(px(0.)).child(
+                                crate::controls::labeled_checkbox(
+                                    move || SharedString::from(code.clone()),
+                                    move || enabled,
+                                    move |checked| {
+                                        rules.update(|items| {
+                                            if let Some(item) = items.get_mut(idx) {
+                                                item.enabled = checked;
+                                            }
+                                        });
+                                    },
+                                ),
+                            ))
+                            .child(config_menu(
+                                Lucide::TriangleExclamationPoint,
+                                move || SharedString::from(severity_label),
+                                || px(108.),
+                                vec![
+                                    menu_action("Error", move || {
+                                        rules.update(|items| {
+                                            if let Some(item) = items.get_mut(idx) {
+                                                item.severity = DiagnosticSeverity::Error;
+                                                item.enabled = true;
+                                            }
+                                        });
+                                    })
+                                    .into_element(),
+                                    menu_action("Warning", move || {
+                                        rules.update(|items| {
+                                            if let Some(item) = items.get_mut(idx) {
+                                                item.severity = DiagnosticSeverity::Warning;
+                                                item.enabled = true;
+                                            }
+                                        });
+                                    })
+                                    .into_element(),
+                                ],
+                            )),
+                    );
+                }
+                container = container.child(card);
+            }
+            container.into_element()
+        }))
 }
 
 pub(super) fn controls(p: SettingsPage, query: Signal<String>) -> View {
@@ -824,20 +1316,18 @@ pub(super) fn controls(p: SettingsPage, query: Signal<String>) -> View {
         Editor => editor(query),
         ActionsOnSave => actions_on_save(query),
         Font => font(query),
-        Git => git(),
-        Terminal => terminal(),
-        Languages => languages(),
+        CodeStyle => code_style(query),
+        Inspections => inspections(query),
+        Git => git(query),
+        Terminal => terminal(query),
+        Languages => languages(query),
         Network => view().w_full().flex_col().gap_2().child(field(
             query,
             "prefs.proxy",
             |p| p.http_proxy.clone(),
             |p, v| p.http_proxy = v,
         )),
-        Build => view()
-            .w_full()
-            .flex_col()
-            .gap_4()
-            .child(sdk_toolchain_group()),
+        Build => build_page(query),
         _ => unreachable!(),
     }
 }

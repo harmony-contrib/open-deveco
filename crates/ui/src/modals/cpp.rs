@@ -310,6 +310,41 @@ pub(crate) fn dialog() -> impl IntoElement {
                     .items_center()
                     .justify_end()
                     .gap_2()
+                    .child(when(
+                        || !cpp::can_submit() && !read(|s| s.busy),
+                        || {
+                            text(move || {
+                                read(|s| match &s.dialog {
+                                    Some(Dialog::Create { t, .. }) if t.name.is_empty() => {
+                                        tr("cpp.hint_name_required")()
+                                    }
+                                    Some(Dialog::Create { t, link, .. })
+                                        if *link
+                                            && t.targets.is_empty()
+                                            && !t.header_only
+                                            && t.kind != FileKind::Header =>
+                                    {
+                                        tr("cpp.hint_target_required")()
+                                    }
+                                    Some(Dialog::Generate { checked, .. })
+                                        if checked.is_empty() =>
+                                    {
+                                        tr("cpp.hint_member_required")()
+                                    }
+                                    Some(Dialog::Insert { selected, .. }) if selected.is_none() => {
+                                        tr("cpp.hint_source_required")()
+                                    }
+                                    _ => SharedString::default(),
+                                })
+                            })
+                            .test_id("cpp-disabled-reason")
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground)
+                        },
+                    ))
                     .child(
                         secondary_button(tr("modals.cancel"), cpp::close)
                             .disabled(|| read(|s| s.busy)),

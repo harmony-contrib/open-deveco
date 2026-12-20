@@ -243,6 +243,93 @@ fn path_display(path: Option<&PathBuf>) -> SharedString {
         .unwrap_or_else(|| SharedString::from(""))
 }
 
+fn parse_hex_color(raw: &str) -> Option<u32> {
+    let hex = raw.trim().trim_start_matches('#');
+    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        None
+    }
+}
+
+fn layered_preview() -> impl IntoElement {
+    let tile = |rounded: bool| {
+        let radius = if rounded { px(18.0) } else { px(6.0) };
+        view()
+            .w(px(64.0))
+            .h(px(64.0))
+            .rounded(radius)
+            .overflow_hidden()
+            .items_center()
+            .justify_center()
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(move || {
+                let hex = state().with(|s| s.color.clone());
+                if let Some(c) = parse_hex_color(&hex) {
+                    AdaptiveColor::from(rgb(c))
+                } else {
+                    theme().muted
+                }
+            })
+            .child(
+                view()
+                    .w(px(42.0))
+                    .h(px(42.0))
+                    .rounded(px(8.0))
+                    .items_center()
+                    .justify_center()
+                    .bg(|| theme().primary.opacity(0.18))
+                    .child(
+                        text(move || {
+                            state().with(|s| {
+                                s.foreground
+                                    .as_ref()
+                                    .and_then(|p| p.file_stem())
+                                    .map(|f| f.to_string_lossy().chars().take(4).collect())
+                                    .unwrap_or_else(|| "FG".to_owned())
+                            })
+                        })
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().foreground),
+                    ),
+            )
+    };
+    view()
+        .test_id("layered-preview")
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .child(tile(false))
+        .child(tile(true))
+        .child(
+            text(move || {
+                state().with(|s| {
+                    let bg = s
+                        .background
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| s.color.clone());
+                    let fg = s
+                        .foreground
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| nsh_core::t!("media.icon_choose"));
+                    format!("{fg}  /  {bg}")
+                })
+            })
+            .flex_1()
+            .min_w(px(0.0))
+            .truncate()
+            .text_size(px(11.5))
+            .text_color(|| theme().muted_foreground),
+        )
+}
+
 fn content() -> AnyElement {
     view()
         .w_full()
@@ -347,6 +434,7 @@ fn content() -> AnyElement {
                             .value(|| state().with(|s| s.color.clone()))
                             .on_change(|v: &str| state().update(|s| s.color = v.to_owned())),
                     ))
+                    .child(layered_preview())
                     .child(
                         view()
                             .w_full()
@@ -399,6 +487,18 @@ fn content() -> AnyElement {
                 .gap_2()
                 .border_t_1()
                 .border_color(|| theme().border)
+                .child(when(
+                    || state().with(|s| !s.busy && s.foreground.is_none()),
+                    || {
+                        text(tr("media.icon_hint_foreground"))
+                            .test_id("layered-disabled-reason")
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_size(px(12.0))
+                            .text_color(|| theme().muted_foreground)
+                    },
+                ))
                 .child(when(
                     || state().with(|s| s.busy),
                     || crate::controls::spinner_icon(15.0, || color(theme().ring)),

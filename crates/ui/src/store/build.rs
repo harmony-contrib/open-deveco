@@ -392,6 +392,12 @@ pub fn poll_runtime_streams() {
     }
     if let Some(op) = &ohpm_op_done {
         ohpm::sync_open_file_from_disk(&op.manifest);
+        let root = current_project_root();
+        if op.report.as_ref().is_ok_and(|r| r.success)
+            && let Ok(project) = app_services().project.detect_project(&root)
+        {
+            super::project::refresh_structure(project);
+        }
     }
     let debug_changed =
         active_debug_sid.is_some() && state().with(|s| s.debug_snapshot != live_debug_snap);
