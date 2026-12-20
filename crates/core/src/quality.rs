@@ -31,6 +31,8 @@ pub enum QualityRule {
     MainThreadMs,
     DecodedImageMiB,
     BackgroundLockMs,
+    FrequentTimer,
+    FrequentLocation,
     MemoryGrowthMiB,
     JsCrash,
     NativeCrash,

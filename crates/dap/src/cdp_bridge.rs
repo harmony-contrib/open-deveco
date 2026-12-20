@@ -56,6 +56,23 @@ impl CdpClient {
         target: Option<&str>,
         preview: bool,
     ) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
+        Self::connect_inner(port, target, preview, None)
+    }
+
+    /// A dedicated profiler connection. Keep the event backlog bounded without
+    /// blocking the reader that also routes body responses and enable/disable.
+    pub(super) fn connect_network(port: u16) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
+        let (tx, rx) = mpsc::sync_channel(64);
+        let (client, _) = Self::connect_inner(port, None, false, Some(tx))?;
+        Ok((client, rx))
+    }
+
+    fn connect_inner(
+        port: u16,
+        target: Option<&str>,
+        preview: bool,
+        network: Option<mpsc::SyncSender<Value>>,
+    ) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
         use base64::Engine;
         let target = target.unwrap_or_default();
         if !target.is_empty() && (target.len() != 36 || uuid::Uuid::parse_str(target).is_err()) {
@@ -86,7 +103,8 @@ impl CdpClient {
                 }
             }
         };
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+        let handshake_secs = if network.is_some() { 5 } else { 30 };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(handshake_secs)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
         let handshake = format!(
@@ -155,8 +173,13 @@ impl CdpClient {
         });
 
         thread::spawn(move || {
+            let max_frame = if network.is_some() {
+                1024 * 1024
+            } else {
+                usize::MAX
+            };
             loop {
-                match read_ws_frame(&mut reader) {
+                match read_limited_frame(&mut reader, max_frame) {
                     Ok(Some((0x8, _))) | Ok(None) | Err(_) => {
                         let mut guard = pending_reader.lock().unwrap_or_else(|e| e.into_inner());
                         for (_, tx) in guard.drain() {
@@ -196,6 +219,16 @@ impl CdpClient {
                                         let res = msg.get("result").cloned().unwrap_or(Value::Null);
                                         let _ = tx.send(Ok(res));
                                     }
+                                }
+                            } else if let Some(tx) = &network {
+                                if msg["method"]
+                                    .as_str()
+                                    .is_some_and(|s| s.starts_with("Network."))
+                                    && (payload.len() > 256 * 1024 || tx.try_send(msg).is_err())
+                                {
+                                    // Never lose a request's first event and assign the rest
+                                    // of its data to the wrong redirect hop.
+                                    break;
                                 }
                             } else if msg["method"] == "HeapProfiler.addHeapSnapshotChunk" {
                                 let mut output = heap.lock().unwrap();
@@ -266,6 +299,31 @@ impl CdpClient {
     }
 
     fn send(&self, thread: i64, method: &str, params: Value) -> CoreResult<Value> {
+        let (id, rx) = self.dispatch(thread, method, params)?;
+        let timeout = if method == "HeapProfiler.takeHeapSnapshot" {
+            120
+        } else {
+            8
+        };
+        rx.recv_timeout(Duration::from_secs(timeout)).map_err(|_| {
+            self.discard(id);
+            CoreError::ProcessFailed(format!("CDP request '{method}' timed out"))
+        })?
+    }
+
+    pub(super) fn discard(&self, id: i64) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+    }
+
+    pub(super) fn dispatch(
+        &self,
+        thread: i64,
+        method: &str,
+        params: Value,
+    ) -> CoreResult<(i64, mpsc::Receiver<CoreResult<Value>>)> {
         let session = self
             .state
             .lock()
@@ -296,26 +354,12 @@ impl CdpClient {
         {
             let mut s = self.stream.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(err) = write_ws_frame(&mut *s, 0x1, &body) {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
+                self.discard(id);
                 return Err(err);
             }
         }
 
-        let timeout = if method == "HeapProfiler.takeHeapSnapshot" {
-            120
-        } else {
-            8
-        };
-        rx.recv_timeout(Duration::from_secs(timeout)).map_err(|_| {
-            self.pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
-            CoreError::ProcessFailed(format!("CDP request '{method}' timed out"))
-        })?
+        Ok((id, rx))
     }
 
     fn handle(&self) -> i64 {
@@ -1381,6 +1425,10 @@ pub fn write_ws_frame<W: Write>(writer: &mut W, opcode: u8, payload: &[u8]) -> C
 }
 
 pub fn read_ws_frame<R: Read>(reader: &mut R) -> CoreResult<Option<(u8, Vec<u8>)>> {
+    read_limited_frame(reader, usize::MAX)
+}
+
+fn read_limited_frame<R: Read>(reader: &mut R, limit: usize) -> CoreResult<Option<(u8, Vec<u8>)>> {
     let mut header = [0u8; 2];
     match reader.read_exact(&mut header) {
         Ok(()) => {}
@@ -1407,11 +1455,15 @@ pub fn read_ws_frame<R: Read>(reader: &mut R) -> CoreResult<Option<(u8, Vec<u8>)
             reader
                 .read_exact(&mut ext)
                 .map_err(|e| CoreError::ProcessFailed(format!("WS read u64 len error: {e}")))?;
-            u64::from_be_bytes(ext) as usize
+            usize::try_from(u64::from_be_bytes(ext))
+                .map_err(|_| CoreError::ProcessFailed("Invalid WebSocket frame length".into()))?
         }
         n => n as usize,
     };
 
+    if len > limit {
+        return Err(CoreError::ProcessFailed("Oversized Inspector frame".into()));
+    }
     let mask_key = if masked {
         let mut m = [0u8; 4];
         reader

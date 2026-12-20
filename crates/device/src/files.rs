@@ -53,7 +53,7 @@ pub(super) fn list(tc: &Settings, id: &str, path: &str) -> CoreResult<Vec<Entry>
     parse_listing(path, &shell(tc, id, format!("ls -la {}", quote(path)))?)
 }
 
-fn parse_listing(parent: &str, out: &str) -> CoreResult<Vec<Entry>> {
+pub(super) fn parse_listing(parent: &str, out: &str) -> CoreResult<Vec<Entry>> {
     let mut result = Vec::new();
     for raw in out.lines() {
         let mut line = raw.trim_start();

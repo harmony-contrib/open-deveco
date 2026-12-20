@@ -91,6 +91,21 @@ impl DeviceService for Mock {
     fn resolve_pid(&self, _: &str, _: &str) -> CoreResult<Option<u32>> {
         Ok(Some(7))
     }
+    fn sample_energy(
+        &self,
+        target: &ProfileTarget,
+        _: &AtomicBool,
+    ) -> CoreResult<open_deveco_core::energy::EnergyReading> {
+        assert_eq!(target.kind, ProfileSampleKind::Energy);
+        assert_eq!(target.pid, Some(7));
+        Ok(open_deveco_core::energy::EnergyReading {
+            background_lock_ms: Some(31_000),
+            timer_interval_ms: Some(500),
+            location_interval_ms: Some(2000),
+            background: Some(true),
+            ..Default::default()
+        })
+    }
     fn display_density(&self, _: &str) -> CoreResult<f64> {
         Ok(2.)
     }
@@ -261,4 +276,36 @@ fn manual_recording_never_restarts_or_sends_input() {
     assert_eq!(report.pages.len(), 6);
     assert_eq!(device.swipes.load(Ordering::Relaxed), 0);
     assert_eq!(device.restarts.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn performance_checks_include_energy_red_lines() {
+    let mut req = request();
+    req.settings.categories = vec![Performance];
+    let report = analyze(Some(&Mock::default()), &req, &false.into()).unwrap();
+    for rule in [BackgroundLockMs, FrequentTimer, FrequentLocation] {
+        let check = report
+            .checks
+            .iter()
+            .find(|c| c.threshold.rule == rule)
+            .unwrap();
+        assert_eq!(check.outcome, QualityOutcome::Fail, "{rule:?}");
+    }
+}
+
+#[test]
+fn stop_keeps_alerts_without_fabricating_power_when_charging() {
+    let target = ProfileTarget {
+        device_id: "demo-device".into(),
+        bundle_name: "org.demo".into(),
+        pid: Some(7),
+        kind: ProfileSampleKind::Energy,
+    };
+    let recorder =
+        crate::energy::Recording::start(std::sync::Arc::new(Mock::default()), target).unwrap();
+    assert_eq!(recorder.live()[0].alerts.len(), 3);
+    let report = recorder.finish().unwrap();
+    assert_eq!(report.kind, Some(ProfileSampleKind::Energy));
+    assert_eq!(report.energy[0].background_lock_ms, Some(31_000));
+    assert!(report.timeline.is_empty());
 }

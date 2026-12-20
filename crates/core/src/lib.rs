@@ -13,6 +13,8 @@ pub mod cpp;
 #[cfg(feature = "ide")]
 pub mod editor_support;
 #[cfg(feature = "ide")]
+pub mod energy;
+#[cfg(feature = "ide")]
 pub mod kit;
 #[cfg(feature = "ide")]
 mod maintenance;
@@ -55,7 +57,7 @@ pub mod profile;
 pub use health::*;
 #[cfg(feature = "ide")]
 pub use profile::{
-    FlameNode, FrameMetric, HeapClass, HeapDominator, HeapSnapshotReport, LaunchStage,
+    FlameNode, FrameMetric, HeapClass, HeapDominator, HeapEdges, HeapSnapshotReport, LaunchStage,
     ProfilePoint, ProfileRecorder, ProfileTarget,
 };
 #[cfg(feature = "ide")]

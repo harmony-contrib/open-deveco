@@ -40,6 +40,7 @@ pub enum ProfileSampleKind {
     Frame,
     Launch,
     Network,
+    Energy,
 }
 
 /// Profiler 热点函数统计。
@@ -65,6 +66,7 @@ pub struct ProfileReport {
     pub heap: Option<crate::HeapSnapshotReport>,
     pub frames: Vec<crate::FrameMetric>,
     pub launch: Vec<crate::LaunchStage>,
+    pub energy: Vec<crate::energy::EnergySample>,
     pub timeline: Vec<crate::ProfilePoint>,
     pub summary: String,
 }

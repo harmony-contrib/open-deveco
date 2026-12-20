@@ -1618,11 +1618,30 @@ pub trait DeviceService: Send + Sync {
         Err(crate::CoreError::NotImplemented("uitest dumpLayout"))
     }
 
+    /// Download the newest ArkVM OOM snapshot for one exact bundle. The
+    /// caller owns the new local file. Never replace an existing destination.
+    fn pull_latest_rawheap(
+        &self,
+        _device_id: &str,
+        _bundle: &str,
+        _local: &Path,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("ArkVM OOM snapshots"))
+    }
+
     fn record_device_profile(
         &self,
         _target: &crate::ProfileTarget,
     ) -> CoreResult<Box<dyn crate::ProfileRecorder>> {
         Err(crate::CoreError::NotImplemented("device profiling"))
+    }
+    fn sample_energy(
+        &self,
+        _target: &crate::ProfileTarget,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::energy::EnergyReading> {
+        Err(crate::CoreError::NotImplemented("Energy"))
     }
     fn sample_device_metric(&self, _target: &crate::ProfileTarget) -> CoreResult<String> {
         Err(crate::CoreError::NotImplemented("device metric"))
@@ -1688,6 +1707,15 @@ pub trait DebugServer: Send + Sync {
 
 /// 调试适配器抽象接口（由 `crates/dap` 实现）。
 pub trait DapService: Send + Sync {
+    fn subscribe_network(
+        &self,
+        _device_id: &str,
+        _bundle: &str,
+        _pid: Option<u32>,
+        _cancel: Arc<std::sync::atomic::AtomicBool>,
+    ) -> CoreResult<Box<dyn crate::InspectorNetwork>> {
+        Err(crate::CoreError::NotImplemented("ArkJS Inspector Network"))
+    }
     /// Run a command in the current suspended frame. Reject stale frame handles.
     fn debug_command(
         &self,
@@ -1991,6 +2019,18 @@ pub trait ProfilerService: Send + Sync {
         Err(crate::CoreError::NotImplemented("AppAnalyzer export"))
     }
 
+    /// Attach to exactly one running, debuggable application. No HiLog fallback
+    /// unless explicitly requested by calling inspect_network separately.
+    fn inspect_ark_network(
+        &self,
+        _device_id: &str,
+        _bundle: &str,
+        _pid: Option<u32>,
+        _cancel: Arc<std::sync::atomic::AtomicBool>,
+    ) -> CoreResult<Arc<dyn crate::NetworkCapture>> {
+        Err(crate::CoreError::NotImplemented("ArkJS Inspector Network"))
+    }
+
     fn inspect_network(
         &self,
         _device_id: &str,
@@ -2016,6 +2056,9 @@ pub trait ProfilerService: Send + Sync {
     }
     fn cancel_capture(&self) {}
     fn live_timeline(&self) -> Vec<crate::ProfilePoint> {
+        Vec::new()
+    }
+    fn live_energy(&self) -> Vec<crate::energy::EnergySample> {
         Vec::new()
     }
     fn compare_heap(

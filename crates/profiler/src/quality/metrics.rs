@@ -1,10 +1,11 @@
 use super::{report::Run, ux::attr};
 use open_deveco_core::{
     AppAnalyzerCategory::{Performance, Stability},
-    DeviceService, ProfileSampleKind, ProfileTarget,
+    CoreError, CoreResult, DeviceService, ProfileSampleKind, ProfileTarget,
     QualityRule::*,
+    energy::{EnergyAlert, EnergyReading},
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::atomic::AtomicBool, time::Instant};
 
 pub(super) fn memory(device: &dyn DeviceService, target: &ProfileTarget) -> Option<f64> {
     let pid = target.pid?;
@@ -98,11 +99,23 @@ fn timing(raw: &str, pid: u32, budget: f64, automatic: bool) -> Option<Timing> {
     Some(Timing { cold, jank, main })
 }
 
+pub(super) fn energy_reading(
+    device: &dyn DeviceService,
+    target: &ProfileTarget,
+    cancel: &AtomicBool,
+) -> CoreResult<EnergyReading> {
+    let mut request = target.clone();
+    request.kind = ProfileSampleKind::Energy;
+    device.sample_energy(&request, cancel)
+}
+
 pub(super) fn performance(
     run: &mut Run<'_>,
     raw: Option<String>,
     target: &ProfileTarget,
     device: &dyn DeviceService,
+    first: Option<(EnergyReading, Instant)>,
+    cancel: &AtomicBool,
 ) {
     let stats = target
         .pid
@@ -126,15 +139,44 @@ pub(super) fn performance(
             Some(bytes as f64 / 1048576.)
         })
         .reduce(f64::max);
-    let background = target
+    let last = target
         .pid
-        .and_then(|pid| locks(&device.background_locks(&target.device_id).ok()?, pid));
+        .and_then(|pid| match energy_reading(device, target, cancel) {
+            Ok(sample) => Some(sample),
+            // Older device adapters provide only the lock list.
+            Err(CoreError::NotImplemented(_)) => Some(EnergyReading {
+                background_lock_ms: locks(&device.background_locks(&target.device_id).ok()?, pid)
+                    .map(|n| n as u64),
+                ..Default::default()
+            }),
+            Err(_) => None,
+        });
+    let elapsed = first.map_or(0., |(_, start)| start.elapsed().as_secs_f64() * 1000.);
+    let start = first.map(|(v, _)| v);
+    let mut background = None;
+    let mut timer = None;
+    let mut location = None;
+    // Keep evidence from the baseline if a task exits during the exercise.
+    for (reading, previous) in [(start, None), (last, start.map(|s| (s, elapsed)))] {
+        let Some(reading) = reading else { continue };
+        let sample = crate::energy::estimate(reading, previous, elapsed);
+        background = background.max(sample.background_lock_ms);
+        if sample.timer_interval_ms.is_some() {
+            timer = timer.max(Some(sample.alerts.contains(&EnergyAlert::FrequentTimer)));
+        }
+        if sample.location_interval_ms.is_some() && reading.background.is_some() {
+            location = location.max(Some(sample.alerts.contains(&EnergyAlert::FrequentLocation)));
+        }
+    }
+    let flagged = |found| if found { 1. } else { 0. };
     for (rule, value) in [
         (ColdStartMs, stats.cold),
         (JankPercent, stats.jank),
         (MainThreadMs, stats.main),
         (DecodedImageMiB, image),
-        (BackgroundLockMs, background),
+        (BackgroundLockMs, background.map(|ms| ms as f64)),
+        (FrequentTimer, timer.map(flagged)),
+        (FrequentLocation, location.map(flagged)),
     ] {
         run.check(Performance, rule, value, None);
     }

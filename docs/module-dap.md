@@ -114,3 +114,7 @@ CDP 设置断点时反查生成脚本和列。DAP 保留适配器的源码断点
 从「运行 → 运行 launch.json 中的配置」读取工作区 `.vscode/launch.json`，选择 `request: "launch"` 的 `lldb` 或 `cppdbg` 项。程序和工作目录必须位于工作区内，支持 `${workspaceFolder}`。参数 `args`、`environment` 数组或 `env` 对象以及 `stopAtEntry` 或 `stopOnEntry` 会映射到本机调试配置。其他字段列在确认窗口，构建任务和初始化命令不会执行。
 
 先自行构建可信程序。确认后，调试器重新读取配置并检查程序、工作目录，再调用已配置的 `lldb-dap` 启动进程。环境变量和参数会影响被调试程序的行为，请在启动前核对配置。
+
+## Inspector 请求订阅
+
+调试服务为选定应用开通 ArkJS Inspector Network 域。建立转发前后都核对目标进程。无法确认唯一进程、目标已退出或 Network 域不可用时返回明确错误。释放订阅会关闭独占连接和本次创建的转发。

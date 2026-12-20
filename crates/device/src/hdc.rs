@@ -3,6 +3,8 @@
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use open_deveco_core::{
     CoreError, CoreResult, DeviceInfo, DeviceState, LaunchConfig, ToolchainSettings,
@@ -150,34 +152,92 @@ pub fn check_hdc_output_error(stdout: &str, stderr: &str) -> Option<String> {
 }
 
 fn bounded_command(program: &Path, args: &[String]) -> std::io::Result<std::process::Output> {
-    use std::{
-        io::Read,
-        process::Stdio,
-        time::{Duration, Instant},
-    };
+    execute(program, args, Duration::from_secs(120), None)
+}
+
+/// Bounded profiler traffic. Neither shell dumps nor app data enter the error log.
+pub(super) fn run_cancellable(
+    tc: &ToolchainSettings,
+    device: &str,
+    args: &[&str],
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> CoreResult<String> {
+    if device.is_empty()
+        || device.starts_with('-')
+        || device.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(CoreError::InvalidInput("Invalid device ID".into()));
+    }
+    let full: Vec<String> = ["-t", device]
+        .into_iter()
+        .chain(args.iter().copied())
+        .map(str::to_owned)
+        .collect();
+    let output = execute(&resolve_hdc(tc)?, &full, timeout, Some(cancel))
+        .map_err(|e| CoreError::ProcessFailed(format!("HDC: {e}")))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // A service on a restricted build may decline an optional probe. Individual
+    // shell sections are parsed separately; file transfers require full success.
+    if !output.status.success()
+        || stdout.trim_start().starts_with("[Fail]")
+        || check_hdc_output_error("", &stderr).is_some()
+        || (args.first() != Some(&"shell") && check_hdc_output_error(&stdout, "").is_some())
+    {
+        return Err(CoreError::ProcessFailed(
+            "Profiler HDC request failed".into(),
+        ));
+    }
+    Ok(stdout.into_owned())
+}
+
+fn execute(
+    program: &Path,
+    args: &[String],
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> std::io::Result<std::process::Output> {
+    use std::{io::Read, process::Stdio, time::Instant};
+    let cancelled = || cancel.is_some_and(|c| c.load(Ordering::Acquire));
+    if cancelled() {
+        return Err(std::io::Error::other("HDC cancelled"));
+    }
     let mut child = Command::new(program)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(Stdio::null())
         .spawn()?;
-    let read = |mut stream: Box<dyn Read + Send>| {
+    let read = |stream: Box<dyn Read + Send>, limit: u64| {
+        let limit = if cancel.is_some() { limit } else { u64::MAX };
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            stream.read_to_end(&mut bytes)?;
+            stream
+                .take(limit.saturating_add(1))
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > limit {
+                return Err(std::io::Error::other("HDC output too large"));
+            }
             Ok::<_, std::io::Error>(bytes)
         })
     };
-    let out = read(Box::new(child.stdout.take().unwrap()));
-    let err = read(Box::new(child.stderr.take().unwrap()));
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let out = read(Box::new(child.stdout.take().unwrap()), 4 * 1024 * 1024);
+    let err = read(Box::new(child.stderr.take().unwrap()), 4096);
+    let start = Instant::now();
     let status = loop {
-        if let Some(status) = child.try_wait()? {
+        if let Some(status) = child.try_wait()?
+            && out.is_finished()
+            && err.is_finished()
+        {
             break status;
         }
-        if Instant::now() >= deadline {
+        if cancelled() || start.elapsed() >= timeout {
             let _ = child.kill();
             child.wait()?;
+            if cancelled() {
+                return Err(std::io::Error::other("HDC cancelled"));
+            }
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "HDC timed out",

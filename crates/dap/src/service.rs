@@ -73,6 +73,15 @@ impl DapService for DapManager {
             Some(source_map),
         )
     }
+    fn subscribe_network(
+        &self,
+        id: &str,
+        bundle: &str,
+        pid: Option<u32>,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> CoreResult<Box<dyn open_deveco_core::InspectorNetwork>> {
+        self.ark_network(id, bundle, pid, cancel)
+    }
     fn record_ark_profile(
         &self,
         target: &open_deveco_core::ProfileTarget,

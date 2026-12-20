@@ -1,5 +1,7 @@
 //! Tie adapter sessions and device resources to one public debug handle.
+mod network;
 use crate::{DapManager, manager::ManagedDebugSession};
+pub(super) use network::Recordings;
 use open_deveco_core::{
     CoreError, CoreResult, DebugServer, DebugSessionConfig as Config, DebugSessionHandle as Handle,
     DebugSessionSnapshot as Snapshot, DebugSessionStatus as Status, DeviceService,
@@ -320,6 +322,7 @@ impl DapManager {
     pub fn shutdown_device_sessions(&self) {
         let mut shutting_down = self.shutting_down.lock().unwrap();
         *shutting_down = true;
+        self.recordings.close();
         let groups = std::mem::take(&mut *self.groups.lock().unwrap());
         for (id, group) in groups {
             if let Err(e) = group.stop(self) {
@@ -344,6 +347,9 @@ impl DapManager {
             .ok_or_else(|| invalid("No running target process"))?;
         if id.is_empty() {
             return Err(invalid("No device selected"));
+        }
+        if !config.enable_native_lldb || config.dual_mode {
+            self.ensure_free(id, pid)?;
         }
         let mut group = Group {
             main_thread: Some(i64::from(pid)),
@@ -518,7 +524,7 @@ impl DapManager {
 struct ArkRecording {
     client: Arc<crate::cdp_bridge::CdpClient>,
     heap: bool,
-    _resources: Group,
+    _resources: network::Reservation,
     recording: bool,
 }
 impl Drop for ArkRecording {
@@ -528,7 +534,6 @@ impl Drop for ArkRecording {
         {
             log::warn!("Cannot discard CPU profile: {e}");
         }
-        self.client.close();
     }
 }
 impl open_deveco_core::ProfileRecorder for ArkRecording {
@@ -542,6 +547,22 @@ impl open_deveco_core::ProfileRecorder for ArkRecording {
     }
 }
 impl DapManager {
+    fn profile_port(&self, id: &str, pid: u32) -> CoreResult<String> {
+        self.ensure_free(id, pid)?;
+        let remote = format!("ark:{pid}@Debugger");
+        if self
+            .groups
+            .lock()
+            .unwrap()
+            .values()
+            .any(|g| g.forwards.iter().any(|f| f.id == id && f.remote == remote))
+        {
+            return Err(invalid(
+                "Stop ArkTS debugging before profiling this process",
+            ));
+        }
+        Ok(remote)
+    }
     pub(super) fn ark_recording(
         &self,
         target: &open_deveco_core::ProfileTarget,
@@ -565,18 +586,7 @@ impl DapManager {
             .pid
             .filter(|pid| *pid > 1)
             .ok_or_else(|| invalid("No running target process"))?;
-        let remote = format!("ark:{pid}@Debugger");
-        if self
-            .groups
-            .lock()
-            .unwrap()
-            .values()
-            .any(|g| g.forwards.iter().any(|f| &f.id == id && f.remote == remote))
-        {
-            return Err(invalid(
-                "Stop ArkTS debugging before profiling this process",
-            ));
-        }
+        let remote = self.profile_port(id, pid)?;
         let mut resources = Group::default();
         resources.attach_ark(device, id, target.bundle_name.clone())?;
         let port = resources.forward(device, id, remote)?;
@@ -584,10 +594,13 @@ impl DapManager {
         if !heap {
             client.start_cpu()?;
         }
+        let reservation = self
+            .recordings
+            .bind(id, pid, client.clone(), resources, false);
         Ok(Box::new(ArkRecording {
             client,
             heap,
-            _resources: resources,
+            _resources: reservation,
             recording: !heap,
         }))
     }

@@ -99,8 +99,8 @@ mod tests {
         })
         .expect("headless profiler panel should start");
 
-        app.wait_for("采集 CPU")?;
-        app.wait_for("导入文件…")?;
+        app.wait_for("id:profiler.create")?;
+        app.wait_for("打开文件")?;
         assert!(!app.screen().matches("id:fault.filter")?);
         let width = |app: &Headless| -> Result<Points, String> {
             Ok(app
@@ -125,25 +125,30 @@ mod tests {
         app.press("会话")?;
         app.wait_for("id:profiler-report")?;
         assert!(!app.screen().matches("id:fault.filter")?);
-        app.wait_for("active=Cpu")?;
+        app.wait_for("active=Frame")?;
 
-        app.press("Heap")?;
+        app.press("id:profile_view.snapshot")?;
         app.wait_for("active=Heap")?;
-        app.wait_for("抓取快照")?;
+        app.wait_for("id:profiler.pull")?;
         app.press("内存")?;
         app.wait_for("active=Memory")?;
         app.press("帧分析")?;
         app.wait_for("active=Frame")?;
         app.press("应用启动")?;
         app.wait_for("active=Launch")?;
-        app.press("网络")?;
+        app.press("id:profiler.page.1")?;
+        app.wait_for("active=Energy")?;
+        app.press("id:profiler.page.2")?;
         app.wait_for("active=Network")?;
         app.wait_for("录制请求")?;
-        app.press("原生 CPU")?;
-        app.wait_for("active=NativeCpu")?;
+
         app.press("Trace")?;
         app.wait_for("active=Trace")?;
-        app.press("CPU")?;
+        app.press("id:profiler.page.3")?;
+        app.wait_for("active=Cpu")?;
+        app.press("id:panels.profiler_native")?;
+        app.wait_for("active=NativeCpu")?;
+        app.press("id:panels.profiler_cpu")?;
         app.wait_for("active=Cpu")?;
         app.set_viewport(Size::new(px(360.), px(640.)))?;
         let session = app.screen().layout("id:profiler-session")?.unwrap().bounds;

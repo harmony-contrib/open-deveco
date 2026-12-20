@@ -33,6 +33,7 @@ pub struct DapManager {
     pub(super) shutting_down: Mutex<bool>,
     pub(super) groups: Mutex<HashMap<String, crate::orchestration::Group>>,
     pub(super) device: Option<Arc<dyn open_deveco_core::DeviceService>>,
+    pub(super) recordings: crate::orchestration::Recordings,
 }
 
 impl std::fmt::Debug for DapManager {

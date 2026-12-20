@@ -7,6 +7,7 @@ mod acquisition;
 mod arkui_x;
 mod debug;
 mod emulator;
+mod energy;
 mod files;
 pub mod hdc;
 pub mod hilog;
@@ -15,6 +16,7 @@ pub mod inspector;
 mod launch;
 mod management;
 mod quality;
+mod rawheap;
 mod screen;
 pub mod terminal;
 
@@ -90,6 +92,15 @@ impl DeviceService for DeviceManager {
         bundle: &str,
     ) -> CoreResult<std::sync::Arc<dyn open_deveco_core::NetworkLog>> {
         inspection::network(self.current_toolchain(), id, bundle)
+    }
+    fn pull_latest_rawheap(
+        &self,
+        device_id: &str,
+        bundle: &str,
+        local: &Path,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<()> {
+        rawheap::pull(&self.current_toolchain(), device_id, bundle, local, cancel)
     }
     fn record_device_profile(
         &self,
@@ -347,6 +358,13 @@ impl DeviceService for DeviceManager {
             id,
             &["shell", "hidumper", "-s", "RenderService", "-a", "RSTree"],
         )
+    }
+    fn sample_energy(
+        &self,
+        target: &open_deveco_core::ProfileTarget,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::energy::EnergyReading> {
+        energy::sample(&self.current_toolchain(), target, cancel)
     }
     fn background_locks(&self, id: &str) -> CoreResult<String> {
         acquisition::command(

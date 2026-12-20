@@ -197,6 +197,7 @@ pub(super) fn analyze(
         .flatten();
     check_cancel(cancel)?;
     let mut pss = None;
+    let mut energy = None;
     let operation = (|| {
         if automatic {
             device.launch_ability(launch)?;
@@ -214,6 +215,12 @@ pub(super) fn analyze(
         target.pid = device.resolve_pid(id, bundle)?.filter(|p| *p > 1);
         if selected(Stability) {
             pss = metrics::memory(device, &target)
+        }
+        if selected(Performance) && target.pid.is_some() {
+            energy = metrics::energy_reading(device, &target, cancel)
+                .ok()
+                .map(|sample| (sample, Instant::now()));
+            check_cancel(cancel)?;
         }
         exercise(device, &mut run, id, cancel)
     })();
@@ -238,7 +245,7 @@ pub(super) fn analyze(
         ux::inspect(&mut run, &root, density);
     }
     if selected(Performance) {
-        metrics::performance(&mut run, raw, &target, device)
+        metrics::performance(&mut run, raw, &target, device, energy, cancel)
     }
     check_cancel(cancel)?;
     Ok(run.finish())

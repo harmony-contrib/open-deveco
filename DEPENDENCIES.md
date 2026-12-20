@@ -38,7 +38,7 @@
 | 仓库名 | 来源 | 在 `Open-DevEco` 中的定位 | 建议用途（主用补充 / 备份） |
 | :--- | :--- | :--- | :--- |
 | **`zip`** | zip-rs (MIT) | 读取 HQF 目录与 HAP/HSP/HAR/APP 包体，检查字节码和内嵌模块清单，解包已验证摘要的插件市场 ZIP | 关闭默认功能，构建和插件模块通过 deflate-flate2-zlib-rs 读取压缩内容（zlib-rs，Zlib 许可证） |
-| **IDE 运维** | 工作区 `zip` 9.9（MIT）、`regex`、`tempfile`、`ureq`、`semver`、`serde_json`、`libc` 和 `windows-sys` 0.61（MIT 或 Apache-2.0） | crates.io | 日志脱敏与诊断包、版本检查及进程内存读数 |
+| **IDE 运维** | 工作区 `zip` 9.9（MIT）、`regex`、`tempfile`、`ureq`、`semver`、`serde_json`、`libc` 和 `windows-sys` 0.61（MIT 或 Apache-2.0） | crates.io | 日志脱敏与诊断包、临时堆转储、版本检查及进程内存读数 |
 | **构建分析** | `regex` 1、`tar` 0.4、`flate2` 1（MIT 或 Apache-2.0） | 解析任务时长与 TAR/GZIP 格式的 HAR | 复用工作区版本 |
 | **`harmony-contrib/hapsigner-rs`** | `harmony-contrib` | **零 JRE 依赖的纯 Rust 鸿蒙包签名库与 CLI（`hap-sign`）**，支持 HAP V2/V3、CMS/PKCS#7、ECDSA/RSA-PSS、ZIP 对齐、`.abc`/`.so` `fs-verity` 代码签名、`sign-har` 及远端签名扩展接口 `ExternalSigner` | **已集成至 `crates/build`**：直接替代 `hap-sign-tool.jar`，摆脱 `JAVA_HOME` 强依赖；通过 `ExternalSigner` 桥接宿主注入的远端签名器 |
 | **ohpm-core 0.7.0** | harmony-contrib | 权利人单独授权，见下方说明 | crates/build 进程内安装、更新和卸载 |
@@ -193,7 +193,7 @@ ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`�
 | **`PLACEHOLDER-04`** | **ArkTS 语言与 SDK 版本覆盖** | 现有服务已接入 OHOS OXC 与 tsrs，各 SDK 版本的声明与诊断仍需逐项验证 | 使用真实项目与多版本 SDK 增加回归用例 |
 | **PLACEHOLDER-05** | 工程同步 | 根清单与模块依赖、产品和目标检查 | 内置 ohpm-core 解析依赖后执行 arkdown check | 已实现 |
 | **`PLACEHOLDER-06`** | **AGC 云端服务与远端自动签名** | `SigningProvider` 提供材料管理与验签，`RemoteSigner` 通过 `hapsigner::ExternalSigner` 提供远端签名回调 | 云开发、APM 和上架通过 [AGC 外部适配器](docs/module-build.md#agc-云服务适配器) 对接，令牌由适配器保存在系统凭据库，仓库不包含私有 SDK 或账号 |
-| **`PLACEHOLDER-07`** | **性能采样与符号反解** | 已支持设备采样、交互式火焰图、堆快照对比、帧与启动分析及 FaultLog 堆栈反解 | 后续扩展 `rawheap` 与能耗分析 |
+| **`PLACEHOLDER-07`** | **性能采样与符号反解** | 已支持设备采样、交互式火焰图、堆快照对比、帧与启动分析及 FaultLog 堆栈反解 | 纯 Rust 解析动态堆转储，设备能耗统计与 Inspector 数据由目标系统提供 |
 | **`PLACEHOLDER-08`** | **工程模板扩展与外部模板仓库** | 已支持[本地和 HTTPS 声明式清单](docs/module-project.md#外部模板清单)。复用 serde_json 与 ureq | 可扩展内置生成器与预设参数，禁止执行远端脚本 |
 
 ---
@@ -218,7 +218,7 @@ ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`�
    - 双模式 DAP（`arkts-dap` / `lldb-dap`）+ 内置纯 Rust WebSocket ArkJS CDP 调试引擎
    - `ArkPreviewService`（ArkUI 结构化预览、SDK 帧流、输入和增量重载）与 `ArkProfilerService`（设备采样、CPU 与堆分析、帧及启动时间轴、FaultLog 分析）
 6. **Phase 7 重点深化方向**：
-   - `rawheap`与能耗分析（`PLACEHOLDER-07`）、Hypium 测试框架、AGC 云签名（`PLACEHOLDER-06`）。
+   - GPU 硬件计数器（`PLACEHOLDER-07`）、Hypium 测试框架、AGC 云签名（`PLACEHOLDER-06`）。
 
 ### ohpm-core 0.7.0 单独授权记录
 
