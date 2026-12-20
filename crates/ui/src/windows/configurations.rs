@@ -582,41 +582,80 @@ mod tests {
     }
 
     #[component]
-    fn DebugLineHarness() -> impl IntoElement {
-        use open_deveco_core::BuildBackend;
+    fn BackendHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(LanguageOption::En);
         profiles::open();
         view()
             .size_full()
             .flex_col()
-            .child(primary_button("Use Hvigor", || {
-                profiles::update(|d| d.config.build_backend = Some(BuildBackend::Hvigor))
-            }))
-            .child(primary_button("Use Arkdown", || {
-                profiles::update(|d| d.config.build_backend = Some(BuildBackend::Arkdown))
-            }))
             .child(text(|| {
                 format!("enabled={}", profiles::draft().config.debug_line)
             }))
+            .child(text(|| {
+                let c = profiles::draft().config;
+                format!(
+                    "instrumented={}",
+                    c.sanitizer.is_some() && c.black_coverage && c.binxo
+                )
+            }))
             .child(pages::general())
+            .child(pages::diagnostics())
+    }
+
+    fn backend_harness() -> Headless {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<BackendHarness>());
+        config.viewport = Size::new(px(920.), px(1620.));
+        Headless::start(config).unwrap()
     }
 
     #[test]
     fn debug_line_only_appears_for_a_supported_backend() -> Result<(), String> {
-        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DebugLineHarness>());
-        config.viewport = Size::new(px(920.), px(1080.));
-        let mut app = Headless::start(config).unwrap();
+        let mut app = backend_harness();
         app.wait_for("enabled=false")?;
-        app.press("Use Hvigor")?;
+        app.press("Hvigor")?;
         app.wait_for("Enable DebugLine")?;
         app.press("Enable DebugLine")?;
         app.wait_for("enabled=true")?;
-        app.press("Use Arkdown")?;
+        app.press("Arkdown")?;
         app.wait_for_gone("Enable DebugLine", Duration::from_secs(1))?;
-        app.press("Use Hvigor")?;
+        app.press("Hvigor")?;
         app.wait_for("Enable DebugLine")?;
         app.wait_for("enabled=true")
+    }
+
+    #[test]
+    fn switching_the_backend_keeps_shared_fields_and_arkdown_diagnostics() -> Result<(), String> {
+        let mut app = backend_harness();
+        let gone = Duration::from_secs(1);
+        let sign = "Installation requires a signed package. If unchecked, the product and build tool determine whether to sign.";
+        let saved = "Sanitizer, Black Coverage and BinXO settings are kept for Arkdown builds.";
+        app.wait_for("Arkdown Build")?;
+        app.press("Environment Variables")?;
+        app.wait_for("Value")?;
+        for label in ["Address Sanitizer", "Black Coverage", "BinXO Check"] {
+            app.press(label)?;
+        }
+        app.wait_for("instrumented=true")?;
+        app.press("Hvigor")?;
+        app.wait_for("Hvigor Build")?;
+        app.wait_for_gone("Arkdown Build", gone)?;
+        app.wait_for("Value")?;
+        app.wait_for(sign)?;
+        app.wait_for(saved)?;
+        app.wait_for("Multi Thread Check")?;
+        for label in ["Runtime Sanitization", "Black Coverage", "BinXO Check"] {
+            app.wait_for_gone(label, gone)?;
+        }
+        app.press("HAR")?;
+        app.wait_for_gone(sign, gone)?;
+        app.wait_for_gone("Require signed output", gone)?;
+        app.press("HAP")?;
+        app.press("Use default")?;
+        app.wait_for("Arkdown Build")?;
+        app.wait_for_gone(saved, gone)?;
+        app.wait_for("Address Sanitizer")?;
+        app.wait_for("instrumented=true")
     }
 
     #[test]

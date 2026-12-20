@@ -1,7 +1,7 @@
 //! Run/Debug pages. Keep the tab bar and name outside the scrolling form.
 use super::*;
 use nsh_core::file_dialog::OpenDialog;
-use open_deveco_core::{DebuggerType, Sanitizer};
+use open_deveco_core::{BuildBackend, DebuggerType, Sanitizer};
 
 macro_rules! check {
     ($key:literal,$field:ident) => {
@@ -58,6 +58,15 @@ fn native_build() -> bool {
     !matches!(profiles::draft().config.target, BuildTarget::ArkUiX(_))
 }
 
+fn arkdown_build() -> bool {
+    let config = profiles::draft().config;
+    !matches!(config.target, BuildTarget::ArkUiX(_))
+        && config
+            .build_backend
+            .unwrap_or_else(|| store::current_toolchain().build_backend)
+            == BuildBackend::Arkdown
+}
+
 pub(super) fn general() -> impl IntoElement {
     form()
         .child(picker("run_config.module", Field::Module))
@@ -80,8 +89,11 @@ pub(super) fn general() -> impl IntoElement {
                 .child(indented(check!("activate", activate_output)))
         }))
         .child(
-            when(native_build, || section("run_config.build_settings"))
-                .otherwise(|| section("cross.build_settings")),
+            when(native_build, || {
+                when(arkdown_build, || section("run_config.build_settings"))
+                    .otherwise(|| section("run_config.hvigor_build"))
+            })
+            .otherwise(|| section("cross.build_settings")),
         )
         .child(when(native_build, || {
             form().child(row(
@@ -89,14 +101,8 @@ pub(super) fn general() -> impl IntoElement {
                 view().flex_row().flex_wrap().gap_1().children(
                     [
                         (None, nsh_core::t!("hvigor.default")),
-                        (
-                            Some(open_deveco_core::BuildBackend::Arkdown),
-                            "Arkdown".into(),
-                        ),
-                        (
-                            Some(open_deveco_core::BuildBackend::Hvigor),
-                            "Hvigor".into(),
-                        ),
+                        (Some(BuildBackend::Arkdown), "Arkdown".into()),
+                        (Some(BuildBackend::Hvigor), "Hvigor".into()),
                     ]
                     .map(|(backend, label)| {
                         crate::controls::scope_chip(
@@ -135,9 +141,12 @@ pub(super) fn general() -> impl IntoElement {
                 ))
                 .child(when(
                     || profiles::draft().config.target != BuildTarget::Har,
-                    || indented(check!("sign", sign)),
+                    || {
+                        form()
+                            .child(indented(check!("sign", sign)))
+                            .child(hint("run_config.sign_hint"))
+                    },
                 ))
-                .child(hint("run_config.sign_hint"))
         }))
         .child(when(
             || {
@@ -563,30 +572,44 @@ pub(super) fn multi() -> impl IntoElement {
         ))
 }
 
-pub(super) fn diagnostics() -> impl IntoElement {
+fn sanitizers() -> View {
     use Sanitizer::*;
+    form().child(section("run_config.runtime")).children(
+        [
+            (Address, "run_config.asan"),
+            (Thread, "run_config.tsan"),
+            (Undefined, "run_config.ubsan"),
+            (HardwareAddress, "run_config.hwasan"),
+        ]
+        .map(|(value, key)| {
+            indented(option_checkbox(
+                key,
+                move || profiles::draft().config.sanitizer == Some(value),
+                move |on| profiles::update(|d| d.config.sanitizer = on.then_some(value)),
+            ))
+            .into_element()
+        }),
+    )
+}
+
+pub(super) fn diagnostics() -> impl IntoElement {
     form()
-        .child(section("run_config.runtime"))
-        .children(
-            [
-                (Address, "run_config.asan"),
-                (Thread, "run_config.tsan"),
-                (Undefined, "run_config.ubsan"),
-                (HardwareAddress, "run_config.hwasan"),
-            ]
-            .map(|(value, key)| {
-                indented(option_checkbox(
-                    key,
-                    move || profiles::draft().config.sanitizer == Some(value),
-                    move |on| profiles::update(|d| d.config.sanitizer = on.then_some(value)),
-                ))
-                .into_element()
-            }),
-        )
+        .child(when(arkdown_build, sanitizers).otherwise(|| {
+            when(
+                || {
+                    let config = profiles::draft().config;
+                    config.sanitizer.is_some() || config.black_coverage || config.binxo
+                },
+                || hint("run_config.saved_diagnostics"),
+            )
+        }))
         .child(section("run_config.ark_runtime"))
         .child(indented(check!("thread_check", multi_thread_check)))
         .child(indented(check!("enhanced", enhanced_error)))
-        .child(section("run_config.test"))
-        .child(indented(check!("black", black_coverage)))
-        .child(indented(check!("binxo", binxo)))
+        .child(when(arkdown_build, || {
+            form()
+                .child(section("run_config.test"))
+                .child(indented(check!("black", black_coverage)))
+                .child(indented(check!("binxo", binxo)))
+        }))
 }

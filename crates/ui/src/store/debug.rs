@@ -395,7 +395,7 @@ pub(super) fn deploy(debug: bool) {
                         for (enabled, flag) in [
                             (config.multi_thread_check, "-R"),
                             (config.enhanced_error, "-E"),
-                            (config.sanitizer == Some(Sanitizer::Address), "-C"),
+                            (req.sanitizer == Some(Sanitizer::Address), "-C"),
                         ] {
                             if enabled && !launch_args.iter().any(|a| a == flag) {
                                 launch_args.push(flag.into());
