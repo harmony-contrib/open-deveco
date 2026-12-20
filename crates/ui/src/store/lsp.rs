@@ -1563,7 +1563,8 @@ impl PluginUndo {
         s.screen == AppScreen::Workspace
             && self.root == s.project.root
             && self.changes.iter().all(|b| {
-                s.open_tabs.contains(&b.index)
+                !super::source::blocked(s, &b.path)
+                    && s.open_tabs.contains(&b.index)
                     && s.files.get(b.index).is_some_and(|file| {
                         file.full_path == b.path && file.content.as_ref() == Some(&b.after)
                     })
@@ -1614,9 +1615,6 @@ impl PluginUndo {
         let mut changes = Vec::new();
         for item in &edit.file_edits {
             let (index, before, was_dirty, was_open) = opened.remove(&item.file).ok_or(stale)?;
-            if super::source::blocked(s, &item.file) {
-                return Err("plugin edit targets a read-only path".into());
-            }
             let after =
                 TextEdit::apply_all(before.as_str(), &item.edits).map_err(|e| e.to_string())?;
             if after != before.as_str() {
@@ -1823,6 +1821,9 @@ pub use history::{
 };
 
 fn apply_plugin_edit(services: &AppServices, edit: &WorkspaceEdit) -> Result<usize, String> {
+    // Validate the whole request at the UI boundary, including closed targets.
+    // Snapshot validation below must also run without a reactive runtime.
+    check_workspace_edit(edit)?;
     let prepared = state().with(|s| PluginUndo::prepare(s, edit, &services.plugins.catalog()))?;
     let count = prepared.changes.len();
     if count == 0 {
