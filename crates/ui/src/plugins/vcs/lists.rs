@@ -124,6 +124,10 @@ fn error(message: String) {
 }
 
 fn submit(request: ListRequest) {
+    crate::plugins::app_owner().run(|| submit_in_project(request))
+}
+
+fn submit_in_project(request: ListRequest) {
     let window = crate::projects::local::<Window>();
     let w = window.get_untracked();
     let Some(root) = w.root.clone() else { return };

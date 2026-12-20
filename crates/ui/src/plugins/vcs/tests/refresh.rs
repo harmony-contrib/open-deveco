@@ -6,7 +6,7 @@ use open_deveco_core::{
 use std::time::Duration;
 
 #[derive(Default)]
-struct GitProject(AtomicUsize);
+struct GitProject(AtomicUsize, AtomicUsize);
 
 impl ProjectService for GitProject {
     fn name(&self) -> &'static str {
@@ -127,12 +127,122 @@ impl ProjectService for GitProject {
                 })
             }
             Operation::References => Ok(Response::References { items: vec![] }),
+            Operation::MergeEditor { path } if path == "icon.png" => {
+                let side = |id: &str| {
+                    Some(vcs::BinaryVersion {
+                        oid: id.into(),
+                        mode: "100644".into(),
+                        bytes: 174,
+                        timestamp: None,
+                        image: None,
+                    })
+                };
+                Ok(Response::MergeEditor(Arc::new(vcs::MergeDocument {
+                    current: "main".into(),
+                    incoming: "topic".into(),
+                    base: None,
+                    ours: None,
+                    theirs: None,
+                    working: None,
+                    regions: Vec::new(),
+                    binary: Some(vcs::BinaryConflict {
+                        base: None,
+                        ours: side("aaaaaaaa"),
+                        theirs: side("bbbbbbbb"),
+                        working_id: Some("aaaaaaaa".into()),
+                    }),
+                })))
+            }
+            Operation::SaveResolution {
+                path,
+                result: vcs::MergeResult::Theirs,
+                original,
+            } if path == "icon.png" && original.binary.is_some() => {
+                let plan = Preview {
+                    provider: request.provider.clone(),
+                    generation: request.generation,
+                    operation: request.operation.clone(),
+                    detail: "Review icon.png".into(),
+                    patch: None,
+                    revision: "aaaaaaaa".into(),
+                    target_revision: None,
+                };
+                if let Some(confirmation) = &request.confirmation {
+                    assert_eq!(&plan, confirmation);
+                    self.1.fetch_add(1, Ordering::Relaxed);
+                    Ok(Response::Applied {
+                        summary: String::new(),
+                    })
+                } else {
+                    Ok(Response::Preview(plan))
+                }
+            }
             Operation::Query(vcs::Query::Progress) => {
                 Ok(Response::Snapshot(vcs::Snapshot::Progress(None)))
             }
             _ => Err(CoreError::NotImplemented("unexpected Git request")),
         }
     }
+}
+
+#[component]
+fn ConflictHarness() -> impl IntoElement {
+    crate::projects::test_scope();
+    init_i18n(LanguageOption::En);
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    let root = PathBuf::from("/work/conflict");
+    crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+        selected: root.clone(),
+        repos: vec![root.clone()],
+        ready: true,
+        ..Default::default()
+    });
+    crate::projects::local::<Window>().set(Window {
+        root: Some(root),
+        provider: Some(Provider::git()),
+        generation: catalog().generation,
+        operation: Some(Operation::Status),
+        changes: Arc::new(vec![VcsChange {
+            path: "icon.png".into(),
+            status: ChangeKind::Conflicted,
+            previous: None,
+            staged: false,
+            message: "UU".into(),
+        }]),
+        ..Default::default()
+    });
+    view()
+        .size_full()
+        .child(view().size_full().flex_col().child(sidebar()))
+        .child(when(merge::listing, merge::conflicts))
+}
+
+#[test]
+fn accepting_a_binary_side_survives_the_dialog_and_requires_confirmation() -> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    let project = Arc::new(GitProject::default());
+    set_app_services(AppServices {
+        project: project.clone(),
+        ..original
+    });
+    let mut app = Headless::start(nsh_engine::EngineConfig {
+        viewport: nsh_engine::Size::new(px(1080.), px(720.)),
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ConflictHarness>())
+    })
+    .expect("Git conflict list");
+    app.wait_for("Resolve Conflicts…")?;
+    app.press("Resolve Conflicts…")?;
+    app.wait_for("id:merge-file-0")?;
+    app.press("Accept Theirs")?;
+    app.wait_for("Review icon.png")?;
+    assert_eq!(project.1.load(Ordering::Relaxed), 0);
+    app.press("Confirm operation")?;
+    app.wait_for("change0.ets")?;
+    app.wait_for_gone("Working…", Duration::from_secs(1))?;
+    assert_eq!(project.1.load(Ordering::Relaxed), 1);
+    Ok(())
 }
 
 #[component]

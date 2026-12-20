@@ -215,6 +215,10 @@ fn stage_selection(root: &std::path::Path, changes: Vec<VcsChange>) {
 }
 
 fn apply_index(root: &std::path::Path, operation: Operation) -> bool {
+    super::app_owner().run(|| apply_index_in_project(root, operation))
+}
+
+fn apply_index_in_project(root: &std::path::Path, operation: Operation) -> bool {
     if writing() {
         return false;
     }
@@ -365,6 +369,10 @@ fn begin(provider: Provider, operation: Operation) {
 }
 
 fn begin_in(provider: Provider, operation: Operation, directory: Option<String>) {
+    super::app_owner().run(|| begin_in_project(provider, operation, directory))
+}
+
+fn begin_in_project(provider: Provider, operation: Operation, directory: Option<String>) {
     if provider.id.is_empty() && store::git::selected().is_none() {
         graph::open(None);
         return;
@@ -494,6 +502,13 @@ fn transfer_title(request: &Request) -> Option<&'static str> {
 }
 
 fn submit(operation: Operation, intent: Intent) {
+    // Marking the window busy can unmount the initiating row, confirmation
+    // form or merge dialog. Keep the entire dispatch, including nested
+    // review and refresh requests, on the originating project's owner.
+    super::app_owner().run(|| submit_in_project(operation, intent))
+}
+
+fn submit_in_project(operation: Operation, intent: Intent) {
     let window = crate::projects::local::<Window>().get_untracked();
     let Some(root) = window.root else {
         return;
