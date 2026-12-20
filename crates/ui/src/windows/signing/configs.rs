@@ -29,26 +29,29 @@ pub(super) fn save(exit: bool) {
     );
 }
 
-fn add() {
-    let name = state().with_untracked(|s| s.field("signing.name").trim().to_owned());
-    if name.is_empty() || state().with_untracked(|s| s.draft.configs.iter().any(|c| c.name == name))
-    {
-        error(nsh_core::t!("signing.unique"));
-        return;
-    }
-    state().update(|s| {
-        let product = s.field("product");
-        s.select(product);
-        s.draft.configs.push(SigningConfig {
-            name: name.clone(),
-            sign_alg: Some("SHA256withECDSA".into()),
-            material_type: Some("HarmonyOS".into()),
-            ..Default::default()
-        });
-        s.change_config(s.draft.configs.len() - 1);
-        s.bind(Some(name));
-        s.adding = false;
+fn product_for_bundle(draft: &SigningSettings, bundle: &str) -> String {
+    // Several products can share one bundle. Keep the active product when
+    // possible, then prefer an unassigned one over replacing a binding.
+    draft
+        .products
+        .iter()
+        .filter(|p| !p.bundle.trim().is_empty() && p.bundle == bundle)
+        .min_by_key(|p| (p.name != draft.selected_product, p.config.is_some()))
+        .map(|p| p.name.clone())
+        .unwrap_or_default()
+}
+
+fn add(s: &mut Session, product: String, name: String) {
+    s.draft.selected_product = product;
+    s.draft.configs.push(SigningConfig {
+        name: name.clone(),
+        sign_alg: Some("SHA256withECDSA".into()),
+        material_type: Some("HarmonyOS".into()),
+        ..Default::default()
     });
+    s.change_config(s.draft.configs.len() - 1);
+    s.bind(Some(name));
+    s.adding = false;
 }
 
 fn remove() {
@@ -133,78 +136,169 @@ fn products() -> Vec<String> {
     state().with(|s| s.draft.products.iter().map(|p| p.name.clone()).collect())
 }
 
-pub(super) fn modal() -> View {
-    let dismiss = || {
-        state().update(|s| {
-            s.adding = false;
-            s.message.clear()
-        })
+fn bundle_options() -> Vec<String> {
+    state().with(|s| {
+        let mut bundles = Vec::new();
+        for product in &s.draft.products {
+            if !product.bundle.trim().is_empty() && !bundles.contains(&product.bundle) {
+                bundles.push(product.bundle.clone());
+            }
+        }
+        bundles
+    })
+}
+
+fn config_row(key: &'static str, required: bool, content: impl IntoElement) -> View {
+    row()
+        .w_full()
+        .h(px(30.))
+        .child(
+            row()
+                .w(relative(0.42))
+                .gap_1()
+                .child(
+                    text(if required { "*" } else { "" })
+                        .w(px(8.))
+                        .text_color(|| theme().destructive),
+                )
+                .child(label(key)),
+        )
+        .child(view().flex_1().min_w(px(0.)).child(content))
+}
+
+pub(super) fn modal() -> impl IntoElement {
+    // Keep input, selection and validation local until OK. Cancelling must
+    // leave the parent editor's selection, bindings and messages untouched.
+    let name = signal(String::new());
+    let invalid = signal(false);
+    let bundle = signal(state().with_untracked(Session::bundle));
+    let product = computed(move || state().with(|s| product_for_bundle(&s.draft, &bundle.get())));
+    let dismiss = || state().update(|s| s.adding = false);
+    let confirm = move || {
+        let name = name.get().trim().to_owned();
+        if name.is_empty()
+            || state().with_untracked(|s| s.draft.configs.iter().any(|c| c.name == name))
+        {
+            invalid.set(true);
+            return;
+        }
+        let product = product.get();
+        if !product.is_empty() {
+            state().update(|s| add(s, product, name));
+        }
     };
-    modal_backdrop(
-        modal_shell(692.)
-            .p_5()
-            .gap_4()
-            .child(
-                row()
-                    .justify_between()
-                    .child(label("signing.add"))
-                    .child(icon_button(
-                        Lucide::X,
-                        tr("modals.cancel"),
-                        || false,
-                        dismiss,
-                    )),
-            )
-            .child(form_row(
+    // A bundle menu gets Escape first, then this form, then Project Structure.
+    crate::modals::dismiss_on_escape(dismiss);
+    let header = row()
+        .w_full()
+        .px_2()
+        .h(px(30.))
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(lucide_icon(Lucide::ShieldCheck, 16., || {
+            color(theme().ring)
+        }))
+        .child(
+            text(tr("signing.add"))
+                .flex_1()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().foreground),
+        )
+        .child(icon_button(
+            Lucide::X,
+            tr("modals.cancel"),
+            || false,
+            dismiss,
+        ));
+    let fields = view()
+        .w_full()
+        .flex_1()
+        .flex_col()
+        .justify_center()
+        .px_5()
+        .gap_3()
+        .child(config_row(
+            "signing.name",
+            true,
+            field(
                 "signing.name",
-                168.,
-                input("signing.name", "", false),
-            ))
-            .child(form_row(
-                "signing.bundle",
-                168.,
-                field_frame().child(
-                    text(|| {
-                        state().with(|s| {
-                            SharedString::from(
-                                s.draft
-                                    .products
-                                    .iter()
-                                    .find(|p| p.name == s.field("product"))
-                                    .map(|p| p.bundle.clone())
-                                    .unwrap_or_default(),
-                            )
-                        })
-                    })
-                    .text_color(|| theme().foreground)
-                    .text_size(px(13.)),
-                ),
-            ))
-            .child(form_row(
-                "signing.products",
-                168.,
-                values(
-                    "signing.products",
-                    products,
-                    || state().with(|s| s.field("product")),
-                    |v| {
-                        state().update(|s| {
-                            s.fields.insert("product", v);
-                        })
-                    },
-                ),
-            ))
-            .child(
-                row()
-                    .child(status())
-                    .child(secondary_button(tr("modals.cancel"), dismiss).min_w(px(82.)))
-                    .child(
-                        primary_button(tr("modals.ok"), add)
-                            .test_id("confirm-signing-config")
-                            .min_w(px(82.)),
-                    ),
+                "",
+                false,
+                move || name.get(),
+                move |v| {
+                    name.set(v);
+                    invalid.set(false);
+                },
             ),
-    )
+        ))
+        .child(config_row(
+            "signing.bundle",
+            true,
+            values(
+                "signing.bundle",
+                bundle_options,
+                move || bundle.get(),
+                move |v| bundle.set(v),
+            ),
+        ))
+        .child(config_row(
+            "signing.products",
+            false,
+            text(move || SharedString::from(product.get()))
+                .test_id("signing.product")
+                .pl_2()
+                .truncate()
+                .text_color(|| theme().foreground)
+                .text_size(px(13.)),
+        ));
+    let actions = row()
+        .w_full()
+        .px_4()
+        .pb_3()
+        .child(view().flex_1().min_w(px(0.)).child(when(
+            move || invalid.get(),
+            || {
+                text(tr("signing.unique"))
+                    .text_size(px(12.))
+                    .text_color(|| theme().destructive)
+            },
+        )))
+        .child(secondary_button(tr("modals.cancel"), dismiss).min_w(px(84.)))
+        .child(
+            primary_button(tr("modals.ok"), confirm)
+                .test_id("confirm-signing-config")
+                .min_w(px(84.))
+                .disabled(move || product.get().is_empty()),
+        );
+    // A sibling backdrop receives only presses outside the form.
+    let form = crate::controls::modal_layer(120)
+        .top(px(34.))
+        .pb(px(54.))
+        .bg(|| color(crate::theme::role("overlay")).opacity(0.5))
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .test_id("signing.backdrop")
+                .label(tr("modals.cancel"))
+                .on_press(dismiss),
+        )
+        .child(
+            modal_shell(692.)
+                .h(px(260.))
+                .p_0()
+                .gap_0()
+                .rounded(px(10.))
+                .child(header)
+                .child(fields)
+                .child(actions),
+        );
+    nsh_base::dialog()
+        .label(tr("signing.add"))
+        .close_on_escape(false)
+        .on_cancel(dismiss)
+        .child(form)
 }
 
 fn entry(name: String, index: Option<usize>) -> impl IntoElement {
@@ -272,14 +366,7 @@ fn list() -> View {
                     Lucide::Plus,
                     tr("signing.add"),
                     || false,
-                    || {
-                        state().update(|s| {
-                            s.adding = true;
-                            s.message.clear();
-                            s.fields.insert("signing.name", "".into());
-                            s.fields.insert("product", s.draft.selected_product.clone());
-                        })
-                    },
+                    || state().update(|s| s.adding = true),
                 ))
                 .child(
                     icon_button(Lucide::Minus, tr("signing.remove"), || false, remove)
@@ -571,6 +658,36 @@ pub(super) fn pane() -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_bundle_only_binds_the_active_product() {
+        use open_deveco_core::ProductSigning;
+
+        let mut session = Session::default();
+        session.draft.selected_product = "dev".into();
+        let bundle = "org.example.shared";
+        let release = ProductSigning {
+            name: "release".into(),
+            bundle: bundle.into(),
+            config: Some("distribution".into()),
+            sign_on_build: true,
+        };
+        session.draft.products = vec![
+            release.clone(),
+            ProductSigning {
+                name: "dev".into(),
+                bundle: bundle.into(),
+                ..Default::default()
+            },
+        ];
+        let product = product_for_bundle(&session.draft, bundle);
+        assert_eq!(product, "dev");
+        add(&mut session, product, "debug".into());
+        assert_eq!(session.draft.products[0], release);
+        assert_eq!(session.draft.products[1].config.as_deref(), Some("debug"));
+        session.draft.selected_product = "release".into();
+        assert_eq!(product_for_bundle(&session.draft, bundle), "release");
+    }
 
     #[test]
     fn debug_generation_preserves_existing_release_material() {

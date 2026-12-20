@@ -1,6 +1,6 @@
 //! Only synchronize the configured upstream (or the same branch on origin).
 //! Never display URLs or send them across the extension boundary.
-use super::super::{GIT_CLONE_TIMEOUT, OPTIONS};
+use super::super::{GIT_CLONE_TIMEOUT, OPTIONS, run_cancellable};
 use super::*;
 use open_deveco_core::PullStrategy;
 use open_deveco_core::plugin::vcs::Preview;
@@ -72,11 +72,17 @@ impl Repository<'_> {
             "-c",
             "protocol.file.allow=always",
         ];
-        let output = run_git_inner(
+        let task = OPTIONS.with_borrow(|o| o.task.clone());
+        if let Some(task) = &task {
+            task.check()?;
+        }
+        let output = run_cancellable(
             Some(self.0),
             options.iter().chain(args),
             GIT_CLONE_TIMEOUT,
             Some(MAX_BYTES),
+            None,
+            task.as_ref().map(|t| t.flag()),
         )?;
         if output.success() {
             return Ok(output.stdout);
@@ -257,6 +263,11 @@ impl Repository<'_> {
                     Some(s) => s,
                     None => self.pull_strategy()?,
                 };
+                // A network transfer can stop. Once local integration starts,
+                // never kill Git between an autostash and its restoration.
+                if let Some(task) = OPTIONS.with_borrow(|o| o.task.clone()) {
+                    task.begin_finalization()?;
+                }
                 let stash = if strategy.is_some() {
                     "--autostash"
                 } else {

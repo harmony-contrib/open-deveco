@@ -50,10 +50,12 @@ impl LspManager {
         &self,
         root: &Path,
         changes: &[open_deveco_core::LintChange],
+        task: &open_deveco_core::TaskContext,
     ) -> CoreResult<Vec<Diagnostic>> {
         let policy = self.lint_policy.load(root)?;
         let mut diagnostics = Vec::new();
-        for change in changes {
+        for (index, change) in changes.iter().enumerate() {
+            task.report(index, changes.len())?;
             if !change
                 .relative_path
                 .components()
@@ -93,6 +95,7 @@ impl LspManager {
                     .any(|r| r.contains(&d.line.saturating_sub(1)))
             }));
         }
+        task.report(changes.len(), changes.len())?;
         Ok(diagnostics)
     }
     fn inspect_source(
@@ -112,7 +115,12 @@ impl LspManager {
         rows
     }
 
-    pub(super) fn inspect_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>> {
+    pub(super) fn inspect_workspace(
+        &self,
+        root: &Path,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<Vec<Diagnostic>> {
+        task.report(0, 0)?;
         if !root.is_dir() {
             return Err(CoreError::InvalidInput(format!(
                 "Not a directory: {}",
@@ -152,6 +160,7 @@ impl LspManager {
         let mut rtl = false;
         let mut files = Vec::new();
         for entry in walk {
+            task.check()?;
             let entry = entry.map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
             if entry.file_type().is_dir() {
                 rtl |= crate::i18n::rtl_directory(entry.path());
@@ -176,13 +185,17 @@ impl LspManager {
             };
             files.push((entry, kind));
         }
-        for directory in roots {
+        let directories = roots.len();
+        let total = directories + files.len();
+        for (index, directory) in roots.into_iter().enumerate() {
+            task.report(index, total)?;
             diagnostics.extend(
                 self.resource_report(&directory, &policy, None, crate::i18n::Request::Diagnostics)?
                     .diagnostics,
             );
         }
-        for (entry, kind) in files {
+        for (index, (entry, kind)) in files.into_iter().enumerate() {
+            task.report(directories + index, total)?;
             let path = entry.path();
             let text = match open.remove(path) {
                 Some(text) => text,
@@ -202,6 +215,7 @@ impl LspManager {
                 diagnostics.extend(self.inspect_source(path, kind, &text, &policy, rtl));
             }
         }
+        task.report(total, total)?;
         Ok(diagnostics)
     }
 
@@ -235,5 +249,33 @@ impl LspManager {
             }
         }
         Ok(fixes)
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+    use open_deveco_core::{LspService, TaskContext};
+
+    #[test]
+    fn reports_full_inspection_units_and_honors_worker_cancellation() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["a.ets", "b.ets"] {
+            fs::write(root.path().join(name), "let count = 0;").unwrap();
+        }
+        let server = LspManager::new();
+        let task = TaskContext::default();
+        server
+            .lint_workspace_with_progress(root.path(), &task)
+            .unwrap();
+        assert_eq!(task.progress(), Some((2, 2)));
+        task.cancel();
+        assert!(
+            server
+                .lint_workspace_with_progress(root.path(), &task)
+                .is_err()
+        );
+        assert!(server.index_workspace_with_progress(&task).is_err());
+        assert!(server.lint_workspace(root.path()).is_ok());
     }
 }

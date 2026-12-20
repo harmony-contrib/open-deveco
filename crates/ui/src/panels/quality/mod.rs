@@ -85,7 +85,7 @@ fn go(page: Page) {
     });
 }
 pub(crate) fn open() {
-    if !store::show_right_panel() || store::active_right_tab() != RightPanelTab::AppAnalyzer {
+    if !RightPanelTab::AppAnalyzer.visible() {
         store::select_right_stripe_tab(RightPanelTab::AppAnalyzer);
     }
 }

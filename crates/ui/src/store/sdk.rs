@@ -11,8 +11,14 @@ use crate::services::app_services;
 
 use super::*;
 
-fn sdk_cancel() -> Arc<AtomicBool> {
+pub(super) fn sdk_cancel() -> Arc<AtomicBool> {
     crate::projects::local::<Arc<AtomicBool>>().get_untracked()
+}
+
+fn new_sdk_task() -> Arc<AtomicBool> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    crate::projects::local::<Arc<AtomicBool>>().set(cancel.clone());
+    cancel
 }
 
 enum SdkJobEvent {
@@ -127,6 +133,9 @@ pub fn open_sdk_manager() {
 
 /// 扫描本地 SDK 根目录下的 API 版本与组件状态。
 pub fn refresh_sdk_installed() {
+    if sdk_busy() {
+        return;
+    }
     let services = app_services();
     let root = sdk_root();
     match services.sdk.scan_installed_versions(&root) {
@@ -164,7 +173,7 @@ pub fn refresh_sdk_installed() {
 fn spawn_sdk_job(task: impl FnOnce() -> SdkJobEvent + Send + 'static) {
     let (tx, rx) = mpsc::channel();
     *rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
-    sdk_cancel().store(false, Ordering::Release);
+    new_sdk_task();
     state().update(|s| {
         s.sdk_busy = true;
         s.sdk_progress = None;
@@ -263,10 +272,10 @@ pub fn install_sdk_selected() {
     });
     let (tx, rx) = mpsc::channel();
     *rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
-    let cancel = sdk_cancel();
-    cancel.store(false, Ordering::Release);
+    let cancel = new_sdk_task();
     state().update(|s| {
         s.sdk_busy = true;
+        s.sdk_installing = true;
         s.sdk_progress = None;
         s.status_message = StatusText::Key("modals.sdk_busy");
     });
@@ -290,7 +299,14 @@ pub fn install_sdk_selected() {
     });
 }
 
+pub(super) fn sdk_cancelling() -> bool {
+    sdk_cancel().load(Ordering::Acquire)
+}
+
 pub fn cancel_sdk_task() {
+    if !state().with_untracked(|s| s.sdk_installing) || sdk_cancelling() {
+        return;
+    }
     sdk_cancel().store(true, Ordering::Release);
     state().update(|s| {
         s.status_message = StatusText::Key("modals.sdk_cancelling");
@@ -568,6 +584,7 @@ pub fn poll_sdk_events() {
                 state().update(|s| {
                     s.sdk_packages = packages;
                     s.sdk_busy = false;
+                    s.sdk_installing = false;
                     s.sdk_progress = None;
                     s.status_message = StatusText::Key("modals.sdk_manifest_updated");
                 });
@@ -589,6 +606,7 @@ pub fn poll_sdk_events() {
                         })
                         .collect();
                     s.sdk_busy = false;
+                    s.sdk_installing = false;
                     s.sdk_progress = None;
                     s.sdk_selected.clear();
                     s.status_message = StatusText::Key("modals.sdk_install_done");
@@ -599,10 +617,16 @@ pub fn poll_sdk_events() {
             Err(err) => {
                 state().update(|s| {
                     s.sdk_busy = false;
+                    s.sdk_installing = false;
                     s.sdk_progress = None;
-                    s.status_message = StatusText::Custom(
-                        format!("{}: {err}", nsh_core::t!("modals.sdk_install_failed")).into(),
-                    );
+                    s.status_message = if sdk_cancelling() {
+                        log::debug!("SDK install after cancellation: {err}");
+                        StatusText::Key("tasks.cancelled")
+                    } else {
+                        StatusText::Custom(
+                            format!("{}: {err}", nsh_core::t!("modals.sdk_install_failed")).into(),
+                        )
+                    };
                 });
             }
         }

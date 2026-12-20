@@ -27,10 +27,7 @@ struct Overlay {
 }
 
 pub(crate) fn show() {
-    state().update(|s| {
-        s.active_left_tab = LeftToolTab::Git;
-        s.open_left();
-    });
+    state().update(|s| s.open_tool(LeftToolTab::Git));
 }
 
 pub(crate) fn refresh() {
@@ -38,10 +35,7 @@ pub(crate) fn refresh() {
 }
 
 pub(crate) fn show_log() {
-    state().update(|s| {
-        s.active_bottom_tab = BottomTab::Git;
-        s.show_bottom_panel = true;
-    });
+    state().update(|s| s.open_tool(BottomTab::Git));
 }
 
 pub(crate) fn merging() -> bool {
@@ -143,7 +137,7 @@ fn install(next: Roots) {
         crate::projects::local::<Roots>().set(next);
     }
     if changed && selected().is_some() {
-        if show_left_sidebar() && active_left_tab() == LeftToolTab::Git {
+        if LeftToolTab::Git.visible() {
             crate::plugins::vcs::open();
         }
         if crate::plugins::vcs::graph::visible() {
@@ -312,14 +306,10 @@ fn watch_editor(split: bool) {
         Query::GitPrimary
     };
     let doc = computed(move || {
-        let index = if split {
-            split_file_index()
-        } else {
-            active_file_index()
-        }?;
+        let index = pane_file_index(split)?;
         let file = plugin_file(index)?;
         let text = file.content.filter(|text| text.len() <= 1024 * 1024)?;
-        let annotate = !split && crate::projects::local::<Overlay>().with(|o| o.annotated);
+        let annotate = annotated();
         let revision = crate::projects::local::<Refresh>().with(|r| r.0);
         let (root, path) = locate(&file.full_path)?;
         Some((root, path, text, annotate, revision))
@@ -369,7 +359,12 @@ pub(crate) fn toggle_annotation() {
 pub(crate) fn annotation() -> String {
     let (line, _) = cursor_position();
     crate::projects::local::<Overlay>().with(|o| {
-        let Some(row) = o.primary.annotations.get(line as usize) else {
+        let pane = if split_focused() {
+            &o.split
+        } else {
+            &o.primary
+        };
+        let Some(row) = pane.annotations.get(line as usize) else {
             return String::new();
         };
         if row.commit.bytes().all(|c| c == b'0') {

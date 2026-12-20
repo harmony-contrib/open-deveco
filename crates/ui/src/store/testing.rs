@@ -267,11 +267,7 @@ fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
     if super::build_busy() || super::debug_active() {
         return;
     }
-    state().update(|s| {
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Tests;
-        s.maximized_bottom_tab = None;
-    });
+    state().update(|s| s.open_tool(BottomTab::Tests));
     if tree().with_untracked(|t| t.scanning || t.suites.is_empty()) {
         return;
     }
@@ -383,7 +379,7 @@ pub(super) fn poll() {
                         s.debug_console_logs.clear();
                         s.last_paused_location = None;
                         s.record_session(snap);
-                        s.active_bottom_tab = BottomTab::Debug;
+                        s.open_tool(BottomTab::Debug);
                     });
                 }
             }
@@ -428,8 +424,8 @@ pub(super) fn poll() {
                             s.debug_snapshot = None;
                             s.last_paused_location = None;
                         }
-                        if s.active_bottom_tab == BottomTab::Debug {
-                            s.active_bottom_tab = BottomTab::Tests;
+                        if s.tool_visible(BottomTab::Debug) {
+                            s.open_tool(BottomTab::Tests);
                         }
                     }
                     s.job = None;
@@ -450,11 +446,7 @@ pub(super) fn poll() {
 
 pub(crate) fn decorations(split: bool) -> Memo<Vec<EditorDecoration>> {
     let buffer = computed(move || {
-        let idx = if split {
-            super::split_file_index()
-        } else {
-            super::active_file_index()
-        }?;
+        let idx = super::pane_file_index(split)?;
         let f = super::plugin_file(idx)?;
         (!f.dirty).then_some((f.path, f.content?))
     });

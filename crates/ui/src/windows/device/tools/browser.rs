@@ -201,15 +201,16 @@ fn decode_file_uri(uri: &str) -> Option<PathBuf> {
         return None;
     }
     let decoded = decode_percent(path_part)?;
-    #[cfg(windows)]
+    // The leading slash belongs to the path unless the URI wraps a drive
+    // letter. Removing it from /tmp/... would make the drop relative to cwd.
+    let path = if cfg!(windows)
+        && matches!(decoded.as_bytes(), [b'/', drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
     {
-        let trimmed = decoded.strip_prefix('/').unwrap_or(&decoded);
-        Some(PathBuf::from(trimmed))
-    }
-    #[cfg(not(windows))]
-    {
-        Some(PathBuf::from(decoded))
-    }
+        &decoded[1..]
+    } else {
+        &decoded
+    };
+    Some(PathBuf::from(path))
 }
 
 fn validate_upload_targets(
@@ -755,6 +756,24 @@ mod tests {
             decode_file_uri("file:///tmp/my%20file.txt"),
             Some(PathBuf::from("/tmp/my file.txt"))
         );
+        assert_eq!(
+            decode_file_uri("file://localhost/tmp/my%20file.txt"),
+            Some(PathBuf::from("/tmp/my file.txt"))
+        );
+        let drive_path = if cfg!(windows) {
+            "C:/dev/a b.txt"
+        } else {
+            "/C:/dev/a b.txt"
+        };
+        assert_eq!(
+            decode_file_uri("file:///C:/dev/a%20b.txt"),
+            Some(PathBuf::from(drive_path))
+        );
+        assert_eq!(
+            decode_file_uri("file:///C%3A/dev/a%20b.txt"),
+            Some(PathBuf::from(drive_path))
+        );
+        assert_eq!(decode_file_uri("file://remote/tmp/a"), None);
         assert_eq!(decode_file_uri("https://example.com/a"), None);
 
         let targets = validate_upload_targets(

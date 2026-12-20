@@ -326,7 +326,7 @@ fn build_args(req: &TestRunRequest, plan: &Plan<'_>) -> CoreResult<Vec<String>> 
         TestKind::LocalTest => module
             .targets
             .iter()
-            .find(|target| target.name != "ohosTest" && target.applies_to(&req.product))
+            .find(|target| target.applies_to(&req.product))
             .map_or("default", |target| target.name.as_str()),
     };
     Ok(vec![

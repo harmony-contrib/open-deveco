@@ -9,6 +9,7 @@ use open_deveco_core::{
 use serde_json::json;
 
 use super::detect::detect_project;
+use crate::scaffold::hvigor;
 
 pub fn create_project(config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
     with_entry(config, None)
@@ -224,6 +225,11 @@ fn scaffold_template_files(
     let widget = template == ProjectTemplateKind::ServiceWidget;
     let fa = opts.model == ProjectModel::Fa;
     let cpp = template == ProjectTemplateKind::NativeCpp;
+    for (path, content) in hvigor::root_files(hvigor::MODEL_VERSION) {
+        write_template_file(root, path, &content)?;
+    }
+    write_template_file(module, ".gitignore", hvigor::MODULE_IGNORE)?;
+    write_template_file(module, "hvigorfile.ts", &hvigor::script("hapTasks"))?;
     if let Some(node) = &opts.node_version {
         write_template_file(root, ".nvmrc", &format!("{node}\n"))?;
     }
@@ -231,16 +237,28 @@ fn scaffold_template_files(
         root,
         "oh-package.json5",
         json!({
-            "modelVersion":"5.0.0","name":project_name,"version":"1.0.0","description":"Open-DevEco HarmonyOS project",
+            "modelVersion":hvigor::MODEL_VERSION,"name":project_name,"version":"1.0.0","description":"Open-DevEco HarmonyOS project",
             "dependencies":{},"devDependencies":{"@ohos/hypium":"1.0.19"}
         }),
     )?;
+    let mut product = json!({
+        "name": "default", "compatibleSdkVersion": opts.compatible_sdk, "runtimeOS": "HarmonyOS"
+    });
+    // The default compatibility floor is portable. Pinning the compiler to
+    // that same fallback SDK prevents sync on newer bundled SDKs.
+    let defaults = open_deveco_core::ProjectOptions::default();
+    if fa
+        || opts.compile_sdk != defaults.compile_sdk
+        || opts.compatible_sdk != defaults.compatible_sdk
+    {
+        product["compileSdkVersion"] = json!(opts.compile_sdk);
+    }
     write_json(
         root,
         "build-profile.json5",
         json!({
-            "app":{"signingConfigs":[],"products":[{"name":"default","compileSdkVersion":opts.compile_sdk,
-                "compatibleSdkVersion":opts.compatible_sdk,"runtimeOS":"HarmonyOS"}]},
+            "app":{"signingConfigs":[],"buildModeSet":[{"name":"debug"},{"name":"release"}],
+                "products":[product]},
             "modules":[{"name":name,"srcPath":format!("./{name}"),"targets":[{"name":"default","applyToProducts":["default"]}]}]
         }),
     )?;
@@ -270,8 +288,7 @@ fn scaffold_template_files(
     write_json(
         module,
         "build-profile.json5",
-        json!({"apiType":if fa {"faMode"}else{"stageMode"},
-        "buildOption":build,"targets":[{"name":"default"}]}),
+        hvigor::profile(if fa { "faMode" } else { "stageMode" }, "default", build),
     )?;
     write_json(
         module,
@@ -280,12 +297,17 @@ fn scaffold_template_files(
     )?;
     let greeting = opts.greeting.as_deref().unwrap_or("Hello World");
     if fa {
+        let legacy_app = json!({
+            "bundleName": config.bundle_name,
+            "vendor": "example",
+            "version": {"code": 1000000, "name": "1.0.0"},
+            "apiVersion": {"compatible": api(&opts.compatible_sdk), "target": api(&opts.compile_sdk)}
+        });
         write_json(
             module,
             "src/main/config.json",
             json!({
-                "app":{"bundleName":config.bundle_name,"vendor":"example","version":{"code":1000000,"name":"1.0.0"},
-                    "apiVersion":{"compatible":api(&opts.compatible_sdk),"target":api(&opts.compile_sdk)}},
+                "app":legacy_app,
                 "deviceConfig":{},
                 "module":{"package":format!("{}.{name}",config.bundle_name),"deviceType":devices,
                     "distro":{"moduleName":name,"moduleType":"entry","deliveryWithInstall":true},
@@ -293,6 +315,21 @@ fn scaffold_template_files(
                         "skills":[{"entities":["entity.system.home"],"actions":["action.system.home"]}]}],
                     "js":[{"name":"default","pages":["pages/index/index"]}]}
             }),
+        )?;
+        write_json(
+            module,
+            "src/ohosTest/config.json",
+            json!({
+                "app":legacy_app,
+                "deviceConfig":{},
+                "module":{"package":format!("{}.{name}_test",config.bundle_name),"deviceType":devices,
+                    "distro":{"moduleName":format!("{name}_test"),"moduleType":"feature","deliveryWithInstall":true}}
+            }),
+        )?;
+        write_template_file(
+            module,
+            "src/ohosTest/js/test/List.test.js",
+            "export default function testsuite() {\n}\n",
         )?;
         write_template_file(module, "src/main/js/default/app.js", "export default {};\n")?;
         write_template_file(
@@ -310,6 +347,9 @@ fn scaffold_template_files(
         );
     }
 
+    for (path, content) in hvigor::stage_tests(name, &devices) {
+        write_template_file(module, path, &content)?;
+    }
     write_template_file(
         module,
         "src/main/resources/base/element/string.json",
@@ -331,7 +371,7 @@ fn scaffold_template_files(
     write_template_file(
         module,
         "src/main/ets/entryability/EntryAbility.ets",
-        "import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';\nimport { window } from '@kit.ArkUI';\n\nexport default class EntryAbility extends UIAbility {\n  onCreate(_want: Want, _launchParam: AbilityConstant.LaunchParam): void {}\n\n  onWindowStageCreate(windowStage: window.WindowStage): void {\n    windowStage.loadContent('pages/Index');\n  }\n}\n",
+        &crate::scaffold::ui_ability("EntryAbility", "pages/Index"),
     )?;
 
     let mut descriptor = json!({
@@ -534,6 +574,27 @@ mod tests {
             assert_eq!(project_template_hint(&p.root), Some(template));
             assert_eq!(validate(&config), Err(ProjectInputError::Occupied));
             let read = |path: &str| fs::read_to_string(p.root.join(path)).unwrap();
+            let parse =
+                |path: &str| serde_json::from_str::<serde_json::Value>(&read(path)).unwrap();
+            assert!(read("hvigorfile.ts").contains("system: appTasks"));
+            assert!(read("studio/hvigorfile.ts").contains("system: hapTasks"));
+            assert!(read(".gitignore").contains("local.properties"));
+            assert!(read("studio/.gitignore").contains("build/"));
+            let hvigor = parse("hvigor/hvigor-config.json5");
+            assert_eq!(
+                hvigor["modelVersion"],
+                parse("oh-package.json5")["modelVersion"]
+            );
+            assert_eq!(hvigor["dependencies"], json!({}));
+            assert_eq!(p.build_modes, ["debug", "release"]);
+            assert_eq!(p.modules[0].targets[1].name, "ohosTest");
+            let test = parse("studio/src/ohosTest/module.json5");
+            assert_eq!(test["module"]["name"], "studio_test");
+            assert_eq!(test["module"]["deviceTypes"], json!(["tablet", "2in1"]));
+            assert!(
+                read("studio/src/ohosTest/ets/test/List.test.ets")
+                    .contains("export default function")
+            );
             assert_eq!(read(".nvmrc"), "22.1.0\n");
             match template {
                 ProjectTemplateKind::NativeCpp => {
@@ -559,6 +620,36 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn release_plan_excludes_the_generated_device_test_target() {
+        use open_deveco_core::ProjectService;
+
+        let dir = tempfile::tempdir().unwrap();
+        let service = crate::ProjectManager::with_db_path(dir.path().join("state.db"));
+        let project = create_project(&NewProjectConfig {
+            parent_dir: dir.path().to_owned(),
+            project_name: "Atlas".into(),
+            bundle_name: "org.example.atlas".into(),
+            template: ProjectTemplateKind::EmptyAbility,
+            options: ProjectOptions::default(),
+        })
+        .unwrap();
+        assert!(project.products[0].compile_sdk_version.is_none());
+        assert_eq!(
+            project.products[0].compatible_sdk_version.as_deref(),
+            Some("5.0.0(12)")
+        );
+        assert_eq!(project.modules[0].targets[1].name, "ohosTest");
+        let mut rules = service.obfuscation(&project.root, "entry", 0).unwrap();
+        rules.enabled = true;
+        rules.rules = "-compact\n".into();
+        service.save_obfuscation(&project.root, &rules).unwrap();
+
+        let plan = service.release_plan(&project.root, "default").unwrap();
+        assert_eq!(plan.modules.len(), 1);
+        assert_eq!(plan.modules[0].target, "default");
     }
 
     #[test]
@@ -598,6 +689,19 @@ mod tests {
         assert_eq!(info.modules[0].abilities, ["MainAbility"]);
         assert!(info.root.join("legacy/src/main/config.json").is_file());
         assert!(!info.root.join("legacy/src/main/module.json5").exists());
+        let module = &info.modules[0];
+        assert_eq!(module.targets[1].name, "ohosTest");
+        assert!(
+            fs::read_to_string(module.root.join("hvigorfile.ts"))
+                .unwrap()
+                .contains("system: hapTasks")
+        );
+        let tests = module.root.join("src/ohosTest");
+        assert!(tests.join("js/test/List.test.js").is_file());
+        assert!(!tests.join("module.json5").exists());
+        let config: serde_json::Value =
+            serde_json::from_slice(&fs::read(tests.join("config.json")).unwrap()).unwrap();
+        assert_eq!(config["module"]["distro"]["moduleName"], "legacy_test");
     }
 
     #[test]

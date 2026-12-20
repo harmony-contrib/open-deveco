@@ -179,6 +179,23 @@ impl LspService for LspManager {
         self.format_buffer(path, content, false)
     }
 
+    fn selection_ranges(
+        &self,
+        path: &Path,
+        content: &str,
+        position: TextPosition,
+    ) -> CoreResult<Vec<TextRange>> {
+        crate::selection::ranges(path, content, position)
+    }
+
+    fn breadcrumbs(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> CoreResult<Vec<open_deveco_core::BreadcrumbSymbol>> {
+        crate::selection::breadcrumbs(path, content)
+    }
+
     fn document_highlight(
         &self,
         path: &Path,
@@ -223,15 +240,19 @@ impl LspService for LspManager {
     ) -> CoreResult<Vec<open_deveco_core::CodeLens>> {
         let route = self.dispatch(path, content);
         let native = |c: &crate::jsonrpc::LspClient| c.lenses(path);
-        Ok(route
-            .first(Method::CodeLens, native, |d| d.sidecar("codeLens", native))?
-            .unwrap_or_else(|| {
-                if route.script() {
-                    oxc_engine::vision::lenses(path, route.kind, content)
-                } else {
-                    vec![]
-                }
-            }))
+        if let Some(mut lenses) =
+            route.first(Method::CodeLens, native, |d| d.sidecar("codeLens", native))?
+        {
+            if route.script() {
+                oxc_engine::vision::align_remote_lenses(path, route.kind, content, &mut lenses);
+            }
+            return Ok(lenses);
+        }
+        Ok(if route.script() {
+            oxc_engine::vision::lenses(path, route.kind, content)
+        } else {
+            Vec::new()
+        })
     }
 
     fn organize_imports(&self, path: &Path, content: &str) -> CoreResult<String> {
@@ -264,7 +285,15 @@ impl LspService for LspManager {
     }
 
     fn lint_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>> {
-        self.inspect_workspace(root)
+        self.inspect_workspace(root, &Default::default())
+    }
+
+    fn lint_workspace_with_progress(
+        &self,
+        root: &Path,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<Vec<Diagnostic>> {
+        self.inspect_workspace(root, task)
     }
 
     fn lint_changes(
@@ -272,7 +301,16 @@ impl LspService for LspManager {
         root: &Path,
         changes: &[open_deveco_core::LintChange],
     ) -> CoreResult<Vec<Diagnostic>> {
-        self.incremental(root, changes)
+        self.incremental(root, changes, &Default::default())
+    }
+
+    fn lint_changes_with_progress(
+        &self,
+        root: &Path,
+        changes: &[open_deveco_core::LintChange],
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<Vec<Diagnostic>> {
+        self.incremental(root, changes, task)
     }
     fn generate_lint_config(&self, root: &Path) -> CoreResult<std::path::PathBuf> {
         crate::inspection::generate(root)
@@ -735,7 +773,14 @@ impl LspService for LspManager {
     }
 
     fn index_workspace(&self) -> CoreResult<usize> {
-        self.index_plugin_files()
+        self.index_plugin_files(&Default::default())
+    }
+
+    fn index_workspace_with_progress(
+        &self,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<usize> {
+        self.index_plugin_files(task)
     }
 
     fn refactor(

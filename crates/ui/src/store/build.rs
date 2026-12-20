@@ -220,6 +220,7 @@ pub fn trigger_run() {
 
 /// 轮询后台构建流、HiLog 流、DAP 调试快照与异步任务完成状态（UI 线程定时调用）。
 pub fn poll_runtime_streams() {
+    super::tasks::poll();
     super::sdk::poll_sdk_events();
     poll_reload();
     super::testing::poll();
@@ -594,7 +595,7 @@ pub fn poll_runtime_streams() {
                                     s.hilog_running = true;
                                     s.hilog_entries.clear();
                                     super::hilog::started(&device_id, false);
-                                    s.active_bottom_tab = BottomTab::HiLog;
+                                    s.open_tool(BottomTab::HiLog);
                                 }
                             }
                             Some(Err(err)) => {
@@ -611,7 +612,7 @@ pub fn poll_runtime_streams() {
                                     .into(),
                                 );
                                 if !s.diagnostics.is_empty() {
-                                    s.active_bottom_tab = BottomTab::Problems;
+                                    s.open_tool(BottomTab::Problems);
                                 }
                             }
                         },
@@ -657,7 +658,7 @@ pub fn poll_runtime_streams() {
                                         .into(),
                                     );
                                     s.record_session(snap);
-                                    s.active_bottom_tab = BottomTab::Debug;
+                                    s.open_tool(BottomTab::Debug);
                                 }
                                 Some(Err(err)) => {
                                     s.status_message = StatusText::Custom(
@@ -671,7 +672,7 @@ pub fn poll_runtime_streams() {
                                     s.debug_console_logs
                                         .push(format!("[dap] Error: {err}").into());
                                     push_log(s, format!("[dap] Debug failed: {err}"));
-                                    s.active_bottom_tab = BottomTab::Debug;
+                                    s.open_tool(BottomTab::Debug);
                                 }
                                 None => {
                                     let note = outcome
@@ -686,7 +687,7 @@ pub fn poll_runtime_streams() {
                                     s.status_message = StatusText::Custom(note.clone().into());
                                     s.debug_console_logs.push(format!("[dap] {note}").into());
                                     if !s.diagnostics.is_empty() {
-                                        s.active_bottom_tab = BottomTab::Problems;
+                                        s.open_tool(BottomTab::Problems);
                                     }
                                 }
                             }
@@ -717,18 +718,13 @@ pub fn poll_runtime_streams() {
 
 pub fn trigger_preview() {
     state().update(|s| {
-        s.open_right();
-        s.active_right_tab = RightPanelTab::Previewer;
+        s.open_tool(RightPanelTab::Previewer);
         s.preview_revision = s.preview_revision.wrapping_add(1);
     });
 }
 
 pub fn trigger_profiler() {
-    state().update(|s| {
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Profiler;
-        s.maximized_bottom_tab = None;
-    });
+    state().update(|s| s.open_tool(BottomTab::Profiler));
 }
 
 pub fn set_status_custom(msg: impl Into<SharedString>) {

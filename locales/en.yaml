@@ -106,6 +106,24 @@ diag:
   terminal: "Integrated Terminal (PTY)"
 
 menu:
+  undo: "Undo"
+  redo: "Redo"
+  cut: "Cut"
+  copy: "Copy"
+  paste: "Paste"
+  select_all: "Select All"
+  minimize: "Minimize"
+  zoom: "Zoom"
+  close_window: "Close Window"
+  fullscreen: "Toggle Full Screen"
+  appearance: "Appearance"
+  nav_top: "Top"
+  nav_bottom: "Bottom"
+  nav_hidden: "Don't Show"
+  nav_members: "Show Members"
+  active_editor: "Active Editor"
+  distraction_free: "Enter Distraction Free Mode"
+  exit_distraction_free: "Exit Distraction Free Mode"
   edit: "Edit"
   find_in_files: "Find in Files…"
   new: "New"
@@ -161,6 +179,7 @@ menu:
   welcome_learn: "Welcome / Learn"
 
 toolbar:
+  overflow: "More Toolbar Actions"
   sync: "Sync"
   build: "Build"
   build_menu: "Build Actions"
@@ -176,6 +195,23 @@ stripe:
   pin: "Pin to Toolbar"
   unpin: "Unpin from Toolbar"
   reset: "Reset Default"
+  search: "Search tool windows"
+  empty: "No matching tool windows"
+  remove: "Remove from Sidebar"
+  move_to: "Move to"
+  view_mode: "View Mode"
+  right_tools: "Right Sidebar Tools"
+
+dock:
+  left_top: "Left Top"
+  left_bottom: "Left Bottom"
+  bottom_left: "Bottom Left"
+  bottom_right: "Bottom Right"
+  right_bottom: "Right Bottom"
+  right_top: "Right Top"
+  dock: "Dock"
+  float: "Float"
+  window: "Window"
 
 tabs:
   project: "Project"
@@ -367,6 +403,9 @@ tree_menu:
   delete: "Delete..."
 
 navigation:
+  bar: "Navigation Bar"
+  next_error: "Next Highlighted Error"
+  previous_error: "Previous Highlighted Error"
   lf: 'LF - Unix (\n)'
   crlf: 'CRLF - Windows (\r\n)'
   cr: 'CR - Classic Mac OS (\r)'
@@ -389,7 +428,25 @@ navigation:
   lock: "Make editor read-only"
   unlock: "Enable editing"
 
+editing:
+  expand: "Extend Selection"
+  shrink: "Shrink Selection"
+  duplicate: "Duplicate Line"
+  duplicate_up: "Duplicate Line Above"
+  delete: "Delete Line"
+  join: "Join Lines"
+  complete: "Basic Completion"
+  line_comment: "Comment with Line Comment"
+  block_comment: "Comment with Block Comment"
+  move_down: "Move Line Down"
+  move_up: "Move Line Up"
+
 editor:
+  soft_wrap: "Soft-Wrap Current Editor"
+  increase_font_size: "Increase Font Size"
+  decrease_font_size: "Decrease Font Size"
+  reset_font_size: "Reset Font Size"
+  reopen_tab: "Reopen Closed Tab"
   close_tab: "Close Tab"
   unsaved: "Unsaved changes"
   split_right: "Split Right"
@@ -401,6 +458,9 @@ editor:
   split_code_editor: "Split Code Editor"
 
 tab_menu:
+  close_left: "Close Tabs to the Left"
+  close_right: "Close Tabs to the Right"
+  copy_path_line: "Path with Line Number"
   close: "Close"
   close_others: "Close Other Tabs"
   close_all: "Close All Tabs"
@@ -1165,7 +1225,16 @@ panels:
   ohpm_dirty: "Save oh-package.json5 first."
   ohpm_duplicate_scope: "This package occurs in multiple scopes. Remove the intended entry in the manifest."
 
+tasks:
+  cancelled: "Task cancelled"
+  title: "Processes"
+  show: "Show"
+  hide: "Hide"
+  cancel: "Cancel Task"
+  done: "All background tasks completed"
+
 status:
+  indexing: "Indexing…"
   host_error: "Could not initialize the workspace"
   ready: "Ready"
   detected_toolchain: "Local SDK and toolchain auto-detection finished"
@@ -1730,6 +1799,7 @@ source:
   export: "Export to Index.ets"
   stale: "The source changed. Preview the refactoring again."
   dirty: "Save affected files before applying file changes."
+  include_hierarchy: "C++ Include Hierarchy"
   hierarchy: "Hierarchy"
   implementation: "Go to Implementation"
   super: "Go to Super Method"

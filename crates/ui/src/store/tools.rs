@@ -142,7 +142,6 @@ fn start(action: ToolAction, operation: TestRequest, refresh: bool) {
                 results::publish(action.clone(), &operation, report.clone());
             }
             state().update(|s| {
-                s.show_bottom_panel = true;
                 let status = if result.is_err() {
                     "plugin_tools.failed"
                 } else {
@@ -152,15 +151,15 @@ fn start(action: ToolAction, operation: TestRequest, refresh: bool) {
                     StatusText::Custom(format!("{} · {title}", nsh_core::t!(status)).into());
                 match result {
                     Ok(ToolResult::Debug(snap)) => {
-                        s.active_bottom_tab = BottomTab::Debug;
+                        s.open_tool(BottomTab::Debug);
                         s.debug_console_logs =
                             snap.console_lines.iter().cloned().map(Into::into).collect();
                         s.last_paused_location = None;
                         s.record_session(*snap);
                     }
-                    Ok(ToolResult::Report(_)) => s.active_bottom_tab = BottomTab::Reports,
+                    Ok(ToolResult::Report(_)) => s.open_tool(BottomTab::Reports),
                     Ok(ToolResult::Output(text)) | Err(text) => {
-                        s.active_bottom_tab = BottomTab::BuildOutput;
+                        s.open_tool(BottomTab::BuildOutput);
                         push_log(s, format!("[{}] {title}", action.point));
                         for line in text.lines().take(200) {
                             push_log(s, line.chars().take(4096).collect::<String>());

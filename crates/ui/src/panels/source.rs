@@ -1,8 +1,8 @@
 //! Modeless editor popovers and right-hand navigation tools.
 use crate::{
     controls::{
-        icon_button, menu_action, modal_shell, option_checkbox, primary_button, scope_chip,
-        secondary_button, text_field,
+        icon_button, modal_shell, option_checkbox, primary_button, scope_chip, secondary_button,
+        text_field,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -16,42 +16,6 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::source::{DocFormat, Hierarchy::*};
 
-pub(crate) fn actions(generate: bool) -> Vec<AnyElement> {
-    let entries = if generate {
-        source::GENERATE
-    } else {
-        source::REFACTOR
-    };
-    let mut items: Vec<_> = entries
-        .iter()
-        .map(|&(action, key, _)| {
-            menu_action(tr(key), move || source::start(action))
-                .disabled(|| !source::available())
-                .into_element()
-        })
-        .collect();
-    if !generate {
-        items.push(
-            menu_action(tr("source.move"), source::move_active)
-                .disabled(|| !source::available())
-                .into_element(),
-        );
-        items.push(
-            menu_action(tr("source.undo"), source::undo)
-                .disabled(|| !source::can_undo())
-                .into_element(),
-        );
-    }
-    items
-}
-pub(crate) fn navigation_actions() -> Vec<AnyElement> {
-    let mut actions: Vec<_> = navigation::NAVIGATION
-        .iter()
-        .map(|&(key, op)| menu_action(tr(key), move || navigation::go(op)).into_element())
-        .collect();
-    actions.push(menu_action(tr("source.show_api"), reference::open).into_element());
-    actions
-}
 fn popup(width: f32) -> View {
     modal_shell(width)
         .absolute()

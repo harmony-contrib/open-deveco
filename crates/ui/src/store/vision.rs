@@ -50,7 +50,7 @@ fn target(split: bool) -> EditorTarget {
 }
 
 fn document(split: bool) -> Option<(PathBuf, SharedString)> {
-    let file = plugin_file(target(split).index()?)?;
+    let file = plugin_file(pane_file_index(split)?)?;
     let text = file
         .content
         .filter(|t| !t.is_empty() && t.len() <= 1024 * 1024)?;
@@ -97,7 +97,7 @@ pub(crate) fn watch(split: bool) {
                     let mut lines = BTreeMap::new();
                     for lens in lenses {
                         lines
-                            .entry(lens.range.start.line)
+                            .entry(lens.display_line.unwrap_or(lens.range.start.line))
                             .or_insert_with(Vec::new)
                             .push(lens);
                     }
@@ -260,15 +260,7 @@ pub(crate) fn render(split: bool, block: &EditorBlock) -> AnyElement {
                     if !state.with_untracked(|l| l.0[i].revision == revision) {
                         return;
                     }
-                    if split {
-                        let Some(index) = split_file_index() else {
-                            return;
-                        };
-                        select_file(index);
-                        if active_file_index() != Some(index) {
-                            return;
-                        }
-                    }
+                    focus_group(split);
                     super::lsp::open_lens(&lens);
                 })
                 .child(

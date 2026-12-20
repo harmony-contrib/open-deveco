@@ -1,9 +1,11 @@
 //! Shared command IDs, availability and key bindings for menus, settings and search.
+use crate::editor::editing;
 use crate::{
     LanguageOption, plugins,
     services::app_services,
     store::{self, BottomTab, LeftToolTab, RightPanelTab, SettingsPage, SplitDirection},
 };
+use nsh_base::editor::EditorCommand;
 use nsh_core::{keymap::Keystroke, prelude::*};
 use open_deveco_core::{KeymapPreset, KeymapSettings};
 
@@ -24,6 +26,13 @@ pub(crate) struct Action {
     vscode: &'static str,
 }
 
+pub(crate) fn action(id: &'static str) -> &'static Action {
+    ACTIONS
+        .iter()
+        .find(|a| a.id == id)
+        .unwrap_or_else(|| panic!("Unknown workbench action {id}"))
+}
+
 fn document() -> bool {
     store::active_file_index().is_some()
 }
@@ -37,6 +46,26 @@ fn always() -> bool {
 pub(crate) fn definition() {
     let (line, col) = store::editor_cursor_pos();
     store::lookup_definition_async(line.saturating_sub(1), col.saturating_sub(1), true, |_| {});
+}
+
+fn inspection_tab() -> Option<BottomTab> {
+    // active_bottom_tab uses the hosting tool when invoked inside its panel.
+    let active = store::active_bottom_tab();
+    let tabs = [
+        BottomTab::Problems,
+        BottomTab::ApiChange,
+        BottomTab::CodeLinter,
+    ];
+    if tabs.contains(&active) && active.visible() {
+        return Some(active);
+    }
+    tabs.into_iter().find(|tab| tab.visible())
+}
+
+fn hide_inspection() {
+    if let Some(tab) = inspection_tab() {
+        store::select_bottom_stripe_tab(tab);
+    }
 }
 
 fn split(direction: SplitDirection) {
@@ -60,7 +89,10 @@ actions! {
         "cpp.import", "", "", store::cpp::is_cpp, store::cpp::hierarchy;
         "navigation.back", "alt+left", "alt+left", store::navigation::can_back, store::navigation::back;
         "navigation.forward", "alt+right", "alt+right", store::navigation::can_forward, store::navigation::forward;
+        "navigation.bar", "alt+home", "alt+home", document, store::breadcrumbs::activate;
         "navigation.goto", "mod+g", "ctrl+g", document, crate::editor::navigation::open;
+        "navigation.next_error", "f2", "f8", editing::available, || editing::diagnostic(true);
+        "navigation.previous_error", "shift+f2", "shift+f8", editing::available, || editing::diagnostic(false);
         "navigation.mark", "ctrl+f11", "", document, store::navigation::toggle_bookmark;
         "navigation.next", "", "", store::navigation::has_marks, store::navigation::next_bookmark;
         "workbench.everywhere", "mod+p", "mod+p", always, plugins::open_everywhere;
@@ -75,18 +107,25 @@ actions! {
         "workbench.lite_companion", "", "", ||store::lite_companion().is_some(), store::open_lite_companion;
         "modals.workspace_symbol_title", "ctrl+alt+shift+n", "mod+shift+o", always, store::open_workspace_symbol_modal;
         "menu.references", "alt+f7", "shift+f12", document, store::find_references_at_cursor;
-        "explorer.locate_file", "", "", document, store::locate_active_file;
+        "explorer.locate_file", "alt+f1", "", document, store::locate_active_file;
     }
     "menu.file" {
         "menu.new_project", "", "", always, store::open_new_project_modal;
         "menu.open_project", "mod+o", "mod+o", always, store::open_project_dialog;
         "menu.save_file", "mod+s", "mod+s", document, store::save_active_file;
+        "editor.reopen_tab", "mod+shift+t", "mod+shift+t", store::can_reopen_tab, store::reopen_tab;
         "editor.close_tab", "ctrl+f4", "mod+w", document, store::close_active_tab;
         "menu.back_welcome", "", "", always, store::back_to_welcome;
         "menu.settings", "ctrl+alt+s", "mod+,", always, store::open_preferences;
     }
     "menu.edit" {
-        "navigation.next_match", "alt+j", "mod+d", document, crate::editor::navigation::select_next;
+        "editing.expand", "ctrl+w", "shift+alt+right", editing::available, || editing::expand(true);
+        "editing.shrink", "ctrl+shift+w", "shift+alt+left", editing::available, || editing::expand(false);
+        "navigation.next_match", "alt+j", "mod+d", editing::available, crate::editor::navigation::select_next;
+        "editing.duplicate", "mod+d", "shift+alt+down", editing::writable, editing::duplicate;
+        "editing.duplicate_up", "", "shift+alt+up", editing::writable, || editing::run(EditorCommand::DuplicateLinesUp);
+        "editing.delete", "ctrl+y", "mod+shift+k", editing::writable, || editing::run(EditorCommand::DeleteLine);
+        "editing.join", "mod+shift+j", "", editing::writable, || editing::run(EditorCommand::JoinLines);
         "lookup.find", "mod+f", "mod+f", document, || crate::editor::find::open(false);
         "lookup.replace", "mod+r", "ctrl+h", document, || crate::editor::find::open(true);
         "menu.find_in_files", "mod+shift+f", "mod+shift+f", always, crate::workspace::find_in_files;
@@ -109,6 +148,11 @@ actions! {
         "source.api", "", "", always, source::reference::open;
     }
     "menu.code" {
+        "editing.complete", "ctrl+space", "ctrl+space", editing::writable, || editing::run(EditorCommand::ShowCompletions);
+        "editing.line_comment", "mod+/", "mod+/", editing::writable, || editing::run(EditorCommand::ToggleComment);
+        "editing.block_comment", "mod+shift+/", "shift+alt+a", editing::writable, || editing::run(EditorCommand::ToggleBlockComment);
+        "editing.move_down", "shift+alt+down", "alt+down", editing::writable, || editing::run(EditorCommand::MoveLinesDown);
+        "editing.move_up", "shift+alt+up", "alt+up", editing::writable, || editing::run(EditorCommand::MoveLinesUp);
         "cpp.insert", "", "", store::cpp::cmake, store::cpp::insert;
         "cpp.constructor", "", "", store::cpp::is_cpp, || store::cpp::generate(open_deveco_core::cpp::Generate::Constructor);
         "cpp.getter", "", "", store::cpp::is_cpp, || store::cpp::generate(open_deveco_core::cpp::Generate::Getter);
@@ -127,6 +171,10 @@ actions! {
         "modals.rename_symbol_title", "shift+f6", "f2", document, store::begin_rename_symbol_at_cursor;
     }
     "menu.view" {
+        "editor.soft_wrap", "", "alt+z", editing::available, store::toggle_soft_wrap;
+        "editor.increase_font_size", "", "", || editing::available() && store::presentation_controls().increase, || store::zoom_pane(store::split_focused(), 1);
+        "editor.decrease_font_size", "", "", || editing::available() && store::presentation_controls().decrease, || store::zoom_pane(store::split_focused(), -1);
+        "editor.reset_font_size", "", "", || editing::available() && store::presentation_controls().reset, store::reset_font_size;
         "tabs.project", "alt+1", "mod+shift+e", always, || store::select_left_stripe_tab(LeftToolTab::Project);
         "tabs.terminal", "alt+f12", "ctrl+`", always, || store::select_bottom_stripe_tab(BottomTab::Terminal);
         "tabs.structure", "alt+7", "", always, || store::select_left_stripe_tab(LeftToolTab::Structure);
@@ -154,7 +202,7 @@ actions! {
         "device_tools.files", "", "", always, crate::windows::device::open_files;
         "device_tools.mirror", "", "", always, crate::windows::device::open_mirror;
         "migration.title", "", "", always, store::migration::open;
-        "inspection.hide", "shift+escape", "", || store::show_bottom_panel() && matches!(store::active_bottom_tab(),BottomTab::Problems|BottomTab::ApiChange|BottomTab::CodeLinter), store::toggle_bottom_panel;
+        "inspection.hide", "shift+escape", "", || inspection_tab().is_some(), hide_inspection;
         "tabs.problems", "mod+6", "mod+shift+m", always, || store::select_bottom_stripe_tab(BottomTab::Problems);
         "inspection.linter", "", "", always, || store::select_bottom_stripe_tab(BottomTab::CodeLinter);
         "workbench.left", "", "mod+b", always, store::toggle_left_sidebar;
@@ -253,15 +301,27 @@ impl Action {
             if !apple && self.id == "panels.debug_step_into" {
                 return "alt+f11";
             }
+            if apple {
+                match self.id {
+                    "editing.join" => return "ctrl+j",
+                    "editing.expand" => return "ctrl+shift+cmd+right",
+                    "editing.shrink" => return "ctrl+shift+cmd+left",
+                    _ => {}
+                }
+            }
             return self.vscode;
         }
         if apple {
             match self.id {
                 "navigation.back" => "mod+[",
                 "navigation.forward" => "mod+]",
+                "navigation.bar" => "cmd+up",
                 "navigation.goto" => "mod+l",
                 "navigation.mark" => "f3",
-                "navigation.next_match" => "mod+d",
+                "navigation.next_match" => "ctrl+g",
+                "editing.expand" => "alt+up",
+                "editing.shrink" => "alt+down",
+                "editing.delete" => "mod+backspace",
                 // Option+A inserts a layout-specific character such as å
                 // before GPUI receives a shortcut. Preserve Option text input.
                 "source.show_api" => "ctrl+alt+a",
@@ -310,9 +370,8 @@ impl Action {
                 "modals.workspace_symbol_title" => keys.push("ctrl+shift+o"),
                 "menu.settings" if !apple => keys.push("mod+,"),
                 "workbench.commands" => keys.push("mod+shift+a"),
-                "modals.rename_symbol_title" => keys.push("f2"),
                 "lookup.find" if apple => keys.push("ctrl+f"),
-                "navigation.goto" if apple => keys.extend(["mod+g", "ctrl+g"]),
+                "navigation.goto" if apple => keys.push("mod+g"),
                 "lookup.replace" if apple => keys.push("mod+h"),
                 "lookup.replace" => keys.push("ctrl+h"),
                 "source.show_api" if apple => keys.push("alt+a"),
@@ -343,11 +402,14 @@ pub(crate) fn settings() -> KeymapSettings {
 }
 
 pub(crate) fn shortcut(id: &str) -> Option<String> {
-    let prefs = settings();
+    shortcut_for(id, &settings())
+}
+
+fn shortcut_for(id: &str, prefs: &KeymapSettings) -> Option<String> {
     ACTIONS
         .iter()
         .find(|a| a.id == id)?
-        .keys(&prefs, apple_keys())
+        .keys(prefs, apple_keys())
         .first()
         .filter(|k| {
             Keystroke::parse_with(k, apple_keys()).is_ok_and(|s| s.reserved(os()).is_none())
@@ -356,10 +418,13 @@ pub(crate) fn shortcut(id: &str) -> Option<String> {
 }
 
 pub(crate) fn bindings() -> Vec<(&'static Action, String, Keystroke)> {
-    let prefs = settings();
+    bindings_for(&settings())
+}
+
+fn bindings_for(prefs: &KeymapSettings) -> Vec<(&'static Action, String, Keystroke)> {
     let mut out = Vec::new();
     for action in ACTIONS {
-        for key in action.keys(&prefs, apple_keys()) {
+        for key in action.keys(prefs, apple_keys()) {
             if let Ok(stroke) = Keystroke::parse_with(key, apple_keys())
                 && stroke.reserved(os()).is_none()
             {
@@ -370,10 +435,41 @@ pub(crate) fn bindings() -> Vec<(&'static Action, String, Keystroke)> {
     out
 }
 
+// NSH also binds several editor keys internally. Reassigning or removing
+// one must not cause its original command to reappear under the shortcut.
+pub(crate) fn released_editor_keys(bindings: &[(&Action, String, Keystroke)]) -> Vec<&'static str> {
+    let prefs = settings();
+    let Some(overrides) = prefs.overrides.get(&prefs.preset) else {
+        return Vec::new();
+    };
+    ACTIONS
+        .iter()
+        .filter(|a| {
+            overrides.contains_key(a.id)
+                && (a.id.starts_with("editing.")
+                    || matches!(a.id, "navigation.next_match" | "source.super"))
+        })
+        .map(|a| a.default_key(prefs.preset, apple_keys()))
+        .filter(|key| {
+            Keystroke::parse_with(key, apple_keys()).is_ok_and(|stroke| {
+                !bindings.iter().any(|(_, _, other)| *other == stroke)
+                    && !plugins::catalog().commands.iter().any(|cmd| {
+                        Keystroke::parse_with(&cmd.keybinding, apple_keys()) == Ok(stroke)
+                    })
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn bind(welcome: bool) {
     // Each effect owns its bindings. A preset change disposes the old ones first.
     effect(move || {
         for (action, key, _) in bindings() {
+            // Source editing shortcuts must never change an editor behind
+            // another focused control. Menus can still invoke them directly.
+            if action.id.starts_with("editing.") || action.id == "navigation.next_match" {
+                continue;
+            }
             // These macOS shortcuts also have text-editing meanings. Only
             // bind them in the focused source editor (editor::find).
             if apple_keys()
@@ -465,6 +561,33 @@ pub(crate) fn modifiers(state: Signal<DoubleShift>, m: Modifiers, chord: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[component]
+    fn SplitInspection() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        bind(false);
+        store::dock::Tool::Bottom(BottomTab::Problems).move_to(store::dock::Slot::LeftBottom);
+        store::select_bottom_stripe_tab(BottomTab::Debug);
+        text(|| {
+            format!(
+                "Problems {} Debug {}",
+                BottomTab::Problems.visible(),
+                BottomTab::Debug.visible()
+            )
+        })
+    }
+
+    #[test]
+    fn hide_problems_does_not_close_another_docked_panel() -> Result<(), String> {
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SplitInspection>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Problems true Debug true")?;
+        app.press_key("shift+escape")?;
+        app.wait_for("Problems false Debug true")
+    }
+
     #[test]
     fn header_source_preserves_debug_shortcuts_on_macos() {
         let switch = ACTIONS.iter().find(|a| a.id == "cpp.switch").unwrap();
@@ -505,6 +628,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn editor_defaults_and_custom_bindings_are_preset_specific() {
+        let mut prefs = KeymapSettings::default();
+        assert_eq!(action("editing.expand").keys(&prefs, false), ["ctrl+w"]);
+        assert_eq!(action("editing.expand").keys(&prefs, true), ["alt+up"]);
+        for apple in [false, true] {
+            assert_eq!(action("editing.duplicate").keys(&prefs, apple), ["mod+d"]);
+            assert_eq!(action("navigation.next_error").keys(&prefs, apple), ["f2"]);
+            assert_eq!(
+                action("navigation.previous_error").keys(&prefs, apple),
+                ["shift+f2"]
+            );
+            assert_eq!(
+                action("modals.rename_symbol_title").keys(&prefs, apple),
+                ["shift+f6"]
+            );
+            assert_eq!(
+                action("editing.move_up").keys(&prefs, apple),
+                ["shift+alt+up"]
+            );
+        }
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert("editing.duplicate".into(), "ctrl+alt+d".into());
+        prefs.preset = KeymapPreset::VsCode;
+        assert_eq!(
+            action("editing.duplicate").keys(&prefs, false),
+            ["shift+alt+down"]
+        );
+        assert_eq!(
+            action("navigation.next_match").keys(&prefs, false),
+            ["mod+d"]
+        );
+        assert_eq!(
+            action("modals.rename_symbol_title").keys(&prefs, false),
+            ["f2"]
+        );
+        assert_eq!(action("navigation.next_error").keys(&prefs, false), ["f8"]);
+        prefs.preset = KeymapPreset::DevEco;
+        assert_eq!(
+            action("editing.duplicate").keys(&prefs, false),
+            ["ctrl+alt+d"]
+        );
     }
 
     #[test]

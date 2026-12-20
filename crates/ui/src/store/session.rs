@@ -5,20 +5,12 @@ use open_deveco_core::{
 };
 use std::{collections::HashMap, path::Path};
 
-#[derive(Default, Clone, Copy)]
-pub(crate) struct Sizes {
-    pub left: Option<f32>,
-    pub right: Option<f32>,
-    pub bottom: Option<f32>,
-    pub split: Option<f32>,
+pub(crate) fn split_ratio() -> Option<f32> {
+    state().with(|s| s.split_ratio)
 }
 
-pub(crate) fn sizes() -> Sizes {
-    state().with(|s| s.sizes)
-}
-
-pub(crate) fn resized(change: impl FnOnce(&mut Sizes)) {
-    state().update(|s| change(&mut s.sizes))
+pub(crate) fn set_split_ratio(ratio: f32) {
+    state().update(|s| s.split_ratio = Some(ratio));
 }
 
 fn snapshot(s: &IdeState) -> WorkspaceSession {
@@ -41,11 +33,9 @@ fn snapshot(s: &IdeState) -> WorkspaceSession {
                 })
             })
             .collect(),
-        active: s.active_file_index.and_then(path),
-        cursor: s
-            .active_file_index
-            .map(|_| (s.editor_cursor_line, s.editor_cursor_col)),
-        split: s.split_mode.zip(s.split_file_index).and_then(|(dir, idx)| {
+        active: s.pane_index(false).and_then(path),
+        cursor: s.pane_index(false).map(|_| s.primary_cursor()),
+        split: s.split_mode.zip(s.pane_index(true)).and_then(|(dir, idx)| {
             Some((
                 match dir {
                     SplitDirection::Right => WorkspaceSplit::Right,
@@ -54,21 +44,22 @@ fn snapshot(s: &IdeState) -> WorkspaceSession {
                 path(idx)?,
             ))
         }),
-        split_ratio: s.sizes.split,
+        split_ratio: s.split_ratio,
+        dock: Some(s.dock.snapshot()),
         left: WorkspacePanel {
-            visible: s.show_left_sidebar,
+            visible: s.dock.is_open(s.active_left_tab),
             tab: s.active_left_tab.i18n_key().into(),
-            size: s.sizes.left,
+            size: s.dock.placement(s.active_left_tab).width,
         },
         right: WorkspacePanel {
-            visible: s.show_right_panel,
+            visible: s.dock.is_open(s.active_right_tab),
             tab: s.active_right_tab.i18n_key().into(),
-            size: s.sizes.right,
+            size: s.dock.placement(s.active_right_tab).width,
         },
         bottom: WorkspacePanel {
-            visible: s.show_bottom_panel,
+            visible: s.dock.is_open(s.active_bottom_tab),
             tab: s.active_bottom_tab.i18n_key().into(),
-            size: s.sizes.bottom,
+            size: s.dock.placement(s.active_bottom_tab).height,
         },
     }
 }
@@ -150,62 +141,72 @@ pub(super) fn open_tabs(
 }
 
 pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>) {
-    s.sizes = Sizes::default();
+    s.split_ratio = None;
+    s.dock = Default::default();
     s.cursor_line = 0;
     s.cursor_column = 0;
     s.editor_cursor_line = 1;
     s.editor_cursor_col = 1;
     let Some(saved) = saved else { return };
-    s.show_left_sidebar = saved.left.visible;
-    s.show_right_panel = saved.right.visible;
-    s.show_bottom_panel = saved.bottom.visible;
-    s.active_left_tab = [
-        LeftToolTab::Project,
-        LeftToolTab::Resource,
-        LeftToolTab::Structure,
-        LeftToolTab::Cloud,
-        LeftToolTab::Search,
-        LeftToolTab::Git,
-    ]
-    .into_iter()
-    .find(|t| t.i18n_key() == saved.left.tab)
-    .unwrap_or(LeftToolTab::Project);
-    s.active_right_tab = [
-        RightPanelTab::Kits,
-        RightPanelTab::Previewer,
-        RightPanelTab::AppAnalyzer,
-        RightPanelTab::Notifications,
-        RightPanelTab::Assistant,
-        RightPanelTab::Database,
-        RightPanelTab::Obfuscation,
-        RightPanelTab::Hvigor,
-        RightPanelTab::DeviceFiles,
-        RightPanelTab::Hierarchy,
-        RightPanelTab::ApiReference,
-    ]
-    .into_iter()
-    .find(|t| t.i18n_key() == saved.right.tab)
-    .unwrap_or(RightPanelTab::Previewer);
+    s.active_left_tab = LeftToolTab::ALL
+        .into_iter()
+        .find(|t| t.i18n_key() == saved.left.tab)
+        .unwrap_or(LeftToolTab::Project);
+    s.active_right_tab = dock::tools()
+        .find_map(|t| match t {
+            dock::Tool::Right(tab) if tab.i18n_key() == saved.right.tab => Some(tab),
+            _ => None,
+        })
+        .unwrap_or(RightPanelTab::Previewer);
     s.active_bottom_tab = BottomTab::ALL
         .into_iter()
         .find(|t| t.i18n_key() == saved.bottom.tab)
         .unwrap_or(BottomTab::BuildOutput);
-    if saved.right.visible && saved.right.tab == BottomTab::Inspector.i18n_key() {
-        s.show_right_panel = false;
-        if !saved.bottom.visible {
-            s.show_bottom_panel = true;
+    let layout = saved.dock.clone().unwrap_or_else(|| {
+        // Upgrade single-slot layouts by ID. Inspector moved from the right
+        // to the bottom and Screen Mirroring now defaults to the right.
+        let mut layout = open_deveco_core::WorkspaceDock::default();
+        let inspector = saved.right.visible && saved.right.tab == BottomTab::Inspector.i18n_key();
+        if inspector && !saved.bottom.visible {
             s.active_bottom_tab = BottomTab::Inspector;
         }
-    }
-    let valid = |v: &f32| v.is_finite() && *v > 0.;
-    s.sizes = Sizes {
-        left: saved.left.size.filter(valid),
-        right: saved.right.size.filter(valid),
-        bottom: saved.bottom.size.filter(valid),
-        split: saved
-            .split_ratio
-            .filter(|ratio| (0.0..1.0).contains(ratio) && *ratio > 0.),
-    };
+        let panels = [
+            (
+                s.active_left_tab.i18n_key(),
+                saved.left.visible,
+                saved.left.size,
+                None,
+            ),
+            (
+                s.active_right_tab.i18n_key(),
+                saved.right.visible && !inspector,
+                saved.right.size,
+                None,
+            ),
+            (
+                s.active_bottom_tab.i18n_key(),
+                saved.bottom.visible || inspector,
+                None,
+                saved.bottom.size,
+            ),
+        ];
+        for (key, visible, width, height) in panels {
+            layout.tools.insert(
+                key.into(),
+                open_deveco_core::ToolPlacement {
+                    width,
+                    height,
+                    ..Default::default()
+                },
+            );
+            if visible {
+                layout.open.push(key.to_owned());
+            }
+        }
+        layout
+    });
+    s.dock = dock::Layout::restore(layout);
+    s.split_ratio = saved.split_ratio.filter(|ratio| *ratio > 0. && *ratio < 1.);
     if let Some((dir, path)) = &saved.split
         && let Some(idx) = s
             .open_tabs
@@ -213,6 +214,7 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
             .copied()
             .find(|&i| s.files[i].full_path == s.project.root.join(path))
     {
+        s.join_group(idx, true);
         s.split_file_index = Some(idx);
         s.split_mode = Some(match dir {
             WorkspaceSplit::Down => SplitDirection::Down,
@@ -284,9 +286,11 @@ mod tests {
             assert_eq!(s.split_file_index, Some(1));
             assert_eq!(s.pending_jump, None);
         });
-        assert_eq!(split_media_path(), Some(PathBuf::from("gallery/icon.svg")));
+        assert_eq!(pane_path(true), Some(PathBuf::from("gallery/icon.svg")));
         update_active_content("changed".into());
-        update_split_content("changed".into());
+        focus_group(true);
+        assert_eq!(active_file_index(), Some(1));
+        update_active_content("changed".into());
         assert!(file_info_at(0).is_none());
         apply_restored_file_content(1, "changed".into(), String::new());
         state().with_untracked(|s| {
@@ -322,15 +326,23 @@ mod tests {
             s.editor_cursor_col = 9;
             s.split_mode = Some(SplitDirection::Down);
             s.split_file_index = Some(1);
-            s.show_left_sidebar = false;
-            s.show_bottom_panel = true;
-            s.active_bottom_tab = BottomTab::Terminal;
-            s.sizes = Sizes {
-                left: Some(270.),
-                right: Some(310.),
-                bottom: Some(180.),
-                split: Some(0.35),
-            };
+            s.dock = dock::Layout::restore(Default::default());
+            s.open_tool(BottomTab::Terminal);
+            s.split_ratio = Some(0.35);
+            for (key, width, height) in [
+                (s.active_left_tab.i18n_key(), Some(270.), None),
+                (s.active_right_tab.i18n_key(), Some(310.), None),
+                (s.active_bottom_tab.i18n_key(), None, Some(180.)),
+            ] {
+                s.dock.saved.tools.insert(
+                    key.into(),
+                    open_deveco_core::ToolPlacement {
+                        width,
+                        height,
+                        ..Default::default()
+                    },
+                );
+            }
             let mut saved = snapshot(s);
             saved.tabs.push(WorkspaceTab {
                 path: PathBuf::from("removed"),
@@ -349,17 +361,16 @@ mod tests {
             s.files[1].content = Some("first\na😀".into());
             s.split_file_index = None;
             s.split_mode = None;
-            s.show_left_sidebar = true;
-            s.show_bottom_panel = false;
+            s.dock = Default::default();
             s.active_bottom_tab = BottomTab::BuildOutput;
-            s.sizes = Sizes::default();
+            s.split_ratio = None;
             restore_layout(s, Some(&saved));
             assert_eq!(s.pending_jump, Some((1, 3)));
-            assert_eq!(s.sizes.split, Some(0.35));
-            assert_eq!(s.sizes.left, Some(270.));
-            assert_eq!(s.sizes.bottom, Some(180.));
-            assert_eq!(s.sizes.right, Some(310.));
-            assert!(!s.show_left_sidebar && s.show_bottom_panel);
+            assert_eq!(s.split_ratio, Some(0.35));
+            assert_eq!(s.dock.placement(s.active_left_tab).width, Some(270.));
+            assert_eq!(s.dock.placement(s.active_bottom_tab).height, Some(180.));
+            assert_eq!(s.dock.placement(s.active_right_tab).width, Some(310.));
+            assert!(!s.tool_visible(LeftToolTab::Project) && s.tool_visible(BottomTab::Terminal));
             assert_eq!(s.split_mode, Some(SplitDirection::Down));
             assert_eq!(s.split_file_index, Some(0));
             assert_eq!(s.active_bottom_tab, BottomTab::Terminal);
@@ -374,5 +385,88 @@ mod tests {
         nsh_testing::Headless::start(config)
             .unwrap()
             .wait_for("Restored")
+    }
+
+    #[component]
+    fn RestoredDock() -> impl IntoElement {
+        use dock::{Mode, Slot, Tool};
+        let project = Tool::Left(LeftToolTab::Project);
+        let hilog = Tool::Bottom(BottomTab::HiLog);
+        let debug = Tool::Bottom(BottomTab::Debug);
+        let preview = Tool::Right(RightPanelTab::Previewer);
+        let assistant = Tool::Right(RightPanelTab::Assistant);
+        let mirror = Tool::Bottom(BottomTab::ScreenMirroring);
+        assert_eq!(mirror.slot(), Slot::RightTop);
+        let legacy = WorkspaceSession {
+            bottom: WorkspacePanel {
+                tab: mirror.key().into(),
+                visible: true,
+                size: Some(245.),
+            },
+            left: WorkspacePanel {
+                tab: project.key().into(),
+                visible: true,
+                size: Some(290.),
+            },
+            ..Default::default()
+        };
+        state().update(|s| restore_layout(s, Some(&legacy)));
+        assert_eq!(dock::at(Slot::RightTop), Some(mirror));
+        assert_eq!(dock::size(Slot::LeftTop), Some(290.));
+        assert_eq!(dock::size(Slot::RightTop), None);
+        debug.toggle();
+        project.move_to(Slot::BottomLeft);
+        assert_eq!(dock::at(Slot::BottomLeft), Some(project));
+        assert!(!debug.visible());
+        project.move_to(Slot::LeftTop);
+        debug.toggle();
+        hilog.move_to(Slot::BottomRight);
+        dock::set_split(Slot::BottomLeft, 0.65);
+        dock::resize(Slot::BottomLeft, 285.);
+        assert!(hilog.visible() && debug.visible());
+        hilog.toggle();
+        assert!(debug.visible() && !hilog.visible());
+        hilog.toggle();
+        preview.toggle();
+        dock::resize(Slot::RightTop, 790.);
+        assistant.toggle();
+        dock::resize(Slot::RightTop, 460.);
+        preview.toggle();
+        assert_eq!(dock::size(Slot::RightTop), Some(790.));
+        preview.set_mode(Mode::Float);
+        assistant.toggle();
+        toggle_stripe_pin(preview.key());
+        let mut saved = state().with_untracked(snapshot);
+        saved
+            .dock
+            .as_mut()
+            .unwrap()
+            .open
+            .push("removed.tool".into());
+        state().update(|s| {
+            restore_layout(s, None);
+            assert!(!s.tool_visible(debug));
+            restore_layout(s, Some(&saved));
+        });
+        assert_eq!(dock::split(Slot::BottomLeft), 0.65);
+        assert_eq!(dock::at(Slot::BottomRight), Some(hilog));
+        assert_eq!(dock::at(Slot::BottomLeft), Some(debug));
+        assert_eq!(dock::size(Slot::BottomLeft), Some(285.));
+        assert_eq!(dock::size(Slot::RightTop), Some(460.));
+        assert_eq!(preview.mode(), Mode::Float);
+        assert!(preview.visible() && assistant.visible());
+        assert!(!stripe_tool_pinned(preview.key()));
+        preview.set_mode(Mode::Dock);
+        assert!(preview.visible() && !assistant.visible());
+        assert_eq!(dock::size(Slot::RightTop), Some(790.));
+        text("Layout restored")
+    }
+
+    #[test]
+    fn dock_restores_moves_splits_independent_sizes_and_floating_tools() -> Result<(), String> {
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RestoredDock>());
+        nsh_testing::Headless::start(config)
+            .unwrap()
+            .wait_for("Layout restored")
     }
 }

@@ -59,7 +59,7 @@ impl EditorTarget {
     }
 
     pub(crate) fn focused(self) {
-        crate::projects::local::<Self>().set(self);
+        store::focus_group(self == Self::Split);
     }
 
     pub(crate) fn changed(self, selections: Option<&[EditorSelection]>) {
@@ -73,10 +73,7 @@ impl EditorTarget {
     }
 
     pub(crate) fn index(self) -> Option<usize> {
-        match self {
-            Self::Primary => store::active_file_index(),
-            Self::Split => store::split_file_index(),
-        }
+        store::pane_file_index(self == Self::Split)
     }
 
     pub(crate) fn api(self) -> Option<(u64, Rc<EditorApi>)> {
@@ -89,9 +86,11 @@ impl EditorTarget {
     pub(crate) fn syntax(self) -> Memo<Vec<EditorDecoration>> {
         // A cursor move also updates IdeState. Only recompute highlight ranges
         // when the document, language or theme actually changed.
-        let document = computed(move || match self {
-            Self::Primary => (store::active_content(), store::active_editor_language()),
-            Self::Split => (store::split_content(), store::split_editor_language()),
+        let document = computed(move || {
+            (
+                store::pane_content(self == Self::Split),
+                store::pane_language(self == Self::Split),
+            )
         });
         computed(move || {
             let snapshot = catalog();
@@ -280,7 +279,10 @@ pub(crate) fn source_open() -> bool {
 }
 
 pub(crate) fn refactor_range() -> Option<open_deveco_core::TextRange> {
-    let (_, api) = EditorTarget::Primary.api()?;
+    let (_, api) = match Target::focused() {
+        Target::Editor(target) => target.api()?,
+        _ => return None,
+    };
     let selection = api.selections().last().copied()?;
     let convert = |p: EditorPosition| open_deveco_core::TextPosition {
         line: p.line,
@@ -311,8 +313,7 @@ fn run_editor_command(editor: EditorTarget, cmd: EditorCommand) {
     }
 }
 
-fn sync_primary_cursor(pos: EditorPosition) {
-    EditorTarget::Primary.focused();
+fn sync_cursor(pos: EditorPosition) {
     store::set_editor_cursor(pos.line, pos.column);
     store::set_editor_cursor_pos(pos.line.saturating_add(1), pos.column.saturating_add(1));
 }
@@ -389,11 +390,7 @@ fn local_history_floating_submenu(idx: usize) -> FloatingMenuItem {
     )
 }
 
-fn append_primary_code_items(
-    items: &mut Vec<FloatingMenuItem>,
-    pos: EditorPosition,
-    read_only: bool,
-) {
+fn append_code_items(items: &mut Vec<FloatingMenuItem>, pos: EditorPosition, read_only: bool) {
     if !source_open() {
         return;
     }
@@ -404,7 +401,7 @@ fn append_primary_code_items(
         editor_shortcut("workbench.definition"),
         false,
         move || {
-            sync_primary_cursor(pos);
+            sync_cursor(pos);
             crate::workbench::definition();
         },
     ));
@@ -414,7 +411,7 @@ fn append_primary_code_items(
         editor_shortcut("menu.references"),
         false,
         move || {
-            sync_primary_cursor(pos);
+            sync_cursor(pos);
             store::find_references_at_cursor();
         },
     ));
@@ -431,7 +428,7 @@ fn append_primary_code_items(
         editor_shortcut("modals.code_actions_title"),
         read_only,
         move || {
-            sync_primary_cursor(pos);
+            sync_cursor(pos);
             store::request_code_actions_at_cursor();
         },
     ));
@@ -441,7 +438,7 @@ fn append_primary_code_items(
         editor_shortcut("modals.rename_symbol_title"),
         read_only,
         move || {
-            sync_primary_cursor(pos);
+            sync_cursor(pos);
             store::begin_rename_symbol_at_cursor();
         },
     ));
@@ -514,11 +511,11 @@ fn append_primary_code_items(
 }
 
 pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Point<Points>) {
+    editor.focused();
     let target = Target::Editor(editor);
     let ctx = target.context();
     let actions = catalog().actions("editor.context", &ctx);
-    let primary = editor == EditorTarget::Primary;
-    let read_only = ctx.read_only || store::format::locked(!primary);
+    let read_only = ctx.read_only || store::format::locked(false);
     let mut items = Vec::new();
 
     if editor.index().is_some() {
@@ -569,8 +566,8 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
         ]);
     }
 
-    if primary {
-        append_primary_code_items(&mut items, pos, read_only);
+    {
+        append_code_items(&mut items, pos, read_only);
     }
 
     if source_open() {
@@ -604,7 +601,7 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
         ));
 
         push_divider(&mut items);
-        if primary {
+        {
             items.push(FloatingMenuItem::action(
                 Some(Lucide::WandSparkles),
                 nsh_core::t!("menu.code_format"),
@@ -629,7 +626,7 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
         ));
     }
 
-    if primary && source_open() {
+    if source_open() {
         push_divider(&mut items);
         items.push(FloatingMenuItem::action(
             Some(Lucide::Play),

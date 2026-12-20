@@ -107,6 +107,25 @@ pub trait LspService: Send + Sync {
         None
     }
     fn name(&self) -> &'static str;
+    /// Strictly nested syntax selections from the innermost node to the root,
+    /// using zero-based, half-open UTF-16 ranges in the supplied snapshot.
+    /// An empty result delegates selection to the editor.
+    fn selection_ranges(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _position: TextPosition,
+    ) -> CoreResult<Vec<TextRange>> {
+        Ok(Vec::new())
+    }
+    /// Named scopes for editor breadcrumbs, in source order with outer nodes first.
+    fn breadcrumbs(
+        &self,
+        _path: &Path,
+        _content: &str,
+    ) -> CoreResult<Vec<crate::BreadcrumbSymbol>> {
+        Ok(Vec::new())
+    }
     fn document_highlight(
         &self,
         _path: &Path,
@@ -201,6 +220,15 @@ pub trait LspService: Send + Sync {
     fn lint_workspace(&self, _root: &Path) -> CoreResult<Vec<Diagnostic>> {
         Err(crate::CoreError::NotImplemented("workspace inspection"))
     }
+    /// Worker variant with task-scoped cancellation and optional progress.
+    fn lint_workspace_with_progress(
+        &self,
+        root: &Path,
+        task: &crate::TaskContext,
+    ) -> CoreResult<Vec<Diagnostic>> {
+        task.check()?;
+        self.lint_workspace(root)
+    }
     /// Inspect only the specified Git worktree snapshots, never unrelated files.
     fn lint_changes(
         &self,
@@ -208,6 +236,16 @@ pub trait LspService: Send + Sync {
         _changes: &[crate::LintChange],
     ) -> CoreResult<Vec<Diagnostic>> {
         Err(crate::CoreError::NotImplemented("incremental inspection"))
+    }
+    /// Worker variant with task-scoped cancellation and optional progress.
+    fn lint_changes_with_progress(
+        &self,
+        root: &Path,
+        changes: &[crate::LintChange],
+        task: &crate::TaskContext,
+    ) -> CoreResult<Vec<Diagnostic>> {
+        task.check()?;
+        self.lint_changes(root, changes)
     }
     fn generate_lint_config(&self, _root: &Path) -> CoreResult<PathBuf> {
         Err(crate::CoreError::NotImplemented(
@@ -311,6 +349,11 @@ pub trait LspService: Send + Sync {
     /// Build the permission-filtered disk index. Run on a worker.
     fn index_workspace(&self) -> CoreResult<usize> {
         Ok(0)
+    }
+    /// Worker variant with task-scoped cancellation and optional progress.
+    fn index_workspace_with_progress(&self, task: &crate::TaskContext) -> CoreResult<usize> {
+        task.check()?;
+        self.index_workspace()
     }
     /// Symbols in the current buffer, including unsaved edits.
     fn document_symbols(
@@ -425,6 +468,15 @@ pub trait ProjectService: Send + Sync {
     /// Inspect static resource usage in saved project files.
     fn unused_resources(&self, _root: &Path) -> CoreResult<Vec<crate::UnusedResource>> {
         Ok(Vec::new())
+    }
+    /// Worker variant with task-scoped cancellation and optional progress.
+    fn unused_resources_with_progress(
+        &self,
+        root: &Path,
+        task: &crate::TaskContext,
+    ) -> CoreResult<Vec<crate::UnusedResource>> {
+        task.check()?;
+        self.unused_resources(root)
     }
     /// Recheck the selected revisions and references. Return the recovery directory.
     fn clean_unused_resources(
@@ -990,6 +1042,16 @@ pub trait ProjectService: Send + Sync {
         _request: &crate::plugin::vcs::Request,
     ) -> CoreResult<crate::plugin::vcs::Response> {
         Err(crate::CoreError::NotImplemented("git vcs"))
+    }
+    /// Worker variant with task-scoped cancellation and optional progress.
+    fn git_vcs_with_progress(
+        &self,
+        workspace_root: &Path,
+        request: &crate::plugin::vcs::Request,
+        task: &crate::TaskContext,
+    ) -> CoreResult<crate::plugin::vcs::Response> {
+        task.check()?;
+        self.git_vcs(workspace_root, request)
     }
     /// Net worktree changes relative to HEAD, including new untracked source files.
     fn git_lint_changes(&self, _root: &Path) -> CoreResult<Vec<crate::LintChange>> {

@@ -21,6 +21,7 @@ mod oxk;
 mod plugin;
 mod registry;
 mod reports;
+mod selection;
 mod service;
 mod source;
 mod spell;

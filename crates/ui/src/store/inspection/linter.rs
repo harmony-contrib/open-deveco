@@ -28,7 +28,7 @@ pub(super) fn reset() {
     results().set(Results::default());
 }
 pub(crate) fn visible() -> bool {
-    store::active_bottom_tab() == BottomTab::CodeLinter
+    BottomTab::CodeLinter.visible()
         || results().with(|r| r.busy || r.error.is_some() || r.items.is_some())
 }
 pub(crate) fn git_available() -> bool {
@@ -62,10 +62,7 @@ fn run(scope: Scope) {
     } else {
         store::workspace_folders()
     };
-    state().update(|s| {
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::CodeLinter;
-    });
+    state().update(|s| s.open_tool(BottomTab::CodeLinter));
     results().set(Results {
         scope: scope.clone(),
         busy: true,
@@ -96,9 +93,11 @@ fn run(scope: Scope) {
                         if ticket.cancelled() {
                             break;
                         }
-                        services.lsp.lint_changes(&root, &changes)
+                        services
+                            .lsp
+                            .lint_changes_with_progress(&root, &changes, &ticket)
                     } else {
-                        services.lsp.lint_workspace(&root)
+                        services.lsp.lint_workspace_with_progress(&root, &ticket)
                     };
                     rows.extend(findings.map_err(|e| e.to_string())?);
                 }

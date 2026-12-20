@@ -1,10 +1,12 @@
 //! Incremental Stage-model scaffolding for existing workspaces.
+pub(crate) mod hvigor;
 mod plan;
 mod stage;
 mod templates;
 mod widget;
 use stage::extension;
 pub(super) use stage::{add_insight_intent, add_startup_task, add_worker};
+pub(crate) use templates::ui_ability;
 pub(crate) use widget::add_widget;
 
 use crate::scanner;
@@ -164,7 +166,7 @@ fn ability(
                 module.join(format!("src/main/resources/base/element/{asset}.json")),
                 json!({"color":[{"name":asset,"value":"#FFFFFF"}]}),
             )?;
-            plan.create(file.clone(), templates::ui_ability(name, route))?;
+            plan.create(file.clone(), ui_ability(name, route))?;
         }
         AbilityKind::Extension(kind) => {
             let body = extension(plan, module, kind, name, &mut entry)?;
@@ -268,7 +270,7 @@ pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<Scaffol
     {
         return Err(invalid(format!("Module already registered: {name}")));
     }
-    if c.target.is_empty()
+    if matches!(c.target.as_str(), "" | "ohosTest")
         || !c
             .target
             .bytes()
@@ -284,11 +286,11 @@ pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<Scaffol
     }
     let mut plan = Plan::new(&project.root);
     plan.ensure_new(&module)?;
-    let kind = match c.template {
-        EmptyAbility => "entry",
-        FeatureAbility | ArkUiWidget => "feature",
-        StaticLibrary | NativeCpp => "har",
-        SharedLibrary => "shared",
+    let (kind, tasks) = match c.template {
+        EmptyAbility => ("entry", "hapTasks"),
+        FeatureAbility | ArkUiWidget => ("feature", "hapTasks"),
+        StaticLibrary | NativeCpp => ("har", "harTasks"),
+        SharedLibrary => ("shared", "hspTasks"),
     };
     let library = matches!(kind, "har" | "shared");
     plan.edit(project.root.join("build-profile.json5"),None,|doc|{
@@ -296,10 +298,14 @@ pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<Scaffol
         list(doc,"modules")?.push(json!({"name":name,"srcPath":format!("./{rel}"),"targets":[{"name":c.target,"applyToProducts":c.products}]}));
         Ok(())
     })?;
+    let mut version = hvigor::MODEL_VERSION.to_owned();
     plan.edit(
         project.root.join("oh-package.json5"),
-        Some(json!({"modelVersion":"5.0.0"})),
+        Some(json!({"modelVersion": hvigor::MODEL_VERSION})),
         |pkg| {
+            if let Some(model) = pkg["modelVersion"].as_str() {
+                version = model.to_owned();
+            }
             for section in [
                 "dependencies",
                 "devDependencies",
@@ -323,7 +329,26 @@ pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<Scaffol
             Ok(())
         },
     )?;
-    let mut profile = json!({"apiType":"stageMode","buildOption":{},"targets":[{"name":c.target}]});
+    // Older projects may use the JavaScript entry or a top-level config.
+    // Leave custom scripts and existing ignore rules untouched.
+    for (path, text) in hvigor::root_files(&version) {
+        if (path == "hvigorfile.ts" && project.root.join("hvigorfile.js").is_file())
+            || (path == "hvigor/hvigor-config.json5"
+                && project.root.join("hvigor-config.json5").is_file())
+        {
+            continue;
+        }
+        let file = project.root.join(path);
+        if !file.is_file() {
+            plan.create(file, text)?;
+        }
+    }
+    plan.create(module.join(".gitignore"), hvigor::MODULE_IGNORE)?;
+    plan.create(module.join("hvigorfile.ts"), hvigor::script(tasks))?;
+    for (path, text) in hvigor::stage_tests(name, &c.device_types) {
+        plan.create(module.join(path), text)?;
+    }
+    let mut profile = hvigor::profile("stageMode", &c.target, json!({}));
     let mut pkg = json!({"name":name,"version":"1.0.0","main":"","dependencies":{}});
     let mut manifest = json!({"name":name,"type":kind,"deviceTypes":c.device_types});
     let file = if library {

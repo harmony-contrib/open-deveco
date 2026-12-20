@@ -2,9 +2,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::{
-    BottomTab, active_bottom_tab, current_project_root, show_bottom_panel, toggle_bottom_panel,
-};
+use super::{BottomTab, current_project_root, select_bottom_stripe_tab};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Pane {
@@ -222,7 +220,7 @@ impl Tabs {
 }
 
 pub(crate) fn visible() -> bool {
-    show_bottom_panel() && active_bottom_tab() == BottomTab::Terminal
+    BottomTab::Terminal.visible()
 }
 
 pub(crate) fn tabs() -> Vec<Tab> {
@@ -329,14 +327,14 @@ pub(crate) fn resize(id: u64, weight: f32) {
 pub(crate) fn close_pane() {
     crate::projects::local::<Tabs>().update(Tabs::close_pane);
     if active().is_none() && visible() {
-        toggle_bottom_panel();
+        select_bottom_stripe_tab(BottomTab::Terminal);
     }
 }
 
 pub(crate) fn close(id: u64) {
     crate::projects::local::<Tabs>().update(|s| s.remove(id));
     if active().is_none() && visible() {
-        toggle_bottom_panel();
+        select_bottom_stripe_tab(BottomTab::Terminal);
     }
 }
 

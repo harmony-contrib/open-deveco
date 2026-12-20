@@ -106,6 +106,24 @@ diag:
   terminal: "Встроенный терминал (PTY)"
 
 menu:
+  undo: "Отменить"
+  redo: "Повторить"
+  cut: "Вырезать"
+  copy: "Копировать"
+  paste: "Вставить"
+  select_all: "Выделить всё"
+  minimize: "Свернуть"
+  zoom: "Изменить размер окна"
+  close_window: "Закрыть окно"
+  fullscreen: "Полноэкранный режим"
+  appearance: "Внешний вид"
+  nav_top: "Сверху"
+  nav_bottom: "Снизу"
+  nav_hidden: "Не показывать"
+  nav_members: "Показывать члены"
+  active_editor: "Активный редактор"
+  distraction_free: "Войти в режим без отвлечений"
+  exit_distraction_free: "Выйти из режима без отвлечений"
   edit: "Правка"
   find_in_files: "Найти в файлах…"
   new: "Создать"
@@ -161,6 +179,7 @@ menu:
   welcome_learn: "Экран приветствия / Обучение"
 
 toolbar:
+  overflow: "Другие действия панели инструментов"
   sync: "Sync"
   build: "Сборка"
   build_menu: "Действия сборки"
@@ -176,6 +195,23 @@ stripe:
   pin: "Закрепить на панели"
   unpin: "Открепить от панели"
   reset: "Сбросить по умолчанию"
+  search: "Поиск окон инструментов"
+  empty: "Нет подходящих окон"
+  remove: "Убрать с боковой панели"
+  move_to: "Переместить в"
+  view_mode: "Режим отображения"
+  right_tools: "Правая панель"
+
+dock:
+  left_top: "Слева вверху"
+  left_bottom: "Слева внизу"
+  bottom_left: "Снизу слева"
+  bottom_right: "Снизу справа"
+  right_bottom: "Справа внизу"
+  right_top: "Справа вверху"
+  dock: "Закрепить в рабочей области"
+  float: "Плавающее окно"
+  window: "Отдельное окно"
 
 tabs:
   project: "Проект"
@@ -367,6 +403,9 @@ tree_menu:
   delete: "Удалить…"
 
 navigation:
+  bar: "Панель навигации"
+  next_error: "Следующая выделенная ошибка"
+  previous_error: "Предыдущая выделенная ошибка"
   lf: 'LF - Unix (\n)'
   crlf: 'CRLF - Windows (\r\n)'
   cr: 'CR - Классическая Mac OS (\r)'
@@ -389,7 +428,25 @@ navigation:
   lock: "Запретить редактирование"
   unlock: "Разрешить редактирование"
 
+editing:
+  expand: "Расширить выделение"
+  shrink: "Сузить выделение"
+  duplicate: "Дублировать строку"
+  duplicate_up: "Дублировать строку выше"
+  delete: "Удалить строку"
+  join: "Объединить строки"
+  complete: "Базовое автодополнение"
+  line_comment: "Строчный комментарий"
+  block_comment: "Блочный комментарий"
+  move_down: "Переместить строку вниз"
+  move_up: "Переместить строку вверх"
+
 editor:
+  soft_wrap: "Перенос строк в текущем редакторе"
+  increase_font_size: "Увеличить размер шрифта"
+  decrease_font_size: "Уменьшить размер шрифта"
+  reset_font_size: "Сбросить размер шрифта"
+  reopen_tab: "Открыть закрытую вкладку"
   close_tab: "Закрыть вкладку"
   unsaved: "Несохранённые изменения"
   split_right: "Разделить вправо"
@@ -401,6 +458,9 @@ editor:
   split_code_editor: "Разделённый редактор кода"
 
 tab_menu:
+  close_left: "Закрыть вкладки слева"
+  close_right: "Закрыть вкладки справа"
+  copy_path_line: "Путь с номером строки"
   close: "Закрыть"
   close_others: "Закрыть остальные вкладки"
   close_all: "Закрыть все вкладки"
@@ -1165,7 +1225,16 @@ panels:
   ohpm_dirty: "Сначала сохраните oh-package.json5."
   ohpm_duplicate_scope: "Пакет есть в нескольких разделах. Удалите нужную запись в манифесте."
 
+tasks:
+  cancelled: "Задача отменена"
+  title: "Процессы"
+  show: "Показать"
+  hide: "Скрыть"
+  cancel: "Отменить задачу"
+  done: "Все фоновые задачи завершены"
+
 status:
+  indexing: "Индексация…"
   host_error: "Не удалось открыть рабочую область"
   ready: "Готово"
   detected_toolchain: "Автопоиск локального SDK и инструментов завершён"
@@ -1730,6 +1799,7 @@ source:
   export: "Экспортировать в Index.ets"
   stale: "Исходный файл изменён. Обновите предпросмотр."
   dirty: "Сохраните затронутые файлы перед применением изменений."
+  include_hierarchy: "Иерархия включений C++"
   hierarchy: "Иерархия"
   implementation: "Перейти к реализации"
   super: "Перейти к базовому методу"

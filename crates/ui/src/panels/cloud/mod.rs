@@ -12,7 +12,7 @@ use crate::{
         cloud::{self, Action, busy, edit, get},
     },
 };
-use nsh_base::{button, theme};
+use nsh_base::{button, h_resizable, resizable_panel, theme};
 use nsh_core::prelude::*;
 use open_deveco_core::cloud::*;
 pub(crate) use operation::analyzer;
@@ -525,35 +525,44 @@ pub(crate) fn requestor() -> View {
                 .child(super::hide_tool()),
         )
         .child(
-            row()
-                .flex_1()
-                .min_h(px(0.))
-                .items_stretch()
-                .p_2()
-                .gap_2()
-                .child(
-                    col().flex_1().gap_1().child(caption("cloud.body")).child(
-                        text_field()
-                            .flex_1()
-                            .w_full()
-                            .multiline(true)
-                            .test_id("cloud.body")
-                            .value(|| get(|s| s.body.clone()))
-                            .on_change(|v: &str| edit(|s| s.body = v.into())),
+            col().flex_1().w_full().p_2().child(
+                h_resizable()
+                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                    .child(
+                        resizable_panel().min_size(px(140.)).child(
+                            col()
+                                .size_full()
+                                .pr_1()
+                                .gap_1()
+                                .child(caption("cloud.body"))
+                                .child(
+                                    text_field()
+                                        .flex_1()
+                                        .w_full()
+                                        .multiline(true)
+                                        .test_id("cloud.body")
+                                        .value(|| get(|s| s.body.clone()))
+                                        .on_change(|v: &str| edit(|s| s.body = v.into())),
+                                ),
+                        ),
+                    )
+                    .child(
+                        resizable_panel().min_size(px(140.)).child(
+                            col()
+                                .size_full()
+                                .pl_1()
+                                .gap_1()
+                                .test_id("cloud.response-pane")
+                                .child(caption("cloud.response"))
+                                .child(
+                                    scroll()
+                                        .flex_1()
+                                        .min_h(px(0.))
+                                        .child(label(|| get(|s| s.response.clone()))),
+                                )
+                                .child(status()),
+                        ),
                     ),
-                )
-                .child(
-                    col()
-                        .flex_1()
-                        .gap_1()
-                        .child(caption("cloud.response"))
-                        .child(
-                            scroll()
-                                .flex_1()
-                                .min_h(px(0.))
-                                .child(label(|| get(|s| s.response.clone()))),
-                        )
-                        .child(status()),
-                ),
+            ),
         )
 }

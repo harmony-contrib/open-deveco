@@ -169,8 +169,7 @@ pub(super) fn begin(s: &mut IdeState, rerun: Option<Rerun>, activate: bool) {
     if activate {
         output.selected = page;
         s.analysis.select_output();
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::BuildOutput;
+        s.open_tool(BottomTab::BuildOutput);
     }
 }
 

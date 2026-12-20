@@ -380,7 +380,7 @@ mod tests {
                         .unwrap();
                         poll();
                         assert!(!build_busy());
-                        assert_eq!(active_bottom_tab(), BottomTab::BuildOutput);
+                        assert!(BottomTab::BuildOutput.visible());
                         assert_eq!(
                             build_output::summary(build_output::Page::Build).diagnostics,
                             diagnostics()

@@ -405,7 +405,7 @@ fn project_actions(compact: bool) -> impl IntoElement {
         (
             Lucide::Plus,
             "welcome.new_project",
-            store::create_project_stub as fn(),
+            store::open_new_project_modal as fn(),
         ),
         (
             Lucide::FolderOpen,
@@ -1506,6 +1506,7 @@ mod tests {
         app.wait_for("设备管理器...")?;
         app.wait_for("开发环境诊断")?;
         app.press_key("escape")?;
+        app.wait_for_gone("开发环境诊断", std::time::Duration::from_secs(1))?;
 
         app.wait_for("id:welcome.more_actions")?;
         app.press("id:welcome.more_actions")?;

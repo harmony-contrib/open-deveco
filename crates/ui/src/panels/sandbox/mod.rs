@@ -8,7 +8,7 @@ use crate::{
     services::app_services,
     store,
 };
-use nsh_base::theme;
+use nsh_base::{DataTableSelection, h_resizable, resizable_panel, theme};
 use nsh_core::prelude::*;
 use open_deveco_core::{
     AppInspection, CoreResult, PreferencesEntry, SandboxDatabase, SandboxQueryResult,
@@ -47,7 +47,7 @@ struct State {
     active: usize,
     next: usize,
 
-    selected_cell: Option<String>,
+    selected_cell: Option<DataTableSelection>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -119,6 +119,15 @@ impl State {
     }
     fn current_mut(&mut self) -> &mut Query {
         &mut self.queries[self.active]
+    }
+    fn selected_value(&self) -> Option<&str> {
+        let cell = self.selected_cell?;
+        let result = &self.current().result;
+        let row = match cell.row {
+            Some(i) => result.rows.get(i as usize)?,
+            None => &result.columns,
+        };
+        row.get(cell.column? as usize).map(String::as_str)
     }
     fn page_count(&self) -> usize {
         self.current().result.total.div_ceil(self.current().limit())
@@ -448,20 +457,29 @@ pub(crate) fn panel() -> impl IntoElement {
             || super::error_banner(|| state().with(|s| s.error.clone().into())),
         ))
         .child(
-            view()
-                .w_full()
-                .flex_1()
-                .min_h(px(0.))
-                .flex_row()
-                .child(views::tree())
-                .child(views::workspace()),
+            view().w_full().flex_1().min_h(px(0.)).child(
+                h_resizable()
+                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                    .child(
+                        resizable_panel()
+                            .size(Some(px(175.)))
+                            .min_size(px(128.))
+                            .child(views::tree()),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size(Some(px(325.)))
+                            .min_size(px(196.))
+                            .child(views::workspace()),
+                    ),
+            ),
         )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nsh_engine::{EngineConfig, Points, Root, Size};
+    use nsh_engine::{EngineConfig, Points, Size};
     use nsh_testing::Headless;
 
     #[component]
@@ -475,16 +493,32 @@ mod tests {
     fn new_query_tabs_open_before_a_database_connection() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig {
             viewport: Size::new(Points(510.0), Points(640.0)),
-            ..EngineConfig::new(Root::of::<DbHarness>())
+            ..EngineConfig::new(nsh_testing::windowed_root::<DbHarness>())
         })
         .unwrap();
         app.wait_for("数据库检查器")?;
+        app.wait_for("role:adjustable")?;
+        let original = app.screen().layout("id:sandbox.tree")?.unwrap().bounds;
+        app.drag(
+            "role:adjustable",
+            nsh_core::geometry::point(px(28.), px(0.)),
+            Default::default(),
+        )?;
+        assert!(
+            app.screen()
+                .layout("id:sandbox.tree")?
+                .unwrap()
+                .bounds
+                .size
+                .width
+                > original.size.width
+        );
         app.press("新建查询")?;
         app.wait_for("SQL 编辑器 1")?;
         app.wait_for("执行")?;
         app.press("新建查询")?;
         app.wait_for("SQL 编辑器 2")?;
-        app.press("数据表")?;
+        app.press("text:数据表")?;
         app.wait_for("总条数  0")?;
         Ok(())
     }

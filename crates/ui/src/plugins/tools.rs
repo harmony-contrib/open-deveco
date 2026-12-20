@@ -1,100 +1,88 @@
 use super::{commands::dispatch, controller::catalog, editor::Target};
 use crate::{
-    controls::{menu_action, menu_divider},
-    i18n::tr,
+    app_menu::{Item, command},
     services::app_services,
     store,
 };
 use nsh_core::prelude::*;
 
 /// Resolve focus at invocation, not when the workspace shell was constructed.
-pub(crate) fn main_menu(location: &'static str) -> AnyElement {
-    dynamic(move || {
-        let snapshot = catalog();
-        let mut items = Vec::new();
-        if snapshot.menus.iter().any(|m| m.location == location) {
-            for action in snapshot.actions(location, &Target::focused().context()) {
-                if items.is_empty() {
-                    items.push(menu_divider().into_element());
-                }
-                let label = SharedString::from(
-                    action
-                        .command
-                        .localized_title(store::ui_language().tag())
-                        .to_owned(),
-                );
-                items.push(
-                    menu_action(label, move || {
-                        dispatch(location, &Target::focused(), &action.command.id)
-                    })
-                    .disabled(!action.enabled)
-                    .into_element(),
-                );
-            }
-        }
-        items
-    })
+pub(crate) fn menu_revision() -> u64 {
+    catalog().generation
+}
+pub(crate) fn main_menu(location: &'static str) -> Vec<(String, bool, impl Fn() + 'static)> {
+    let snapshot = catalog();
+    snapshot
+        .actions(location, &Target::focused().context())
+        .into_iter()
+        .map(|action| {
+            let name = action
+                .command
+                .localized_title(store::ui_language().tag())
+                .to_owned();
+            let id = action.command.id.clone();
+            (name, action.enabled, move || {
+                dispatch(location, &Target::focused(), &id);
+            })
+        })
+        .collect()
 }
 
-pub(crate) fn native_tools(run_menu: bool) -> AnyElement {
-    dynamic(move || {
-        let mut items = Vec::new();
-        if !catalog().workspace_active {
-            return items;
+pub(crate) fn native_tools(run_menu: bool) -> Vec<Item> {
+    let mut items = Vec::new();
+    if !catalog().workspace_active {
+        return items;
+    }
+    let running = store::tool_running();
+    if running && !run_menu {
+        items.push(command(
+            nsh_core::t!("plugin_tools.cancel").to_string(),
+            true,
+            store::cancel_tool,
+        ));
+    }
+    let root = store::current_project_root();
+    for action in app_services().plugin_tools.actions(&root) {
+        if action.test_debug.is_some() {
+            continue;
         }
-        let running = store::tool_running();
-        if running && !run_menu {
-            items.push(menu_action(tr("plugin_tools.cancel"), store::cancel_tool).into_element());
+        let belongs_to_run =
+            action.debugger || matches!(action.point.as_str(), "run.task" | "test.runner");
+        if run_menu != belongs_to_run {
+            continue;
         }
-        let root = store::current_project_root();
-        for action in app_services().plugin_tools.actions(&root) {
-            if action.test_debug.is_some() {
+        if items.is_empty() {
+            items.push(Item::separator());
+        }
+        if action.test_coverage {
+            let runner = action.clone();
+            let title = SharedString::from(format!(
+                "{} · {}",
+                action.title,
+                nsh_core::t!("coverage.run")
+            ));
+            items.push(command(title.to_string(), !running, move || {
+                store::run_coverage(runner.clone())
+            }));
+            if action.coverage_only {
                 continue;
             }
-            let belongs_to_run =
-                action.debugger || matches!(action.point.as_str(), "run.task" | "test.runner");
-            if run_menu != belongs_to_run {
-                continue;
-            }
-            if items.is_empty() {
-                items.push(menu_divider().into_element());
-            }
-            if action.test_coverage {
-                let runner = action.clone();
-                let title = SharedString::from(format!(
-                    "{} · {}",
-                    action.title,
-                    nsh_core::t!("coverage.run")
-                ));
-                items.push(
-                    menu_action(title, move || store::run_coverage(runner.clone()))
-                        .disabled(running)
-                        .into_element(),
-                );
-                if action.coverage_only {
-                    continue;
-                }
-            }
-            let discover = action.test_cases.then(|| action.clone());
-            let title = SharedString::from(format!("{} · {}", action.title, action.point));
-            items.push(
-                menu_action(title, move || store::launch_tool(action.clone()))
-                    .disabled(running)
-                    .into_element(),
-            );
-            if let Some(action) = discover {
-                let title = SharedString::from(format!(
-                    "{} · {}",
-                    action.title,
-                    nsh_core::t!("plugin_tools.discover")
-                ));
-                items.push(
-                    menu_action(title, move || store::discover_tests(action.clone()))
-                        .disabled(running)
-                        .into_element(),
-                );
-            }
         }
-        items
-    })
+        let discover = action.test_cases.then(|| action.clone());
+        let title = SharedString::from(format!("{} · {}", action.title, action.point));
+        items.push(command(title.to_string(), !running, move || {
+            store::launch_tool(action.clone())
+        }));
+        if let Some(action) = discover {
+            let title = SharedString::from(format!(
+                "{} · {}",
+                action.title,
+                nsh_core::t!("plugin_tools.discover")
+            ));
+            items.push(command(title.to_string(), !running, move || {
+                store::discover_tests(action.clone())
+            }));
+        }
+    }
+    items
 }

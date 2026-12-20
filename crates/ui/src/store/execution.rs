@@ -53,6 +53,9 @@ impl Job {
             cancel: Cancellation::default(),
         }
     }
+    pub(super) fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.0.clone()
+    }
     pub(super) fn token(&self) -> Cancellation {
         self.cancel.clone()
     }

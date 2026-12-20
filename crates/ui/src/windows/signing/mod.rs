@@ -572,11 +572,18 @@ mod tests {
                     page: Page::Structure,
                     draft: SigningSettings {
                         selected_product: "dev".into(),
-                        products: vec![ProductSigning {
-                            name: "dev".into(),
-                            bundle: "org.example.app".into(),
-                            ..Default::default()
-                        }],
+                        products: vec![
+                            ProductSigning {
+                                name: "dev".into(),
+                                bundle: "org.example.app".into(),
+                                ..Default::default()
+                            },
+                            ProductSigning {
+                                name: "staging-product".into(),
+                                bundle: "org.example.staging".into(),
+                                ..Default::default()
+                            },
+                        ],
                         ..Default::default()
                     },
                     ..Default::default()
@@ -656,6 +663,64 @@ mod tests {
         app.wait_for("申请签名")?;
         app.press("移除签名配置")?;
         app.wait_for("点击 + 添加签名配置。")?;
+        Ok(())
+    }
+
+    #[test]
+    fn escape_closes_one_signing_layer_at_a_time() -> Result<(), String> {
+        use nsh_core::platform::Os;
+        use std::time::Duration;
+
+        for os in [Os::MacOs, Os::Windows, Os::Linux] {
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+            config.environment.os = os;
+            config.viewport = Size::new(px(1100.), px(720.));
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("项目结构")?;
+            app.press("项目结构")?;
+            app.press("签名配置")?;
+            app.press("添加签名配置")?;
+            app.type_text("id:signing.name", "unsaved")?;
+            app.press("org.example.app")?;
+            app.wait_for("org.example.staging")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("org.example.staging", Duration::from_secs(1))?;
+            app.press("id:confirm-signing-config")?;
+            app.wait_for("unsaved")?;
+
+            app.press("添加签名配置")?;
+            assert!(app.screen().accessibility(Some("移除签名配置"))?.is_none());
+            assert!(
+                app.screen()
+                    .accessibility(Some("id:confirm-signing-config"))?
+                    .is_some()
+            );
+            app.press("org.example.app")?;
+            app.press("org.example.staging")?;
+            app.wait_for("staging-product")?;
+            app.type_text("id:signing.name", "discard")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:signing.name", Duration::from_secs(1))?;
+            app.wait_for("unsaved")?;
+            assert!(app.screen().accessibility(Some("移除签名配置"))?.is_some());
+            assert!(!app.shows("staging-product"));
+
+            app.press("添加签名配置")?;
+            app.wait_for("org.example.app")?;
+            app.type_text("id:signing.name", "unsaved")?;
+            app.press("id:confirm-signing-config")?;
+            app.wait_for("请输入未使用的签名配置名称。")?;
+            app.press_at(
+                "id:signing.backdrop",
+                nsh_core::geometry::point(px(12.), px(12.)),
+            )?;
+            app.wait_for_gone("id:signing.name", Duration::from_secs(1))?;
+            app.wait_for("unsaved")?;
+            assert!(!app.shows("请输入未使用的签名配置名称。"));
+            assert_eq!(app.window_ids()?, ["main", "project-structure"]);
+            app.press_key("escape")?;
+            assert_eq!(app.window_ids()?, ["main"]);
+        }
         Ok(())
     }
 

@@ -44,10 +44,7 @@ pub(crate) fn show_workspace() {
     }
 }
 pub(crate) fn start() {
-    state().update(|s| {
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Problems;
-    });
+    state().update(|s| s.open_tool(BottomTab::Problems));
     report().update(|s| s.workspace = true);
     scan();
 }
@@ -91,13 +88,13 @@ fn scan() {
                 rows.extend(
                     services
                         .lsp
-                        .lint_workspace(&root)
+                        .lint_workspace_with_progress(&root, &ticket)
                         .map_err(|e| e.to_string())?,
                 );
                 if saved && root == primary && !ticket.cancelled() {
                     unused = services
                         .project
-                        .unused_resources(&root)
+                        .unused_resources_with_progress(&root, &ticket)
                         .map_err(|e| e.to_string())?;
                     rows.extend(unused.iter().map(|r| finding(r, &label)));
                 }
@@ -281,10 +278,7 @@ pub(crate) fn prepare_cleanup(selected: Vec<UnusedResource>) {
     if selected.is_empty() {
         return;
     }
-    state().update(|s| {
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Problems;
-    });
+    state().update(|s| s.open_tool(BottomTab::Problems));
     report().update(|s| {
         if !s.cleaning {
             s.pending = selected
@@ -568,11 +562,11 @@ mod tests {
                 state().with(|s| format!("Active {}", s.active_file_index.unwrap()))
             }))
             .child(when(
-                || store::active_bottom_tab() != BottomTab::CodeLinter,
+                || !BottomTab::CodeLinter.visible(),
                 crate::panels::problems_panel,
             ))
             .child(when(
-                || store::active_bottom_tab() == BottomTab::CodeLinter,
+                || BottomTab::CodeLinter.visible(),
                 crate::panels::problems::linter::panel,
             ))
     }

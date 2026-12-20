@@ -756,3 +756,58 @@ fn lint_scope_includes_resource_elements_without_unrelated_json() {
 }
 
 mod workflows;
+
+#[test]
+fn cancelled_transfer_does_not_leak_into_the_next_git_call() {
+    let repo = Repo::new("cancelled-transfer");
+    let task = open_deveco_core::TaskContext::default();
+    task.cancel();
+    let options = crate::git::Options {
+        task: Some(task),
+        ..Default::default()
+    };
+    let git = Repository(&repo.0);
+    let result = crate::git::scoped(options, || git.transfer(&["--version"]));
+    assert!(matches!(result,Err(CoreError::ProcessFailed(reason)) if reason.contains("cancelled")));
+    assert!(git.transfer(&["--version"]).is_ok());
+}
+
+#[test]
+#[cfg(unix)]
+fn stopping_a_transfer_interrupts_the_running_git_process() {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let binary = root.path().join("test-git");
+    std::fs::write(&binary, "#!/bin/sh\n: > started\nexec sleep 8\n").unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let task = open_deveco_core::TaskContext::default();
+    let options = crate::git::Options {
+        binary: binary.display().to_string(),
+        task: Some(task.clone()),
+        ..Default::default()
+    };
+    let path = root.path().to_path_buf();
+    let (tx, rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let result = crate::git::scoped(options, || Repository(&path).transfer(&["fetch"]));
+        tx.send(result).unwrap();
+    });
+    let start = Instant::now();
+    while !root.path().join("started").exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "Git transfer did not start"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    task.cancel();
+    let result = rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("running Git was not interrupted");
+    worker.join().unwrap();
+    assert!(matches!(result,Err(CoreError::ProcessFailed(reason)) if reason.contains("cancelled")));
+}

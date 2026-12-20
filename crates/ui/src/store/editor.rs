@@ -12,24 +12,6 @@ pub fn tab_file_path(idx: usize) -> Option<PathBuf> {
     state().with(|s| s.files.get(idx).map(|f| f.full_path.clone()))
 }
 
-pub fn breadcrumb_segments() -> Vec<(SharedString, bool)> {
-    state().with(|s| {
-        let mut out: Vec<(SharedString, bool)> = vec![(s.project.name.clone().into(), false)];
-        if let Some(rel) = s
-            .active_file_index
-            .and_then(|idx| s.files.get(idx))
-            .map(|f| f.path.as_str())
-        {
-            let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
-            let last = parts.len().saturating_sub(1);
-            for (i, part) in parts.into_iter().enumerate() {
-                out.push((part.to_owned().into(), i == last));
-            }
-        }
-        out
-    })
-}
-
 pub fn open_tabs() -> Vec<usize> {
     state().with(|s| {
         s.open_tabs
@@ -68,7 +50,7 @@ pub fn is_tab_pinned(idx: usize) -> bool {
 
 pub fn can_close_other_tabs(idx: usize) -> bool {
     state().with(|s| {
-        s.open_tabs
+        s.group_tabs(s.groups.split_focused)
             .iter()
             .any(|&other| other != idx && s.files.get(other).is_some_and(|f| !f.pinned))
     })
@@ -76,7 +58,7 @@ pub fn can_close_other_tabs(idx: usize) -> bool {
 
 pub fn can_close_all_tabs() -> bool {
     state().with(|s| {
-        s.open_tabs
+        s.group_tabs(s.groups.split_focused)
             .iter()
             .any(|&idx| s.files.get(idx).is_some_and(|f| !f.pinned))
     })
@@ -84,15 +66,15 @@ pub fn can_close_all_tabs() -> bool {
 
 pub fn can_close_unmodified_tabs() -> bool {
     state().with(|s| {
-        s.open_tabs
+        s.group_tabs(s.groups.split_focused)
             .iter()
             .any(|&idx| s.files.get(idx).is_some_and(|f| !f.dirty && !f.pinned))
     })
 }
 
-pub(crate) fn primary_document() -> Vec<(SharedString, u64)> {
+pub(crate) fn pane_document(split: bool) -> Vec<(SharedString, u64)> {
     state().with(|s| {
-        s.active_file_index
+        s.pane_index(split)
             .and_then(|index| s.files.get(index))
             .map(|f| (f.path.clone(), s.binding_revision))
             .into_iter()
@@ -115,12 +97,27 @@ pub fn active_file_path() -> Option<PathBuf> {
     })
 }
 
-pub(crate) fn split_media_path() -> Option<PathBuf> {
+pub(crate) fn pane_path(split: bool) -> Option<PathBuf> {
     state().with(|s| {
-        s.split_file_index
+        s.pane_index(split)
             .and_then(|i| s.files.get(i))
-            .filter(|f| open_deveco_core::MediaKind::from_path(&f.full_path).is_some())
             .map(|f| f.full_path.clone())
+    })
+}
+pub(crate) fn pane_content(split: bool) -> SharedString {
+    state().with(|s| {
+        s.pane_index(split)
+            .and_then(|i| s.files.get(i))
+            .and_then(|f| f.content.clone())
+            .unwrap_or_default()
+    })
+}
+pub(crate) fn pane_language(split: bool) -> SharedString {
+    state().with(|s| {
+        s.pane_index(split)
+            .and_then(|i| s.files.get(i))
+            .map(|file| editor_language(s, file))
+            .unwrap_or_else(|| "plaintext".into())
     })
 }
 
@@ -206,52 +203,8 @@ pub fn refresh_plugin_languages() {
     super::lsp::update_plugin_inventory();
 }
 
-pub fn active_editor_language() -> SharedString {
-    state().with(|s| {
-        s.active_file_index
-            .and_then(|idx| s.files.get(idx))
-            .map(|file| editor_language(s, file))
-            .unwrap_or_else(|| "plaintext".into())
-    })
-}
-
 pub fn split_mode() -> Option<SplitDirection> {
     state().with(|s| s.split_mode)
-}
-
-pub fn split_file_title() -> SharedString {
-    state().with(|s| {
-        s.split_file_index
-            .and_then(|idx| s.files.get(idx))
-            .map(|file| file.display_name.clone())
-            .unwrap_or_else(|| "Split".into())
-    })
-}
-
-pub fn is_split_file_dirty() -> bool {
-    state().with(|s| {
-        s.split_file_index
-            .and_then(|idx| s.files.get(idx))
-            .is_some_and(|file| file.dirty)
-    })
-}
-
-pub fn split_content() -> SharedString {
-    state().with(|s| {
-        s.split_file_index
-            .and_then(|idx| s.files.get(idx))
-            .and_then(|f| f.content.clone())
-            .unwrap_or_default()
-    })
-}
-
-pub fn split_editor_language() -> SharedString {
-    state().with(|s| {
-        s.split_file_index
-            .and_then(|idx| s.files.get(idx))
-            .map(|file| editor_language(s, file))
-            .unwrap_or_else(|| "plaintext".into())
-    })
 }
 
 pub fn rename_target() -> Option<usize> {
@@ -363,22 +316,6 @@ pub(crate) fn compact_workspace(compact: bool) {
 }
 
 impl IdeState {
-    pub(super) fn open_left(&mut self) {
-        if let Some(pane) = &mut self.compact_pane {
-            *pane = CompactPane::Left;
-        } else {
-            self.show_left_sidebar = true;
-        }
-    }
-
-    pub(super) fn open_right(&mut self) {
-        if let Some(pane) = &mut self.compact_pane {
-            *pane = CompactPane::Right;
-        } else {
-            self.show_right_panel = true;
-        }
-    }
-
     fn dismiss_side(&mut self) -> bool {
         if let Some(pane) = &mut self.compact_pane {
             *pane = CompactPane::Editor;
@@ -389,101 +326,12 @@ impl IdeState {
     }
 }
 
-pub fn show_left_sidebar() -> bool {
-    state().with(|s| {
-        s.compact_pane
-            .map_or(s.show_left_sidebar, |p| p == CompactPane::Left)
-    })
-}
-
-pub fn show_right_panel() -> bool {
-    state().with(|s| {
-        s.compact_pane
-            .map_or(s.show_right_panel, |p| p == CompactPane::Right)
-    })
-}
-
-pub fn show_bottom_panel() -> bool {
-    state().with(|s| s.show_bottom_panel)
-}
-
-pub fn active_left_tab() -> LeftToolTab {
-    state().with(|s| s.active_left_tab)
-}
-
-pub fn active_bottom_tab() -> BottomTab {
-    state().with(|s| s.active_bottom_tab)
-}
-
-pub fn active_right_tab() -> RightPanelTab {
-    state().with(|s| s.active_right_tab)
-}
-
-pub fn toggle_left_sidebar() {
-    select_left_stripe_tab(active_left_tab());
-}
-
-pub fn toggle_right_panel() {
-    select_right_stripe_tab(active_right_tab());
-}
-
-pub fn toggle_bottom_panel() {
-    state().update(|s| {
-        s.show_bottom_panel = !s.show_bottom_panel;
-        s.maximized_bottom_tab = None;
-    });
-}
-
-pub(crate) fn bottom_panel_maximized() -> bool {
-    state().with(|s| s.show_bottom_panel && s.maximized_bottom_tab == Some(s.active_bottom_tab))
-}
-
-pub(crate) fn toggle_bottom_maximize() {
-    state().update(|s| {
-        s.maximized_bottom_tab =
-            (s.maximized_bottom_tab != Some(s.active_bottom_tab)).then_some(s.active_bottom_tab);
-    });
-}
-
-pub fn select_left_stripe_tab(tab: LeftToolTab) {
-    let closing = show_left_sidebar() && active_left_tab() == tab;
-    state().update(|s| {
-        if closing {
-            if !s.dismiss_side() {
-                s.show_left_sidebar = false;
-            }
-        } else {
-            s.active_left_tab = tab;
-            s.open_left();
-        }
-    });
-}
-
-pub fn select_right_stripe_tab(tab: RightPanelTab) {
-    if tab == RightPanelTab::Inspector {
-        select_bottom_stripe_tab(BottomTab::Inspector);
-        return;
-    }
-    let closing = show_right_panel() && active_right_tab() == tab;
-    state().update(|s| {
-        if closing {
-            if !s.dismiss_side() {
-                s.show_right_panel = false;
-            }
-        } else {
-            s.active_right_tab = tab;
-            s.open_right();
-        }
-    });
-}
-
-pub fn select_bottom_stripe_tab(tab: BottomTab) {
-    state().update(|s| {
-        s.show_bottom_panel = !s.show_bottom_panel || s.active_bottom_tab != tab;
-        s.active_bottom_tab = tab;
-        s.maximized_bottom_tab = None;
-    });
-}
+pub use super::dock::{
+    active_bottom_tab, active_left_tab, active_right_tab, select_bottom_stripe_tab,
+    select_left_stripe_tab, select_right_stripe_tab, show_bottom_panel, show_left_sidebar,
+    show_right_panel, toggle_bottom_panel, toggle_left_sidebar, toggle_right_panel,
+};
+pub(crate) use super::dock::{bottom_panel_maximized, toggle_bottom_maximize};
 
 pub(crate) fn lite_companion() -> Option<usize> {
     state().with(|s| {
@@ -538,9 +386,7 @@ pub(super) fn select(index: usize, record: bool) {
                 return;
             };
             if analysis::is_package(&entry.full_path) {
-                if !s.open_tabs.contains(&index) {
-                    s.open_tabs.push(index);
-                }
+                s.join_group(index, s.groups.split_focused);
                 s.active_file_index = Some(index);
                 s.outline.clear();
                 s.folding_ranges.clear();
@@ -583,9 +429,7 @@ pub(super) fn select(index: usize, record: bool) {
             )
         };
 
-        if !s.open_tabs.contains(&index) {
-            s.open_tabs.push(index);
-        }
+        s.join_group(index, s.groups.split_focused);
         if s.active_file_index != Some(index) {
             if let Some(old) = s.active_file_index.and_then(|i| s.files.get(i)) {
                 s.navigation.visit_tab(&old.full_path);
@@ -618,23 +462,18 @@ pub(super) fn select(index: usize, record: bool) {
 }
 
 fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous: Option<usize>) {
-    if let Some(active) = s.active_file_index
-        && !s.open_tabs.contains(&active)
-    {
-        s.active_file_index = if s.open_tabs.is_empty() {
-            None
-        } else {
-            let pos = preferred_pos.unwrap_or(0).min(s.open_tabs.len() - 1);
-            Some(s.open_tabs[pos])
-        };
-    }
-    if let Some(split_idx) = s.split_file_index
-        && !s.open_tabs.contains(&split_idx)
-    {
-        s.split_file_index = s.active_file_index;
-        if s.split_file_index.is_none() {
-            s.split_mode = None;
-        }
+    let tabs = s.group_tabs(s.groups.split_focused);
+    if tabs.is_empty() {
+        // The surviving view can show the same file at a different caret.
+        // Restore its cursor before discarding the secondary group state.
+        s.change_group(!s.groups.split_focused);
+        s.active_file_index = s
+            .active_file_index
+            .filter(|i| s.open_tabs.contains(i))
+            .or_else(|| s.open_tabs.first().copied());
+        s.unsplit();
+    } else if !s.active_file_index.is_some_and(|i| tabs.contains(&i)) {
+        s.active_file_index = Some(tabs[preferred_pos.unwrap_or(0).min(tabs.len() - 1)]);
     }
     if previous != s.active_file_index {
         super::project::reveal_active_ancestors(s);
@@ -650,30 +489,71 @@ fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous:
     }
 }
 
+// Only the final view releases the shared buffer and its LSP/undo state.
+fn remove_tab(s: &mut IdeState, index: usize, split: bool, record: bool) {
+    if record && let Some(file) = s.files.get(index) {
+        s.groups.closed.push(file.full_path.clone());
+    }
+    if s.groups.preview[split as usize] == Some(index) {
+        s.groups.preview[split as usize] = None;
+    }
+    if split {
+        s.groups.secondary.retain(|&i| i != index);
+        if !s.groups.secondary_only.remove(&index) {
+            return;
+        }
+    } else if s.groups.secondary.contains(&index) {
+        s.groups.secondary_only.insert(index);
+        return;
+    }
+    s.open_tabs.retain(|&i| i != index);
+    let Some(file) = s.files.get_mut(index) else {
+        return;
+    };
+    s.groups.presentation.remove(&file.full_path);
+    file.pinned = false;
+    if s.plugin_undo
+        .as_ref()
+        .is_some_and(|undo| undo.contains(&file.full_path))
+    {
+        s.plugin_undo = None;
+    }
+    s.workspace_symbol_results
+        .retain(|symbol| symbol.file != file.full_path);
+    if let Err(err) = app_services().lsp.close_document(&file.full_path) {
+        log::warn!("LSP close: {err}");
+    }
+}
+
 pub fn close_tab(index: usize) {
+    close_one(index, true)
+}
+pub(super) fn discard_preview(index: usize) {
+    close_one(index, false)
+}
+fn close_one(index: usize, record: bool) {
     if active_file_index() == Some(index) && !crate::editor::manifest::apply_if_open() {
         return;
     }
-    let services = app_services();
     state().update(|s| {
-        if let Some(file) = s.files.get_mut(index) {
-            file.pinned = false;
-            if s.plugin_undo
-                .as_ref()
-                .is_some_and(|undo| undo.contains(&file.full_path))
-            {
-                s.plugin_undo = None;
-            }
-            s.workspace_symbol_results
-                .retain(|symbol| symbol.file != file.full_path);
-            let _ = services.lsp.close_document(&file.full_path);
-        }
-        if let Some(pos) = s.open_tabs.iter().position(|&t| t == index) {
-            s.open_tabs.remove(pos);
-            let previous = s.active_file_index;
-            reconcile_open_tabs(s, Some(pos), previous);
-        }
+        let split = s.groups.split_focused;
+        let Some(pos) = s.group_tabs(split).iter().position(|&i| i == index) else {
+            return;
+        };
+        let previous = s.active_file_index;
+        remove_tab(s, index, split, record);
+        reconcile_open_tabs(s, Some(pos), previous);
     });
+    if record && active_file_index().is_some() {
+        nsh_core::element::after_render(|| {
+            let target = if split_focused() {
+                crate::plugins::EditorTarget::Split
+            } else {
+                crate::plugins::EditorTarget::Primary
+            };
+            target.focus_source();
+        });
+    }
 }
 
 pub fn close_active_tab() {
@@ -682,32 +562,89 @@ pub fn close_active_tab() {
     }
 }
 
-/// Keep LSP snapshots (including plugin symbol indexes) in sync with bulk
-/// close operations. Pinned tabs always survive a bulk close.
 fn retain_tabs(s: &mut IdeState, keep: impl Fn(usize, &FileEntry) -> bool) -> usize {
-    let services = app_services();
-    let before = s.open_tabs.len();
-    s.open_tabs.retain(|&idx| {
-        let Some(file) = s.files.get(idx) else {
-            return false;
-        };
-        if file.pinned || keep(idx, file) {
-            return true;
-        }
-        if s.plugin_undo
-            .as_ref()
-            .is_some_and(|undo| undo.contains(&file.full_path))
+    let split = s.groups.split_focused;
+    let mut closed = 0;
+    for i in s.group_tabs(split) {
+        if s.files
+            .get(i)
+            .is_some_and(|file| file.pinned || keep(i, file))
         {
-            s.plugin_undo = None;
+            continue;
         }
-        s.workspace_symbol_results
-            .retain(|symbol| symbol.file != file.full_path);
-        if let Err(err) = services.lsp.close_document(&file.full_path) {
-            log::warn!("LSP close: {err}");
-        }
-        false
+        remove_tab(s, i, split, true);
+        closed += 1;
+    }
+    closed
+}
+
+pub(crate) fn close_side_tabs(index: usize, left: bool) {
+    state().update(|s| {
+        let tabs = s.group_tabs(s.groups.split_focused);
+        let Some(pos) = tabs.iter().position(|&i| i == index) else {
+            return;
+        };
+        let closing = if left { &tabs[..pos] } else { &tabs[pos + 1..] };
+        let previous = s.active_file_index;
+        retain_tabs(s, |i, _| !closing.contains(&i));
+        reconcile_open_tabs(s, None, previous);
     });
-    before - s.open_tabs.len()
+}
+
+pub(crate) fn copy_path_line(index: usize) {
+    if let Some(path) = tab_file_path(index) {
+        let line = if active_file_index() == Some(index) {
+            editor_cursor_pos().0.max(1)
+        } else {
+            1
+        };
+        copy_text_to_clipboard("path:line", format!("{}:{line}", path.display()));
+    }
+}
+
+pub(crate) fn move_tab(index: usize, from: bool, to: bool, before: Option<usize>) {
+    if !group_tabs(from).contains(&index)
+        || (to && split_mode().is_none())
+        || (from == to && before == Some(index))
+    {
+        return;
+    }
+    state().update(|s| {
+        s.promote(index);
+        if from != to {
+            let before_move = s.group_tabs(from);
+            let pos = before_move
+                .iter()
+                .position(|&i| i == index)
+                .unwrap_or_default();
+            s.join_group(index, to);
+            remove_tab(s, index, from, false);
+            let left = s.group_tabs(from);
+            if left.is_empty() {
+                s.unsplit();
+            } else if s.pane_index(from) == Some(index) {
+                let next = Some(left[pos.min(left.len() - 1)]);
+                if s.groups.split_focused == from {
+                    s.active_file_index = next;
+                } else {
+                    s.split_file_index = next;
+                }
+            }
+        }
+        let order = if to && s.split_mode.is_some() {
+            &mut s.groups.secondary
+        } else {
+            &mut s.open_tabs
+        };
+        order.retain(|&i| i != index);
+        let dest = before
+            .and_then(|b| order.iter().position(|&i| i == b))
+            .unwrap_or(order.len());
+        order.insert(dest, index);
+        order.sort_by_key(|&i| !s.files[i].pinned);
+    });
+    focus_group(to);
+    crate::editor::activate_file(index);
 }
 
 pub fn close_other_tabs(keep_index: usize) {
@@ -763,6 +700,8 @@ pub fn toggle_pin_tab(index: usize) {
         }
         pinned_tabs.extend(regular_tabs);
         s.open_tabs = pinned_tabs;
+        s.promote(index);
+        s.groups.secondary.sort_by_key(|&i| !s.files[i].pinned);
 
         s.status_message = StatusText::Custom(
             if now_pinned {
@@ -843,8 +782,13 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
             {
                 log::warn!("LSP split editor open: {err}");
             }
-            s.open_tabs.push(index);
         }
+        s.change_group(false);
+        if s.active_file_index.is_none() {
+            s.join_group(index, false);
+            s.active_file_index = Some(index);
+        }
+        s.join_group(index, true);
         s.split_mode = Some(dir);
         s.split_file_index = Some(index);
         let dir_key = match dir {
@@ -855,12 +799,14 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
             StatusText::Custom(format!("{}{display_name}", nsh_core::t!(dir_key)).into());
         push_log(s, format!("[editor] Split -> {rel_path}"));
     });
+    if pane_file_index(true) == Some(index) {
+        nsh_core::element::after_render(|| crate::plugins::EditorTarget::Split.focus_source());
+    }
 }
 
 pub fn close_split() {
     state().update(|s| {
-        s.split_mode = None;
-        s.split_file_index = None;
+        s.unsplit();
         s.status_message = StatusText::Key("status.split_closed");
     });
 }
@@ -920,8 +866,7 @@ pub fn open_path_in_terminal(path: &std::path::Path) {
     #[cfg(feature = "terminal")]
     terminal::open(dir);
     state().update(|s| {
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Terminal;
+        s.open_tool(BottomTab::Terminal);
     });
 }
 
@@ -970,8 +915,7 @@ pub fn open_in_terminal(index: usize) {
         #[cfg(feature = "terminal")]
         terminal::open(_dir);
         state().update(|s| {
-            s.show_bottom_panel = true;
-            s.active_bottom_tab = BottomTab::Terminal;
+            s.open_tool(BottomTab::Terminal);
         });
     }
 }
@@ -991,8 +935,7 @@ pub fn begin_rename_tab(index: usize) {
         s.rename_draft = file.display_name.to_string();
         s.rename_error = None;
         s.creating_entry = false;
-        s.open_left();
-        s.active_left_tab = LeftToolTab::Project;
+        s.open_tool(LeftToolTab::Project);
         super::project::reveal_ancestors(s, index);
     });
 }
@@ -1152,6 +1095,7 @@ pub fn update_active_content(next: SharedString) {
             file.dirty = true;
             (file.full_path.clone(), file.language, next)
         };
+        s.promote(idx);
         if s.plugin_undo
             .as_ref()
             .is_some_and(|undo| undo.contains(&full_path))
@@ -1164,47 +1108,6 @@ pub fn update_active_content(next: SharedString) {
         refresh_active_lsp_analysis(&services, s);
     });
     refresh_signature_help();
-}
-
-pub fn update_split_content(next: SharedString) {
-    let services = app_services();
-    state().update(|s| {
-        if let Some(idx) = s.split_file_index
-            && let Some(file) = s.files.get_mut(idx)
-        {
-            if open_deveco_core::MediaKind::from_path(&file.full_path).is_some() {
-                return;
-            }
-            let next = super::format::encode(&s.formats, file, next);
-            if file.content.as_ref() == Some(&next) {
-                return;
-            }
-            super::navigation::edited(
-                &mut s.navigation,
-                &file.full_path,
-                file.content.as_deref().unwrap_or(""),
-                &next,
-            );
-            if s.plugin_undo
-                .as_ref()
-                .is_some_and(|undo| undo.contains(&file.full_path))
-            {
-                s.plugin_undo = None;
-            }
-            if let Err(err) =
-                services
-                    .lsp
-                    .change_document(&file.full_path, file.language, next.as_str())
-            {
-                log::warn!("LSP split editor update: {err}");
-            }
-            file.content = Some(next);
-            file.dirty = true;
-            if s.active_file_index == Some(idx) {
-                refresh_active_lsp_analysis(&services, s);
-            }
-        }
-    });
 }
 
 pub fn save_active_file() {
@@ -1362,7 +1265,7 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
                 pinned: false,
             });
             super::navigation::remember(s);
-            s.open_tabs.push(idx);
+            s.join_group(idx, s.groups.split_focused);
             s.active_file_index = Some(idx);
             super::navigation::request(s, line, column);
             if !media {
@@ -1377,20 +1280,7 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
 
 /// 返回当前激活文件对应的诊断信息（供编辑器内联波浪线高亮）。
 pub fn active_file_diagnostics() -> Vec<Diagnostic> {
-    state().with(|s| {
-        let Some(idx) = s.active_file_index else {
-            return Vec::new();
-        };
-        let Some(file) = s.files.get(idx) else {
-            return Vec::new();
-        };
-        s.native_diagnostics
-            .iter()
-            .chain(&s.diagnostics)
-            .filter(|d| d.file == file.full_path || d.file.ends_with(file.path.as_str()))
-            .cloned()
-            .collect()
-    })
+    pane_diagnostics(split_focused())
 }
 
 /// 读取并消费待跳转的光标行列位置（0-based）。
@@ -1520,6 +1410,25 @@ pub fn close_local_history_modal() {
 #[cfg(test)]
 mod tab_tests {
     use super::*;
+
+    #[test]
+    fn closing_the_last_split_tab_restores_the_remaining_caret() {
+        let mut s = IdeState::default();
+        s.open_tabs.push(0);
+        s.active_file_index = Some(0);
+        s.join_group(0, true);
+        s.split_file_index = Some(0);
+        s.split_mode = Some(SplitDirection::Right);
+        (s.cursor_line, s.cursor_column) = (4, 14);
+        s.change_group(true);
+        (s.cursor_line, s.cursor_column) = (9, 1);
+        remove_tab(&mut s, 0, true, true);
+        reconcile_open_tabs(&mut s, Some(0), Some(0));
+        assert_eq!(s.split_mode, None);
+        assert_eq!(s.active_file_index, Some(0));
+        assert_eq!((s.cursor_line, s.cursor_column), (4, 14));
+        assert_eq!((s.editor_cursor_line, s.editor_cursor_col), (5, 15));
+    }
 
     #[test]
     fn closing_unmodified_tabs_retires_only_their_symbols() {

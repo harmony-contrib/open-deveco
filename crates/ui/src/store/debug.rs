@@ -95,8 +95,7 @@ fn attach(cfg: DebugSessionConfig, target: Option<(String, DeviceProcessInfo)>) 
         s.debug_console_logs.clear();
         s.last_paused_location = None;
         s.reload = None;
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Debug;
+        s.open_tool(BottomTab::Debug);
         s.status_message = StatusText::Key("status.debug_progress");
     });
     let stale = nsh_core::t!("attach.stale");
@@ -561,8 +560,11 @@ pub fn all_breakpoints() -> Vec<SourceBreakpoint> {
 }
 
 pub(crate) fn active_points() -> Vec<SourceBreakpoint> {
+    pane_points(super::split_focused())
+}
+pub(crate) fn pane_points(split: bool) -> Vec<SourceBreakpoint> {
     state().with(|s| {
-        let Some(idx) = s.active_file_index else {
+        let Some(idx) = s.pane_index(split) else {
             return Vec::new();
         };
         let Some(file) = s.files.get(idx) else {
@@ -576,13 +578,13 @@ pub(crate) fn active_points() -> Vec<SourceBreakpoint> {
     })
 }
 
-pub fn active_debug_paused_line() -> Option<u32> {
+pub(crate) fn pane_debug_paused_line(split: bool) -> Option<u32> {
     state().with(|s| {
         let snap = s.debug_snapshot.as_ref()?;
         if !matches!(snap.status, DebugSessionStatus::Paused { .. }) {
             return None;
         }
-        let idx = s.active_file_index?;
+        let idx = s.pane_index(split)?;
         let file = s.files.get(idx)?;
         let selected = snap
             .selected_frame_id
@@ -963,18 +965,17 @@ pub(crate) fn compute_inline_debug_values(
     out
 }
 
-pub(crate) fn active_inline_debug_values() -> Vec<InlineDebugValue> {
+pub(crate) fn active_inline_debug_values(split: bool) -> Vec<InlineDebugValue> {
     let enabled = state().with(|s| s.preferences.inline_debug_values);
     if !enabled {
         return Vec::new();
     }
-    let paused = active_debug_paused_line();
+    let paused = pane_debug_paused_line(split);
     let Some(paused_line) = paused else {
         return Vec::new();
     };
     let (source, vars, display) = state().with(|s| {
-        let source = s
-            .active_file_index
+        let source = pane_file_index(split)
             .and_then(|i| s.files.get(i))
             .and_then(|f| f.content.as_deref().map(str::to_owned))
             .unwrap_or_default();
@@ -1110,7 +1111,7 @@ pub(crate) fn smart_step() {
     if !can_resume() {
         return;
     }
-    if !show_bottom_panel() || active_bottom_tab() != BottomTab::Debug {
+    if !BottomTab::Debug.visible() {
         select_bottom_stripe_tab(BottomTab::Debug);
     }
     inspect(DebugCommand::StepTargets);

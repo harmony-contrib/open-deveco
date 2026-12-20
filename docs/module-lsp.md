@@ -197,6 +197,9 @@ providers = ["completion", "hover"]
 
 ### 光标高亮、引用计数与导入整理
 
+- [语法选区](../crates/lsp/src/selection.rs)根据当前文本和 UTF-16 光标位置返回由内到外的选区。ArkTS、TypeScript、C++、CSS 和 HML 使用本地语法树，JSON5 使用对象与属性的范围。缺少语法支持时，编辑器沿用自身的选区操作。
+- `CodeLens::display_line` 指定引用计数的显示行，`range` 仍指向声明。这样带装饰器的声明可以在首个装饰器上方显示引用计数，跳转时仍定位到符号。
+
 - `documentHighlight` 返回文本、读和写三类范围。`linkedEditingRange` 仅在语言服务声明支持时启用，范围采用 UTF-16，修改前校验各段内容、边界和服务端提供的单词模式。移动光标会取消失效的请求。
 - `codeLens` 和 `codeLens/resolve` 提供声明上方的提示。宿主识别引用和实现计数，其他提示只显示文本，不运行服务端指定的命令。没有对应服务时，脚本使用 OXC 的作用域和语义绑定计算文件内引用，区分词法遮蔽和不同组件的同名成员。点击本地计数会列出产生对应计数的实际位置。外部服务的引用计数请求排除声明，实现计数通过 `textDocument/implementation` 定位。
 - 优化导入只请求 `source.organizeImports`。客户端校验当前文档的 URI、可选版本号和编辑范围，拒绝跨文件操作。ArkTS、TypeScript、JavaScript 的本地实现保留副作用导入和注释边界，整理兼容的相邻声明。C/C++ 依赖 clangd 提供相应的代码操作。

@@ -31,7 +31,7 @@ pub fn set_workspace_factory(make: impl Fn() -> AppServices + Send + Sync + 'sta
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 struct WorkspaceId(u64);
 
-struct Scope {
+pub(crate) struct Scope {
     id: WorkspaceId,
     owner: Owner,
     signals: RefCell<HashMap<TypeId, Box<dyn Any>>>,
@@ -50,7 +50,7 @@ pub(crate) fn test_scope() {
     }));
 }
 
-fn scope() -> Option<Rc<Scope>> {
+pub(crate) fn scope() -> Option<Rc<Scope>> {
     use_context::<Rc<Scope>>()
 }
 
@@ -268,6 +268,21 @@ pub(crate) fn edit_settings(change: impl FnOnce(&mut WelcomeSettings)) -> bool {
 }
 
 pub(crate) fn request(folders: Vec<PathBuf>) {
+    // A picker or wizard may disappear during this action. Keep all reads,
+    // the opening-policy prompt and the resulting services on its host.
+    let host = scope().map(|s| s.owner).or_else(|| {
+        // Application-level commands have no project context.
+        let focused = global::<Focused>().get_untracked().0;
+        global::<Mounted>().with_untracked(|m| m.0.get(&focused).map(|(owner, _)| *owner))
+    });
+    match host {
+        Some(owner) if owner.is_live() => owner.run(|| request_here(folders)),
+        Some(_) => {} // The originating project closed while the picker was open.
+        None => request_here(folders),
+    }
+}
+
+fn request_here(folders: Vec<PathBuf>) {
     let Some((first, rest)) = folders.split_first() else {
         return;
     };
@@ -290,8 +305,7 @@ pub(crate) fn request(folders: Vec<PathBuf>) {
         return;
     }
     if store::current_screen() == AppScreen::Welcome || scope().is_none() {
-        let owner = scope().map_or_else(Owner::current, |s| s.owner);
-        owner.run(|| store::open_here(folders));
+        store::open_here(folders);
         return;
     }
     local::<Pending>().set(Pending {
@@ -464,6 +478,42 @@ mod tests {
         config.environment.os = nsh_core::platform::Os::MacOs;
         let mut app = Headless::start(config).unwrap();
         app.wait_for("id:project-node:1")?;
+        assert_eq!(app.window_ids()?.len(), 2);
+        Ok(())
+    }
+
+    #[component]
+    fn GlobalOpen() -> impl IntoElement {
+        new_window(Vec::new());
+        let done = signal(false);
+        effect(move || {
+            if global::<Mounted>().with(|m| m.0.len()) == 2 && !done.get_untracked() {
+                done.set(true);
+                untracked(|| {
+                    // A native application command can originate outside both window trees.
+                    assert!(scope().is_none());
+                    global::<Focused>().set(Focused(WorkspaceId(1)));
+                    request(vec!["focused".into()]);
+                    visit(|id, _| {
+                        if id.0 == 1 {
+                            assert_eq!(store::current_project_root(), PathBuf::from("focused"));
+                        } else {
+                            assert_eq!(store::current_screen(), AppScreen::Welcome);
+                        }
+                    });
+                });
+            }
+        });
+        desktop()
+    }
+
+    #[test]
+    fn unscoped_open_targets_only_the_focused_project() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<GlobalOpen>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:workspace-toolbar")?;
+        app.wait_for("id:welcome.new_project")?;
         assert_eq!(app.window_ids()?.len(), 2);
         Ok(())
     }

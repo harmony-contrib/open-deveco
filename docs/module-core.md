@@ -58,7 +58,7 @@
 [工作台模型](../crates/core/src/workbench.rs) 与 `ProjectService` 一起从 `open_deveco_core` 导出。
 
 - `load_keymap()` 和 `save_keymap(&KeymapSettings)` 管理全局预设 `DevEco`、`VsCode` 和分预设的命令 ID 映射。缺少覆盖项时使用预设绑定，空字符串表示移除快捷键。
-- `load_workspace_session(root)` 和 `save_workspace_session(root, &WorkspaceSession)` 记录有序标签、固定状态、活动文件、从 1 开始的行列、分屏目标及比例，以及三个工具区的显示状态、选中标签和逻辑点尺寸。
+- `load_workspace_session(root)` 和 `save_workspace_session(root, &WorkspaceSession)` 记录有序标签、固定状态、活动文件、从 1 开始的行列、分屏目标及比例，以及工具窗口布局。`WorkspaceSession::dock` 使用稳定的工具标识，记录六个停靠位置、独立窗口模式、固定项、可见工具、逻辑点尺寸和分隔比例。旧会话缺少该字段时，界面按原有的左侧、右侧和底部面板信息恢复。
 - `IdePreferences::pinned_stripe_tools`（`Option<BTreeSet<String>>`，`#[serde(default)]`）记录用户自定义固定的工具条入口键；为 `None` 时沿用左侧和底部工具栏的精简默认固定布局。
 - `ProjectService` 的默认读取方法返回默认键位和空缺的会话，未实现的保存方法返回 `CoreError::NotImplemented`。
 
@@ -254,7 +254,16 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 工程服务通过 `Obfuscation` 传递模块的混淆编辑快照，通过 `ReleasePlan` 描述一个产品的模块与目标。构建服务的 `release` 接收计划列表和工具链，返回包含归档目录、模块和权限的 `ReleaseArchive` 列表。密钥和口令不进入发布计划或归档结果。
 
+## 可取消的后台任务
+
+[TaskContext](../crates/core/src/task.rs)在一次操作的调用方和后台线程之间共享进度与取消状态。独立任务创建各自的上下文，分阶段操作复用同一个上下文。服务在处理下一个文件或轮询外部进程前检查取消信号。总量未知时无需预测进度。Git 传输在进入本地收尾阶段前调用 `begin_finalization`，避免中断已经开始的合并。
+
+语言服务与工程服务的 `*_with_progress` 方法为现有实现保留默认行为。支持增量反馈的实现通过 `report` 更新进度并响应取消请求。
+
 ## 源码重构与导航
+
+`LspService::breadcrumbs` 根据编辑器的文本快照提供带 UTF-16 范围的 `BreadcrumbSymbol`。由编辑器按光标位置筛选所属符号。导航栏位置和是否显示成员分别保存在 `IdePreferences::breadcrumbs` 和 `breadcrumb_members`。
+
 
 [`source`](../crates/core/src/source.rs) 定义 `ArkAction`、`SourcePlan` 和 `SymbolSite`。语言服务生成计划时保留每个文档的原文和目标文本，`before = None` 表示只能新建文件。移动计划使用移动前的路径，`workspace_edit()` 返回文本替换，路径变化在 `rename` 字段单独表示。含 `ResourceEdit` 的计划需先交给 `ProjectService::prepare_resource` 补全，再展示预览。
 

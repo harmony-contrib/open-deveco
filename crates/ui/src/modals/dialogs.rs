@@ -1164,6 +1164,7 @@ mod tests {
     #[derive(Default)]
     struct MockProjectState {
         created: Vec<NewProjectConfig>,
+        recent: Vec<RecentProjectRecord>,
         cloned: Vec<(String, PathBuf)>,
         clone_error: Option<String>,
         history_entries: Vec<LocalHistoryEntry>,
@@ -1203,9 +1204,15 @@ mod tests {
             })
         }
         fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
-            Ok(Vec::new())
+            Ok(self.0.lock().unwrap().recent.clone())
         }
-        fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+        fn save_recent_project(&self, project: &ProjectInfo) -> CoreResult<()> {
+            self.0.lock().unwrap().recent.push(RecentProjectRecord {
+                name: project.name.clone(),
+                root: project.root.clone(),
+                bundle_name: project.bundle_name.clone(),
+                last_opened_ms: 1,
+            });
             Ok(())
         }
         fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
@@ -1572,6 +1579,55 @@ mod tests {
         );
         assert_eq!(format_byte_size(512), "512 B");
         assert_eq!(format_byte_size(2048), "2.0 KB");
+    }
+
+    #[test]
+    fn desktop_wizard_opens_the_project_in_the_welcome_window() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let state = Arc::new(Mutex::new(MockProjectState::default()));
+        let _restore = install_mock_services(state.clone());
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("open_deveco_wizard_{uniq}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(Points(1150.), Points(800.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:welcome.new_project")?;
+        app.press("id:welcome.new_project")?;
+        app.wait_for("id:wizard-next")?;
+        assert_eq!(app.window_ids()?, ["main", "open-deveco-new-project"]);
+        assert!(
+            app.screen()
+                .accessibility(Some("id:welcome.new_project"))?
+                .is_none()
+        );
+        app.press("id:wizard-next")?;
+        app.on_pick_paths(vec![dir.clone()])?;
+        app.press("浏览…")?;
+        app.press("完成")?;
+        app.wait_for("id:workspace-toolbar")?;
+        assert_eq!(app.window_ids()?, ["main"]);
+        assert_eq!(state.lock().unwrap().created.len(), 1);
+        app.press("id:toolbar.project")?;
+        app.press("创建项目...")?;
+        app.wait_for("id:wizard-next")?;
+        app.press_key("escape")?;
+        app.wait_for("id:workspace-toolbar")?;
+        assert_eq!(app.window_ids()?, ["main"]);
+        app.press("id:toolbar.project")?;
+        app.press("返回欢迎页")?;
+        app.wait_for("MockApp")?;
+        assert!(
+            app.screen()
+                .accessibility(Some("id:welcome.new_project"))?
+                .is_some()
+        );
+        fs::remove_dir_all(dir).unwrap();
+        Ok(())
     }
 
     #[test]

@@ -23,11 +23,7 @@ pub(crate) fn watch_inlay_hints(split: bool) {
         if !editor_pref(|p| p.inlay_hints) {
             return None;
         }
-        let i = if split {
-            split_file_index()
-        } else {
-            active_file_index()
-        }?;
+        let i = pane_file_index(split)?;
         let f = plugin_file(i)?;
         let content = f
             .content
@@ -143,10 +139,7 @@ fn query_document<T: Send + 'static>(
 
 pub fn trigger_lint() {
     super::inspection::show_current();
-    state().update(|s| {
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Problems;
-    });
+    state().update(|s| s.open_tool(BottomTab::Problems));
     let Some(file) = state().with(|s| {
         s.active_file_index
             .and_then(|idx| s.files.get(idx))
@@ -297,167 +290,42 @@ pub fn request_completions_async(
     );
 }
 
-// Hover only identifiers and dotted access. Never evaluate calls or assignments.
-pub(crate) fn hover_name(text: &str, line: u32, column: u32) -> Option<&str> {
-    let line = text.lines().nth(line as usize)?;
-    let at = line.char_indices().nth(column as usize)?.0;
-    let ident = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$');
-    if !ident(line[at..].chars().next()?) {
-        return None;
+mod hover;
+pub(crate) use hover::*;
+
+/// Command-hover follows the pointer, including over the other group.
+pub(crate) fn pane_definition(
+    split: bool,
+    line: u32,
+    column: u32,
+    jump: bool,
+    present: impl FnOnce(Option<LocationLink>) + 'static,
+) {
+    if jump || split_focused() == split {
+        lookup_definition_async(line, column, jump, present);
+        return;
     }
-    let start = line[..at]
-        .trim_end_matches(|ch| ident(ch) || ch == '.')
-        .len();
-    let end = line.len() - line[at..].trim_start_matches(ident).len();
-    let name = &line[start..end];
-    name.split('.')
-        .all(|part| part.starts_with(|ch: char| ch.is_alphabetic() || matches!(ch, '_' | '$')))
-        .then_some(name)
-}
-
-pub(crate) fn hover_name_at_cursor() -> Option<String> {
-    let (_, text) = active_file_snapshot()?;
-    let (line1, col1) = editor_cursor_pos();
-    let line0 = line1.saturating_sub(1);
-    let col0 = col1.saturating_sub(1);
-    hover_name(&text, line0, col0)
-        .or_else(|| {
-            col0.checked_sub(1)
-                .and_then(|c| hover_name(&text, line0, c))
-        })
-        .map(str::to_owned)
-}
-
-pub fn request_hover(line: u32, column: u32, diagnostics: &[String], page_x: f32, page_y: f32) {
-    let Some((path, text)) = active_file_snapshot() else {
+    let Some(file) = pane_file_index(split).and_then(plugin_file) else {
         return;
     };
-    let diagnostics: Vec<String> = diagnostics
-        .iter()
-        .map(|d| d.trim().to_owned())
-        .filter(|d| !d.is_empty())
-        .collect();
-    let context = state().with(|s| {
-        let snap = s.debug_snapshot.as_ref()?;
-        Some((
-            snap.session_id.clone(),
-            snap.selected_frame_id?,
-            snap.revision,
-        ))
-    });
-    let debug = context.clone();
-    request(
-        Query::Hover,
-        app_services(),
-        &path,
-        &text,
-        move |services, path, text, _| {
-            let debug_var = debug.and_then(|(id, frame, _)| {
-                let expr = hover_name(text, line, column)?;
-                services.dap.hover_variable(&id, frame, expr).ok()
-            });
-            let info = services
-                .lsp
-                .hover(path, text, TextPosition { line, column })
-                .ok()
-                .flatten();
-            Ok((debug_var, info))
+    let Some(content) = file.content else {
+        return;
+    };
+    let path = file.full_path;
+    let revision = content.clone();
+    let expected = path.clone();
+    let lsp = app_services().lsp.clone();
+    Query::DefinitionHover.schedule(
+        move |_, _| {
+            lsp.goto_definition(&path, &content, TextPosition { line, column })
+                .map_err(|e| e.to_string())
         },
         move |result| {
-            let Ok((debug_var, info)) = result else {
-                return;
-            };
-            let mut parts = diagnostics;
-            let mut active_debug_var = None;
-            if let Some((id, _, revision)) = context
-                && let Some(var) = debug_var
-                && state().with_untracked(|s| {
-                    s.debug_snapshot
-                        .as_ref()
-                        .is_some_and(|snap| snap.session_id == id && snap.revision == revision)
-                })
-            {
-                parts.insert(0, format!("{} = {}", var.name, var.value));
-                active_debug_var = Some((var, revision));
+            if pane_path(split).as_ref() == Some(&expected) && pane_content(split) == revision {
+                present(result.ok().flatten());
             }
-            if let Some(hover) = &info {
-                let hover_text = hover.contents.trim();
-                if !hover_text.is_empty() && !parts.iter().any(|p| p == hover_text) {
-                    parts.push(hover_text.to_owned());
-                }
-            }
-            if parts.is_empty() && active_debug_var.is_none() {
-                state().update(|s| s.hover_tooltip = None);
-                return;
-            }
-            let combined = parts.join("\n");
-            let first_line = parts
-                .first()
-                .and_then(|s| {
-                    s.lines()
-                        .find(|l| !l.trim().is_empty() && !l.starts_with("```"))
-                        .or(Some(s.as_str()))
-                })
-                .map(|s| s.trim().to_owned())
-                .unwrap_or_default();
-            state().update(|s| {
-                s.hover_tooltip = Some(HoverTooltip {
-                    text: combined.into(),
-                    x: page_x,
-                    y: page_y,
-                    debug_var: active_debug_var,
-                });
-                s.status_message = StatusText::Custom(
-                    format!("{}{first_line}", nsh_core::t!("status.hover_prefix")).into(),
-                );
-            });
         },
     );
-}
-
-pub fn hover_tooltip() -> Option<HoverTooltip> {
-    state().with(|s| s.hover_tooltip.clone())
-}
-
-pub fn clear_hover_tooltip() {
-    Query::Hover.cancel();
-    if state().with_untracked(|s| s.hover_tooltip.is_some()) {
-        state().update(|s| s.hover_tooltip = None);
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct HoverCardState {
-    hovered: bool,
-    generation: u64,
-}
-
-pub(crate) fn set_hover_card_hovered(hovered: bool) {
-    let slot = crate::projects::local::<HoverCardState>();
-    slot.update(|s| {
-        s.hovered = hovered;
-        s.generation = s.generation.wrapping_add(1);
-    });
-}
-
-pub(crate) fn schedule_clear_hover_tooltip() {
-    let is_debug = state().with_untracked(|s| {
-        s.hover_tooltip
-            .as_ref()
-            .is_some_and(|t| t.debug_var.is_some())
-    });
-    if !is_debug {
-        clear_hover_tooltip();
-        return;
-    }
-    let slot = crate::projects::local::<HoverCardState>();
-    let generation = slot.with_untracked(|s| s.generation);
-    let _ = nsh_core::prelude::set_timeout(std::time::Duration::from_millis(220), move || {
-        let still_valid = slot.with_untracked(|s| s.generation == generation && !s.hovered);
-        if still_valid {
-            clear_hover_tooltip();
-        }
-    });
 }
 
 pub fn lookup_definition_async(
@@ -648,8 +516,66 @@ pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
     );
 }
 
-pub fn active_folding_ranges() -> Vec<FoldingRange> {
-    state().with(|s| s.folding_ranges.clone())
+/// The nonfocused pane can mount without ever receiving keyboard focus.
+/// Its own cancellation lane keeps its folds and diagnostics current even
+/// when focus moves before the active request completes.
+pub(crate) fn watch_companion() {
+    let snapshot = computed(|| {
+        state().with(|s| {
+            let index = s
+                .split_file_index
+                .filter(|&i| Some(i) != s.active_file_index)?;
+            let file = s.files.get(index)?;
+            if !super::format::is_text(&file.full_path) {
+                return None;
+            }
+            Some((file.full_path.clone(), file.content.clone()?))
+        })
+    });
+    effect(move || {
+        let doc = snapshot.get();
+        untracked(move || {
+            Query::CompanionAnalysis.cancel();
+            let Some((path, content)) = doc else {
+                return;
+            };
+            state().update(|s| {
+                s.groups.other_diagnostics.clear();
+                s.groups.other_folds.clear();
+            });
+            let lsp = app_services().lsp.clone();
+            let expected = path.clone();
+            let revision = content.clone();
+            Query::CompanionAnalysis.schedule(
+                move |_, ticket| {
+                    let diagnostics = lsp
+                        .lint_document(&path, &content)
+                        .map_err(|e| e.to_string())?;
+                    if ticket.cancelled() {
+                        return Err("superseded analysis".into());
+                    }
+                    let folds = lsp
+                        .folding_ranges(&path, &content)
+                        .map_err(|e| e.to_string())?;
+                    Ok((diagnostics, folds))
+                },
+                move |result| match result {
+                    Ok((diagnostics, folds)) => state().update(|s| {
+                        if s.split_file_index
+                            .and_then(|i| s.files.get(i))
+                            .is_some_and(|f| {
+                                f.full_path == expected && f.content.as_ref() == Some(&revision)
+                            })
+                        {
+                            s.groups.other_diagnostics = diagnostics;
+                            s.groups.other_folds = folds;
+                        }
+                    }),
+                    Err(error) => log::warn!("Companion analysis: {error}"),
+                },
+            );
+        });
+    });
 }
 
 pub fn set_editor_cursor(line: u32, column: u32) {
@@ -749,8 +675,7 @@ fn search_locations(pos: TextPosition, lens: Option<&CodeLens>) {
             let count = refs.len();
             s.reference_symbol = symbol.clone().into();
             s.reference_results = refs;
-            s.active_bottom_tab = BottomTab::References;
-            s.show_bottom_panel = true;
+            s.open_tool(BottomTab::References);
             s.status_message = StatusText::Custom(
                 format!(
                     "{}: {count} ({symbol})",
@@ -1457,6 +1382,7 @@ pub fn workspace_symbol_results() -> Vec<WorkspaceSymbol> {
 
 /// Revoke old index entries immediately and schedule parsing off the UI thread.
 pub(super) fn update_plugin_inventory() {
+    Query::Index.cancel();
     let services = app_services();
     let catalog = services.plugins.catalog();
     let index = catalog.languages.iter().any(|l| l.index_workspace);
@@ -1482,12 +1408,15 @@ pub(super) fn update_plugin_inventory() {
     services.lsp.set_workspace_files(&root, paths);
     if enabled {
         let generation = catalog.generation;
-        crate::plugins::background_task(
-            move |plugins| {
+        Query::Index.schedule(
+            move |plugins, ticket| {
                 if plugins.catalog().generation != generation {
                     return Ok(0);
                 }
-                services.lsp.index_workspace().map_err(|e| e.to_string())
+                services
+                    .lsp
+                    .index_workspace_with_progress(&ticket)
+                    .map_err(|e| e.to_string())
             },
             move |result| {
                 if app_services().plugins.catalog().generation != generation {
@@ -1800,10 +1729,15 @@ impl PluginUndo {
         if !secondary.is_empty() {
             let generation = catalog.generation;
             let lsp = services.lsp.clone();
+            // Reindexing the edited buffers is independent of the disk index.
+            let (id, task) = super::tasks::start_reindex();
             crate::plugins::background_task(
                 move |plugins| {
-                    for (path, text) in secondary {
-                        if plugins.catalog().generation != generation {
+                    let count = secondary.len();
+                    for (index, (path, text)) in secondary.into_iter().enumerate() {
+                        if task.report(index, count).is_err()
+                            || plugins.catalog().generation != generation
+                        {
                             break;
                         }
                         if let Err(err) = lsp.document_symbols(&path, &text) {
@@ -1812,7 +1746,8 @@ impl PluginUndo {
                     }
                     Ok(())
                 },
-                |result| {
+                move |result| {
+                    super::tasks::finish(id);
                     if let Err(err) = result {
                         log::warn!("LSP reindex task: {err}");
                     }

@@ -101,179 +101,215 @@ fn engines() -> impl IntoElement {
     )
 }
 
-fn toolbar(console: Signal<bool>) -> impl IntoElement {
-    super::panel_toolbar()
-        .child(super::panel_title(store::BottomTab::Debug))
-        .child(engines())
+fn debug_status() -> impl IntoElement {
+    text(|| -> SharedString {
+        match store::read_debug(|s| s.status.clone()) {
+            None => nsh_core::t!("panels.debug_idle"),
+            Some(Status::Starting) => nsh_core::t!("debugger.starting"),
+            Some(Status::Running) => nsh_core::t!("debugger.running"),
+            Some(Status::Paused { reason, .. }) => {
+                format!("{} · {reason}", nsh_core::t!("debugger.paused"))
+            }
+            Some(Status::Stopped) => nsh_core::t!("debugger.stopped"),
+            Some(Status::Error(e)) => e,
+        }
+        .into()
+    })
+    .truncate()
+    .test_id("debugger.status")
+    .max_w(px(160.))
+    .text_size(px(11.5))
+    .text_color(|| theme().muted_foreground)
+}
+
+fn evaluate(console: Signal<bool>, compact: bool) -> View {
+    row()
+        .test_id("debugger.evaluate")
+        .flex_shrink_0()
         .child(
-            row()
-                .flex_1()
-                .child(command(
-                    Lucide::Play,
-                    "debugger.resume",
-                    paused,
-                    store::debug_continue,
-                ))
-                .child(command(
-                    Lucide::Pause,
-                    "panels.debug_pause",
-                    running,
-                    store::debug_pause,
-                ))
-                .child(command(
-                    Lucide::Square,
-                    "panels.debug_stop",
-                    store::can_stop_debugging,
-                    store::stop_debugging,
-                ))
-                .child(command(
-                    Lucide::StepForward,
-                    "panels.debug_step_over",
-                    paused,
-                    store::debug_step_over,
-                ))
-                .child(command(
-                    Lucide::ArrowDownToLine,
-                    "panels.debug_step_into",
-                    paused,
-                    store::debug_step_into,
-                ))
-                .child(command(
-                    Lucide::ArrowDown,
-                    "debugger.smart",
-                    paused,
-                    store::smart_step,
-                ))
-                .child(command(
-                    Lucide::ArrowUpFromLine,
-                    "panels.debug_step_out",
-                    paused,
-                    store::debug_step_out,
-                ))
-                .child(command(
-                    Lucide::Crosshair,
-                    "debugger.cursor",
-                    paused,
-                    store::run_to_cursor,
-                ))
-                .child(when(
-                    || store::read_debug(|s| s.capabilities.restart_frame).unwrap_or(false),
-                    || {
-                        command(
-                            Lucide::RotateCcw,
-                            "debugger.restart",
-                            store::can_restart,
-                            store::restart_current,
-                        )
-                    },
-                ))
-                .child(when(store::can_jump, || {
-                    command(
-                        Lucide::ArrowUpRight,
-                        "debugger.goto",
-                        store::can_jump,
-                        store::jump_to_cursor,
-                    )
-                }))
-                .child(
-                    crate::controls::command_button(
-                        Lucide::Calculator,
-                        "debugger.evaluate",
-                        crate::windows::evaluate::is_open,
-                        crate::windows::evaluate::open,
-                    )
-                    .test_id("debugger.evaluate")
-                    .disabled(|| !paused()),
-                )
-                .child(
-                    crate::controls::command_button(
-                        Lucide::CircleDot,
-                        "debugger.view",
-                        breakpoints::is_open,
-                        breakpoints::open,
-                    )
-                    .test_id("debugger.view"),
-                )
-                .child(
-                    button()
-                        .on_press(move || console.set(false))
-                        .px_2()
-                        .h(px(25.))
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .gap_1()
-                        .rounded(px(4.))
-                        .hover(|v| v.bg(|| theme().sidebar_accent))
-                        .style_when(move || !console.get(), |v| v.bg(|| theme().accent))
-                        .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
-                        .child(lucide_icon(Lucide::Bug, 12., || {
-                            color(theme().muted_foreground)
-                        }))
-                        .child(text(tr("debugger.debugger")).text_size(px(12.))),
-                )
-                .child(
-                    button()
-                        .on_press(move || console.set(true))
-                        .px_2()
-                        .h(px(25.))
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .gap_1()
-                        .rounded(px(4.))
-                        .hover(|v| v.bg(|| theme().sidebar_accent))
-                        .style_when(move || console.get(), |v| v.bg(|| theme().accent))
-                        .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
-                        .child(lucide_icon(Lucide::Terminal, 12., || {
-                            color(theme().muted_foreground)
-                        }))
-                        .child(text(tr("debugger.console")).text_size(px(12.))),
-                )
-                .child(
-                    text(|| -> SharedString {
-                        match store::read_debug(|s| s.status.clone()) {
-                            None => nsh_core::t!("panels.debug_idle"),
-                            Some(Status::Starting) => nsh_core::t!("debugger.starting"),
-                            Some(Status::Running) => nsh_core::t!("debugger.running"),
-                            Some(Status::Paused { reason, .. }) => {
-                                format!("{} · {reason}", nsh_core::t!("debugger.paused"))
-                            }
-                            Some(Status::Stopped) => nsh_core::t!("debugger.stopped"),
-                            Some(Status::Error(e)) => e,
-                        }
-                        .into()
-                    })
-                    .truncate()
-                    .min_w(px(0.))
-                    .text_size(px(11.5))
-                    .text_color(|| theme().muted_foreground),
-                ),
-        )
-        .child(
-            row()
-                .child(
-                    text_field()
-                        .w(px(158.))
-                        .value(store::debug_eval_input)
-                        .on_change(|v: &str| store::set_debug_eval_input(v.into()))
-                        .on_submit(move |_: &str| {
-                            if paused() {
-                                console.set(true);
-                                store::debug_evaluate_expr()
-                            }
-                        })
-                        .placeholder(tr_string("panels.debug_eval_placeholder")),
-                )
-                .child(
-                    secondary_button(tr("panels.debug_evaluate"), move || {
+            text_field()
+                .w(px(158.))
+                .style_when(move || compact, |s| s.flex_1().min_w(px(0.)))
+                .value(store::debug_eval_input)
+                .on_change(|v: &str| store::set_debug_eval_input(v.into()))
+                .on_submit(move |_: &str| {
+                    if paused() {
                         console.set(true);
                         store::debug_evaluate_expr()
-                    })
-                    .disabled(|| !paused()),
-                ),
+                    }
+                })
+                .placeholder(tr_string("panels.debug_eval_placeholder")),
         )
-        .child(super::hide_tool())
+        .child(
+            secondary_button(tr("panels.debug_evaluate"), move || {
+                console.set(true);
+                store::debug_evaluate_expr()
+            })
+            .disabled(|| !paused()),
+        )
+        .child(when(move || compact, debug_status))
+}
+
+fn toolbar(console: Signal<bool>) -> impl IntoElement {
+    // Keep the close button reachable when a second dock takes half the width.
+    let narrow = signal(false);
+    let buttons = row()
+        .flex_shrink_0()
+        .child(engines())
+        .child(command(
+            Lucide::Play,
+            "debugger.resume",
+            paused,
+            store::debug_continue,
+        ))
+        .child(command(
+            Lucide::Pause,
+            "panels.debug_pause",
+            running,
+            store::debug_pause,
+        ))
+        .child(command(
+            Lucide::Square,
+            "panels.debug_stop",
+            store::can_stop_debugging,
+            store::stop_debugging,
+        ))
+        .child(command(
+            Lucide::StepForward,
+            "panels.debug_step_over",
+            paused,
+            store::debug_step_over,
+        ))
+        .child(command(
+            Lucide::ArrowDownToLine,
+            "panels.debug_step_into",
+            paused,
+            store::debug_step_into,
+        ))
+        .child(command(
+            Lucide::ArrowDown,
+            "debugger.smart",
+            paused,
+            store::smart_step,
+        ))
+        .child(command(
+            Lucide::ArrowUpFromLine,
+            "panels.debug_step_out",
+            paused,
+            store::debug_step_out,
+        ))
+        .child(command(
+            Lucide::Crosshair,
+            "debugger.cursor",
+            paused,
+            store::run_to_cursor,
+        ))
+        .child(when(
+            || store::read_debug(|s| s.capabilities.restart_frame).unwrap_or(false),
+            || {
+                command(
+                    Lucide::RotateCcw,
+                    "debugger.restart",
+                    store::can_restart,
+                    store::restart_current,
+                )
+            },
+        ))
+        .child(when(store::can_jump, || {
+            command(
+                Lucide::ArrowUpRight,
+                "debugger.goto",
+                store::can_jump,
+                store::jump_to_cursor,
+            )
+        }))
+        .child(
+            crate::controls::command_button(
+                Lucide::Calculator,
+                "debugger.evaluate",
+                crate::windows::evaluate::is_open,
+                crate::windows::evaluate::open,
+            )
+            .test_id("debugger.evaluate_dialog")
+            .disabled(|| !paused()),
+        )
+        .child(
+            crate::controls::command_button(
+                Lucide::CircleDot,
+                "debugger.view",
+                breakpoints::is_open,
+                breakpoints::open,
+            )
+            .test_id("debugger.view"),
+        )
+        .child(
+            button()
+                .on_press(move || console.set(false))
+                .px_2()
+                .h(px(25.))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .rounded(px(4.))
+                .hover(|v| v.bg(|| theme().sidebar_accent))
+                .style_when(move || !console.get(), |v| v.bg(|| theme().accent))
+                .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
+                .child(lucide_icon(Lucide::Bug, 12., || {
+                    color(theme().muted_foreground)
+                }))
+                .child(text(tr("debugger.debugger")).text_size(px(12.))),
+        )
+        .child(
+            button()
+                .on_press(move || console.set(true))
+                .px_2()
+                .h(px(25.))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .rounded(px(4.))
+                .hover(|v| v.bg(|| theme().sidebar_accent))
+                .style_when(move || console.get(), |v| v.bg(|| theme().accent))
+                .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
+                .child(lucide_icon(Lucide::Terminal, 12., || {
+                    color(theme().muted_foreground)
+                }))
+                .child(text(tr("debugger.console")).text_size(px(12.))),
+        )
+        .child(when(move || !narrow.get(), debug_status));
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_shrink_0()
+        .flex_col()
+        .bg(|| theme().sidebar)
+        .border_b_1()
+        .border_color(|| theme().border)
+        .on_layout(move |b: &Bounds<Points>| narrow.set(b.size.width.0 < 920.))
+        .child(
+            super::tool_header()
+                .gap_1p5()
+                .child(super::panel_title(store::BottomTab::Debug))
+                .child(
+                    scroll()
+                        .horizontal()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(32.))
+                        .child(buttons),
+                )
+                .child(when(
+                    move || !narrow.get(),
+                    move || evaluate(console, false),
+                ))
+                .child(super::hide_tool()),
+        )
+        .child(when(
+            move || narrow.get(),
+            move || evaluate(console, true).w_full().px_2p5().pb_1(),
+        ))
 }
 
 use open_deveco_core::{DebugStackFrame, VariableDisplayOptions as Display};

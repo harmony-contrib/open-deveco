@@ -79,8 +79,7 @@ pub(crate) fn show() {
     state().update(|s| {
         s.analysis.selected = true;
         s.analysis.open = true;
-        s.active_bottom_tab = BottomTab::BuildOutput;
-        s.show_bottom_panel = true;
+        s.open_tool(BottomTab::BuildOutput);
     });
 }
 

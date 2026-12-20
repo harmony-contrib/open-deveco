@@ -51,4 +51,46 @@ pub struct WorkspaceSession {
     pub left: WorkspacePanel,
     pub right: WorkspacePanel,
     pub bottom: WorkspacePanel,
+    /// Older sessions use the three single-panel fields above.
+    pub dock: Option<WorkspaceDock>,
+}
+
+/// Each edge has two independent positions. Bottom panels share a horizontal splitter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DockSlot {
+    LeftTop,
+    LeftBottom,
+    BottomLeft,
+    BottomRight,
+    RightBottom,
+    RightTop,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DockMode {
+    #[default]
+    Dock,
+    Float,
+    Window,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolPlacement {
+    pub slot: Option<DockSlot>,
+    pub mode: DockMode,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+}
+
+/// Keys are stable tool IDs, independent of the current display language.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceDock {
+    pub tools: BTreeMap<String, ToolPlacement>,
+    pub open: Vec<String>,
+    pub pins: Option<std::collections::BTreeSet<String>>,
+    pub left_split: Option<f32>,
+    pub right_split: Option<f32>,
+    pub bottom_split: Option<f32>,
 }

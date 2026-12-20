@@ -60,6 +60,24 @@ impl Rows {
         expanded: impl Fn() -> Option<bool> + Copy + 'static,
         toggle: impl Fn() + 'static,
     ) -> ButtonElement {
+        self.bind(rank, depth, anchor, expanded, toggle);
+        button()
+            .element_ref(&anchor)
+            .expanded(expanded)
+            .on_press_down(move || anchor.focus())
+            .focus(|s| s.outline(px(1.)).outline_color(|| theme().ring))
+    }
+
+    // A row that needs the native PressEvent (e.g. double-click) can
+    // share keyboard traversal without going through Button's unit event.
+    pub fn bind(
+        self,
+        rank: impl Fn() -> usize + Copy + 'static,
+        depth: usize,
+        anchor: ElementRef,
+        expanded: impl Fn() -> Option<bool> + Copy + 'static,
+        toggle: impl Fn() + 'static,
+    ) {
         let focused = signal(false);
         anchor.on_focus_in(move || {
             focused.set(true);
@@ -104,10 +122,5 @@ impl Rows {
                 );
             }
         });
-        button()
-            .element_ref(&anchor)
-            .expanded(expanded)
-            .on_press_down(move || anchor.focus())
-            .focus(|s| s.outline(px(1.)).outline_color(|| theme().ring))
     }
 }

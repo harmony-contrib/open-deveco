@@ -42,7 +42,12 @@ fn change(action: &Action, key: Option<String>) -> Result<KeymapSettings, String
             if !key.is_empty() {
                 let stroke = Keystroke::parse_with(&key, apple_keys())
                     .map_err(|_| nsh_core::t!("workbench.invalid"))?;
-                if protected(stroke) {
+                if protected(stroke)
+                    && Keystroke::parse_with(
+                        action.default_key(prefs.preset, apple_keys()),
+                        apple_keys(),
+                    ) != Ok(stroke)
+                {
                     return Err(nsh_core::t!("workbench.invalid"));
                 }
             }
@@ -56,7 +61,7 @@ fn change(action: &Action, key: Option<String>) -> Result<KeymapSettings, String
     for key in action.keys(&prefs, apple_keys()) {
         let stroke = Keystroke::parse_with(key, apple_keys())
             .map_err(|_| nsh_core::t!("workbench.invalid"))?;
-        let conflict = bindings()
+        let conflict = bindings_for(&prefs)
             .into_iter()
             .find(|(other, _, k)| other.id != action.id && *k == stroke)
             .map(|(other, _, _)| nsh_core::t!(other.id))
@@ -95,7 +100,7 @@ impl Editor {
     fn select(self, index: usize) {
         self.selected.set(index);
         self.draft
-            .set(shortcut(ACTIONS[index].id).unwrap_or_default());
+            .set(shortcut_for(ACTIONS[index].id, &settings()).unwrap_or_default());
         self.message.set(String::new());
     }
     fn result(self, result: Result<(), String>) {
@@ -120,7 +125,7 @@ impl Editor {
 pub(crate) fn settings_page() -> impl IntoElement {
     let editor = Editor {
         selected: signal(0),
-        draft: signal(shortcut(ACTIONS[0].id).unwrap_or_default()),
+        draft: signal(shortcut_for(ACTIONS[0].id, &settings()).unwrap_or_default()),
         message: signal(String::new()),
     };
     let query = signal(String::new());
@@ -328,12 +333,12 @@ mod tests {
         );
         assert!(change(action, Some("mod+x".into())).is_err());
         assert!(change(action, Some("z".into())).is_err());
-        let visible = store::show_left_sidebar();
+        let visible = LeftToolTab::Project.visible();
         view()
             .size_full()
             .flex_col()
             .child(text(move || {
-                format!("Changed {}", store::show_left_sidebar() != visible)
+                format!("Changed {}", LeftToolTab::Project.visible() != visible)
             }))
             .child(
                 button()

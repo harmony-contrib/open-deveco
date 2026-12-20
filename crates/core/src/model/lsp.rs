@@ -104,6 +104,14 @@ pub struct TextRange {
     pub end: TextPosition,
 }
 
+/// A named syntax node in one document snapshot, with a zero-based,
+/// half-open UTF-16 extent. Its start is the navigation target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BreadcrumbSymbol {
+    pub name: String,
+    pub range: TextRange,
+}
+
 /// Uses LSP UTF-16 document positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DocumentHighlight {
@@ -128,7 +136,10 @@ pub enum LensAction {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CodeLens {
+    /// The original symbol location for lookups and navigation.
     pub range: TextRange,
+    /// Zero-based line for rendering above decorators. Defaults to the symbol line.
+    pub display_line: Option<u32>,
     pub action: LensAction,
     /// Exact same-document locations for local counts. A remote lens can
     /// defer navigation to the corresponding language server request.

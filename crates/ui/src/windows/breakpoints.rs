@@ -327,9 +327,10 @@ fn list() -> impl IntoElement {
         })
     });
     view()
-        .w_full()
-        .h_full()
+        .test_id("debugger-breakpoint-list")
+        .size_full()
         .min_w(px(0.))
+        .pr_1p5()
         .flex_col()
         .gap_1()
         .child(
@@ -771,21 +772,29 @@ pub(crate) fn window() -> impl IntoElement {
                     None,
                 ))
                 .child(
-                    view().flex_1().min_h(px(0.)).w_full().px_3().pt_2().child(
+                    view().w_full().flex_1().min_h(px(0.)).px_3().pt_2().child(
                         h_resizable()
                             .handle_class(
                                 "bg-border group-hover:bg-primary group-active:bg-primary",
                             )
                             .child(
                                 resizable_panel()
-                                    .min_size(px(200.))
-                                    .child(view().pr_2().w_full().h_full().child(list())),
+                                    .size(Some(px(288.)))
+                                    .min_size(px(156.))
+                                    .child(list()),
                             )
-                            .child(resizable_panel().min_size(px(320.)).child(
-                                scroll().w_full().h_full().child(
-                                    view().flex_1().min_w(px(0.)).pl_3().py_1().child(options()),
+                            .child(
+                                resizable_panel().min_size(px(268.)).child(
+                                    scroll().size_full().child(
+                                        view()
+                                            .w_full()
+                                            .min_w(px(0.))
+                                            .pl_1p5()
+                                            .py_1()
+                                            .child(options()),
+                                    ),
                                 ),
-                            )),
+                            ),
                     ),
                 )
                 .child(
@@ -836,6 +845,22 @@ mod tests {
         app.press("编辑断点…")?;
         app.wait_for("id:debugger.condition")?;
         app.type_text("id:debugger.condition", "count > 5")?;
+        let list_width = |app: &Headless| -> Result<Points, String> {
+            Ok(app
+                .screen()
+                .layout("id:debugger-breakpoint-list")?
+                .unwrap()
+                .bounds
+                .size
+                .width)
+        };
+        let before = list_width(&app)?;
+        app.drag(
+            "role:adjustable",
+            nsh_core::geometry::point(px(40.), px(0.)),
+            Default::default(),
+        )?;
+        assert!(list_width(&app)? > before);
         app.type_text("id:debugger.hits", "0")?;
         app.wait_for("命中次数应为正整数。")?;
         app.type_text("id:debugger.hits", "2")?;

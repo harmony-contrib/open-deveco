@@ -2,7 +2,7 @@
 use super::{
     changes::{Change, commit, invalid, io},
     files::should_skip_entry,
-    resources::index_resources,
+    resources::index_with_progress,
 };
 use crate::ProjectManager;
 use open_deveco_core::{CoreResult, UnusedResource};
@@ -29,7 +29,15 @@ fn literal_argument(tail: &str) -> Option<&str> {
 }
 
 pub(crate) fn inspect(root: &Path) -> CoreResult<Vec<UnusedResource>> {
-    let entries = index_resources(root)?;
+    inspect_with_progress(root, &Default::default())
+}
+
+pub(crate) fn inspect_with_progress(
+    root: &Path,
+    task: &open_deveco_core::TaskContext,
+) -> CoreResult<Vec<UnusedResource>> {
+    task.report(0, 0)?;
+    let entries = index_with_progress(root, task)?;
     if entries.is_empty() {
         return Ok(Vec::new());
     }
@@ -53,6 +61,7 @@ pub(crate) fn inspect(root: &Path) -> CoreResult<Vec<UnusedResource>> {
         })
         .build();
     for e in walker {
+        task.check()?;
         let entry = e.map_err(io)?;
         let path = entry.path();
         if entry.file_type().is_some_and(|t| t.is_symlink()) {
@@ -148,7 +157,9 @@ pub(crate) fn inspect(root: &Path) -> CoreResult<Vec<UnusedResource>> {
     }
     let mut result = Vec::new();
     let mut revisions = BTreeMap::new();
-    for entry in entries {
+    let total = entries.len();
+    for (index, entry) in entries.into_iter().enumerate() {
+        task.report(index, total)?;
         let kind = entry.kind.as_str();
         if !matches!(kind, "string" | "color" | "profile" | "media" | "rawfile")
             || dynamic.contains(kind)
@@ -188,6 +199,7 @@ pub(crate) fn inspect(root: &Path) -> CoreResult<Vec<UnusedResource>> {
             revision,
         });
     }
+    task.report(total, total)?;
     Ok(result)
 }
 

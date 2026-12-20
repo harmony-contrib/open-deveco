@@ -288,6 +288,118 @@ pub(crate) fn highlights(
     .unwrap_or_default()
 }
 
+fn implicit_callback(sem: &Semantic<'_>, id: NodeId, name: &str, text: &str) -> bool {
+    let component = matches!(
+        name,
+        "build"
+            | "aboutToAppear"
+            | "aboutToDisappear"
+            | "aboutToReuse"
+            | "aboutToRecycle"
+            | "onDidBuild"
+            | "onWillApplyTheme"
+            | "onPageShow"
+            | "onPageHide"
+            | "onBackPress"
+            | "onFormRecycle"
+            | "onFormRecover"
+    );
+    let ability = matches!(
+        name,
+        "onCreate"
+            | "onDestroy"
+            | "onNewWant"
+            | "onForeground"
+            | "onBackground"
+            | "onWindowStageCreate"
+            | "onWindowStageDestroy"
+            | "onWindowStageRestore"
+            | "onConfigurationUpdate"
+            | "onMemoryLevel"
+            | "onSaveState"
+            | "onContinue"
+    );
+    if !component && !ability {
+        return false;
+    }
+    let Some((owner, _)) = owner(sem, id) else {
+        return false;
+    };
+    match sem.nodes().kind(owner) {
+        AstKind::StructStatement(_) => component,
+        AstKind::Class(class) if ability => class.heritage.as_ref().is_some_and(|h| {
+            h.expression.span().source_text(text).rsplit('.').next() == Some("UIAbility")
+        }),
+        _ => false,
+    }
+}
+
+// Keep the navigation range intact. Local and server-supplied lenses share
+// the same presentation, including decorators with multi-line arguments.
+fn align_lenses(sem: &Semantic<'_>, lines: &Lines<'_>, lenses: &mut Vec<CodeLens>) {
+    let mut sites = HashMap::new();
+    for (id, node) in sem.nodes().iter_enumerated() {
+        let (name, decorators, callback) = match node.kind() {
+            AstKind::StructStatement(s) => (s.id.span, &s.decorators, false),
+            AstKind::Class(c) => {
+                let Some(name) = &c.id else { continue };
+                (name.span, &c.decorators, false)
+            }
+            AstKind::Function(f) => {
+                let Some(name) = &f.id else { continue };
+                (name.span, &f.decorators, false)
+            }
+            AstKind::MethodDefinition(m) => {
+                let key = m.key.span();
+                let callback = !m.r#static
+                    && implicit_callback(sem, id, key.source_text(lines.text), lines.text);
+                (key, &m.decorators, callback)
+            }
+            AstKind::PropertyDefinition(p) => (p.key.span(), &p.decorators, false),
+            _ => continue,
+        };
+        if decorators.is_empty() && !callback {
+            continue;
+        }
+        let symbol = lines.range(name).start;
+        let display = decorators
+            .first()
+            .map(|d| lines.range(d.span).start.line)
+            .filter(|&line| line < symbol.line);
+        sites.insert(symbol, (display, callback));
+        // Some servers anchor the lens at the start of the declaration line.
+        let start = lines.starts[symbol.line as usize];
+        if !lines.text[start..name.start as usize].contains(['{', '}', ';']) {
+            sites
+                .entry(TextPosition {
+                    line: symbol.line,
+                    column: 0,
+                })
+                .or_insert((display, callback));
+        }
+    }
+    lenses.retain_mut(|lens| {
+        let Some(&(line, callback)) = sites.get(&lens.range.start) else {
+            return true;
+        };
+        lens.display_line = line;
+        !callback || lens.action != LensAction::References(0)
+    });
+}
+
+pub(crate) fn align_remote_lenses(
+    path: &Path,
+    language: LanguageId,
+    text: &str,
+    lenses: &mut Vec<CodeLens>,
+) {
+    if !lenses.is_empty() && (language == LanguageId::ArkTs || text.contains('@')) {
+        analyze(path, language, text, |sem| {
+            align_lenses(sem, &Lines::new(text), lenses)
+        });
+    }
+}
+
 pub(crate) fn lenses(path: &Path, language: LanguageId, text: &str) -> Vec<CodeLens> {
     analyze(path, language, text, |sem| {
         let lines = Lines::new(text);
@@ -316,17 +428,20 @@ pub(crate) fn lenses(path: &Path, language: LanguageId, text: &str) -> Vec<CodeL
             let range = lines.range(decl.span);
             lenses.push(CodeLens {
                 range,
+                display_line: None,
                 action: LensAction::References(references.len()),
                 targets: Some(references),
             });
             if !implementations.is_empty() {
                 lenses.push(CodeLens {
                     range,
+                    display_line: None,
                     action: LensAction::Implementations(implementations.len()),
                     targets: Some(implementations),
                 });
             }
         }
+        align_lenses(sem, &lines, &mut lenses);
         lenses
     })
     .unwrap_or_default()
@@ -644,6 +759,52 @@ struct Index {
         };
         assert_eq!(kinds("count = 1"), [Read, Write]);
         assert_eq!(kinds("count'] ="), [Read, Write, Write]);
+    }
+
+    #[test]
+    fn lenses_keep_symbol_targets_and_hide_only_implicit_zero_counts() {
+        let text = r#"@Entry
+@Component
+struct Page {
+  aboutToAppear() { this.refresh() }
+  refresh() { this.aboutToDisappear() }
+  aboutToDisappear() {}
+  build() { Text('Hello') }
+}
+class Helper { build() {} }
+class Main extends UIAbility { onCreate() {} }"#;
+        let path = Path::new("Page.ets");
+        let found = lenses(path, LanguageId::ArkTs, text);
+        let refs = |name: &str| found.iter().find(|l| l.range.start == at(text, name));
+        let page = refs("Page").unwrap();
+        assert_eq!(page.display_line, Some(0));
+        assert_eq!(page.range.start.line, 2);
+        assert!(refs("build() { Text").is_none());
+        assert!(refs("aboutToAppear").is_none());
+        assert!(refs("onCreate").is_none());
+        assert_eq!(
+            refs("aboutToDisappear() {}").unwrap().action,
+            LensAction::References(1)
+        );
+        assert_eq!(
+            refs("build() {}").unwrap().action,
+            LensAction::References(0)
+        );
+
+        let remote = |line| CodeLens {
+            range: TextRange {
+                start: TextPosition { line, column: 0 },
+                end: TextPosition { line, column: 1 },
+            },
+            display_line: None,
+            action: LensAction::References(0),
+            targets: None,
+        };
+        let mut result = vec![remote(2), remote(6)];
+        align_remote_lenses(path, LanguageId::ArkTs, text, &mut result);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].display_line, Some(0));
+        assert_eq!(result[0].range.start.line, 2);
     }
 
     #[test]

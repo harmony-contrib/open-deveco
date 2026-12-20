@@ -143,6 +143,7 @@ fn tree() -> View {
 
 pub(crate) fn panel() -> View {
     view()
+        .test_id("cpp.hierarchy")
         .w_full()
         .h_full()
         .flex_col()
@@ -160,7 +161,9 @@ pub(crate) fn panel() -> View {
                 .border_b_1()
                 .border_color(|| theme().border)
                 .child(
-                    text(tr("cpp.hierarchy"))
+                    text(tr(store::RightPanelTab::IncludeHierarchy.i18n_key()))
+                        .min_w(px(0.))
+                        .truncate()
                         .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD),
                 )

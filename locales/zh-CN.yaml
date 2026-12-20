@@ -106,6 +106,24 @@ diag:
   terminal: "内置终端 (PTY)"
 
 menu:
+  undo: "撤销"
+  redo: "重做"
+  cut: "剪切"
+  copy: "复制"
+  paste: "粘贴"
+  select_all: "全选"
+  minimize: "最小化"
+  zoom: "缩放窗口"
+  close_window: "关闭窗口"
+  fullscreen: "切换全屏"
+  appearance: "外观"
+  nav_top: "顶部"
+  nav_bottom: "底部"
+  nav_hidden: "隐藏"
+  nav_members: "显示成员"
+  active_editor: "当前编辑器"
+  distraction_free: "进入免打扰模式"
+  exit_distraction_free: "退出免打扰模式"
   edit: "编辑"
   find_in_files: "在项目中查找…"
   new: "新建"
@@ -161,6 +179,7 @@ menu:
   welcome_learn: "返回欢迎页 / 学习"
 
 toolbar:
+  overflow: "更多工具栏操作"
   sync: "同步"
   build: "构建"
   build_menu: "构建操作"
@@ -176,6 +195,23 @@ stripe:
   pin: "固定到工具栏"
   unpin: "从工具栏取消固定"
   reset: "恢复默认"
+  search: "搜索工具窗口"
+  empty: "无匹配的工具窗口"
+  remove: "从侧栏移除"
+  move_to: "移动至"
+  view_mode: "视图模式"
+  right_tools: "右侧工具栏"
+
+dock:
+  left_top: "左上"
+  left_bottom: "左下"
+  bottom_left: "底部左侧"
+  bottom_right: "底部右侧"
+  right_bottom: "右下"
+  right_top: "右上"
+  dock: "停靠"
+  float: "浮动"
+  window: "窗口"
 
 tabs:
   project: "项目"
@@ -367,6 +403,9 @@ tree_menu:
   delete: "删除…"
 
 navigation:
+  bar: "导航栏"
+  next_error: "下一个高亮错误"
+  previous_error: "上一个高亮错误"
   lf: 'LF - Unix (\n)'
   crlf: 'CRLF - Windows (\r\n)'
   cr: 'CR - 经典 Mac OS (\r)'
@@ -389,7 +428,25 @@ navigation:
   lock: "设为只读"
   unlock: "允许编辑"
 
+editing:
+  expand: "扩大选区"
+  shrink: "缩小选区"
+  duplicate: "复制行"
+  duplicate_up: "向上复制行"
+  delete: "删除行"
+  join: "合并行"
+  complete: "基本补全"
+  line_comment: "使用行注释"
+  block_comment: "使用块注释"
+  move_down: "向下移动行"
+  move_up: "向上移动行"
+
 editor:
+  soft_wrap: "当前编辑器自动换行"
+  increase_font_size: "增大字号"
+  decrease_font_size: "减小字号"
+  reset_font_size: "重置字号"
+  reopen_tab: "重新打开已关闭的标签页"
   close_tab: "关闭标签"
   unsaved: "未保存的更改"
   split_right: "向右拆分"
@@ -401,6 +458,9 @@ editor:
   split_code_editor: "拆分代码编辑器"
 
 tab_menu:
+  close_left: "关闭左侧标签页"
+  close_right: "关闭右侧标签页"
+  copy_path_line: "路径和行号"
   close: "关闭(C)"
   close_others: "关闭其他标签页(O)"
   close_all: "关闭所有标签页(A)"
@@ -1165,7 +1225,16 @@ panels:
   ohpm_dirty: "请先保存 oh-package.json5。"
   ohpm_duplicate_scope: "同名包存在于多个作用域，请在清单中指定要移除的项。"
 
+tasks:
+  cancelled: "任务已取消"
+  title: "进程"
+  show: "显示"
+  hide: "隐藏"
+  cancel: "取消任务"
+  done: "所有后台任务已完成"
+
 status:
+  indexing: "正在建立索引…"
   host_error: "无法初始化工作区"
   ready: "就绪"
   detected_toolchain: "已完成本机 SDK 与工具链自动探测"
@@ -1730,6 +1799,7 @@ source:
   export: "导出到 Index.ets"
   stale: "源文件已更改，请重新预览。"
   dirty: "请先保存涉及的文件再应用更改。"
+  include_hierarchy: "C++ 头文件层次结构"
   hierarchy: "层次结构"
   implementation: "转到实现"
   super: "转到父级方法"

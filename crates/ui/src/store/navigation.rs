@@ -249,11 +249,7 @@ pub(crate) fn toggle_bookmark() {
 }
 pub(crate) fn bookmarks(split: bool) -> Vec<u32> {
     state().with(|s| {
-        let idx = if split {
-            s.split_file_index
-        } else {
-            s.active_file_index
-        };
+        let idx = s.pane_index(split);
         let Some(file) = idx.and_then(|i| s.files.get(i)) else {
             return vec![];
         };
