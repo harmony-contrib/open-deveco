@@ -171,6 +171,8 @@ impl Workspace {
                 target_name: config.target_name.clone(),
                 build_mode: config.build_mode.clone(),
                 target: Some(config.target),
+                debug_line: config.debug_line
+                    && config.supports_debug_line(toolchain.build_backend),
                 toolchain: profile_toolchain(config, toolchain),
                 environment: config.environment.clone(),
                 extra_args: config.extra_args.clone(),

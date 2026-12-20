@@ -132,6 +132,9 @@ impl BuildService for BuildRunner {
         hvigor::run(self, req, task)
     }
 
+    fn agc_adapter(&self) -> Option<&dyn open_deveco_core::cloud::AgcAdapter> {
+        Some(self)
+    }
     fn cloud_runtime(&self) -> Option<&dyn open_deveco_core::cloud::CloudRuntime> {
         Some(self)
     }

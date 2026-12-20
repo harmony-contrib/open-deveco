@@ -3,6 +3,7 @@
 //! 内嵌 ohpm-core，统一封装 `arkdown`、`restool` 外部进程调度与基于 `hapsigner` 的纯 Rust 签名流水线，
 //! 支持流式输出采集、结构化诊断解析、取消与超时控制。
 
+mod adapter;
 mod analyzer;
 mod arkdown;
 mod arkui_x;

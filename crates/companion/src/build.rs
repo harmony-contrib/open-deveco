@@ -24,6 +24,8 @@ struct Build {
     mode: BuildMode,
     sign: bool,
     sanitizer: Option<Sanitizer>,
+    #[serde(default)]
+    debug_line: bool,
     black_coverage: bool,
     binxo: bool,
 }
@@ -61,6 +63,7 @@ impl Client {
             mode: req.build_mode.clone(),
             sign: req.sign,
             sanitizer: req.sanitizer,
+            debug_line: req.debug_line,
             black_coverage: req.black_coverage,
             binxo: req.binxo,
         };
@@ -242,6 +245,7 @@ pub(crate) fn handle(
         sign: r.sign,
         toolchain: node.toolchain(),
         sanitizer: r.sanitizer,
+        debug_line: r.debug_line,
         black_coverage: r.black_coverage,
         binxo: r.binxo,
         ..Default::default()

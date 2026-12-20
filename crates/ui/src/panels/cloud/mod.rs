@@ -94,10 +94,28 @@ fn status() -> impl IntoElement {
             || label(|| get(|s| SharedString::from(s.status.clone()))),
         ))
 }
+fn setup() -> View {
+    let mut body = col().w_full().gap_2().test_id("agc.guidance");
+    if crate::services::app_services()
+        .build
+        .agc_adapter()
+        .is_some()
+    {
+        body = body.child(caption("cloud.setup")).child(
+            secondary_button(tr("agc.configure"), || {
+                store::select_settings_page(store::SettingsPage::Build)
+            })
+            .test_id("agc.configure"),
+        );
+    } else {
+        body = body.child(caption("agc.desktop"));
+    }
+    body
+}
+
 fn account() -> View {
     col()
         .gap_1()
-        .child(when(|| !cloud::configured(), || caption("cloud.setup")))
         .child(when(
             || cloud::configured() && get(|s| s.account.is_none()),
             || {
@@ -403,60 +421,74 @@ pub(crate) fn sidebar() -> View {
                     .gap_2()
                     .child(when(|| get(|s| s.draft.is_some()), form))
                     .child(dynamic(list))
-                    .child(account())
-                    .child(when(cloud::configured, apps))
-                    .child(when(|| get(|s| s.pending.is_some()), confirm))
-                    .child(when(
-                        || get(|s| s.pending.is_none()),
-                        || {
-                            row()
-                                .flex_wrap()
-                                .child(
-                                    secondary_button(tr("cloud.deploy"), || {
-                                        edit(|s| s.pending = s.selected.clone().map(Action::Deploy))
-                                    })
-                                    .test_id("cloud.deploy")
-                                    .disabled(|| no_app() || get(|s| s.selected.is_none())),
-                                )
-                                .child(
-                                    secondary_button(tr("cloud.sync"), || {
-                                        edit(|s| s.pending = Some(Action::Sync))
-                                    })
-                                    .disabled(no_app),
-                                )
-                        },
-                    ))
-                    .child(caption("cloud.mapping"))
-                    .child(mappings())
                     .child(
-                        secondary_button(tr("cloud.send"), || {
-                            edit(|s| s.pending = s.mapping.clone().map(Action::Mapping))
+                        when(cloud::configured, || {
+                            col()
+                                .w_full()
+                                .gap_2()
+                                .child(account())
+                                .child(apps())
+                                .child(when(|| get(|s| s.pending.is_some()), confirm))
+                                .child(when(
+                                    || get(|s| s.pending.is_none()),
+                                    || {
+                                        row()
+                                            .flex_wrap()
+                                            .child(
+                                                secondary_button(tr("cloud.deploy"), || {
+                                                    edit(|s| {
+                                                        s.pending =
+                                                            s.selected.clone().map(Action::Deploy)
+                                                    })
+                                                })
+                                                .test_id("cloud.deploy")
+                                                .disabled(|| {
+                                                    no_app() || get(|s| s.selected.is_none())
+                                                }),
+                                            )
+                                            .child(
+                                                secondary_button(tr("cloud.sync"), || {
+                                                    edit(|s| s.pending = Some(Action::Sync))
+                                                })
+                                                .disabled(no_app),
+                                            )
+                                    },
+                                ))
+                                .child(caption("cloud.mapping"))
+                                .child(mappings())
+                                .child(
+                                    secondary_button(tr("cloud.send"), || {
+                                        edit(|s| s.pending = s.mapping.clone().map(Action::Mapping))
+                                    })
+                                    .disabled(|| {
+                                        no_app()
+                                            || get(|s| s.mapping.is_none() || s.pending.is_some())
+                                    }),
+                                )
+                                .child(when(
+                                    || get(|s| s.app.is_some()),
+                                    || {
+                                        option_checkbox(
+                                            "cloud.auto",
+                                            || get(|s| s.auto_upload),
+                                            cloud::allow_upload,
+                                        )
+                                    },
+                                ))
+                                .child(
+                                    row()
+                                        .flex_wrap()
+                                        .child(secondary_button(
+                                            tr("signing.upload"),
+                                            crate::windows::signing::open_upload,
+                                        ))
+                                        .child(
+                                            secondary_button(tr("cloud.review"), cloud::review)
+                                                .disabled(no_app),
+                                        ),
+                                )
                         })
-                        .disabled(|| {
-                            no_app() || get(|s| s.mapping.is_none() || s.pending.is_some())
-                        }),
-                    )
-                    .child(when(
-                        || get(|s| s.app.is_some()),
-                        || {
-                            option_checkbox(
-                                "cloud.auto",
-                                || get(|s| s.auto_upload),
-                                cloud::allow_upload,
-                            )
-                        },
-                    ))
-                    .child(
-                        row()
-                            .flex_wrap()
-                            .child(secondary_button(
-                                tr("signing.upload"),
-                                crate::windows::signing::open_upload,
-                            ))
-                            .child(
-                                secondary_button(tr("cloud.review"), cloud::review)
-                                    .disabled(no_app),
-                            ),
+                        .otherwise(setup),
                     )
                     .child(status()),
             ),

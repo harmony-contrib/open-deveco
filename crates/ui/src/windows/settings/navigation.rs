@@ -109,7 +109,9 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         Plugins => "plugins wasm install permissions 插件 权限 權限 плагины",
         Assistant => "ai assistant codegenie mcp openai ollama anthropic stdio 助手 智能 ассистент",
         Git => "git version control pull merge rebase 版本控制 拉取 合并 变基",
-        Build => "build execution deployment jobs cache 构建 并发 缓存 構建 併發 快取 сборка",
+        Build => {
+            "build execution deployment jobs cache agc clouddev appgallery connect 构建 并发 缓存 構建 併發 快取 сборка"
+        }
         Toolchains => {
             "sdk node.js arkdown java_home hdc toolchain hvigorw stage previewbuild ohpm 自动探测 工具链 自動探測 工具鏈"
         }

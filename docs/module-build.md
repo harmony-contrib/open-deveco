@@ -31,6 +31,8 @@ HAP、HSP 和 HAR 使用模块名，APP 使用工程范围。重建先执行 cle
 
 [Hvigor 后端](../crates/build/src/hvigor.rs) 优先使用显式配置的可执行文件，再查找工程根目录的包装器、SDK 同级工具目录、工具链目录与 PATH。构建使用 `--daemon`，关闭缓存时另传 `--no-incremental`。工程任务使用 `--mode project`，模块任务使用 `--mode module -p module=模块@目标`，均传入所选产品与构建模式。
 
+使用 Hvigor 后端时，在运行/调试配置的安装选项中勾选「启用 DebugLine」会为构建添加 `-p debugLine=true`。关闭时省略该参数。其他后端与 ArkUI-X 目标不显示此选项。
+
 右侧 Hvigor 面板按工程、模块和任务组组织任务。点击刷新才会在当前工程和产品适用的模块目标上执行 `hvigorw tasks` 以发现自定义任务。此操作会加载工程脚本，请先确认工程来源可信。双击任务或点击运行按钮执行，也可通过命令框输入 `hvigor 任务名` 或 `hvigor 模块@目标:任务名`。任务名作为独立参数传递，命令框不执行 shell 命令。
 
 [构建面板](../crates/ui/src/panels/build_logs.rs)分别为同步和构建保留最近 10,000 行输出。诊断按文件分组，点击文件可查看该文件的全部可见诊断。同步时可分别选择依赖安装和构建初始化阶段。普通构建的「重新运行」沿用上一次请求的模块、产物类型和构建参数。选中任务可查看耗时和相关日志，选中诊断可查看完整消息。双击诊断或使用「上一个问题」「下一个问题」跳转到源码。构建失败时保留当前面板，编译诊断也可在「问题」中查看。
@@ -89,7 +91,7 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 
 [密钥与证书](../crates/build/src/signing/certificates.rs) 使用 `hapsigner::cert_tools` 生成 P-256 密钥库和 PKCS#10 CSR，也支持使用现有密钥创建 CSR。新文件拒绝覆盖。OpenHarmony 调试套件使用独立的本地根 CA、应用证书及 Profile 签名证书。仅保留根证书、应用密钥库、证书链与签名后的调试 Profile。设备需信任对应的调试根证书。
 
-宿主可用 `BuildRunner::with_remote_signer` 注入 `RemoteSigner`。提供者管理登录和授权，`provision` 返回带 `agc:<alias>` 别名、证书和 Profile 路径的配置。构建器通过 `hapsigner::ExternalSigner` 获取证书链，并将 DER 编码的认证属性和算法交给提供者签名。分发前重新核对包摘要、签名与发布类型。桌面宿主仅在 `OPEN_DEVECO_AGC_CLI` 指向用户指定的绝对可执行文件路径时装配 [外部适配器](../crates/build/src/signing/agc.rs)。
+宿主可用 `BuildRunner::with_remote_signer` 注入 `RemoteSigner`。提供者管理登录和授权，`provision` 返回带 `agc:<alias>` 别名、证书和 Profile 路径的配置。构建器通过 `hapsigner::ExternalSigner` 获取证书链，并将 DER 编码的认证属性和算法交给提供者签名。分发前重新核对包摘要、签名与发布类型。桌面宿主使用同一 [AGC 适配器](#agc-云服务适配器) 提供云服务与签名能力。
 
 ### 调试签名适配协议
 
@@ -106,7 +108,7 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 | `sign` | `alias`, `algorithm`, `attributes` | `signature` |
 | `distribute` | `team`, `app` | `accepted` 为 true |
 
-后三项用于远程密钥签名与显式分发。申请调试证书不会发布应用。
+[命令行适配器](../crates/build/src/signing/agc.rs) 只支持 `provision_debug` 的设备绑定调试签发。协议尚未定义发行证书和 Profile 的申请操作，直接调用 `provision` 返回 `CoreError::NotImplemented`，不会发送请求。发布时请使用已配置的发行证书和 Profile。表中后三项支持使用既有远程密钥签名与显式分发。申请调试证书不会发布应用。
 
 ## ArkTS 增量补丁
 
@@ -140,7 +142,11 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 
 ## AGC 云服务适配器
 
-宿主通过 `BuildRunner::with_cloud_cli` 指定受信任的绝对可执行文件路径。桌面环境变量为 `OPEN_DEVECO_AGC_CLI`。连接账号前不调用适配器。登录、令牌更新和注销由适配器负责，令牌只保存在操作系统凭据库。工程和 IDE 仅使用账号显示名及应用标识。不要把令牌写入文件、命令行、日志或响应。
+在「设置 → 构建、执行、部署 → AppGallery Connect → AGC 适配器路径」中选择工程外受信任的可执行文件。使用绝对路径，不附加参数。macOS 和 Linux 要求文件有执行权限，Windows 使用 `.exe`。路径检查和应用设置不会启动程序，也不会验证账号或远端权限。应用后，云服务与远程签名的后续调用立即使用新配置。未连接适配器时仍可运行本地云函数和使用本地签名。
+
+桌面宿主通过 [`BuildRunner::with_agc_settings`](../crates/build/src/adapter.rs) 恢复用户偏好 `IdePreferences.agc_cli`。该路径优先于启动时的环境变量 `OPEN_DEVECO_AGC_CLI`。清空路径并应用时恢复环境变量，若环境变量未设置或路径无效则停用适配器。已有偏好路径失效时，启动后保持未配置状态，需重新选择或清空路径。IDE 不从工程文件或 PATH 搜索适配器。
+
+登录、令牌更新和注销由适配器负责，令牌只保存在操作系统凭据库。工程和 IDE 仅使用账号显示名及应用标识。不要把令牌写入文件、命令行、日志或响应。
 
 云操作以操作名作为唯一参数，每次调用接收一个标准输入 JSON 对象并输出一行 `{"ok":true,"result":...}`。无返回值的操作可省略 `result`。失败时返回 `{"ok":false}` 或非零退出码。响应不超过 4 MiB，超时 120 秒。适配器应在读取文件时重新检查目录边界，拒绝链接和不属于指定资源的内容。
 

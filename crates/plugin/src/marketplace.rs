@@ -20,13 +20,38 @@ use std::{
 use transport::Client;
 
 const OFFICIAL: &str = "official";
+const SOURCE_LIMIT: usize = 16;
 
 fn official() -> Option<MarketplaceSource> {
-    Some(MarketplaceSource {
+    distribution_source(
+        option_env!("OPEN_DEVECO_MARKETPLACE_INDEX"),
+        option_env!("OPEN_DEVECO_MARKETPLACE_KEY"),
+    )
+}
+
+// A distribution may pin a public HTTPS endpoint. Loopback HTTP is strictly
+// for a user's explicit test repository, never a distribution default.
+fn distribution_source(url: Option<&str>, key: Option<&str>) -> Option<MarketplaceSource> {
+    let source = MarketplaceSource {
         id: OFFICIAL.into(),
-        index_url: option_env!("OPEN_DEVECO_MARKETPLACE_INDEX")?.into(),
-        public_key: option_env!("OPEN_DEVECO_MARKETPLACE_KEY")?.into(),
-    })
+        index_url: url?.into(),
+        public_key: key?.into(),
+    };
+    let index = transport::validate(&source).ok()?;
+    (index.scheme_str() == Some("https")).then_some(source)
+}
+
+fn check_pin(state: &Registry, source: &MarketplaceSource) -> Result<(), MarketplaceSourceError> {
+    if state
+        .index
+        .records
+        .values()
+        .filter_map(|r| r.market.as_ref())
+        .any(|m| source.id == m.source.id && source != &m.source)
+    {
+        return Err(MarketplaceSourceError::Pinned);
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -180,32 +205,42 @@ impl PluginHost {
         options
     }
 
+    pub(super) fn check_market_source(
+        &self,
+        source: &MarketplaceSource,
+    ) -> Result<(), MarketplaceSourceError> {
+        let state = self.snapshot();
+        let sources = &state.index.marketplace.settings.sources;
+        if sources.len() + usize::from(official().is_some()) >= SOURCE_LIMIT {
+            return Err(MarketplaceSourceError::Full);
+        }
+        if source.id == OFFICIAL || sources.iter().any(|s| s.id == source.id) {
+            return Err(MarketplaceSourceError::DuplicateId);
+        }
+        transport::validate(source)?;
+        check_pin(&state, source)
+    }
+
     pub(super) fn configure_market(&self, mut options: MarketplaceSettings) -> Result<(), String> {
-        if options.sources.len() > 16 {
-            return Err("Up to 16 marketplace repositories are supported".into());
+        let builtin = official();
+        if options.sources.len() > SOURCE_LIMIT
+            || (options.sources.len() == SOURCE_LIMIT
+                && builtin.is_some()
+                && !options.sources.iter().any(|s| s.id == OFFICIAL))
+        {
+            return Err(MarketplaceSourceError::Full.to_string());
         }
         let mut ids = BTreeSet::new();
         for src in &options.sources {
-            transport::validate(src)?;
-            if (src.id == OFFICIAL && Some(src) != official().as_ref()) || !ids.insert(&src.id) {
-                return Err("Reserved or duplicate marketplace repository ID".into());
+            transport::validate(src).map_err(|err| err.to_string())?;
+            if (src.id == OFFICIAL && Some(src) != builtin.as_ref()) || !ids.insert(&src.id) {
+                return Err(MarketplaceSourceError::DuplicateId.to_string());
             }
         }
         options.sources.retain(|s| s.id != OFFICIAL);
         self.update(|state| {
-            for m in state
-                .index
-                .records
-                .values()
-                .filter_map(|r| r.market.as_ref())
-            {
-                if options
-                    .sources
-                    .iter()
-                    .any(|s| s.id == m.source.id && s != &m.source)
-                {
-                    return Err("An installed plugin pins this repository and its key".into());
-                }
+            for source in &options.sources {
+                check_pin(state, source).map_err(|err| err.to_string())?;
             }
             state.index.marketplace.settings = options;
             Ok(())
@@ -483,5 +518,35 @@ impl PluginHost {
             });
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_complete_valid_https_pair_becomes_a_distribution_source() {
+        let valid = "https://plugins.example.org/index.json";
+        let key = "a3".repeat(32);
+        let source = distribution_source(Some(valid), Some(&key)).unwrap();
+        assert_eq!(source.id, OFFICIAL);
+        assert_eq!(source.index_url, valid);
+        assert_eq!(source.public_key, key);
+        assert_eq!(distribution_source(None, Some(&key)), None);
+        assert_eq!(distribution_source(Some(valid), None), None);
+        assert_eq!(distribution_source(Some(valid), Some("bad key")), None);
+        for url in [
+            "",
+            "http://127.0.0.1/index.json",
+            "http://plugins.example.org/index.json",
+            "https://plugins.example.org",
+            "https://plugins.example.org/",
+            "https://plugins.example.org:port/index.json",
+            "https://plugins.example.org:0/index.json",
+            "https://plugins.example.org/index.json?token=secret",
+        ] {
+            assert_eq!(distribution_source(Some(url), Some(&key)), None, "{url}");
+        }
     }
 }

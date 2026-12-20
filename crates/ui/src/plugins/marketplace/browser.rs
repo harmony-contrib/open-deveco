@@ -334,10 +334,13 @@ fn content(
     page: Signal<Page>,
 ) -> AnyElement {
     if !results.available {
-        let reason = if settings().offline {
-            "marketplace.offline"
+        if busy() {
+            return view().flex_1().into_element();
+        }
+        let (title, reason) = if settings().offline {
+            ("marketplace.offline", "market_setup.offline")
         } else {
-            "marketplace.empty"
+            ("marketplace.unavailable", "marketplace.empty")
         };
         return view()
             .flex_1()
@@ -349,7 +352,7 @@ fn content(
             .child(lucide_icon(Lucide::Puzzle, 32., || {
                 color(theme().muted_foreground)
             }))
-            .child(heading(tr("marketplace.unavailable")))
+            .child(heading(tr(title)))
             .child(note(tr(reason)))
             .child(secondary_button(
                 tr("marketplace.repositories"),
@@ -405,7 +408,71 @@ fn content(
         .into_element()
 }
 
+fn setup() -> impl IntoElement {
+    let intro = view()
+        .w_full()
+        .flex_col()
+        .items_start()
+        .p_3()
+        .gap_3()
+        .child(lucide_icon(Lucide::Puzzle, 24., || {
+            color(theme().muted_foreground)
+        }))
+        .child(heading(tr("market_setup.title")))
+        .child(note(tr("market_setup.intro")))
+        .child(when(
+            || settings().offline,
+            || note(tr("market_setup.offline")),
+        ))
+        .child(
+            secondary_button(tr("marketplace.disk"), settings::install)
+                .test_id("market-setup-disk")
+                .disabled(busy),
+        );
+    view()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.))
+        .flex_row()
+        .border_1()
+        .border_color(|| theme().border)
+        .child(scroll().w(relative(0.45)).h_full().child(intro))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .border_l_1()
+                .border_color(|| theme().border)
+                .child(
+                    scroll().w_full().h_full().child(
+                        view()
+                            .w_full()
+                            .p_3()
+                            .flex_col()
+                            .gap_2()
+                            .child(heading(tr("market_setup.source")))
+                            .child(repositories::add_form()),
+                    ),
+                ),
+        )
+}
+
 pub(super) fn browse(page: Signal<Page>) -> impl IntoElement {
+    let needs_source = computed(|| {
+        let _ = catalog();
+        settings().sources.is_empty() && !service().marketplace(&Default::default()).available
+    });
+    view()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.))
+        .flex_col()
+        .child(when(move || needs_source.get(), setup))
+        .child(when(move || !needs_source.get(), move || search(page)))
+}
+
+fn search(page: Signal<Page>) -> impl IntoElement {
     let query = signal(MarketplaceQuery {
         compatible_only: true,
         ..Default::default()

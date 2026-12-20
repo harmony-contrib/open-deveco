@@ -11,27 +11,41 @@ pub(super) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+const MAX_URL_LEN: usize = 2048;
+
 fn uri(url: &str) -> Result<Uri, String> {
-    if url.len() > 2048 || url.contains(['#', '\\', '?', '@']) {
+    if url.len() > MAX_URL_LEN || url.contains(['#', '\\', '?', '@']) {
         return Err("Invalid marketplace URL".into());
     }
     let uri = url.parse::<Uri>().map_err(|_| "Invalid marketplace URL")?;
-    if uri.host().is_none()
-        || !(uri.scheme_str() == Some("https")
-            || (uri.scheme_str() == Some("http") && uri.host() == Some("127.0.0.1")))
+    let authority = uri.authority().ok_or("Invalid marketplace URL")?;
+    if authority.host().is_empty()
+        || (authority.as_str() != authority.host() && authority.port_u16().is_none_or(|p| p == 0))
+    {
+        return Err("Invalid marketplace URL".into());
+    }
+    if !(uri.scheme_str() == Some("https")
+        || (uri.scheme_str() == Some("http") && uri.host() == Some("127.0.0.1")))
     {
         return Err("Use HTTPS or a loopback test server".into());
     }
     Ok(uri)
 }
 
-pub(super) fn validate(source: &MarketplaceSource) -> Result<(), String> {
-    if !valid_id(&source.id) || source.index_url.ends_with('/') {
-        return Err("Invalid marketplace repository ID or index URL".into());
+pub(super) fn validate(source: &MarketplaceSource) -> Result<Uri, MarketplaceSourceError> {
+    if !valid_id(&source.id) {
+        return Err(MarketplaceSourceError::InvalidId);
     }
-    hex::<32>(&source.public_key)?;
-    uri(&source.index_url)?;
-    Ok(())
+    let index = uri(&source.index_url).map_err(|_| MarketplaceSourceError::InvalidUrl)?;
+    // The detached signature must fit at the same origin with ".sig" appended.
+    if index.path().is_empty()
+        || index.path().ends_with('/')
+        || source.index_url.len() > MAX_URL_LEN - ".sig".len()
+    {
+        return Err(MarketplaceSourceError::InvalidUrl);
+    }
+    hex::<32>(&source.public_key).map_err(|_| MarketplaceSourceError::InvalidKey)?;
+    Ok(index)
 }
 
 pub(super) struct Client {
@@ -46,8 +60,7 @@ impl Client {
         proxy: Option<&str>,
         deadline: Instant,
     ) -> Result<Self, String> {
-        validate(source)?;
-        let origin = uri(&source.index_url)?;
+        let origin = validate(source).map_err(|err| err.to_string())?;
         let mut config = Agent::config_builder()
             .max_redirects(0)
             .max_response_header_size(32 << 10)

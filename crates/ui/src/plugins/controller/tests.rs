@@ -933,3 +933,114 @@ fn editor_block_invokes_its_owner_and_disappears_on_switch_and_revoke() -> Resul
     ui.wait_for("Marks 0")?;
     ui.wait_for_gone("Review expression", Duration::from_secs(1))
 }
+
+#[derive(Default)]
+struct SetupMarket {
+    settings: Mutex<MarketplaceSettings>,
+    refreshed: Mutex<bool>,
+}
+
+impl PluginService for SetupMarket {
+    fn marketplace_settings(&self) -> MarketplaceSettings {
+        self.settings.lock().unwrap().clone()
+    }
+
+    fn validate_marketplace_source(
+        &self,
+        source: &MarketplaceSource,
+    ) -> Result<(), MarketplaceSourceError> {
+        if source.id.is_empty() {
+            return Err(MarketplaceSourceError::InvalidId);
+        }
+        if !source.index_url.starts_with("https://") {
+            return Err(MarketplaceSourceError::InvalidUrl);
+        }
+        if source.public_key != "a2".repeat(32) {
+            return Err(MarketplaceSourceError::InvalidKey);
+        }
+        Ok(())
+    }
+
+    fn configure_marketplace(&self, settings: MarketplaceSettings) -> Result<(), String> {
+        let source = &settings.sources[0];
+        assert_eq!(source.id, "team.plugins");
+        assert_eq!(source.index_url, "https://plugins.example.org/new.json");
+        self.validate_marketplace_source(source).unwrap();
+        *self.settings.lock().unwrap() = settings;
+        Ok(())
+    }
+
+    fn refresh_marketplace(&self, _: Option<&str>) -> Result<(), String> {
+        let mut refreshed = self.refreshed.lock().unwrap();
+        assert!(!*refreshed && !self.marketplace_settings().sources.is_empty());
+        *refreshed = true;
+        Ok(())
+    }
+
+    fn marketplace(&self, _: &MarketplaceQuery) -> MarketplaceCatalog {
+        MarketplaceCatalog {
+            available: *self.refreshed.lock().unwrap(),
+            ..MarketplaceCatalog::default()
+        }
+    }
+}
+
+#[component]
+fn MarketplaceSetup() -> impl IntoElement {
+    setup(false, false);
+    global::<Host>().update(|host| host.service = Arc::new(SetupMarket::default()));
+    view()
+        .size_full()
+        .flex_col()
+        .child(plugins::settings_plugins())
+}
+
+#[test]
+fn marketplace_setup_requires_fresh_trust_before_the_first_refresh() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(720.), px(610.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<MarketplaceSetup>())
+    })
+    .expect("marketplace setup");
+    ui.wait_for("Marketplace")?;
+    ui.press("Marketplace")?;
+    ui.wait_for("Set up Marketplace")?;
+    ui.wait_for("id:market-setup-disk")?;
+    ui.wait_for("id:market-repo-add")?;
+    assert!(ui.screen().layout("id:market-search")?.is_none());
+    let disabled = |ui: &Headless| -> Result<bool, String> {
+        Ok(ui
+            .screen()
+            .accessibility(Some("id:market-repo-add"))?
+            .unwrap()
+            .disabled)
+    };
+    assert!(disabled(&ui)?);
+    ui.type_text("id:market-repo-id", "team.plugins")?;
+    ui.type_text(
+        "id:market-repo-url",
+        "http://plugins.example.org/index.json",
+    )?;
+    ui.wait_for("Enter a direct HTTPS index URL without credentials, a query or a fragment.")?;
+    ui.clear("id:market-repo-url")?;
+    ui.type_text(
+        "id:market-repo-url",
+        "https://plugins.example.org/index.json",
+    )?;
+    ui.type_text("id:market-repo-key", "bad")?;
+    ui.wait_for("Enter the 64 hexadecimal digits of the Ed25519 public key.")?;
+    ui.clear("id:market-repo-key")?;
+    ui.type_text("id:market-repo-key", &"A2".repeat(32))?;
+    assert!(disabled(&ui)?);
+    let trust = "I verified this public key and trust its owner.";
+    ui.press(trust)?;
+    assert!(!disabled(&ui)?);
+    ui.clear("id:market-repo-url")?;
+    ui.type_text("id:market-repo-url", "https://plugins.example.org/new.json")?;
+    assert!(disabled(&ui)?);
+    ui.press(trust)?;
+    ui.press("id:market-repo-add")?;
+    ui.wait_for("id:market-search")?;
+    ui.wait_for("No matching plugins")?;
+    ui.wait_for_gone("id:market-repo-add", Duration::from_secs(1))
+}

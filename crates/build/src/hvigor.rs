@@ -84,6 +84,9 @@ pub(super) fn args(
         format!("buildMode={}", req.build_mode.as_str()),
         "--daemon".into(),
     ]);
+    if req.debug_line {
+        args.extend(["-p".into(), "debugLine=true".into()]);
+    }
     if req.toolchain.disable_build_cache {
         args.push("--no-incremental".into())
     }
@@ -364,6 +367,25 @@ pub(super) fn vault_profile(req: &BuildRequest, config: &open_deveco_core::Signi
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn debug_line_is_a_typed_hvigor_property() {
+        let mut req = BuildRequest {
+            product_name: "default".into(),
+            ..Default::default()
+        };
+        let argv = |req: &BuildRequest| args(req, None, "assembleApp").unwrap();
+        assert!(!argv(&req).iter().any(|x| x.contains("debugLine")));
+        req.debug_line = true;
+        assert!(
+            argv(&req)
+                .windows(2)
+                .any(|pair| pair == ["-p", "debugLine=true"])
+        );
+        assert!(crate::arkdown::build_args(&req).is_err());
+        req.extra_args.push("debugLine=false".into());
+        assert!(args(&req, None, "assembleApp").is_err());
+    }
+
     #[test]
     fn task_descriptions_are_optional_and_options_are_not_tasks() {
         let lines = [

@@ -43,6 +43,14 @@ pub trait PluginService: Send + Sync {
     fn marketplace_settings(&self) -> MarketplaceSettings {
         MarketplaceSettings::default()
     }
+    /// Check a new repository against the current settings without I/O or changes.
+    /// The host must repeat validation when saving the entire settings object.
+    fn validate_marketplace_source(
+        &self,
+        _source: &MarketplaceSource,
+    ) -> Result<(), MarketplaceSourceError> {
+        Err(MarketplaceSourceError::Unavailable)
+    }
     fn configure_marketplace(&self, _settings: MarketplaceSettings) -> Result<(), String> {
         unavailable()
     }

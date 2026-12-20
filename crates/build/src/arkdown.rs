@@ -31,6 +31,11 @@ pub(super) fn check_args(req: &BuildRequest) -> CoreResult<Vec<String>> {
 }
 
 pub(super) fn build_args(req: &BuildRequest) -> CoreResult<Vec<String>> {
+    if req.debug_line {
+        return Err(CoreError::InvalidInput(
+            "DebugLine requires the Hvigor backend".into(),
+        ));
+    }
     let target = req.target.unwrap_or_default();
     name(&req.product_name)?;
     name(&req.target_name)?;

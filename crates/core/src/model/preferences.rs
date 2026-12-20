@@ -87,6 +87,8 @@ pub struct IdePreferences {
     pub terminal_shell: String,
     pub terminal_env: BTreeMap<String, String>,
     pub http_proxy: String,
+    /// User-selected host executable. Empty restores the desktop environment fallback.
+    pub agc_cli: String,
     /// Tool window i18n keys pinned to the left/bottom workspace stripe.
     /// `None` uses the concise default DevEco layout; `Some(keys)` stores user overrides.
     pub pinned_stripe_tools: Option<std::collections::BTreeSet<String>>,
@@ -115,6 +117,7 @@ impl Default for IdePreferences {
             terminal_shell: String::new(),
             terminal_env: BTreeMap::new(),
             http_proxy: String::new(),
+            agc_cli: String::new(),
             pinned_stripe_tools: None,
         }
     }
