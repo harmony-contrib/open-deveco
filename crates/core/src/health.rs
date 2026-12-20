@@ -78,3 +78,20 @@ pub struct OhpmAnalysis {
     pub trees: Vec<OhpmDependencyTree>,
     pub conflicts: Vec<OhpmVersionConflict>,
 }
+
+/// Ordered connection checks. No step restarts the bridge or modifies a target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HdcStep {
+    Executable,
+    Server,
+    Targets,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HdcCheck {
+    pub status: HealthStatus,
+    pub path: Option<PathBuf>,
+    /// Bounded local CLI output. Not included in diagnostic archives.
+    pub detail: String,
+    pub devices: Vec<crate::DeviceInfo>,
+}

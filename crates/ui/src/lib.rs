@@ -179,6 +179,8 @@ fn shell() -> impl IntoElement {
             .child(windows::ohpm_window())
             .child(panels::kit::partners_window())
             .child(windows::device_window())
+            .child(windows::wireless::dialog())
+            .child(windows::troubleshoot::dialog())
             .child(windows::settings_window())
             .child(maintenance::notice_window())
             .child(plugins::diagnosis_window())

@@ -6,6 +6,12 @@
 
 ---
 
+## IP 连接与设备连接助手
+
+从工具栏的设备列表或「工具」菜单打开「IP 连接」。在设备开启无线调试并与开发机网络互通后，输入 IP 地址和端口。连接由 HDC 建立，不能替代设备端授权。已连接设备和最近连接共用列表，可断开或重新连接。断开不会删除历史记录。
+
+「排查设备连接问题」打开[设备连接助手](../crates/ui/src/windows/troubleshoot.rs)。[分步检查](../crates/device/src/hdc/diagnostics.rs)按顺序验证客户端可执行文件和版本、服务状态及 USB 和网络目标。先处理失败步骤再重新扫描。检查本身不重启服务，手动确认重启会中断所有设备会话。诊断输出只在当前窗口展示，不随环境诊断报告导出。
+
 ## 1. 文件结构
 
 | 文件 | 职责 |
@@ -88,6 +94,9 @@
 - [DevEco 适配器](../crates/device/src/emulator/controls/scenario.rs)读取外部 `Emulator -help` 的公开选项。传感器数值控制取已安装工具支持的参数与其 `sensorList.json` 对应 API 和机型的交集。可用操作包括光照、步数、心率、摇一摇、旋转和不同折叠形态。步行与静止预设分别将步数设为 1000 和 0。
 - 支持位置注入的实例可以输入经纬度、可选海拔，或导入 [GPX 轨迹](../crates/device/src/emulator/controls/gpx.rs)。按文档顺序读取 `trkpt` 和 `rtept`，支持 `ele`。文件上限 4 MiB，一次最多 1000 个点。1 倍速每秒发送一个点，可选 2、4、8 倍速及循环。可以暂停、继续或停止，手动设置位置也会结束回放。
 - [QEMU 控制通道](../crates/device/src/emulator/qmp.rs)由本机 QEMU 进程连接 IDE 临时绑定的回环端口。网络开关、音量键和电源键经 QMP 发送。断开虚拟网络可能影响 HDC，仍可通过 QMP 重新接通。电池调试、超级省电及导航键依赖镜像的 `BatteryService`、`power-shell` 和 `uitest` 接口。缺少定位注入接口的镜像不能设置位置或播放轨迹。
+
+- [显示控制](../crates/device/src/emulator/controls/display.rs)通过来宾系统的 DisplayManagerService 探测旋转和折叠选项。折叠锁定或命令缺失时不提供对应操作，发送后重新读取屏幕状态。
+- [硬件桥接](../crates/device/src/emulator/controls/guest.rs)使用镜像自带的 `/vendor/bin/qemu-hw-bridge`。根据桥接状态和传感器数据开放定位、光照和加速度操作，回读设备状态确认是否生效。仅支持 QMP 的镜像仍可使用原有按键和网络控制。
 
 #### 快照与快速启动
 

@@ -690,6 +690,13 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("preview profiles"))
     }
+    /// Recent HDC socket addresses in this local profile, newest first.
+    fn wireless_history(&self) -> CoreResult<Vec<String>> {
+        Err(crate::CoreError::NotImplemented("wireless history"))
+    }
+    fn save_wireless_history(&self, _addresses: &[String]) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("wireless history"))
+    }
     fn load_keymap(&self) -> CoreResult<crate::KeymapSettings> {
         Ok(crate::KeymapSettings::default())
     }
@@ -1517,6 +1524,14 @@ pub trait DeviceService: Send + Sync {
         Err(crate::CoreError::NotImplemented(
             "enable_wireless_debugging",
         ))
+    }
+    fn check_hdc(
+        &self,
+        _tools: &ToolchainSettings,
+        _step: crate::HdcStep,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::HdcCheck> {
+        Err(crate::CoreError::NotImplemented("HDC connection checks"))
     }
     fn restart_hdc(&self) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("restart_hdc"))

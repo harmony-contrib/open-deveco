@@ -546,6 +546,7 @@ fn connect() {
     Main::run(
         move |d, _| d.connect_remote_device(&addr).map(|_| addr),
         |addr| {
+            crate::windows::wireless::remember(&addr);
             store::select_device(addr);
             store::refresh_devices();
         },

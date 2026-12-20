@@ -1,5 +1,8 @@
 //! `hdc` CLI 双模式设备通信封装（枚举设备、端口转发、包安装与 Ability 拉起）。
 
+mod diagnostics;
+pub(crate) use diagnostics::check;
+
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;

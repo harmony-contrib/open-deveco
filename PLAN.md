@@ -54,6 +54,10 @@
 - [x] [工程服务](docs/module-project.md)实测环境、导出脱敏报告并分析根目录和模块的 OHPM 锁文件。
 - [x] [诊断页和包管理窗口](docs/module-ui.md)提供检查建议、设置跳转、依赖追踪与版本统一。
 
+## 设备连接与模拟器控制（[#172](https://github.com/harmony-contrib/open-deveco/issues/172)）
+
+[设备服务](docs/module-device.md)提供 IP 连接历史、HDC 分步排障与按来宾系统实际能力开放的 QEMU 显示、位置和传感器控制。
+
 ## 0. 总体里程碑总览
 
 | 阶段 | 名称 | 核心目标 | 涉及 Crate | 当前状态 |

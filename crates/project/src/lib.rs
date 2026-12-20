@@ -52,6 +52,29 @@ pub struct ProjectManager {
     sdk_cancels: std::sync::Mutex<Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
 }
 
+// This local history stores only socket addresses, never device serial
+// numbers, project paths, HDC arguments, or pairing credentials.
+fn wireless_addresses(values: &[String]) -> CoreResult<Vec<String>> {
+    let mut recent = Vec::new();
+    for value in values {
+        let addr = value
+            .parse::<std::net::SocketAddr>()
+            .ok()
+            .filter(|addr| {
+                addr.port() != 0 && !addr.ip().is_unspecified() && !addr.ip().is_multicast()
+            })
+            .ok_or_else(|| CoreError::InvalidInput("Expected IP:port".into()))?;
+        let address = addr.to_string();
+        if !recent.contains(&address) {
+            recent.push(address);
+        }
+        if recent.len() == 12 {
+            break;
+        }
+    }
+    Ok(recent)
+}
+
 impl Default for ProjectManager {
     fn default() -> Self {
         Self::new()
@@ -562,6 +585,24 @@ impl ProjectService for ProjectManager {
         self.db.save_setting_pub(
             &format!("preview.profiles.{}", root.display()),
             Some(&value),
+        )
+    }
+
+    fn wireless_history(&self) -> CoreResult<Vec<String>> {
+        let Some(value) = self.db.load_setting_pub("devices.ip_history")? else {
+            return Ok(Vec::new());
+        };
+        let addresses: Vec<String> =
+            serde_json::from_str(&value).map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+        wireless_addresses(&addresses)
+    }
+    fn save_wireless_history(&self, addresses: &[String]) -> CoreResult<()> {
+        let addresses = wireless_addresses(addresses)?;
+        let json = serde_json::to_string(&addresses)
+            .map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+        self.db.save_setting_pub(
+            "devices.ip_history",
+            (!addresses.is_empty()).then_some(json.as_str()),
         )
     }
 
@@ -1425,6 +1466,32 @@ mod tests {
             Some(WorkspaceSession::default())
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn wireless_history_is_bounded_and_rejects_non_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("history.db");
+        let project = ProjectManager::with_db_path(db.clone());
+        assert!(project.wireless_history().unwrap().is_empty());
+        let mut addresses = vec!["[::1]:5555".to_string(), "[0:0:0:0:0:0:0:1]:5555".into()];
+        addresses.extend((1..=15).map(|i| format!("192.0.2.{i}:12345")));
+        project.save_wireless_history(&addresses).unwrap();
+        let reopened = ProjectManager::with_db_path(db);
+        for invalid in [
+            "serial",
+            "host:5555",
+            "192.0.2.1:0",
+            "192.0.2.1:5555 -remove",
+        ] {
+            assert!(reopened.save_wireless_history(&[invalid.into()]).is_err());
+        }
+        let saved = reopened.wireless_history().unwrap();
+        assert_eq!(saved.len(), 12);
+        assert_eq!(saved[0], "[::1]:5555");
+        assert_eq!(saved[11], "192.0.2.11:12345");
+        reopened.save_wireless_history(&[]).unwrap();
+        assert!(reopened.wireless_history().unwrap().is_empty());
     }
 
     #[test]

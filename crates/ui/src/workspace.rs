@@ -1116,24 +1116,6 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                     .child(menu_divider())
                     .child(project_menu_heading("device_tools.actions"))
                     .child(popup_row_action(
-                        Lucide::MonitorSmartphone,
-                        || theme().muted_foreground,
-                        tr("debugger.multiple"),
-                        None,
-                        || false,
-                        shown,
-                        crate::windows::debug_targets::devices,
-                    ))
-                    .child(popup_row_action(
-                        Lucide::Wifi,
-                        || theme().muted_foreground,
-                        tr("device_tools.connect_wireless"),
-                        None,
-                        || false,
-                        shown,
-                        crate::windows::device::open_online_manager,
-                    ))
-                    .child(popup_row_action(
                         Lucide::Smartphone,
                         || theme().muted_foreground,
                         tr("device_tools.mirror"),
@@ -1151,7 +1133,6 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         shown,
                         crate::windows::device::open_files,
                     ))
-                    .child(menu_divider())
                     .child(popup_row_action(
                         Lucide::RefreshCw,
                         || theme().muted_foreground,
@@ -1161,6 +1142,33 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         shown,
                         store::refresh_devices,
                     ))
+                    .child(menu_divider())
+                    .child(popup_command_action(
+                        Lucide::Settings2,
+                        "menu.open_device_manager",
+                        || false,
+                        shown,
+                        store::open_device_window,
+                    ))
+                    .child(popup_row_action(
+                        Lucide::MonitorSmartphone,
+                        || theme().muted_foreground,
+                        tr("debugger.multiple"),
+                        None,
+                        || false,
+                        shown,
+                        crate::windows::debug_targets::devices,
+                    ))
+                    .child(popup_row_action(
+                        Lucide::Wifi,
+                        || theme().muted_foreground,
+                        tr("wireless.title"),
+                        None,
+                        || false,
+                        shown,
+                        crate::windows::wireless::open,
+                    ))
+                    .child(menu_divider())
                     .child(popup_row_action(
                         Lucide::Wrench,
                         || theme().muted_foreground,
@@ -1168,14 +1176,7 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         None,
                         || false,
                         shown,
-                        crate::windows::device::open_online_manager,
-                    ))
-                    .child(popup_command_action(
-                        Lucide::Settings2,
-                        "menu.open_device_manager",
-                        || false,
-                        shown,
-                        store::open_device_window,
+                        crate::windows::troubleshoot::open,
                     ))
             },
         ))

@@ -3,8 +3,8 @@ use crate::services::{app_services, set_app_services};
 use nsh_engine::{EngineConfig, Size};
 use nsh_testing::Headless;
 use open_deveco_core::{
-    AppServices, CoreResult, DeviceInfo, DeviceService, DeviceState, EmulatorImageInfo,
-    EmulatorInstance, EmulatorInventory, EmulatorService,
+    AppServices, CoreResult, DeviceInfo, DeviceService, DeviceState, EmulatorCapabilities,
+    EmulatorControl, EmulatorImageInfo, EmulatorInstance, EmulatorInventory, EmulatorService,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,7 +16,11 @@ impl Drop for Restore {
     }
 }
 #[derive(Default)]
-struct Devices(Mutex<EmulatorInventory>);
+struct Devices {
+    inventory: Mutex<EmulatorInventory>,
+    controls: Mutex<EmulatorCapabilities>,
+    applied: Mutex<Vec<EmulatorControl>>,
+}
 impl DeviceService for Devices {
     fn name(&self) -> &'static str {
         "test"
@@ -26,7 +30,7 @@ impl DeviceService for Devices {
     }
     fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
         let active = self
-            .0
+            .inventory
             .lock()
             .unwrap()
             .instances
@@ -48,23 +52,23 @@ impl DeviceService for Devices {
     }
 }
 impl EmulatorService for Devices {
-    fn capabilities(&self, id: &str) -> CoreResult<open_deveco_core::EmulatorCapabilities> {
+    fn capabilities(&self, id: &str) -> CoreResult<EmulatorCapabilities> {
         assert_eq!(id, "device");
-        Ok(open_deveco_core::EmulatorCapabilities {
+        Ok(EmulatorCapabilities {
             battery: true,
             network: true,
             keys: vec![open_deveco_core::EmulatorKey::Power],
             snapshot: open_deveco_core::EmulatorSnapshot::Saved,
-            ..Default::default()
+            ..self.controls.lock().unwrap().clone()
         })
     }
-    fn control(&self, id: &str, command: open_deveco_core::EmulatorControl) -> CoreResult<()> {
+    fn control(&self, id: &str, command: EmulatorControl) -> CoreResult<()> {
         assert_eq!(id, "device");
-        assert_eq!(command, open_deveco_core::EmulatorControl::SetBattery(75));
+        self.applied.lock().unwrap().push(command);
         Ok(())
     }
     fn execute(&self, cmd: Command) -> CoreResult<()> {
-        let mut scan = self.0.lock().unwrap();
+        let mut scan = self.inventory.lock().unwrap();
         match cmd {
             Command::Refresh { .. } => {
                 scan.images = vec![EmulatorImageInfo {
@@ -99,7 +103,7 @@ impl EmulatorService for Devices {
         Ok(())
     }
     fn inventory(&self) -> EmulatorInventory {
-        self.0.lock().unwrap().clone()
+        self.inventory.lock().unwrap().clone()
     }
     fn cancel_download(&self) {}
     fn startup_log(&self, _: &str) -> CoreResult<String> {
@@ -163,7 +167,7 @@ fn wizard_validates_fields_and_selects_a_ready_device_after_closing() -> Result<
     app.press("Hide Manager")?;
     app.wait_for_gone("id:emulator.local", Duration::from_secs(1))?;
     {
-        let mut inventory = devices.0.lock().unwrap();
+        let mut inventory = devices.inventory.lock().unwrap();
         inventory.instances[0].status = Status::Running;
         inventory.instances[0].detail = "127.0.0.1:10001".into();
     }
@@ -179,6 +183,10 @@ fn wizard_validates_fields_and_selects_a_ready_device_after_closing() -> Result<
     app.wait_for("id:extended.level")?;
     app.press("id:extended.level")?;
     app.wait_for("Applied")?;
+    assert_eq!(
+        *devices.applied.lock().unwrap(),
+        [EmulatorControl::SetBattery(75)]
+    );
     app.press("id:extended.snapshots")?;
     app.wait_for("id:extended.load")?;
     app.press("id:extended.load")?;
@@ -203,4 +211,101 @@ fn wizard_validates_fields_and_selects_a_ready_device_after_closing() -> Result<
     app.press_key("escape")?;
     app.wait_for_gone("id:emulator.to_images", Duration::from_secs(1))?;
     app.wait_for("Atlas")
+}
+
+#[test]
+fn qemu_controls_follow_the_running_guests_reported_capabilities() -> Result<(), String> {
+    use open_deveco_core::{EmulatorFoldState as Fold, EmulatorSensor as Sensor, EmulatorSpec};
+    let old = app_services();
+    let devices = Arc::new(Devices::default());
+    let _restore = Restore(old.clone());
+    devices
+        .inventory
+        .lock()
+        .unwrap()
+        .instances
+        .push(EmulatorInstance {
+            id: "device".into(),
+            spec: EmulatorSpec {
+                name: "Test Phone".into(),
+                provider: EmulatorBackend::OhosQemu,
+                version: "test".into(),
+                arch: "arm64".into(),
+                kind: "phone".into(),
+                api_version: None,
+                cpu: 2,
+                memory_mb: 1024,
+                storage_gb: 2,
+                width: 720,
+                height: 1280,
+                image: "fixture".into(),
+            },
+            pid: Some(123),
+            hdc_port: Some(10001),
+            status: Status::Running,
+            detail: "127.0.0.1:10001".into(),
+        });
+    set_app_services(AppServices {
+        device: devices.clone(),
+        ..old
+    });
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(1024.), px(710.));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("Manager")?;
+    app.press("Manager")?;
+    app.wait_for("id:emulator.local")?;
+    app.press("id:emulator.local")?;
+    app.wait_for("id:extended.open")?;
+    app.press("id:extended.open")?;
+    app.wait_for("id:qemu_controls.rotation")?;
+    app.wait_for("id:qemu_controls.fold")?;
+    assert!(app.screen().layout("id:extended.right")?.is_none());
+    app.press("id:extended.sensors")?;
+    app.wait_for("id:qemu_controls.sensors")?;
+    app.press("id:extended.gps")?;
+    app.wait_for("id:qemu_controls.location")?;
+    assert!(app.screen().layout("id:extended.send")?.is_none());
+
+    *devices.controls.lock().unwrap() = EmulatorCapabilities {
+        location: true,
+        rotation: true,
+        folds: vec![Fold::Closed],
+        sensors: vec![Sensor::Light],
+        ..Default::default()
+    };
+    app.press("id:extended-refresh")?;
+    app.wait_for("id:extended.latitude")?;
+    app.type_text("id:extended.latitude", "30")?;
+    app.type_text("id:extended.longitude", "120")?;
+    app.press("id:extended.send")?;
+    app.wait_for("Applied")?;
+    app.press("id:extended.device")?;
+    app.wait_for("id:extended.closed")?;
+    assert!(app.screen().layout("id:extended.half")?.is_none());
+    app.press("id:extended.right")?;
+    app.wait_for("Applied")?;
+    app.press("id:extended.sensors")?;
+    app.wait_for("id:qemu_controls.light_hint")?;
+    app.wait_for("id:qemu_controls.shake")?;
+    assert!(app.screen().layout("id:extended.shake")?.is_none());
+    app.press("id:extended.light")?;
+    app.wait_for("Applied")?;
+    app.press("id:extended.device")?;
+    app.press("id:extended.closed")?;
+    app.wait_for("Applied")?;
+    assert_eq!(
+        *devices.applied.lock().unwrap(),
+        [
+            EmulatorControl::SetLocation {
+                latitude: 30.,
+                longitude: 120.,
+                altitude: None
+            },
+            EmulatorControl::Rotate { clockwise: true },
+            EmulatorControl::SetSensor(Sensor::Light, 300.),
+            EmulatorControl::SetFoldState(Fold::Closed),
+        ]
+    );
+    Ok(())
 }
