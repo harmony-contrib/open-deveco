@@ -15,6 +15,11 @@ pub(super) fn save(exit: bool) {
     run(
         move |p| p.save(&root, &draft),
         move |saved| {
+            let root = state().with_untracked(|s| s.root.clone());
+            store::files_written(&[root.join("build-profile.json5")]);
+            if let Ok(project) = app_services().project.detect_project(&root) {
+                store::refresh_structure(project);
+            }
             store::apply_signing(&saved);
             if exit {
                 close()
@@ -483,6 +488,7 @@ fn manual() -> View {
             row()
                 .gap_4()
                 .child(link("signing.debug", generate))
+                .child(link("signing.wizard", open_wizard))
                 .child(link("signing.inspect", inspect)),
         )
         .child(dynamic(|| {
@@ -649,7 +655,12 @@ pub(super) fn pane() -> View {
                         .py_5()
                         .gap_4()
                         .child(label("signing.empty"))
-                        .child(secondary_button(tr("signing.debug"), generate))
+                        .child(
+                            row()
+                                .gap_3()
+                                .child(secondary_button(tr("signing.debug"), generate))
+                                .child(secondary_button(tr("signing.wizard"), open_wizard)),
+                        )
                 }),
             ),
         ))

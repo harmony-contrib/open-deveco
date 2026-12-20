@@ -571,6 +571,8 @@ transfer:
   migrated: "Переход завершён"
   install: "Синхронизируйте проект для установки зависимостей и обновления модели проекта."
   sync: "Синхронизировать проект"
+  hint_select_path: "Выберите исходную папку или файл."
+  hint_resolve_conflicts: "Разрешите оставшиеся конфликты ({count}), чтобы продолжить."
 
 scaffold:
   worker: "Worker…"
@@ -859,6 +861,20 @@ settings:
   sdk_installed: "Установлен"
   sdk_not_installed: "Не установлен"
   sdk_immediate: "Операции SDK применяются сразу и сохраняются в локальной SQLite"
+  code_style: "Стиль кода"
+  code_style_preview: "Предпросмотр"
+  inspections: "Инспекции"
+  inspections_desc: "Включайте и отключайте правила code-linter.json5 по категориям и задавайте уровень."
+  inspections_filter: "Фильтр правил по коду или группе..."
+  inspections_save: "Сохранить правила"
+  inspections_saved: "Правила сохранены в code-linter.json5."
+  inspections_unavailable: "Метаданные правил недоступны для этого проекта."
+  modified_only: "Только изменённые"
+  back: "Назад"
+  forward: "Вперёд"
+  reset_item: "Сбросить к сохранённому"
+  ohpm_moved_hint: "Путь ohpm / Rust настраивается в одном месте: Сборка › Инструменты."
+  sdk_moved_hint: "Корень SDK и пути инструментов настраиваются в одном месте: Сборка › Инструменты."
 
 fault:
   log: "Журнал"
@@ -1924,6 +1940,9 @@ signing:
   team: "Команда"
   managed: "Профиль · Управление DevEco"
   agc: "Укажите абсолютный путь к адаптеру AGC в OPEN_DEVECO_AGC_CLI."
+  hint_team: "Укажите Team ID перед отправкой."
+  hint_app_only: "Выберите релизный пакет .app для отправки."
+  hint_verify_first: "Сначала проверьте подпись пакета."
   request: "Запросить подпись"
   saved: "Настройки сохранены"
   unique: "Введите уникальное имя конфигурации."
@@ -2606,6 +2625,7 @@ samples:
   finish: "Готово"
   destination: "Путь для сохранения"
   notice: "Выберите родительскую папку. Существующие проекты будут сохранены."
+  hint_dir_required: "Выберите родительскую папку, чтобы завершить."
   community: "Сообщество"
 
 media:
@@ -2626,6 +2646,7 @@ media:
   icon_choose: "Выбрать изображение"
   icon_color: "Цвет фона"
   icon_config: "Будут созданы"
+  icon_hint_foreground: "Выберите изображение переднего плана для генерации."
   icon_generate: "Создать иконку"
   icon_required: "Сначала выберите переднее изображение."
   color_invalid: "Цвет фона должен быть в формате #RRGGBB."
@@ -2946,6 +2967,10 @@ cpp:
   refresh: "Обновить проект C++"
   no_pair: "В проекте нет соответствующего файла."
   no_fields: "В классе нет подходящих полей."
+  hint_name_required: "Введите имя, чтобы продолжить."
+  hint_target_required: "Выберите цель CMake или снимите флажок добавления."
+  hint_member_required: "Выберите хотя бы одно поле."
+  hint_source_required: "Выберите исходный файл для вставки."
 
 maintenance:
   system: "Системные настройки"

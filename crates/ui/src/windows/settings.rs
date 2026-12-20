@@ -12,8 +12,9 @@ use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 
 use crate::controls::{
-    hint_tooltip, language_choices, log_choices, lucide_icon, primary_button, primary_icon_button,
-    secondary_button, secondary_icon_button, section_header, text_field, version_badge,
+    hint_tooltip, icon_button, language_choices, log_choices, lucide_icon, primary_button,
+    primary_icon_button, secondary_button, secondary_icon_button, section_header, text_field,
+    version_badge,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
@@ -199,7 +200,7 @@ fn settings_window_content() -> impl IntoElement {
                             ))
                             .child(when(
                                 || store::settings_page() == SettingsPage::Appearance,
-                                || page(appearance()),
+                                move || page(appearance(query)),
                             ))
                             .child(when(
                                 || store::settings_page() == SettingsPage::Keymap,
@@ -231,15 +232,15 @@ fn settings_window_content() -> impl IntoElement {
                             ))
                             .child(when(
                                 || store::settings_page() == SettingsPage::Toolchains,
-                                || page(toolchains()),
+                                move || page(toolchains(query)),
                             ))
                             .child(when(
                                 || store::settings_page() == SettingsPage::Sdk,
-                                || page(sdk_manager()),
+                                move || page(sdk_manager(query)),
                             ))
                             .child(when(
                                 || store::settings_page() == SettingsPage::Logging,
-                                || page(logging()),
+                                move || page(logging(query)),
                             ))
                             .child(when(
                                 || store::settings_page() == SettingsPage::System,
@@ -256,6 +257,14 @@ fn settings_window_content() -> impl IntoElement {
                             .child(when(
                                 || store::settings_page() == SettingsPage::Font,
                                 move || page(options::controls(SettingsPage::Font, query)),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::CodeStyle,
+                                move || page(options::controls(SettingsPage::CodeStyle, query)),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Inspections,
+                                move || page(options::controls(SettingsPage::Inspections, query)),
                             ))
                             .child(when(
                                 || store::settings_page() == SettingsPage::Git,
@@ -315,23 +324,35 @@ fn group(title: &'static str, content: impl IntoElement) -> impl IntoElement {
         .child(content)
 }
 
-fn appearance() -> impl IntoElement {
+fn appearance(query: Signal<String>) -> impl IntoElement {
     view()
         .w_full()
         .flex_col()
         .gap_5()
-        .child(crate::theme::selector(true))
-        .child(group("welcome.language_title", language_choices()))
+        .child(options::highlight(
+            query,
+            "plugins.colors",
+            crate::theme::selector(true),
+        ))
+        .child(options::highlight(
+            query,
+            "welcome.language_title",
+            group("welcome.language_title", language_choices()),
+        ))
         .child(view().w_full().h(px(1.0)).bg(|| theme().border))
         .child(crate::plugins::settings_themes())
 }
 
-fn logging() -> impl IntoElement {
+fn logging(query: Signal<String>) -> impl IntoElement {
     view()
         .w_full()
         .flex_col()
         .gap_3()
-        .child(group("welcome.log_level_title", log_choices()))
+        .child(options::highlight(
+            query,
+            "welcome.log_level_title",
+            group("welcome.log_level_title", log_choices()),
+        ))
         .child(
             text(tr("welcome.log_level_desc"))
                 .text_size(px(12.5))
@@ -345,7 +366,7 @@ fn logging() -> impl IntoElement {
         .child(crate::maintenance::logging())
 }
 
-fn toolchains() -> impl IntoElement {
+fn toolchains(query: Signal<String>) -> impl IntoElement {
     view()
         .w_full()
         .flex_col()
@@ -355,28 +376,32 @@ fn toolchains() -> impl IntoElement {
                 .text_size(px(12.5))
                 .text_color(|| theme().muted_foreground),
         )
-        .child(group(
+        .child(options::highlight(
+            query,
             "hvigor.backend",
-            view().flex_row().gap_2().children(
-                [
-                    (open_deveco_core::BuildBackend::Arkdown, "Arkdown"),
-                    (open_deveco_core::BuildBackend::Hvigor, "Hvigor (hvigorw)"),
-                ]
-                .map(|(backend, label)| {
-                    crate::controls::scope_chip(
-                        label,
-                        move || store::draft_backend() == backend,
-                        move || store::set_draft_backend(backend),
-                    )
-                    .into_element()
-                }),
+            group(
+                "hvigor.backend",
+                view().flex_row().gap_2().children(
+                    [
+                        (open_deveco_core::BuildBackend::Arkdown, "Arkdown"),
+                        (open_deveco_core::BuildBackend::Hvigor, "Hvigor (hvigorw)"),
+                    ]
+                    .map(|(backend, label)| {
+                        crate::controls::scope_chip(
+                            label,
+                            move || store::draft_backend() == backend,
+                            move || store::set_draft_backend(backend),
+                        )
+                        .into_element()
+                    }),
+                ),
             ),
         ))
-        .child(sdk_toolchain_group())
-        .child(runtime_toolchain_group())
+        .child(sdk_toolchain_group(query))
+        .child(runtime_toolchain_group(query))
 }
 
-fn sdk_toolchain_group() -> impl IntoElement {
+fn sdk_toolchain_group(query: Signal<String>) -> impl IntoElement {
     view()
         .w_full()
         .min_w(px(0.0))
@@ -397,28 +422,42 @@ fn sdk_toolchain_group() -> impl IntoElement {
                 .bg(move || theme().card)
                 .border_1()
                 .border_color(move || theme().border)
-                .child(field_row(
-                    Lucide::Folder,
+                .child(options::highlight(
+                    query,
                     "settings.sdk_root",
-                    tr_string("settings.sdk_placeholder"),
-                    PathPickerKind::Folder,
-                    store::draft_sdk_path,
-                    store::set_draft_sdk_path,
+                    field_row(
+                        Lucide::Folder,
+                        "settings.sdk_root",
+                        tr_string("settings.sdk_placeholder"),
+                        PathPickerKind::Folder,
+                        store::draft_sdk_path,
+                        store::set_draft_sdk_path,
+                    ),
                 ))
-                .child(field_row(
-                    Lucide::Hammer,
+                .child(options::highlight(
+                    query,
                     "settings.arkdown_label",
-                    tr_string("settings.arkdown_placeholder"),
-                    PathPickerKind::File,
-                    store::draft_arkdown_path,
-                    store::set_draft_arkdown_path,
+                    field_row(
+                        Lucide::Hammer,
+                        "settings.arkdown_label",
+                        tr_string("settings.arkdown_placeholder"),
+                        PathPickerKind::File,
+                        store::draft_arkdown_path,
+                        store::set_draft_arkdown_path,
+                    ),
                 ))
-                .child(crate::controls::option_checkbox(
+                .child(options::highlight(
+                    query,
                     "run_config.cache",
-                    store::build_cache,
-                    store::set_build_cache,
+                    crate::controls::option_checkbox(
+                        "run_config.cache",
+                        store::build_cache,
+                        store::set_build_cache,
+                    ),
                 ))
-                .child(
+                .child(options::highlight(
+                    query,
+                    "run_config.jobs",
                     view()
                         .flex_row()
                         .gap_2()
@@ -446,11 +485,11 @@ fn sdk_toolchain_group() -> impl IntoElement {
                                 .into_iter()
                                 .collect(),
                         )),
-                ),
+                )),
         )
 }
 
-fn runtime_toolchain_group() -> impl IntoElement {
+fn runtime_toolchain_group(query: Signal<String>) -> impl IntoElement {
     view()
         .w_full()
         .min_w(px(0.0))
@@ -471,50 +510,70 @@ fn runtime_toolchain_group() -> impl IntoElement {
                 .bg(move || theme().card)
                 .border_1()
                 .border_color(move || theme().border)
-                .child(field_row(
-                    Lucide::Smartphone,
+                .child(options::highlight(
+                    query,
                     "settings.hdc_label",
-                    tr_string("settings.hdc_placeholder"),
-                    PathPickerKind::File,
-                    store::draft_hdc_path,
-                    store::set_draft_hdc_path,
+                    field_row(
+                        Lucide::Smartphone,
+                        "settings.hdc_label",
+                        tr_string("settings.hdc_placeholder"),
+                        PathPickerKind::File,
+                        store::draft_hdc_path,
+                        store::set_draft_hdc_path,
+                    ),
                 ))
-                .child(field_row(
-                    Lucide::Code,
+                .child(options::highlight(
+                    query,
                     "settings.node_label",
-                    tr_string("settings.node_placeholder"),
-                    PathPickerKind::File,
-                    store::draft_node_path,
-                    store::set_draft_node_path,
+                    field_row(
+                        Lucide::Code,
+                        "settings.node_label",
+                        tr_string("settings.node_placeholder"),
+                        PathPickerKind::File,
+                        store::draft_node_path,
+                        store::set_draft_node_path,
+                    ),
                 ))
-                .child(field_row(
-                    Lucide::Cpu,
+                .child(options::highlight(
+                    query,
                     "settings.java_label",
-                    tr_string("settings.java_placeholder"),
-                    PathPickerKind::Folder,
-                    store::draft_java_home,
-                    store::set_draft_java_home,
+                    field_row(
+                        Lucide::Cpu,
+                        "settings.java_label",
+                        tr_string("settings.java_placeholder"),
+                        PathPickerKind::Folder,
+                        store::draft_java_home,
+                        store::set_draft_java_home,
+                    ),
                 ))
-                .child(field_row(
-                    Lucide::Code,
+                .child(options::highlight(
+                    query,
                     "settings.rust_build_label",
-                    tr_string("settings.rust_build_placeholder"),
-                    PathPickerKind::File,
-                    store::draft_ohpm_path,
-                    store::set_draft_ohpm_path,
+                    field_row(
+                        Lucide::Code,
+                        "settings.rust_build_label",
+                        tr_string("settings.rust_build_placeholder"),
+                        PathPickerKind::File,
+                        store::draft_ohpm_path,
+                        store::set_draft_ohpm_path,
+                    ),
                 ))
-                .child(field_row(
-                    Lucide::Hammer,
+                .child(options::highlight(
+                    query,
                     "settings.stage_preview_label",
-                    tr_string("settings.stage_preview_placeholder"),
-                    PathPickerKind::File,
-                    store::draft_hvigorw_path,
-                    store::set_draft_hvigorw_path,
+                    field_row(
+                        Lucide::Hammer,
+                        "settings.stage_preview_label",
+                        tr_string("settings.stage_preview_placeholder"),
+                        PathPickerKind::File,
+                        store::draft_hvigorw_path,
+                        store::set_draft_hvigorw_path,
+                    ),
                 )),
         )
 }
 
-fn sdk_manager() -> impl IntoElement {
+fn sdk_manager(query: Signal<String>) -> impl IntoElement {
     view()
         .w_full()
         .flex_col()
@@ -524,13 +583,13 @@ fn sdk_manager() -> impl IntoElement {
                 .text_size(px(12.5))
                 .text_color(|| theme().muted_foreground),
         )
-        .child(sdk_source_group())
+        .child(sdk_source_group(query))
         .child(sdk_progress_banner())
         .child(sdk_installed_group())
         .child(sdk_packages_group())
 }
 
-fn sdk_source_group() -> impl IntoElement {
+fn sdk_source_group(query: Signal<String>) -> impl IntoElement {
     view()
         .w_full()
         .min_w(px(0.0))
@@ -545,15 +604,26 @@ fn sdk_source_group() -> impl IntoElement {
             tr("settings.sdk_source_title"),
             Some(version_badge(move || store::sdk_root().display().to_string()).into_element()),
         ))
-        .child(field_row(
-            Lucide::Folder,
-            "settings.sdk_root",
-            tr_string("settings.sdk_placeholder"),
-            PathPickerKind::Folder,
-            store::draft_sdk_path,
-            store::set_draft_sdk_path,
-        ))
         .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    text(tr("settings.sdk_moved_hint"))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(secondary_button(tr("welcome.toolchain_title"), || {
+                    store::select_settings_page(SettingsPage::Toolchains)
+                })),
+        )
+        .child(options::highlight(
+            query,
+            "settings.sdk_mirror",
             view()
                 .w_full()
                 .min_w(px(0.0))
@@ -568,13 +638,16 @@ fn sdk_source_group() -> impl IntoElement {
                 )
                 .child(
                     text_field()
+                        .test_id("sdk-mirror-input")
                         .w_full()
                         .value(store::sdk_mirror_url)
                         .on_change(move |val: &str| store::set_sdk_mirror_url(val.to_owned()))
                         .placeholder(tr_string("settings.sdk_mirror_placeholder")),
                 ),
-        )
-        .child(
+        ))
+        .child(options::highlight(
+            query,
+            "settings.sdk_proxy",
             view()
                 .w_full()
                 .min_w(px(0.0))
@@ -589,12 +662,13 @@ fn sdk_source_group() -> impl IntoElement {
                 )
                 .child(
                     text_field()
+                        .test_id("sdk-proxy-input")
                         .w_full()
                         .value(store::sdk_proxy_url)
                         .on_change(move |val: &str| store::set_sdk_proxy_url(val.to_owned()))
                         .placeholder(tr_string("settings.sdk_proxy_placeholder")),
                 ),
-        )
+        ))
         .child(
             view()
                 .w_full()
@@ -1018,12 +1092,10 @@ fn settings_footer() -> impl IntoElement {
             text(move || {
                 if let Some(message) = store::preference_error() {
                     message
+                } else if store::settings_changed() {
+                    tr("settings.unsaved")()
                 } else if store::settings_page() == SettingsPage::Toolchains {
                     tr("interaction.footer_hint_text")()
-                } else if store::settings_page() == SettingsPage::Sdk {
-                    tr("settings.sdk_immediate")()
-                } else if store::toolchain_changed() {
-                    tr("settings.unsaved")()
                 } else {
                     SharedString::default()
                 }
@@ -1600,9 +1672,12 @@ mod tests {
             crate::theme::apply_ide_theme();
             crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
             let _poll = set_interval(std::time::Duration::from_millis(20), store::poll_sdk_events);
-            scroll()
-                .size_full()
-                .child(view().w_full().p_4().child(sdk_manager()))
+            scroll().size_full().child(
+                view()
+                    .w_full()
+                    .p_4()
+                    .child(sdk_manager(signal(String::new()))),
+            )
         }
 
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<SdkHarness>());

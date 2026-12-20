@@ -67,10 +67,6 @@ fn dirty() -> bool {
     changed() || configs::changed()
 }
 fn select(next: Tab) {
-    if (tab() == Signing) != (next == Signing) && dirty() {
-        error(nsh_core::t!("structure.apply_first"));
-        return;
-    }
     edit(|s| s.tab = next)
 }
 
@@ -159,10 +155,11 @@ fn save(exit: bool) {
         error(nsh_core::t!("structure.dirty"));
         return;
     }
-    if tab() == Signing {
+    if !changed() && configs::changed() {
         configs::save(exit);
         return;
     }
+    let save_signing_after = configs::changed();
     let (id, root, draft) =
         state().with_untracked(|s| (s.id, s.root.clone(), s.structure.draft.clone()));
     let project = app_services().project;
@@ -195,6 +192,31 @@ fn save(exit: bool) {
                         return;
                     }
                     edit(|s| s.reset(saved));
+                    if save_signing_after {
+                        let (prev_configs, prev_products, prev_selected) =
+                            state().with_untracked(|s| {
+                                (
+                                    s.draft.configs.clone(),
+                                    s.draft.products.clone(),
+                                    s.draft.selected_product.clone(),
+                                )
+                            });
+                        load_signing(&root);
+                        state().update(|s| {
+                            s.draft.configs = prev_configs;
+                            if s.draft.products.iter().any(|p| p.name == prev_selected) {
+                                s.draft.selected_product = prev_selected;
+                            }
+                            for p in &mut s.draft.products {
+                                if let Some(old) = prev_products.iter().find(|o| o.name == p.name) {
+                                    p.config = old.config.clone();
+                                    p.sign_on_build = old.sign_on_build;
+                                }
+                            }
+                        });
+                        configs::save(exit);
+                        return;
+                    }
                     load_signing(&root);
                     let settings = state().with_untracked(|s| s.original.clone());
                     store::apply_signing(&settings);

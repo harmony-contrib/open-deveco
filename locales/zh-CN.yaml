@@ -571,6 +571,8 @@ transfer:
   migrated: "迁移完成"
   install: "同步项目以安装依赖并刷新项目模型。"
   sync: "同步项目"
+  hint_select_path: "请先选择源目录或文件。"
+  hint_resolve_conflicts: "还有 {count} 项冲突待选择处理方式。"
 
 scaffold:
   worker: "Worker…"
@@ -859,6 +861,20 @@ settings:
   sdk_installed: "已安装"
   sdk_not_installed: "未安装"
   sdk_immediate: "在线 SDK 管理操作立即生效并写回本地数据库"
+  code_style: "代码样式"
+  code_style_preview: "实时预览"
+  inspections: "代码检查"
+  inspections_desc: "按分类启用或禁用 code-linter.json5 规则并调整严重级别。"
+  inspections_filter: "按规则编码或分类筛选..."
+  inspections_save: "保存规则"
+  inspections_saved: "已保存规则到 code-linter.json5。"
+  inspections_unavailable: "当前工作区暂不可用规则元数据。"
+  modified_only: "仅看已修改项"
+  back: "后退"
+  forward: "前进"
+  reset_item: "重置为已保存值"
+  ohpm_moved_hint: "ohpm / Rust 原生构建路径统一在「构建 › 工具链」中配置。"
+  sdk_moved_hint: "SDK 根目录与构建工具路径统一在「构建 › 工具链」中配置。"
 
 fault:
   log: "日志"
@@ -1924,6 +1940,9 @@ signing:
   team: "团队"
   managed: "描述文件 · DevEco 托管"
   agc: "请将 OPEN_DEVECO_AGC_CLI 设置为 AGC 适配器的绝对路径。"
+  hint_team: "请先填写团队 ID 再分发。"
+  hint_app_only: "请选择用于分发的正式 .app 包。"
+  hint_verify_first: "请先校验包签名再分发。"
   request: "申请签名"
   saved: "已保存签名配置"
   unique: "请输入未使用的签名配置名称。"
@@ -2606,6 +2625,7 @@ samples:
   finish: "完成"
   destination: "保存位置"
   notice: "请选择父目录，已有同名项目将保留。"
+  hint_dir_required: "请先选择父目录以启用「完成」。"
   community: "社区示例"
 
 media:
@@ -2626,6 +2646,7 @@ media:
   icon_choose: "选择图片"
   icon_color: "背景色"
   icon_config: "将生成"
+  icon_hint_foreground: "请先选择前景图以启用「生成」。"
   icon_generate: "生成图标"
   icon_required: "请先选择前景图。"
   color_invalid: "背景色格式应为 #RRGGBB。"
@@ -2946,6 +2967,10 @@ cpp:
   refresh: "刷新 C++ 工程"
   no_pair: "工程中找不到对应的头文件或源文件。"
   no_fields: "此类中没有可用字段。"
+  hint_name_required: "请输入名称以继续。"
+  hint_target_required: "请至少选择一个 CMake 目标，或取消勾选添加到目标。"
+  hint_member_required: "请至少选择一个字段以生成代码。"
+  hint_source_required: "请选择要插入的源文件。"
 
 maintenance:
   system: "系统设置"

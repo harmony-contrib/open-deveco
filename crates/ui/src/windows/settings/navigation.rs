@@ -7,7 +7,7 @@ use SettingsPage::*;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-const PAGES: [SettingsPage; 20] = [
+const PAGES: [SettingsPage; 22] = [
     Appearance,
     System,
     Updates,
@@ -17,6 +17,8 @@ const PAGES: [SettingsPage; 20] = [
     Keymap,
     Editor,
     Font,
+    CodeStyle,
+    Inspections,
     Plugins,
     Assistant,
     Git,
@@ -44,6 +46,8 @@ fn label(page: SettingsPage) -> &'static str {
         Keymap => "workbench.keymap",
         Editor => "prefs.editor",
         Font => "prefs.font",
+        CodeStyle => "settings.code_style",
+        Inspections => "settings.inspections",
         Plugins => "plugins.title",
         Assistant => "ai.title",
         Git => "prefs.git",
@@ -59,7 +63,7 @@ fn parent(page: SettingsPage) -> Option<SettingsPage> {
     match page {
         System | Network | Logging => Some(Appearance),
         Updates => Some(System),
-        Font => Some(Editor),
+        Font | CodeStyle | Inspections => Some(Editor),
         Toolchains => Some(Build),
         Exposed => Some(Mcp),
         Mcp => Some(Tools),
@@ -76,26 +80,42 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         return true;
     }
     let tags = match page {
-        Mcp => "mcp server clients approval audit",
-        Exposed => "mcp server exposed tools filter",
-        Appearance => "appearance theme language color",
-        Network => "network http proxy https",
-        System => "memory usage warning threshold",
-        Updates => "updates channel stable preview beta release",
-        Logging => "log error warning info diagnostics",
-        Sdk => "sdk manager api download mirror install",
-        Keymap => "keymap keyboard shortcuts vscode 快捷键 快速鍵",
-        Editor => "editor tab spaces indent wrap format on save inlay hints inline debug values",
-        Font => "editor font size line height ligatures",
-        Plugins => "plugins wasm install permissions",
-        Assistant => "ai assistant codegenie mcp openai ollama",
-        Git => "git version control pull merge rebase",
-        Build => "build execution deployment jobs cache",
-        Toolchains => "sdk node.js arkdown java_home hdc toolchain hvigorw stage previewbuild",
-        Languages => "cangjie_home cjc cjpm cargo_home rust ohpm-rs clangd cmake ndk c++",
-        Tools => "tools",
-        ActionsOnSave => "actions on save reformat changed lines optimize imports cleanup linter",
-        Terminal => "terminal shell environment variables",
+        Mcp => "mcp server clients approval audit 服务 客户端",
+        Exposed => "mcp server exposed tools filter 暴露 工具",
+        Appearance => "appearance theme language color 外观 主题 语言 配色 語言 顏色 тема язык",
+        Network => "network http proxy https 网络 代理 網路 прокси",
+        System => "memory usage warning threshold 内存 警告 記憶體 память",
+        Updates => "updates channel stable preview beta release 更新 稳定 预览 通道 обновления",
+        Logging => "log error warning info diagnostics 日志 错误 警告 诊断 日誌 журнал",
+        Sdk => {
+            "sdk manager api download mirror install proxy 镜像 代理 下载 安装 鏡像 下載 зеркало"
+        }
+        Keymap => "keymap keyboard shortcuts vscode 快捷键 快速鍵 клавиши",
+        Editor => {
+            "editor tab spaces indent wrap format on save inlay hints inline debug values 编辑器 缩进 空格 换行 内联 編輯器 縮排"
+        }
+        Font => "editor font size line height ligatures 字体 字号 行高 连字 字體 字號 шрифт",
+        CodeStyle => {
+            "code style indent tab spaces wrap preview format 代码样式 缩进 空格 预览 格式化 程式碼樣式"
+        }
+        Inspections => {
+            "inspections linter rules code-linter arkts c++ i18n security performance 代码检查 规则 檢查 規則 проверки"
+        }
+        Plugins => "plugins wasm install permissions 插件 权限 權限 плагины",
+        Assistant => "ai assistant codegenie mcp openai ollama 助手 智能 ассистент",
+        Git => "git version control pull merge rebase 版本控制 拉取 合并 变基",
+        Build => "build execution deployment jobs cache 构建 并发 缓存 構建 併發 快取 сборка",
+        Toolchains => {
+            "sdk node.js arkdown java_home hdc toolchain hvigorw stage previewbuild ohpm 自动探测 工具链 自動探測 工具鏈"
+        }
+        Languages => {
+            "cangjie_home cjc cjpm cargo_home rust ohpm-rs clangd cmake ndk c++ 仓颉 語言 言語 языки"
+        }
+        Tools => "tools 工具 инструменты",
+        ActionsOnSave => {
+            "actions on save reformat changed lines optimize imports cleanup linter 保存时操作 格式化 优化导入"
+        }
+        Terminal => "terminal shell environment variables 终端 环境变量 終端 環境變數 терминал",
     };
     tags.contains(q)
         || super::options::labels(page)
@@ -107,11 +127,13 @@ fn item(
     page: SettingsPage,
     expanded: Signal<Vec<SettingsPage>>,
     query: Signal<String>,
+    modified_only: Signal<bool>,
 ) -> impl IntoElement {
     let selected = move || store::settings_page() == page;
     let has_children = PAGES.iter().any(|p| parent(*p) == Some(page));
-    let expanded_here =
-        move || expanded.with(|v| v.contains(&page)) || query.with(|s| !s.is_empty());
+    let expanded_here = move || {
+        expanded.with(|v| v.contains(&page)) || query.with(|s| !s.is_empty()) || modified_only.get()
+    };
     let mut line = view()
         .pl(px(17. * parents(page).count() as f32))
         .w_full()
@@ -192,6 +214,7 @@ fn item(
             .child(
                 text(tr(label(page)))
                     .min_w(px(0.))
+                    .flex_1()
                     .truncate()
                     .text_size(px(13.5))
                     .font_weight(if parent(page).is_some() {
@@ -200,32 +223,49 @@ fn item(
                         FontWeight::SEMIBOLD
                     })
                     .text_color(|| theme().sidebar_foreground),
-            ),
+            )
+            .child(when(
+                move || store::settings_page_modified(page),
+                || {
+                    view()
+                        .w(px(6.))
+                        .h(px(6.))
+                        .mr_2()
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(|| theme().primary)
+                },
+            )),
     )
 }
 
 pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
     let expanded = signal(parents(store::settings_page()).collect::<Vec<_>>());
+    let modified_only = signal(false);
     let term = move || query.get().trim().to_lowercase();
+    let visible_match = move |page: SettingsPage, q: &str| {
+        let mod_ok = !modified_only.get() || store::settings_page_modified(page);
+        mod_ok && matches_page(page, q)
+    };
     let mut tree = view().w_full().flex_col();
     for page in PAGES {
         tree = tree.child(when(
             move || {
                 let q = term();
-                if q.is_empty() {
+                if q.is_empty() && !modified_only.get() {
                     parents(page).all(|p| expanded.with(|v| v.contains(&p)))
                 } else {
-                    matches_page(page, &q)
+                    visible_match(page, &q)
                         || PAGES
                             .iter()
-                            .any(|p| parents(*p).any(|p| p == page) && matches_page(*p, &q))
+                            .any(|p| parents(*p).any(|p| p == page) && visible_match(*p, &q))
                 }
             },
-            move || item(page, expanded, query),
+            move || item(page, expanded, query, modified_only),
         ));
     }
     tree = tree.child(when(
-        move || !PAGES.iter().any(|p| matches_page(*p, &term())),
+        move || !PAGES.iter().any(|p| visible_match(*p, &term())),
         || {
             text(tr("settings.no_results"))
                 .p_3()
@@ -240,59 +280,75 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
         .flex_col()
         .bg(|| theme().sidebar)
         .child(
-            view().p_2().w_full().child(
-                field_frame()
-                    .w_full()
-                    .h(px(27.))
-                    .child(lucide_icon(Lucide::Search, 14., || {
-                        color(theme().muted_foreground)
-                    }))
-                    .child(
-                        inline_input()
-                            .flex_1()
-                            .test_id("settings-search")
-                            .auto_focus(true)
-                            .placeholder(tr_string("settings.search"))
-                            .value(move || query.get())
-                            .on_change(move |v: &str| {
-                                query.set(v.to_owned());
-                                let q = term();
-                                if q.is_empty() {
-                                    for p in parents(store::settings_page()) {
-                                        expanded.update(|v| {
-                                            if !v.contains(&p) {
-                                                v.push(p)
-                                            }
-                                        });
+            view()
+                .p_2()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(
+                    field_frame()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(27.))
+                        .child(lucide_icon(Lucide::Search, 14., || {
+                            color(theme().muted_foreground)
+                        }))
+                        .child(
+                            inline_input()
+                                .flex_1()
+                                .test_id("settings-search")
+                                .auto_focus(true)
+                                .placeholder(tr_string("settings.search"))
+                                .value(move || query.get())
+                                .on_change(move |v: &str| {
+                                    query.set(v.to_owned());
+                                    let q = term();
+                                    if q.is_empty() {
+                                        for p in parents(store::settings_page()) {
+                                            expanded.update(|v| {
+                                                if !v.contains(&p) {
+                                                    v.push(p)
+                                                }
+                                            });
+                                        }
+                                    } else if let Some(p) =
+                                        PAGES.into_iter().find(|p| matches_page(*p, &q))
+                                    {
+                                        store::select_settings_page(p);
                                     }
-                                } else if let Some(p) =
-                                    PAGES.into_iter().find(|p| matches_page(*p, &q))
-                                {
-                                    store::select_settings_page(p);
-                                }
-                            }),
+                                }),
+                        )
+                        .child(when(
+                            move || query.with(|v| !v.is_empty()),
+                            move || {
+                                icon_button(
+                                    Lucide::X,
+                                    tr("wizard.clear"),
+                                    || false,
+                                    move || {
+                                        query.set(String::new());
+                                        for p in parents(store::settings_page()) {
+                                            expanded.update(|v| {
+                                                if !v.contains(&p) {
+                                                    v.push(p)
+                                                }
+                                            });
+                                        }
+                                    },
+                                )
+                            },
+                        )),
+                )
+                .child(
+                    icon_button(
+                        Lucide::ListFilter,
+                        tr("settings.modified_only"),
+                        move || modified_only.get(),
+                        move || modified_only.update(|v| *v = !*v),
                     )
-                    .child(when(
-                        move || query.with(|v| !v.is_empty()),
-                        move || {
-                            icon_button(
-                                Lucide::X,
-                                tr("wizard.clear"),
-                                || false,
-                                move || {
-                                    query.set(String::new());
-                                    for p in parents(store::settings_page()) {
-                                        expanded.update(|v| {
-                                            if !v.contains(&p) {
-                                                v.push(p)
-                                            }
-                                        });
-                                    }
-                                },
-                            )
-                        },
-                    )),
-            ),
+                    .test_id("settings-modified-filter"),
+                ),
         )
         .child(scroll().w_full().flex_1().min_h(px(0.)).child(tree))
 }
@@ -317,17 +373,48 @@ pub(super) fn heading() -> impl IntoElement {
                 trail.reverse();
                 trail.join("  ›  ")
             })
+            .flex_1()
+            .min_w(px(0.))
+            .truncate()
             .text_size(px(14.))
             .font_weight(FontWeight::SEMIBOLD),
         )
-        .child(when(
-            || store::settings_page() == Toolchains,
-            || {
-                crate::controls::secondary_icon_button(
-                    Lucide::Sparkles,
-                    tr("settings.auto_detect"),
-                    store::detect_toolchain_draft,
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(when(
+                    || store::settings_page() == Toolchains,
+                    || {
+                        crate::controls::secondary_icon_button(
+                            Lucide::Sparkles,
+                            tr("settings.auto_detect"),
+                            store::detect_toolchain_draft,
+                        )
+                    },
+                ))
+                .child(
+                    icon_button(
+                        Lucide::ArrowLeft,
+                        tr("settings.back"),
+                        || false,
+                        store::settings_back,
+                    )
+                    .test_id("settings-back")
+                    .disabled(|| !store::settings_can_back())
+                    .style_when(|| !store::settings_can_back(), |s| s.opacity(0.4)),
                 )
-            },
-        ))
+                .child(
+                    icon_button(
+                        Lucide::ArrowRight,
+                        tr("settings.forward"),
+                        || false,
+                        store::settings_forward,
+                    )
+                    .test_id("settings-forward")
+                    .disabled(|| !store::settings_can_forward())
+                    .style_when(|| !store::settings_can_forward(), |s| s.opacity(0.4)),
+                ),
+        )
 }

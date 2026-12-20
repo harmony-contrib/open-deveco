@@ -104,6 +104,22 @@ pub(super) enum Group {
     I18n,
 }
 
+impl Group {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Recommended => "ArkTS Recommended",
+            Self::Strict => "ArkTS Strict",
+            Self::Performance => "Performance",
+            Self::Security => "Security",
+            Self::Correctness => "Correctness",
+            Self::CrossDevice => "Cross-Device",
+            Self::Stylistic => "Stylistic",
+            Self::Native => "C/C++ Native",
+            Self::I18n => "I18N",
+        }
+    }
+}
+
 macro_rules! rules {
     ($($name:ident, $group:ident, $level:ident, $code:literal $(| $alias:literal)*;)+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -116,9 +132,14 @@ macro_rules! rules {
                 }
             }
 
+            fn catalog() -> &'static [(Group, Self, &'static str, Level)] {
+                &[$( (Group::$group, Self::$name, $code, Level::$level), )+]
+            }
+
             fn preset(group: Group) -> impl Iterator<Item = (Self, Setting)> {
-                [$( (Group::$group, Self::$name, $code, Level::$level), )+]
-                    .into_iter()
+                Self::catalog()
+                    .iter()
+                    .copied()
                     .filter(move |(g, rule, ..)| {
                         if *g == Group::I18n && matches!(group, Group::Strict | Group::Recommended) {
                             return group == Group::Strict || *rule != Self::Hybrid;
@@ -394,6 +415,67 @@ impl Policy {
             .map(|f| f.options(kind == LanguageId::ArkTs))
             .transpose()
     }
+
+    pub(crate) fn rules_info(&self) -> Vec<open_deveco_core::LintRuleInfo> {
+        let defaults = Policy::default();
+        Rule::catalog()
+            .iter()
+            .map(|&(group, rule, code, fallback_level)| {
+                let current = self.settings.get(&rule);
+                let default = defaults.settings.get(&rule);
+                open_deveco_core::LintRuleInfo {
+                    code: code.to_owned(),
+                    group: group.label().to_owned(),
+                    enabled: current.is_some(),
+                    severity: current.map_or(fallback_level, |s| s.level),
+                    default_enabled: default.is_some(),
+                    default_severity: default.map_or(fallback_level, |s| s.level),
+                }
+            })
+            .collect()
+    }
+}
+
+pub(crate) fn save_rules(
+    root: &Path,
+    rules: &[open_deveco_core::LintRuleInfo],
+) -> CoreResult<PathBuf> {
+    let path = root.join("code-linter.json5");
+    let raw = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => DEFAULT_CONFIG.to_owned(),
+        Err(e) => return Err(invalid(e)),
+    };
+    let mut doc: Value = json5::from_str(&raw).map_err(invalid)?;
+    let obj = doc
+        .as_object_mut()
+        .ok_or_else(|| invalid("root value must be an object"))?;
+    let mut map = serde_json::Map::new();
+    if let Some(existing) = obj.get("rules").and_then(Value::as_object) {
+        for (k, v) in existing {
+            map.insert(k.clone(), v.clone());
+        }
+    }
+    for rule in rules {
+        let severity_str = if !rule.enabled {
+            "off"
+        } else {
+            match rule.severity {
+                Level::Error => "error",
+                Level::Warning | Level::Information | Level::Hint => "warn",
+            }
+        };
+        if rule.enabled == rule.default_enabled && rule.severity == rule.default_severity {
+            map.remove(&rule.code);
+        } else {
+            map.insert(rule.code.clone(), Value::String(severity_str.to_owned()));
+        }
+    }
+    obj.insert("rules".to_owned(), Value::Object(map));
+    let mut out = serde_json::to_string_pretty(&doc).map_err(invalid)?;
+    out.push('\n');
+    fs::write(&path, out).map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
+    Ok(path)
 }
 
 struct Cached {
@@ -432,5 +514,53 @@ impl PolicyCache {
             policy: policy.clone(),
         });
         Ok(policy)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_and_reloads_rule_overrides_without_persisting_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = PolicyCache::default();
+        let mut rules = cache.load(dir.path()).unwrap().rules_info();
+        assert!(!rules.is_empty());
+
+        let var_rule = rules
+            .iter_mut()
+            .find(|r| r.code == "arkts-no-var")
+            .expect("arkts-no-var rule should exist");
+        var_rule.enabled = false;
+
+        let any_rule = rules
+            .iter_mut()
+            .find(|r| r.code == "arkts-no-any-unknown")
+            .expect("arkts-no-any-unknown rule should exist");
+        any_rule.enabled = true;
+        any_rule.severity = Level::Error;
+
+        let written = save_rules(dir.path(), &rules).unwrap();
+        assert_eq!(written, dir.path().join("code-linter.json5"));
+
+        let reloaded = cache.load(dir.path()).unwrap().rules_info();
+        let var_after = reloaded.iter().find(|r| r.code == "arkts-no-var").unwrap();
+        assert!(!var_after.enabled);
+        let any_after = reloaded
+            .iter()
+            .find(|r| r.code == "arkts-no-any-unknown")
+            .unwrap();
+        assert!(any_after.enabled);
+        assert_eq!(any_after.severity, Level::Error);
+
+        let raw: Value = json5::from_str(&fs::read_to_string(&written).unwrap()).unwrap();
+        let map = raw.get("rules").and_then(Value::as_object).unwrap();
+        assert_eq!(map.len(), 2);
+        assert_eq!(map.get("arkts-no-var").and_then(Value::as_str), Some("off"));
+        assert_eq!(
+            map.get("arkts-no-any-unknown").and_then(Value::as_str),
+            Some("error")
+        );
     }
 }

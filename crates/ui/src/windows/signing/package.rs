@@ -71,6 +71,27 @@ fn disabled() -> bool {
                 || s.field("signing.team").trim().is_empty()
         })
 }
+fn disabled_reason() -> Option<&'static str> {
+    if busy() {
+        return None;
+    }
+    if !can_distribute() {
+        return Some("signing.agc");
+    }
+    state().with(|s| {
+        if s.field("signing.team").trim().is_empty() {
+            Some("signing.hint_team")
+        } else if !s.field("signing.package").ends_with(".app") {
+            Some("signing.hint_app_only")
+        } else if s.report.is_none() {
+            Some("signing.hint_verify_first")
+        } else if s.report.as_ref().is_some_and(|r| r.debug) {
+            Some("signing.debug_only")
+        } else {
+            None
+        }
+    })
+}
 fn upload() {
     if disabled() {
         return;
@@ -224,6 +245,15 @@ pub(super) fn body() -> AnyElement {
                                 .disabled(disabled)
                                 .style_when(disabled, |s| s.opacity(0.45)),
                         )
+                        .child(when(
+                            || disabled_reason().is_some(),
+                            || {
+                                text(|| disabled_reason().map(|key| tr(key)()).unwrap_or_default())
+                                    .test_id("cloud.disabled-reason")
+                                    .text_size(px(11.5))
+                                    .text_color(|| theme().muted_foreground)
+                            },
+                        ))
                         .child(progress())
                         .child(label("signing.detail"))
                         .child(dynamic(|| {
