@@ -328,12 +328,13 @@ pub struct FileEntry {
     pub pinned: bool,
 }
 
-/// 编辑器悬浮提示（诊断原因 / LSP Hover 内容）。
+/// 编辑器悬浮提示（诊断原因 / LSP Hover 内容 / 交互式调试变量卡片）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct HoverTooltip {
     pub text: SharedString,
     pub x: f32,
     pub y: f32,
+    pub debug_var: Option<(open_deveco_core::DebugVariable, u64)>,
     pub has_diagnostics: bool,
     pub symbol: Option<SharedString>,
     position: open_deveco_core::TextPosition,

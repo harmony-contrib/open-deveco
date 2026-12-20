@@ -8,6 +8,7 @@ pub(crate) mod breakpoints;
 pub(crate) mod configurations;
 pub(crate) mod debug_targets;
 pub mod device;
+pub(crate) mod evaluate;
 pub(crate) mod launch;
 pub mod ohpm;
 pub(crate) mod resources;

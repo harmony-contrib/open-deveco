@@ -102,6 +102,7 @@ pub fn workspace_shell() -> impl IntoElement {
         ))
         .child(local_history_modal())
         .child(crate::editor::compare::compare_modal())
+        .child(crate::windows::evaluate::dialog())
         .child(when(crate::plugins::vcs::workflows::visible, || {
             crate::modals::dismiss_on_escape(crate::plugins::vcs::workflows::close);
             dynamic(crate::plugins::vcs::workflows::dialog)
@@ -155,6 +156,25 @@ pub(crate) fn hover_tooltip_popup() -> impl IntoElement {
                 .shadow_lg()
                 .on_mouse_enter(|_: &MouseEvent| store::enter_hover_tooltip())
                 .on_mouse_leave(|_: &MouseEvent| store::exit_hover_tooltip())
+                .child(when(
+                    || store::hover_tooltip().is_some_and(|t| t.debug_var.is_some()),
+                    || {
+                        view()
+                            .w_full()
+                            .flex_col()
+                            .p_1p5()
+                            .border_b_1()
+                            .border_color(|| theme().border)
+                            .child(scroll().w_full().max_h(px(180.)).child(dynamic(|| {
+                                let Some((var, revision)) =
+                                    store::hover_tooltip().and_then(|t| t.debug_var)
+                                else {
+                                    return view().into_element();
+                                };
+                                crate::panels::debug::variable_tree_row(var, revision, 0)
+                            })))
+                    },
+                ))
                 .child(
                     scroll().w_full().max_h(px(270.)).min_h(px(0.)).child(
                         view().w_full().p_2p5().child(
@@ -189,6 +209,21 @@ pub(crate) fn hover_tooltip_popup() -> impl IntoElement {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
+                                .child(when(
+                                    || {
+                                        store::hover_tooltip()
+                                            .is_some_and(|t| t.debug_var.is_some())
+                                    },
+                                    || {
+                                        action("debugger.add_watch", || {
+                                            if let Some((var, _)) =
+                                                store::hover_tooltip().and_then(|t| t.debug_var)
+                                            {
+                                                store::add_watch(var.name);
+                                            }
+                                        })
+                                    },
+                                ))
                                 .child(when(
                                     || store::hover_tooltip().is_some_and(|t| t.has_diagnostics),
                                     || action("modals.code_actions_title", store::hover_fix),

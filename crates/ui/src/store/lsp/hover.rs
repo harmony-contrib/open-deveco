@@ -18,6 +18,17 @@ fn hover_name(text: &str, line: u32, column: u32) -> Option<String> {
         .then_some(name)
 }
 
+pub(crate) fn hover_name_at_cursor() -> Option<String> {
+    let (_, text) = active_file_snapshot()?;
+    let (line1, col1) = editor_cursor_pos();
+    let line0 = line1.saturating_sub(1);
+    let col0 = col1.saturating_sub(1);
+    hover_name(&text, line0, col0).or_else(|| {
+        col0.checked_sub(1)
+            .and_then(|c| hover_name(&text, line0, c))
+    })
+}
+
 fn lsp_position(mut pos: TextPosition, source: &str) -> TextPosition {
     if pos.line == 0 && source.starts_with('\u{feff}') {
         pos.column += 1;
@@ -78,13 +89,9 @@ pub(crate) fn request_pane_hover(
             if plugins.catalog().generation != generation {
                 return Err("registry changed".into());
             }
-            let value = debug.and_then(|(id, frame, _)| {
+            let debug_var = debug.and_then(|(id, frame, _)| {
                 let expr = hover_name(&text, pos.line, pos.column)?;
-                services
-                    .dap
-                    .hover(&id, frame, &expr)
-                    .ok()
-                    .map(|v| format!("{expr} = {v}"))
+                services.dap.hover_variable(&id, frame, &expr).ok()
             });
             if ticket.cancelled() {
                 return Err("superseded".into());
@@ -97,10 +104,10 @@ pub(crate) fn request_pane_hover(
                     log::debug!("Language server hover: {e}");
                     None
                 });
-            Ok((value, info, symbol))
+            Ok((debug_var, info, symbol))
         },
         move |result| {
-            let Ok((value, info, symbol)) = result else {
+            let Ok((debug_var, info, symbol)) = result else {
                 return;
             };
             if app_services().plugins.catalog().generation != generation
@@ -108,15 +115,17 @@ pub(crate) fn request_pane_hover(
             {
                 return;
             }
+            let mut active_debug_var = None;
             if let Some((id, _, revision)) = context
-                && let Some(value) = value
+                && let Some(var) = debug_var
                 && state().with_untracked(|s| {
                     s.debug_snapshot
                         .as_ref()
                         .is_some_and(|snap| snap.session_id == id && snap.revision == revision)
                 })
             {
-                parts.insert(0, value);
+                parts.insert(0, format!("{} = {}", var.name, var.value));
+                active_debug_var = Some((var, revision));
             }
             if let Some(info) = info {
                 let doc = info.contents.trim();
@@ -124,7 +133,7 @@ pub(crate) fn request_pane_hover(
                     parts.push(doc.to_owned());
                 }
             }
-            if parts.is_empty() {
+            if parts.is_empty() && active_debug_var.is_none() {
                 leave_hover_tooltip();
                 return;
             }
@@ -133,6 +142,7 @@ pub(crate) fn request_pane_hover(
                     text: parts.join("\n\n").into(),
                     x: page_x,
                     y: page_y,
+                    debug_var: active_debug_var,
                     has_diagnostics,
                     symbol: symbol.map(Into::into),
                     position,

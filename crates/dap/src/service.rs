@@ -352,6 +352,9 @@ impl DapService for DapManager {
         Ok(())
     }
     fn hover(&self, sid: &str, frame: i64, expr: &str) -> CoreResult<String> {
+        Ok(self.hover_variable(sid, frame, expr)?.value)
+    }
+    fn hover_variable(&self, sid: &str, frame: i64, expr: &str) -> CoreResult<DebugVariable> {
         let session = self.frame_session(sid, None)?;
         let available = {
             let s = session.snapshot.lock().unwrap();
@@ -360,11 +363,7 @@ impl DapService for DapManager {
         if !available {
             return Err(invalid());
         }
-        Ok(session
-            .transport
-            .inspector()
-            .inspect(frame, expr, "hover")?
-            .value)
+        session.transport.inspector().inspect(frame, expr, "hover")
     }
 
     fn evaluate(
@@ -392,6 +391,42 @@ impl DapService for DapManager {
             .console_lines
             .push(format!("> {expression} => {result}"));
         Ok(result)
+    }
+    fn evaluate_variable(
+        &self,
+        session_id: &str,
+        frame_id: Option<i64>,
+        expression: &str,
+    ) -> CoreResult<DebugVariable> {
+        let session = self.frame_session(session_id, None)?;
+        let effective_frame = frame_id.or_else(|| {
+            session
+                .snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .selected_frame_id
+        });
+        let Some(frame) = effective_frame else {
+            let value = self.evaluate(session_id, None, expression)?;
+            return Ok(DebugVariable {
+                memory_reference: None,
+                name: expression.to_owned(),
+                value,
+                var_type: None,
+                variables_reference: 0,
+            });
+        };
+        let variable = session
+            .transport
+            .inspector()
+            .inspect(frame, expression, "repl")?;
+        session
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .console_lines
+            .push(format!("> {expression} => {}", variable.value));
+        Ok(variable)
     }
 
     fn snapshot(&self, session_id: &str) -> Option<DebugSessionSnapshot> {

@@ -242,6 +242,7 @@ actions! {
         "debugger.force_cursor", "mod+alt+f9", "", store::can_resume, store::force_to_cursor;
         "debugger.restart", "", "", store::can_restart, store::restart_current;
         "debugger.goto", "", "", store::can_jump, store::jump_to_cursor;
+        "debugger.evaluate", "alt+f8", "alt+shift+e", store::can_resume, crate::windows::evaluate::open;
         "debugger.resume", "f9", "", store::can_resume, store::debug_continue;
         "panels.debug_pause", "", "f6", store::can_pause, store::debug_pause;
         "debugger.line", "mod+f8", "f9", document, crate::windows::breakpoints::toggle;
@@ -526,6 +527,10 @@ pub(crate) fn cancel_shift_tap() {
     if state.get_untracked().first.is_some() {
         state.update(|s| s.first = None);
     }
+}
+
+pub(crate) fn shift_held() -> bool {
+    crate::projects::local::<DoubleShift>().get_untracked().down
 }
 
 pub(crate) fn key(state: Signal<DoubleShift>, e: &nsh_core::KeyEvent) {

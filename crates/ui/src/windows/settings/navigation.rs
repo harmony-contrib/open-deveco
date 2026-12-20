@@ -85,7 +85,7 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         Logging => "log error warning info diagnostics",
         Sdk => "sdk manager api download mirror install",
         Keymap => "keymap keyboard shortcuts vscode 快捷键 快速鍵",
-        Editor => "editor tab spaces indent wrap format on save inlay hints",
+        Editor => "editor tab spaces indent wrap format on save inlay hints inline debug values",
         Font => "editor font size line height ligatures",
         Plugins => "plugins wasm install permissions",
         Assistant => "ai assistant codegenie mcp openai ollama",
