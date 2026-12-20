@@ -2,6 +2,10 @@ use super::*;
 use crate::controls::{popup_key, popup_selection};
 use ai::mentions::{self as model, Choice};
 
+const ROW_HEIGHT: f32 = 26.;
+// Fit all seven @ categories, including the gaps, padding and border.
+const PICKER_HEIGHT: f32 = ROW_HEIGHT * 7. + 2. * 6. + 2. * (4. + 1.);
+
 pub(super) fn attachments() -> impl IntoElement {
     let titles = computed(|| {
         chat().with(|s| {
@@ -118,7 +122,7 @@ pub(super) fn picker(input: ElementRef) -> impl IntoElement {
                     .accessibility_label(title.clone())
                     .on_press(move || choose(i))
                     .w_full()
-                    .h(px(26.))
+                    .h(px(ROW_HEIGHT))
                     .px_2()
                     .flex_row()
                     .items_center()
@@ -146,7 +150,7 @@ pub(super) fn picker(input: ElementRef) -> impl IntoElement {
         vec![
             scroll()
                 .w_full()
-                .max_h(px(162.))
+                .max_h(px(PICKER_HEIGHT))
                 .test_id("assistant-choices")
                 .border_1()
                 .border_color(|| theme().border)

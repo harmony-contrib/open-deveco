@@ -750,6 +750,15 @@ mod tests {
         let mut ui = nsh_testing::Headless::start(cfg).unwrap();
         let field = "id:assistant-prompt";
         ui.wait_for(field)?;
+        ui.type_text(field, "@")?;
+        ui.wait_for("id:assistant-choices")?;
+        for category in ["@file", "@build-log", "@docs"] {
+            assert!(
+                !ui.screen().layout(category)?.unwrap().clipped,
+                "{category}"
+            );
+        }
+        ui.clear(field)?;
         ui.type_text(field, "Explain @prob")?;
         ui.wait_for("id:assistant-choices")?;
         ui.press_key("tab")?;
