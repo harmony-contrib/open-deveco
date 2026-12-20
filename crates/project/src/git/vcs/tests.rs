@@ -1,3 +1,6 @@
+mod change_lists;
+mod conflicts;
+
 use super::*;
 use std::process::Command;
 
@@ -519,7 +522,7 @@ fn divergent_merge_abort_resolve_and_graph_parents() {
     let resolve = |result| Operation::SaveResolution {
         path: path.clone(),
         original: original.clone(),
-        result: Some(result),
+        result: open_deveco_core::plugin::vcs::MergeResult::Text(result),
     };
     assert!(
         execute(
@@ -755,6 +758,7 @@ fn lint_scope_includes_resource_elements_without_unrelated_json() {
     }));
 }
 
+mod sync_roots;
 mod workflows;
 
 #[test]
@@ -992,4 +996,67 @@ fn restoring_a_group_uses_the_reviewed_rename_source_and_preserves_unrelated_cha
         "src/old.txt"
     );
     assert!(!repo.0.join("src/old.txt").exists());
+}
+
+#[test]
+fn delegated_divergent_merge_pins_both_heads_and_stops_before_commit() {
+    let repo = Repo::new("delegate-merge");
+    let add = |name: &str| {
+        std::fs::write(repo.0.join(name), name).unwrap();
+        repo.git(&["add", "--", name]);
+        repo.git(&["commit", "-m", name]);
+    };
+    add("base");
+    repo.git(&["checkout", "-b", "topic"]);
+    add("incoming");
+    repo.git(&["checkout", "main"]);
+    add("local");
+    let mut r = request(Operation::MergeBranch {
+        name: "topic".into(),
+    });
+    r.provider = "demo.review".into();
+    assert!(execute(&repo.0, &r).is_err());
+    r.operation = Operation::Merge {
+        name: "topic".into(),
+    };
+    let Response::Preview(plan) = execute(&repo.0, &r).unwrap() else {
+        panic!()
+    };
+    assert!(plan.patch.as_deref().unwrap().contains("incoming"));
+    assert!(!repo.0.join("incoming").exists());
+    r.confirmation = Some(plan.clone());
+    let mut changed = r.clone();
+    changed.generation += 1;
+    assert!(execute(&repo.0, &changed).is_err());
+    changed = r.clone();
+    changed.provider = "other.review".into();
+    assert!(execute(&repo.0, &changed).is_err());
+    repo.git(&["checkout", "topic"]);
+    add("later");
+    repo.git(&["checkout", "main"]);
+    assert!(execute(&repo.0, &r).is_err());
+    assert!(!repo.0.join("incoming").exists());
+    r.confirmation = None;
+    let Response::Preview(plan) = execute(&repo.0, &r).unwrap() else {
+        panic!()
+    };
+    let target = plan.target_revision.clone().unwrap();
+    r.confirmation = Some(plan);
+    assert!(matches!(
+        execute(&repo.0, &r).unwrap(),
+        Response::Applied { .. }
+    ));
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join(".git/MERGE_HEAD"))
+            .unwrap()
+            .trim(),
+        target
+    );
+    assert!(repo.0.join("later").is_file());
+    repo.git(&["diff", "--quiet", "ORIG_HEAD", "HEAD"]);
+    assert!(execute(&repo.0, &r).is_err());
+    r.operation = Operation::AbortMerge;
+    r.confirmation = None;
+    assert!(execute(&repo.0, &r).is_err());
+    repo.apply(Operation::AbortMerge);
 }

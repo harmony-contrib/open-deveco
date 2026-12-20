@@ -166,6 +166,13 @@ fn body(provider: &Provider, result: &Response, page: usize) -> AnyElement {
                         Operation::MergeBranch { name: name.clone() },
                     ));
                 }
+                if name != current && !provider.id.is_empty() && provider.supports("merge") {
+                    line = line.child(tool(
+                        Lucide::GitMerge,
+                        "vcs.merge_into",
+                        Operation::Merge { name: name.clone() },
+                    ));
+                }
                 if name != current && provider.supports("switchBranch") {
                     line = line.child(tool(
                         Lucide::ArrowRight,
@@ -425,6 +432,10 @@ pub(super) fn review(plan: &vcs::Preview, error: Option<String>) -> AnyElement {
         .child(heading(tr(title)))
         .child(note(tr("vcs.review")))
         .child(
+            matches!(plan.operation, Operation::Merge { .. })
+                .then(|| note(tr("merge_provider.review"))),
+        )
+        .child(
             scroll()
                 .flex_1()
                 .min_h(px(0.))
@@ -522,7 +533,7 @@ pub(crate) fn toolbar() -> AnyElement {
     .into_element()
 }
 
-pub(super) fn render(w: Window, cursor: tree::Cursor) -> AnyElement {
+pub(super) fn render(w: Window, cursor: tree::Cursor, list_mode: bool) -> AnyElement {
     let Some(provider) = w.provider.as_ref() else {
         return view().into_element();
     };
@@ -612,7 +623,7 @@ pub(super) fn render(w: Window, cursor: tree::Cursor) -> AnyElement {
             Some(Response::Snapshot(vcs::Snapshot::Changes(items))) => {
                 workflows::saved(w.saved_shelf, items)
             }
-            _ => tree::changes(&w, provider, cursor),
+            _ => tree::changes(&w, provider, cursor, list_mode),
         }
     };
     shell = shell.child(

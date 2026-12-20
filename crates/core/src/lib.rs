@@ -7,6 +7,8 @@ pub mod ai;
 #[cfg(feature = "ide")]
 mod analysis;
 pub mod arkui_x;
+#[cfg(feature = "ide")]
+pub mod change_lists;
 pub mod cloud;
 #[cfg(feature = "ide")]
 pub mod cpp;
@@ -14,6 +16,8 @@ pub mod cpp;
 pub mod editor_support;
 #[cfg(feature = "ide")]
 pub mod energy;
+#[cfg(feature = "ide")]
+pub mod git_sync;
 #[cfg(feature = "ide")]
 pub mod kit;
 #[cfg(feature = "ide")]

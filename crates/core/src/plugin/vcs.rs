@@ -86,10 +86,58 @@ pub struct MergeDocument {
     pub theirs: Option<String>,
     pub working: Option<String>,
     pub regions: Vec<ConflictRegion>,
+    pub binary: Option<BinaryConflict>,
+}
+
+/// Host-only selection. A binary resolution must name an existing Git
+/// stage or the deletion side, never guest-supplied bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MergeResult {
+    Text(String),
+    Yours,
+    Theirs,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BinaryConflict {
+    pub base: Option<BinaryVersion>,
+    pub ours: Option<BinaryVersion>,
+    pub theirs: Option<BinaryVersion>,
+    pub working_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BinaryVersion {
+    pub oid: String,
+    pub mode: String,
+    pub bytes: u64,
+    /// Unix timestamp of the last commit touching this path, if available.
+    pub timestamp: Option<i64>,
+    pub image: Option<MergeImage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeImage {
+    pub width: u32,
+    pub height: u32,
+    pub format: String,
+    pub bits: u16,
+    pub preview_width: u32,
+    pub preview_height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConflictEdits {
+    /// Byte ranges in ours, ancestor and theirs respectively.
+    pub words: [Vec<std::ops::Range<usize>>; 3],
+    /// A proposed result only when both edit sets are compatible.
+    pub simple: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConflictRegion {
+    pub edits: ConflictEdits,
     pub range: std::ops::Range<usize>,
     pub ours: String,
     pub theirs: String,
@@ -146,7 +194,13 @@ pub enum Operation {
     MergeBranch {
         name: String,
     },
-    // Host-only extensions. The v1 guest protocol and grants stay unchanged.
+    /// Explicit opt-in. Fast-forward when possible, otherwise prepare a
+    /// reviewed merge without committing. The existing mergeBranch operation
+    /// retains its fast-forward-only semantics.
+    Merge {
+        name: String,
+    },
+    // The following operations are host-only.
     #[serde(skip)]
     Inspect {
         path: String,
@@ -203,10 +257,6 @@ pub enum Operation {
         path: Option<String>,
     },
     #[serde(skip)]
-    Merge {
-        name: String,
-    },
-    #[serde(skip)]
     MergeEditor {
         path: String,
     },
@@ -214,7 +264,7 @@ pub enum Operation {
     SaveResolution {
         path: String,
         original: std::sync::Arc<MergeDocument>,
-        result: Option<String>,
+        result: MergeResult,
     },
     #[serde(skip)]
     MergeState,
@@ -283,6 +333,12 @@ impl Operation {
             Self::SwitchBranch { .. } => "switchBranch",
             Self::MergeBranch { .. } => "mergeBranch",
         }
+    }
+
+    /// Operations eligible for a provider declaration. The selected provider
+    /// must also have the operation enabled for the current grant generation.
+    pub fn available_to_providers(&self) -> bool {
+        READS.contains(&self.name()) || WRITES.contains(&self.name())
     }
 
     pub fn writes(&self) -> bool {
@@ -436,7 +492,6 @@ const LOCAL_WRITES: &[&str] = &[
     "stageGroup",
     "workflow",
     "track",
-    "merge",
     "abortMerge",
     "saveResolution",
     "hunk",
@@ -457,6 +512,7 @@ const WRITES: &[&str] = &[
     "createBranch",
     "switchBranch",
     "mergeBranch",
+    "merge",
 ];
 
 #[derive(Clone, Debug, Deserialize)]
@@ -575,7 +631,7 @@ mod tests {
                 point: POINT.into(),
                 version: 1,
                 executable: true,
-                config: serde_json::json!({"title":"Review","operations":["status","commit"],"git":true}),
+                config: serde_json::json!({"title":"Review","operations":["status","commit","merge"],"git":true}),
             }],
             ..Default::default()
         };
@@ -584,8 +640,13 @@ mod tests {
         catalog.plugins[0].permissions.push(GIT_READ.into());
         let reader = providers(&catalog).pop().unwrap();
         assert!(reader.supports("status") && !reader.supports("commit"));
+        assert!(!reader.supports("merge"));
         catalog.plugins[0].permissions.push(WRITE.into());
         assert!(providers(&catalog)[0].supports("commit"));
+        assert!(providers(&catalog)[0].supports("merge"));
+        catalog.extensions[0].config["operations"] = serde_json::json!(["status", "mergeBranch"]);
+        let ff = &providers(&catalog)[0];
+        assert!(ff.supports("mergeBranch") && !ff.supports("merge"));
         catalog.plugins[0].enabled = false;
         assert!(providers(&catalog).is_empty());
         catalog.extensions[0].config["operations"] = serde_json::json!(["status", "push"]);
@@ -597,16 +658,33 @@ mod tests {
         for operation in [
             Operation::Push,
             Operation::AbortMerge,
-            Operation::Merge {
-                name: "feature".into(),
-            },
             Operation::References,
         ] {
             assert!(Provider::git().supports(operation.name()));
+            assert!(!operation.available_to_providers());
             assert!(serde_json::to_string(&operation).is_err());
             let data = serde_json::json!({"operation":operation.name()});
             assert!(serde_json::from_value::<Operation>(data).is_err());
         }
+    }
+
+    #[test]
+    fn provider_merge_is_typed_and_does_not_accept_command_overrides() {
+        let merge = Operation::Merge {
+            name: "topic".into(),
+        };
+        assert!(merge.writes() && merge.available_to_providers());
+        let mut wire = serde_json::to_value(&merge).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"operation":"merge","name":"topic"})
+        );
+        assert_eq!(
+            serde_json::from_value::<Operation>(wire.clone()).unwrap(),
+            merge
+        );
+        wire["args"] = serde_json::json!(["--commit"]);
+        assert!(serde_json::from_value::<Operation>(wire).is_err());
     }
 
     #[test]

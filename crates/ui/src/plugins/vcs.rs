@@ -4,9 +4,11 @@
 mod branches;
 pub(crate) mod diff_tabs;
 use diff_tabs::{edit_change, preview_change};
+mod lists;
 mod menus;
 mod panel;
 mod repositories;
+mod sync;
 pub(crate) use branches::{branch_menu, status_menu};
 pub(crate) use menus::{compare, directory_menu, file_floating_menu, file_menu};
 pub(crate) use panel::{change_color, toolbar};
@@ -30,6 +32,7 @@ struct Window {
     generation: u64,
     provider: Option<Provider>,
     result: Option<Arc<Response>>,
+    joint: Option<Arc<open_deveco_core::git_sync::Plan>>,
     operation: Option<Operation>,
     busy: bool,
     serial: u64,
@@ -80,6 +83,7 @@ struct Messages(std::collections::BTreeMap<PathBuf, String>);
 
 pub(crate) fn reset_workspace() {
     diff_tabs::reset();
+    repositories::reset_sync();
     crate::projects::local::<Messages>().set(Messages::default());
     reset_repository(None);
 }
@@ -117,6 +121,7 @@ pub(crate) fn reset_repository(next: Option<&std::path::Path>) {
         }
     });
     graph::reset();
+    lists::reset();
     merge::reset();
     workflows::close();
 }
@@ -436,6 +441,8 @@ fn changes_worktree(operation: &Operation) -> bool {
 enum Intent {
     Review,
     Confirm,
+    SinglePush,
+    JointPush(Vec<PathBuf>),
     Accept(merge::FileSide),
 }
 
@@ -519,16 +526,44 @@ fn submit(operation: Operation, intent: Intent) {
     } else {
         None
     };
+    let joint = if provider.id.is_empty()
+        && window.directory.is_none()
+        && open_deveco_core::git_sync::supported(&operation)
+    {
+        match sync::scope(
+            &intent,
+            window.joint.as_deref(),
+            &store::git::roots().repos,
+            repositories::enabled(),
+        ) {
+            Ok(roots) => roots,
+            Err(()) => {
+                crate::projects::local::<Window>().update(|w| {
+                    w.error = Some(nsh_core::t!("failures.git_expired"));
+                    w.joint = None;
+                    w.result = None;
+                });
+                return;
+            }
+        }
+    } else {
+        None
+    };
     if operation.writes()
         && store::open_tabs().into_iter().any(|index| {
             store::plugin_file(index).is_some_and(|file| {
                 file.dirty
                     && (if provider.id.is_empty() {
-                        store::git::locate(&file.full_path).is_some_and(|(base, _)| base == root)
+                        store::git::locate(&file.full_path).is_some_and(|(base, _)| {
+                            joint
+                                .as_ref()
+                                .map_or(base == root, |roots| roots.contains(&base))
+                        })
                     } else {
                         file.full_path.starts_with(&root)
                     })
                     && ((changes_worktree(&operation) && operation.path().is_none())
+                        || (joint.is_some() && matches!(operation, Operation::CreateBranch { .. }))
                         || operation
                             .path()
                             .is_some_and(|path| file.full_path == root.join(path)))
@@ -549,6 +584,7 @@ fn submit(operation: Operation, intent: Intent) {
     };
     crate::projects::local::<Window>().update(|w| {
         w.serial = serial;
+        w.joint = None;
         w.warnings.clear();
         w.reviewed = false;
         if !workflows::committing(&operation)
@@ -575,6 +611,10 @@ fn submit(operation: Operation, intent: Intent) {
         w.operation = Some(operation.clone());
         w.result = None;
     });
+    if let Some(roots) = joint {
+        let approved = window.joint.filter(|_| request.confirmation.is_some());
+        return sync::submit(root, request, roots, approved, serial, window.commit.push);
+    }
     let transfer = transfer_title(&request).map(|name| store::tasks::start_remote(name, &root));
     let job = transfer.clone();
     let worker_root = root.clone();
@@ -721,11 +761,11 @@ fn submit(operation: Operation, intent: Intent) {
                     _ => (),
                 });
                 crate::projects::local::<Window>().update(|w| w.only = None);
-                run(if push {
-                    Operation::Push
+                if push {
+                    submit(Operation::Push, Intent::SinglePush);
                 } else {
-                    Operation::Status
-                });
+                    run(Operation::Status);
+                }
                 crate::projects::local::<Window>()
                     .update(|w| w.notice = Some(nsh_core::t!("vcs.applied")));
             }
@@ -806,6 +846,7 @@ fn close_detail() {
             w.error = None;
             return;
         }
+        w.joint = None;
         w.result = w.sidebar.clone();
         w.operation = Some(match w.sidebar.as_deref() {
             Some(Response::History { .. }) => Operation::History {
@@ -829,6 +870,8 @@ pub(crate) fn detail() -> AnyElement {
 
 pub(crate) fn sidebar() -> AnyElement {
     let cursor = tree::Cursor::new();
+    let list_mode = computed(lists::enabled);
+    effect(lists::observe);
     dynamic(move || {
         let w = crate::projects::local::<Window>().get();
         if w.provider.as_ref().is_none_or(|p| p.id.is_empty()) && store::git::selected().is_none() {
@@ -837,7 +880,7 @@ pub(crate) fn sidebar() -> AnyElement {
         if !current(&w) {
             return secondary_button(tr("vcs.open"), open).into_element();
         }
-        panel::render(w, cursor)
+        panel::render(w, cursor, list_mode.get())
     })
     .into_element()
 }

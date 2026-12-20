@@ -239,7 +239,32 @@ impl Repository<'_> {
         Ok(self.0.join(relative))
     }
 
-    fn check_patch(&self, patch: &str, reverse: bool) -> CoreResult<String> {
+    pub(in crate::git::vcs) fn shelve_patch(
+        &self,
+        message: &str,
+        patch: &str,
+    ) -> CoreResult<String> {
+        check_message(message)?;
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| invalid(&e.to_string()))?
+            .as_nanos()
+            .to_string();
+        let path = self.shelf_path(&id)?;
+        if !self.shelf_dir()?.try_exists().map_err(io)? {
+            fs::create_dir(self.shelf_dir()?).map_err(io)?;
+        }
+        let title = if message.is_empty() { &id } else { message };
+        // Persist first. Even if the reverse application fails the edits are recoverable.
+        create_file(&path, &format!("{title}\n{patch}"))?;
+        self.with_input(&["apply", "--reverse", "--whitespace=nowarn", "-"], patch)
+    }
+
+    pub(in crate::git::vcs) fn check_patch(
+        &self,
+        patch: &str,
+        reverse: bool,
+    ) -> CoreResult<String> {
         if patch.contains('\0') {
             return Err(invalid("Invalid patch"));
         }
@@ -406,21 +431,7 @@ impl Repository<'_> {
                 };
                 self.run_history(&["stash", op, name])
             }
-            Workflow::Shelve { message, .. } => {
-                let id = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_err(|e| invalid(&e.to_string()))?
-                    .as_nanos()
-                    .to_string();
-                let path = self.shelf_path(&id)?;
-                if !self.shelf_dir()?.try_exists().map_err(io)? {
-                    fs::create_dir(self.shelf_dir()?).map_err(io)?;
-                }
-                let title = if message.is_empty() { &id } else { message };
-                // Persist first. Even if the reverse application fails the edits are recoverable.
-                create_file(&path, &format!("{title}\n{patch}"))?;
-                self.with_input(&["apply", "--reverse", "--whitespace=nowarn", "-"], patch)
-            }
+            Workflow::Shelve { message, .. } => self.shelve_patch(message, patch),
             Workflow::Restore {
                 shelf: true,
                 id,

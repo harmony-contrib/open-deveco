@@ -1153,6 +1153,23 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::plugin::vcs::Response> {
         Err(crate::CoreError::NotImplemented("git vcs"))
     }
+    /// Review a native branch, transfer or staged commit in all selected roots.
+    fn git_sync_plan(
+        &self,
+        _roots: &[PathBuf],
+        _operation: &crate::plugin::vcs::Operation,
+        _generation: u64,
+        _task: &crate::TaskContext,
+    ) -> CoreResult<crate::git_sync::Plan> {
+        Err(crate::CoreError::NotImplemented("Git root synchronization"))
+    }
+    fn git_sync_apply(
+        &self,
+        _plan: &crate::git_sync::Plan,
+        _task: &crate::TaskContext,
+    ) -> CoreResult<crate::git_sync::Outcome> {
+        Err(crate::CoreError::NotImplemented("Git root synchronization"))
+    }
     /// Worker variant with task-scoped cancellation and optional progress.
     fn git_vcs_with_progress(
         &self,
@@ -1162,6 +1179,14 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::plugin::vcs::Response> {
         task.check()?;
         self.git_vcs(workspace_root, request)
+    }
+    /// Native per-worktree changelists. Commit and shelf operations require a reviewed snapshot.
+    fn git_change_lists(
+        &self,
+        _root: &Path,
+        _request: &crate::change_lists::Request,
+    ) -> CoreResult<crate::change_lists::Snapshot> {
+        Err(crate::CoreError::NotImplemented("Git changelists"))
     }
     /// Net worktree changes relative to HEAD, including new untracked source files.
     fn git_lint_changes(&self, _root: &Path) -> CoreResult<Vec<crate::LintChange>> {

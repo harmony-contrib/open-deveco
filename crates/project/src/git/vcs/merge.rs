@@ -1,7 +1,10 @@
 //! Explicit non-fast-forward merge and conflict editor support. The working
 //! file and all three index stages are bound to the resolution review.
+mod binary;
+mod words;
+
 use super::*;
-use open_deveco_core::plugin::vcs::{ConflictRegion, MergeDocument};
+use open_deveco_core::plugin::vcs::{ConflictRegion, MergeDocument, MergeResult};
 use std::io::{Read, Write};
 
 fn marker(line: &str, symbol: char) -> bool {
@@ -38,6 +41,7 @@ fn parse(working: &str) -> Vec<ConflictRegion> {
         {
             let left_end = base.map_or(mid, |(at, _)| at);
             regions.push(ConflictRegion {
+                edits: Default::default(),
                 range: begin..end,
                 ours: working[left..left_end].into(),
                 theirs: working[right..offset].into(),
@@ -85,29 +89,6 @@ impl Repository<'_> {
     }
 
     pub(super) fn merge_document(&self, path: &str) -> CoreResult<MergeDocument> {
-        let Response::Conflict { ours, base, theirs } = self.conflict(path)? else {
-            unreachable!()
-        };
-        let working = match std::fs::File::open(self.0.join(path)) {
-            Ok(f) => {
-                let mut text = String::new();
-                f.take(MAX_BYTES as u64 + 1)
-                    .read_to_string(&mut text)
-                    .map_err(|e| invalid(&e.to_string()))?;
-                if text.len() > MAX_BYTES || text.contains('\0') {
-                    return Err(invalid("Select a text conflict up to 1 MiB"));
-                }
-                Some(text)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(invalid(&e.to_string())),
-        };
-        let mut regions = working.as_deref().map(parse).unwrap_or_default();
-        if regions.iter().any(|r| r.base.is_none())
-            && let (Some(a), Some(b), Some(c)) = (&ours, &base, &theirs)
-        {
-            self.recover_base(&mut regions, [a, b, c])?;
-        }
         let incoming_hash = match self.progress()? {
             Some(open_deveco_core::plugin::vcs::Progress::Rebasing) => {
                 Some(self.resolve("REBASE_HEAD")?)
@@ -117,6 +98,20 @@ impl Repository<'_> {
             }
             _ => self.merge_head()?,
         };
+        let binary::Inputs {
+            blobs: [base, ours, theirs],
+            working,
+            binary,
+        } = self.merge_inputs(path, incoming_hash.as_deref())?;
+        let mut regions = working.as_deref().map(parse).unwrap_or_default();
+        if regions.iter().any(|r| r.base.is_none())
+            && let (Some(a), Some(b), Some(c)) = (&ours, &base, &theirs)
+        {
+            self.recover_base(&mut regions, [a, b, c])?;
+        }
+        for r in &mut regions {
+            r.edits = words::analyze(r);
+        }
         let incoming = if let Some(hash) = incoming_hash {
             let refs = self.git(&[
                 "for-each-ref",
@@ -134,6 +129,7 @@ impl Repository<'_> {
             String::new()
         };
         Ok(MergeDocument {
+            binary,
             current: self.branch()?,
             incoming,
             ours,
@@ -178,26 +174,56 @@ impl Repository<'_> {
         &self,
         path: &str,
         source: &MergeDocument,
-        result: Option<&str>,
+        result: &MergeResult,
     ) -> CoreResult<String> {
         if &self.merge_document(path)? != source {
             return Err(invalid("The conflict changed. Reopen it before resolving."));
         }
-        if let Some(text) = result {
+        if let Some(binary) = &source.binary {
+            let (version, side) = match result {
+                MergeResult::Yours => (&binary.ours, "Yours"),
+                MergeResult::Theirs => (&binary.theirs, "Theirs"),
+                MergeResult::Text(_) => {
+                    return Err(invalid("Select a reviewed side of a binary conflict"));
+                }
+            };
+            return Ok(match version {
+                Some(v) => format!("{path}\n{side} · {} B · {}", v.bytes, v.oid),
+                None => format!("Delete {path}"),
+            });
+        }
+        if let Some(text) = text_result(source, result) {
             if text.len() > MAX_BYTES || text.contains('\0') || unresolved(text) {
                 return Err(invalid(
                     "Remove the remaining conflict markers before saving",
                 ));
             }
             Ok(format!("{path}\n\n{text}"))
-        } else if source.ours.is_none() || source.theirs.is_none() {
-            Ok(format!("Delete {path}"))
         } else {
-            Err(invalid("Both sides contain this file"))
+            Ok(format!("Delete {path}"))
         }
     }
 
-    pub(super) fn save_resolution(&self, path: &str, result: Option<&str>) -> CoreResult<String> {
+    pub(super) fn save_resolution(
+        &self,
+        path: &str,
+        source: &MergeDocument,
+        result: &MergeResult,
+    ) -> CoreResult<String> {
+        if let Some(binary) = &source.binary {
+            let (flag, version) = match result {
+                MergeResult::Yours => ("--ours", &binary.ours),
+                MergeResult::Theirs => ("--theirs", &binary.theirs),
+                MergeResult::Text(_) => {
+                    return Err(invalid("Binary resolution requires a Git stage"));
+                }
+            };
+            if version.is_some() {
+                self.git(&["checkout", flag, "--", path])?;
+                return self.git(&["add", "--", path]);
+            }
+        }
+        let result = text_result(source, result);
         let full = self.0.join(path);
         if let Some(text) = result {
             let mut tmp = tempfile::NamedTempFile::new_in(
@@ -217,6 +243,14 @@ impl Repository<'_> {
             std::fs::remove_file(full).map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
         }
         self.git(&["add", "--", path])
+    }
+}
+
+fn text_result<'a>(source: &'a MergeDocument, result: &'a MergeResult) -> Option<&'a str> {
+    match result {
+        MergeResult::Yours => source.ours.as_deref(),
+        MergeResult::Theirs => source.theirs.as_deref(),
+        MergeResult::Text(text) => Some(text),
     }
 }
 

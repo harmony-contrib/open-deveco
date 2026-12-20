@@ -1111,6 +1111,26 @@ impl ProjectService for ProjectManager {
         self.with_git(|| git::vcs::execute(workspace_root, request))
     }
 
+    fn git_sync_plan(
+        &self,
+        roots: &[PathBuf],
+        operation: &open_deveco_core::plugin::vcs::Operation,
+        generation: u64,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<open_deveco_core::git_sync::Plan> {
+        self.with_git_task(Some(task), || {
+            git::vcs::sync::plan(roots, operation, generation, task)
+        })
+    }
+
+    fn git_sync_apply(
+        &self,
+        plan: &open_deveco_core::git_sync::Plan,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<open_deveco_core::git_sync::Outcome> {
+        self.with_git_task(Some(task), || git::vcs::sync::apply(plan, task))
+    }
+
     fn git_vcs_with_progress(
         &self,
         workspace_root: &Path,
@@ -1119,6 +1139,14 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::plugin::vcs::Response> {
         task.check()?;
         self.with_git_task(Some(task), || git::vcs::execute(workspace_root, request))
+    }
+
+    fn git_change_lists(
+        &self,
+        root: &Path,
+        request: &open_deveco_core::change_lists::Request,
+    ) -> CoreResult<open_deveco_core::change_lists::Snapshot> {
+        self.with_git(|| git::vcs::change_lists::execute(root, request))
     }
 
     fn git_lint_changes(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::LintChange>> {

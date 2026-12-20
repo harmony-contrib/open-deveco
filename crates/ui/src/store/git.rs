@@ -38,6 +38,24 @@ pub(crate) fn show_log() {
     state().update(|s| s.open_tool(BottomTab::Git));
 }
 
+/// Branch and staged count from the existing per-root status sweep.
+/// A missing record means the repository could not be read.
+#[derive(Clone, Default)]
+struct RepositoryStatus(BTreeMap<PathBuf, (String, usize)>);
+
+pub(crate) fn repository_status() -> BTreeMap<PathBuf, (String, usize)> {
+    crate::projects::local::<RepositoryStatus>().with(|s| s.0.clone())
+}
+
+// Keep the repository picker independent of file color updates. Rebuilding
+// the whole Commit panel on every poll would drop the message field focus.
+fn publish_status(next: BTreeMap<PathBuf, (String, usize)>) {
+    let status = crate::projects::local::<RepositoryStatus>();
+    if status.with_untracked(|s| s.0 != next) {
+        status.set(RepositoryStatus(next));
+    }
+}
+
 pub(crate) fn merging() -> bool {
     progress() == Some(Progress::Merging)
 }
@@ -139,6 +157,7 @@ pub(crate) fn reset() {
     Query::GitStatus.cancel();
     crate::projects::local::<Roots>().set(Default::default());
     crate::projects::local::<Tree>().set(Default::default());
+    publish_status(BTreeMap::new());
     crate::projects::local::<Overlay>().set(Default::default());
 }
 
@@ -166,6 +185,7 @@ fn install(next: Roots) {
     if changed {
         Query::GitStatus.cancel();
         crate::projects::local::<Tree>().set(Default::default());
+        publish_status(BTreeMap::new());
         state().update(|s| s.git_branch = None);
         crate::plugins::vcs::reset_repository(Some(&next.selected));
     }
@@ -278,6 +298,7 @@ pub(crate) fn watch() {
                     return Err(invalid);
                 };
                 let mut colors = BTreeMap::new();
+                let mut repositories = BTreeMap::new();
                 for base in &repos {
                     if ticket.cancelled() {
                         return Err(changed);
@@ -295,13 +316,17 @@ pub(crate) fn watch() {
                         };
                         &other
                     };
-                    if let Response::Status { changes, .. } = response {
+                    if let Response::Status { changes, branch } = response {
+                        repositories.insert(
+                            base.clone(),
+                            (branch.clone(), changes.iter().filter(|c| c.staged).count()),
+                        );
                         for change in changes {
                             record_change(&mut colors, base, change);
                         }
                     }
                 }
-                Ok((status, branches, progress, colors))
+                Ok((status, branches, progress, colors, repositories))
             },
             move |answer| {
                 if selected().as_ref() != Some(&root) || current_screen() != AppScreen::Workspace {
@@ -313,6 +338,7 @@ pub(crate) fn watch() {
                         Response::References { items },
                         progress,
                         colors,
+                        repositories,
                     )) => {
                         let Response::Status { branch, .. } = &status else {
                             unreachable!()
@@ -325,11 +351,13 @@ pub(crate) fn watch() {
                             progress,
                             colors,
                         });
+                        publish_status(repositories);
                         crate::plugins::vcs::live_status(Ok(status));
                         crate::plugins::vcs::graph::refresh_if_open();
                     }
                     Err(e) => {
                         crate::projects::local::<Tree>().set(Tree::default());
+                        publish_status(BTreeMap::new());
                         crate::plugins::vcs::live_status(Err(e));
                     }
                     _ => log::warn!("Unexpected Git worktree response"),

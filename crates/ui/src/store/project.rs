@@ -1164,11 +1164,14 @@ pub fn refresh_workspace_tree() {
 /// A normal watcher refresh preserves editor buffers. A user-confirmed
 /// branch switch also reloads clean tabs from the new checkout.
 pub(crate) fn refresh_after_branch_switch() {
+    refresh_after_branch_switches(&[super::git::root()]);
+}
+
+pub(crate) fn refresh_after_branch_switches(roots: &[PathBuf]) {
     refresh_workspace_tree();
     let services = app_services();
     let project = services.project.clone();
     let root = current_project_root();
-    let git_root = super::git::root();
     let previous = state().with(|s| {
         s.open_tabs
             .iter()
@@ -1176,7 +1179,8 @@ pub(crate) fn refresh_after_branch_switch() {
             .filter(|f| {
                 !f.dirty
                     && !analysis::is_package(&f.full_path)
-                    && super::git::locate(&f.full_path).is_some_and(|(root, _)| root == git_root)
+                    && super::git::locate(&f.full_path)
+                        .is_some_and(|(root, _)| roots.contains(&root))
             })
             .map(|f| (f.full_path.clone(), f.content.clone()))
             .collect::<std::collections::HashMap<_, _>>()

@@ -212,6 +212,7 @@ impl Choice {
     }
     fn title(&self) -> SharedString {
         match self {
+            Self::Action("vcs.status") => tr("vcs.commit_tab")(),
             Self::Action(k) => tr(k)(),
             Self::Branch(r) => r.name.clone().into(),
         }
@@ -275,11 +276,12 @@ fn choices(
         }
         rows.extend(
             [
-                "vcs.pull",
-                "vcs.fetch",
+                "vcs.update",
+                "vcs.status",
                 "vcs.push",
                 "vcs.create",
-                "vcs.update",
+                "vcs.pull",
+                "vcs.fetch",
                 "vcs.manage_remotes",
                 "vcs.operations",
             ]
@@ -306,7 +308,6 @@ fn choices(
                 } else {
                     "vcs.annotate"
                 },
-                "vcs.status",
                 "vcs.branches",
             ]
             .map(Choice::Action),
@@ -323,9 +324,15 @@ fn list(
     let query = signal(String::new());
     let creating = signal(false);
     let rows = computed(move || {
+        // The selected branch may still need to be checked out in other roots.
+        let current = if repositories::enabled() {
+            String::new()
+        } else {
+            store::git_branch().unwrap_or_default()
+        };
         choices(
             &query.get(),
-            &store::git_branch().unwrap_or_default(),
+            &current,
             refs(),
             store::git::merging(),
             store::git::annotated(),
@@ -334,7 +341,12 @@ fn list(
     let selected = popup_selection(move || rows.with(Vec::len));
     let field = element_ref();
     crate::controls::viewport::reveal_field(field);
-    popup_tabs(vec![field]);
+    let (folder, sync) = (element_ref(), element_ref());
+    if repositories::multi_roots() {
+        popup_tabs(vec![field, folder, sync]);
+    } else {
+        popup_tabs(vec![field]);
+    }
     let choose = move |index: usize| {
         let Some(choice) = rows.with(|v| v.get(index).cloned()) else {
             return;
@@ -348,12 +360,12 @@ fn list(
         }
     };
     view()
-        .w(px(316.))
+        .w(px(375.))
         .flex_col()
         .p_1p5()
         .gap_1()
         .child(when(
-            || store::git_branch().is_some(),
+            || !repositories::multi_roots() && store::git_branch().is_some(),
             || {
                 let repo_name = store::git::selected()
                     .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -396,6 +408,18 @@ fn list(
                                 .text_color(|| theme().muted_foreground)
                         },
                     ))
+            },
+        ))
+        .child(when(repositories::multi_roots, move || {
+            repositories::controls(folder, sync)
+        }))
+        .child(when(
+            move || creating.get() && repositories::enabled(),
+            || {
+                text(tr("sync_repos.create"))
+                    .px_2()
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground)
             },
         ))
         .child(

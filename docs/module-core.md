@@ -310,3 +310,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ## 性能会话扩展
 
 性能报告包含能耗样本，堆快照保留强引用图和最短保留路径。Inspector 事件由调试服务提供，性能服务负责将其组装为请求列表与分阶段时间。设备服务提供原始堆转储和能耗计数。
+
+### Git 变更列表和多仓库审阅
+
+`ProjectService::git_change_lists` 接收 [change_lists::Request](../crates/core/src/change_lists.rs)，返回活动列表、文件和块的归属与待确认操作。`git_sync_plan` 和 `git_sync_apply` 分离联合操作的预览与执行，使用 [git_sync](../crates/core/src/git_sync.rs) 记录仓库顺序、版本及部分完成状态。插件只能请求已声明并授权的单仓库操作。

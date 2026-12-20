@@ -130,6 +130,11 @@ where
     run_git_configured(cwd, args, timeout, limit, input, cancel, None)
 }
 
+enum GitOverride<'a> {
+    Sequence(&'a str),
+    Index(&'a Path),
+}
+
 fn run_git_configured<I, S>(
     cwd: Option<&Path>,
     args: I,
@@ -137,8 +142,34 @@ fn run_git_configured<I, S>(
     limit: Option<usize>,
     input: Option<&str>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
-    sequence: Option<&str>,
+    override_: Option<GitOverride<'_>>,
 ) -> CoreResult<GitOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let (exit_code, stdout_bytes, stderr_bytes) =
+        run_git_bytes(cwd, args, timeout, limit, input, cancel, override_)?;
+    if limit.is_some() && std::str::from_utf8(&stdout_bytes).is_err() {
+        return Err(CoreError::InvalidInput("Git output must be UTF-8".into()));
+    }
+
+    Ok(GitOutput {
+        exit_code,
+        stdout: String::from_utf8_lossy(&stdout_bytes).to_string(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).to_string(),
+    })
+}
+
+fn run_git_bytes<I, S>(
+    cwd: Option<&Path>,
+    args: I,
+    timeout: Duration,
+    limit: Option<usize>,
+    input: Option<&str>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    override_: Option<GitOverride<'_>>,
+) -> CoreResult<(Option<i32>, Vec<u8>, Vec<u8>)>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -191,7 +222,10 @@ where
             .env_remove("GIT_EDITOR")
             .env_remove("OPEN_DEVECO_REBASE_PLAN");
     }
-    if let Some(plan) = sequence {
+    if let Some(GitOverride::Index(path)) = override_ {
+        cmd.env("GIT_INDEX_FILE", path);
+    }
+    if let Some(GitOverride::Sequence(plan)) = override_ {
         // Give Git a plain executable name, never a script or a shell command.
         // The executable directory can contain spaces and stays out of argv.
         let executable = std::env::current_exe().map_err(|e| CoreError::Internal(e.to_string()))?;
@@ -317,15 +351,7 @@ where
     }
     let stdout_bytes = collect(stdout_handle)?;
     let stderr_bytes = collect(stderr_handle)?;
-    if limit.is_some() && std::str::from_utf8(&stdout_bytes).is_err() {
-        return Err(CoreError::InvalidInput("Git output must be UTF-8".into()));
-    }
-
-    Ok(GitOutput {
-        exit_code,
-        stdout: String::from_utf8_lossy(&stdout_bytes).to_string(),
-        stderr: String::from_utf8_lossy(&stderr_bytes).to_string(),
-    })
+    Ok((exit_code, stdout_bytes, stderr_bytes))
 }
 
 fn validate_workspace_dir(workspace_root: &Path) -> CoreResult<PathBuf> {
