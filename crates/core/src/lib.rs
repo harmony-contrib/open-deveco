@@ -10,6 +10,8 @@ pub mod cloud;
 #[cfg(feature = "ide")]
 pub mod cpp;
 #[cfg(feature = "ide")]
+pub mod editor_support;
+#[cfg(feature = "ide")]
 pub mod kit;
 #[cfg(feature = "ide")]
 mod maintenance;
@@ -77,6 +79,11 @@ mod syntax;
 #[cfg(feature = "ide")]
 pub use syntax::{NoSyntax, SyntaxRegion, SyntaxService, SyntaxStructure};
 
+#[cfg(feature = "ide")]
+pub use editor_support::{
+    CopyrightSettings, CopyrightUpdate, EditorConfigOptions, EndOfLine, IndentStyle, TodoMatch,
+    TodoPattern,
+};
 #[cfg(feature = "ide")]
 pub use error::{CoreError, CoreResult};
 #[cfg(feature = "ide")]

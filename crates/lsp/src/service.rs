@@ -154,6 +154,27 @@ impl LspService for LspManager {
         self.format_buffer(path, content, true)
     }
 
+    fn format_document_with_options(
+        &self,
+        path: &Path,
+        content: &str,
+        options: &open_deveco_core::EditorConfigOptions,
+    ) -> CoreResult<String> {
+        let formatted = self
+            .format_buffer(path, content, true)
+            .unwrap_or_else(|_| content.to_owned());
+        Ok(crate::spell::apply_editorconfig(&formatted, options))
+    }
+
+    fn spell_check_document(
+        &self,
+        path: &Path,
+        content: &str,
+        extra_words: &[String],
+    ) -> CoreResult<Vec<Diagnostic>> {
+        Ok(crate::spell::spell_check(path, content, extra_words))
+    }
+
     fn format_snapshot(&self, path: &Path, content: &str) -> CoreResult<String> {
         self.format_buffer(path, content, false)
     }

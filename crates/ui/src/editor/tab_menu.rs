@@ -168,6 +168,37 @@ pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         )
         .into_element(),
         crate::plugins::vcs::file_menu(idx),
+        context_submenu(
+            Some(Lucide::GitCompare),
+            tr("compare.title"),
+            [
+                context_menu_action(
+                    None,
+                    tr("compare.with_file"),
+                    None,
+                    || false,
+                    move || {
+                        if let Some(path) = store::tab_file_path(idx) {
+                            super::compare::compare_with_picked_file(path);
+                        }
+                    },
+                )
+                .into_element(),
+                context_menu_action(
+                    None,
+                    tr("compare.with_clipboard"),
+                    None,
+                    || false,
+                    move || {
+                        if let Some(path) = store::tab_file_path(idx) {
+                            super::compare::compare_with_clipboard(path);
+                        }
+                    },
+                )
+                .into_element(),
+            ],
+        )
+        .into_element(),
         menu_divider().into_element(),
         context_menu_action(
             Some(Lucide::Pencil),
