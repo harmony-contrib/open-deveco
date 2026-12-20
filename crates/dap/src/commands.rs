@@ -1,7 +1,6 @@
 //! Frame-scoped debugger requests. Adapter handles are meaningful only during one stop.
 use crate::{
     DapManager,
-    dap_client::DapClient,
     inspection::{clear, invalid},
     manager::TransportHandle,
 };
@@ -150,21 +149,23 @@ impl DapManager {
         let frame = view.selected_frame_id.ok_or_else(invalid)?;
         let thread = view.active_thread_id.ok_or_else(invalid)?;
         check_stop(&view, &session.snapshot.lock().unwrap(), original, &cmd)?;
-        let request = |client: &DapClient, name: &str, args: Value| {
+        let begin = |name: &str, args: Value| {
+            let TransportHandle::Dap(client) = &session.transport else {
+                return Err(invalid());
+            };
             // Target selection or a previous adapter response may have blocked.
             // Only enqueue under the snapshot lock. Events must run while we wait.
-            let pending = {
-                let live = session.snapshot.lock().unwrap();
-                check_stop(&view, &live, original, &cmd)?;
-                client.begin(name, args)?
-            };
-            pending.wait(name)
+            let live = session.snapshot.lock().unwrap();
+            check_stop(&view, &live, original, &cmd)?;
+            client.begin(name, args)
         };
+        let request = |name: &str, args| begin(name, args)?.wait(name);
         let reply = match (&session.transport, &cmd) {
             (TransportHandle::Dap(c), Command::StepTargets) => {
                 let mut last = c.step_targets.lock().unwrap();
+                let pending = begin("stepInTargets", json!({"frameId":frame}))?;
                 *last = None;
-                let items = targets(request(c, "stepInTargets", json!({"frameId":frame}))?)?;
+                let items = targets(pending.wait("stepInTargets")?)?;
                 *last = Some(StepTargets {
                     revision,
                     frame,
@@ -182,7 +183,7 @@ impl DapManager {
                 }) {
                     return Err(invalid());
                 }
-                request(c, "stepIn", json!({"threadId":thread,"targetId":target}))?;
+                request("stepIn", json!({"threadId":thread,"targetId":target}))?;
                 *last = None;
                 Reply::Done
             }
@@ -190,8 +191,7 @@ impl DapManager {
                 c.smart_step(frame, *target)?;
                 Reply::Done
             }
-            (TransportHandle::Dap(c), cmd @ (Command::Watch { .. } | Command::RemoveWatch(_))) => {
-                let send = |name: &str, args| request(c, name, args);
+            (TransportHandle::Dap(_), cmd @ (Command::Watch { .. } | Command::RemoveWatch(_))) => {
                 let mut watches = view.data_breakpoints.clone();
                 match cmd {
                     Command::Watch {
@@ -202,11 +202,11 @@ impl DapManager {
                         if !view
                             .children
                             .get(parent)
-                            .is_some_and(|items| items.iter().any(|v| &v.name == name))
+                            .is_some_and(|items| items.iter().any(|v| v.name == *name))
                         {
                             return Err(invalid());
                         }
-                        let data = send(
+                        let data = request(
                             "dataBreakpointInfo",
                             json!({"variablesReference":parent,"name":name,"frameId":frame}),
                         )?;
@@ -234,15 +234,15 @@ impl DapManager {
                         });
                     }
                     Command::RemoveWatch(key) => {
-                        watches.retain(|w| &w.data_id != key);
+                        watches.retain(|w| w.data_id != *key);
                         if watches.len() == view.data_breakpoints.len() {
                             return Err(invalid());
                         }
                     }
                     _ => return Err(invalid()),
                 }
-                if let Err(e) = set_watches(send, &watches) {
-                    set_watches(send, &view.data_breakpoints)?;
+                if let Err(e) = set_watches(request, &watches) {
+                    set_watches(request, &view.data_breakpoints)?;
                     return Err(e);
                 }
                 session.snapshot.lock().unwrap().data_breakpoints = watches;
@@ -274,7 +274,6 @@ impl DapManager {
                         range(address, *count, 4096)?;
                         decode_memory(
                             &request(
-                                c,
                                 "readMemory",
                                 json!({"memoryReference":address,"offset":offset,"count":count}),
                             )?,
@@ -288,7 +287,6 @@ impl DapManager {
                     } => {
                         range(address, *count, 256)?;
                         let body = request(
-                            c,
                             "disassemble",
                             json!({"memoryReference":address,"instructionOffset":offset,"instructionCount":count,"resolveSymbols":true}),
                         )?;
