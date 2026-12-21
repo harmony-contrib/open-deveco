@@ -258,11 +258,16 @@ fn window(
                 .relative()
                 .child(window_title_bar(glyph, tr(title), None))
                 .child(content())
-                .child(when(busy, || {
-                    modal_backdrop(
-                        tr("signing.working"),
-                        secondary_button(tr("signing.working"), || {}).disabled(true),
-                    )
+                .child(when(busy, move || {
+                    if page == Page::Upload && state().with(|s| s.transfer.is_some()) {
+                        package::working_overlay()
+                    } else {
+                        modal_backdrop(
+                            tr("signing.working"),
+                            secondary_button(tr("signing.working"), || {}).disabled(true),
+                        )
+                        .into_element()
+                    }
                 }))
         },
     )

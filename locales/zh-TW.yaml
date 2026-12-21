@@ -2242,6 +2242,8 @@ signing:
   sent: "已上傳至 AGC"
   csr_folder: "選擇 CSR 儲存路徑"
 
+  cancelling: "正在取消…"
+  upload_non_interruptible: "目前的上傳介面卡不支援中斷進行中的上傳，關閉視窗不會撤回已發起的上傳。"
 debug_capabilities:
   no_targets: "目前的堆疊框架無法使用智慧步入。"
   empty_line: "目前這一行沒有可步入的呼叫。"
