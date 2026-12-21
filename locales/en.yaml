@@ -163,6 +163,14 @@ menu:
   log_level: "Log Level"
   help: "Help"
 
+  reload_all: "Reload All from Disk"
+  manage_settings: "Manage IDE Settings"
+  invalidate_caches: "Invalidate Caches / Restart…"
+  column_selection: "Column Selection Mode"
+  bookmarks: "Bookmarks"
+  last_edit: "Last Edit Location"
+  file_structure: "File Structure"
+  analyze_stack_trace: "Analyze Stack Trace or Thread Dump…"
 toolbar:
   overflow: "More Toolbar Actions"
   sync: "Sync"
@@ -174,6 +182,9 @@ toolbar:
   profile: "Profile"
   lint: "Lint"
 
+  vcs_update: "Update Project"
+  vcs_commit: "Commit Changes"
+  vcs_push: "Push"
 stripe:
   more_tools: "More Tool Windows"
   left_tools: "Left Sidebar Tools"
@@ -238,6 +249,11 @@ hvigor:
   device_consent: "Requesting a profile sends the selected device’s UDID and a public CSR to AGC."
   changed: "The selected target changed. Try again."
 
+  save_as_config: "Save as Run Configuration"
+  saved_config: "Saved as Run Configuration"
+  add_before_launch: "Add to Before Launch"
+  added_before_launch: "Added to Before Launch"
+  build_variants: "Build Variants"
 run_config:
   invalid_port: "Enter a port number between 1 and 65535."
   asan_help: "Detect out-of-bounds access and use after free in native code."
@@ -349,6 +365,24 @@ run_config:
   hot_start: "Watch for Changes"
   hot_tip: "Watch a Debug HAP or HSP for changes. Stop in the Build panel."
 
+  type: "Type"
+  kind_app: "HarmonyOS App"
+  kind_ohos_test: "OHOS Test (Hypium)"
+  kind_local_test: "Local Test"
+  kind_native: "C/C++ Native"
+  kind_compound: "Compound"
+  kind_attach: "Attach to Process"
+  kind_hvigor: "Hvigor Task"
+  hvigor_task: "Hvigor Task"
+  test_filter: "Test Filter"
+  attach_process: "Process"
+  compound_targets: "Configurations to Launch"
+  add_step: "Add Step"
+  step_build: "Build"
+  step_external: "External Tool"
+  step_config: "Run Another Configuration"
+  move_up: "Move Up"
+  move_down: "Move Down"
 companion:
   example: "http://127.0.0.1:8831"
   title: "Remote Development Node"
@@ -455,6 +489,8 @@ navigation:
   lock: "Make editor read-only"
   unlock: "Enable editing"
 
+  reload: "Reload with Encoding"
+  convert: "Convert to Encoding"
 editing:
   inline_ai: "Inline Chat"
   expand: "Extend Selection"
@@ -2315,6 +2351,8 @@ debugger:
   console: "Console"
   debugger: "Debugger"
 
+  apply_code: "Apply Code Changes"
+  apply_restart: "Apply Changes and Restart Activity"
 extended:
   light_range: "Enter a light level from 0 to 100000."
   steps_range: "Enter a whole number of steps from 0 to 100000."
@@ -2537,6 +2575,7 @@ build_view:
   filter: "Filter Build Output"
   copy: "Copy Visible Output"
 
+  history: "Build History"
 analysis:
   binary_header: "File header"
   binary_invalid: "The binary format is unsupported or its index is damaged."
@@ -4129,3 +4168,14 @@ project_details:
   vendor: "Vendor"
   version_code: "Version code"
   version_name: "Version name"
+status_bar:
+  vcs: "VCS"
+  lsp: "Language Servers"
+  lsp_restart: "Restart Language Servers"
+  lsp_restarted: "Language servers restarted"
+  customize: "Customize Status Bar"
+  caches_invalidated: "Caches invalidated and refreshed"
+settings_io:
+  import: "Import Settings…"
+  export: "Export Settings…"
+  restore: "Restore Default Settings…"

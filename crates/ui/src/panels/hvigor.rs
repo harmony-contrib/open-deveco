@@ -162,56 +162,94 @@ fn task_row(tree: Tree, task: HvigorTask, rank: ReadSignal<usize>, level: usize)
         .bind(move || rank.get(), level, anchor, || None, || {});
     keys(anchor, &["enter"], move |_| hvigor::run(keyboard.clone()));
     let focus = task.clone();
+    let ctx_run = task.clone();
+    let ctx_save = task.clone();
+    let ctx_before = task.clone();
     anchor.on_focus_in(move || selected.set(Some(focus.clone())));
     let active = computed(move || selected.with(|s| s.as_ref() == Some(&key)));
-    row()
-        .h(px(23.))
-        .pl(px(21. + level as f32 * 14.))
-        .gap_1()
-        .style_when(move || active.get(), |s| s.bg(|| theme().accent))
-        .hover(|s| s.bg(|| theme().accent))
-        .child(
-            icon_button(
-                Lucide::Play,
-                tr("hvigor.run"),
-                || false,
-                move || hvigor::run(launch.clone()),
-            )
-            .disabled(store::build_busy),
-        )
-        .child(
-            view()
-                .element_ref(&anchor)
-                .focusable(true)
-                .role(AccessibilityRole::TreeItem)
-                .label(SharedString::from(label.clone()))
-                .accessibility_state(move || AccessibilityState {
-                    selected: active.get(),
-                    ..Default::default()
-                })
-                .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
-                .flex_1()
-                .min_w(px(0.))
-                .h_full()
-                .justify_center()
-                .on_press(move |event: &PressEvent| {
-                    anchor.focus();
-                    selected.set(Some(task.clone()));
-                    if event.clicks == 2 {
-                        hvigor::run(task.clone())
-                    }
-                })
-                .child(
-                    text(label)
-                        .text_size(px(13.))
-                        .truncate()
-                        .text_color(|| theme().foreground),
+    crate::controls::with_context_menu(
+        row()
+            .h(px(23.))
+            .pl(px(21. + level as f32 * 14.))
+            .gap_1()
+            .style_when(move || active.get(), |s| s.bg(|| theme().accent))
+            .hover(|s| s.bg(|| theme().accent))
+            .child(
+                icon_button(
+                    Lucide::Play,
+                    tr("hvigor.run"),
+                    || false,
+                    move || hvigor::run(launch.clone()),
                 )
-                .tooltip(crate::controls::hint_tooltip(SharedString::from(
-                    description,
-                ))),
-        )
-        .into_element()
+                .disabled(store::build_busy),
+            )
+            .child(
+                view()
+                    .element_ref(&anchor)
+                    .focusable(true)
+                    .role(AccessibilityRole::TreeItem)
+                    .label(SharedString::from(label.clone()))
+                    .accessibility_state(move || AccessibilityState {
+                        selected: active.get(),
+                        ..Default::default()
+                    })
+                    .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .justify_center()
+                    .on_press(move |event: &PressEvent| {
+                        anchor.focus();
+                        selected.set(Some(task.clone()));
+                        if event.clicks == 2 {
+                            hvigor::run(task.clone())
+                        }
+                    })
+                    .child(
+                        text(label)
+                            .text_size(px(13.))
+                            .truncate()
+                            .text_color(|| theme().foreground),
+                    )
+                    .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                        description,
+                    ))),
+            ),
+        vec![
+            crate::controls::context_menu_action(
+                Some(Lucide::Play),
+                tr("hvigor.run"),
+                None,
+                store::build_busy,
+                move || hvigor::run(ctx_run.clone()),
+            )
+            .into_element(),
+            crate::controls::context_menu_action(
+                Some(Lucide::BookmarkPlus),
+                tr("hvigor.save_as_config"),
+                None,
+                || false,
+                move || configurations::save_hvigor_task(&ctx_save),
+            )
+            .into_element(),
+            crate::controls::context_menu_action(
+                Some(Lucide::ListPlus),
+                tr("hvigor.add_before_launch"),
+                None,
+                || false,
+                move || {
+                    configurations::add_before_launch(
+                        open_deveco_core::BeforeLaunchStep::HvigorTask {
+                            name: ctx_before.name.clone(),
+                            module: ctx_before.module.as_ref().map(|(m, _)| m.clone()),
+                        },
+                    )
+                },
+            )
+            .into_element(),
+        ],
+    )
+    .into_element()
 }
 
 enum Entry {
@@ -553,6 +591,7 @@ pub(crate) fn panel() -> View {
         ))
         .child(selector(true))
         .child(selector(false))
+        .child(build_variants_matrix())
         .child(
             scroll()
                 .flex_1()
@@ -563,6 +602,110 @@ pub(crate) fn panel() -> View {
                     tree(navigation, name, rows, profiles.get())
                 })),
         )
+}
+
+fn build_variants_matrix() -> impl IntoElement {
+    let open = signal(false);
+    let variants = computed(configurations::module_variants);
+    view()
+        .w_full()
+        .flex_col()
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(
+            crate::controls::button()
+                .test_id("hvigor.build-variants")
+                .w_full()
+                .px_2()
+                .h(px(26.))
+                .justify_start()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .hover(|s| s.bg(|| theme().accent))
+                .on_press(move || open.set(!open.get()))
+                .child(lucide_icon(
+                    move || {
+                        if open.get() {
+                            Lucide::ChevronDown
+                        } else {
+                            Lucide::ChevronRight
+                        }
+                    },
+                    12.,
+                    || color(theme().muted_foreground),
+                ))
+                .child(
+                    text(tr("hvigor.build_variants"))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().foreground),
+                ),
+        )
+        .child(when(
+            move || open.get(),
+            move || {
+                view()
+                    .w_full()
+                    .px_2()
+                    .pb_1p5()
+                    .flex_col()
+                    .gap_1()
+                    .child(dynamic(move || {
+                        variants
+                            .get()
+                            .into_iter()
+                            .map(|(module, selected, targets)| {
+                                let m_label = module.clone();
+                                let sel_label = selected.clone();
+                                row()
+                                    .w_full()
+                                    .gap_2()
+                                    .child(
+                                        text(m_label)
+                                            .flex_1()
+                                            .truncate()
+                                            .text_size(px(12.))
+                                            .text_color(|| theme().muted_foreground),
+                                    )
+                                    .child(
+                                        popup_menu()
+                                            .trigger(
+                                                select_trigger()
+                                                    .h(px(22.))
+                                                    .px_1p5()
+                                                    .child(
+                                                        text(sel_label)
+                                                            .text_size(px(11.5))
+                                                            .text_color(|| theme().foreground),
+                                                    )
+                                                    .child(lucide_icon(
+                                                        Lucide::ChevronDown,
+                                                        10.,
+                                                        || color(theme().muted_foreground),
+                                                    )),
+                                            )
+                                            .children(targets.into_iter().map(|t| {
+                                                let mod_name = module.clone();
+                                                let t_val = t.clone();
+                                                let is_sel = t == selected;
+                                                crate::controls::icon_menu_check_action(
+                                                    move || is_sel,
+                                                    t,
+                                                    move || {
+                                                        configurations::set_module_target(
+                                                            &mod_name, &t_val,
+                                                        )
+                                                    },
+                                                )
+                                            })),
+                                    )
+                                    .into_element()
+                            })
+                            .collect::<Vec<_>>()
+                    }))
+            },
+        ))
 }
 
 #[test]

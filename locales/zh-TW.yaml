@@ -163,6 +163,14 @@ menu:
   log_level: "日誌記錄等級"
   help: "說明"
 
+  reload_all: "從磁碟全部重新載入"
+  manage_settings: "管理 IDE 設定"
+  invalidate_caches: "清除快取 / 重新啟動…"
+  column_selection: "欄選取模式"
+  bookmarks: "書籤"
+  last_edit: "上次編輯位置"
+  file_structure: "檔案結構"
+  analyze_stack_trace: "分析堆疊追蹤或執行緒傾印…"
 toolbar:
   overflow: "更多工具列動作"
   sync: "同步"
@@ -174,6 +182,9 @@ toolbar:
   profile: "效能分析"
   lint: "檢查"
 
+  vcs_update: "更新專案"
+  vcs_commit: "提交變更"
+  vcs_push: "推送"
 stripe:
   more_tools: "更多工具視窗"
   left_tools: "左側工具列"
@@ -238,6 +249,11 @@ hvigor:
   device_consent: "申請時會向 AGC 傳送所選裝置的 UDID 和公開的 CSR。"
   changed: "所選目標已變更，請重試。"
 
+  save_as_config: "儲存為執行設定"
+  saved_config: "已儲存為執行設定"
+  add_before_launch: "加入啟動前工作"
+  added_before_launch: "已加入啟動前工作"
+  build_variants: "建置變體"
 run_config:
   invalid_port: "請輸入介於 1 和 65535 之間的連接埠號碼。"
   asan_help: "檢查原生程式碼中的越界存取和釋放後使用。"
@@ -349,6 +365,24 @@ run_config:
   hot_start: "監聽程式碼變更"
   hot_tip: "監視偵錯版 HAP 或 HSP 的變更。可在建置面板中停止。"
 
+  type: "類型"
+  kind_app: "HarmonyOS 應用"
+  kind_ohos_test: "OHOS 測試 (Hypium)"
+  kind_local_test: "本機測試"
+  kind_native: "C/C++ 原生"
+  kind_compound: "複合設定"
+  kind_attach: "附加到處理程序"
+  kind_hvigor: "Hvigor 工作"
+  hvigor_task: "Hvigor 工作"
+  test_filter: "測試篩選"
+  attach_process: "處理程序"
+  compound_targets: "要啟動的設定"
+  add_step: "新增步驟"
+  step_build: "建置"
+  step_external: "外部工具"
+  step_config: "執行其他設定"
+  move_up: "上移"
+  move_down: "下移"
 companion:
   example: "http://127.0.0.1:8831"
   title: "遠端開發節點"
@@ -455,6 +489,8 @@ navigation:
   lock: "設為唯讀"
   unlock: "允許編輯"
 
+  reload: "依編碼重新載入"
+  convert: "轉換為編碼"
 editing:
   inline_ai: "行內對話"
   expand: "擴大選取範圍"
@@ -2315,6 +2351,8 @@ debugger:
   console: "主控台"
   debugger: "偵錯工具"
 
+  apply_code: "套用程式碼變更"
+  apply_restart: "套用變更並重新啟動應用"
 extended:
   light_range: "請輸入 0 至 100000 之間的光照值。"
   steps_range: "請輸入 0 至 100000 之間的整數步數。"
@@ -2537,6 +2575,7 @@ build_view:
   filter: "篩選建置輸出"
   copy: "複製可見輸出"
 
+  history: "建置歷程"
 analysis:
   binary_header: "檔案標頭"
   binary_invalid: "不支援此二進位格式，或索引已損壞。"
@@ -4129,3 +4168,14 @@ project_details:
   vendor: "開發廠商"
   version_code: "版本代碼"
   version_name: "版本名稱"
+status_bar:
+  vcs: "版本控制"
+  lsp: "語言服務"
+  lsp_restart: "重新啟動語言服務"
+  lsp_restarted: "語言服務已重新啟動"
+  customize: "自訂狀態列"
+  caches_invalidated: "快取已清除並重新整理"
+settings_io:
+  import: "匯入設定…"
+  export: "匯出設定…"
+  restore: "還原預設設定…"

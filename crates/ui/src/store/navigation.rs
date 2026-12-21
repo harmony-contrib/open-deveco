@@ -18,6 +18,7 @@ pub(super) struct Navigation {
     marks: BTreeSet<(PathBuf, u32)>,
     recent: VecDeque<PathBuf>,
     cycling: Vec<PathBuf>,
+    last_edit: Option<Location>,
     pub(super) arriving: bool,
 }
 impl Navigation {
@@ -276,15 +277,28 @@ pub(crate) fn next_bookmark() {
         super::open_diagnostic_location(p, l, 1);
     }
 }
-pub(super) fn edited(nav: &mut Navigation, path: &Path, old: &str, new: &str) {
-    if !nav.marks.iter().any(|(p, _)| p == path) {
-        return;
+pub(crate) fn can_last_edit() -> bool {
+    state().with(|s| s.navigation.last_edit.is_some())
+}
+pub(crate) fn last_edit() {
+    if let Some(loc) = state().with_untracked(|s| s.navigation.last_edit.clone()) {
+        super::open_diagnostic_location(loc.path, loc.line, loc.column);
     }
+}
+pub(super) fn edited(nav: &mut Navigation, path: &Path, old: &str, new: &str) {
     let equal = old
         .split('\n')
         .zip(new.split('\n'))
         .take_while(|(a, b)| a == b)
         .count() as u32;
+    nav.last_edit = Some(Location {
+        path: path.to_path_buf(),
+        line: equal.saturating_add(1),
+        column: 1,
+    });
+    if !nav.marks.iter().any(|(p, _)| p == path) {
+        return;
+    }
     let old_count = old.split('\n').count() as u32;
     let count = new.split('\n').count() as u32;
     if count == old_count {

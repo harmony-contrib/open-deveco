@@ -196,7 +196,7 @@ fn form() -> View {
 fn sidebar() -> impl IntoElement {
     let expanded = signal(true);
     let hot = signal(false);
-    let rows = computed(profiles::rows);
+    let rows = computed(profiles::grouped_rows);
     view()
         .w(relative(0.285))
         .min_w(px(136.))
@@ -216,12 +216,34 @@ fn sidebar() -> impl IntoElement {
                 .h(px(29.))
                 .border_b_1()
                 .border_color(|| theme().border)
-                .child(icon_button(
-                    Lucide::Plus,
-                    tr("run_config.new"),
-                    || false,
-                    || profiles::add(false),
-                ))
+                .child(
+                    popup_menu()
+                        .trigger(
+                            view()
+                                .test_id("run-config-add")
+                                .accessible(true)
+                                .label(tr("run_config.new"))
+                                .focusable(true)
+                                .cursor_pointer()
+                                .w(px(24.))
+                                .h(px(24.))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.))
+                                .hover(|s| s.bg(|| theme().accent))
+                                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                                .tooltip(crate::controls::hint_tooltip(tr("run_config.new")))
+                                .child(lucide_icon(Lucide::Plus, 14., || {
+                                    color(theme().foreground)
+                                })),
+                        )
+                        .children(open_deveco_core::RunConfigurationKind::ALL.into_iter().map(
+                            |kind| {
+                                menu_action(tr(kind.label_key()), move || profiles::add_kind(kind))
+                                    .test_id(&format!("run-config-add-{kind:?}"))
+                            },
+                        )),
+                )
                 .child(
                     icon_button(
                         Lucide::Minus,
@@ -285,15 +307,12 @@ fn sidebar() -> impl IntoElement {
                     .flex_col()
                     .child(each(
                         move || {
-                            if expanded.get() {
-                                rows.get().1.into_iter().enumerate().collect::<Vec<_>>()
-                            } else {
-                                vec![]
-                            }
+                            if expanded.get() { rows.get().1 } else { vec![] }
                         },
-                        |(i, _)| *i,
+                        |(i, _, _)| *i,
                         move |item, _| {
                             let i = item.get_untracked().0;
+                            let kind = item.get_untracked().2;
                             let selected = move || rows.get().0 == i;
                             button()
                                 .selected(selected)
@@ -319,16 +338,49 @@ fn sidebar() -> impl IntoElement {
                                         theme().ring.opacity(if selected() { 0.22 } else { 0.08 })
                                     })
                                 })
-                                .child(lucide_icon(Lucide::Blocks, 15., move || {
-                                    color(theme().ring)
-                                }))
+                                .child(lucide_icon(
+                                    match kind {
+                                        open_deveco_core::RunConfigurationKind::App => {
+                                            Lucide::Blocks
+                                        }
+                                        open_deveco_core::RunConfigurationKind::OhosTest
+                                        | open_deveco_core::RunConfigurationKind::LocalTest => {
+                                            Lucide::FlaskConical
+                                        }
+                                        open_deveco_core::RunConfigurationKind::Native => {
+                                            Lucide::Cpu
+                                        }
+                                        open_deveco_core::RunConfigurationKind::Compound => {
+                                            Lucide::Layers
+                                        }
+                                        open_deveco_core::RunConfigurationKind::Attach => {
+                                            Lucide::Link
+                                        }
+                                        open_deveco_core::RunConfigurationKind::HvigorTask => {
+                                            Lucide::Hammer
+                                        }
+                                    },
+                                    15.,
+                                    move || color(theme().ring),
+                                ))
                                 .child(
                                     text(move || item.get().1)
+                                        .flex_1()
                                         .min_w(px(0.))
                                         .truncate()
                                         .text_size(px(13.))
                                         .text_color(move || theme().foreground),
                                 )
+                                .child(when(
+                                    move || {
+                                        item.get().2 != open_deveco_core::RunConfigurationKind::App
+                                    },
+                                    move || {
+                                        text(tr(item.get().2.label_key()))
+                                            .text_size(px(10.5))
+                                            .text_color(|| theme().muted_foreground)
+                                    },
+                                ))
                         },
                     ))
                     .child(
@@ -850,7 +902,13 @@ mod tests {
         app.wait_for("配置名称不能为空或重复。")?;
         app.press("移除配置")?;
         app.press("新建配置")?;
+        app.wait_for("id:run-config-add-App")?;
+        app.press("id:run-config-add-App")?;
         app.wait_for("entry (2)")?;
+        app.press("新建配置")?;
+        app.wait_for("id:run-config-add-Compound")?;
+        app.press("id:run-config-add-Compound")?;
+        app.wait_for("Compound")?;
         app.press_key("escape")?;
         app.wait_for_gone("id:configuration-name", Duration::from_secs(1))?;
         app.wait_for("Open")?;

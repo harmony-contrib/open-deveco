@@ -17,6 +17,7 @@ imara-diff.workspace = true
 log.workspace = true
 markdown.workspace = true
 chrono.workspace = true
+encoding_rs.workspace = true
 regex.workspace = true
 semver.workspace = true
 serde-saphyr.workspace = true

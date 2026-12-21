@@ -1493,6 +1493,7 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
         }
         let changed = s.files[idx].dirty;
         let (full_path, rel_path, snapshot, write_res) = {
+            let encoding = super::format::encoding_for(s, &s.files[idx].full_path);
             let Some(file) = s.files.get_mut(idx) else {
                 return;
             };
@@ -1505,9 +1506,18 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
                 return;
             };
             let snapshot = requested.unwrap_or_else(|| content.clone());
-            let res = services
-                .project
-                .write_project_file(&file.full_path, snapshot.as_str());
+            let res = if matches!(
+                encoding,
+                open_deveco_core::FileEncoding::Utf8 | open_deveco_core::FileEncoding::Utf8Bom
+            ) {
+                services
+                    .project
+                    .write_project_file(&file.full_path, snapshot.as_str())
+            } else {
+                let bytes = super::format::encode_bytes(snapshot.as_str(), encoding);
+                std::fs::write(&file.full_path, bytes)
+                    .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+            };
             if res.is_ok() && *content == snapshot {
                 file.dirty = false;
             }
@@ -1806,6 +1816,73 @@ pub fn local_history_modal() -> Option<(usize, String)> {
 
 pub fn close_local_history_modal() {
     state().update(|s| s.local_history_modal = None);
+}
+
+#[derive(Clone, Default)]
+struct ColumnSelection(bool);
+
+pub fn column_selection_mode() -> bool {
+    crate::projects::local::<ColumnSelection>().with(|c| c.0)
+}
+
+pub fn toggle_column_selection_mode() {
+    crate::projects::local::<ColumnSelection>().update(|c| c.0 = !c.0);
+    let enabled = column_selection_mode();
+    state().update(|s| {
+        s.status_message = StatusText::DebugNotice(
+            format!(
+                "{}: {}",
+                nsh_core::t!("menu.column_selection"),
+                if enabled { "ON" } else { "OFF" }
+            )
+            .into(),
+        );
+    });
+}
+
+pub fn reload_all_from_disk() {
+    let paths: Vec<(usize, std::path::PathBuf, open_deveco_core::FileEncoding)> = state()
+        .with_untracked(|s| {
+            s.files
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| !f.dirty && super::format::is_text(&f.full_path))
+                .map(|(i, f)| {
+                    (
+                        i,
+                        f.full_path.clone(),
+                        super::format::encoding_for(s, &f.full_path),
+                    )
+                })
+                .collect()
+        });
+    let mut reloaded = 0usize;
+    for (idx, path, encoding) in paths {
+        if let Ok(bytes) = std::fs::read(&path) {
+            let decoded = super::format::decode_bytes(&bytes, encoding);
+            state().update(|s| {
+                if let Some(file) = s.files.get_mut(idx) {
+                    file.content = Some(decoded.into());
+                }
+            });
+            reloaded += 1;
+        }
+    }
+    state().update(|s| {
+        s.status_message = StatusText::DebugNotice(
+            format!("{} ({reloaded})", nsh_core::t!("menu.reload_all")).into(),
+        );
+    });
+}
+
+pub fn invalidate_caches() {
+    state().update(|s| {
+        s.hvigor = None;
+        s.diagnostics.clear();
+        s.status_message = StatusText::Key("status_bar.caches_invalidated");
+    });
+    super::refresh_workspace_tree();
+    super::restart_language_servers();
 }
 
 #[cfg(test)]

@@ -163,6 +163,14 @@ menu:
   log_level: "日志记录等级"
   help: "帮助"
 
+  reload_all: "从磁盘全部重新加载"
+  manage_settings: "管理 IDE 设置"
+  invalidate_caches: "清理缓存 / 重启…"
+  column_selection: "列选择模式"
+  bookmarks: "书签"
+  last_edit: "上次编辑位置"
+  file_structure: "文件结构"
+  analyze_stack_trace: "分析堆栈跟踪或线程转储…"
 toolbar:
   overflow: "更多工具栏操作"
   sync: "同步"
@@ -174,6 +182,9 @@ toolbar:
   profile: "性能分析"
   lint: "检查"
 
+  vcs_update: "更新项目"
+  vcs_commit: "提交变更"
+  vcs_push: "推送"
 stripe:
   more_tools: "更多工具窗口"
   left_tools: "左侧工具栏"
@@ -238,6 +249,11 @@ hvigor:
   device_consent: "申请时会向 AGC 发送所选设备的 UDID 和公开的 CSR。"
   changed: "所选目标已更改，请重试。"
 
+  save_as_config: "保存为运行配置"
+  saved_config: "已保存为运行配置"
+  add_before_launch: "添加到启动前任务"
+  added_before_launch: "已添加到启动前任务"
+  build_variants: "构建变体"
 run_config:
   invalid_port: "请输入 1 到 65535 之间的端口号。"
   asan_help: "检查原生代码中的越界访问和释放后使用。"
@@ -349,6 +365,24 @@ run_config:
   hot_start: "监听代码更改"
   hot_tip: "监视调试版 HAP 或 HSP 的变更。可在构建面板中停止。"
 
+  type: "类型"
+  kind_app: "HarmonyOS 应用"
+  kind_ohos_test: "OHOS 测试 (Hypium)"
+  kind_local_test: "本地测试"
+  kind_native: "C/C++ 原生"
+  kind_compound: "复合配置"
+  kind_attach: "附加到进程"
+  kind_hvigor: "Hvigor 任务"
+  hvigor_task: "Hvigor 任务"
+  test_filter: "测试过滤"
+  attach_process: "进程"
+  compound_targets: "要启动的配置"
+  add_step: "添加步骤"
+  step_build: "构建"
+  step_external: "外部工具"
+  step_config: "运行其他配置"
+  move_up: "上移"
+  move_down: "下移"
 companion:
   example: "http://127.0.0.1:8831"
   title: "远程开发节点"
@@ -455,6 +489,8 @@ navigation:
   lock: "设为只读"
   unlock: "允许编辑"
 
+  reload: "按编码重新加载"
+  convert: "转换为编码"
 editing:
   inline_ai: "行内对话"
   expand: "扩大选区"
@@ -2315,6 +2351,8 @@ debugger:
   console: "控制台"
   debugger: "调试器"
 
+  apply_code: "应用代码变更"
+  apply_restart: "应用变更并重启应用"
 extended:
   light_range: "请输入 0 至 100000 之间的光照值。"
   steps_range: "请输入 0 至 100000 之间的整数步数。"
@@ -2537,6 +2575,7 @@ build_view:
   filter: "筛选构建输出"
   copy: "复制可见输出"
 
+  history: "构建历史"
 analysis:
   binary_header: "文件头"
   binary_invalid: "暂不支持该二进制格式，或索引已损坏。"
@@ -4129,3 +4168,14 @@ project_details:
   vendor: "开发厂商"
   version_code: "版本号"
   version_name: "版本名称"
+status_bar:
+  vcs: "版本控制"
+  lsp: "语言服务"
+  lsp_restart: "重启语言服务"
+  lsp_restarted: "语言服务已重启"
+  customize: "自定义状态栏"
+  caches_invalidated: "缓存已清理并刷新"
+settings_io:
+  import: "导入设置…"
+  export: "导出设置…"
+  restore: "恢复默认设置…"

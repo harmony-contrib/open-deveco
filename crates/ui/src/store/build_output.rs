@@ -69,6 +69,7 @@ pub(super) struct Outputs {
     build: Output,
     sync: Output,
     tools: Output,
+    history: VecDeque<(String, Arc<Summary>, VecDeque<SharedString>)>,
     revision: u64,
 }
 
@@ -154,6 +155,28 @@ impl Outputs {
     }
 }
 
+pub(crate) fn history() -> Vec<(usize, String, Status, Option<u64>)> {
+    state().with(|s| {
+        s.output
+            .history
+            .iter()
+            .enumerate()
+            .map(|(i, (label, summary, _))| (i, label.clone(), summary.status, summary.elapsed_ms))
+            .collect()
+    })
+}
+
+pub(crate) fn restore_history(index: usize) {
+    state().update(|s| {
+        if let Some((_, summary, lines)) = s.output.history.get(index).cloned() {
+            s.output.build.summary = summary;
+            s.output.build.lines = lines;
+            s.output.build.version += 1;
+            s.output.selected = Page::Build;
+        }
+    });
+}
+
 pub(super) fn begin(s: &mut IdeState, rerun: Option<Rerun>, activate: bool) {
     let page = if matches!(rerun, Some(Rerun::Sync)) {
         Page::Sync
@@ -161,6 +184,21 @@ pub(super) fn begin(s: &mut IdeState, rerun: Option<Rerun>, activate: bool) {
         Page::Build
     };
     let output = &mut s.output;
+    if page == Page::Build && output.build.summary.status != Status::Idle {
+        let label = format!(
+            "#{} · {:?}",
+            output.history.len() + 1,
+            output.build.summary.status
+        );
+        if output.history.len() == 10 {
+            output.history.pop_back();
+        }
+        output.history.push_front((
+            label,
+            output.build.summary.clone(),
+            output.build.lines.clone(),
+        ));
+    }
     output.revision += 1;
     *output.get_mut(page) = Output {
         open: true,

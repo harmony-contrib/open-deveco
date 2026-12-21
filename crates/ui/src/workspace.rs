@@ -1645,7 +1645,11 @@ fn status_items() -> impl IntoElement {
                 .items_center()
                 .gap_2p5()
                 .child(when(
-                    || store::git_branch().is_some(),
+                    || {
+                        crate::editor::status::widget_visible(
+                            crate::editor::status::StatusWidget::Vcs,
+                        ) && store::git_branch().is_some()
+                    },
                     crate::plugins::vcs::status_menu,
                 ))
                 .child(tasks::trigger())
@@ -1656,79 +1660,86 @@ fn status_items() -> impl IntoElement {
                         .text_size(px(11.5))
                         .text_color(|| theme().muted_foreground)
                 }))
-                .child(
-                    crate::controls::button()
-                        .accessibility_label(tr("tabs.problems"))
-                        .tooltip(hint_tooltip(tr("tabs.problems")))
-                        .cursor_pointer()
-                        .on_press(|| store::select_bottom_stripe_tab(BottomTab::Problems))
-                        .h(px(18.0))
-                        .px_1p5()
-                        .flex_shrink_0()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .rounded(px(3.0))
-                        .hover(|s| s.bg(move || theme().accent))
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_0p5()
-                                .child(lucide_icon(Lucide::CircleX, 11.5, move || {
-                                    let (errs, _) = store::diagnostics_counts();
-                                    if errs > 0 {
-                                        color(theme().destructive)
-                                    } else {
-                                        color(theme().muted_foreground)
-                                    }
-                                }))
-                                .child(
-                                    text(move || store::diagnostics_counts().0.to_string())
-                                        .text_size(px(11.5))
-                                        .line_height(LineHeight::Normal)
-                                        .text_color(move || {
-                                            let (errs, _) = store::diagnostics_counts();
-                                            if errs > 0 {
-                                                color(theme().destructive)
-                                            } else {
-                                                color(theme().muted_foreground)
-                                            }
-                                        }),
-                                ),
+                .child(when(
+                    || {
+                        crate::editor::status::widget_visible(
+                            crate::editor::status::StatusWidget::Problems,
                         )
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_0p5()
-                                .child(lucide_icon(
-                                    Lucide::TriangleExclamationPoint,
-                                    11.5,
-                                    move || {
-                                        let (_, warns) = store::diagnostics_counts();
-                                        if warns > 0 {
-                                            color(crate::theme::warning())
+                    },
+                    || {
+                        crate::controls::button()
+                            .accessibility_label(tr("tabs.problems"))
+                            .tooltip(hint_tooltip(tr("tabs.problems")))
+                            .cursor_pointer()
+                            .on_press(|| store::select_bottom_stripe_tab(BottomTab::Problems))
+                            .h(px(18.0))
+                            .px_1p5()
+                            .flex_shrink_0()
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .rounded(px(3.0))
+                            .hover(|s| s.bg(move || theme().accent))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .child(lucide_icon(Lucide::CircleX, 11.5, move || {
+                                        let (errs, _) = store::diagnostics_counts();
+                                        if errs > 0 {
+                                            color(theme().destructive)
                                         } else {
                                             color(theme().muted_foreground)
                                         }
-                                    },
-                                ))
-                                .child(
-                                    text(move || store::diagnostics_counts().1.to_string())
-                                        .text_size(px(11.5))
-                                        .line_height(LineHeight::Normal)
-                                        .text_color(move || {
+                                    }))
+                                    .child(
+                                        text(move || store::diagnostics_counts().0.to_string())
+                                            .text_size(px(11.5))
+                                            .line_height(LineHeight::Normal)
+                                            .text_color(move || {
+                                                let (errs, _) = store::diagnostics_counts();
+                                                if errs > 0 {
+                                                    color(theme().destructive)
+                                                } else {
+                                                    color(theme().muted_foreground)
+                                                }
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .child(lucide_icon(
+                                        Lucide::TriangleExclamationPoint,
+                                        11.5,
+                                        move || {
                                             let (_, warns) = store::diagnostics_counts();
                                             if warns > 0 {
                                                 color(crate::theme::warning())
                                             } else {
                                                 color(theme().muted_foreground)
                                             }
-                                        }),
-                                ),
-                        ),
-                )
+                                        },
+                                    ))
+                                    .child(
+                                        text(move || store::diagnostics_counts().1.to_string())
+                                            .text_size(px(11.5))
+                                            .line_height(LineHeight::Normal)
+                                            .text_color(move || {
+                                                let (_, warns) = store::diagnostics_counts();
+                                                if warns > 0 {
+                                                    color(crate::theme::warning())
+                                                } else {
+                                                    color(theme().muted_foreground)
+                                                }
+                                            }),
+                                    ),
+                            )
+                    },
+                ))
                 .child(when(
                     move || store::sdk_notice().is_some(),
                     || {
@@ -1827,7 +1838,24 @@ fn status_items() -> impl IntoElement {
                             )
                         })),
                 )
-                .child(crate::editor::status::controls()),
+                .child(when(
+                    || {
+                        crate::editor::status::widget_visible(
+                            crate::editor::status::StatusWidget::Lsp,
+                        )
+                    },
+                    crate::editor::status::lsp_status_control,
+                ))
+                .child(crate::editor::status::controls())
+                .child(when(
+                    || {
+                        crate::editor::status::widget_visible(
+                            crate::editor::status::StatusWidget::Notifications,
+                        )
+                    },
+                    crate::editor::status::notification_bell,
+                ))
+                .child(crate::editor::status::customize_menu()),
         )
 }
 

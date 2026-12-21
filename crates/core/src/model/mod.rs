@@ -33,9 +33,10 @@ pub use preview::{
 };
 
 pub use build::{
-    BuildArtifact, BuildBackend, BuildMode, BuildReport, BuildRequest, BuildTarget, BuildTask,
-    DebuggerType, Deployment, HotReloadPatch, HvigorDaemon, HvigorTask, RunConfiguration,
-    RunConfigurations, Sanitizer, SigningConfig,
+    BeforeLaunchStep, BuildArtifact, BuildBackend, BuildMode, BuildReport, BuildRequest,
+    BuildTarget, BuildTask, DebuggerType, Deployment, FileEncoding, HotReloadPatch, HvigorDaemon,
+    HvigorTask, RunConfiguration, RunConfigurationKind, RunConfigurations, Sanitizer,
+    SigningConfig,
 };
 pub use debug::{
     DataBreakpoint, DebugBackendKind, DebugCapabilities, DebugCommand, DebugExecutionControl,

@@ -113,9 +113,101 @@ pub enum Deployment {
     LaunchOnly,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RunConfigurationKind {
+    #[default]
+    App,
+    OhosTest,
+    LocalTest,
+    Native,
+    Compound,
+    Attach,
+    HvigorTask,
+}
+
+impl RunConfigurationKind {
+    pub const ALL: [Self; 7] = [
+        Self::App,
+        Self::OhosTest,
+        Self::LocalTest,
+        Self::Native,
+        Self::Compound,
+        Self::Attach,
+        Self::HvigorTask,
+    ];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::App => "run_config.kind_app",
+            Self::OhosTest => "run_config.kind_ohos_test",
+            Self::LocalTest => "run_config.kind_local_test",
+            Self::Native => "run_config.kind_native",
+            Self::Compound => "run_config.kind_compound",
+            Self::Attach => "run_config.kind_attach",
+            Self::HvigorTask => "run_config.kind_hvigor",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BeforeLaunchStep {
+    Build,
+    SyncProject,
+    CleanBuild,
+    HvigorTask {
+        name: String,
+        #[serde(default)]
+        module: Option<String>,
+    },
+    ExternalTool {
+        command: String,
+    },
+    RunConfiguration {
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FileEncoding {
+    #[default]
+    Utf8,
+    Utf8Bom,
+    Gbk,
+    Gb18030,
+    Utf16Le,
+    Utf16Be,
+    Iso88591,
+}
+
+impl FileEncoding {
+    pub const ALL: [Self; 7] = [
+        Self::Utf8,
+        Self::Utf8Bom,
+        Self::Gbk,
+        Self::Gb18030,
+        Self::Utf16Le,
+        Self::Utf16Be,
+        Self::Iso88591,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf8Bom => "UTF-8 BOM",
+            Self::Gbk => "GBK",
+            Self::Gb18030 => "GB18030",
+            Self::Utf16Le => "UTF-16 LE",
+            Self::Utf16Be => "UTF-16 BE",
+            Self::Iso88591 => "ISO-8859-1",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RunConfiguration {
+    pub kind: RunConfigurationKind,
     pub build_backend: Option<BuildBackend>,
     pub auto_apply: bool,
     pub name: String,
@@ -147,6 +239,11 @@ pub struct RunConfiguration {
     pub activate_output: bool,
     pub sync_before_build: bool,
     pub clean_before_build: bool,
+    pub before_launch: Vec<BeforeLaunchStep>,
+    pub hvigor_task: String,
+    pub compound_targets: Vec<String>,
+    pub test_filter: String,
+    pub attach_process: String,
     pub sanitizer: Option<Sanitizer>,
     /// Emit source line information with the Hvigor compiler plugin.
     pub debug_line: bool,
@@ -167,6 +264,7 @@ impl RunConfiguration {
 impl Default for RunConfiguration {
     fn default() -> Self {
         Self {
+            kind: RunConfigurationKind::App,
             build_backend: None,
             auto_apply: false,
             name: "entry".into(),
@@ -198,6 +296,11 @@ impl Default for RunConfiguration {
             activate_output: true,
             sync_before_build: false,
             clean_before_build: false,
+            before_launch: Vec::new(),
+            hvigor_task: String::new(),
+            compound_targets: Vec::new(),
+            test_filter: String::new(),
+            attach_process: String::new(),
             sanitizer: None,
             debug_line: false,
             black_coverage: false,
@@ -246,6 +349,51 @@ impl RunConfigurations {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod run_config_tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_legacy_run_configuration_and_round_trips_pipeline() {
+        let legacy = r#"{"name":"entry","module_name":"entry","product_name":"default","target_name":"default","build_mode":"Debug","target":"Hap","sign":false,"extra_args":[]}"#;
+        let parsed: RunConfiguration = serde_json::from_str(legacy).expect("legacy json");
+        assert_eq!(parsed.kind, RunConfigurationKind::App);
+        assert!(parsed.before_launch.is_empty());
+
+        let mut cfg = RunConfiguration {
+            name: "compound".into(),
+            kind: RunConfigurationKind::Compound,
+            compound_targets: vec!["entry".into(), "feature".into()],
+            before_launch: vec![
+                BeforeLaunchStep::SyncProject,
+                BeforeLaunchStep::HvigorTask {
+                    name: "assembleApp".into(),
+                    module: Some("entry".into()),
+                },
+                BeforeLaunchStep::ExternalTool {
+                    command: "echo ok".into(),
+                },
+                BeforeLaunchStep::RunConfiguration {
+                    name: "entry".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        let encoded = serde_json::to_string(&cfg).expect("serialize");
+        let decoded: RunConfiguration = serde_json::from_str(&encoded).expect("deserialize");
+        assert_eq!(decoded, cfg);
+        cfg.name.clear();
+        assert!(
+            RunConfigurations {
+                items: vec![cfg],
+                active: 0
+            }
+            .validate()
+            .is_err()
+        );
     }
 }
 

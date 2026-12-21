@@ -69,6 +69,77 @@ fn arkdown_build() -> bool {
 
 pub(super) fn general() -> impl IntoElement {
     form()
+        .child(row(
+            "run_config.type",
+            view().flex_row().flex_wrap().gap_1().children(
+                open_deveco_core::RunConfigurationKind::ALL.map(|kind| {
+                    crate::controls::scope_chip(
+                        nsh_core::t!(kind.label_key()),
+                        move || profiles::draft().config.kind == kind,
+                        move || profiles::update(|d| d.config.kind = kind),
+                    )
+                    .into_element()
+                }),
+            ),
+        ))
+        .child(when(
+            || profiles::draft().config.kind == open_deveco_core::RunConfigurationKind::HvigorTask,
+            || {
+                row(
+                    "run_config.hvigor_task",
+                    text_field()
+                        .test_id("run-config-hvigor-task")
+                        .w_full()
+                        .placeholder("assembleApp")
+                        .value(|| profiles::draft().config.hvigor_task)
+                        .on_change(|v: &str| {
+                            profiles::update(|d| d.config.hvigor_task = v.to_owned())
+                        }),
+                )
+            },
+        ))
+        .child(when(
+            || {
+                matches!(
+                    profiles::draft().config.kind,
+                    open_deveco_core::RunConfigurationKind::OhosTest
+                        | open_deveco_core::RunConfigurationKind::LocalTest
+                )
+            },
+            || {
+                row(
+                    "run_config.test_filter",
+                    text_field()
+                        .test_id("run-config-test-filter")
+                        .w_full()
+                        .placeholder("suite#case")
+                        .value(|| profiles::draft().config.test_filter)
+                        .on_change(|v: &str| {
+                            profiles::update(|d| d.config.test_filter = v.to_owned())
+                        }),
+                )
+            },
+        ))
+        .child(when(
+            || profiles::draft().config.kind == open_deveco_core::RunConfigurationKind::Attach,
+            || {
+                row(
+                    "run_config.attach_process",
+                    text_field()
+                        .test_id("run-config-attach-process")
+                        .w_full()
+                        .placeholder("com.example.app")
+                        .value(|| profiles::draft().config.attach_process)
+                        .on_change(|v: &str| {
+                            profiles::update(|d| d.config.attach_process = v.to_owned())
+                        }),
+                )
+            },
+        ))
+        .child(when(
+            || profiles::draft().config.kind == open_deveco_core::RunConfigurationKind::Compound,
+            compound_targets,
+        ))
         .child(picker("run_config.module", Field::Module))
         .child(picker("run_config.product", Field::Product))
         .child(picker("run_config.target", Field::Target))
@@ -79,15 +150,7 @@ pub(super) fn general() -> impl IntoElement {
         .child(when(native_build, || {
             fold("run_config.environment", false, environment)
         }))
-        .child(fold("run_config.before", true, || {
-            form()
-                .child(when(native_build, || {
-                    form()
-                        .child(indented(check!("sync_first", sync_before_build)))
-                        .child(indented(check!("clean_first", clean_before_build)))
-                }))
-                .child(indented(check!("activate", activate_output)))
-        }))
+        .child(fold("run_config.before", true, before_launch_pipeline))
         .child(
             when(native_build, || {
                 when(arkdown_build, || section("run_config.build_settings"))
@@ -152,6 +215,220 @@ pub(super) fn general() -> impl IntoElement {
             },
             || indented(check!("auto_apply", auto_apply)),
         ))
+}
+
+fn compound_targets() -> View {
+    let available = computed(|| {
+        let current = profiles::draft().config.name;
+        profiles::rows()
+            .1
+            .into_iter()
+            .filter(|n| *n != current)
+            .collect::<Vec<_>>()
+    });
+    form()
+        .child(section("run_config.compound_targets"))
+        .child(dynamic(move || {
+            available
+                .get()
+                .into_iter()
+                .map(|name| {
+                    let toggle_name = name.clone();
+                    let label_name = name.clone();
+                    let checked_name = name.clone();
+                    indented(crate::controls::labeled_checkbox(
+                        move || label_name.clone().into(),
+                        move || {
+                            profiles::draft()
+                                .config
+                                .compound_targets
+                                .contains(&checked_name)
+                        },
+                        move |checked| {
+                            profiles::update(|d| {
+                                if checked {
+                                    if !d.config.compound_targets.contains(&toggle_name) {
+                                        d.config.compound_targets.push(toggle_name.clone());
+                                    }
+                                } else {
+                                    d.config.compound_targets.retain(|n| n != &toggle_name);
+                                }
+                            });
+                        },
+                    ))
+                    .into_element()
+                })
+                .collect::<Vec<_>>()
+        }))
+}
+
+fn step_label(step: &open_deveco_core::BeforeLaunchStep) -> String {
+    use open_deveco_core::BeforeLaunchStep;
+    match step {
+        BeforeLaunchStep::Build => nsh_core::t!("run_config.step_build"),
+        BeforeLaunchStep::SyncProject => nsh_core::t!("run_config.sync_first"),
+        BeforeLaunchStep::CleanBuild => nsh_core::t!("run_config.clean_first"),
+        BeforeLaunchStep::HvigorTask { name, module } => match module {
+            Some(m) => format!("Hvigor: {m}:{name}"),
+            None => format!("Hvigor: {name}"),
+        },
+        BeforeLaunchStep::ExternalTool { command } => {
+            if command.is_empty() {
+                nsh_core::t!("run_config.step_external")
+            } else {
+                format!("{}: {command}", nsh_core::t!("run_config.step_external"))
+            }
+        }
+        BeforeLaunchStep::RunConfiguration { name } => {
+            format!("{}: {name}", nsh_core::t!("run_config.step_config"))
+        }
+    }
+}
+
+fn before_launch_pipeline() -> View {
+    use open_deveco_core::BeforeLaunchStep;
+    form()
+        .child(when(native_build, || {
+            form()
+                .child(indented(check!("sync_first", sync_before_build)))
+                .child(indented(check!("clean_first", clean_before_build)))
+        }))
+        .child(indented(check!("activate", activate_output)))
+        .child(dynamic(|| {
+            let steps = profiles::draft().config.before_launch;
+            let len = steps.len();
+            steps
+                .into_iter()
+                .enumerate()
+                .map(|(i, step)| {
+                    row_view()
+                        .w_full()
+                        .gap_1()
+                        .child(
+                            text(SharedString::from(format!(
+                                "{}. {}",
+                                i + 1,
+                                step_label(&step)
+                            )))
+                            .flex_1()
+                            .truncate()
+                            .text_size(px(12.)),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::ArrowUp,
+                                tr("run_config.move_up"),
+                                || false,
+                                move || {
+                                    profiles::update(|d| {
+                                        if i > 0 && i < d.config.before_launch.len() {
+                                            d.config.before_launch.swap(i - 1, i);
+                                        }
+                                    });
+                                },
+                            )
+                            .disabled(move || i == 0),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::ArrowDown,
+                                tr("run_config.move_down"),
+                                || false,
+                                move || {
+                                    profiles::update(|d| {
+                                        if i + 1 < d.config.before_launch.len() {
+                                            d.config.before_launch.swap(i, i + 1);
+                                        }
+                                    });
+                                },
+                            )
+                            .disabled(move || i + 1 >= len),
+                        )
+                        .child(icon_button(
+                            Lucide::Trash,
+                            tr("run_config.remove"),
+                            || false,
+                            move || {
+                                profiles::update(|d| {
+                                    if i < d.config.before_launch.len() {
+                                        d.config.before_launch.remove(i);
+                                    }
+                                });
+                            },
+                        ))
+                        .into_element()
+                })
+                .collect::<Vec<_>>()
+        }))
+        .child(indented(
+            popup_menu()
+                .trigger(
+                    view()
+                        .test_id("before-launch-add")
+                        .accessible(true)
+                        .focusable(true)
+                        .cursor_pointer()
+                        .h(px(26.))
+                        .px_2()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .hover(|s| s.bg(|| theme().accent))
+                        .child(lucide_icon(Lucide::Plus, 12., || color(theme().foreground)))
+                        .child(text(tr("run_config.add_step")).text_size(px(12.))),
+                )
+                .child(menu_action(tr("run_config.step_build"), || {
+                    profiles::update(|d| d.config.before_launch.push(BeforeLaunchStep::Build))
+                }))
+                .child(menu_action(tr("run_config.sync_first"), || {
+                    profiles::update(|d| {
+                        d.config.sync_before_build = true;
+                        d.config.before_launch.push(BeforeLaunchStep::SyncProject);
+                    })
+                }))
+                .child(menu_action(tr("run_config.clean_first"), || {
+                    profiles::update(|d| {
+                        d.config.clean_before_build = true;
+                        d.config.before_launch.push(BeforeLaunchStep::CleanBuild);
+                    })
+                }))
+                .child(menu_action("Hvigor: assembleApp", || {
+                    profiles::update(|d| {
+                        d.config.before_launch.push(BeforeLaunchStep::HvigorTask {
+                            name: "assembleApp".into(),
+                            module: None,
+                        })
+                    })
+                }))
+                .child(menu_action(tr("run_config.step_external"), || {
+                    profiles::update(|d| {
+                        d.config.before_launch.push(BeforeLaunchStep::ExternalTool {
+                            command: String::new(),
+                        })
+                    })
+                }))
+                .child(menu_action(tr("run_config.step_config"), || {
+                    let other = profiles::rows()
+                        .1
+                        .into_iter()
+                        .find(|n| *n != profiles::draft().config.name)
+                        .unwrap_or_default();
+                    if !other.is_empty() {
+                        profiles::update(|d| {
+                            d.config
+                                .before_launch
+                                .push(BeforeLaunchStep::RunConfiguration { name: other })
+                        });
+                    }
+                })),
+        ))
+}
+
+fn row_view() -> View {
+    view().flex_row().items_center()
 }
 
 fn deploy_options() -> impl IntoElement {
