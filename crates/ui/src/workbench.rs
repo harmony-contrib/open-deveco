@@ -16,7 +16,7 @@ use crate::store::source::{
 use crate::theme::display;
 use open_deveco_core::source::ArkAction;
 mod keymap;
-pub(crate) use keymap::{recording, settings_page};
+pub(crate) use keymap::{assign_shortcut, recording, settings_page};
 
 pub(crate) struct Action {
     pub id: &'static str,
@@ -453,14 +453,16 @@ pub(crate) fn shortcut(id: &str) -> Option<String> {
 }
 
 fn shortcut_for(id: &str, prefs: &KeymapSettings) -> Option<String> {
-    ACTIONS
+    // Help shows the DevEco alternate for the same command as Navigate.
+    // A user override replaces both shortcuts, including an empty binding.
+    let alternate = id == "menu.find_action";
+    let command = if alternate { "workbench.commands" } else { id };
+    let keys = ACTIONS
         .iter()
-        .find(|a| a.id == id)?
-        .keys(prefs, apple_keys())
-        .first()
-        .filter(|k| {
-            Keystroke::parse_with(k, apple_keys()).is_ok_and(|s| s.reserved(os()).is_none())
-        })
+        .find(|a| a.id == command)?
+        .keys(prefs, apple_keys());
+    let key = if alternate { keys.last() } else { keys.first() };
+    key.filter(|k| Keystroke::parse_with(k, apple_keys()).is_ok_and(|s| s.reserved(os()).is_none()))
         .map(|k| k.to_string())
 }
 

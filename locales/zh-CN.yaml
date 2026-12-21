@@ -162,6 +162,7 @@ menu:
   language: "语言 / Language"
   log_level: "日志记录等级"
   help: "帮助"
+  find_action: "查找操作…"
 
   reload_all: "从磁盘全部重新加载"
   manage_settings: "管理 IDE 设置"
@@ -864,6 +865,7 @@ workbench:
   lite_companion: "下一个 Lite 组件关联文件"
   everywhere: "随处搜索"
   commands: "命令面板"
+  include_disabled: "包含已禁用的操作"
   definition: "转到声明或用法"
   left: "显示或隐藏左侧栏"
   keymap: "键盘映射"
@@ -879,6 +881,7 @@ workbench:
   searching: "正在搜索…"
   find_text: "输入要查找的文本"
   command_query: "输入命令名称"
+  assign_shortcut: "分配快捷键"
   more: "显示更多结果"
   deveco: "DevEco (IntelliJ)"
   vscode: "VS Code"

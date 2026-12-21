@@ -193,7 +193,12 @@ pub fn secondary_icon_button(
 
 /// 带前缀图标或清除按钮时，输入框由外层容器绘制边框。
 pub(crate) fn inline_input() -> Input {
-    let field = element_ref();
+    inline_input_with_ref(element_ref())
+}
+
+// NSH keeps one ref per input. Track the same ref the caller uses for
+// selection and shortcuts so cancelling a command can restore the caret.
+pub(crate) fn inline_input_with_ref(field: ElementRef) -> Input {
     viewport::reveal_field(field);
     input()
         .element_ref(&field)
@@ -235,7 +240,11 @@ pub(crate) fn select_trigger() -> View {
 }
 
 pub(crate) fn text_field() -> Input {
-    inline_input()
+    text_field_with_ref(element_ref())
+}
+
+pub(crate) fn text_field_with_ref(field: ElementRef) -> Input {
+    inline_input_with_ref(field)
         .h(px(30.0))
         .px_2()
         .rounded(move || theme().radius)
@@ -1422,7 +1431,6 @@ pub(crate) fn state_checkbox(
 /// Keep input offsets in the same UTF-16 units as NSH.
 pub(crate) fn selected_input(initial: String, end: u32) -> (ElementRef, Input) {
     let field = element_ref();
-    crate::controls::viewport::reveal_field(field);
     let first = signal(true);
     field.on_focus_in(move || {
         if first.get_untracked() {
@@ -1433,8 +1441,7 @@ pub(crate) fn selected_input(initial: String, end: u32) -> (ElementRef, Input) {
     });
     (
         field,
-        text_field()
-            .element_ref(&field)
+        text_field_with_ref(field)
             .auto_focus(true)
             .default_value(initial),
     )

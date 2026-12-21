@@ -2,7 +2,7 @@
 use crate::{
     controls::{
         icon_button, icon_menu_check_action, lucide_icon, popup_menu, rows::Rows, select_trigger,
-        text_field, tool_title,
+        text_field_with_ref, tool_title,
     },
     i18n::tr,
     icons::Lucide,
@@ -572,8 +572,7 @@ pub(crate) fn panel() -> View {
                     .px_2()
                     .gap_1()
                     .child(
-                        text_field()
-                            .element_ref(&field)
+                        text_field_with_ref(field)
                             .auto_focus(true)
                             .submit_behavior(SubmitBehavior::Submit)
                             .value(move || input.get())

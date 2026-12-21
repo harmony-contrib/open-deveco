@@ -686,6 +686,10 @@ fn code_editor_pane(
     let path = computed(move || store::pane_path(split));
     let suggestions = computed(move || store::ai::edit::blocks(split, source, path));
     let focused = super::find::source_focus(target);
+    let focus = move |active| {
+        focused.set(active);
+        crate::controls::viewport::InputFocus::Source(editor_ref).changed(active);
+    };
     let key_revision = super::smart::bind(target, focused);
     super::smart::fold_defaults(target);
     reveal_on_keyboard(target, focused);
@@ -1024,7 +1028,7 @@ fn code_editor_pane(
                         ])
                         .accessibility_label(tr("editor.code_editor"))
                         .on_focus(move || {
-                            focused.set(true);
+                            focus(true);
                             target.focused();
                             if let Some(pos) = editor_ref
                                 .api::<EditorApi>()
@@ -1038,7 +1042,7 @@ fn code_editor_pane(
                                 store::set_editor_cursor_pos(pos.line + 1, pos.column + 1);
                             }
                         })
-                        .on_blur(move || focused.set(false))
+                        .on_blur(move || focus(false))
                         .on_context_menu(move |event: &EditorContextMenuEvent| {
                             plugins::editor_menu(target, event);
                         })

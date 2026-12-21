@@ -38,5 +38,10 @@ pub(super) use manager::{dialog_open, plugin_window};
 pub(super) use settings::{settings_plugins, settings_themes};
 
 pub(crate) fn everywhere_open() -> bool {
-    controller::ui_state().with_untracked(|s| matches!(s.page, Some(controller::Page::Everywhere)))
+    controller::ui_state().with_untracked(|s| {
+        matches!(
+            s.page,
+            Some(controller::Page::Everywhere | controller::Page::Palette)
+        )
+    })
 }

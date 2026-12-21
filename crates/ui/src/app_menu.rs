@@ -662,7 +662,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                 }),
                 menu("source.hierarchy", navigation_actions(document)),
                 action("workbench.everywhere", plugins::open_everywhere),
-                action("workbench.commands", plugins::open_palette),
+                registered_action("workbench.commands"),
                 action_if(
                     document,
                     "workbench.definition",
@@ -1182,6 +1182,14 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     [
                         registered_action("learn.start"),
                         registered_action("source.api"),
+                        {
+                            let command = crate::workbench::action("workbench.commands");
+                            action_if(
+                                workspace && (command.enabled)(),
+                                "menu.find_action",
+                                command.run,
+                            )
+                        },
                         Item::separator(),
                         registered_action("learn.user_guide"),
                         action("welcome.learn", crate::welcome::show_learn),

@@ -1,6 +1,6 @@
 //! Keep search in the editor so replacements participate in its undo stack.
 use crate::{
-    controls::{icon_button, secondary_button, text_field},
+    controls::{icon_button, secondary_button, text_field_with_ref},
     i18n::{tr, tr_string},
     icons::Lucide,
     plugins::EditorTarget,
@@ -219,7 +219,6 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
         move || {
             let field = element_ref();
             refactor_in_field(field);
-            crate::controls::viewport::reveal_field(field);
             let section = element_ref();
             let editing = signal(false);
             section.on_focus_in(move || {
@@ -282,10 +281,9 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                             )
                         }))
                         .child(
-                            text_field()
+                            text_field_with_ref(field)
                                 .test_id("find.query")
                                 .max_w(px(380.))
-                                .element_ref(&field)
                                 .auto_focus(true)
                                 .min_w(px(116.))
                                 .flex_1()
@@ -351,9 +349,8 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                     row()
                         .pl_7()
                         .child(
-                            text_field()
+                            text_field_with_ref(value)
                                 .test_id("find.value")
-                                .element_ref(&value)
                                 .max_w(px(380.))
                                 .min_w(px(116.))
                                 .flex_1()
