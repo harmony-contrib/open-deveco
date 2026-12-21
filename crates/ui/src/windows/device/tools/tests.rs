@@ -48,6 +48,16 @@ impl DeviceService for Devices {
         self.0.lock().unwrap().push(format!("{id} {path}"));
         Ok(())
     }
+    fn preview_device_file(
+        &self,
+        id: &str,
+        path: &str,
+    ) -> CoreResult<open_deveco_core::DeviceFilePreview> {
+        assert_eq!((id, path), ("usb-1", "/data/hello.txt"));
+        Ok(open_deveco_core::DeviceFilePreview::Text(
+            "Preview contents".into(),
+        ))
+    }
     fn list_installed_bundles(&self, _: &str) -> CoreResult<Vec<String>> {
         if self.0.lock().unwrap().is_empty() {
             Ok(vec!["org.demo".into()])
@@ -70,6 +80,7 @@ fn Harness() -> impl IntoElement {
         .w_full()
         .h_full()
         .flex_col()
+        .child(crate::modals::tests::shortcut_probe())
         .child(
             row()
                 .child(primary_button("Manager", store::open_device_window))
@@ -113,8 +124,21 @@ fn browsing_and_uninstall_require_explicit_confirmation_for_mutations() -> Resul
     app.wait_for("id:files.item-/data/hello.txt")?;
     app.press("id:device_tools.delete")?;
     app.wait_for("id:device.cancel")?;
+    crate::modals::tests::check_blocked(&mut app)?;
     app.press("id:device.cancel")?;
     app.wait_for_gone("id:device.confirm", Duration::from_secs(1))?;
+    app.press("id:device_tools.mkdir")?;
+    app.wait_for("id:folder.name")?;
+    app.type_text("id:folder.name", "new-folder")?;
+    crate::modals::tests::check_blocked(&mut app)?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:device.confirm", Duration::from_secs(1))?;
+    app.press("id:files.item-/data/hello.txt")?;
+    app.press("id:files.item-/data/hello.txt")?;
+    app.wait_for("Preview contents")?;
+    crate::modals::tests::check_blocked(&mut app)?;
+    app.press_key("escape")?;
+    app.wait_for_gone("Preview contents", Duration::from_secs(1))?;
     assert!(devices.0.lock().unwrap().is_empty());
     app.press("Mirror")?;
     app.wait_for("id:mirror.toggle")?;
@@ -126,13 +150,16 @@ fn browsing_and_uninstall_require_explicit_confirmation_for_mutations() -> Resul
     app.wait_for_gone("id:files.address", Duration::from_secs(1))?;
     app.press("Manager")?;
     app.wait_for("id:devices.address")?;
+    app.wait_for("Guard false hits 0")?;
     app.press("id:device_tools.apps")?;
     app.wait_for("id:device_tools.uninstall-org.demo")?;
     app.press("id:device_tools.uninstall-org.demo")?;
     app.wait_for("id:device.confirm")?;
+    crate::modals::tests::check_blocked(&mut app)?;
     assert!(devices.0.lock().unwrap().is_empty());
     app.press("id:device.confirm")?;
     app.wait_for("No applications found")?;
+    app.wait_for("Guard false hits 0")?;
     assert_eq!(devices.0.lock().unwrap().as_slice(), ["usb-1 org.demo"]);
     Ok(())
 }

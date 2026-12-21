@@ -215,6 +215,13 @@ pub fn ohpm_window() -> impl IntoElement {
 
 fn ohpm_window_content() -> impl IntoElement {
     super::track_tool_focus("tabs.ohpm");
+    super::dismiss_inline_on_escape(|| {
+        if store::pending_registry().is_some() {
+            store::confirm_registry(false);
+        } else {
+            store::set_ohpm_window_open(false);
+        }
+    });
     if store::ohpm_results().is_empty() {
         store::ohpm_ensure_initial_search();
     }

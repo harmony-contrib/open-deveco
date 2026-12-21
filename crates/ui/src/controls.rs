@@ -1588,6 +1588,22 @@ pub(crate) fn popup_selection(len: impl Fn() -> usize + Copy + 'static) -> Signa
 }
 
 pub(crate) fn popup_tabs(fields: Vec<ElementRef>) {
+    popup_focus_keys(fields, &[("tab", true), ("shift+tab", false)]);
+}
+
+pub(crate) fn popup_list_keys(fields: Vec<ElementRef>) {
+    popup_focus_keys(
+        fields,
+        &[
+            ("tab", true),
+            ("shift+tab", false),
+            ("down", true),
+            ("up", false),
+        ],
+    );
+}
+
+fn popup_focus_keys(fields: Vec<ElementRef>, keys: &[(&str, bool)]) {
     let n = fields.len();
     if n == 0 {
         return;
@@ -1596,7 +1612,7 @@ pub(crate) fn popup_tabs(fields: Vec<ElementRef>) {
     for (i, field) in fields.iter().enumerate() {
         field.on_focus_in(move || index.set(i));
     }
-    for (key, forward) in [("tab", true), ("shift+tab", false)] {
+    for &(key, forward) in keys {
         let fields = fields.clone();
         popup_key(key, move || {
             index.update(|i| *i = (*i + if forward { 1 } else { n - 1 }) % n);

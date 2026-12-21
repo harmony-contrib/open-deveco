@@ -934,6 +934,10 @@ pub(crate) fn show_diagnostics() {
     crate::projects::local::<HelpPage>().set(HelpPage::Diagnose);
 }
 
+pub(crate) fn help_open() -> bool {
+    crate::projects::local::<HelpPage>().get() != HelpPage::Closed
+}
+
 /// Keep the project's buffers open when help is invoked from the workspace.
 pub(crate) fn help_window() -> impl IntoElement {
     let page = crate::projects::local::<HelpPage>();
@@ -948,13 +952,14 @@ pub(crate) fn help_window() -> impl IntoElement {
                 tr_string("menu.help")()
             }
         },
-        move || page.get() != HelpPage::Closed,
+        help_open,
         move |open| {
             if !open {
                 page.set(HelpPage::Closed)
             }
         },
         move || {
+            crate::windows::dismiss_inline_on_escape(move || page.set(HelpPage::Closed));
             view()
                 .flex_1()
                 .w_full()

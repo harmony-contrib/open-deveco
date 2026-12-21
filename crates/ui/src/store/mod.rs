@@ -869,7 +869,9 @@ pub(crate) fn dialog_open() -> bool {
             || s.show_workspace_symbol_modal
             || s.local_history_modal.is_some()
             || s.refactoring.is_some()
-    })
+    }) || tree_ops::active_edit().is_some()
+        || source::visible()
+        || source::reference::form().with(|form| form.visible)
 }
 
 pub(super) fn state() -> Signal<IdeState> {

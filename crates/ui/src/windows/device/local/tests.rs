@@ -81,7 +81,7 @@ impl EmulatorService for Devices {
                     url: String::new(),
                     sha256: String::new(),
                     installed: Some("fixture".into()),
-                    removable: false,
+                    removable: true,
                 }]
             }
             Command::Create(spec) => scan.instances.push(EmulatorInstance {
@@ -122,6 +122,7 @@ fn Harness() -> impl IntoElement {
         .w_full()
         .h_full()
         .flex_col()
+        .child(crate::modals::tests::shortcut_probe())
         .child(primary_button("Manager", store::open_device_window))
         .child(primary_button("Hide Manager", || {
             store::set_device_window_open(false)
@@ -147,11 +148,17 @@ fn wizard_validates_fields_and_selects_a_ready_device_after_closing() -> Result<
     app.wait_for("Online Devices")?;
     app.press("id:emulator.local")?;
     app.wait_for("No local emulators")?;
+    app.wait_for("Guard false hits 0")?;
     app.press("id:emulator.new")?;
     app.wait_for("Phone")?;
     app.wait_for("id:emulator.to_images")?;
+    crate::modals::tests::check_blocked(&mut app)?;
     app.press("id:emulator.to_images")?;
     app.wait_for("OpenHarmony  v2026")?;
+    app.press("Delete Image")?;
+    app.wait_for("id:emulator.apply")?;
+    crate::modals::tests::check_blocked(&mut app)?;
+    app.press_key("escape")?;
     app.wait_for("id:emulator.to_details")?;
     app.press("id:emulator.to_details")?;
     app.wait_for("id:emulator.name")?;
@@ -162,6 +169,7 @@ fn wizard_validates_fields_and_selects_a_ready_device_after_closing() -> Result<
     app.press("id:emulator.apply")?;
     app.wait_for("Atlas")?;
     app.wait_for("Stopped")?;
+    app.wait_for("Guard false hits 0")?;
     app.press("Start")?;
     app.wait_for("Starting")?;
     app.press("Hide Manager")?;
@@ -177,6 +185,7 @@ fn wizard_validates_fields_and_selects_a_ready_device_after_closing() -> Result<
     app.wait_for("Running")?;
     app.press("id:extended.open")?;
     app.wait_for("id:extended.power")?;
+    crate::modals::tests::check_blocked(&mut app)?;
     app.press("id:extended.gps")?;
     app.wait_for("The current image does not support this control.")?;
     app.press("id:extended.battery")?;
@@ -191,8 +200,9 @@ fn wizard_validates_fields_and_selects_a_ready_device_after_closing() -> Result<
     app.wait_for("id:extended.load")?;
     app.press("id:extended.load")?;
     app.wait_for("id:extended.restore")?;
-    app.press("Cancel")?;
+    app.press_key("escape")?;
     app.wait_for_gone("id:extended.restore", Duration::from_secs(1))?;
+    crate::modals::tests::check_blocked(&mut app)?;
     app.set_viewport(Size::new(px(600.), px(375.)))?;
     app.press("id:extended.network")?;
     app.wait_for("id:extended.online")?;
@@ -210,7 +220,11 @@ fn wizard_validates_fields_and_selects_a_ready_device_after_closing() -> Result<
     app.wait_for("Phone")?;
     app.press_key("escape")?;
     app.wait_for_gone("id:emulator.to_images", Duration::from_secs(1))?;
-    app.wait_for("Atlas")
+    app.wait_for("Atlas")?;
+    app.wait_for("Guard false hits 0")?;
+    app.press("Hide Manager")?;
+    app.wait_for_gone("id:emulator.local", Duration::from_secs(1))?;
+    crate::modals::tests::check_released(&mut app)
 }
 
 #[test]
