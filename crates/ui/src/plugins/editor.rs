@@ -83,15 +83,13 @@ impl EditorTarget {
         })
     }
 
-    pub(crate) fn syntax(self) -> Memo<Vec<EditorDecoration>> {
-        // A cursor move also updates IdeState. Only recompute highlight ranges
-        // when the document, language or theme actually changed.
-        let document = computed(move || {
-            (
-                store::pane_content(self == Self::Split),
-                store::pane_language(self == Self::Split),
-            )
-        });
+    pub(crate) fn syntax(
+        self,
+        content: Memo<SharedString>,
+        viewport: Signal<(u32, u32)>,
+    ) -> Memo<Vec<EditorDecoration>> {
+        // Isolate the language from unrelated cursor updates in IdeState.
+        let language = computed(move || store::pane_language(self == Self::Split));
         computed(move || {
             let snapshot = catalog();
             if !theme::use_plugin_syntax(snapshot.active_theme.as_deref())
@@ -99,41 +97,34 @@ impl EditorTarget {
             {
                 return Vec::new();
             }
-            let (content, language) = document.get();
-            let spans = highlighter::syntax_colors(snapshot.generation, &language, &content);
-            // Stream through disjoint spans once. NSH positions count UTF-16
-            // code units whereas the tokenizer returns UTF-8 byte ranges.
-            let mut cursor = 0;
-            let mut position = EditorPosition::default();
-            spans
-                .into_iter()
-                .filter_map(|(range, value)| {
-                    let gap = content.get(cursor..range.start)?;
-                    let text = content.get(range.clone())?;
-                    advance(&mut position, gap);
-                    let start = position;
-                    advance(&mut position, text);
-                    cursor = range.end;
+            let spans =
+                highlighter::syntax_colors(snapshot.generation, &language.get(), &content.get());
+            visible_colors(&spans, || viewport.get())
+                .iter()
+                .map(|&(range, color)| {
                     let mut decoration = EditorDecoration::default();
-                    decoration.range = EditorRange::new(start, position);
-                    decoration.style =
-                        Some(StyleRefinement::default().text_color(rgb(value)).into());
-                    Some(decoration)
+                    decoration.range = range;
+                    decoration.style = Some(StyleRefinement::default().text_color(color).into());
+                    decoration
                 })
                 .collect()
         })
     }
 }
 
-fn advance(position: &mut EditorPosition, text: &str) {
-    for ch in text.chars() {
-        if ch == '\n' {
-            position.line += 1;
-            position.column = 0;
-        } else {
-            position.column += ch.len_utf16() as u32;
-        }
+// Small documents never subscribe to scrolling. For larger ones materialize
+// only the decorations intersecting the buffered viewport.
+fn visible_colors(
+    spans: &[(EditorRange, Hsla)],
+    viewport: impl FnOnce() -> (u32, u32),
+) -> &[(EditorRange, Hsla)] {
+    if spans.len() <= 512 {
+        return spans;
     }
+    let (first, last) = viewport();
+    let start = spans.partition_point(|(range, _)| range.end.line < first);
+    let end = spans.partition_point(|(range, _)| range.start.line <= last);
+    &spans[start..end]
 }
 
 pub(crate) fn byte_at(text: &str, position: EditorPosition) -> Option<usize> {
@@ -145,7 +136,7 @@ pub(crate) fn byte_at(text: &str, position: EditorPosition) -> Option<usize> {
         if cursor > position {
             return None;
         }
-        advance(&mut cursor, &text[index..index + ch.len_utf8()]);
+        crate::editor::advance(&mut cursor, &text[index..index + ch.len_utf8()]);
     }
     (cursor == position).then_some(text.len())
 }
@@ -755,6 +746,24 @@ pub(crate) fn editor_menu(editor: EditorTarget, event: &EditorContextMenuEvent) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn syntax_decorations_follow_the_visible_lines_of_large_documents() {
+        let tint = Hsla::parse_hex("#ABC").unwrap();
+        let spans = (0..1024)
+            .map(|line| {
+                let start = EditorPosition::new(line, 0);
+                let end = EditorPosition::new(line, 1);
+                (EditorRange::new(start, end), tint)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            visible_colors(&spans[..32], || unreachable!()),
+            &spans[..32]
+        );
+        assert_eq!(visible_colors(&spans, || (899, 955)), &spans[899..956]);
+        assert_eq!(visible_colors(&spans, || (1000, 1100)), &spans[1000..]);
+    }
 
     #[test]
     fn utf16_selection_accepts_backwards_and_multiline_but_not_half_surrogates() {

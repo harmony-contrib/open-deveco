@@ -27,3 +27,15 @@ pub(crate) fn activate_file(index: usize) {
         }
     });
 }
+
+/// NSH editor positions count UTF-16 units within a line.
+pub(crate) fn advance(position: &mut nsh_base::editor::EditorPosition, text: &str) {
+    for ch in text.chars() {
+        if ch == '\n' {
+            position.line += 1;
+            position.column = 0;
+        } else {
+            position.column += ch.len_utf16() as u32;
+        }
+    }
+}

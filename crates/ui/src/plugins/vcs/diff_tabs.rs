@@ -652,6 +652,8 @@ mod tests {
         app.wait_for("Shared: xyoriginal")?;
         app.press("id:split-git-diff-tab")?;
         app.wait_for("Side by side")?;
+        // Go to Line must leave Close Tab available on a focused diff.
+        app.press_key("mod+g")?;
         app.press_key("mod+w")?;
         app.wait_for_gone("id:split-git-diff-tab", std::time::Duration::from_secs(1))?;
         app.wait_for("id:split-editor")?;

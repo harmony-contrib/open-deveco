@@ -616,7 +616,10 @@ fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoEleme
             }
         }
     });
-    let syntax = target.syntax();
+    // The parser sees normalized editor text, including in BOM/CRLF files.
+    let display = computed(move || store::format::display(source.get()));
+    let syntax_viewport = signal((0, 127));
+    let syntax = target.syntax(display, syntax_viewport);
     let coverage = store::coverage_decorations(split);
     let hypium = store::testing::decorations(split);
     let debug_marks = computed(move || {
@@ -764,6 +767,7 @@ fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoEleme
                             "workspace-editor"
                         })
                         .classes(crate::theme::editor_classes())
+                        .styles(super::gutter::styles())
                         .bg(|| crate::theme::role("editor-background"))
                         .text_color(|| crate::theme::role("editor-foreground"))
                         .font_family(|| {
@@ -792,7 +796,7 @@ fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoEleme
                         .h_full()
                         .min_w(px(0.0))
                         .min_h(px(0.0))
-                        .value(move || Some(store::format::display(source.get())))
+                        .value(move || Some(display.get()))
                         .language(move || Some(store::pane_language(split)))
                         .diagnostics(move || to_editor_diagnostics(store::pane_diagnostics(split)))
                         .decorations(move || {
@@ -1017,7 +1021,12 @@ fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoEleme
                             }
                         }),
                 )
-                .child(super::gutter::overlay(split, editor_ref, focused)),
+                .child(super::gutter::overlay(
+                    split,
+                    editor_ref,
+                    focused,
+                    syntax_viewport,
+                )),
         )
         .child(when(
             move || cond_popover.with(|c| c.is_some()),

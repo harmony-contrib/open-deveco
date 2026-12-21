@@ -255,8 +255,15 @@ pub(crate) fn persist(
     if let Some(settings) = &prefs
         && let Err(e) = services.project.save_theme(settings)
     {
-        if changed && let Err(restore) = services.plugins.set_theme(old.as_deref()) {
-            log::warn!("Restoring theme: {restore}")
+        if changed {
+            if let Err(restore) = services.plugins.set_theme(old.as_deref()) {
+                log::warn!("Restoring theme: {restore}")
+            }
+            // Rolling back the selection still invalidates both generations.
+            plugins::refresh_catalog();
+            projects::other_windows(|| {
+                plugins::refresh_catalog();
+            });
         }
         return Err(e);
     }
@@ -271,13 +278,16 @@ pub(crate) fn persist(
 }
 fn sync_plugins(id: Option<&str>) {
     projects::other_windows(|| {
-        if plugins::catalog().active_theme.as_deref() != id {
-            if let Err(e) = app_services().plugins.set_theme(id) {
-                log::warn!("Theme: {e}");
-                return;
-            }
-            plugins::refresh_catalog();
+        // Windows can share a service. Calling set_theme twice on that
+        // service would advance the generation again behind the first window.
+        let plugins = app_services().plugins;
+        if plugins.catalog().active_theme.as_deref() != id
+            && let Err(e) = plugins.set_theme(id)
+        {
+            log::warn!("Theme: {e}");
+            return;
         }
+        plugins::refresh_catalog();
     });
 }
 pub(super) fn import(settings: bool) {

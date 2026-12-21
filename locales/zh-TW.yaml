@@ -425,6 +425,7 @@ tree_menu:
   delete: "刪除…"
 
 navigation:
+  goto_menu: "行:欄…"
   bar: "導覽列"
   next_error: "下一個醒目提示的錯誤"
   previous_error: "上一個醒目提示的錯誤"
@@ -465,6 +466,19 @@ editing:
   move_up: "向上移動行"
 
 editor:
+  color_red_short: "R"
+  color_green_short: "G"
+  color_blue_short: "B"
+  color_alpha_short: "A%"
+  color_hex_short: "Hex"
+  choose_color: "選擇顏色"
+  color_red: "紅色"
+  color_green: "綠色"
+  color_blue: "藍色"
+  color_alpha: "不透明度 (%)"
+  color_hue: "色相"
+  color_area: "飽和度和亮度"
+  color_hex: "十六進位顏色 (AARRGGBB)"
   soft_wrap: "目前編輯器自動換行"
   increase_font_size: "放大字型大小"
   decrease_font_size: "縮小字型大小"

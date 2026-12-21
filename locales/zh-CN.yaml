@@ -425,6 +425,7 @@ tree_menu:
   delete: "删除…"
 
 navigation:
+  goto_menu: "行:列…"
   bar: "导航栏"
   next_error: "下一个高亮错误"
   previous_error: "上一个高亮错误"
@@ -465,6 +466,19 @@ editing:
   move_up: "向上移动行"
 
 editor:
+  color_red_short: "R"
+  color_green_short: "G"
+  color_blue_short: "B"
+  color_alpha_short: "A%"
+  color_hex_short: "Hex"
+  choose_color: "选择颜色"
+  color_red: "红色"
+  color_green: "绿色"
+  color_blue: "蓝色"
+  color_alpha: "不透明度 (%)"
+  color_hue: "色相"
+  color_area: "饱和度和亮度"
+  color_hex: "十六进制颜色 (AARRGGBB)"
   soft_wrap: "当前编辑器自动换行"
   increase_font_size: "增大字号"
   decrease_font_size: "减小字号"
