@@ -199,3 +199,44 @@ pub(super) fn execute(
     run.report.coverage.extend(files);
     Ok(())
 }
+
+/// A device frame belongs to the run which produced the failure. Never fetch a
+/// snapshot when opening a historical result or for a different device.
+pub(super) fn evidence(run: &mut Run<'_>, id: &open_deveco_core::TestId) {
+    use open_deveco_core::TestEvidence;
+    let Some(target) = run.req.device_id.as_deref() else {
+        return;
+    };
+    if run.report.evidence.iter().any(|e| e.cases.contains(id)) {
+        return;
+    }
+    let device = run.device;
+    if run.report.evidence.len() >= 8 {
+        run.log("Failure capture limit reached for this run".into());
+        return;
+    }
+    let screen = match device.take_screenshot(target) {
+        Ok(screen) => Some(screen),
+        Err(err) => {
+            run.log(format!("Failure screenshot: {err}"));
+            None
+        }
+    };
+    if run.cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let layout = match device.dump_ui_layout(target) {
+        Ok(nodes) => nodes,
+        Err(err) => {
+            run.log(format!("Failure layout: {err}"));
+            vec![]
+        }
+    };
+    if screen.is_some() || !layout.is_empty() {
+        run.report.evidence.push(TestEvidence {
+            cases: vec![id.clone()],
+            screen,
+            layout,
+        });
+    }
+}

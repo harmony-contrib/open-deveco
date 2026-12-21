@@ -1,4 +1,6 @@
 //! Hypium tool window and editor CodeLens actions.
+mod history;
+mod tools;
 use super::console::{self, selection::Selection};
 use crate::{
     controls::{button, icon_button, lucide_icon, text_field},
@@ -31,7 +33,8 @@ fn pane() -> View {
 fn disabled() -> bool {
     !testing::can_run()
 }
-fn actions(id: TestId) -> View {
+fn actions(id: TestId, skipped: bool) -> View {
+    let disabled = move || skipped || !testing::can_run();
     let mut actions = row();
     {
         let coverage_id = id.clone();
@@ -89,6 +92,16 @@ fn toolbar(query: Signal<String>, failures: Signal<bool>) -> View {
                 .max_w(relative(1.))
                 .flex_wrap()
                 .child(super::panel_title(store::BottomTab::Tests))
+                .child(
+                    icon_button(
+                        Lucide::Settings2,
+                        tr("testing.configure"),
+                        || false,
+                        crate::windows::test_configuration::open,
+                    )
+                    .disabled(testing::running)
+                    .test_id("hypium.configure"),
+                )
                 .child(
                     crate::controls::command_button(
                         Lucide::Play,
@@ -166,6 +179,26 @@ fn toolbar(query: Signal<String>, failures: Signal<bool>) -> View {
                     )
                     .test_id("hypium.filter"),
                 )
+                .child(history::button())
+                .child(
+                    icon_button(
+                        Lucide::ArrowDownAZ,
+                        tr("testing.duration"),
+                        || tree().with(|t| t.by_duration),
+                        || tree().update(|t| t.by_duration = !t.by_duration),
+                    )
+                    .test_id("hypium.duration"),
+                )
+                .child(
+                    icon_button(
+                        Lucide::RotateCw,
+                        tr("testing.auto"),
+                        || tree().with(|t| t.auto_test),
+                        testing::toggle_auto,
+                    )
+                    .test_id("hypium.auto"),
+                )
+                .child(tools::recording())
                 .child(
                     text_field()
                         .w(px(148.))
@@ -211,19 +244,20 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
             let mut shown = 0;
             let mut last = None;
             for suite in &t.suites {
-                let matched = suite.name.to_lowercase().contains(&filter)
-                    || suite.module.to_lowercase().contains(&filter);
-                let cases = suite
-                    .cases
-                    .iter()
-                    .filter(|c| {
-                        (matched || c.name.to_lowercase().contains(&filter))
-                            && (!failed
-                                || t.results
-                                    .get(&suite.id(Some(c)))
-                                    .is_some_and(|r| r.status == TestStatus::Failed))
+                let parent = suite.id(None);
+                if folded.with(|rows| {
+                    (1..=suite.parents.len()).any(|n| {
+                        rows.contains(&TestId {
+                            suite: suite.parents[..n].join("."),
+                            ..parent.clone()
+                        })
                     })
-                    .collect::<Vec<_>>();
+                }) {
+                    continue;
+                }
+                let matched = parent.suite.to_lowercase().contains(&filter)
+                    || suite.module.to_lowercase().contains(&filter);
+                let cases = tools::cases(suite, t, matched, &filter, failed);
                 if cases.is_empty() && (!matched || failed || !suite.cases.is_empty()) {
                     continue;
                 }
@@ -266,6 +300,7 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                             ),
                     );
                 }
+                let indent = 14. * suite.parents.len().min(8) as f32;
                 let id = suite.id(None);
                 let toggle = id.clone();
                 let collapsed = folded.with(|set| set.contains(&id));
@@ -274,6 +309,7 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                 list = list.child(
                     row()
                         .w_full()
+                        .pl(px(indent))
                         .h(px(26.))
                         .child(
                             button()
@@ -314,17 +350,19 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                             || false,
                             move || source(file.clone(), line, 1),
                         ))
-                        .child(actions(id)),
+                        .child(actions(id, suite.skipped)),
                 );
                 if collapsed {
                     continue;
                 }
-                for case in cases {
-                    let id = suite.id(Some(case));
+                for (case, id) in cases {
+                    let reported = id.case.as_deref().unwrap_or(&case.name).to_owned();
                     let select = id.clone();
                     let result = t.results.get(&id);
                     let selected = t.selected.as_ref() == Some(&id);
-                    let status = result.map(|r| r.status);
+                    let status = result
+                        .map(|r| r.status)
+                        .or_else(|| case.skipped.then_some(TestStatus::Skipped));
                     let icon = match status {
                         Some(TestStatus::Passed) => Lucide::CircleCheck,
                         Some(TestStatus::Failed) => Lucide::CircleX,
@@ -345,6 +383,7 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                         .on_press(move || {
                             tree().update(|t| {
                                 t.selected = Some(select.clone());
+                                t.history.close();
                                 t.show_coverage = false;
                             })
                         })
@@ -356,7 +395,7 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                             )
                         }))
                         .child(
-                            text(SharedString::from(case.name.clone()))
+                            text(SharedString::from(reported))
                                 .text_size(px(12.))
                                 .truncate()
                                 .flex_1(),
@@ -370,11 +409,11 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                     }
                     list = list.child(
                         row()
-                            .pl_5()
+                            .pl(px(20. + indent))
                             .h(px(26.))
                             .w_full()
                             .child(item)
-                            .child(actions(id)),
+                            .child(actions(suite.id(Some(case)), case.skipped || suite.skipped)),
                     );
                 }
             }
@@ -409,14 +448,20 @@ fn rate(n: CoverageCount) -> SharedString {
     )
     .into()
 }
-fn summary(name: SharedString, lines: SharedString, branches: SharedString) -> View {
+fn summary(
+    name: SharedString,
+    lines: SharedString,
+    branches: SharedString,
+    functions: SharedString,
+) -> View {
     row()
         .h(px(27.))
         .w_full()
         .px_2()
         .child(text(name).flex_1().truncate().text_size(px(12.)))
-        .child(text(lines).w(px(122.)).text_size(px(12.)))
-        .child(text(branches).w(px(122.)).text_size(px(12.)))
+        .child(text(lines).w(px(99.)).text_size(px(12.)))
+        .child(text(branches).w(px(99.)).text_size(px(12.)))
+        .child(text(functions).w(px(99.)).text_size(px(12.)))
 }
 
 fn details() -> View {
@@ -425,19 +470,25 @@ fn details() -> View {
 fn details_for(t: &testing::Tree) -> View {
     let selection = Selection::new();
     let mut view = selection.area(view().w_full().flex_col().p_2().gap_1());
+    if let Some(panel) = history::review(t) {
+        return panel;
+    }
     if t.show_coverage {
+        view = view.child(tools::exports());
         let totals = CoverageSummary::of(&t.coverage);
         view = view
             .child(summary(
                 nsh_core::t!("coverage.file").into(),
                 nsh_core::t!("coverage.lines").into(),
                 nsh_core::t!("coverage.branches").into(),
+                nsh_core::t!("coverage.functions").into(),
             ))
             .child(
                 summary(
                     nsh_core::t!("testing.total").into(),
                     rate(totals.lines),
                     rate(totals.branches),
+                    rate(totals.functions),
                 )
                 .bg(|| theme().secondary),
             );
@@ -454,6 +505,7 @@ fn details_for(t: &testing::Tree) -> View {
                         file.path.clone().into(),
                         rate(counts.lines),
                         rate(counts.branches),
+                        rate(counts.functions),
                     )),
             );
         }
@@ -463,13 +515,19 @@ fn details_for(t: &testing::Tree) -> View {
         && let Some(suite) = t
             .suites
             .iter()
-            .find(|s| s.kind == id.kind && s.module == id.module && s.name == id.suite)
+            .find(|s| s.kind == id.kind && s.module == id.module && s.qualified_name() == id.suite)
     {
         let result = t.results.get(id);
         let line = suite
             .cases
             .iter()
             .find(|c| Some(&c.name) == id.case.as_ref())
+            .or_else(|| {
+                suite
+                    .cases
+                    .iter()
+                    .find(|c| id.case.as_ref().is_some_and(|n| c.matches_name(n)))
+            })
             .map_or(suite.line, |c| c.line);
         let (path, row, col) = result
             .and_then(|r| r.location.clone())
@@ -523,6 +581,12 @@ fn details_for(t: &testing::Tree) -> View {
                     .text_size(px(12.))
                     .text_color(move || status_color(status)),
             );
+            if let Some(diff) = history::comparison(r) {
+                view = view.child(diff);
+            }
+            if let Some(e) = t.evidence.iter().find(|e| e.cases.contains(id)) {
+                view = view.child(tools::evidence(e));
+            }
             if !r.message.is_empty() {
                 view = view.child(
                     text(SharedString::from(r.message.clone()))
@@ -537,7 +601,7 @@ fn details_for(t: &testing::Tree) -> View {
 }
 
 fn console_selected() -> bool {
-    tree().with(|t| !t.show_coverage && t.selected.is_none())
+    tree().with(|t| !t.history.is_open() && !t.show_coverage && t.selected.is_none())
 }
 
 fn output() -> impl IntoElement {
@@ -585,6 +649,7 @@ pub(crate) fn panel() -> impl IntoElement {
                         .on_press(|| {
                             tree().update(|t| {
                                 t.selected = None;
+                                t.history.close();
                                 t.show_coverage = false;
                             })
                         })
@@ -605,13 +670,18 @@ pub(crate) fn panel() -> impl IntoElement {
                         .hover(|s| s.bg(|| theme().sidebar_accent))
                         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                         .style_when(
-                            || tree().with(|s| s.show_coverage),
+                            || tree().with(|s| !s.history.is_open() && s.show_coverage),
                             |s| s.bg(|| theme().accent),
                         )
                         .test_id("hypium.coverage")
-                        .selected(|| tree().with(|t| t.show_coverage))
+                        .selected(|| tree().with(|t| !t.history.is_open() && t.show_coverage))
                         .disabled(|| tree().with(|s| s.coverage.is_empty()))
-                        .on_press(|| tree().update(|t| t.show_coverage = true))
+                        .on_press(|| {
+                            tree().update(|t| {
+                                t.history.close();
+                                t.show_coverage = true;
+                            })
+                        })
                         .child(lucide_icon(Lucide::ChartNoAxesColumn, 12., || {
                             color(theme().muted_foreground)
                         }))
@@ -661,16 +731,28 @@ pub(crate) fn lenses(split: bool) -> Vec<EditorBlock> {
     let path = std::path::Path::new(file.path.as_str());
     tree().with(|t| {
         let mut out = vec![];
-        for (i, suite) in t.suites.iter().enumerate().filter(|(_, s)| s.file == path) {
+        for (i, suite) in t
+            .suites
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.skipped && s.file == path)
+        {
             let id = format!("hypium:{}:{i}", t.generation);
             out.push(EditorBlock::above(
                 id.clone(),
                 suite.line.saturating_sub(1),
                 px(22.),
             ));
-            out.extend(suite.cases.iter().enumerate().map(|(j, c)| {
-                EditorBlock::above(format!("{id}:{j}"), c.line.saturating_sub(1), px(22.))
-            }));
+            out.extend(
+                suite
+                    .cases
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| !c.skipped)
+                    .map(|(j, c)| {
+                        EditorBlock::above(format!("{id}:{j}"), c.line.saturating_sub(1), px(22.))
+                    }),
+            );
         }
         out
     })

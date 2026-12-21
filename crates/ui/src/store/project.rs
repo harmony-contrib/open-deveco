@@ -1268,7 +1268,10 @@ pub fn poll_workspace_fs_changes() {
             super::trigger_sync();
         }
         super::migration::profile_changed();
-        refresh_workspace_tree_inner(&format!("[watch] {}", nsh_core::t!("activity.tree_change")));
+        refresh_changed_files(
+            &format!("[watch] {}", nsh_core::t!("activity.tree_change")),
+            &paths,
+        );
         native::queue_configure(Some(&paths));
         let events = watched_changes(&before, &watched_paths(), &paths);
         if let Err(e) = services.lsp.did_change_watched_files(&events) {
@@ -1474,9 +1477,24 @@ pub(crate) fn refresh_after_branch_switches(roots: &[PathBuf]) {
 }
 
 pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
+    refresh_changed_files(log_msg, &[]);
+}
+fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
     super::git::rescan();
     super::tools::invalidate_coverage();
-    super::testing::workspace_changed();
+    // A report emitted after the last test result is an output of the run.
+    // Refresh the filesystem view without discarding that run's coverage.
+    if paths.is_empty()
+        || !state().with_untracked(|s| {
+            paths.iter().all(|path| {
+                std::iter::once(&s.project.root)
+                    .chain(s.project.modules.iter().map(|m| &m.root))
+                    .any(|dir| path.strip_prefix(dir).is_ok_and(super::testing::is_report))
+            })
+        })
+    {
+        super::testing::workspace_changed();
+    }
     super::inspection::changed();
     let services = app_services();
     let log_owned = log_msg.to_owned();

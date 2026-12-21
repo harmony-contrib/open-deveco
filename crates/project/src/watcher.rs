@@ -25,7 +25,7 @@ impl Changes {
             if matches!(
                 event.kind,
                 EventKind::Remove(notify::event::RemoveKind::Folder)
-            ) || path.is_dir()
+            ) || (path.is_dir() && !path.ends_with("coverage"))
                 || path.ends_with(".gitignore")
                 || path.ends_with(".ignore")
             {
@@ -273,4 +273,17 @@ fn watcher_batches_coalesce_paths_and_fall_back_for_directories() {
     );
     assert_eq!(changes.take(), Some(Vec::new()));
     assert_eq!(changes.take(), None);
+}
+
+#[test]
+fn newly_created_coverage_directory_keeps_the_output_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("coverage");
+    std::fs::create_dir(&directory).unwrap();
+    let mut changes = Changes::default();
+    changes.record(
+        &Event::new(EventKind::Create(notify::event::CreateKind::Folder))
+            .add_path(directory.clone()),
+    );
+    assert_eq!(changes.take(), Some(vec![directory]));
 }

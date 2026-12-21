@@ -1,4 +1,6 @@
 //! Workspace-local test tree. Only the current receiver can publish to the new project.
+pub(crate) mod history;
+pub(crate) mod recording;
 use super::{Activity, BottomTab, StatusText, app_services, execution, state};
 use nsh_base::editor::EditorDecoration;
 use nsh_core::prelude::*;
@@ -14,6 +16,14 @@ use std::{
 
 #[derive(Clone, Default)]
 pub(crate) struct Tree {
+    pub history: history::History,
+    pub auto_test: bool,
+    pub by_duration: bool,
+    pub expanded_assertion: Option<(String, TestId)>,
+    pub options: open_deveco_core::TestOptions,
+    pub evidence: Vec<open_deveco_core::TestEvidence>,
+    auto_target: Option<AutoTarget>,
+    rerun_pending: bool,
     pub suites: Vec<TestSuite>,
     pub results: BTreeMap<TestId, TestResult>,
     pub selected: Option<TestId>,
@@ -54,6 +64,7 @@ fn channel() -> mpsc::SyncSender<Update> {
 }
 
 pub(super) fn reset() {
+    recording::reset();
     if running() {
         super::cancel_active_build();
         state().update(|s| s.job = None);
@@ -88,6 +99,30 @@ pub(crate) fn refresh() {
     });
 }
 
+pub(super) fn is_report(relative: &std::path::Path) -> bool {
+    if relative == std::path::Path::new("coverage") {
+        return true;
+    }
+    let file = relative.strip_prefix("coverage").unwrap_or(relative);
+    matches!(
+        file.to_str(),
+        Some("lcov.info" | "coverage.json" | "coverage-final.json" | "coverageReport.json")
+    )
+}
+
+#[test]
+fn only_generated_coverage_paths_preserve_results() {
+    for (file, report) in [
+        ("coverage", true),
+        ("coverage/lcov.info", true),
+        ("coverage-final.json", true),
+        ("coverage/app.ts", false),
+        ("src/main/coverage.json", false),
+    ] {
+        assert_eq!(is_report(std::path::Path::new(file)), report);
+    }
+}
+
 pub(super) fn workspace_changed() {
     if running() {
         return;
@@ -107,18 +142,23 @@ pub(super) fn saved() {
             .map(|f| f.path.clone())
     });
     if let Some(path) = path {
+        let code = path.ends_with(".ets") || path.ends_with(".ts");
+        if code {
+            tree().update(|t| t.rerun_pending = t.auto_test && t.auto_target.is_some());
+        }
         tree().update(|s| {
             s.coverage.clear();
             s.show_coverage = false;
         });
-        if path.ends_with(".test.ets") {
+        if code && (path.contains("/test/") || path.contains("/ohosTest/")) {
             refresh();
         }
     }
 }
 
+type AutoTarget = (Option<(String, TestKind)>, Vec<TestId>, Mode);
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
+pub(crate) enum Mode {
     Run,
     Coverage,
     Debug,
@@ -128,7 +168,8 @@ pub(crate) fn debugging() -> bool {
     tree().with(|t| t.debug_session.is_some())
 }
 pub(crate) fn can_run() -> bool {
-    !super::build_busy()
+    !recording::busy()
+        && !super::build_busy()
         && !super::debug_active()
         && tree().with(|t| !t.scanning && !t.suites.is_empty())
 }
@@ -139,6 +180,12 @@ pub(crate) fn can_rerun() -> bool {
     can_run() && tree().with(|t| t.results.values().any(|r| r.status == TestStatus::Failed))
 }
 
+pub(crate) fn toggle_auto() {
+    tree().update(|t| {
+        t.auto_test = !t.auto_test;
+        t.rerun_pending = false;
+    });
+}
 pub(crate) fn run_all() {
     start(None, vec![], Mode::Run)
 }
@@ -189,6 +236,38 @@ pub(crate) fn export(format: open_deveco_core::TestReportFormat) {
         },
     );
 }
+pub(crate) fn export_coverage(format: open_deveco_core::CoverageReportFormat) {
+    if running() {
+        return;
+    }
+    let service = app_services().tests;
+    let project = state().with_untracked(|s| s.project.clone());
+    let root = project.root.clone();
+    let files = tree().with_untracked(|s| s.coverage.clone());
+    if files.is_empty() {
+        return;
+    }
+    crate::plugins::background_task(
+        move |_| {
+            service
+                .export_coverage(&project, &files, format)
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            if super::current_project_root() != root {
+                return;
+            }
+            match result {
+                Ok(path) => {
+                    super::set_status_custom(path.display().to_string());
+                    drop(nsh_core::element::open_path(&path));
+                }
+                Err(e) => tree().update(|s| s.error = e),
+            }
+        },
+    );
+}
+
 pub(crate) fn can_generate() -> bool {
     !super::build_busy()
         && !super::debug_active()
@@ -196,7 +275,7 @@ pub(crate) fn can_generate() -> bool {
             s.active_file_index
                 .and_then(|i| s.files.get(i))
                 .is_some_and(|file| {
-                    file.path.ends_with(".ets")
+                    (file.path.ends_with(".ets") || file.path.ends_with(".ts"))
                         && s.project
                             .modules
                             .iter()
@@ -212,10 +291,58 @@ pub(crate) fn generate_current(kind: TestKind, mock: bool) {
     }
 }
 pub(crate) fn generate(path: std::path::PathBuf, line: u32, kind: TestKind, mock: bool) {
+    create(path, line, kind, mock, false)
+}
+pub(crate) fn is_test_source(path: &std::path::Path) -> bool {
+    state().with_untracked(|s| {
+        s.project
+            .modules
+            .iter()
+            .any(|m| path.starts_with(m.root.join("src/main")))
+    })
+}
+
+pub(crate) fn create_ui_current() {
+    if can_generate()
+        && let Some(file) = super::active_file_index().and_then(super::plugin_file)
+    {
+        create_ui(file.full_path, super::editor_cursor_pos().0)
+    }
+}
+pub(crate) fn create_ui(path: std::path::PathBuf, line: u32) {
+    create(path, line, TestKind::OhosInstrumentTest, false, true)
+}
+fn create(path: std::path::PathBuf, line: u32, kind: TestKind, mock: bool, ui: bool) {
     if super::build_busy() || super::debug_active() {
         return;
     }
-    if super::has_dirty_path(|p| p == path || p.ends_with("List.test.ets")) {
+    let module = state().with_untracked(|s| {
+        s.project
+            .modules
+            .iter()
+            .find(|m| path.starts_with(m.root.join("src/main")))
+            .map(|m| m.root.clone())
+    });
+    let mut extra = vec![];
+    if mock
+        && kind == TestKind::LocalTest
+        && let Some(dir) = &module
+    {
+        extra.extend([
+            dir.join("src/mock/mock-config.json5"),
+            dir.join("oh-package.json5"),
+            super::current_project_root().join("oh-package.json5"),
+        ]);
+    }
+    if super::has_dirty_path(|p| {
+        p == path
+            || p.ends_with("List.test.ets")
+            || extra.iter().any(|e| p == e)
+            || mock
+                && module
+                    .as_ref()
+                    .is_some_and(|dir| p.starts_with(dir.join("src/mock")))
+    }) {
         super::set_status_custom(nsh_core::t!("testing.save"));
         return;
     }
@@ -224,9 +351,12 @@ pub(crate) fn generate(path: std::path::PathBuf, line: u32, kind: TestKind, mock
     let root = project.root.clone();
     crate::plugins::background_task(
         move |_| {
-            service
-                .create_test(&project, &path, line, kind, mock)
-                .map_err(|e| e.to_string())
+            if ui {
+                service.create_ui_test(&project, &path, line)
+            } else {
+                service.create_test(&project, &path, line, kind, mock)
+            }
+            .map_err(|e| e.to_string())
         },
         move |result| {
             if super::current_project_root() != root {
@@ -234,7 +364,17 @@ pub(crate) fn generate(path: std::path::PathBuf, line: u32, kind: TestKind, mock
             }
             match result {
                 Ok(file) => {
-                    super::files_written(&[file.with_file_name("List.test.ets"), file.clone()]);
+                    if mock
+                        && let Some(module) = module
+                        && let Some(name) = file
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .and_then(|n| n.strip_suffix("MockTest.test.ets"))
+                    {
+                        extra.push(module.join(format!("src/mock/{name}.mock.ets")));
+                    }
+                    extra.extend([file.with_file_name("List.test.ets"), file.clone()]);
+                    super::files_written(&extra);
                     super::open_tab_by_path(&file);
                     refresh();
                 }
@@ -264,15 +404,25 @@ pub(crate) fn run(id: TestId) {
 pub(crate) fn debug(id: TestId) {
     start(None, vec![id], Mode::Debug)
 }
+pub(crate) fn run_configured(group: (String, TestKind), targets: Vec<TestId>, mode: Mode) {
+    start(Some(group), targets, mode)
+}
+
 fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
+    crate::projects::on_project(move || start_in_project(group, targets, mode))
+}
+
+fn start_in_project(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
     if crate::companion::supported() {
         super::set_status_custom(nsh_core::t!("companion.desktop"));
         return;
     }
-    if super::build_busy() || super::debug_active() {
+    if super::build_busy() || super::debug_active() || recording::busy() {
         return;
     }
-    state().update(|s| s.open_tool(BottomTab::Tests));
+    if !state().with_untracked(|s| s.tool_visible(BottomTab::Tests)) {
+        state().update(|s| s.open_tool(BottomTab::Tests));
+    }
     if tree().with_untracked(|t| t.scanning || t.suites.is_empty()) {
         return;
     }
@@ -280,7 +430,38 @@ fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
         tree().update(|t| t.error = nsh_core::t!("testing.save"));
         return;
     }
+    tree().update(|t| {
+        // Auto-test never authorizes an installation on a connected device.
+        let local = mode != Mode::Debug
+            && match &group {
+                Some((_, kind)) => *kind == TestKind::LocalTest,
+                None if !targets.is_empty() => {
+                    targets.iter().all(|id| id.kind == TestKind::LocalTest)
+                }
+                None => {
+                    mode == Mode::Coverage || t.suites.iter().all(|s| s.kind == TestKind::LocalTest)
+                }
+            };
+        t.auto_target = local.then(|| {
+            // Never widen a local Run All into an instrument run if the next
+            // discovery adds an ohosTest source set.
+            let next = if group.is_none() && targets.is_empty() && mode == Mode::Run {
+                t.suites
+                    .iter()
+                    .filter(|s| s.kind == TestKind::LocalTest)
+                    .map(|s| s.id(None))
+                    .collect()
+            } else {
+                targets.clone()
+            };
+            (group.clone(), next, mode)
+        });
+        t.rerun_pending = false;
+        t.history.close();
+        t.evidence.clear();
+    });
     let mut req = state().with_untracked(|s| TestRunRequest {
+        options: tree().with_untracked(|s| s.options.clone()),
         project: s.project.clone(),
         device_id: s.selected_device_id.clone(),
         toolchain: s.toolchain.clone(),
@@ -308,11 +489,14 @@ fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
     tree().update(|s| {
         s.error.clear();
         s.cancelled = false;
+        s.expanded_assertion = None;
         s.coverage.clear();
         s.show_coverage = false;
         s.selected = req.targets.first().filter(|id| id.case.is_some()).cloned();
         s.results.retain(|id, _| {
-            if let Some((module, kind)) = &req.group {
+            if let Some((module, kind)) = &req.group
+                && req.targets.is_empty()
+            {
                 return *module != id.module || *kind != id.kind;
             }
             if req.coverage && req.targets.is_empty() {
@@ -405,12 +589,24 @@ pub(super) fn poll() {
                 s.generation += 1;
                 match result {
                     Ok(suites) => {
-                        let ids = suites
+                        let sources = suites
                             .iter()
-                            .flat_map(|suite| suite.cases.iter().map(|c| suite.id(Some(c))))
-                            .collect::<std::collections::BTreeSet<_>>();
-                        s.results.retain(|id, _| ids.contains(id));
-                        if s.selected.as_ref().is_some_and(|id| !ids.contains(id)) {
+                            .map(|suite| (suite.id(None), suite))
+                            .collect::<BTreeMap<_, _>>();
+                        let valid = |id: &TestId| {
+                            sources
+                                .get(&TestId {
+                                    case: None,
+                                    ..id.clone()
+                                })
+                                .is_some_and(|s| {
+                                    id.case
+                                        .as_ref()
+                                        .is_none_or(|n| s.cases.iter().any(|c| c.matches_name(n)))
+                                })
+                        };
+                        s.results.retain(|id, _| valid(id));
+                        if s.selected.as_ref().is_some_and(|id| !valid(id)) {
                             s.selected = None;
                         }
                         s.suites = suites;
@@ -448,6 +644,15 @@ pub(super) fn poll() {
                     s.results.retain(|_, r| r.status != TestStatus::Running);
                     match result {
                         Ok(report) => {
+                            if report
+                                .results
+                                .iter()
+                                .any(|r| r.status == TestStatus::Failed)
+                            {
+                                status = "testing.failed";
+                            }
+                            s.history.push(&report);
+                            s.evidence = report.evidence;
                             for result in report.results {
                                 if result.status != TestStatus::Running {
                                     s.results.insert(result.id.clone(), result);
@@ -462,14 +667,23 @@ pub(super) fn poll() {
                     }
                     if s.cancelled {
                         status = "testing.cancelled";
-                    } else if !s.error.is_empty()
-                        || s.results.values().any(|r| r.status == TestStatus::Failed)
-                    {
+                    } else if !s.error.is_empty() {
                         status = "testing.failed";
                     }
                 });
                 release_job(debug_session, status);
             }
+        }
+    }
+    recording::poll();
+    if tree().with_untracked(|t| t.rerun_pending && !t.scanning)
+        && can_run()
+        && !state().with_untracked(|s| s.files.iter().any(|f| f.dirty))
+    {
+        let pending = tree().with_untracked(|t| t.auto_target.clone());
+        tree().update(|t| t.rerun_pending = false);
+        if let Some((group, targets, mode)) = pending {
+            start(group, targets, mode);
         }
     }
     if !lines.is_empty() {
@@ -533,14 +747,18 @@ mod tests {
                 name: "Math".into(),
                 file: "Demo.test.ets".into(),
                 line: 1,
+                parents: vec![],
+                skipped: false,
                 cases: vec![
                     TestCase {
                         name: "adds".into(),
                         line: 2,
+                        ..Default::default()
                     },
                     TestCase {
                         name: "fails".into(),
                         line: 4,
+                        ..Default::default()
                     },
                 ],
             }])
@@ -599,6 +817,7 @@ mod tests {
 
     #[component]
     fn Harness() -> impl IntoElement {
+        crate::projects::test_scope();
         init_i18n(LanguageOption::En);
         crate::theme::apply_ide_theme();
         crate::plugins::initialize();

@@ -45,20 +45,19 @@ fn frame(root: &Path, module_root: &Path, stack: &str) -> Option<(PathBuf, u32, 
         if row == 0 || file.contains("oh_modules/") {
             return None;
         }
-        let file = if let Some(path) = file.strip_suffix(".ts") {
-            format!("{path}.ets")
-        } else {
-            file.to_owned()
-        };
-        if !file.ends_with(".ets") {
+        if !matches!(Path::new(file).extension()?.to_str()?, "ets" | "ts" | "js") {
             return None;
         }
-        let path = [root, module_root]
-            .into_iter()
-            .map(|dir| dir.join(&file))
-            .find(|path| path.is_file())?
-            .canonicalize()
-            .ok()?;
+        let path =
+            [root, module_root]
+                .into_iter()
+                .map(|dir| dir.join(file))
+                .chain(file.strip_suffix(".ts").into_iter().flat_map(|stem| {
+                    [root, module_root].map(|dir| dir.join(format!("{stem}.ets")))
+                }))
+                .find(|path| path.is_file())?
+                .canonicalize()
+                .ok()?;
         Some((path.strip_prefix(root).ok()?.into(), row, col.max(1)))
     })
 }
@@ -187,16 +186,20 @@ impl<'a> Parser<'a> {
                 "SKIP" | "SKIPPED" => TestStatus::Skipped,
                 _ => return None,
             };
-            let (name, time) = title.trim().rsplit_once(" (").unwrap_or((title.trim(), ""));
+            // Parenthesized data and test names do not denote durations.
+            let (name, time) = title
+                .trim()
+                .rsplit_once(" (")
+                .and_then(|(label, tail)| {
+                    Some((label, tail.strip_suffix("ms)")?.trim().parse::<u64>().ok()?))
+                })
+                .map_or((title.trim(), None), |(name, duration)| {
+                    (name, Some(duration))
+                });
             let (suite, test) = name.split_once('#').or_else(|| name.rsplit_once('.'))?;
             self.suite = suite.into();
             self.test = test.into();
-            self.duration = time
-                .trim_end_matches(')')
-                .trim_end_matches("ms")
-                .trim()
-                .parse()
-                .ok();
+            self.duration = time;
             if status == TestStatus::Running {
                 self.start = Some(Instant::now());
                 return self.item(status);

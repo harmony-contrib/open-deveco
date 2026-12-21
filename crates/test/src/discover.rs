@@ -1,10 +1,11 @@
-use crate::{failure, invalid};
+use crate::{failure, invalid, selection};
 use open_deveco_core::{CoreResult, ProjectInfo, TestCase, TestKind, TestSuite};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
-use tree_sitter::{Node, Parser};
+use tree_sitter::Parser;
+mod ast;
 
 fn sources(dir: &Path, files: &mut Vec<PathBuf>) -> CoreResult<()> {
     let mut stack = vec![dir.to_owned()];
@@ -12,9 +13,20 @@ fn sources(dir: &Path, files: &mut Vec<PathBuf>) -> CoreResult<()> {
         for entry in fs::read_dir(folder).map_err(failure)? {
             let entry = entry.map_err(failure)?;
             let ty = entry.file_type().map_err(failure)?;
-            if ty.is_dir() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if ty.is_dir()
+                && !matches!(
+                    &*name,
+                    "node_modules" | "oh_modules" | "build" | ".hvigor" | ".test"
+                )
+            {
                 stack.push(entry.path())
-            } else if ty.is_file() && entry.file_name().to_string_lossy().ends_with(".test.ets") {
+            } else if ty.is_file()
+                && name.rsplit_once('.').is_some_and(|(stem, ext)| {
+                    matches!(ext, "ets" | "ts" | "js") && !stem.ends_with(".d")
+                })
+            {
                 files.push(entry.path());
             }
         }
@@ -23,27 +35,74 @@ fn sources(dir: &Path, files: &mut Vec<PathBuf>) -> CoreResult<()> {
     Ok(())
 }
 
-fn call<'a>(node: Node<'_>, src: &'a [u8]) -> Option<(&'a str, String)> {
-    if node.kind() != "call_expression" {
-        return None;
+fn parse(
+    parser: &mut Parser,
+    file: &Path,
+    module: &str,
+    kind: TestKind,
+    text: &str,
+    suites: &mut Vec<TestSuite>,
+) -> CoreResult<()> {
+    let conventional = file
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.ends_with(".test") || s.ends_with(".spec"));
+    if !conventional && !text.contains("hypium") {
+        return Ok(());
     }
-    let name = node.child_by_field_name("function")?.utf8_text(src).ok()?;
-    if !matches!(name, "it" | "describe") {
-        return None;
+    let tree = parser
+        .parse(text, None)
+        .ok_or_else(|| invalid("Cannot parse test source"))?;
+    let bindings = ast::Bindings::read(tree.root_node(), text, conventional);
+    if !conventional && !bindings.imported {
+        return Ok(());
     }
-    let args = node.child_by_field_name("arguments")?;
-    let first = args
-        .named_children(&mut args.walk())
-        .find(|n| n.kind() != "comment")?;
-    let literal = first.utf8_text(src).ok()?;
-    let value = match first.kind() {
-        "string" => json5::from_str::<String>(literal).ok()?,
-        "template_string" if !literal.contains("${") => {
-            literal.strip_prefix('`')?.strip_suffix('`')?.to_owned()
+    let mut stack = vec![(tree.root_node(), None::<usize>)];
+    while let Some((node, owner)) = stack.pop() {
+        let Some(call) = bindings.call(node) else {
+            stack.extend(ast::children(node).rev().map(|child| (child, owner)));
+            continue;
+        };
+        if call.title.is_empty() || call.args.len() < 2 {
+            continue;
         }
-        _ => return None,
-    };
-    (!value.trim().is_empty()).then_some((name, value))
+        let line = node.start_position().row as u32 + 1;
+        let parent = owner.map(|i| &suites[i]);
+        let skipped = call.name.starts_with('x') || parent.is_some_and(|s| s.skipped);
+        if matches!(call.name, "describe" | "xdescribe") {
+            let mut parents = vec![];
+            if let Some(parent) = parent {
+                parents.clone_from(&parent.parents);
+                parents.push(parent.name.clone());
+            }
+            let next = suites.len();
+            suites.push(TestSuite {
+                module: module.into(),
+                kind,
+                file: file.into(),
+                name: call.title,
+                line,
+                parents,
+                skipped,
+                cases: vec![],
+            });
+            // Don't attribute tests embedded in other arguments, names or
+            // arbitrary spec bodies to this describe.
+            stack.push((call.args[1], Some(next)));
+        } else if let Some(owner) = owner {
+            let mut case = TestCase {
+                name: call.title,
+                line,
+                skipped,
+                ..Default::default()
+            };
+            if call.args.len() >= 3 {
+                bindings.tags(call.args[1], &mut case);
+            }
+            suites[owner].cases.push(case);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn discover(project: &ProjectInfo) -> CoreResult<Vec<TestSuite>> {
@@ -69,34 +128,15 @@ pub(crate) fn discover(project: &ProjectInfo) -> CoreResult<Vec<TestSuite>> {
             let mut files = vec![];
             sources(&dir, &mut files)?;
             for file in files {
-                let src = fs::read(&file).map_err(failure)?;
-                let tree = parser
-                    .parse(&src, None)
-                    .ok_or_else(|| invalid("Cannot parse test source"))?;
-                let mut stack = vec![(tree.root_node(), None::<usize>)];
-                while let Some((node, mut owner)) = stack.pop() {
-                    let line = node.start_position().row as u32 + 1;
-                    if let Some((name, title)) = call(node, &src) {
-                        if name == "describe" {
-                            owner = Some(suites.len());
-                            suites.push(TestSuite {
-                                module: module.name.clone(),
-                                kind,
-                                file: file.strip_prefix(&root).map_err(failure)?.into(),
-                                name: title,
-                                line,
-                                cases: vec![],
-                            });
-                        } else if let Some(i) = owner {
-                            suites[i].cases.push(TestCase { name: title, line });
-                        }
-                    }
-                    for idx in (0..node.named_child_count()).rev() {
-                        if let Some(child) = node.named_child(idx as _) {
-                            stack.push((child, owner));
-                        }
-                    }
-                }
+                let src = fs::read_to_string(&file).map_err(failure)?;
+                parse(
+                    &mut parser,
+                    file.strip_prefix(&root).map_err(failure)?,
+                    &module.name,
+                    kind,
+                    &src,
+                    &mut suites,
+                )?;
             }
         }
     }

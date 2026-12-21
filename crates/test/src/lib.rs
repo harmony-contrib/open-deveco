@@ -1,6 +1,7 @@
 //! Hypium test discovery and execution, independent of the desktop and plugin runners.
 mod coverage;
 mod debug;
+mod deploy;
 mod discover;
 mod export;
 mod generate;
@@ -8,11 +9,15 @@ mod instrument;
 mod output;
 mod process;
 mod reports;
+mod selection;
+use selection::plan;
+#[cfg(test)]
+use selection::scope;
 #[cfg(test)]
 mod tests;
 
 use open_deveco_core::{
-    BuildService, CoreError, CoreResult, DeviceService, ModuleInfo, ProjectInfo, TestEvent, TestId,
+    BuildService, CoreError, CoreResult, DeviceService, ModuleInfo, ProjectInfo, TestEvent,
     TestKind, TestResult, TestRunReport, TestRunRequest, TestService, TestStatus, TestSuite,
 };
 use std::{
@@ -62,107 +67,15 @@ fn identifier(value: &str) -> CoreResult<&str> {
     }
 }
 
-fn scope(id: &TestId) -> CoreResult<String> {
-    for text in std::iter::once(&id.suite).chain(id.case.iter()) {
-        if text.trim().is_empty() || text.contains(['#', ',']) || text.chars().any(char::is_control)
-        {
-            return Err(invalid("Invalid Hypium scope"));
-        }
-        if (id.kind == TestKind::OhosInstrumentTest || cfg!(windows))
-            && !text
-                .chars()
-                .all(|c| c.is_alphanumeric() || "._- ".contains(c))
-        {
-            return Err(invalid("Unsupported character in test filter"));
-        }
-    }
-    Ok(match &id.case {
-        Some(case) => format!("{}#{case}", id.suite),
-        None => id.suite.clone(),
-    })
-}
-
 struct Plan<'a> {
     module: &'a ModuleInfo,
     kind: TestKind,
     filter: Option<String>,
-}
-
-fn plan<'a>(req: &'a TestRunRequest, suites: &[TestSuite]) -> CoreResult<Vec<Plan<'a>>> {
-    identifier(&req.product)?;
-    if req.debug.is_some() && (req.targets.len() != 1 || req.coverage) {
-        return Err(invalid("Select one suite or case to debug"));
-    }
-    let mut plans = vec![];
-    let mut seen = BTreeSet::new();
-    for suite in suites {
-        // Toolbar coverage has always run local tests. Installing a test HAP
-        // requires a deliberate device group, suite, or case selection.
-        if req.coverage
-            && req.group.is_none()
-            && req.targets.is_empty()
-            && suite.kind != TestKind::LocalTest
-        {
-            continue;
-        }
-        if req
-            .group
-            .as_ref()
-            .is_some_and(|(module, kind)| *module != suite.module || *kind != suite.kind)
-        {
-            continue;
-        }
-        let module = req
-            .project
-            .modules
-            .iter()
-            .find(|m| m.name == suite.module)
-            .ok_or_else(|| invalid("Unknown test module"))?;
-        identifier(&module.name)?;
-        if req.targets.is_empty() {
-            if seen.insert((&suite.module, suite.kind, None)) {
-                plans.push(Plan {
-                    module,
-                    kind: suite.kind,
-                    filter: None,
-                });
-            }
-        } else {
-            for target in &req.targets {
-                if target.module != suite.module
-                    || target.kind != suite.kind
-                    || target.suite != suite.name
-                {
-                    continue;
-                }
-                if target
-                    .case
-                    .as_ref()
-                    .is_some_and(|name| !suite.cases.iter().any(|case| case.name == *name))
-                {
-                    continue;
-                }
-                let filter = Some(scope(target)?);
-                if seen.insert((&suite.module, suite.kind, filter.clone())) {
-                    plans.push(Plan {
-                        module,
-                        kind: suite.kind,
-                        filter,
-                    });
-                }
-            }
-        }
-    }
-    if plans.is_empty()
-        || (!req.targets.is_empty()
-            && plans.len() != req.targets.iter().collect::<BTreeSet<_>>().len())
-    {
-        return Err(invalid("Test not found. Refresh the test tree"));
-    }
-    Ok(plans)
+    selection: selection::Selection<'a>,
 }
 
 struct Run<'a> {
+    device: &'a dyn DeviceService,
     req: &'a TestRunRequest,
     cancel: &'a AtomicBool,
     emit: &'a mut dyn FnMut(TestEvent),
@@ -184,6 +97,14 @@ impl Run<'_> {
 
     fn publish(&mut self, mut item: TestResult) {
         if let Some(old) = self.report.results.iter_mut().find(|r| r.id == item.id) {
+            // Repeated stress runs share a Hypium ID. A later successful
+            // iteration must never mask a previous assertion failure.
+            if self.req.options.stress.is_some_and(|n| n > 1)
+                && old.status == TestStatus::Failed
+                && item.status != TestStatus::Failed
+            {
+                return;
+            }
             // The final source-mapped Hvigor report omits the per-case duration.
             if item.status == old.status {
                 item.duration_ms = item.duration_ms.or(old.duration_ms);
@@ -209,12 +130,24 @@ impl Run<'_> {
         let mut log = reports::LocalLog::default();
         let mut found = BTreeSet::new();
         let mut running = BTreeSet::new();
-        let mut accept = |run: &mut Self, item: TestResult| {
+        let mut selection_mismatch = false;
+        let mut accept = |run: &mut Self, mut item: TestResult| {
+            if !plan.selection.correlate(&mut item) {
+                selection_mismatch |= item.status != TestStatus::Skipped;
+                return;
+            }
             if item.status == TestStatus::Running {
                 running.insert(item.id.clone());
             } else {
                 running.remove(&item.id);
                 found.insert(item.id.clone());
+            }
+            if item.status == TestStatus::Failed
+                && item.id.kind == TestKind::OhosInstrumentTest
+                && run.req.options.capture_failures
+                && !run.cancel.load(Ordering::Acquire)
+            {
+                instrument::evidence(run, &item.id);
             }
             run.publish(item);
         };
@@ -286,15 +219,11 @@ impl Run<'_> {
         if !running.is_empty() {
             return Err(failure("Test runner exited with unfinished tests"));
         }
+        if selection_mismatch {
+            return Err(failure("Test runner did not honor the requested selection"));
+        }
         if found.is_empty() {
             return Err(failure("No completed Hypium tests in the current run"));
-        }
-        if let Some(filter) = &plan.filter
-            && found
-                .iter()
-                .any(|id| &id.suite != filter && scope(id).as_ref() != Ok(filter))
-        {
-            return Err(failure("Test runner did not honor the requested selection"));
         }
         Ok(())
     }
@@ -361,19 +290,11 @@ impl Instrument {
             &self.module,
             "-s",
             "unittest",
-            "OpenHarmonyTestRunner",
+            &plan.selection.runner,
         ]
         .map(String::from)
         .to_vec();
-        if let Some(filter) = &plan.filter {
-            let filter = if filter.contains(' ') {
-                format!("'{filter}'")
-            } else {
-                filter.clone()
-            };
-            args.extend(["-s".into(), "class".into(), filter]);
-        }
-        args.extend(["-w".into(), "300000".into()]);
+        plan.selection.append(&mut args);
         args
     }
 }
@@ -397,65 +318,7 @@ impl HypiumRunner {
             .to_owned();
         let root = req.project.root.canonicalize().map_err(failure)?;
         let dir = plan.module.root.join("build").join(&req.product);
-        let mut args = build_args(req, plan)?;
-        args.extend(["assembleHap".into(), "--no-incremental".into()]);
-        if req.coverage {
-            args.extend([
-                "-p".into(),
-                "ohos-test-coverage=true".into(),
-                "-p".into(),
-                "coverage=true".into(),
-            ]);
-            if let Some(path) = instrument::Filter::read(&root, plan.module)?.path {
-                args.extend([
-                    "-p".into(),
-                    format!("coverage-path-filter={}", path.display()),
-                ]);
-            }
-        }
-        let started = SystemTime::now();
-        let mut local_sign = false;
-        let status = process::run(req, &process::hvigor(req), &args, run.cancel, |line| {
-            // Hvigor cannot decode the host vault's credential references. Only
-            // delegate this specific signing error after packaging succeeded.
-            const PASSWORD_LENGTH: &str = concat!(
-                "Error Message: The length of the storePassword or keyPassword ",
-                "field in the signature configuration is less than 32."
-            );
-            local_sign |= line.starts_with(PASSWORD_LENGTH);
-            run.log(line);
-        })?;
-        if !status.success() && !local_sign {
-            return Err(failure(format!("Failed to build ohosTest: {status}")));
-        }
-        let output = dir.join("outputs/ohosTest");
-        let mut packages = vec![];
-        for entry in fs::read_dir(&output).map_err(failure)? {
-            let path = entry.map_err(failure)?.path();
-            if path.extension().is_some_and(|e| e == "hap") && fresh(&path, &root, started) {
-                packages.push(path);
-            }
-        }
-        let signed: Vec<_> = packages
-            .iter()
-            .filter(|p| p.to_string_lossy().ends_with("-signed.hap"))
-            .collect();
-        if run.cancel.load(Ordering::Acquire) {
-            return Err(failure("Test cancelled"));
-        }
-        let package = match signed.as_slice() {
-            [path] if status.success() => (*path).clone(),
-            [] if packages.len() == 1
-                && packages[0].to_string_lossy().ends_with("-unsigned.hap") =>
-            {
-                let artifact = self.build.sign_hap(&root, &req.product, &packages[0])?;
-                if !artifact.signed {
-                    return Err(failure("Unsigned ohosTest HAP"));
-                }
-                artifact.output_path
-            }
-            _ => return Err(failure("Expected a freshly packaged ohosTest HAP")),
-        };
+        let (packages, started) = deploy::packages(self, run, plan.module)?;
         let metadata = dir.join("intermediates/package/ohosTest/module.json");
         let source = if fresh(&metadata, &root, started) {
             metadata
@@ -482,7 +345,8 @@ impl HypiumRunner {
             return Err(failure("Test cancelled"));
         }
         self.device.configure_toolchain(&req.toolchain);
-        self.device.install_package(&device, &package)?;
+        self.device
+            .install_packages(&device, &packages, true, &[])?;
         Ok(Instrument {
             build_started: started,
             device,
@@ -493,6 +357,22 @@ impl HypiumRunner {
 }
 
 impl TestService for HypiumRunner {
+    fn create_ui_test(
+        &self,
+        project: &ProjectInfo,
+        source: &Path,
+        line: u32,
+    ) -> CoreResult<std::path::PathBuf> {
+        generate::create_ui(project, source, line)
+    }
+    fn export_coverage(
+        &self,
+        project: &ProjectInfo,
+        files: &[open_deveco_core::FileCoverage],
+        format: open_deveco_core::CoverageReportFormat,
+    ) -> CoreResult<std::path::PathBuf> {
+        export::coverage(project, files, format)
+    }
     fn create_test(
         &self,
         project: &ProjectInfo,
@@ -526,6 +406,7 @@ impl TestService for HypiumRunner {
     ) -> CoreResult<TestRunReport> {
         let suites = self.discover(&req.project)?;
         let mut run = Run {
+            device: self.device.as_ref(),
             req,
             cancel,
             emit,
@@ -535,6 +416,12 @@ impl TestService for HypiumRunner {
         for plan in plan(req, &suites)? {
             if cancel.load(Ordering::Acquire) {
                 break;
+            }
+            for item in plan.selection.skipped() {
+                run.publish(item);
+            }
+            if plan.selection.skipped_only() {
+                continue;
             }
             let result = match plan.kind {
                 TestKind::LocalTest => run.local(&plan, self),

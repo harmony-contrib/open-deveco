@@ -172,9 +172,17 @@ pub(super) fn stream(
         terminate(&mut child);
         return Err(e);
     }
+    let timeout = if args.windows(3).any(|a| a == ["shell", "aa", "test"]) {
+        req.options
+            .timeout_ms
+            .map(|ms| Duration::from_millis(ms.saturating_add(30_000)))
+    } else {
+        None
+    }
+    .unwrap_or(Duration::from_secs(600));
     let mut closed = false;
     loop {
-        if cancel.load(Ordering::Acquire) || start.elapsed() > Duration::from_secs(600) {
+        if cancel.load(Ordering::Acquire) || start.elapsed() > timeout {
             terminate(&mut child);
             return Err(failure(if cancel.load(Ordering::Acquire) {
                 "Test cancelled"

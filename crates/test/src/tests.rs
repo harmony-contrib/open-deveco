@@ -34,6 +34,39 @@ impl DeviceService for Host {
     fn remove_port_forward(&self, id: &str, local: &str, remote: &str) -> CoreResult<()> {
         self.port_forward(id, local, remote)
     }
+    fn take_screenshot(&self, id: &str) -> CoreResult<open_deveco_core::DeviceScreen> {
+        assert_eq!(id, "usb1");
+        Ok(open_deveco_core::DeviceScreen {
+            width: 1,
+            height: 1,
+            png: vec![1, 2, 3],
+        })
+    }
+    fn dump_ui_layout(&self, id: &str) -> CoreResult<Vec<open_deveco_core::UiInspectorNode>> {
+        assert_eq!(id, "usb1");
+        Ok(vec![open_deveco_core::UiInspectorNode {
+            text: "Hello".into(),
+            ..Default::default()
+        }])
+    }
+    fn install_packages(
+        &self,
+        id: &str,
+        packages: &[std::path::PathBuf],
+        replace: bool,
+        flags: &[String],
+    ) -> CoreResult<()> {
+        assert!(replace && flags.is_empty());
+        if packages.len() == 1 {
+            return self.install_package(id, &packages[0]);
+        }
+        assert!(packages[0].ends_with("default/entry-signed.hap"));
+        for p in &packages[1..packages.len() - 1] {
+            assert!(p.ends_with("default/shared-signed.hsp"));
+            fs::write(p.with_extension("installed"), "ok").map_err(failure)?;
+        }
+        self.install_package(id, packages.last().unwrap())
+    }
     fn install_package(&self, id: &str, path: &Path) -> CoreResult<()> {
         assert_eq!(id, "usb1");
         assert!(path.ends_with("ohosTest/ui-signed.hap"));
@@ -122,6 +155,7 @@ describe(
     (
         dir,
         TestRunRequest {
+            options: Default::default(),
             project,
             device_id: Some("usb1".into()),
             product: "demo".into(),
@@ -147,6 +181,7 @@ fn local_tests_skip_instrument_and_other_product_targets() {
         module: &req.project.modules[0],
         kind: TestKind::LocalTest,
         filter: None,
+        selection: Default::default(),
     };
     let args = build_args(&req, &local).unwrap();
     assert!(args.iter().any(|arg| arg == "module=entry@lite"));
@@ -341,7 +376,10 @@ fn instrument_installs_the_selected_target_and_routes_exact_scope() {
         &req.project.root,
         "wrapper",
         r#"
-case "$*" in *"module=entry@ohosTest"*"assembleHap"*) ;; *) exit 1;; esac
+case "$*" in
+  *"module=entry@default"*"assembleHap"*) d=features/app/build/demo/outputs/default; mkdir -p "$d"; echo main > "$d/entry-signed.hap"; exit 0;;
+  *"module=shared@default"*"assembleHsp"*"coverage=true"*) d=shared/build/demo/outputs/default; mkdir -p "$d"; echo shared > "$d/shared-signed.hsp"; exit 0;;
+  *"module=entry@ohosTest"*"assembleHap"*) ;; *) exit 1;; esac
 d=features/app/build/demo/outputs/ohosTest
 mkdir -p "$d"
 echo test > "$d/ui-signed.hap""#,
@@ -580,7 +618,10 @@ fn coverage_fixture() -> (tempfile::TempDir, HypiumRunner, TestRunRequest) {
         &req.project.root,
         "wrapper",
         r#"
-case "$*" in *"module=entry@ohosTest"*"assembleHap"*"ohos-test-coverage=true"*) ;; *) exit 1;; esac
+case "$*" in
+  *"module=entry@default"*"assembleHap"*) d=features/app/build/demo/outputs/default; mkdir -p "$d"; echo main > "$d/entry-signed.hap"; exit 0;;
+  *"module=shared@default"*"assembleHsp"*"coverage=true"*) d=shared/build/demo/outputs/default; mkdir -p "$d"; echo shared > "$d/shared-signed.hsp"; exit 0;;
+  *"module=entry@ohosTest"*"assembleHap"*"ohos-test-coverage=true"*) ;; *) exit 1;; esac
 d=features/app/build/demo/outputs/ohosTest
 mkdir -p "$d"
 echo test > "$d/ui-signed.hap""#,
@@ -709,4 +750,406 @@ echo "[PASS] Math#adds (2 ms)"
         .unwrap();
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_eq!(attached, 1);
+}
+
+#[test]
+fn imported_hypium_aliases_and_const_masks_keep_hierarchy_and_ignore_lookalikes() {
+    let (_dir, req) = fixture();
+    let path = req.project.modules[0].root.join("src/test");
+    fs::write(path.join("Sample.ts"),r#"
+        import { describe as suite, it as check, xdescribe, xit, TestType as Type, Size, Level } from '@ohos/hypium';
+        const title='checkout';
+        const labels=Type.FUNCTION | Size.SMALLTEST | Level.LEVEL0;
+        suite(title,()=>{
+            check('ok', labels, ()=>{check("not registered",0,()=>{});});
+            suite("nested",()=>{
+                xit.reason("later")("ignored",Type.SECURITY|Level.LEVEL4,()=>{});
+            });
+            xdescribe("hidden",()=>{
+                suite("inner",()=>{check("under skip",0x02020002,()=>{});});
+            });
+            sample.check('member',0,()=>{});
+            function local(check: Function) { check("shadowed",0,()=>{}); }
+            suite(dynamic(),()=>{check("wrong parent",0,()=>{});});
+        });
+    "#).unwrap();
+    fs::write(
+        path.join("Foo.spec.ts"),
+        r#"
+        import {describe,it} from "unrelated";
+        describe("wrong",()=>it("wrong",0,()=>{}));
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        path.join("More.spec.js"),
+        r#"
+        import * as h from "@ohos/hypium";
+        h.describe("namespaced",()=>h.it("ok", h.TestType.POWER, ()=>{}));
+    "#,
+    )
+    .unwrap();
+    let suites = discover::discover(&req.project).unwrap();
+    let cases = |name: &str| suites.iter().find(|s| s.qualified_name() == name).unwrap();
+    assert_eq!(suites.len(), 7, "{suites:?}");
+    let direct = cases("checkout");
+    assert_eq!(direct.cases.len(), 1);
+    let ok = &direct.cases[0];
+    assert_eq!(ok.test_type.as_deref(), Some("function"));
+    assert_eq!(ok.size.as_deref(), Some("small"));
+    assert_eq!(ok.level.as_deref(), Some("0"));
+    assert!(!ok.skipped);
+    let nested = cases("checkout.nested");
+    assert_eq!(nested.parents, ["checkout"]);
+    assert_eq!(nested.id(None).suite, "checkout.nested");
+    assert!(nested.cases[0].skipped);
+    assert_eq!(nested.cases[0].test_type.as_deref(), Some("security"));
+    assert_eq!(nested.cases[0].level.as_deref(), Some("4"));
+    let inner = cases("checkout.hidden.inner");
+    assert!(inner.skipped && inner.cases[0].skipped);
+    assert_eq!(inner.cases[0].test_type.as_deref(), Some("performance"));
+    assert_eq!(inner.cases[0].size.as_deref(), Some("medium"));
+    assert_eq!(inner.cases[0].level.as_deref(), Some("1"));
+    assert_eq!(
+        cases("namespaced").cases[0].test_type.as_deref(),
+        Some("power")
+    );
+}
+
+#[test]
+fn selected_skipped_cases_publish_source_locations_without_installing_or_spawning() {
+    let (_dir, mut req) = fixture();
+    let path = req.project.modules[0]
+        .root
+        .join("src/ohosTest/ets/test/Skip.test.ets");
+    fs::write(path, r#"xdescribe('skip',()=>{xit('wait',0,()=>{});});"#).unwrap();
+    let runner = HypiumRunner::new(Arc::new(Host), Arc::new(Host), Arc::new(Host));
+    let suites = runner.discover(&req.project).unwrap();
+    let skipped = suites.iter().find(|s| s.name == "skip").unwrap();
+    req.targets = vec![skipped.id(None), skipped.id(Some(&skipped.cases[0]))];
+    req.device_id = None;
+    let report = runner
+        .run(&req, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.results.len(), 1);
+    assert_eq!(report.results[0].status, TestStatus::Skipped);
+    assert_eq!(
+        report.results[0].location,
+        Some((skipped.file.clone(), 1, 1))
+    );
+}
+
+#[test]
+fn instrument_options_quote_punctuation_and_reject_broader_or_unsafe_filters() {
+    let (_dir, mut req) = fixture();
+    let root = req.project.modules[0].root.join("src/ohosTest");
+    let manifest = root.join("module.json5");
+    fs::write(
+        &manifest,
+        "{module:{testRunner:{name:'CustomRunner',srcPath:'test.ets'}}}",
+    )
+    .unwrap();
+    fs::write(
+        root.join("ets/test/Tags.test.ets"),
+        r#"
+        describe("HTTP: path",()=>{
+            it("read/write (user's)",TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0,()=>{});
+            it("skip",TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL1,()=>{});
+        });
+    "#,
+    )
+    .unwrap();
+    let suites = discover::discover(&req.project).unwrap();
+    req.options.test_type = Some("function".into());
+    req.options.size = Some("small".into());
+    req.options.level = Some("0".into());
+    req.options.random = true;
+    req.options.stress = Some(3);
+    req.options.timeout_ms = Some(7100);
+    req.options.capture_failures = true;
+    let plans = plan(&req, &suites).unwrap();
+    assert_eq!(plans.len(), 1);
+    let app = Instrument {
+        build_started: SystemTime::UNIX_EPOCH,
+        device: "usb1".into(),
+        bundle: "org.demo".into(),
+        module: "entry_test".into(),
+    };
+    assert_eq!(
+        app.args(&plans[0]),
+        [
+            "-t",
+            "usb1",
+            "shell",
+            "aa",
+            "test",
+            "-b",
+            "org.demo",
+            "-m",
+            "entry_test",
+            "-s",
+            "unittest",
+            "CustomRunner",
+            "-s",
+            "class",
+            r#"'HTTP: path#read/write (user'"'"'s)'"#,
+            "-s",
+            "testType",
+            "function",
+            "-s",
+            "size",
+            "small",
+            "-s",
+            "level",
+            "0",
+            "-s",
+            "stress",
+            "3",
+            "-s",
+            "random",
+            "true",
+            "-s",
+            "timeout",
+            "7100",
+            "-s",
+            "snapshotWhenFail",
+            "true",
+            "-w",
+            "7100",
+        ]
+    );
+    req.options.stress = Some(0);
+    assert!(plan(&req, &suites).is_err());
+    req.options.stress = None;
+    req.options.level = Some("0 -s random true".into());
+    assert!(plan(&req, &suites).is_err());
+    req.options.level = None;
+    fs::write(&manifest, "{module:{testRunner:'ignored; bad'}}").unwrap();
+    assert!(plan(&req, &suites).is_err());
+    let mut id = suites[0].id(None);
+    for name in [
+        "bad,other",
+        "x#case",
+        "a\nb",
+        "&b",
+        "$(other)",
+        "bad\\name",
+        "bad\"name",
+    ] {
+        id.case = Some(name.into());
+        assert!(scope(&id).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn prefix_matching_keeps_explicit_siblings_and_parenthesized_titles_distinct() {
+    let (_dir, mut req) = fixture();
+    let file = req.project.modules[0].root.join("src/test/Params.test.ts");
+    fs::write(
+        &file,
+        r#"describe('outer',()=>{describe("inner",()=>{
+        it("row", 0, ()=>{});
+        it("row_1", 0, ()=>{});
+        it("value (kg)", 0, ()=>{});
+    });});"#,
+    )
+    .unwrap();
+    let tests = discover::discover(&req.project).unwrap();
+    let inner = tests.iter().find(|s| s.name == "inner").unwrap();
+    let mut id = inner.id(Some(&inner.cases[0]));
+    id.case = Some("row_3".into());
+    req.targets = vec![id];
+    let plans = plan(&req, &tests).unwrap();
+    let plan = &plans[0];
+    assert_eq!(plan.filter.as_deref(), Some("outer#,outer.inner#row"));
+    let mut parser = output::Parser::new(&req.project.root, "entry", TestKind::LocalTest);
+    for (label, expected) in [
+        ("inner#row_1", false),
+        ("inner#row_10", true),
+        ("inner#row_", false),
+        ("outer.inner#row[0]", true),
+        ("inner#row(3)", true),
+        ("inner#row_2_other", false),
+        ("other#row", false),
+    ] {
+        let mut result = parser.line(&format!("[PASS] {label} (4 ms)")).unwrap();
+        assert_eq!(plan.selection.correlate(&mut result), expected, "{label}");
+        if expected {
+            assert_eq!(result.id.suite, "outer.inner");
+            assert_eq!(result.location, Some((inner.file.clone(), 2, 1)));
+            assert_eq!(result.duration_ms, Some(4));
+        }
+    }
+    let result = parser.line("[PASS] inner#value (kg)").unwrap();
+    assert_eq!(result.id.case.as_deref(), Some("value (kg)"));
+    assert!(result.duration_ms.is_none());
+    parser.module_root = &req.project.modules[0].root;
+    let result=parser.junit("<testsuite name='outer.inner'><testcase name='row' file='src/test/Params.test.ts' line='2'/></testsuite>").unwrap();
+    assert_eq!(result[0].location, Some((inner.file.clone(), 2, 1)));
+}
+
+#[cfg(unix)]
+#[test]
+fn filtered_local_nested_rows_are_checked_against_actual_reports() {
+    let (_dir, mut req) = fixture();
+    fs::write(
+        req.project.modules[0].root.join("src/test/Local.spec.ets"),
+        r#"
+        describe("basket",()=>{describe("items",()=>{
+            it("price",Level.LEVEL1,()=>{});
+            it("status",Level.LEVEL2,()=>{});
+        });});
+    "#,
+    )
+    .unwrap();
+    req.options.level = Some("1".into());
+    req.group = Some(("entry".into(), TestKind::LocalTest));
+    req.toolchain.hvigorw_path = Some(script(
+        &req.project.root,
+        "local-filter",
+        r#"
+case "$*" in *"scope=basket#,basket.items#price"*) ;; *) exit 1;; esac
+echo "[PASS] items#price_0 (7 ms)"
+echo "[FAIL] items#price_1 (4 ms)"
+"#,
+    ));
+    let runner = HypiumRunner::new(Arc::new(Host), Arc::new(Host), Arc::new(Host));
+    let report = runner
+        .run(&req, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.results.len(), 2);
+    assert_eq!(report.results[0].id.suite, "basket.items");
+    assert_eq!(report.results[1].id.case.as_deref(), Some("price_1"));
+    assert_eq!(report.results[1].status, TestStatus::Failed);
+    req.targets = vec![report.results[1].id.clone()];
+    req.toolchain.hvigorw_path = Some(script(
+        &req.project.root,
+        "wrong-filter",
+        "echo '[PASS] items#status'",
+    ));
+    let report = runner
+        .run(&req, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert!(report.results.is_empty());
+    assert!(report.errors.iter().any(|e| e.contains("did not honor")));
+}
+
+#[test]
+fn stress_attempts_cannot_replace_a_failure_with_a_later_pass() {
+    let (_dir, mut req) = fixture();
+    req.options.stress = Some(2);
+    let mut run = Run {
+        device: &Host,
+        req: &req,
+        cancel: &AtomicBool::new(false),
+        emit: &mut |_| {},
+        report: TestRunReport::default(),
+    };
+    let mut parser = output::Parser::new(&req.project.root, "entry", TestKind::OhosInstrumentTest);
+    for line in [
+        "[RUN] UI#adds",
+        "[FAIL] UI#adds (8 ms)",
+        "[RUN] UI#adds",
+        "[PASS] UI#adds (2 ms)",
+    ] {
+        run.publish(parser.line(line).unwrap());
+    }
+    assert_eq!(run.report.results.len(), 1);
+    assert_eq!(run.report.results[0].status, TestStatus::Failed);
+    assert_eq!(run.report.results[0].duration_ms, Some(8));
+}
+
+#[cfg(unix)]
+#[test]
+fn target_and_shared_dependencies_are_fresh_before_test_install() {
+    let (_dir, runner, mut req) = coverage_fixture();
+    let root = &req.project.root;
+    let shared = root.join("shared");
+    fs::create_dir(&shared).unwrap();
+    let entry = &req.project.modules[0];
+    fs::write(
+        entry.root.join("oh-package.json5"),
+        "{dependencies:{common:'file:../../shared'}}",
+    )
+    .unwrap();
+    fs::write(
+        shared.join("oh-package.json5"),
+        "{dependencies:{cycle:'file:../features/app'}}",
+    )
+    .unwrap();
+    let m = ModuleInfo {
+        name: "shared".into(),
+        kind: ModuleKind::Hsp,
+        root: shared.clone(),
+        ..entry.clone()
+    };
+    req.project.modules.push(m);
+    let report = runner.run(&req, &false.into(), &mut |_| {}).unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let marker = shared.join("build/demo/outputs/default/shared-signed.installed");
+    assert!(marker.is_file());
+    fs::remove_file(&marker).unwrap();
+    req.toolchain.hvigorw_path = Some(script(
+        root,
+        "stale",
+        r#"
+case "$*" in
+  *"module=entry@default"*) echo app >features/app/build/demo/outputs/default/entry-signed.hap;;
+  *"module=shared@default"*) exit 0;;
+  *) exit 42;;
+esac"#,
+    ));
+    let report = runner.run(&req, &false.into(), &mut |_| {}).unwrap();
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("freshly packaged shared")),
+        "{:?}",
+        report.errors
+    );
+    assert!(!marker.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn capture_is_opt_in_and_limited_to_the_failing_case() {
+    let (_dir, runner, mut req) = coverage_fixture();
+    req.coverage = false;
+    req.options.only_test_package = true;
+    req.toolchain.hvigorw_path = Some(script(
+        &req.project.root,
+        "no-coverage",
+        r#"
+case "$*" in
+  *coverage=true*) exit 1;;
+  *"module=entry@ohosTest"*"assembleHap"*) ;;
+  *) exit 1;;
+esac
+d=features/app/build/demo/outputs/ohosTest
+mkdir -p "$d"
+echo test > "$d/ui-signed.hap""#,
+    ));
+    req.toolchain.hdc_path = Some(script(
+        &req.project.root,
+        "failed",
+        r#"echo "[FAIL] UI#adds (8 ms)""#,
+    ));
+    for enabled in [false, true] {
+        req.options.capture_failures = enabled;
+        let report = runner.run(&req, &false.into(), &mut |_| {}).unwrap();
+        assert_eq!(
+            report.evidence.len(),
+            usize::from(enabled),
+            "{:?}",
+            report.errors
+        );
+        if let Some(e) = report.evidence.first() {
+            assert_eq!(e.cases, req.targets);
+            assert_eq!(e.screen.as_ref().unwrap().width, 1);
+            assert_eq!(e.layout[0].text, "Hello");
+        }
+    }
 }

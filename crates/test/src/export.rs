@@ -84,3 +84,6 @@ pub(super) fn write(
         .map_err(failure)?;
     Ok(f.keep().map_err(failure)?.1)
 }
+
+mod coverage;
+pub(super) use coverage::write as coverage;

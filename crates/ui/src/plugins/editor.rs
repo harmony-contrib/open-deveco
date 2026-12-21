@@ -701,11 +701,24 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
         items.extend(super::annotations::menu(pos));
 
         if let Some(file) = editor.index().and_then(store::plugin_file)
-            && file.path.ends_with(".ets")
+            && (file.path.ends_with(".ets") || file.path.ends_with(".ts"))
             && !file.path.ends_with(".test.ets")
+            && !file.path.ends_with(".test.ts")
+            && store::testing::is_test_source(&file.full_path)
         {
             use open_deveco_core::TestKind::*;
             let line = pos.line.saturating_add(1);
+            let source = file.full_path.clone();
+            items.push(FloatingMenuItem::action(
+                None,
+                nsh_core::t!("testing.create_ui"),
+                None,
+                store::build_busy() || store::debug_active(),
+                move || {
+                    editor.focused();
+                    store::testing::create_ui(source.clone(), line)
+                },
+            ));
             for (key, kind, mock) in [
                 ("testing.create_local", LocalTest, false),
                 ("testing.create_instrument", OhosInstrumentTest, false),

@@ -116,6 +116,7 @@ impl Workspace {
         self.active(cancel)?;
         if tool == "run_tests" {
             let request = TestRunRequest {
+                options: Default::default(),
                 project: self.project.clone(),
                 product: config.product_name.clone(),
                 toolchain,

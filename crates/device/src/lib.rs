@@ -19,6 +19,7 @@ mod quality;
 mod rawheap;
 mod screen;
 pub mod terminal;
+mod ui_record;
 
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
@@ -40,6 +41,7 @@ pub struct DeviceManager {
     hilog: HiLogStream,
     launches: launch::Launches,
     emulators: emulator::Manager,
+    recordings: ui_record::Recordings,
 }
 
 impl DeviceManager {
@@ -49,6 +51,7 @@ impl DeviceManager {
             hilog: HiLogStream::new(),
             launches: launch::Launches::default(),
             emulators: emulator::Manager::default(),
+            recordings: ui_record::Recordings::default(),
         }
     }
 
@@ -398,6 +401,35 @@ impl DeviceService for DeviceManager {
     }
     fn save_ui_snapshot(&self, path: &Path, snapshot: &UiInspectorSnapshot) -> CoreResult<()> {
         inspector::save(path, snapshot)
+    }
+
+    fn record_ui_test(
+        &self,
+        device_id: &str,
+        scope: &str,
+        stop: &std::sync::atomic::AtomicBool,
+        cancel: &std::sync::atomic::AtomicBool,
+        started: &mut dyn FnMut(),
+    ) -> CoreResult<(String, usize)> {
+        self.recordings.record(
+            &self.current_toolchain(),
+            device_id,
+            scope,
+            stop,
+            cancel,
+            started,
+        )
+    }
+
+    fn replay_ui_test(
+        &self,
+        device_id: &str,
+        scope: &str,
+        token: &str,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<()> {
+        self.recordings
+            .replay(&self.current_toolchain(), device_id, scope, token, cancel)
     }
 
     fn foreground_bundle(&self, id: &str) -> CoreResult<String> {

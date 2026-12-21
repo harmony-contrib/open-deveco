@@ -2107,6 +2107,30 @@ pub trait DeviceService: Send + Sync {
     fn stop_hilog(&self) -> CoreResult<()> {
         Ok(())
     }
+    /// Record one bounded session on a worker. Stop finalizes the current
+    /// gestures, cancellation discards them. The opaque token is valid only
+    /// for the latest recording in this window/project scope and on this device.
+    fn record_ui_test(
+        &self,
+        _device_id: &str,
+        _scope: &str,
+        _stop: &std::sync::atomic::AtomicBool,
+        _cancel: &std::sync::atomic::AtomicBool,
+        _started: &mut dyn FnMut(),
+    ) -> CoreResult<(String, usize)> {
+        Err(crate::CoreError::NotImplemented("uitest uiRecord"))
+    }
+    /// Replay the validated in-memory recording, never arbitrary command text.
+    fn replay_ui_test(
+        &self,
+        _device_id: &str,
+        _scope: &str,
+        _token: &str,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("uitest uiInput replay"))
+    }
+
     fn dump_ui_layout(&self, _device_id: &str) -> CoreResult<Vec<UiInspectorNode>> {
         Err(crate::CoreError::NotImplemented("uitest dumpLayout"))
     }
@@ -2804,6 +2828,23 @@ pub trait SdkService: Send + Sync {
 
 /// Blocking service. The host runs it on a worker and owns cancellation.
 pub trait TestService: Send + Sync {
+    fn create_ui_test(
+        &self,
+        _project: &ProjectInfo,
+        _source: &Path,
+        _line: u32,
+    ) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented("create UI test"))
+    }
+    fn export_coverage(
+        &self,
+        _project: &ProjectInfo,
+        _files: &[crate::FileCoverage],
+        _format: crate::CoverageReportFormat,
+    ) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented("export test coverage"))
+    }
+
     fn create_test(
         &self,
         _project: &ProjectInfo,
