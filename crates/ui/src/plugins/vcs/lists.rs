@@ -14,6 +14,7 @@ enum Page {
     New,
     Edit(u64),
     Delete(u64),
+    LoadingMove(String),
     Move(Item, u64),
     Blocks(String),
     Review,
@@ -26,6 +27,7 @@ struct Model {
     data: Arc<Snapshot>,
     serial: u64,
     busy: bool,
+    refreshing: bool,
     page: Option<Page>,
     mode: Option<bool>,
     checked: Option<u64>,
@@ -93,7 +95,7 @@ pub(super) fn observe() {
     }) {
         return;
     }
-    nsh_core::element::after_render(move || {
+    crate::projects::after_render(move || {
         if store::git::selected().as_ref() == Some(&root)
             && !model().with_untracked(|m| m.busy || m.page.is_some())
         {
@@ -176,6 +178,7 @@ fn submit_in_project(request: ListRequest) {
             };
         }
         m.busy = true;
+        m.refreshing = refresh;
         m.page = None;
         m.serial = serial;
         m.changes = Some(w.changes.clone());
@@ -224,15 +227,26 @@ fn submit_in_project(request: ListRequest) {
                 });
                 return;
             }
+            // Only complete the move if its dialog is still waiting. Esc or
+            // a project switch must not reopen a dismissed request.
+            let waiting = state.with_untracked(|m| match &m.page {
+                Some(Page::LoadingMove(path)) => Some(path.clone()),
+                _ => None,
+            });
             match result {
                 Err(detail) => {
                     state.update(|m| {
                         m.busy = false;
+                        m.refreshing = false;
+                        if waiting.is_some() {
+                            m.page = None;
+                        }
                         if !apply && !refresh {
                             m.page = original_page;
                         }
                     });
                     if !refresh
+                        || waiting.is_some()
                         || state.with_untracked(|m| m.mode == Some(true) || m.data.lists.len() > 1)
                     {
                         error(detail);
@@ -245,6 +259,10 @@ fn submit_in_project(request: ListRequest) {
                     let data = Arc::new(result);
                     state.update(|m| {
                         m.busy = false;
+                        m.refreshing = false;
+                        if waiting.is_some() {
+                            m.page = None;
+                        }
                         if activate
                             || m.data.lists.is_empty()
                             || m.checked
@@ -264,6 +282,15 @@ fn submit_in_project(request: ListRequest) {
                             };
                         }
                     });
+                    if let Some(path) = waiting {
+                        if let Some(owner) = data.files.get(&path)
+                            && dialog::movable(&path)
+                        {
+                            dialog::open(Page::Move(Item { path, block: None }, owner.list));
+                        } else {
+                            error(nsh_core::t!("failures.git_expired"));
+                        }
+                    }
                     if apply {
                         if shelf {
                             store::refresh_after_branch_switch()

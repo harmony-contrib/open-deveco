@@ -21,9 +21,42 @@ pub(in crate::plugins::vcs) fn new_list() {
     open(Page::New);
 }
 
+pub(super) fn movable(path: &str) -> bool {
+    !writing()
+        && crate::projects::local::<Window>().with_untracked(|w| {
+            current(w)
+                && w.directory.is_none()
+                && w.provider.as_ref().is_some_and(|p| p.id.is_empty())
+                && w.changes
+                    .iter()
+                    .any(|c| c.path == path && c.status != ChangeKind::Conflicted)
+        })
+}
+
 pub(in crate::plugins::vcs) fn move_to(path: String) {
-    if let Some(owner) = snapshot().files.get(&path) {
-        open(Page::Move(Item { path, block: None }, owner.list));
+    if !movable(&path) {
+        return;
+    }
+    let root = store::git::selected();
+    let state = model();
+    if !state.with_untracked(|m| m.busy) {
+        if let Some(list) = state.with_untracked(|m| {
+            m.data
+                .files
+                .get(&path)
+                .filter(|_| m.root == root)
+                .map(|owner| owner.list)
+        }) {
+            open(Page::Move(Item { path, block: None }, list));
+            return;
+        }
+        submit(ListRequest::Refresh);
+    }
+    // The regular Changes tree is interactive before list metadata arrives.
+    if state.with_untracked(|m| m.refreshing && m.root == root) {
+        state.update(|m| m.page = Some(Page::LoadingMove(path)));
+    } else {
+        error(nsh_core::t!("failures.git_expired"));
     }
 }
 
@@ -307,7 +340,7 @@ pub(in crate::plugins::vcs) fn dialog() -> AnyElement {
     let (key, width) = match &page {
         Page::New => ("change_lists.new", 500.),
         Page::Edit(_) => ("change_lists.edit", 500.),
-        Page::Move(..) => ("change_lists.move", 500.),
+        Page::LoadingMove(_) | Page::Move(..) => ("change_lists.move", 500.),
         Page::Delete(_) => ("change_lists.delete", 500.),
         Page::Blocks(_) => ("change_lists.blocks", 710.),
         Page::Review
@@ -334,6 +367,9 @@ pub(in crate::plugins::vcs) fn dialog() -> AnyElement {
     };
     let content = match page {
         Page::New => edit(shell, false, false),
+        Page::LoadingMove(_) => shell
+            .child(text(tr("vcs.busy")))
+            .child(secondary_button(tr("modals.cancel"), close)),
         Page::Move(..) => edit(shell, true, false),
         Page::Edit(id) => edit(shell, false, id == data.active),
         Page::Delete(id) => shell

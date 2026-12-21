@@ -90,11 +90,19 @@ impl ProjectService for GitProject {
 
     fn git_change_lists(
         &self,
-        _: &Path,
+        root: &Path,
         request: &open_deveco_core::change_lists::Request,
     ) -> CoreResult<open_deveco_core::change_lists::Snapshot> {
         use open_deveco_core::change_lists::{List, Request, Snapshot};
         let mut lists = vec![List::default()];
+        if root == Path::new("/work/first-move") {
+            lists[0].name = "From metadata".into();
+            return Ok(Snapshot {
+                lists,
+                files: [("Notes.txt".into(), Default::default())].into(),
+                ..Default::default()
+            });
+        }
         if let Request::Create { name, comment, .. } = request {
             lists.push(List {
                 id: 1,
@@ -406,5 +414,93 @@ fn manual_refresh_publishes_one_snapshot_and_recovers_after_failure() -> Result<
     app.wait_for_gone("Working…", Duration::from_secs(1))?;
     assert_eq!(app.screen().input_text("id:commit-message")?, Some("draft"));
     assert_eq!(project.0.load(Ordering::Relaxed), 3);
+    Ok(())
+}
+
+#[component]
+fn FirstMoveHarness() -> impl IntoElement {
+    untracked(|| {
+        crate::projects::test_scope();
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        let root = PathBuf::from("/work/first-move");
+        crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+            selected: root.clone(),
+            repos: vec![root.clone()],
+            ready: true,
+            ..Default::default()
+        });
+        let changes = vec![VcsChange {
+            path: "Notes.txt".into(),
+            status: ChangeKind::Modified,
+            previous: None,
+            staged: false,
+            message: String::new(),
+        }];
+        crate::projects::local::<Window>().set(Window {
+            root: Some(root),
+            provider: Some(Provider::git()),
+            generation: catalog().generation,
+            operation: Some(Operation::Status),
+            sidebar: Some(Arc::new(Response::Status {
+                branch: "main".into(),
+                changes: changes.clone(),
+            })),
+            changes: Arc::new(changes),
+            ..Default::default()
+        });
+    });
+    view()
+        .size_full()
+        .child(
+            view()
+                .size_full()
+                .flex_col()
+                .child(sidebar())
+                .child(text(|| {
+                    if lists::snapshot().files.contains_key("Notes.txt") {
+                        SharedString::from("Metadata loaded")
+                    } else {
+                        SharedString::from("Loading metadata")
+                    }
+                })),
+        )
+        .child(when(workflows::visible, || {
+            crate::modals::dismiss_on_escape(workflows::close);
+            dynamic(workflows::dialog)
+        }))
+}
+
+#[test]
+fn move_works_on_the_first_regular_changes_tree_by_keyboard_and_menu() -> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    set_app_services(AppServices {
+        project: Arc::new(GitProject::default()),
+        ..original
+    });
+    let mut app = Headless::start(nsh_engine::EngineConfig {
+        viewport: nsh_engine::Size::new(px(920.), px(680.)),
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FirstMoveHarness>())
+    })
+    .expect("Regular Commit tree");
+    app.wait_for("Metadata loaded")?;
+    app.press("id:commit-title:vcs.status/Notes.txt")?;
+    app.press_key("mod+shift+m")?;
+    app.wait_for("id:list-name")?;
+    assert_eq!(
+        app.screen().input_text("id:list-name")?,
+        Some("From metadata")
+    );
+    app.press_key("escape")?;
+    app.wait_for_gone("id:list-name", Duration::from_secs(1))?;
+    app.right_click("id:commit-row:vcs.status/Notes.txt")?;
+    app.press("Move to Another Changelist")?;
+    app.wait_for("id:list-name")?;
+    assert_eq!(
+        app.screen().input_text("id:list-name")?,
+        Some("From metadata")
+    );
     Ok(())
 }

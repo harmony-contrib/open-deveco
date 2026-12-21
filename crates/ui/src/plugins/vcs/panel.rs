@@ -86,7 +86,16 @@ pub(super) fn branch_form(creating: Option<Signal<bool>>) -> AnyElement {
                             .any(|name| name == d.branch.trim()))
             })
     };
-    let input = if creating.is_some() {
+    let form = element_ref();
+    let input = if let Some(creating) = creating {
+        let focused = signal(false);
+        form.on_focus_in(move || focused.set(true));
+        form.on_focus_out(move || focused.set(false));
+        effect(move || {
+            if focused.get() && !crate::modals::is_open() {
+                crate::modals::dismiss_on_escape(move || creating.set(false));
+            }
+        });
         let initial = field.with_untracked(|d| d.branch.clone());
         let end = initial.encode_utf16().count() as u32;
         crate::controls::selected_input(initial, end).1
@@ -108,6 +117,7 @@ pub(super) fn branch_form(creating: Option<Signal<bool>>) -> AnyElement {
         }
     };
     view()
+        .element_ref(&form)
         .flex_row()
         .items_center()
         .gap_1()

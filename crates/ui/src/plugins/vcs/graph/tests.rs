@@ -205,3 +205,41 @@ fn unpin_from_a_different_commit_clears_the_comparison() -> Result<(), String> {
     assert!(!app.screen().matches("base → tip")?);
     Ok(())
 }
+
+#[component]
+fn InlineBranchHarness() -> impl IntoElement {
+    untracked(|| {
+        crate::projects::test_scope();
+        init();
+    });
+    let creating = signal(false);
+    view()
+        .size_full()
+        .flex_col()
+        .child(secondary_button("Open branch", move || {
+            crate::projects::local::<Draft>().update(|d| d.branch = "main".into());
+            creating.set(true);
+        }))
+        .child(when(
+            move || creating.get(),
+            move || crate::plugins::vcs::panel::branch_form(Some(creating)),
+        ))
+}
+
+#[test]
+fn escape_after_editing_the_prefilled_branch_closes_once() -> Result<(), String> {
+    let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+        InlineBranchHarness,
+    >()))
+    .unwrap();
+    app.press("Open branch")?;
+    app.wait_for("id:git.new-branch")?;
+    app.press_key("2")?;
+    assert_eq!(app.screen().input_text("id:git.new-branch")?, Some("2"));
+    app.press_key("escape")?;
+    app.wait_for_gone("id:git.new-branch", std::time::Duration::from_secs(1))?;
+    app.press("Open branch")?;
+    app.wait_for("id:git.new-branch")?;
+    assert_eq!(app.screen().input_text("id:git.new-branch")?, Some("main"));
+    Ok(())
+}
