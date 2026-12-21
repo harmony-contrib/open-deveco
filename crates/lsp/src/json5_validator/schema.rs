@@ -14,6 +14,8 @@ pub(crate) enum SchemaKind {
     BuildProfileRoot,
     BuildProfileModule,
     OhPackage,
+    OhPackageLock,
+    MockConfig,
     HvigorConfig,
     CodeLinter,
     MainPages,
@@ -36,6 +38,8 @@ impl SchemaKind {
             Self::BuildProfileRoot => "build-profile-root",
             Self::BuildProfileModule => "build-profile-module",
             Self::OhPackage => "oh-package",
+            Self::OhPackageLock => "oh-package-lock",
+            Self::MockConfig => "mock-config",
             Self::HvigorConfig => "hvigor-config",
             Self::CodeLinter => "code-linter",
             Self::MainPages => "main_pages",
@@ -57,6 +61,8 @@ impl SchemaKind {
             Self::Module => "ohos-module-schema",
             Self::BuildProfileRoot | Self::BuildProfileModule => "ohos-build-profile-schema",
             Self::OhPackage => "ohos-ohpm-schema",
+            Self::OhPackageLock => "ohos-ohpm-lock-schema",
+            Self::MockConfig => "ohos-mock-schema",
             Self::HvigorConfig => "ohos-hvigor-schema",
             Self::CodeLinter => "ohos-codelinter-schema",
             Self::MainPages => "ohos-main-pages-schema",
@@ -86,6 +92,11 @@ impl SchemaKind {
                 "module-build-profile.schema.json",
             ],
             Self::OhPackage => &["oh-package.json5.schema.json", "oh-package.schema.json"],
+            Self::OhPackageLock => &[
+                "oh-package-lock.json5.schema.json",
+                "oh-package-lock.schema.json",
+            ],
+            Self::MockConfig => &["mock-config.json5.schema.json", "mock-config.schema.json"],
             Self::HvigorConfig => &[
                 "hvigor-config.json5.schema.json",
                 "hvigor-config.schema.json",
@@ -122,6 +133,8 @@ pub(crate) fn schema_kind_for_path(path: &std::path::Path, content: &str) -> Opt
         "module.json5" => Some(SchemaKind::Module),
         "build-profile.json5" => Some(classify_build_profile(path, content)),
         "oh-package.json5" => Some(SchemaKind::OhPackage),
+        "oh-package-lock.json5" => Some(SchemaKind::OhPackageLock),
+        "mock-config.json5" => Some(SchemaKind::MockConfig),
         "hvigor-config.json5" => Some(SchemaKind::HvigorConfig),
         "code-linter.json5" => Some(SchemaKind::CodeLinter),
         "main_pages.json" => Some(SchemaKind::MainPages),
@@ -244,6 +257,8 @@ fn schema_for(kind: SchemaKind) -> &'static Value {
         SchemaKind::BuildProfileRoot => build_profile_root_schema(),
         SchemaKind::BuildProfileModule => build_profile_module_schema(),
         SchemaKind::OhPackage => oh_package_schema(),
+        SchemaKind::OhPackageLock => lock_schema(),
+        SchemaKind::MockConfig => mock_schema(),
         SchemaKind::HvigorConfig => hvigor_config_schema(),
         SchemaKind::CodeLinter => code_linter_schema(),
         SchemaKind::MainPages => main_pages_schema(),
@@ -895,4 +910,34 @@ fn element_plural_schema() -> &'static Value {
             }
         }
     }"#).expect("valid built-in schema"))
+}
+
+fn mock_schema() -> &'static Value {
+    static SCHEMA: OnceLock<Value> = OnceLock::new();
+    SCHEMA.get_or_init(|| serde_json::json!({
+        "type":"object", "title":"HarmonyOS mock-config.json5",
+        "additionalProperties":{
+            "type":"object","required":["source"],
+            "properties":{"source":{"type":"string","minLength":1,"description":"Path to a mock implementation relative to this module."}}
+        }
+    }))
+}
+
+fn lock_schema() -> &'static Value {
+    static SCHEMA: OnceLock<Value> = OnceLock::new();
+    SCHEMA.get_or_init(|| serde_json::json!({
+        "type":"object", "title":"OHPM oh-package-lock.json5",
+        "properties":{
+            "lockfileVersion":{"type":["string","integer"], "description":"Lock file format version."},
+            "specifiers":{"type":"object","additionalProperties":{"type":"string"}},
+            "settings":{"type":"object"},
+            "packages":{"type":"object","additionalProperties":{
+                "type":"object","properties":{
+                    "name":{"type":"string"},"version":{"type":"string"},
+                    "integrity":{"type":"string"},"resolved":{"type":"string"},
+                    "dependencies":{"type":"object"},"devDependencies":{"type":"object"}
+                }
+            }}
+        }
+    }))
 }

@@ -313,6 +313,63 @@ pub fn patch(input: &str, old: &Value, new: &Value) -> EditResult<String> {
     Ok(result)
 }
 
+/// Reindent a validated JSON5 document without changing any token, including
+/// comments, trailing commas, string escapes or the spelling of a number.
+pub fn format_commented(input: &str) -> EditResult<String> {
+    let parse = |text: &str| {
+        json5::from_str::<Value>(text.trim_start_matches('\u{feff}')).map_err(|_| "Invalid JSON5")
+    };
+    let before = parse(input)?;
+    let eol = if input.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = String::with_capacity(input.len());
+    if input.starts_with('\u{feff}') {
+        out.push('\u{feff}');
+    }
+    let mut depth = 0usize;
+    let mut newline = false;
+    let mut last = "";
+    let mut end = 0;
+    for token in TOKEN.find_iter(input) {
+        let current = token.as_str();
+        let gap = &input[end..token.start()];
+        let comment = current.starts_with('/');
+        let inline = comment
+            && !last.is_empty()
+            && !gap.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
+            && !last.starts_with("//");
+        if matches!(current, "}" | "]") {
+            depth = depth.checked_sub(1).ok_or("Unbalanced JSON5")?;
+            newline = !matches!(last, "{" | "[");
+        }
+        if newline && !inline {
+            out.push_str(eol);
+            for _ in 0..depth {
+                out.push_str("  ");
+            }
+        } else if inline || last == ":" || (last.starts_with("/*") && current != ",") {
+            out.push(' ');
+        }
+        out.push_str(current);
+        if matches!(current, "{" | "[") {
+            depth += 1;
+        }
+        newline =
+            matches!(current, "{" | "[" | ",") || current.starts_with("//") || (comment && !inline);
+        end = token.end();
+        last = current;
+    }
+    out.push_str(eol);
+    if parse(&out)? != before
+        || !TOKEN
+            .find_iter(input)
+            .map(|m| m.as_str())
+            .eq(TOKEN.find_iter(&out).map(|m| m.as_str()))
+    {
+        return Err("Formatting would change JSON5 tokens");
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

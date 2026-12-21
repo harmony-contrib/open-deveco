@@ -1,5 +1,6 @@
 //! Resolve structural selections and breadcrumbs against the editor snapshot when an
 //! external language server is unavailable or still holds an older revision.
+pub(super) mod native;
 pub(super) mod structure;
 
 use std::path::Path;
@@ -15,19 +16,24 @@ pub(crate) fn parse(language: LanguageId, text: &str) -> CoreResult<Option<Tree>
     let grammar = match language {
         LanguageId::ArkTs | LanguageId::TypeScript => tree_sitter_arkts::LANGUAGE,
         LanguageId::Cpp => tree_sitter_cpp::LANGUAGE,
+        LanguageId::Rust => tree_sitter_rust::LANGUAGE,
         LanguageId::Css => tree_sitter_css::LANGUAGE,
         LanguageId::Hml => tree_sitter_html::LANGUAGE,
         _ => return Ok(None),
     };
+    tree(&grammar.into(), text).map(Some)
+}
+
+fn tree(grammar: &tree_sitter::Language, text: &str) -> CoreResult<Tree> {
     let mut parser = Parser::new();
     parser
-        .set_language(&grammar.into())
+        .set_language(grammar)
         .map_err(|e| CoreError::Internal(e.to_string()))?;
     let tree = parser
         .parse(text, None)
         .ok_or_else(|| CoreError::Internal("Could not parse editor snapshot".into()))?;
 
-    Ok(Some(tree))
+    Ok(tree)
 }
 
 pub(super) fn ranges(
@@ -35,7 +41,7 @@ pub(super) fn ranges(
     text: &str,
     position: TextPosition,
 ) -> CoreResult<Vec<TextRange>> {
-    let Some(language) = LanguageId::builtin(path) else {
+    let Some(language) = native::language(path) else {
         return Ok(Vec::new());
     };
     let caret = TextRange {
@@ -56,7 +62,19 @@ pub(super) fn ranges(
     if language == LanguageId::Json5 {
         return Ok(json_ranges(text, byte));
     }
-    let Some(tree) = parse(language, text)? else {
+    if language == LanguageId::Cangjie {
+        return Ok(structure::symbols(path, text)?
+            .into_iter()
+            .rev()
+            .filter(|s| {
+                let pos = (position.line, position.column);
+                (s.range.start.line, s.range.start.column) <= pos
+                    && pos < (s.range.end.line, s.range.end.column)
+            })
+            .map(|s| s.range)
+            .collect());
+    }
+    let Some(tree) = native::parse_file(path, language, text)? else {
         return Ok(Vec::new());
     };
 
@@ -113,7 +131,14 @@ fn json_ranges(text: &str, byte: usize) -> Vec<TextRange> {
 // modifiers do not introduce a scope, but a Column with a child block does.
 fn scope_parts(node: Node<'_>) -> Option<(Node<'_>, bool)> {
     Some(match node.kind() {
-        "struct_declaration"
+        "impl_item" => (node.child_by_field_name("type")?, false),
+        "struct_item"
+        | "union_item"
+        | "enum_item"
+        | "mod_item"
+        | "trait_item"
+        | "type_item"
+        | "struct_declaration"
         | "class_declaration"
         | "abstract_class_declaration"
         | "interface_declaration"
@@ -123,7 +148,9 @@ fn scope_parts(node: Node<'_>) -> Option<(Node<'_>, bool)> {
         | "class_specifier"
         | "struct_specifier"
         | "enum_specifier" => (node.child_by_field_name("name")?, false),
-        "function_declaration"
+        "function_item"
+        | "function_signature_item"
+        | "function_declaration"
         | "generator_function_declaration"
         | "method_definition"
         | "method_signature" => (node.child_by_field_name("name")?, true),
@@ -168,6 +195,21 @@ fn scope_name(node: Node<'_>, text: &str) -> Option<String> {
 }
 
 pub(super) fn breadcrumbs(path: &Path, text: &str) -> CoreResult<Vec<BreadcrumbSymbol>> {
+    if native::supports(path) {
+        return Ok(structure::symbols(path, text)?
+            .into_iter()
+            .map(|item| {
+                let mut name = item.symbol.name;
+                if matches!(item.symbol.kind.as_str(), "method" | "function") {
+                    name.push_str("()");
+                }
+                BreadcrumbSymbol {
+                    name,
+                    range: item.range,
+                }
+            })
+            .collect());
+    }
     let Some(language) = LanguageId::builtin(path) else {
         return Ok(Vec::new());
     };

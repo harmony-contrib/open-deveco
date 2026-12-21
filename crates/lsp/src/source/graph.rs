@@ -139,7 +139,12 @@ impl LspManager {
         let route = self.dispatch(file, text);
         let mut error = None;
         for adapter in route.registry.native(file, route.kind) {
-            if let Some(client) = self.client(adapter, None) {
+            let opened = matches!(
+                adapter,
+                crate::registry::Adapter::Cangjie | crate::registry::Adapter::Clangd
+            )
+            .then_some((file, route.kind));
+            if let Some(client) = self.client(adapter, opened) {
                 match remote(&client, file, pos, target) {
                     Ok(sites) if !sites.is_empty() => return Ok(sites),
                     Err(err) => error = Some(err),

@@ -339,6 +339,24 @@ pub(super) fn page(page: SettingsPage) -> AnyElement {
                 },
             ))
             .child(note("developer.sync_hint"))
+            .child(option_checkbox(
+                "developer.cmake_sync",
+                || {
+                    let root = store::current_project_root();
+                    read(|p| p.cmake_sync.contains(&root))
+                },
+                |on| {
+                    let root = store::current_project_root();
+                    update(|p| {
+                        if on {
+                            p.cmake_sync.insert(root);
+                        } else {
+                            p.cmake_sync.remove(&root);
+                        }
+                    });
+                },
+            ))
+            .child(note("developer.cmake_hint"))
             .into_element(),
         ExternalTools => tools().into_element(),
         _ => unreachable!(),

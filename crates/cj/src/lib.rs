@@ -10,6 +10,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use tools::ohos::{self, Abi, Profile};
 
 use open_deveco_core::{
     CoreError, CoreResult, LanguageId, LanguageToolchainReport, LanguageToolchainService,
@@ -169,10 +170,24 @@ impl LanguageToolchainService for CangjieManager {
 
     fn build_command_preview(
         &self,
-        _: &Path,
+        root: &Path,
         settings: &ToolchainSettings,
     ) -> CoreResult<Vec<String>> {
-        Ok(vec![cjpm(settings)?.display().to_string(), "build".into()])
+        let targets = targets(root, settings)?;
+        let executable = cjpm(settings)?.display().to_string();
+        let mut preview = Vec::new();
+        for triple in targets {
+            if !preview.is_empty() {
+                preview.push("\n".into());
+            }
+            preview.extend([
+                executable.clone(),
+                "build".into(),
+                "--target".into(),
+                triple.to_owned(),
+            ]);
+        }
+        Ok(preview)
     }
 
     fn run(
@@ -180,22 +195,21 @@ impl LanguageToolchainService for CangjieManager {
         action: LanguageBuildAction,
         job: &mut LanguageBuildRequest<'_>,
     ) -> CoreResult<LanguageBuildReport> {
+        ohos::check_paths(job.root, job.toolchain, &["cjpm.toml"])?;
         let manifest = manifest(job.root)?;
-        if action == LanguageBuildAction::Build {
-            for file in self.detect_bindings(job.root)? {
-                (job.output)(format!("[@Interop[ArkTS]] {}", file.display()));
-            }
-        }
-        let mut cmd = Command::new(cjpm(job.toolchain)?);
-        cmd.arg(match action {
+        let (command, targets) = match action {
             LanguageBuildAction::GenerateBindings => return self.generate_bindings(job),
-            LanguageBuildAction::Build => "build",
-            LanguageBuildAction::Clean => "clean",
-            LanguageBuildAction::Test => "test",
-        });
-        if let Some(home) = Self::cangjie_home(job.toolchain) {
-            cmd.env("CANGJIE_HOME", home);
-        }
+            LanguageBuildAction::Build => {
+                ohos::check_paths(job.root, job.toolchain, &["target", "build", "dist"])?;
+                let triples = targets(job.root, job.toolchain)?;
+                for file in self.detect_bindings(job.root)? {
+                    (job.output)(format!("[@Interop[ArkTS]] {}", file.display()));
+                }
+                ("build", triples.into_iter().map(Some).collect::<Vec<_>>())
+            }
+            LanguageBuildAction::Clean => ("clean", vec![None]),
+            LanguageBuildAction::Test => ("test", vec![None]),
+        };
         if let Some(name) = manifest
             .get("package")
             .and_then(|p| p.get("name"))
@@ -203,18 +217,37 @@ impl LanguageToolchainService for CangjieManager {
         {
             (job.output)(format!("[cjpm] {name}"));
         }
-        let mut messages = tools::CompilerMessages::default();
         let mut report = LanguageBuildReport::default();
         let root = job.root;
-        report.success = tools::stream(&mut cmd, job, |line| {
-            if let Some(d) = messages.parse(root, line) {
-                report.diagnostics.push(d);
+        let executable = cjpm(job.toolchain)?;
+        for triple in targets {
+            let mut cmd = Command::new(&executable);
+            cmd.arg(command);
+            if let Some(triple) = triple {
+                cmd.args(["--target", triple]);
             }
-        })?;
-        if report.success && action == LanguageBuildAction::Build {
-            report.artifacts = tools::discover(root, true, |name| {
-                name.ends_with(".so") || name.ends_with(".d.ts")
-            });
+            if let Some(home) = Self::cangjie_home(job.toolchain) {
+                cmd.env("CANGJIE_HOME", home);
+            }
+            let mut messages = tools::CompilerMessages::default();
+            report.success = tools::stream(&mut cmd, job, |line| {
+                if let Some(d) = messages.parse(root, line) {
+                    report.diagnostics.push(d);
+                }
+            })?;
+            if !report.success {
+                return Ok(report);
+            }
+        }
+        if action == LanguageBuildAction::Build {
+            ohos::check_paths(root, job.toolchain, &["target", "build", "dist"])?;
+            for dir in ["target", "build", "dist"] {
+                report
+                    .artifacts
+                    .extend(tools::discover(&root.join(dir), true, |name| {
+                        name.ends_with(".so") || name.ends_with(".d.ts")
+                    }));
+            }
         }
         Ok(report)
     }
@@ -229,6 +262,14 @@ impl LanguageToolchainService for CangjieManager {
     fn detect_bindings(&self, root: &Path) -> CoreResult<Vec<PathBuf>> {
         let mut files = Vec::new();
         for path in tools::discover(root, false, |name| name.ends_with(".cj")) {
+            if path
+                .ancestors()
+                .skip(1)
+                .take_while(|p| *p != root)
+                .any(|p| p.join("cjpm.toml").is_file())
+            {
+                continue;
+            }
             let text = fs::read_to_string(&path).map_err(tools::failure)?;
             if has_interop(&text) {
                 files.push(path);
@@ -266,6 +307,20 @@ impl LanguageToolchainService for CangjieManager {
         }
         Ok(formatted)
     }
+}
+
+fn targets(root: &Path, settings: &ToolchainSettings) -> CoreResult<Vec<&'static str>> {
+    Profile::load(root, settings)?
+        .targets
+        .into_iter()
+        .map(|target| match target {
+            Abi::Arm64 => Ok("aarch64-linux-ohos"),
+            Abi::X86_64 => Ok("x86_64-linux-ohos"),
+            Abi::Arm32 => Err(CoreError::InvalidInput(
+                "cjpm does not support the selected OHOS armeabi-v7a target".into(),
+            )),
+        })
+        .collect()
 }
 
 fn manifest(root: &Path) -> CoreResult<toml::Table> {
@@ -353,6 +408,32 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn interop_and_target_checks_are_package_local() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let child = root.join("child");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(child.join("cjpm.toml"), "[package]").unwrap();
+        fs::write(child.join("foo.cj"), "@Interop[ArkTS] public func f() {}").unwrap();
+        assert!(CangjieManager.detect_bindings(root).unwrap().is_empty());
+        assert_eq!(CangjieManager.detect_bindings(&child).unwrap().len(), 1);
+        let settings = ToolchainSettings::default();
+        assert_eq!(targets(root, &settings).unwrap(), ["aarch64-linux-ohos"]);
+        fs::write(
+            root.join("build-profile.json5"),
+            "{buildOption:{externalNativeOptions:{abiFilters:['x86_64']}}}",
+        )
+        .unwrap();
+        assert_eq!(targets(root, &settings).unwrap(), ["x86_64-linux-ohos"]);
+        fs::write(
+            root.join("build-profile.json5"),
+            "{buildOption:{externalNativeOptions:{abiFilters:['armeabi-v7a']}}}",
+        )
+        .unwrap();
+        assert!(targets(root, &settings).is_err());
+    }
+
     #[test]
     fn interop_ignores_comments_and_strings() {
         assert!(has_interop("@Interop [ ArkTS ] public func demo() {}"));

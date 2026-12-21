@@ -18,6 +18,48 @@ use std::{
     time::Duration,
 };
 
+/// Prefer the owning HarmonyOS module over nested add_subdirectory lists.
+/// Standalone CMake trees use the outermost project inside the workspace.
+pub(crate) fn server_root(workspace: &Path, document: &Path) -> PathBuf {
+    let mut cmake = None;
+    for dir in document
+        .ancestors()
+        .skip(1)
+        .take_while(|p| p.starts_with(workspace))
+    {
+        if dir != workspace && dir.join("build-profile.json5").is_file() {
+            return dir.to_owned();
+        }
+        if dir.join("CMakeLists.txt").is_file() {
+            cmake = Some(dir);
+        }
+    }
+    cmake.unwrap_or(workspace).to_owned()
+}
+
+pub(crate) fn compilation_dir<'a>(root: &Path, files: &'a [PathBuf]) -> Option<&'a Path> {
+    let files = files
+        .iter()
+        .filter(|p| p.ends_with("compile_commands.json") && p.starts_with(root));
+    // A database in another module must never become the fallback. Prefer
+    // native builds over host-only tests even if the tests ran more recently.
+    files
+        .filter(|p| {
+            !p.ancestors()
+                .skip(1)
+                .take_while(|dir| *dir != root)
+                .any(|dir| dir.join("build-profile.json5").is_file())
+        })
+        .max_by_key(|p| {
+            (
+                !p.ends_with("ohos-cpp/host/compile_commands.json"),
+                p.metadata().and_then(|m| m.modified()).ok(),
+                p.as_path(),
+            )
+        })
+        .and_then(|p| p.parent())
+}
+
 fn invalid(message: &str) -> CoreError {
     CoreError::InvalidInput(message.into())
 }

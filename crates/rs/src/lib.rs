@@ -17,7 +17,9 @@ use open_deveco_core::{
     ToolchainSettings,
 };
 
+mod bindings;
 mod host;
+use tools::ohos::{self, Abi, Profile};
 
 /// Rust-on-OpenHarmony 工具链与工程探测管理器。
 #[derive(Debug, Default)]
@@ -130,10 +132,14 @@ impl LanguageToolchainService for RustOhosManager {
 
     fn build_command_preview(
         &self,
-        _: &Path,
+        root: &Path,
         settings: &ToolchainSettings,
     ) -> CoreResult<Vec<String>> {
-        let cmd = build_command(builder(settings)?, settings);
+        let cmd = build_command(
+            builder(settings)?,
+            settings,
+            &Profile::load(root, settings)?,
+        );
         Ok(std::iter::once(cmd.get_program())
             .chain(cmd.get_args())
             .map(|v| v.to_string_lossy().into_owned())
@@ -145,6 +151,7 @@ impl LanguageToolchainService for RustOhosManager {
         action: LanguageBuildAction,
         job: &mut LanguageBuildRequest<'_>,
     ) -> CoreResult<LanguageBuildReport> {
+        ohos::check_paths(job.root, job.toolchain, &["Cargo.toml"])?;
         if !job.root.join("Cargo.toml").is_file() {
             return Err(CoreError::InvalidInput(format!(
                 "missing {}",
@@ -153,7 +160,21 @@ impl LanguageToolchainService for RustOhosManager {
         }
         let mut cmd = match action {
             LanguageBuildAction::GenerateBindings => return self.generate_bindings(job),
-            LanguageBuildAction::Build => build_command(builder(job.toolchain)?, job.toolchain),
+            LanguageBuildAction::Build => {
+                let profile = Profile::load(job.root, job.toolchain)?;
+                for target in &profile.targets {
+                    ohos::check_paths(
+                        job.root,
+                        job.toolchain,
+                        &[
+                            "dist",
+                            "dist/index.d.ts",
+                            &format!("dist/{}", target.directory()),
+                        ],
+                    )?;
+                }
+                build_command(builder(job.toolchain)?, job.toolchain, &profile)
+            }
             LanguageBuildAction::Clean | LanguageBuildAction::Test => {
                 let mut cmd = Command::new(
                     Self::resolve_bin(job.toolchain, &["cargo", "cargo.exe"])
@@ -198,6 +219,9 @@ impl LanguageToolchainService for RustOhosManager {
     }
 
     fn detect_bindings(&self, root: &Path) -> CoreResult<Vec<PathBuf>> {
+        if root.join("dist").is_symlink() {
+            return Err(CoreError::InvalidInput("linked dist directory".into()));
+        }
         Ok(tools::discover(&root.join("dist"), true, |n| {
             n.ends_with(".so") || n.ends_with(".d.ts")
         }))
@@ -207,7 +231,7 @@ impl LanguageToolchainService for RustOhosManager {
         &self,
         job: &mut LanguageBuildRequest<'_>,
     ) -> CoreResult<LanguageBuildReport> {
-        self.run_build(job)
+        bindings::generate(self, job)
     }
 
     fn format_file(
@@ -286,9 +310,19 @@ fn builder(settings: &ToolchainSettings) -> CoreResult<PathBuf> {
     .ok_or_else(|| tools::failure("ohpm-rs >= 0.7.0 required for native builds"))
 }
 
-fn build_command(bin: PathBuf, settings: &ToolchainSettings) -> Command {
+fn build_command(bin: PathBuf, settings: &ToolchainSettings, profile: &Profile) -> Command {
     let mut cmd = Command::new(bin);
-    cmd.args(["build", "--arch", "arm64"]);
+    cmd.arg("build");
+    for target in &profile.targets {
+        cmd.args([
+            "--arch",
+            match target {
+                Abi::Arm64 => "arm64",
+                Abi::X86_64 => "x86_64",
+                Abi::Arm32 => "arm32",
+            },
+        ]);
+    }
     if let Some(dir) = tools::ndk(settings) {
         cmd.arg("--sdk-native").arg(dir);
     }

@@ -61,18 +61,18 @@
    | ArkTS、TypeScript、JavaScript | `arkts-lsp --stdio`（OXC + tsrs） | 类型诊断、补全、悬浮、定义、引用、重命名、符号、代码动作、签名、折叠与内联提示 |
    | `module.json5`、`app.json5` 及对应 JSON 文件 | 同一 `arkts-lsp` | 资源补全、缺失资源诊断、资源定义跳转、权限名提示；配置结构校验与大纲保留本地实现 |
    | Rust | `rust-analyzer` | `cargo.target` 设为 `aarch64-unknown-linux-ohos`，`linkedProjects` 列出 Cargo 清单 |
-   | 仓颉 | `LSPServer` | 在首个仓颉清单所在目录启动，按 `cangjie` 同步文档 |
+   | 仓颉 | `LSPServer` | 按文档最近的 `cjpm.toml` 分包启动，按 `cangjie` 同步文档 |
    | C、C++ | SDK 或 `PATH` 中的 `clangd` | 原生代码语义请求、格式化、工程符号 |
    | ArkTS、TypeScript、JavaScript、JSON 和 JSON5 | `oxk format --lsp` | 格式化 |
    | ArkTS | `oxk lint --lsp` | 诊断与代码动作 |
 
-   桌面端扫描到清单后调用 `prepare_native` 预启动已启用的服务。clangd 使用最新编译数据库所在目录作为 `--compile-commands-dir`。重载时重放 C/C++ 未保存的文档。
+   桌面端扫描到清单后调用 `prepare_native` 预启动已启用的服务。clangd 按模块隔离后台索引，使用模块内的编译数据库目录作为 `--compile-commands-dir`。重载时重放 C/C++ 未保存的文档。
 
    **格式化与工具链设置**
 
    Rust、仓颉和 C/C++ 优先用 `rustfmt`、`cjfmt` 和 `clang-format` 格式化缓冲区。找不到命令时，同步文档还可使用已启用的语言服务。若没有提供方接手，`CoreError::MissingFormatter` 会指出缺失的命令。点击通知中的「工具链设置」可直接检查语言与框架页的 `CARGO_HOME`、`CANGJIE_HOME` 或 NDK 路径。配对计算机上的工具需在该计算机上配置。
 
-   当 HML、CSS、插件语言或纯文本没有可用的格式化提供方，或相关语言服务已禁用，格式化请求返回 `CoreError::UnsupportedFormatting`。仅当格式化器成功返回后才应用 EditorConfig，结果未变化时编辑器提示无需更改，保留原来的修改状态。保存时缺少格式化器不阻止写入，也不丢弃已完成的导入优化和代码清理。
+   当插件语言或纯文本没有可用的格式化提供方，或相关语言服务已禁用，格式化请求返回 `CoreError::UnsupportedFormatting`。仅当格式化器成功返回后才应用 EditorConfig，结果未变化时编辑器提示无需更改，保留原来的修改状态。保存时缺少格式化器不阻止写入，也不丢弃已完成的导入优化和代码清理。
 
    rust-analyzer 加载工作区时可能对未编辑的文档返回 `ContentModified`。客户端仅在版本未变时于原请求期限内重发悬浮、定义、补全及诊断查询，最多三次。
 
@@ -243,7 +243,9 @@ patterns = { "constant.numeric" = '[0-9]+' }
 
 ### Lite Wearable 和 FA 关联文件
 
-[本地提供器](../crates/lsp/src/lite.rs)补全 HML 标签、属性、事件、双花括号绑定和 CSS 媒体特征、样式属性。同目录同名的 JS、TS 文件由 Oxc 提取声明，打开文件优先使用内存中的编辑内容。HML 的 `class`、`id` 值与 CSS 选择器通过 Tree-sitter 进行双向定位。只读取常规的同名关联文件，磁盘文件上限为 2 MiB。它适用于静态名称，动态拼接的属性和跨模块导入需要手动定位。
+[本地提供器](../crates/lsp/src/lite.rs)补全 HML 标签、属性、事件、双花括号绑定和 CSS 媒体特征、样式属性。同目录同名的 JS、TS 文件由 Oxc 提取声明，打开文件优先使用内存中的编辑内容。HML 的 `class`、`id` 值与 CSS 选择器通过 Tree-sitter 进行双向定位。可从 CSS 的 `@import` 和 HML 的 `<element src>` 跳转到工程内的静态路径。样式导入最多遍历 32 个文件，单个文件上限 2 MiB，累计上限 8 MiB。支持悬浮、语法检查和保留内容的格式化，语法错误时保留原文。
+
+JSON5 支持 `mock-config.json5` 和 `oh-package-lock.json5` 的结构校验。离线定义跳转可解析资源名、`srcEntry` 和页面配置。内置格式化保留注释。
 
 ### 工程文件索引
 
@@ -303,10 +305,12 @@ OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -- --ignor
 
 [原生互操作符号](module-interop.md)支持从 ArkTS 跳转至对应实现，以及从实现反查用法。
 
-保存 `.idl` 或 `.taihe` 后，右键单击项目树中的文件或在命令面板选择“生成接口代码”。SDK 可指向包含 `default/openharmony` 的根目录或 OpenHarmony 目录。输出位于源文件旁的 `build/generated/<文件名>/`，重新生成会替换该目录，请将自行编写的实现放在其他位置。编译失败时保留上次成功结果，定位信息进入问题面板。
+Rust 和 CMake 使用 Tree-sitter 提供本地结构，仓颉使用词法分块。`.idl` 和 `.taihe` 使用独立解析器提供高亮、大纲、折叠、诊断和本地导入导航。
+
+保存 `.idl` 或 `.taihe` 后，右键单击项目树中的文件或在命令面板选择“生成接口代码”。SDK 可指向包含 `default/openharmony` 的根目录或 OpenHarmony 目录。输出位于工程的 `build/generated/<源文件相对路径>/`，重新生成会替换该目录，请将自行编写的实现放在其他位置。编译失败时保留上次成功结果，定位信息进入问题面板。
 
 - IDL 通过 `toolchains/idl` 分别生成 TypeScript 接口和 C++ Stub、Proxy。
-- Taihe 通过 `toolchains/taihe/bin/taihec` 生成 ABI、C++ 接口与实现模板。IDE 为独立函数生成 ArkTS 声明，支持基础数值、布尔、字符串、数组和可选类型。自定义类型、注解和类接口需要对应 SDK 的完整语言后端。
+- Taihe 通过 `toolchains/taihe/bin/taihec` 生成 ABI、C++ 接口与实现模板。IDE 追踪本地导入，按目录结构投影函数、结构体、接口、枚举和联合类型的 ArkTS 声明。SDK 提供 `ani-bridge` 后端时同时生成 ANI 桥接代码。完整语义和平台注解由 SDK 校验。
 
 ## ArkTS 编辑与 SDK 文档
 

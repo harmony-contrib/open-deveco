@@ -3910,6 +3910,8 @@ developer:
   warn: "Warn"
   error: "Error"
   sync: "Sync this project when build files change"
+  cmake_sync: "Configure CMake automatically for this project"
+  cmake_hint: "Opening the project or changing CMakeLists.txt runs project scripts. Enable only for trusted projects."
   sync_hint: "Changes to build-profile.json5, oh-package.json5 or hvigorfile.ts can run project tools. Enable only for a trusted project."
   sync_settings: "Auto-Sync Settings…"
   hvigor_settings: "Hvigor Settings…"

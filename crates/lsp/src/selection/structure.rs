@@ -1,6 +1,6 @@
 //! Document structure uses declaration ranges for following the caret and
 //! identifier positions for navigation. Never treat an ArkUI call as a method.
-use super::{parse, positions, scope_parts};
+use super::{positions, scope_parts};
 use crate::json5_validator::locate::{Segment, scan_objects};
 use open_deveco_core::{CoreResult, LanguageId, OutlineSymbol, StructureSymbol, TextRange};
 use std::{ops::Range, path::Path};
@@ -9,6 +9,27 @@ use tree_sitter::Node;
 fn declaration(node: Node<'_>) -> Option<(Node<'_>, &'static str)> {
     let named = |kind| node.child_by_field_name("name").map(|name| (name, kind));
     match node.kind() {
+        "function_def" | "macro_def" => {
+            let command = node.named_child(0)?;
+            let args = (0..command.named_child_count())
+                .filter_map(|i| command.named_child(i as u32))
+                .find(|n| n.kind() == "argument_list")?;
+            Some((
+                args.named_child(0)?,
+                if node.kind() == "macro_def" {
+                    "macro"
+                } else {
+                    "function"
+                },
+            ))
+        }
+        "impl_item" => Some((node.child_by_field_name("type")?, "impl")),
+        "struct_item" | "union_item" => named("struct"),
+        "trait_item" => named("interface"),
+        "enum_item" => named("enum"),
+        "mod_item" => named("module"),
+        "const_item" | "static_item" => named("constant"),
+        "field_declaration" if node.child_by_field_name("name").is_some() => named("field"),
         "public_field_definition" | "property_signature" | "enum_assignment" => named("field"),
         "abstract_method_signature" => named("method"),
         "internal_module" => named("namespace"),
@@ -94,7 +115,7 @@ enum Edge {
 }
 
 pub(crate) fn symbols(path: &Path, text: &str) -> CoreResult<Vec<StructureSymbol>> {
-    let Some(language) = LanguageId::builtin(path) else {
+    let Some(language) = super::native::language(path) else {
         return Ok(Vec::new());
     };
     let mut result = Vec::new();
@@ -141,7 +162,17 @@ pub(crate) fn symbols(path: &Path, text: &str) -> CoreResult<Vec<StructureSymbol
                 );
             }
         }
-    } else if let Some(tree) = parse(language, text)? {
+    } else if language == LanguageId::Cangjie {
+        for member in super::native::cangjie(text).0 {
+            push(
+                &text[member.ident.clone()],
+                member.kind.into(),
+                String::new(),
+                member.span,
+                member.ident.start,
+            );
+        }
+    } else if let Some(tree) = super::native::parse_file(path, language, text)? {
         let mut cursor = tree.walk();
         'walk: loop {
             let node = cursor.node();

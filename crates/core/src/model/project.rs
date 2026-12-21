@@ -289,6 +289,10 @@ pub struct ToolchainSettings {
     pub java_home: Option<String>,
     pub cargo_home: Option<String>,
     pub cangjie_home: Option<String>,
+    /// Active build mode and target, scoped to one native job.
+    pub native_profile: Option<(String, String)>,
+    /// Upper bound for resolving the host module of a native project.
+    pub native_workspace: Option<PathBuf>,
     pub cmake: Option<String>,
     pub clangd: Option<String>,
     pub ndk_path: Option<String>,

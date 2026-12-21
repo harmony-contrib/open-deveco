@@ -608,6 +608,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
     });
     tree_view::refresh_libraries();
     native::prepare(false);
+    native::queue_configure(None);
     super::lsp::update_plugin_inventory();
     super::sdk::refresh_sdk_installed();
     super::testing::open();
@@ -1268,6 +1269,7 @@ pub fn poll_workspace_fs_changes() {
         }
         super::migration::profile_changed();
         refresh_workspace_tree_inner(&format!("[watch] {}", nsh_core::t!("activity.tree_change")));
+        native::queue_configure(Some(&paths));
         let events = watched_changes(&before, &watched_paths(), &paths);
         if let Err(e) = services.lsp.did_change_watched_files(&events) {
             log::warn!("LSP workspace file changes: {e}");

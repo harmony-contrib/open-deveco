@@ -1,7 +1,11 @@
 //! NAPI glue is additive. Never replace a user callback or guess between modules.
 use super::*;
 use open_deveco_core::{BindingEdit, TextPosition};
-use open_deveco_interop::{Export, cpp, declarations, mask};
+use open_deveco_interop::{self as symbols, CppBinding, ItemKind, mask};
+#[cfg(test)]
+use open_deveco_interop::{cpp, declarations};
+mod emit;
+mod unit;
 use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -9,16 +13,7 @@ use std::{
     io::Write,
     sync::{LazyLock, atomic::Ordering},
 };
-
-static ARRAY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bnapi_property_descriptor\s+(\w+)\s*\[\s*\]\s*=\s*\{").unwrap());
-static INIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?m)^[\t ]*(?:extern\s+[" C]+\s*)?(?:static\s+)?napi_value\s+\w+\s*\(\s*napi_env\s+\w+\s*,\s*napi_value\s+\w+\s*\)\s*\{"#).unwrap()
-});
-static MODULE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"\.nm_modname\s*=\s*"([\w.-]+)""#).unwrap());
-static LIBRARY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)\badd_library\s*\(\s*"?([\w.-]+)"?\s+SHARED\b"#).unwrap());
+use unit::Module;
 
 fn invalid(s: &str) -> CoreError {
     CoreError::InvalidInput(format!("NAPI: {s}"))
@@ -43,9 +38,6 @@ fn empty_module(name: &str) -> String {
         r#"#include "napi/native_api.h"
 
 static napi_value Init(napi_env env, napi_value exports) {{
-    napi_property_descriptor properties[] = {{
-    }};
-    napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties);
     return exports;
 }}
 
@@ -55,112 +47,6 @@ extern "C" __attribute__((constructor)) void RegisterModule() {{
 }}
 "#
     )
-}
-fn implementation(src: &str, names: &[String]) -> CoreResult<(String, TextPosition)> {
-    let code = mask(src, true);
-    let mut arrays = ARRAY.captures_iter(&code);
-    let array = arrays
-        .next()
-        .ok_or_else(|| invalid("expected a descriptor array"))?;
-    if arrays.next().is_some() {
-        return Err(invalid("multiple descriptor arrays"));
-    }
-    let head = array.get(0).unwrap();
-    let start = INIT
-        .find_iter(&code[..head.start()])
-        .last()
-        .ok_or_else(|| invalid("no module initializer before the registration table"))?
-        .start();
-    let mut depth = 1;
-    let end = code[head.end()..]
-        .bytes()
-        .position(|b| {
-            match b {
-                b'{' => depth += 1,
-                b'}' => depth -= 1,
-                _ => {}
-            }
-            depth == 0
-        })
-        .map(|n| n + head.end())
-        .ok_or_else(|| invalid("unclosed descriptor array"))?;
-    let nl = eol(src);
-    let mut functions = String::new();
-    let mut descriptors = String::new();
-    let mut first = 0;
-    for name in names {
-        if !name.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric()) {
-            return Err(invalid("invalid callback name"));
-        }
-        let callback = format!("NAPI_Global_{name}");
-        if code
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|word| word == callback.as_str())
-        {
-            return Err(invalid("callback name is already in use"));
-        }
-        functions.push_str(&format!(
-            "static napi_value {callback}(napi_env env, napi_callback_info info) {{{nl}    "
-        ));
-        if first == 0 {
-            first = functions.len()
-        }
-        functions.push_str(&format!("(void)info;{nl}    napi_value result = nullptr;{nl}    napi_get_undefined(env, &result);{nl}    return result;{nl}}}{nl}{nl}"));
-        descriptors.push_str(&format!("{nl}        {{\"{name}\", nullptr, {callback}, nullptr, nullptr, nullptr, napi_default, nullptr}},"));
-    }
-    let mut out = src.to_string();
-    // Replace only a literal property count for this array. Existing sizeof expressions stay intact.
-    let count = Regex::new(&format!(
-        r"\bnapi_define_properties\s*\([^,]+,[^,]+,\s*(\d+)\s*,\s*{}\s*\)",
-        &array[1]
-    ))
-    .unwrap();
-    if let Some(c) = count.captures(&code[end..]) {
-        let token = c.get(1).unwrap();
-        let size = token
-            .as_str()
-            .parse::<usize>()
-            .ok()
-            .and_then(|n| n.checked_add(names.len()))
-            .ok_or_else(|| invalid("invalid descriptor count"))?;
-        out.replace_range(end + token.start()..end + token.end(), &size.to_string());
-    }
-    let body = &code[head.end()..end];
-    let insert = head.end() + body.trim_end().len();
-    if !body.trim().is_empty() && !body.trim_end().ends_with(',') {
-        descriptors.insert(0, ',')
-    }
-    if !src[insert..end].contains('\n') {
-        descriptors.push_str(nl);
-        descriptors.push_str("    ");
-    }
-    out.insert_str(insert, &descriptors);
-    out.insert_str(start, &functions);
-    let pos = cursor(&out, start + first);
-    Ok((out, pos))
-}
-
-fn declaration(src: &str, names: &[String]) -> (String, TextPosition) {
-    let mut out = src.to_owned();
-    let nl = eol(src);
-    if !src.is_empty() && !src.ends_with('\n') {
-        out.push_str(nl)
-    }
-    let pos = cursor(&out, out.len());
-    for name in names {
-        out.push_str(&format!(
-            "export const {name}: (...args: Object[]) => Object | undefined;{nl}"
-        ));
-    }
-    (out, pos)
-}
-
-struct Pair {
-    path: PathBuf,
-    cpp: String,
-    types: PathBuf,
-    ts: String,
-    module: String,
 }
 fn read(path: &Path, buffers: &BTreeMap<PathBuf, String>) -> CoreResult<String> {
     if let Some(text) = buffers.get(path) {
@@ -178,6 +64,9 @@ fn safe(root: &Path, p: &Path) -> CoreResult<()> {
         .map_err(|_| invalid("outside the selected module"))?;
     let mut cur = root.to_owned();
     for name in rel.components() {
+        if !matches!(name, std::path::Component::Normal(_)) {
+            return Err(invalid("invalid destination"));
+        }
         cur.push(name);
         if cur.is_symlink() {
             return Err(invalid("refusing to edit through a symlink"));
@@ -185,130 +74,7 @@ fn safe(root: &Path, p: &Path) -> CoreResult<()> {
     }
     Ok(())
 }
-impl Pair {
-    fn load(
-        root: &Path,
-        file: Option<&Path>,
-        buffers: &BTreeMap<PathBuf, String>,
-    ) -> CoreResult<Option<Self>> {
-        let path = if let Some(path) = file.filter(|p| !p.ends_with("index.d.ts")) {
-            path.to_owned()
-        } else {
-            let primary = root.join("napi_init.cpp");
-            if primary.is_file() {
-                primary
-            } else {
-                let mut found =
-                    tools::discover(root, false, |s| s.ends_with(".cpp") || s.ends_with(".cc"))
-                        .into_iter()
-                        .filter(|p| {
-                            read(p, buffers).is_ok_and(|s| s.contains("napi_property_descriptor"))
-                        });
-                let first = found.next();
-                if found.next().is_some() {
-                    return Err(invalid("choose a registration file"));
-                }
-                first.unwrap_or(primary)
-            }
-        };
-        safe(root, &path)?;
-        let cpp = read(&path, buffers)?;
-        let cmake = read(&root.join("CMakeLists.txt"), buffers)?;
-        let mut module = MODULE
-            .captures(&mask(&cpp, false))
-            .map(|c| c[1].to_string())
-            .or_else(|| LIBRARY.captures(&cmake).map(|c| c[1].to_string()));
-        let declared = tools::discover(&root.join("types"), false, |n| n == "index.d.ts");
-        if module.is_none() && declared.len() == 1 {
-            module = declared[0]
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(|s| s.to_str())
-                .and_then(|s| s.strip_prefix("lib"))
-                .map(str::to_owned);
-        }
-        let Some(module) = module.filter(|s| {
-            !s.is_empty()
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-        }) else {
-            return Ok(None);
-        };
-        let types = root
-            .join("types")
-            .join(format!("lib{module}"))
-            .join("index.d.ts");
-        if file.is_some_and(|p| p.ends_with("index.d.ts") && p != types) {
-            return Ok(None);
-        }
-        safe(root, &types)?;
-        let ts = read(&types, buffers)?;
-        Ok(Some(Self {
-            path,
-            cpp,
-            types,
-            ts,
-            module,
-        }))
-    }
-    fn edit(&self, native: bool, at: Option<TextPosition>) -> CoreResult<Option<BindingEdit>> {
-        let (source, entries, target, defined, file) = if native {
-            (
-                &self.ts,
-                declarations(&self.ts),
-                &self.cpp,
-                cpp(&self.cpp),
-                &self.path,
-            )
-        } else {
-            (
-                &self.cpp,
-                cpp(&self.cpp),
-                &self.ts,
-                declarations(&self.ts),
-                &self.types,
-            )
-        };
-        let mut known: BTreeSet<_> = defined.into_iter().map(|e| e.name).collect();
-        let selected = |e: &Export| {
-            at.is_none_or(|pos| {
-                [&e.span, e.definition.as_ref().unwrap_or(&e.span)]
-                    .into_iter()
-                    .any(|span| {
-                        let first = cursor(source, span.start);
-                        let last = cursor(source, span.end);
-                        first.line == pos.line && (first.column..=last.column).contains(&pos.column)
-                    })
-            })
-        };
-        let names = entries
-            .iter()
-            .filter(|e| selected(e) && known.insert(e.name.clone()))
-            .map(|e| e.name.clone())
-            .collect::<Vec<_>>();
-        if names.is_empty() {
-            return Ok(None);
-        }
-        let (after, cursor) = if native {
-            let stub;
-            let body = if target.is_empty() {
-                stub = empty_module(&self.module);
-                &stub
-            } else {
-                target
-            };
-            implementation(body, &names)?
-        } else {
-            declaration(target, &names)
-        };
-        Ok(Some(BindingEdit {
-            file: file.clone(),
-            before: target.clone(),
-            after,
-            cursor,
-        }))
-    }
-}
+
 pub(super) fn suggest(
     file: &Path,
     text: &str,
@@ -316,56 +82,119 @@ pub(super) fn suggest(
     buffers: &BTreeMap<PathBuf, String>,
 ) -> CoreResult<Option<BindingEdit>> {
     let native = file.ends_with("index.d.ts");
-    if !native && !text.contains("napi_property_descriptor") {
+    if !native && !text.contains("napi_") && !text.contains("DECLARE_NAPI") {
         return Ok(None);
     }
     let Some(root) = file
         .ancestors()
         .skip(1)
-        .take(5)
         .find(|p| p.join("CMakeLists.txt").is_file())
     else {
         return Ok(None);
     };
-    let Some(mut pair) = Pair::load(root, Some(file), buffers)? else {
+    let mut overlay = buffers.clone();
+    overlay.insert(file.into(), text.into());
+    let Some(unit) = Module::load(root, Some(file), &overlay)? else {
         return Ok(None);
     };
-    if native {
-        pair.ts = text.to_owned()
+    let edit = if native {
+        let mut edits = unit.native(Some(at))?;
+        if edits.len() > 1 {
+            return Err(invalid(
+                "use module synchronization to change multiple files",
+            ));
+        }
+        edits.pop()
     } else {
-        pair.cpp = text.to_owned()
-    }
-    Ok(pair.edit(native, Some(at))?.filter(|e| e.file.is_file()))
+        unit.types(Some((file, at)))?
+    };
+    Ok(edit.filter(|edit| edit.file.is_file()))
 }
+
+fn persist(edit: &BindingEdit, existed: bool, rollback: bool) -> CoreResult<()> {
+    let (before, after) = if rollback {
+        (&edit.after, &edit.before)
+    } else {
+        (&edit.before, &edit.after)
+    };
+    let dir = edit
+        .file
+        .parent()
+        .ok_or_else(|| invalid("missing destination directory"))?;
+    fs::create_dir_all(dir).map_err(tools::failure)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(tools::failure)?;
+    tmp.write_all(after.as_bytes()).map_err(tools::failure)?;
+    if edit.file.try_exists().map_err(tools::failure)? != (rollback || existed)
+        || read(&edit.file, &BTreeMap::new())? != *before
+    {
+        return Err(invalid("source changed during generation"));
+    }
+    if rollback && !existed {
+        fs::remove_file(&edit.file).map_err(tools::failure)?;
+    } else if existed {
+        let meta = edit.file.metadata().map_err(tools::failure)?;
+        if meta.permissions().readonly() {
+            return Err(invalid("destination is read-only"));
+        }
+        tmp.as_file()
+            .set_permissions(meta.permissions())
+            .map_err(tools::failure)?;
+        tmp.persist(&edit.file).map_err(tools::failure)?;
+    } else {
+        tmp.persist_noclobber(&edit.file).map_err(tools::failure)?;
+    }
+    Ok(())
+}
+
 pub(super) fn generate(job: &mut LanguageBuildRequest<'_>) -> CoreResult<LanguageBuildReport> {
-    let Some(pair) = Pair::load(job.root, None, &BTreeMap::new())? else {
+    if job.cancel.load(Ordering::Acquire) {
+        return Err(tools::failure("cancelled"));
+    }
+    let Some(unit) = Module::load(job.root, None, &BTreeMap::new())? else {
         return Err(invalid("expected one native library"));
     };
-    let edits = [pair.edit(true, None)?, pair.edit(false, None)?];
-    let mut report = LanguageBuildReport::default();
-    for edit in edits.into_iter().flatten() {
-        if job.cancel.load(Ordering::Acquire) {
-            return Err(tools::failure("cancelled"));
+    let mut changes = unit.native(None)?;
+    changes.extend(unit.types(None)?);
+    let mut committed = Vec::new();
+    for edit in &changes {
+        let write = || -> CoreResult<bool> {
+            if job.cancel.load(Ordering::Acquire) {
+                return Err(tools::failure("cancelled"));
+            }
+            safe(job.root, &edit.file)?;
+            let existed = edit.file.try_exists().map_err(tools::failure)?;
+            persist(edit, existed, false)?;
+            Ok(existed)
+        };
+        match write() {
+            Ok(existed) => committed.push((edit, existed)),
+            Err(err) => {
+                for (prior, existed) in committed.into_iter().rev() {
+                    if let Err(undo) =
+                        safe(job.root, &prior.file).and_then(|_| persist(prior, existed, true))
+                    {
+                        return Err(tools::failure(format!(
+                            "{err}; rollback of {} failed: {undo}",
+                            prior.file.display()
+                        )));
+                    }
+                }
+                return Err(err);
+            }
         }
-        let dir = edit.file.parent().unwrap();
-        fs::create_dir_all(dir).map_err(tools::failure)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(tools::failure)?;
-        tmp.write_all(edit.after.as_bytes())
-            .map_err(tools::failure)?;
-        if read(&edit.file, &BTreeMap::new())? != edit.before {
-            return Err(invalid("source changed during generation"));
-        }
-        if let Ok(meta) = edit.file.metadata() {
-            tmp.as_file()
-                .set_permissions(meta.permissions())
-                .map_err(tools::failure)?;
-        }
-        tmp.persist(&edit.file).map_err(tools::failure)?;
-        (job.output)(edit.file.display().to_string());
-        report.artifacts.push(edit.file);
     }
-    report.success = true;
-    Ok(report)
+    let artifacts = changes
+        .into_iter()
+        .map(|e| {
+            (job.output)(e.file.display().to_string());
+            e.file
+        })
+        .collect();
+    Ok(LanguageBuildReport {
+        success: true,
+        artifacts,
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
@@ -499,5 +328,182 @@ static napi_value Init(napi_env env, napi_value exports) {
                 .success
         );
         assert!(CppNdkManager.run_clean(&mut job).unwrap().success);
+    }
+}
+
+#[cfg(test)]
+mod typed_tests {
+    use super::*;
+    fn put(root: &Path, name: &str, text: &str) -> PathBuf {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, text).unwrap();
+        file
+    }
+    fn sync(root: &Path) -> CoreResult<LanguageBuildReport> {
+        generate(&mut LanguageBuildRequest {
+            root,
+            toolchain: &Default::default(),
+            cancel: &Default::default(),
+            output: &mut |_| {},
+        })
+    }
+
+    #[test]
+    fn typed_stubs_include_constructor_arguments_static_methods_and_class_registration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        put(
+            root,
+            "CMakeLists.txt",
+            "add_library(demo SHARED napi_init.cpp)",
+        );
+        let ts = "export function greet(user:string,active?:boolean): string;\nexport class Counter { constructor(start:number); tick(delta:number): number; static check(): boolean; read(id?: number): Promise<string>; }";
+        let dts = put(root, "types/libdemo/index.d.ts", ts);
+        assert_eq!(sync(root).unwrap().artifacts.len(), 1);
+        let file = root.join("napi_init.cpp");
+        let src = fs::read_to_string(&file).unwrap();
+        for marker in [
+            "napi_get_value_string_utf8",
+            "napi_get_value_bool",
+            "napi_create_string_utf8",
+            "napi_define_class",
+            "napi_set_named_property",
+            "napi_get_value_double",
+            "napi_get_boolean",
+            "napi_static",
+        ] {
+            assert!(src.contains(marker), "missing {marker} in {src}")
+        }
+        let sigs = symbols::cpp_signatures(&src);
+        let tick = sigs.iter().find(|s| s.name == "Counter.tick").unwrap();
+        assert_eq!(tick.ts_params.as_deref(), Some("arg0: number"));
+        assert_eq!(tick.ts_return.as_deref(), Some("number"));
+        let read = sigs.iter().find(|s| s.name == "Counter.read").unwrap();
+        assert_eq!(read.min_args, Some(0));
+        assert_eq!(read.ts_return.as_deref(), Some("Promise<string>"));
+        assert_eq!(
+            sigs.iter()
+                .find(|s| s.name == "Counter.constructor")
+                .unwrap()
+                .argc,
+            Some(1)
+        );
+        assert!(sync(root).unwrap().artifacts.is_empty());
+        assert_eq!(fs::read_to_string(&dts).unwrap(), ts);
+        let updated = ts.replace(
+            "tick(delta:number)",
+            "getName(): string; tick(delta:number)",
+        );
+        fs::write(&dts, updated).unwrap();
+        assert_eq!(
+            sync(root).unwrap().artifacts.as_slice(),
+            std::slice::from_ref(&file)
+        );
+        let after = fs::read_to_string(&file).unwrap();
+        assert_eq!(after.matches("napi_define_class").count(), 1);
+        assert!(
+            symbols::cpp(&after)
+                .iter()
+                .any(|e| e.name == "Counter.getName")
+        );
+        assert!(sync(root).unwrap().artifacts.is_empty());
+    }
+
+    #[test]
+    fn class_only_module_can_gain_its_first_method_and_global_without_empty_arrays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        put(
+            root,
+            "CMakeLists.txt",
+            "add_library(demo SHARED napi_init.cpp)",
+        );
+        let dts = put(root, "types/libdemo/index.d.ts", "export class A {}");
+        let file = root.join("napi_init.cpp");
+        sync(root).unwrap();
+        let src = fs::read_to_string(&file).unwrap();
+        assert!(!src.contains("napi_property_descriptor"));
+        assert!(src.contains("napi_define_class"));
+        fs::write(
+            &dts,
+            "export class A { identify(): string; }
+export function create(): A;",
+        )
+        .unwrap();
+        sync(root).unwrap();
+        let src = fs::read_to_string(&file).unwrap();
+        assert_eq!(src.matches("napi_define_class").count(), 1);
+        assert_eq!(src.matches("napi_define_properties").count(), 1);
+        assert!(symbols::cpp(&src).iter().any(|e| e.name == "A.identify"));
+        assert!(sync(root).unwrap().artifacts.is_empty());
+    }
+
+    #[test]
+    fn reverse_generation_uses_the_right_translation_unit_and_unsaved_buffer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        put(
+            root,
+            "CMakeLists.txt",
+            "add_library(demo SHARED napi_init.cpp math.cpp)",
+        );
+        let code = "napi_value Sum(napi_env env, napi_callback_info info){size_t n=1; napi_get_cb_info(env,info,&n,args,nullptr,nullptr); double x; napi_get_value_double(env,args[0],&x); napi_value result; napi_create_double(env,x,&result); return result;}";
+        let body = put(root, "math.cpp", code);
+        let reg = r#"napi_value Init(napi_env env,napi_value exports){
+            napi_property_descriptor properties[] = {DECLARE_NAPI_FUNCTION("sum",Sum)};
+            napi_define_properties(env,exports,1,properties);
+            return exports;
+        }"#;
+        let init = put(root, "napi_init.cpp", reg);
+        let types = put(root, "types/libdemo/index.d.ts", "// owned\n");
+        let buffer = code.replace("napi_get_value_double", "napi_get_value_bool");
+        let edit = suggest(
+            &body,
+            &buffer,
+            cursor(&buffer, buffer.find("Sum").unwrap()),
+            &BTreeMap::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(edit.file, types);
+        assert!(
+            edit.after.contains("sum: (arg0: boolean) => number;"),
+            "{edit:?}"
+        );
+        assert_eq!(
+            sync(root).unwrap().artifacts.as_slice(),
+            std::slice::from_ref(&types)
+        );
+        let dts = fs::read_to_string(&types).unwrap();
+        assert!(dts.contains("sum: (arg0: number) => number;"), "{dts}");
+        assert_eq!(fs::read_to_string(&body).unwrap(), code);
+        assert_eq!(fs::read_to_string(&init).unwrap(), reg);
+        assert!(sync(root).unwrap().artifacts.is_empty());
+    }
+
+    #[test]
+    fn refuses_ambiguous_libraries_and_unsupported_overloads_before_editing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let cmake = put(
+            root,
+            "CMakeLists.txt",
+            "add_library(one SHARED one.cpp)\nadd_library(two SHARED two.cpp)",
+        );
+        let a = put(root, "one.cpp", "DECLARE_NAPI_FUNCTION(\"one\",First)");
+        put(root, "two.cpp", "DECLARE_NAPI_FUNCTION(\"two\",Second)");
+        assert!(sync(root).is_err());
+        assert_eq!(
+            fs::read_to_string(&a).unwrap(),
+            "DECLARE_NAPI_FUNCTION(\"one\",First)"
+        );
+        assert!(!root.join("types").exists());
+        fs::write(&cmake, "add_library(demo SHARED napi_init.cpp)").unwrap();
+        let ts = "export function value(n:number):number;\nexport function value(s:string):string;";
+        let dts = put(root, "types/libdemo/index.d.ts", ts);
+        assert!(sync(root).is_err());
+        assert_eq!(fs::read_to_string(&dts).unwrap(), ts);
+        assert!(!root.join("napi_init.cpp").exists());
     }
 }

@@ -4,6 +4,7 @@ use super::*;
 use open_deveco_core::{
     CoreResult, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,
 };
+use std::path::Path;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -90,6 +91,7 @@ pub(super) fn reset(s: &mut IdeState) {
     if let Some(job) = s.native_job.take() {
         job.cancel.store(true, Ordering::Release);
     }
+    s.cmake_queue.clear();
     s.native_projects.clear();
     cpp::reset(s);
     s.native_diagnostics.clear();
@@ -123,7 +125,16 @@ fn run(project: &NativeProject, action: LanguageBuildAction, refresh: bool) {
         _ => return,
     };
     let Some(settings) = state().with(|s| {
-        (s.activity().is_none() && s.native_projects.contains(project)).then(|| s.toolchain.clone())
+        (s.activity().is_none() && s.native_projects.contains(project)).then(|| {
+            let mut settings = s.toolchain.clone();
+            settings.native_workspace = Some(s.project.root.clone());
+            settings.native_profile = s
+                .profiles
+                .items
+                .get(s.profiles.active)
+                .map(|c| (c.build_mode.as_str().to_owned(), c.target_name.clone()));
+            settings
+        })
     }) else {
         return;
     };
@@ -144,11 +155,17 @@ fn run(project: &NativeProject, action: LanguageBuildAction, refresh: bool) {
             s.files.iter().any(|f| {
                 f.dirty
                     && (f.full_path.starts_with(&project.root)
-                        || (project.language == LanguageId::Cangjie
-                            && f.full_path.ends_with("oh-package.json5")
-                            && f.full_path
-                                .parent()
-                                .is_some_and(|p| project.root.starts_with(p))))
+                        || (matches!(project.language, LanguageId::Cangjie | LanguageId::Rust)
+                            && project
+                                .root
+                                .ancestors()
+                                .take_while(|d| d.starts_with(&s.project.root))
+                                .any(|d| {
+                                    f.full_path == d.join("oh-package.json5")
+                                        || f.full_path == d.join("build-profile.json5")
+                                        || f.full_path.starts_with(d.join("libs"))
+                                        || f.full_path.starts_with(d.join("types"))
+                                })))
             })
         })
     {
@@ -180,8 +197,8 @@ pub(crate) fn interface_file(index: usize) -> bool {
     state().with(|s| {
         s.files.get(index).is_some_and(|f| {
             matches!(
-                f.full_path.extension().and_then(|x| x.to_str()),
-                Some("idl" | "taihe")
+                LanguageId::builtin(&f.full_path),
+                Some(LanguageId::Idl | LanguageId::Taihe)
             )
         })
     })
@@ -196,12 +213,22 @@ pub(crate) fn generate_interface(index: usize) {
             return None;
         }
         let f = s.files.get(index)?;
+        let language = LanguageId::builtin(&f.full_path)?;
+        let root = &s.project.root;
+        if !f.full_path.starts_with(root) {
+            return None;
+        }
         let target = NativeProject {
-            language: f.language,
-            root: f.full_path.parent()?.to_owned(),
+            language,
+            root: root.clone(),
             label: f.path.clone(),
         };
-        Some((target, f.full_path.clone(), s.toolchain.clone(), f.dirty))
+        let dirty = s.files.iter().any(|entry| {
+            entry.dirty
+                && entry.full_path.starts_with(root)
+                && LanguageId::builtin(&entry.full_path) == Some(language)
+        });
+        Some((target, f.full_path.clone(), s.toolchain.clone(), dirty))
     }) else {
         return;
     };
@@ -265,7 +292,95 @@ fn launch(
     });
 }
 
+// Only schedule explicitly trusted workspaces. Subdirectories belong to
+// the outer CMake project and must not be configured independently.
+fn configure_roots(
+    root: &Path,
+    projects: &[NativeProject],
+    changed: Option<&[PathBuf]>,
+) -> Vec<NativeProject> {
+    let cpp = projects
+        .iter()
+        .filter(|p| {
+            p.language == LanguageId::Cpp
+                && p.root.starts_with(root)
+                && !p
+                    .root
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+        })
+        .collect::<Vec<_>>();
+    cpp.iter()
+        .copied()
+        .filter(|p| {
+            !cpp.iter()
+                .any(|other| other.root != p.root && p.root.starts_with(&other.root))
+                && changed.is_none_or(|paths| {
+                    paths.iter().any(|file| {
+                        file.starts_with(&p.root)
+                            && (file.ends_with("CMakeLists.txt")
+                                || file.extension().is_some_and(|e| e == "cmake"))
+                            && file.strip_prefix(&p.root).ok().is_some_and(|relative| {
+                                !relative.components().any(|c| {
+                                    matches!(
+                                        c.as_os_str().to_str(),
+                                        Some("build" | ".cxx" | "oh_modules")
+                                    )
+                                })
+                            })
+                    })
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+pub(super) fn queue_configure(changed: Option<&[PathBuf]>) {
+    let pending = state().with_untracked(|s| {
+        let root = &s.project.root;
+        if !root.is_absolute() || !s.preferences.developer_tools.cmake_sync.contains(root) {
+            return Vec::new();
+        }
+        configure_roots(root, &s.native_projects, changed)
+    });
+    if !pending.is_empty() {
+        state().update(|s| {
+            for project in pending {
+                if !s.cmake_queue.contains(&project) {
+                    s.cmake_queue.push(project);
+                }
+            }
+        });
+    }
+}
+
+fn poll_configure() {
+    if !state().with_untracked(|s| !s.cmake_queue.is_empty() && s.activity().is_none()) {
+        return;
+    }
+    let mut next = None;
+    state().update(|s| {
+        if s.screen != AppScreen::Workspace
+            || !s
+                .preferences
+                .developer_tools
+                .cmake_sync
+                .contains(&s.project.root)
+        {
+            s.cmake_queue.clear();
+        } else if let Some(p) = s.cmake_queue.pop()
+            && s.native_projects.contains(&p)
+        {
+            next = Some(p);
+        }
+    });
+    if let Some(project) = next {
+        refresh(&project);
+    }
+}
+
 pub(super) fn poll() {
+    poll_configure();
     let Some(job) = state().with(|s| s.native_job.clone()) else {
         return;
     };
@@ -318,6 +433,9 @@ pub(super) fn poll() {
         s.native_job = None;
         let success = result.as_ref().is_ok_and(|r| r.success);
         let cancelled = job.cancel.load(Ordering::Acquire);
+        if cancelled {
+            s.cmake_queue.clear();
+        }
         s.output.finish_native(
             success,
             cancelled,
@@ -357,6 +475,28 @@ mod rust_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn changes_only_schedule_the_owning_native_project() {
+        let root = Path::new("/demo");
+        let projects =
+            ["entry/cpp", "entry/cpp/tools", "other/cpp", "/outside"].map(|dir| NativeProject {
+                language: LanguageId::Cpp,
+                root: root.join(dir),
+                label: dir.to_string().into(),
+            });
+        assert_eq!(
+            configure_roots(root, &projects, None),
+            [projects[0].clone(), projects[2].clone()]
+        );
+        let paths = [
+            root.join("entry/cpp/tools/CMakeLists.txt"),
+            root.join("other/cpp/build/cache.cmake"),
+        ];
+        assert_eq!(
+            configure_roots(root, &projects, Some(&paths)),
+            [projects[0].clone()]
+        );
+    }
     use super::*;
     use nsh_testing::Headless;
 

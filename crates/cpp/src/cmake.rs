@@ -12,6 +12,7 @@ struct Options {
     args: Vec<String>,
     cpp: Option<String>,
     c: Option<String>,
+    targets: Vec<String>,
 }
 fn invalid(s: impl std::fmt::Display) -> CoreError {
     CoreError::InvalidInput(format!("externalNativeOptions: {s}"))
@@ -31,10 +32,112 @@ fn strings(v: &Value) -> CoreResult<Vec<String>> {
         _ => Err(invalid("expected a string or array of strings")),
     }
 }
+// Hvigor stores target options in buildOption and build mode overrides
+// directly on each buildOptionSet entry. Override individual fields rather
+// than dropping inherited flags or filters.
+fn selected_options(data: &Value, mode: &str, target: &str) -> CoreResult<Value> {
+    let mut merged = serde_json::Map::new();
+    let mut overlay = |node: &Value| -> CoreResult<()> {
+        for value in [
+            &node["externalNativeOptions"],
+            &node["buildOption"]["externalNativeOptions"],
+        ] {
+            if !value.is_null() {
+                merged.extend(
+                    value
+                        .as_object()
+                        .ok_or_else(|| invalid("expected an object"))?
+                        .clone(),
+                );
+            }
+        }
+        Ok(())
+    };
+    overlay(&data["buildOption"])?;
+    for (list, selected) in [("buildOptionSet", mode), ("targets", target)] {
+        if let Some(entries) = data[list].as_array() {
+            for entry in entries.iter().filter(|e| e["name"] == selected) {
+                overlay(entry)?;
+            }
+        }
+    }
+    Ok(Value::Object(merged))
+}
+
+fn configure_args(lines: &[String]) -> CoreResult<Vec<String>> {
+    let mut words = Vec::new();
+    for line in lines {
+        if line.contains(['\0', '\r', '\n']) {
+            return Err(invalid("multiline argument"));
+        }
+        words.extend(shell_words::split(line).map_err(invalid)?);
+    }
+    let mut args = Vec::new();
+    let mut iter = words.into_iter();
+    while let Some(mut arg) = iter.next() {
+        if arg == "-D" || arg == "-U" {
+            arg.push_str(&iter.next().ok_or_else(|| invalid("missing cache entry"))?);
+        }
+        if let Some(def) = arg.strip_prefix("-D").or_else(|| arg.strip_prefix("-U")) {
+            let key = def.split(['=', ':']).next().unwrap_or_default();
+            if key.is_empty()
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+                || (arg.starts_with("-D") && !def.contains('='))
+                || (arg.starts_with("-U") && key != def)
+                || matches!(
+                    key,
+                    "OHOS_ARCH"
+                        | "CMAKE_TOOLCHAIN_FILE"
+                        | "CMAKE_MAKE_PROGRAM"
+                        | "CMAKE_EXPORT_COMPILE_COMMANDS"
+                        | "CMAKE_GENERATOR"
+                        | "CMAKE_HOME_DIRECTORY"
+                )
+            {
+                return Err(invalid(format!("invalid CMake option {key}")));
+            }
+        } else if !matches!(
+            arg.as_str(),
+            "-Wdev"
+                | "-Wno-dev"
+                | "-Werror=dev"
+                | "-Wno-error=dev"
+                | "-Wdeprecated"
+                | "-Wno-deprecated"
+                | "-Werror=deprecated"
+                | "-Wno-error=deprecated"
+                | "--warn-uninitialized"
+                | "--no-warn-unused-cli"
+                | "--debug-output"
+                | "--trace"
+                | "--trace-expand"
+                | "--debug-find"
+                | "--log-context"
+        ) && !arg.strip_prefix("--log-level=").is_some_and(|level| {
+            matches!(
+                level,
+                "ERROR" | "WARNING" | "NOTICE" | "STATUS" | "VERBOSE" | "DEBUG" | "TRACE"
+            )
+        }) {
+            return Err(invalid(format!("unsupported configure argument {arg}")));
+        }
+        args.push(arg);
+    }
+    Ok(args)
+}
+
 impl Options {
-    fn load(root: &Path) -> CoreResult<Self> {
+    fn load(root: &Path, settings: &ToolchainSettings) -> CoreResult<Self> {
         let Some(profile) = root
             .ancestors()
+            .take_while(|d| {
+                settings
+                    .native_workspace
+                    .as_ref()
+                    .is_none_or(|w| d.starts_with(w))
+            })
             .map(|p| p.join("build-profile.json5"))
             .find(|p| p.is_file())
         else {
@@ -42,13 +145,12 @@ impl Options {
         };
         let text = fs::read_to_string(&profile).map_err(tools::failure)?;
         let data: Value = json5::from_str(text.trim_start_matches('\u{feff}')).map_err(invalid)?;
-        let opts = &data["buildOption"]["externalNativeOptions"];
-        if opts.is_null() {
-            return Ok(Self::default());
-        }
-        if !opts.is_object() {
-            return Err(invalid("expected an object"));
-        }
+        let (mode, target) = settings
+            .native_profile
+            .as_ref()
+            .map(|(m, t)| (m.as_str(), t.as_str()))
+            .unwrap_or(("debug", "default"));
+        let opts = selected_options(&data, mode, target)?;
         if let Some(path) = opts["path"].as_str() {
             let target = profile.parent().unwrap().join(path);
             let target = if target.is_dir() {
@@ -63,7 +165,7 @@ impl Options {
                 return Ok(Self::default());
             }
         }
-        Self::parse(opts)
+        Self::parse(&opts)
     }
     fn parse(opts: &Value) -> CoreResult<Self> {
         let mut abis = Vec::new();
@@ -82,31 +184,19 @@ impl Options {
             }
             Ok((!text.is_empty()).then_some(text))
         };
-        let mut args = Vec::new();
-        for line in strings(&opts["arguments"])? {
-            for arg in shell_words::split(&line).map_err(invalid)? {
-                // The IDE owns the source, output tree, generator, ABI and toolchain.
-                let Some(def) = arg.strip_prefix("-D") else {
-                    return Err(invalid(format!("expected -D definition, got {arg}")));
-                };
-                let key = def.split(['=', ':']).next().unwrap_or_default();
-                if key.is_empty()
-                    || !def.contains('=')
-                    || arg.contains(['\0', '\n', '\r'])
-                    || matches!(
-                        key,
-                        "OHOS_ARCH"
-                            | "CMAKE_TOOLCHAIN_FILE"
-                            | "CMAKE_MAKE_PROGRAM"
-                            | "CMAKE_EXPORT_COMPILE_COMMANDS"
-                    )
-                {
-                    return Err(invalid(format!("invalid CMake option {key}")));
-                }
-                args.push(arg);
-            }
+        let args = configure_args(&strings(&opts["arguments"])?)?;
+        let targets = strings(&opts["targets"])?;
+        if targets.iter().any(|name| {
+            name.is_empty()
+                || name.starts_with('-')
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
+        }) {
+            return Err(invalid("invalid native target"));
         }
         Ok(Self {
+            targets,
             abis,
             args,
             cpp: flags("cppFlags")?,
@@ -117,12 +207,13 @@ impl Options {
 struct Plan {
     configure: Command,
     dir: PathBuf,
+    targets: Vec<String>,
 }
 fn plans(root: &Path, settings: &ToolchainSettings, host: bool) -> CoreResult<Vec<Plan>> {
     let options = if host {
         Options::default()
     } else {
-        Options::load(root)?
+        Options::load(root, settings)?
     };
     let ndk = CppNdkManager::ndk_root(settings);
     let cmake = if let Some(path) = &settings.cmake {
@@ -196,6 +287,7 @@ fn plans(root: &Path, settings: &ToolchainSettings, host: bool) -> CoreResult<Ve
             }
             Ok(Plan {
                 configure: cmd,
+                targets: options.targets.clone(),
                 dir,
             })
         })
@@ -228,7 +320,30 @@ fn execute(
     let mut report = LanguageBuildReport::default();
     let host = action == LanguageBuildAction::Test;
     let root = job.root;
-    for Plan { mut configure, dir } in plans(root, job.toolchain, host)? {
+    let toolchain = job.toolchain;
+    let verify = || {
+        tools::ohos::check_paths(
+            root,
+            toolchain,
+            &[
+                "CMakeLists.txt",
+                "tests/CMakeLists.txt",
+                "build-profile.json5",
+                OUT,
+                "build/ohos-cpp/host",
+                "build/ohos-cpp/arm64-v8a",
+                "build/ohos-cpp/x86_64",
+                "build/ohos-cpp/armeabi-v7a",
+            ],
+        )
+    };
+    verify()?;
+    for Plan {
+        mut configure,
+        dir,
+        targets,
+    } in plans(root, job.toolchain, host)?
+    {
         let mut parse = |line: &str| {
             if let Some(d) = tools::located_message(root, line) {
                 report.diagnostics.push(d)
@@ -241,6 +356,7 @@ fn execute(
         } else if !dir.join("CMakeCache.txt").is_file() {
             continue;
         }
+        verify()?;
         if configure_only {
             report.artifacts.extend(tools::discover(&dir, true, |name| {
                 name == "compile_commands.json"
@@ -254,6 +370,8 @@ fn execute(
         }
         if action == LanguageBuildAction::Clean {
             build.args(["--target", "clean"]);
+        } else if !targets.is_empty() {
+            build.arg("--target").args(targets);
         }
         if !tools::stream(&mut build, job, &mut parse)? {
             return Ok(report);
@@ -270,6 +388,7 @@ fn execute(
                 return Ok(report);
             }
         }
+        verify()?;
         if action == LanguageBuildAction::Build {
             report.artifacts.extend(tools::discover(&dir, true, |name| {
                 name == "compile_commands.json" || name.ends_with(".so")
@@ -284,6 +403,27 @@ fn execute(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn active_mode_and_target_keep_inherited_options() {
+        let profile = json!({
+            "buildOption": {"externalNativeOptions":{"abiFilters":["x86_64"],"cppFlags":"-O0"}},
+            "buildOptionSet":[{"name":"release","externalNativeOptions":{"cppFlags":"-O2"}}],
+            "targets":[{"name":"other","externalNativeOptions":{"arguments":"-Bbad"}},
+                       {"name":"phone","buildOption":{"externalNativeOptions":{
+                           "arguments":"-Wno-dev -D KEY=V --log-level=STATUS -U OLD", "targets":["math","main"]}}}]
+        });
+        let opts =
+            Options::parse(&selected_options(&profile, "release", "phone").unwrap()).unwrap();
+        assert_eq!(opts.abis, ["x86_64"]);
+        assert_eq!(opts.cpp.as_deref(), Some("-O2"));
+        assert_eq!(opts.targets, ["math", "main"]);
+        assert_eq!(
+            opts.args,
+            ["-Wno-dev", "-DKEY=V", "--log-level=STATUS", "-UOLD"]
+        );
+        assert!(Options::parse(&json!({"targets":["--clean-first"]})).is_err());
+        assert!(Options::parse(&json!({"arguments":"-U CMAKE_TOOLCHAIN_FILE"})).is_err());
+    }
     #[test]
     fn parses_profile_and_reserves_cmake_control_arguments() {
         let o=Options::parse(&json!({"abiFilters":["arm64-v8a","x86_64","x86_64"],"arguments":"-DFOO=\"a b\" -DHELLO=ON","cppFlags":["-std=c++17","-Wall"]})).unwrap();

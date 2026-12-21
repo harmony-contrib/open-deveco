@@ -1,4 +1,4 @@
-//! One lazily initialized process per workspace and server family.
+//! One lazily initialized process per server family and selected root.
 //! Coalesce edits during initialize into one didOpen per live buffer.
 use super::{
     Arc, HashMap, LanguageId, LspClient, Mutex, OpenDoc, Path, PathBuf, ToolchainSettings, jsonrpc,

@@ -13,6 +13,9 @@ pub enum LanguageId {
     Cpp,
     Cangjie,
     Rust,
+    Idl,
+    Taihe,
+    CMake,
     /// The exact id belongs to the current plugin catalog, not a stale document snapshot.
     Plugin,
     PlainText,
@@ -21,6 +24,9 @@ pub enum LanguageId {
 impl LanguageId {
     /// Shared by project scanning, editor and LSP. An extension cannot shadow a built-in.
     pub fn builtin(path: &Path) -> Option<Self> {
+        if path.file_name()?.eq_ignore_ascii_case("CMakeLists.txt") {
+            return Some(Self::CMake);
+        }
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
             "hml" => Some(Self::Hml),
             "css" => Some(Self::Css),
@@ -30,6 +36,9 @@ impl LanguageId {
             "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "hxx" | "inl" => Some(Self::Cpp),
             "cj" => Some(Self::Cangjie),
             "rs" => Some(Self::Rust),
+            "idl" => Some(Self::Idl),
+            "taihe" => Some(Self::Taihe),
+            "cmake" => Some(Self::CMake),
             _ => None,
         }
     }

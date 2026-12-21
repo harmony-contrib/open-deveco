@@ -1,5 +1,12 @@
 //! Pure source-level links shared by native generators and language navigation.
 //! All spans are byte offsets into the original UTF-8 buffer.
+pub mod idl;
+mod items;
+mod napi;
+
+pub use items::{Item, ItemKind, cangjie_items, declaration_items, rust_items};
+pub use napi::{CppBinding, cpp_bindings, cpp_module, cpp_target};
+
 use regex::Regex;
 use std::{ops::Range, sync::LazyLock};
 
@@ -82,16 +89,7 @@ fn entries(source: &str, re: &Regex, lang: &str) -> Vec<Export> {
         let exported = caps.name("name").unwrap_or(function);
         let name = exported.as_str();
         let name = if lang == "rs" && caps.name("name").is_none() {
-            let mut parts = name.split('_');
-            let mut public = parts.next().unwrap_or_default().to_string();
-            for p in parts {
-                let mut s = p.chars();
-                if let Some(c) = s.next() {
-                    public.push(c.to_ascii_uppercase());
-                    public.push_str(s.as_str());
-                }
-            }
-            public
+            items::camel(name)
         } else {
             name.to_owned()
         };
@@ -108,45 +106,30 @@ fn entries(source: &str, re: &Regex, lang: &str) -> Vec<Export> {
     out
 }
 
+/// Qualified names use a dot between the exported type and its member.
 pub fn declarations(source: &str) -> Vec<Export> {
-    static DECL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?m)\bexport\s+(?:declare\s+)?(?:function\s+|(?:const|let|var)\s+)(?P<function>[A-Za-z_$][\w$]*)\s*(?::\s*)?(?:<[^;()]*>)?\s*\(").unwrap()
-    });
-    entries(source, &DECL, "ts")
+    declaration_items(source)
+        .into_iter()
+        .map(|i| i.export)
+        .collect()
 }
 
 pub fn cpp(source: &str) -> Vec<Export> {
-    static DESCRIPTOR: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?:\{\s*(?:\.utf8name\s*=\s*)?|DECLARE_NAPI_(?:FUNCTION|METHOD)\s*\(\s*)"(?P<name>[A-Za-z_$][\w$]*)"\s*,\s*(?:(?:\.name\s*=\s*)?(?:nullptr|NULL|0)\s*,\s*)?(?:\.method\s*=\s*)?&?\s*(?:\w+::)*(?P<function>\w+)\s*[,)]"#).unwrap()
-    });
-    static DEF: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\bnapi_value\s+(?:\w+::)*(\w+)\s*\([^;{}]*\)\s*(?:noexcept\s*)?\{").unwrap()
-    });
-    let text = mask(source, true);
-    let mut defs = std::collections::HashMap::new();
-    for c in DEF.captures_iter(&text) {
-        let m = c.get(1).unwrap();
-        defs.insert(m.as_str(), m.range());
-    }
-    let mut out = entries(source, &DESCRIPTOR, "cpp");
-    for e in &mut out {
-        e.definition = defs.get(e.implementation.as_str()).cloned();
-    }
-    out
+    cpp_bindings(&[source])
+        .into_iter()
+        .map(|b| b.item.export)
+        .collect()
 }
 
 pub fn rust(source: &str) -> Vec<Export> {
-    static RUST: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"#\s*\[\s*(?:\w+::)*(?:napi|ohos_ability)\b(?:[^\]]*?\b(?:js_name|name)\s*=\s*"(?P<name>\w+)")?[^\]]*\]\s*(?:#\s*\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+|unsafe\s+|extern\s+"C"\s+)*fn\s+(?P<function>\w+)"#).unwrap()
-    });
-    entries(source, &RUST, "rs")
+    rust_items(source).into_iter().map(|i| i.export).collect()
 }
 
 pub fn cangjie(source: &str) -> Vec<Export> {
-    static CJ: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"@Interop\s*\[\s*ArkTS\s*\](?:\(\s*"(?P<name>\w+)"\s*\))?\s*(?:(?:public|static|foreign|unsafe)\s+)*func\s+(?P<function>\w+)"#).unwrap()
-    });
-    entries(source, &CJ, "cj")
+    cangjie_items(source)
+        .into_iter()
+        .map(|i| i.export)
+        .collect()
 }
 
 fn split_top_level(raw: &str) -> Vec<&str> {
@@ -156,6 +139,7 @@ fn split_top_level(raw: &str) -> Vec<&str> {
     for (i, ch) in raw.char_indices() {
         match ch {
             '(' | '<' | '[' | '{' => depth += 1,
+            '>' if raw[..i].ends_with('=') => {}
             ')' | '>' | ']' | '}' => depth = (depth - 1).max(0),
             ',' if depth == 0 => {
                 let slice = raw[start..i].trim();
@@ -214,7 +198,11 @@ pub fn declaration_signatures(source: &str) -> Vec<Signature> {
     let trimmed = mask(source, false);
     let code = mask(source, true);
     let mut out = Vec::new();
-    for exp in declarations(source) {
+    for item in declaration_items(source) {
+        if !item.kind.callable() {
+            continue;
+        }
+        let exp = item.export;
         if exp.span.end >= trimmed.len() {
             continue;
         }
@@ -226,7 +214,7 @@ pub fn declaration_signatures(source: &str) -> Vec<Signature> {
             let ws = bytes_rest.len() - bytes_rest.trim_start().len();
             cursor += ws;
             bytes_rest = &bytes_rest[ws..];
-            if let Some(after_colon) = bytes_rest.strip_prefix(':') {
+            if let Some(after_colon) = bytes_rest.strip_prefix([':', '?']) {
                 cursor += 1;
                 bytes_rest = after_colon;
                 continue;
@@ -270,7 +258,7 @@ pub fn declaration_signatures(source: &str) -> Vec<Signature> {
             }
             let (name_part, ty_part) = part.split_once(':').unwrap_or((part, ""));
             let name_trim = name_part.trim();
-            let optional = name_trim.ends_with('?') || ty_part.contains('=');
+            let optional = name_trim.ends_with('?') || ty_part.replace("=>", "").contains('=');
             let name = name_trim.trim_end_matches('?').trim().to_owned();
             let ty_clean = ty_part.split('=').next().unwrap_or(ty_part).trim();
             let nullable = type_is_nullable(ty_clean);
@@ -291,6 +279,8 @@ pub fn declaration_signatures(source: &str) -> Vec<Signature> {
             (close_paren + 1 + ws + 2, s)
         } else if let Some(s) = after_ws.strip_prefix(':') {
             (close_paren + 1 + ws + 1, s)
+        } else if item.kind == ItemKind::Constructor {
+            (close_paren + 1, "")
         } else {
             continue;
         };
@@ -301,7 +291,7 @@ pub fn declaration_signatures(source: &str) -> Vec<Signature> {
             match ch {
                 '(' | '<' | '[' | '{' if i > 0 || ch != '{' => depth += 1,
                 ')' | '>' | ']' | '}' if depth > 0 => depth -= 1,
-                ';' | '\n' | '\r' if depth == 0 => {
+                ';' | '\n' | '\r' | '}' if depth == 0 => {
                     ret_len = i;
                     break;
                 }
@@ -328,99 +318,33 @@ pub fn declaration_signatures(source: &str) -> Vec<Signature> {
     out
 }
 
-/// Extract C/C++ NAPI signatures by inspecting callback bodies for `napi_get_cb_info` and `napi_create_promise`.
-pub fn cpp_signatures(source: &str) -> Vec<NativeSignature> {
-    static ARGC_INIT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\b(?:size_t|uint32_t|int)\s+(\w+)\s*=\s*(\d+)\s*;").unwrap());
-    static CB_INFO: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\bnapi_get_cb_info\s*\([^,]+,[^,]+,\s*&\s*(\w+)\s*,").unwrap()
-    });
-    static ARGC_CHECK: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\bif\s*\(\s*(\w+)\s*<\s*(\d+)\s*\)").unwrap());
+/// Extract parameter types and result text from the same buffer the declaration came from.
+pub fn declaration_types(source: &str, sig: &Signature) -> Option<(Vec<String>, String)> {
+    let part = source.get(sig.decl_span.clone())?;
+    let code = mask(part, true);
+    let close = matching_close(&code, 0, b'(', b')')?;
+    let params = split_top_level(&part[1..close])
+        .iter()
+        .map(|p| {
+            p.split_once(':')
+                .map_or("Object", |(_, v)| v.trim())
+                .to_owned()
+        })
+        .collect();
+    let result = part[close + 1..]
+        .trim()
+        .trim_start_matches("=>")
+        .trim_start_matches(':')
+        .trim();
+    Some((params, result.to_owned()))
+}
 
-    let code = mask(source, true);
-    let mut out = Vec::new();
-    for exp in cpp(source) {
-        let (mut argc, mut min_args, mut returns_promise) = (None, None, None);
-        if let Some(def_span) = &exp.definition
-            && let Some(brace_rel) = code[def_span.end..].find('{')
-            && let Some(body_end) = matching_close(&code, def_span.end + brace_rel, b'{', b'}')
-        {
-            let body = &code[def_span.end + brace_rel + 1..body_end];
-            if let Some(cb) = CB_INFO.captures(body) {
-                let argc_var = &cb[1];
-                for init in ARGC_INIT.captures_iter(body) {
-                    if &init[1] == argc_var {
-                        argc = init[2].parse::<usize>().ok();
-                    }
-                }
-                if argc.is_none() && body.contains("nullptr, nullptr") {
-                    argc = Some(0);
-                }
-                if let Some(n) = argc {
-                    min_args = Some(n);
-                    for chk in ARGC_CHECK.captures_iter(body) {
-                        if &chk[1] == argc_var
-                            && let Ok(m) = chk[2].parse::<usize>()
-                        {
-                            min_args = Some(m.min(n));
-                        }
-                    }
-                }
-            }
-            if body.contains("napi_create_promise") {
-                returns_promise = Some(true);
-            } else if !body.contains("napi_async_work") && !body.contains("napi_queue_async_work") {
-                returns_promise = Some(false);
-            }
-        }
-        let ts_params = argc.map(|n| {
-            let min = min_args.unwrap_or(n);
-            (0..n)
-                .map(|i| {
-                    if i >= min {
-                        format!("arg{i}?: Object")
-                    } else {
-                        format!("arg{i}: Object")
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        });
-        let ts_return = returns_promise.map(|p| {
-            if p {
-                "Promise<Object>".to_owned()
-            } else {
-                "Object".to_owned()
-            }
-        });
-        let params = argc
-            .map(|n| {
-                let min = min_args.unwrap_or(n);
-                (0..n)
-                    .map(|i| Param {
-                        name: format!("arg{i}"),
-                        optional: i >= min,
-                        nullable: false,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        out.push(NativeSignature {
-            name: exp.name,
-            implementation: exp.implementation,
-            span: exp.span,
-            definition: exp.definition,
-            argc,
-            min_args,
-            params,
-            returns_promise,
-            return_nullable: None,
-            ts_params,
-            ts_return,
-        });
-    }
-    out
+/// Single-source compatibility helper; cpp_bindings also resolves callbacks across files.
+pub fn cpp_signatures(source: &str) -> Vec<NativeSignature> {
+    cpp_bindings(&[source])
+        .into_iter()
+        .map(|v| v.signature)
+        .collect()
 }
 
 fn map_rust_type(ty: &str) -> String {
@@ -449,7 +373,11 @@ fn map_rust_type(ty: &str) -> String {
 pub fn rust_signatures(source: &str) -> Vec<NativeSignature> {
     let code = mask(source, true);
     let mut out = Vec::new();
-    for exp in rust(source) {
+    for item in rust_items(source) {
+        if !item.kind.callable() {
+            continue;
+        }
+        let exp = item.export;
         let Some(def_span) = &exp.definition else {
             continue;
         };
@@ -565,7 +493,11 @@ fn map_cangjie_type(ty: &str) -> String {
 pub fn cangjie_signatures(source: &str) -> Vec<NativeSignature> {
     let code = mask(source, true);
     let mut out = Vec::new();
-    for exp in cangjie(source) {
+    for item in cangjie_items(source) {
+        if !item.kind.callable() {
+            continue;
+        }
+        let exp = item.export;
         let Some(def_span) = &exp.definition else {
             continue;
         };

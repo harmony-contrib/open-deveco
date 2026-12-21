@@ -40,7 +40,7 @@ impl open_deveco_core::LanguageToolchainService for Native {
     fn detect_toolchain(
         &self,
         root: Option<&Path>,
-        _: &ToolchainSettings,
+        settings: &ToolchainSettings,
     ) -> open_deveco_core::LanguageToolchainReport {
         let root = root.unwrap();
         let manifest = match self.0 {
@@ -52,7 +52,10 @@ impl open_deveco_core::LanguageToolchainService for Native {
             language: self.0,
             backend_name: "test".into(),
             available: true,
-            sdk_or_root: Some(root.join("sdk/cangjie")),
+            sdk_or_root: settings
+                .sdk_path
+                .as_ref()
+                .map(|sdk| Path::new(sdk).join("cangjie")),
             compiler_path: None,
             package_manager_path: None,
             lsp_server_path: Some(self.1.clone()),
@@ -81,7 +84,7 @@ fn main() -> CoreResult<()> {
     }
     match std::env::args().nth(1).as_deref() {
         Some("--stdio") => return server(true),
-        Some("--background-index=false") => return server(false),
+        Some("--background-index") => return server(false),
         _ => {}
     }
     let root = std::env::temp_dir().join(format!("ode-builtin-{}", std::process::id()));
@@ -113,6 +116,10 @@ fn main() -> CoreResult<()> {
         }
         tools.push(Arc::new(Native(id, bin)));
     }
+    for dir in ["cj", "cj-other"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("cjpm.toml"), "[package]").unwrap();
+    }
     let manager = LspManager::with_plugins(host.clone())
         .with_arkts_lsp(program, None)
         .with_toolchains(tools);
@@ -142,6 +149,27 @@ fn main() -> CoreResult<()> {
         } else {
             assert!(first["cwd"].as_str().unwrap().ends_with("cj"));
             assert_eq!(first["cj_home"], json!(root.join("sdk/cangjie")));
+            let second = root.join("cj-other/main.cj");
+            manager.open_document(&second, id, "other")?;
+            let other = inspect(&manager, &second, "other")?;
+            assert!(other["cwd"].as_str().unwrap().ends_with("cj-other"));
+            assert_ne!(other["pid"], first["pid"]);
+            let protocol_a = root.join("cj/protocol.cj");
+            let protocol_b = root.join("cj-other/protocol.cj");
+            manager.open_document(&protocol_a, id, "first package")?;
+            manager.open_document(&protocol_b, id, "second package")?;
+            manager.did_save(&protocol_b, "second package")?;
+            assert_eq!(
+                inspect(&manager, &protocol_b, "second package")?["saved"],
+                true
+            );
+            assert_ne!(
+                inspect(&manager, &protocol_a, "first package")?["saved"],
+                true
+            );
+            manager.close_document(&protocol_b)?;
+            manager.close_document(&protocol_a)?;
+            manager.close_document(&second)?;
         }
         manager.change_document(&path, id, "edited")?;
         let next = inspect(&manager, &path, "edited")?;
