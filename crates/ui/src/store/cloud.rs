@@ -1,5 +1,5 @@
-//! Workspace-scoped cloud operations. Only local inventory is read on opening
-//! a tool window. Every remote action starts in a user interaction.
+//! Workspace-scoped cloud operations. The visible analyzer loads reports only
+//! after the user connects an account and an application is selected.
 #[cfg(test)]
 mod tests;
 use super::*;
@@ -21,6 +21,24 @@ pub(crate) enum Action {
 }
 
 #[derive(Default, Clone)]
+pub(crate) enum Report<T> {
+    #[default]
+    Unrequested,
+    Loading,
+    Ready(Vec<T>),
+    Failed(String),
+}
+
+impl<T> Report<T> {
+    pub fn rows(&self) -> &[T] {
+        match self {
+            Self::Ready(rows) => rows,
+            _ => &[],
+        }
+    }
+}
+
+#[derive(Default, Clone)]
 pub(crate) struct State {
     pub files: Inventory,
     pub selected: Option<Resource>,
@@ -35,10 +53,11 @@ pub(crate) struct State {
     pub app: Option<App>,
     pub category: usize,
     pub filters: [String; 5],
-    pub range: usize,
+    fault_range: usize,
+    metric_range: usize,
     pub search: String,
-    pub faults: Vec<Fault>,
-    pub metrics: Vec<Metric>,
+    pub faults: Report<Fault>,
+    pub metrics: Report<Metric>,
     pub selected_fault: Option<usize>,
     pub trace: Option<SymbolicatedFaultLog>,
     pub mapping: Option<PathBuf>,
@@ -261,13 +280,47 @@ impl State {
         }
         self.files = files;
     }
+    pub fn showing_metrics(&self) -> bool {
+        self.category == 4
+    }
+    pub fn range(&self) -> usize {
+        if self.showing_metrics() {
+            self.metric_range
+        } else {
+            self.fault_range
+        }
+    }
+    pub fn set_range(&mut self, range: usize) {
+        if self.showing_metrics() {
+            self.metric_range = range;
+            self.metrics = Report::Unrequested;
+        } else {
+            self.fault_range = range;
+            self.faults = Report::Unrequested;
+            self.clear_detail();
+        }
+    }
+    fn needs_report(&self) -> bool {
+        self.app.is_some()
+            && if self.showing_metrics() {
+                matches!(self.metrics, Report::Unrequested)
+            } else {
+                matches!(self.faults, Report::Unrequested)
+            }
+    }
     pub fn select_app(&mut self, app: Option<App>) {
         self.app = app;
-        self.faults.clear();
-        self.metrics.clear();
+        // DevEco resets the Reports search to Last Week on app change.
+        // Metrics has its own time filter and retains it across apps.
+        self.faults = Report::Unrequested;
+        self.metrics = Report::Unrequested;
+        self.clear_detail();
+        self.search.clear();
         self.filters = Default::default();
-        self.selected_fault = None;
-        self.trace = None;
+        self.fault_range = 1;
+        if self.app.is_none() {
+            self.metric_range = 0;
+        }
         self.allow_upload(false);
         self.pending = None;
         self.status.clear();
@@ -316,6 +369,15 @@ pub(super) fn poll() {
         refresh();
     }
     let Some(op) = get(|s| s.operation.clone()) else {
+        // App selection is shared with CloudDev. Defer a hidden page until
+        // it is visible, and never retry empty or failed responses on a tick.
+        if state().with_untracked(|s| {
+            s.screen == AppScreen::Workspace
+                && s.tool_visible(BottomTab::Operation)
+                && s.cloud.needs_report()
+        }) {
+            reports();
+        }
         return;
     };
     let event = match op
@@ -356,6 +418,15 @@ pub(super) fn poll() {
         }
         let c = &mut s.cloud;
         c.operation = None;
+        // Providers may return a successful response after cancellation.
+        let event = if op.cancel.load(Ordering::Acquire)
+            && (matches!(c.faults, Report::Loading) || matches!(c.metrics, Report::Loading))
+            && !matches!(event, Event::SignedOut)
+        {
+            Event::Failed(nsh_core::t!("cloud.interrupted"))
+        } else {
+            event
+        };
         match event {
             Event::Interrupted => c.status = nsh_core::t!("cloud.interrupted"),
             Event::MissingArchive => c.missing_archive(),
@@ -379,12 +450,18 @@ pub(super) fn poll() {
             }
             Event::Response(value) => c.response = value,
             Event::Faults(faults) => {
-                c.faults = faults;
+                c.faults = Report::Ready(faults);
                 c.clear_detail();
             }
-            Event::Metrics(metrics) => c.metrics = metrics,
+            Event::Metrics(metrics) => c.metrics = Report::Ready(metrics),
             Event::Trace(i, trace) if c.selected_fault == Some(i) => c.trace = Some(trace),
             Event::Trace(_, _) => {}
+            Event::Failed(note) if matches!(c.faults, Report::Loading) => {
+                c.faults = Report::Failed(note);
+            }
+            Event::Failed(note) if matches!(c.metrics, Report::Loading) => {
+                c.metrics = Report::Failed(note);
+            }
             Event::Note(note) | Event::Failed(note) => c.status = note,
             Event::Done => c.status = nsh_core::t!("cloud.done"),
             Event::Debug(_) => unreachable!(),
@@ -419,7 +496,7 @@ fn scan(request: Option<Scaffold>) {
     let root = current_project_root();
     edit(|s| {
         if !s.loaded {
-            s.range = 1
+            s.fault_range = 1
         }
         s.loaded = true
     });
@@ -533,10 +610,22 @@ pub(crate) fn disconnect() {
     remote(|provider, cancel| provider.sign_out(cancel).map(|()| Event::SignedOut))
 }
 pub(crate) fn reports() {
-    let (Some(app), days, metrics) = get(|s| (s.app.clone(), [1, 7, 30][s.range], s.category == 4))
+    if busy() {
+        return;
+    }
+    let (Some(app), days, metrics) =
+        get(|s| (s.app.clone(), [1, 7, 30][s.range()], s.showing_metrics()))
     else {
         return;
     };
+    edit(|s| {
+        if metrics {
+            s.metrics = Report::Loading;
+        } else {
+            s.faults = Report::Loading;
+            s.clear_detail();
+        }
+    });
     remote(move |provider, cancel| {
         if metrics {
             provider.metrics(&app, days, cancel).map(Event::Metrics)
@@ -551,7 +640,7 @@ pub(crate) fn inspect(index: usize) {
     }
     let (Some(fault), archive, tools) = state().with(|s| {
         (
-            s.cloud.faults.get(index).cloned(),
+            s.cloud.faults.rows().get(index).cloned(),
             s.cloud.mapping.clone(),
             s.toolchain.clone(),
         )

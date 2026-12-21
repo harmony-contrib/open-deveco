@@ -164,7 +164,7 @@ fn apps() -> impl IntoElement {
             menu = menu.child(menu_action(
                 format!("{} · {}", app.name, app.bundle),
                 move || {
-                    if !busy() {
+                    if !busy() && get(|s| s.app.as_ref() != Some(&app)) {
                         edit(|s| s.select_app(Some(app.clone())))
                     }
                 },

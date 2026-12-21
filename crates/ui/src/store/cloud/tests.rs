@@ -21,6 +21,7 @@ struct Mock {
     deployed: AtomicBool,
     mappings: std::sync::atomic::AtomicUsize,
     pause: Mutex<Option<Pause>>,
+    queries: Mutex<Vec<(String, u16, &'static str)>>,
 }
 
 struct Pause {
@@ -146,7 +147,14 @@ fn resource() -> Resource {
 }
 impl CloudProvider for Mock {
     fn projects(&self, _: &AtomicBool) -> CoreResult<Vec<App>> {
-        Ok(vec![app()])
+        Ok(vec![
+            app(),
+            App {
+                id: "maps".into(),
+                name: "Maps".into(),
+                bundle: "org.maps".into(),
+            },
+        ])
     }
     fn deploy(&self, a: &App, root: &Path, r: &Resource, _: &AtomicBool) -> CoreResult<()> {
         assert_eq!(a, &app());
@@ -160,8 +168,21 @@ impl CloudProvider for Mock {
     }
 }
 impl ApmProvider for Mock {
-    fn faults(&self, _: &App, days: u16, _: &AtomicBool) -> CoreResult<Vec<Fault>> {
-        assert_eq!(days, 7);
+    fn faults(&self, target: &App, days: u16, _: &AtomicBool) -> CoreResult<Vec<Fault>> {
+        self.queries
+            .lock()
+            .unwrap()
+            .push((target.id.clone(), days, "faults"));
+        if target.id == "maps" {
+            return match days {
+                1 => Ok(vec![]),
+                30 => Err(CoreError::ProcessFailed("Access denied".into())),
+                _ => Ok(vec![Fault {
+                    title: "Maps crash".into(),
+                    ..Default::default()
+                }]),
+            };
+        }
         Ok(vec![
             Fault {
                 kind: "Crash".into(),
@@ -177,10 +198,14 @@ impl ApmProvider for Mock {
             },
         ])
     }
-    fn metrics(&self, _: &App, _: u16, _: &AtomicBool) -> CoreResult<Vec<Metric>> {
+    fn metrics(&self, target: &App, days: u16, _: &AtomicBool) -> CoreResult<Vec<Metric>> {
+        self.queries
+            .lock()
+            .unwrap()
+            .push((target.id.clone(), days, "metrics"));
         Ok(vec![Metric {
             name: "Frame rate".into(),
-            value: 60.,
+            value: if target.id == "maps" { 30. } else { 60. },
             unit: "fps".into(),
             timestamp: "12:00".into(),
         }])
@@ -227,7 +252,7 @@ fn Harness() -> impl IntoElement {
         s.project.bundle_name = Some("org.demo".into());
         s.project.products.clear();
         s.cloud.loaded = true;
-        s.cloud.range = 1;
+        s.cloud.fault_range = 1;
         s.cloud.selected = Some(resource());
         s.cloud.update_inventory(
             Inventory {
@@ -324,6 +349,7 @@ fn reports_filter_freezes_by_fingerprint_and_show_metrics() -> Result<(), String
     ui.wait_for("Offline")?;
     ui.press("Show operation reports")?;
     ui.wait_for("id:cloud.refresh")?;
+    ui.wait_for("Unexpected error")?;
     ui.press("id:cloud.refresh")?;
     ui.wait_for("Unexpected error")?;
     ui.press("id:cloud.freeze")?;
@@ -334,6 +360,98 @@ fn reports_filter_freezes_by_fingerprint_and_show_metrics() -> Result<(), String
     ui.press("id:cloud.metrics")?;
     ui.wait_for("60 fps")
 }
+#[test]
+fn changing_apps_loads_only_the_visible_report_and_resets_search() -> Result<(), String> {
+    let (_restore, backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.connect")?;
+    ui.press("id:cloud.connect")?;
+    ui.wait_for("Offline")?;
+    assert!(backend.queries.lock().unwrap().is_empty());
+    ui.press("Show operation reports")?;
+    ui.wait_for("Unexpected error")?;
+    ui.press("id:cloud.days")?;
+    ui.press("Last Month")?;
+    ui.wait_for("Unexpected error")?;
+    ui.type_text("id:cloud.fingerprint", "CRASH-1")?;
+    ui.press("id:cloud.apps >> nth=1")?;
+    ui.press("Maps · org.maps")?;
+    ui.wait_for("Maps crash")?;
+    assert_eq!(ui.screen().count("Unexpected error")?, 0);
+    assert_eq!(ui.screen().count("No Data")?, 0);
+    ui.press("id:cloud.metrics")?;
+    ui.wait_for("30 fps")?;
+    ui.press("id:cloud.days")?;
+    ui.press("Last Month")?;
+    ui.wait_for("30 fps")?;
+    ui.press("id:cloud.apps >> nth=0")?;
+    ui.press("Demo · org.demo")?;
+    ui.wait_for("60 fps")?;
+    assert_eq!(ui.screen().count("30 fps")?, 0);
+    assert_eq!(
+        *backend.queries.lock().unwrap(),
+        [
+            ("sample".into(), 7, "faults"),
+            ("sample".into(), 30, "faults"),
+            ("maps".into(), 7, "faults"),
+            ("maps".into(), 1, "metrics"),
+            ("maps".into(), 30, "metrics"),
+            ("sample".into(), 30, "metrics"),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn only_a_successful_empty_report_shows_no_data() -> Result<(), String> {
+    let (_restore, backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.connect")?;
+    ui.press("Show operation reports")?;
+    ui.wait_for("id:cloud.refresh")?;
+    assert_eq!(ui.screen().count("No Data")?, 0);
+    ui.press("id:cloud.connect >> nth=1")?;
+    ui.wait_for("Unexpected error")?;
+    let (entered, waiting) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    *backend.pause.lock().unwrap() = Some(Pause {
+        after: 0,
+        entered,
+        resume,
+    });
+    ui.press("id:cloud.apps >> nth=1")?;
+    ui.press("Maps · org.maps")?;
+    ui.wait_for("id:cloud.report-loading >> nth=1")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(ui.screen().count("No Data")?, 0);
+    assert_eq!(ui.screen().count("Unexpected error")?, 0);
+    ui.press("Cancel >> nth=0")?;
+    release.send(()).unwrap();
+    ui.wait_for("Operation interrupted")?;
+    assert_eq!(ui.screen().count("No Data")?, 0);
+    assert_eq!(ui.screen().count("Maps crash")?, 0);
+    ui.press("id:cloud.days")?;
+    ui.press("Last Month")?;
+    ui.wait_for("process failed: Access denied")?;
+    assert_eq!(ui.screen().count("No Data")?, 0);
+    ui.press("id:cloud.days")?;
+    ui.press("Last 24 Hours")?;
+    ui.wait_for("No Data >> nth=1")?;
+    ui.press("id:cloud.metrics")?;
+    ui.wait_for("30 fps")?;
+    ui.press("id:cloud.crash")?;
+    ui.wait_for("No Data >> nth=1")?;
+    assert_eq!(
+        backend
+            .queries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, days, report)| *days == 1 && *report == "faults")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
 #[test]
 fn upload_product_requires_a_verified_release_and_reports_completion() -> Result<(), String> {
     let (_restore, backend, mut ui) = start_mock();
@@ -390,13 +508,18 @@ fn changing_apps_drops_report_data_and_revokes_every_pending_grant() {
     let mut s = State {
         app: Some(app()),
         pending: Some(Action::Sync),
-        faults: vec![Fault::default()],
+        faults: Report::Ready(vec![Fault::default()]),
         release: Some(release),
         auto_upload: true,
         ..Default::default()
     };
     s.select_app(None);
-    assert!(!s.auto_upload && s.pending.is_none() && s.release.is_none() && s.faults.is_empty());
+    assert!(
+        !s.auto_upload
+            && s.pending.is_none()
+            && s.release.is_none()
+            && matches!(s.faults, Report::Unrequested)
+    );
 }
 
 #[test]

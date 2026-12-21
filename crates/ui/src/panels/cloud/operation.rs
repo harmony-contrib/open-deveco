@@ -1,5 +1,6 @@
 //! APM reports and mapped stack traces share the device FaultLog frame control.
 use super::*;
+use cloud::Report;
 use std::collections::BTreeSet;
 
 const REPORTS: [&str; 5] = [
@@ -43,9 +44,6 @@ fn side() -> View {
                         s.category = i;
                         s.clear_detail()
                     });
-                    if i == 4 && !busy() && get(|s| s.app.is_some() && s.metrics.is_empty()) {
-                        cloud::reports()
-                    }
                 })
                 .child(label(tr(key))),
         );
@@ -63,18 +61,13 @@ fn side() -> View {
 }
 fn range() -> impl IntoElement {
     let mut menu =
-        popup_menu().trigger(trigger(|| get(|s| tr(RANGES[s.range])())).test_id("cloud.days"));
+        popup_menu().trigger(trigger(|| get(|s| tr(RANGES[s.range()])())).test_id("cloud.days"));
     for (i, key) in RANGES.into_iter().enumerate() {
         menu = menu.child(menu_action(tr(key), move || {
             if busy() {
                 return;
             }
-            edit(|s| {
-                s.range = i;
-                s.faults.clear();
-                s.metrics.clear();
-                s.clear_detail()
-            });
+            edit(|s| s.set_range(i));
             cloud::reports();
         }));
     }
@@ -99,6 +92,7 @@ fn filter(i: usize, key: &'static str) -> impl IntoElement {
         }));
         let values = get(|s| {
             s.faults
+                .rows()
                 .iter()
                 .map(|f| cloud::properties(f)[i])
                 .filter(|v| !v.is_empty())
@@ -132,7 +126,7 @@ fn filters() -> View {
         .border_b_1()
         .border_color(|| theme().border)
         .child(range())
-        .child(when(|| get(|s| s.category != 4), selectors))
+        .child(when(|| get(|s| !s.showing_metrics()), selectors))
         .child(
             icon_button(
                 Lucide::RefreshCw,
@@ -144,12 +138,16 @@ fn filters() -> View {
             .test_id("cloud.refresh"),
         )
 }
-fn empty() -> View {
-    col()
-        .flex_1()
-        .items_center()
-        .justify_center()
-        .child(caption("cloud.empty"))
+fn report_message<T>(report: &Report<T>, has_app: bool) -> View {
+    let pane = col().flex_1().items_center().justify_center();
+    match report {
+        Report::Unrequested if !has_app => pane.child(caption("cloud.select_app")),
+        Report::Unrequested | Report::Loading => pane
+            .test_id("cloud.report-loading")
+            .child(crate::controls::spinner_icon(16., || color(theme().ring))),
+        Report::Failed(message) => pane.child(label(message.clone())),
+        Report::Ready(_) => pane.child(caption("cloud.empty")),
+    }
 }
 fn fault_fields(fields: &[&str]) -> String {
     fields
@@ -164,6 +162,7 @@ fn faults() -> View {
     let items = get(|s| {
         let category = tr_string(REPORTS[s.category])();
         s.faults
+            .rows()
             .iter()
             .enumerate()
             .filter(|(_, f)| s.matches(f))
@@ -178,7 +177,7 @@ fn faults() -> View {
             .collect::<Vec<_>>()
     });
     if items.is_empty() {
-        return empty();
+        return get(|s| report_message(&s.faults, s.app.is_some()));
     }
     let mut list = col().w_full().p_1().gap_1();
     for (index, title, time, selected) in items {
@@ -214,10 +213,14 @@ fn faults() -> View {
 fn detail() -> View {
     let Some((fault, trace, category)) = get(|s| {
         s.selected_fault
-            .and_then(|i| s.faults.get(i).cloned())
+            .and_then(|i| s.faults.rows().get(i).cloned())
             .map(|f| (f, s.trace.clone(), s.category))
     }) else {
-        return empty();
+        return get(|s| match &s.faults {
+            Report::Ready(rows) if rows.iter().any(|f| s.matches(f)) => col().flex_1(),
+            Report::Failed(_) => col().flex_1(),
+            _ => report_message(&s.faults, s.app.is_some()),
+        });
     };
     let title = if fault.title.trim().is_empty() {
         tr_string(REPORTS[category])()
@@ -287,9 +290,9 @@ fn reports() -> View {
     )
 }
 fn metrics() -> View {
-    let data = get(|s| s.metrics.clone());
+    let data = get(|s| s.metrics.rows().to_vec());
     if data.is_empty() {
-        return empty();
+        return get(|s| report_message(&s.metrics, s.app.is_some()));
     }
     let mut list = col().w_full().p_2().gap_1();
     for m in data {
@@ -346,8 +349,8 @@ fn analysis_panels() -> View {
                     col()
                         .size_full()
                         .child(filters())
-                        .child(when(|| get(|s| s.category != 4), reports))
-                        .child(when(|| get(|s| s.category == 4), || dynamic(metrics))),
+                        .child(when(|| get(|s| !s.showing_metrics()), reports))
+                        .child(when(|| get(|s| s.showing_metrics()), || dynamic(metrics))),
                 ),
             ),
     )
@@ -373,12 +376,12 @@ mod tests {
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         edit(|s| {
             s.category = 2;
-            s.faults = vec![Fault {
+            s.faults = Report::Ready(vec![Fault {
                 kind: "ANR".into(),
                 fingerprint: "abcd".into(),
                 app_version: "1".into(),
                 ..Default::default()
-            }];
+            }]);
             s.selected_fault = Some(0);
         });
         col().size_full().child(reports())
