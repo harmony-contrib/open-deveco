@@ -6,12 +6,276 @@ use nsh_core::file_dialog::{FileFilter, SaveDialog};
 use regex::{Regex, RegexBuilder};
 use std::{path::Path, sync::LazyLock};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ViewFormat {
+    pub show_timestamp: bool,
+    pub show_level: bool,
+    pub show_pid: bool,
+    pub show_tid: bool,
+    pub show_domain: bool,
+    pub show_tag: bool,
+}
+
+impl Default for ViewFormat {
+    fn default() -> Self {
+        Self::standard()
+    }
+}
+
+impl ViewFormat {
+    pub(crate) fn standard() -> Self {
+        Self {
+            show_timestamp: true,
+            show_level: true,
+            show_pid: true,
+            show_tid: false,
+            show_domain: true,
+            show_tag: true,
+        }
+    }
+
+    pub(crate) fn compact() -> Self {
+        Self {
+            show_timestamp: false,
+            show_level: true,
+            show_pid: false,
+            show_tid: false,
+            show_domain: false,
+            show_tag: true,
+        }
+    }
+
+    pub(crate) fn format_entry(&self, entry: &HiLogEntry) -> SharedString {
+        if entry.timestamp.is_empty() && *self == Self::standard() {
+            return entry.raw.clone().into();
+        }
+        let mut prefix = String::new();
+        if self.show_timestamp && !entry.timestamp.is_empty() {
+            prefix.push_str(&entry.timestamp);
+            prefix.push(' ');
+        }
+        if self.show_level {
+            prefix.push(entry.level.as_char());
+            prefix.push(' ');
+        }
+        if self.show_pid || self.show_tid {
+            prefix.push('[');
+            if self.show_pid {
+                prefix.push_str(&entry.pid.to_string());
+            }
+            if self.show_pid && self.show_tid {
+                prefix.push(':');
+            }
+            if self.show_tid {
+                prefix.push_str(&entry.tid.to_string());
+            }
+            prefix.push_str("] ");
+        }
+        if self.show_domain && !entry.domain.is_empty() {
+            prefix.push_str(&entry.domain);
+            if self.show_tag && !entry.tag.is_empty() {
+                prefix.push('/');
+            } else {
+                prefix.push_str(": ");
+            }
+        }
+        if self.show_tag && !entry.tag.is_empty() {
+            prefix.push_str(&entry.tag);
+            prefix.push_str(": ");
+        }
+        format!("{prefix}{}", entry.message).into()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ParsedQuery {
+    pub tags: Vec<String>,
+    pub exclude_tags: Vec<String>,
+    pub domains: Vec<String>,
+    pub exclude_domains: Vec<String>,
+    pub pids: Vec<u32>,
+    pub exclude_pids: Vec<u32>,
+    pub min_level: Option<HiLogLevel>,
+    pub package_mine: bool,
+    pub packages: Vec<String>,
+    pub terms: Vec<String>,
+    pub exclude_terms: Vec<String>,
+}
+
+fn parse_level(value: &str) -> Option<HiLogLevel> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "d" | "debug" | "verbose" | "v" => Some(HiLogLevel::Debug),
+        "i" | "info" => Some(HiLogLevel::Info),
+        "w" | "warn" | "warning" => Some(HiLogLevel::Warn),
+        "e" | "error" => Some(HiLogLevel::Error),
+        "f" | "fatal" => Some(HiLogLevel::Fatal),
+        _ => None,
+    }
+}
+
+fn norm_domain(value: &str) -> String {
+    let trimmed = value.trim();
+    trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase()
+}
+
+pub(crate) fn parse_query(input: &str) -> ParsedQuery {
+    let mut parsed = ParsedQuery::default();
+    for raw in input.split_whitespace() {
+        let (negated, token) = raw
+            .strip_prefix('-')
+            .map_or((false, raw), |rest| (true, rest));
+        if let Some((key, val)) = token.split_once(':')
+            && !val.is_empty()
+        {
+            match key.to_ascii_lowercase().as_str() {
+                "tag" => {
+                    for part in val.split(',').filter(|p| !p.is_empty()) {
+                        let target = if negated {
+                            &mut parsed.exclude_tags
+                        } else {
+                            &mut parsed.tags
+                        };
+                        target.push(part.to_ascii_lowercase());
+                    }
+                    continue;
+                }
+                "domain" => {
+                    for part in val.split(',').filter(|p| !p.is_empty()) {
+                        let target = if negated {
+                            &mut parsed.exclude_domains
+                        } else {
+                            &mut parsed.domains
+                        };
+                        target.push(norm_domain(part));
+                    }
+                    continue;
+                }
+                "pid" => {
+                    for part in val.split(',').filter(|p| !p.is_empty()) {
+                        if let Ok(pid) = part.parse::<u32>() {
+                            let target = if negated {
+                                &mut parsed.exclude_pids
+                            } else {
+                                &mut parsed.pids
+                            };
+                            target.push(pid);
+                        }
+                    }
+                    continue;
+                }
+                "level" if !negated => {
+                    if let Some(level) = parse_level(val) {
+                        parsed.min_level = Some(level);
+                        continue;
+                    }
+                }
+                "package" | "pkg" if !negated => {
+                    if val.eq_ignore_ascii_case("mine") {
+                        parsed.package_mine = true;
+                    } else {
+                        parsed.packages.push(val.to_ascii_lowercase());
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if negated {
+            if !token.is_empty() {
+                parsed.exclude_terms.push(token.to_ascii_lowercase());
+            }
+        } else {
+            parsed.terms.push(token.to_ascii_lowercase());
+        }
+    }
+    parsed
+}
+
+pub(crate) fn extract_json(text: &str) -> Option<serde_json::Value> {
+    for (idx, ch) in text.char_indices() {
+        if ch != '{' && ch != '[' {
+            continue;
+        }
+        let open = ch;
+        let close = if open == '{' { '}' } else { ']' };
+        let mut depth = 0usize;
+        let mut in_str = false;
+        let mut escape = false;
+        for (offset, c) in text[idx..].char_indices() {
+            if in_str {
+                if escape {
+                    escape = false;
+                } else if c == '\\' {
+                    escape = true;
+                } else if c == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            if c == '"' {
+                in_str = true;
+            } else if c == open {
+                depth += 1;
+            } else if c == close {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let candidate = &text[idx..idx + offset + c.len_utf8()];
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(candidate) {
+                        return Some(value);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn extract_url(text: &str) -> Option<String> {
+    static URL_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"https?://[^\s"'<>)\]]+"#).expect("valid url regex"));
+    URL_RE.find(text).map(|m| m.as_str().to_owned())
+}
+
+pub(crate) fn extract_error_code(text: &str) -> Option<String> {
+    static CODE_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)\b(?:err(?:or)?[_\s-]?code|code)[:=\s]+(-?\d{3,10})\b|\b(\d{7,9})\b"#)
+            .expect("valid error code regex")
+    });
+    let caps = CODE_RE.captures(text)?;
+    caps.get(1)
+        .or_else(|| caps.get(2))
+        .map(|m| m.as_str().to_owned())
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct JsonModal {
+    pub title: String,
+    pub value: serde_json::Value,
+    pub pretty: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DiffModal {
+    pub clipboard: String,
+    pub selection: String,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Filters {
     pub domain: String,
     pub tag: String,
     pub current: bool,
     pub regex: bool,
+    pub paused: bool,
+    pub format: ViewFormat,
+    pub json_modal: Option<JsonModal>,
+    pub diff_modal: Option<DiffModal>,
+    frozen: Option<Vec<HiLogEntry>>,
     pub busy: bool,
     pub error: Option<String>,
     pattern: Option<Result<Regex, String>>,
@@ -92,6 +356,7 @@ pub(crate) fn entries() -> Memo<Vec<HiLogEntry>> {
                 });
                 (
                     f.revision,
+                    f.paused,
                     s.hilog_entries.len(),
                     s.hilog_min_level,
                     s.hilog_filter.clone(),
@@ -105,8 +370,153 @@ pub(crate) fn entries() -> Memo<Vec<HiLogEntry>> {
     });
     computed(move || {
         inputs.with(|_| ());
-        untracked(super::filtered_hilog_entries)
+        untracked(|| {
+            if let Some(frozen) = filters().with_untracked(|f| f.frozen.clone()) {
+                return frozen;
+            }
+            super::filtered_hilog_entries()
+        })
     })
+}
+
+pub(crate) fn toggle_pause() {
+    let was_paused = filters().with_untracked(|f| f.paused);
+    if was_paused {
+        filters().update(|f| {
+            f.paused = false;
+            f.frozen = None;
+            f.revision = f.revision.wrapping_add(1);
+        });
+    } else {
+        let snapshot = super::filtered_hilog_entries();
+        filters().update(|f| {
+            f.paused = true;
+            f.frozen = Some(snapshot);
+            f.revision = f.revision.wrapping_add(1);
+        });
+    }
+}
+
+pub(crate) fn append_filter_token(token: &str) {
+    let cur = hilog_filter();
+    let trimmed = cur.trim();
+    if trimmed.split_whitespace().any(|t| t == token) {
+        return;
+    }
+    let next = if trimmed.is_empty() {
+        token.to_owned()
+    } else {
+        format!("{trimmed} {token}")
+    };
+    set_hilog_filter(next);
+}
+
+pub(crate) fn open_json(title: String, value: serde_json::Value) {
+    let pretty = serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
+    filters().update(|f| {
+        f.json_modal = Some(JsonModal {
+            title,
+            value,
+            pretty,
+        })
+    });
+}
+
+pub(crate) fn close_json() {
+    filters().update(|f| f.json_modal = None);
+}
+
+pub(crate) fn open_compare_clipboard(selection: String) {
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let clipboard = clipboard_text().await;
+            filters().update(|f| {
+                f.diff_modal = Some(DiffModal {
+                    clipboard,
+                    selection,
+                })
+            });
+        });
+    });
+}
+
+pub(crate) fn close_diff() {
+    filters().update(|f| f.diff_modal = None);
+}
+
+pub(crate) fn kill_app(pid: Option<u32>) {
+    let Some(device) = hilog_device() else {
+        return;
+    };
+    let fallback_bundle = active_bundle();
+    let service = app_services().device;
+    let toolchain = current_toolchain();
+    background_task(
+        move |_| {
+            service.configure_toolchain(&toolchain);
+            let bundle = if let Some(target_pid) = pid {
+                service
+                    .list_processes(&device)
+                    .ok()
+                    .and_then(|list| {
+                        list.into_iter()
+                            .find(|p| p.pid == target_pid)
+                            .map(|p| p.bundle_name)
+                    })
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| fallback_bundle.clone())
+            } else {
+                fallback_bundle.clone()
+            };
+            if bundle.is_empty() {
+                return Err(nsh_core::t!("device_tools.waiting_pid"));
+            }
+            service
+                .force_stop_bundle(&device, &bundle)
+                .map(|_| bundle)
+                .map_err(|e| e.to_string())
+        },
+        |res| match res {
+            Ok(bundle) => {
+                set_status_custom(format!("{}: {bundle}", nsh_core::t!("device_tools.stop")))
+            }
+            Err(err) => {
+                notices::post(notices::Level::Error, err.clone(), None);
+                set_status_custom(err);
+            }
+        },
+    );
+}
+
+pub(crate) fn analyze_in_faultlog(index: usize) {
+    let lines: Vec<String> = filtered()
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| i.abs_diff(index) <= 20)
+        .map(|(_, e)| if e.raw.is_empty() { e.message } else { e.raw })
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+    let path = std::env::temp_dir().join(format!("open-deveco-hilog-{}.txt", std::process::id()));
+    if std::fs::write(&path, lines.join("\n")).is_ok() {
+        crate::panels::faultlog::open_file(path);
+    }
+}
+
+pub(crate) fn explain_with_ai(entry: &HiLogEntry) {
+    let prompt = format!(
+        "Explain this HarmonyOS HiLog entry and suggest how to fix any error:\n[{}] {}/{}: {}",
+        entry.level.as_char(),
+        entry.domain,
+        entry.tag,
+        entry.message
+    );
+    select_right_stripe_tab(RightPanelTab::Assistant);
+    ai::chat().update(|c| c.prompt = prompt);
+    if ai::can_send() {
+        ai::send();
+    }
 }
 
 pub(crate) fn switch_app(checked: bool) {
@@ -319,14 +729,70 @@ fn matches_field(input: &str, value: &str) -> bool {
             .any(|part| !part.trim().is_empty() && value.eq_ignore_ascii_case(part.trim()))
 }
 
-fn accepts(f: &Filters, entry: &HiLogEntry, query: &str) -> bool {
+fn accepts_query(f: &Filters, entry: &HiLogEntry, parsed: &ParsedQuery) -> bool {
+    if let Some(level) = parsed.min_level
+        && entry.level < level
+    {
+        return false;
+    }
+    if parsed.package_mine && !f.pids.is_empty() && !f.pids.contains(&entry.pid) {
+        return false;
+    }
+    if !parsed.tags.is_empty()
+        && !parsed
+            .tags
+            .iter()
+            .any(|t| entry.tag.eq_ignore_ascii_case(t))
+    {
+        return false;
+    }
+    if parsed
+        .exclude_tags
+        .iter()
+        .any(|t| entry.tag.eq_ignore_ascii_case(t))
+    {
+        return false;
+    }
+    let domain = norm_domain(&entry.domain);
+    if !parsed.domains.is_empty() && !parsed.domains.contains(&domain) {
+        return false;
+    }
+    if parsed.exclude_domains.contains(&domain) {
+        return false;
+    }
+    if !parsed.pids.is_empty() && !parsed.pids.contains(&entry.pid) {
+        return false;
+    }
+    if parsed.exclude_pids.contains(&entry.pid) {
+        return false;
+    }
+    let hay = entry.raw.to_ascii_lowercase();
+    if !parsed.packages.is_empty() && !parsed.packages.iter().any(|p| hay.contains(p)) {
+        return false;
+    }
+    if parsed.terms.iter().any(|t| !hay.contains(t)) {
+        return false;
+    }
+    if parsed.exclude_terms.iter().any(|t| hay.contains(t)) {
+        return false;
+    }
+    true
+}
+
+fn accepts(f: &Filters, entry: &HiLogEntry, query: &str, parsed: &ParsedQuery) -> bool {
     (!f.current || f.pids.contains(&entry.pid))
         && matches_field(&f.domain, &entry.domain)
         && matches_field(&f.tag, &entry.tag)
         && match &f.pattern {
             Some(Ok(re)) => re.is_match(&entry.raw),
             Some(Err(_)) => false,
-            None => query.is_empty() || entry.raw.to_lowercase().contains(query),
+            None => {
+                if query.is_empty() {
+                    true
+                } else {
+                    accepts_query(f, entry, parsed)
+                }
+            }
         }
 }
 pub(super) fn filtered() -> Vec<HiLogEntry> {
@@ -340,10 +806,13 @@ pub(super) fn filtered() -> Vec<HiLogEntry> {
             {
                 return vec![];
             }
-            let query = s.hilog_filter.trim().to_lowercase();
+            let query = s.hilog_filter.trim();
+            let parsed = parse_query(query);
             s.hilog_entries
                 .iter()
-                .filter(|entry| entry.level >= s.hilog_min_level && accepts(f, entry, &query))
+                .filter(|entry| {
+                    entry.level >= s.hilog_min_level && accepts(f, entry, query, &parsed)
+                })
                 .cloned()
                 .collect()
         })
@@ -570,11 +1039,65 @@ mod tests {
             message: "test42".into(),
             timestamp: String::new(),
         };
-        assert!(accepts(&f, &log, ""));
+        let empty = parse_query("");
+        assert!(accepts(&f, &log, "", &empty));
         f.pids = vec![10];
-        assert!(!accepts(&f, &log, ""));
+        assert!(!accepts(&f, &log, "", &empty));
         f.pids.push(9);
         f.pattern = Some(Err("invalid".into()));
-        assert!(!accepts(&f, &log, ""));
+        assert!(!accepts(&f, &log, "", &empty));
+    }
+
+    #[test]
+    fn parses_structured_hilog_dsl_and_extracts_diagnostics() {
+        let parsed =
+            parse_query("package:mine level:error -tag:Thermal domain:0xA03D00 pid:42 fail");
+        assert!(parsed.package_mine);
+        assert_eq!(parsed.min_level, Some(HiLogLevel::Error));
+        assert_eq!(parsed.exclude_tags, vec!["thermal"]);
+        assert_eq!(parsed.domains, vec!["a03d00"]);
+        assert_eq!(parsed.pids, vec![42]);
+        assert_eq!(parsed.terms, vec!["fail"]);
+
+        let f = Filters {
+            pids: vec![42],
+            ..Default::default()
+        };
+        let err = HiLogEntry {
+            timestamp: "12-21 10:00:00.000".into(),
+            pid: 42,
+            tid: 7,
+            level: HiLogLevel::Error,
+            domain: "A03D00".into(),
+            tag: "Net".into(),
+            message: r#"fail code: 16000001 url=https://example.com/api payload={"ok":false,"items":[1,2]}"#.into(),
+            raw: "fail code: 16000001".into(),
+        };
+        assert!(accepts_query(&f, &err, &parsed));
+        let mut thermal = err.clone();
+        thermal.tag = "Thermal".into();
+        assert!(!accepts_query(&f, &thermal, &parsed));
+        let mut info = err.clone();
+        info.level = HiLogLevel::Info;
+        assert!(!accepts_query(&f, &info, &parsed));
+
+        assert_eq!(
+            extract_json(&err.message).expect("json")["ok"],
+            serde_json::json!(false)
+        );
+        assert_eq!(
+            extract_url(&err.message).as_deref(),
+            Some("https://example.com/api")
+        );
+        assert_eq!(
+            extract_error_code(&err.message).as_deref(),
+            Some("16000001")
+        );
+
+        let std_line = ViewFormat::standard().format_entry(&err);
+        let cmp_line = ViewFormat::compact().format_entry(&err);
+        assert!(std_line.contains("A03D00"));
+        assert!(!cmp_line.contains("A03D00"));
+        assert!(cmp_line.contains("Net"));
     }
 }
