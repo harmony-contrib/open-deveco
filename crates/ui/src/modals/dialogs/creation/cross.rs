@@ -72,7 +72,7 @@ pub(super) fn select(draft: &mut Draft, item: &ProjectTemplateMeta) {
 }
 
 fn platform(android: bool) -> impl IntoElement {
-    labeled_checkbox(
+    crate::controls::state_checkbox(
         move || {
             if android {
                 "Android".into()
@@ -81,11 +81,23 @@ fn platform(android: bool) -> impl IntoElement {
             }
         },
         move || {
-            draft().with(|s| {
+            if draft().with(|s| {
                 s.config
                     .options
                     .arkui_x
                     .is_some_and(|p| if android { p.android } else { p.ios })
+            }) {
+                nsh_core::Checked::True
+            } else {
+                nsh_core::Checked::False
+            }
+        },
+        move || {
+            draft().with(|s| {
+                s.config
+                    .options
+                    .arkui_x
+                    .is_none_or(|p| if android { !p.ios } else { !p.android })
             })
         },
         move |on| {

@@ -15,9 +15,16 @@ fn devices() -> impl IntoElement {
     let enabled = draft().with_untracked(|s| s.selected.devices.clone());
     let mut row = view().w_full().flex_row().flex_wrap().gap_3();
     for device in enabled {
-        row = row.child(labeled_checkbox(
+        row = row.child(crate::controls::state_checkbox(
             move || device_label(device).into(),
-            move || draft().with(|s| s.config.options.device_types.contains(&device)),
+            move || {
+                if draft().with(|s| s.config.options.device_types.contains(&device)) {
+                    nsh_core::Checked::True
+                } else {
+                    nsh_core::Checked::False
+                }
+            },
+            || draft().with(|s| s.config.options.arkui_x.is_some()),
             move |checked| {
                 edit(|c| {
                     let values = &mut c.options.device_types;
@@ -50,11 +57,7 @@ fn sdk_menu(compile: bool) -> impl IntoElement {
     let items = move || {
         draft().with(|s| {
             let o = &s.config.options;
-            let target = s
-                .sdk
-                .iter()
-                .find(|v| v.version == o.compile_sdk)
-                .map_or(12, |v| v.api);
+            let target = api_level(&s.sdk, &o.compile_sdk);
             if !compile && o.model == ProjectModel::Fa {
                 return (4..=target.min(9))
                     .rev()
@@ -150,14 +153,13 @@ fn sdk_menu(compile: bool) -> impl IntoElement {
                 let o = &mut s.config.options;
                 if compile {
                     o.compile_sdk = value.to_string();
-                    let level = |v: &str| {
-                        s.sdk
-                            .iter()
-                            .find(|sdk| sdk.version == v)
-                            .map_or(0, |sdk| sdk.api)
-                    };
-                    if level(&o.compatible_sdk) > level(&o.compile_sdk) {
-                        o.compatible_sdk = o.compile_sdk.clone();
+                    let target = api_level(&s.sdk, &o.compile_sdk);
+                    if api_level(&s.sdk, &o.compatible_sdk) > target {
+                        o.compatible_sdk = if o.model == ProjectModel::Fa {
+                            target.min(9).to_string()
+                        } else {
+                            o.compile_sdk.clone()
+                        };
                     }
                 } else {
                     o.compatible_sdk = value.to_string();
@@ -172,10 +174,11 @@ fn model_menu() -> impl IntoElement {
         .into_iter()
         .map(|(name, model)| {
             menu_action(name, move || {
+                let target =
+                    draft().with_untracked(|s| api_level(&s.sdk, &s.config.options.compile_sdk));
                 edit(|c| {
                     let o = &mut c.options;
                     o.model = model;
-                    let target = o.compile_sdk.parse::<u32>().unwrap_or(12);
                     o.compatible_sdk = if model == ProjectModel::Fa {
                         target.min(9).to_string()
                     } else {
@@ -334,7 +337,7 @@ pub(super) fn form() -> impl IntoElement {
         "wizard.module",
     )
     .disabled(cross);
-    let missing = summary.missing.join(", ");
+
     let fields = view()
         .w_full()
         .flex_col()
@@ -392,12 +395,9 @@ pub(super) fn form() -> impl IntoElement {
             .child(when(move || advanced_open.get(), advanced))
     };
     let fields = fields.child({
-        let has_missing = !missing.is_empty();
-        let sdk_missing = summary.missing.contains(&"SDK");
         when(
-            move || has_missing,
+            move || state.with(|s| !s.missing.is_empty()),
             move || {
-                let missing = missing.clone();
                 view()
                     .w_full()
                     .flex_row()
@@ -405,12 +405,18 @@ pub(super) fn form() -> impl IntoElement {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        text(format!("{} {missing}", nsh_core::t!("wizard.missing")))
-                            .text_size(px(12.))
-                            .text_color(|| theme().muted_foreground),
+                        text(move || {
+                            format!(
+                                "{} {}",
+                                nsh_core::t!("wizard.missing"),
+                                state.with(|s| s.missing.join(", "))
+                            )
+                        })
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground),
                     )
                     .child(when(
-                        move || sdk_missing,
+                        move || state.with(|s| s.missing.contains(&"SDK")),
                         || {
                             button()
                                 .test_id("wizard-open-sdk-manager")

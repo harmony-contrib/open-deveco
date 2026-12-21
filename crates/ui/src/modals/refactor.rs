@@ -57,6 +57,12 @@ pub fn refactor_dialog() -> impl IntoElement {
                     .auto_focus(true)
                     .value(model::parameter)
                     .on_change(model::set_parameter)
+                    .submit_behavior(SubmitBehavior::Submit)
+                    .on_submit(|_: &str| {
+                        if !model::pending() && !model::parameter().trim().is_empty() {
+                            model::submit()
+                        }
+                    })
                     .placeholder(tr_string("refactor.parameter"))
             }))
             .child(when(model::pending, || {
@@ -91,7 +97,11 @@ pub fn refactor_dialog() -> impl IntoElement {
                     .gap_2()
                     .child(secondary_button(tr("modals.cancel"), model::close))
                     .child(when(
-                        || model::details().is_some() || model::needs_parameter(),
+                        || {
+                            model::details().is_some()
+                                || model::needs_parameter()
+                                || (!model::title().is_empty() && model::error().is_some())
+                        },
                         || {
                             primary_button(
                                 || {

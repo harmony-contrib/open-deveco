@@ -283,7 +283,7 @@ impl Draft {
         }
         match kind {
             Kind::Worker => {
-                d.name = "worker".into();
+                d.name = "Worker".into();
                 d.directory = "workers".into();
             }
             Kind::Startup => {
@@ -323,6 +323,31 @@ impl Draft {
             self.directory = kind.class_name().to_ascii_lowercase();
         }
         self.extension = kind;
+    }
+
+    fn directory_root(&self) -> Option<PathBuf> {
+        let project = self.project.as_ref()?;
+        if self.kind == Kind::Module {
+            return Some(project.root.clone());
+        }
+        project
+            .modules
+            .iter()
+            .find(|m| m.name == self.module && self.kind.can_use(m.kind))
+            .map(|m| m.root.join("src/main/ets"))
+    }
+
+    fn choose_directory(&mut self, base: &Path, path: &Path) {
+        if self.directory_root().as_deref() != Some(base) {
+            return;
+        }
+        // Leave an out-of-scope selection absolute so validation blocks
+        // Finish. Never reinterpret it as a relative path in another module.
+        self.directory = path
+            .strip_prefix(base)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
     }
 
     fn select_module(&mut self, name: &str) {
@@ -425,7 +450,11 @@ impl Draft {
         }
         if self.kind == Kind::Module
             && (self.devices.is_empty()
-                || self.products.is_empty()
+                || (self.products.is_empty()
+                    && self
+                        .project
+                        .as_ref()
+                        .is_some_and(|p| !p.products.is_empty()))
                 || self.target.trim().is_empty()
                 || !self
                     .target

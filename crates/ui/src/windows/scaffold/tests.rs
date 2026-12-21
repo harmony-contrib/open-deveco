@@ -101,6 +101,19 @@ fn source_wizard_previews_tree_directory_and_cancels_cleanly() -> Result<(), Str
     app.wait_for("id:run_config.name")?;
     app.type_text("id:run_config.name", "Cart")?;
     app.wait_for("entry/src/main/ets/shop/Cart.ets")?;
+    app.on_pick_paths(vec![PathBuf::from(
+        "/project/entry/src/main/ets/pages/shop",
+    )])?;
+    app.press("id:scaffold.directory-browse")?;
+    app.wait_for("entry/src/main/ets/pages/shop/Cart.ets")?;
+    assert_eq!(
+        app.screen().input_text("id:scaffold.directory")?,
+        Some("pages/shop")
+    );
+    app.on_pick_paths(vec![PathBuf::from("/project/other/src/main/ets/pages")])?;
+    app.press("id:scaffold.directory-browse")?;
+    app.wait_for("/project/other/src/main/ets/pages")?;
+    assert!(!app.screen().enabled("id:scaffold-advance")?);
     app.press_key("escape")?;
     app.wait_for_gone("id:run_config.name", Duration::from_secs(1))
 }
@@ -156,9 +169,16 @@ fn widget_configuration_tracks_a_supported_default_and_module_provider() {
     };
     d.init_widget("Daily news".to_owned());
     d.step = Step::Source;
-    d.dimension("2*2", false);
-    assert_eq!(d.error_key(), Some("widget.need_size"));
+    assert_eq!(d.widget.dimensions, ["2*4"]);
+    d.dimension("2*4", false);
     d.dimension("6*4", true);
+    assert_eq!(d.widget.dimensions, ["2*4"]);
+    d.select_widget(open_deveco_core::WidgetTemplate::HelloWorld);
+    assert_eq!(d.widget.default_dimension, "2*2");
+    d.dimension("2*2", false);
+    assert_eq!(d.error_key(), None);
+    d.dimension("6*4", true);
+    d.dimension("2*2", false);
     let Request::Widget(c) = d.request() else {
         panic!("Expected widget")
     };
@@ -174,7 +194,7 @@ fn stage_wizards_validate_and_cancel_from_each_source_form() -> Result<(), Strin
     app.wait_for("Thread")?;
     app.press("Thread")?;
     app.wait_for("id:scaffold.worker_name")?;
-    app.wait_for("worker")?;
+    app.wait_for("entry/src/main/ets/workers/Worker.ets")?;
     app.clear("id:scaffold.worker_name")?;
     app.type_text("id:scaffold.worker_name", "1bad")?;
     app.wait_for(
@@ -212,7 +232,7 @@ fn stage_requests_preserve_user_edits_and_validate_payloads() {
         )
     };
     let mut worker = start(Kind::Worker);
-    assert!(matches!(worker.request(),Request::Worker(c) if c.name=="worker"));
+    assert!(matches!(worker.request(),Request::Worker(c) if c.name=="Worker"));
     worker.name = "a".repeat(32);
     assert_eq!(worker.error_key(), Some("scaffold.invalid_worker"));
     let mut intent = start(Kind::Intent);
@@ -232,4 +252,110 @@ fn stage_requests_preserve_user_edits_and_validate_payloads() {
     assert!(
         matches!(task.request(),Request::Startup(c) if c.wait_on_main_thread&&!c.exclude_from_auto_start)
     );
+}
+
+#[test]
+fn selected_module_owns_the_relative_directory_and_stale_picks_are_ignored() {
+    let mut p = project();
+    let mut other = p.modules[0].clone();
+    other.name = "feature".into();
+    other.root = "/project/feature".into();
+    p.modules.push(other);
+    for kind in [
+        Kind::Page,
+        Kind::Component,
+        Kind::Ability,
+        Kind::Form,
+        Kind::Extension,
+    ] {
+        let mut d = Draft::start(kind, p.clone(), &p.root, "entry", false);
+        let initial = d.directory_root().unwrap();
+        d.select_module("feature");
+        let base = d.directory_root().unwrap();
+        assert_eq!(base, Path::new("/project/feature/src/main/ets"));
+        d.choose_directory(&base, &base.join("pages/shop"));
+        d.choose_directory(&initial, &initial.join("wrong"));
+        assert_eq!(d.directory, "pages/shop");
+        let path = match d.request() {
+            Request::Page(c) => c.directory,
+            Request::Ability(c) => c.directory,
+            _ => panic!("unexpected source request"),
+        };
+        assert_eq!(path, Path::new("pages/shop"));
+    }
+    let mut module = Draft::start(Kind::Module, p.clone(), &p.root, "entry", false);
+    assert_eq!(module.directory_root().as_deref(), Some(p.root.as_path()));
+    module.choose_directory(&p.root, &p.root.join("sub"));
+    assert_eq!(module.directory, "sub");
+}
+
+#[test]
+fn modules_can_omit_products_only_when_the_project_has_none() {
+    let mut p = project();
+    let mut module = Draft::start(Kind::Module, p.clone(), &p.root, "entry", false);
+    module.step = Step::Module;
+    module.products.clear();
+    assert_eq!(module.error_key(), Some("scaffold.required"));
+    p.products.clear();
+    let mut module = Draft::start(Kind::Module, p.clone(), &p.root, "entry", false);
+    module.step = Step::Module;
+    assert_eq!(module.error_key(), None);
+    assert!(matches!(module.request(), Request::Module(c) if c.products.is_empty()));
+}
+
+#[component]
+fn NarrowGallery() -> impl IntoElement {
+    crate::theme::apply_ide_theme();
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    start(Kind::StaticWidget);
+    view()
+        .w(px(548.))
+        .h(px(610.))
+        .flex_col()
+        .child(primary_button("Modules", || start(Kind::Module)))
+        .child(primary_button("No modules", || {
+            let mut p = project();
+            p.modules.clear();
+            draft().set(Draft::start(
+                Kind::Page,
+                p,
+                Path::new("/project"),
+                "",
+                false,
+            ));
+        }))
+        .child(dynamic(|| match draft().with(|d| d.kind) {
+            Kind::Module => gallery::gallery().into_element(),
+            Kind::Page => form::fields(Step::Source).into_element(),
+            _ => widget::gallery().into_element(),
+        }))
+}
+
+#[test]
+fn narrow_galleries_wrap_and_empty_module_pick_lists_are_disabled() -> Result<(), String> {
+    let mut app = Headless::start(EngineConfig::new(
+        nsh_testing::windowed_root::<NarrowGallery>(),
+    ))
+    .unwrap();
+    for (first, last) in [
+        ("id:widget.buttons", "id:widget.full"),
+        ("id:scaffold.empty", "id:scaffold.widget"),
+    ] {
+        app.wait_for(first)?;
+        app.wait_for(last)?;
+        let a = app.screen().layout(first)?.unwrap().bounds;
+        let b = app.screen().layout(last)?.unwrap().bounds;
+        assert!(
+            a.size.width >= px(146.) && b.origin.y >= a.bottom(),
+            "{a:?} {b:?}"
+        );
+        if first == "id:widget.buttons" {
+            app.press("Modules")?;
+        }
+    }
+    app.press("No modules")?;
+    app.wait_for("id:scaffold-module-picker")?;
+    assert!(!app.screen().enabled("id:scaffold-module-picker")?);
+    assert!(!app.screen().enabled("id:scaffold.directory-browse")?);
+    Ok(())
 }

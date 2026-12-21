@@ -574,6 +574,15 @@ pub fn git_branch(workspace_root: &Path) -> CoreResult<Option<String>> {
 
 /// 将指定 Git 仓库克隆到目标目录（校验 URL 合法性并禁止参数注入）。
 pub fn git_clone(repo_url: &str, target_dir: &Path) -> CoreResult<()> {
+    clone_with_task(repo_url, target_dir, &Default::default())
+}
+
+pub(super) fn clone_with_task(
+    repo_url: &str,
+    target_dir: &Path,
+    task: &open_deveco_core::TaskContext,
+) -> CoreResult<()> {
+    task.check()?;
     let clean_url = validate_clone_url(repo_url)?;
     if target_dir.as_os_str().is_empty() {
         return Err(CoreError::InvalidInput(
@@ -616,7 +625,8 @@ pub fn git_clone(repo_url: &str, target_dir: &Path) -> CoreResult<()> {
         OsString::from(&clean_url),
         target_dir.as_os_str().to_os_string(),
     ];
-    let out = run_git(None, args, GIT_CLONE_TIMEOUT)?;
+    task.check()?;
+    let out = run_cancellable(None, args, GIT_CLONE_TIMEOUT, None, None, Some(task.flag()))?;
     if !out.success() {
         return Err(CoreError::ProcessFailed(format!(
             "git clone failed: {}",

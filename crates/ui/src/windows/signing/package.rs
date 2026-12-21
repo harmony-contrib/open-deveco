@@ -38,18 +38,29 @@ fn progress() -> impl IntoElement {
     )
 }
 
+fn package_path(s: &Session) -> PathBuf {
+    open_deveco_core::path::expand_user_input_path(&s.field("signing.package"))
+}
+fn app_package(s: &Session) -> bool {
+    package_path(s)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+}
 fn verify() {
+    let path = state().with_untracked(package_path);
+    if busy() || path.as_os_str().is_empty() {
+        return;
+    }
     state().update(|s| {
         s.report = None;
         s.transfer = None
     });
-    let path = PathBuf::from(state().with_untracked(|s| s.field("signing.package")));
     let selected = path.clone();
     run(
         move |p| p.verify(&path),
         move |report| {
             state().update(|s| {
-                if selected.as_os_str() == std::ffi::OsStr::new(&s.field("signing.package")) {
+                if selected == package_path(s) {
                     s.report = Some(report)
                 }
             })
@@ -67,7 +78,7 @@ fn disabled() -> bool {
         || !can_distribute()
         || state().with(|s| {
             s.report.as_ref().is_none_or(|r| r.debug)
-                || !s.field("signing.package").ends_with(".app")
+                || !app_package(s)
                 || s.field("signing.team").trim().is_empty()
         })
 }
@@ -81,7 +92,7 @@ fn disabled_reason() -> Option<&'static str> {
     state().with(|s| {
         if s.field("signing.team").trim().is_empty() {
             Some("signing.hint_team")
-        } else if !s.field("signing.package").ends_with(".app") {
+        } else if !app_package(s) {
             Some("signing.hint_app_only")
         } else if s.report.is_none() {
             Some("signing.hint_verify_first")
@@ -96,13 +107,8 @@ fn upload() {
     if disabled() {
         return;
     }
-    let (path, team, report) = state().with_untracked(|s| {
-        (
-            PathBuf::from(s.field("signing.package")),
-            s.field("signing.team"),
-            s.report.clone(),
-        )
-    });
+    let (path, team, report) =
+        state().with_untracked(|s| (package_path(s), s.field("signing.team"), s.report.clone()));
     let service = app_services().build;
     let changed = nsh_core::t!("failures.package_changed");
     let cancelled = nsh_core::t!("failures.upload_cancelled");
@@ -155,11 +161,7 @@ pub(super) fn body() -> AnyElement {
                         .gap_2()
                         .flex_col()
                         .child(label("signing.team"))
-                        .child(input("signing.team", "", false))
-                        .child(when(
-                            || !store::cloud::configured() && !available(),
-                            || label("cloud.setup"),
-                        )),
+                        .child(input("signing.team", "", false)),
                 )
                 .child(
                     view()
@@ -176,7 +178,12 @@ pub(super) fn body() -> AnyElement {
                                 )))
                                 .child(
                                     secondary_button(tr("signing.verify"), verify)
-                                        .disabled(busy)
+                                        .disabled(|| {
+                                            busy()
+                                                || state().with(|s| {
+                                                    package_path(s).as_os_str().is_empty()
+                                                })
+                                        })
                                         .test_id("cloud.verify"),
                                 ),
                         )
@@ -198,12 +205,15 @@ pub(super) fn body() -> AnyElement {
                                         .justify_between()
                                         .child(
                                             text(
-                                                PathBuf::from(s.field("signing.package"))
+                                                package_path(s)
                                                     .file_name()
                                                     .unwrap_or_default()
                                                     .to_string_lossy()
                                                     .into_owned(),
                                             )
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .truncate()
                                             .text_color(|| theme().foreground)
                                             .text_size(px(13.)),
                                         )
@@ -229,47 +239,111 @@ pub(super) fn body() -> AnyElement {
                         })),
                 )
                 .child(
-                    view()
+                    scroll()
                         .w(px(275.))
                         .flex_shrink_0()
-                        .p_4()
-                        .flex_col()
-                        .gap_4()
+                        .h_full()
                         .border_l_1()
                         .border_color(|| theme().border)
                         .child(
-                            primary_button(tr("signing.distribute"), upload)
-                                .test_id("cloud.upload")
-                                .disabled(disabled)
-                                .style_when(disabled, |s| s.opacity(0.45)),
-                        )
-                        .child(when(
-                            || disabled_reason().is_some(),
-                            || {
-                                text(|| disabled_reason().map(|key| tr(key)()).unwrap_or_default())
-                                    .test_id("cloud.disabled-reason")
-                                    .text_size(px(11.5))
-                                    .text_color(|| theme().muted_foreground)
-                            },
-                        ))
-                        .child(progress())
-                        .child(label("signing.detail"))
-                        .child(dynamic(|| {
-                            state().with(|s| s.report.clone()).map(|r| {
-                                view()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(label(if r.debug {
-                                        "signing.debug_only"
-                                    } else {
-                                        "signing.release"
-                                    }))
-                                    .child(certificate_details(r.certificate))
-                            })
-                        }))
-                        .child(when(|| !can_distribute(), || label("signing.agc"))),
+                            view()
+                                .w_full()
+                                .min_w(px(0.))
+                                .p_4()
+                                .flex_col()
+                                .gap_4()
+                                .child(
+                                    primary_button(tr("signing.distribute"), upload)
+                                        .test_id("cloud.upload")
+                                        .disabled(disabled)
+                                        .style_when(disabled, |s| s.opacity(0.45)),
+                                )
+                                .child(when(
+                                    || disabled_reason().is_some(),
+                                    || {
+                                        text(|| {
+                                            disabled_reason()
+                                                .map(|key| tr(key)())
+                                                .unwrap_or_default()
+                                        })
+                                        .test_id("cloud.disabled-reason")
+                                        .text_size(px(11.5))
+                                        .text_color(|| theme().muted_foreground)
+                                    },
+                                ))
+                                .child(progress())
+                                .child(label("signing.detail"))
+                                .child(dynamic(|| {
+                                    state().with(|s| s.report.clone()).map(|r| {
+                                        view()
+                                            .flex_col()
+                                            .gap_2()
+                                            .child(label(if r.debug {
+                                                "signing.debug_only"
+                                            } else {
+                                                "signing.release"
+                                            }))
+                                            .child(certificate_details(r.certificate))
+                                    })
+                                })),
+                        ),
                 ),
         )
         .child(footer().child(status()).child(cancel()))
         .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn PackageFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        view()
+            .size_full()
+            .flex_col()
+            .child(primary_button("Upload Product", open_upload))
+            .child(super::super::upload())
+    }
+
+    #[test]
+    fn verification_waits_for_a_path_and_distribution_accepts_quoted_app_paths()
+    -> Result<(), String> {
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(760.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PackageFixture>())
+        })
+        .unwrap();
+        ui.wait_for("Upload Product")?;
+        ui.press("Upload Product")?;
+        ui.wait_for("id:signing.package")?;
+        ui.wait_for("id:cloud.verify")?;
+        assert_eq!(ui.screen().count("Configure a trusted AGC adapter in Build, Execution, Deployment to connect to AppGallery Connect.")?, 1);
+        assert!(
+            ui.screen()
+                .accessibility(Some("id:cloud.verify"))?
+                .unwrap()
+                .disabled
+        );
+        let path = "  '~/Packages/Release.APP'  ";
+        ui.type_text("id:signing.package", path)?;
+        assert!(
+            !ui.screen()
+                .accessibility(Some("id:cloud.verify"))?
+                .unwrap()
+                .disabled
+        );
+        let mut s = Session::default();
+        s.fields.insert("signing.package", path.into());
+        assert_eq!(
+            package_path(&s),
+            open_deveco_core::path::expand_user_input_path("~/Packages/Release.APP")
+        );
+        assert!(app_package(&s));
+        s.fields.insert("signing.package", "release.hap".into());
+        assert!(!app_package(&s));
+        Ok(())
+    }
 }

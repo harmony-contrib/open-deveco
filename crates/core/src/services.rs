@@ -980,6 +980,14 @@ pub trait ProjectService: Send + Sync {
     fn project_templates(&self, _source: &str) -> CoreResult<Vec<crate::ProjectTemplateMeta>> {
         Err(crate::CoreError::NotImplemented("project_templates"))
     }
+    fn project_templates_with_progress(
+        &self,
+        source: &str,
+        task: &crate::TaskContext,
+    ) -> CoreResult<Vec<crate::ProjectTemplateMeta>> {
+        task.check()?;
+        self.project_templates(source)
+    }
     fn create_project(&self, _config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         Err(crate::CoreError::NotImplemented("create project template"))
     }
@@ -1254,6 +1262,15 @@ pub trait ProjectService: Send + Sync {
     }
     fn git_clone(&self, _repo_url: &str, _target_dir: &Path) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("git clone"))
+    }
+    fn git_clone_with_progress(
+        &self,
+        repo_url: &str,
+        target_dir: &Path,
+        task: &crate::TaskContext,
+    ) -> CoreResult<()> {
+        task.check()?;
+        self.git_clone(repo_url, target_dir)
     }
     fn git_file_history(
         &self,

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use nsh_base::theme;
 use nsh_core::prelude::*;
-use open_deveco_core::{ResourceEdit, ResourceTable, ResourceTableCell};
+use open_deveco_core::{ResourceDelete, ResourceEdit, ResourceTable, ResourceTableCell};
 
 use crate::controls::{badge_pill, button, icon_button, section_header, text_field};
 use crate::i18n::{tr, tr_string};
@@ -43,7 +43,27 @@ fn editing_signal() -> Signal<Option<EditCell>> {
     crate::projects::local::<Option<EditCell>>()
 }
 
+#[derive(Clone)]
+struct PendingDelete {
+    anchor: ElementRef,
+    generation: u64,
+    request: ResourceDelete,
+}
+
+fn pending_delete() -> Signal<Option<PendingDelete>> {
+    crate::projects::local::<Option<PendingDelete>>()
+}
+
+fn busy() -> bool {
+    state().with(|s| s.busy)
+}
+
+fn locked() -> bool {
+    busy() || editing_signal().with(Option::is_some) || pending_delete().with(Option::is_some)
+}
+
 pub(super) fn reset_workspace() {
+    pending_delete().set(None);
     state().update(|s| {
         *s = MatrixState {
             generation: s.generation + 1,
@@ -109,10 +129,14 @@ pub(crate) fn open(directory: Option<PathBuf>, kind: &str) {
         };
     });
     editing_signal().set(None);
+    pending_delete().set(None);
     reload();
 }
 
 fn reload() {
+    if locked() {
+        return;
+    }
     let snapshot = state().with_untracked(|s| {
         (
             s.root.clone(),
@@ -124,6 +148,10 @@ fn reload() {
     let (Some(root), Some(directory), kind, generation) = snapshot else {
         return;
     };
+    state().update(|s| {
+        s.busy = true;
+        s.message.clear();
+    });
     let project = app_services().project;
     crate::plugins::background_task(
         move |_| {
@@ -179,21 +207,91 @@ fn save_edit() {
     write_cell(Some(edit), move || project.upsert_resource(&root, &request));
 }
 
-fn delete_cell(row: &str, qualifier: &str, cell: &ResourceTableCell) {
-    let (root, directory, kind) =
-        state().with_untracked(|s| (s.root.clone(), s.directory.clone(), s.kind.clone()));
-    let (Some(root), Some(directory)) = (root, directory) else {
+fn ask_delete(anchor: ElementRef, name: &str, qualifier: &str, cell: &ResourceTableCell) {
+    if locked() {
+        return;
+    }
+    let pending = state().with_untracked(|s| {
+        Some(PendingDelete {
+            anchor,
+            generation: s.generation,
+            request: ResourceDelete {
+                directory: s.directory.clone()?,
+                qualifier: qualifier.to_owned(),
+                kind: s.kind.clone(),
+                name: name.to_owned(),
+                expected: cell.value.clone(),
+            },
+        })
+    });
+    pending_delete().set(pending);
+}
+
+fn cancel_delete() {
+    let pending = pending_delete().get_untracked();
+    pending_delete().set(None);
+    if let Some(p) = pending {
+        crate::projects::after_render(move || p.anchor.focus());
+    }
+}
+
+fn delete_cell() {
+    let pending = pending_delete();
+    let Some(PendingDelete {
+        generation,
+        request,
+        ..
+    }) = pending.get_untracked()
+    else {
         return;
     };
-    let request = open_deveco_core::ResourceDelete {
-        directory,
-        qualifier: qualifier.to_owned(),
-        kind: kind.clone(),
-        name: row.to_owned(),
-        expected: cell.value.clone(),
+    let Some(root) = state().with_untracked(|s| {
+        s.root
+            .clone()
+            .filter(|_| s.open && s.generation == generation)
+    }) else {
+        return;
     };
     let project = app_services().project;
+    pending.set(None);
     write_cell(None, move || project.delete_resource(&root, &request));
+}
+
+fn confirmation(p: PendingDelete) -> impl IntoElement {
+    // The detached table window owns both the prompt and the edit. Resolve
+    // its project before dismissing the transient confirmation controls.
+    let owner = crate::plugins::app_owner();
+    let cancel = move || owner.run(cancel_delete);
+    crate::modals::dismiss_on_escape(cancel);
+    let prompt = nsh_core::t!(
+        "media.table_delete",
+        name = p.request.name,
+        qualifier = p.request.qualifier
+    );
+    crate::controls::modal_backdrop(
+        tr("modals.delete_title"),
+        crate::controls::modal_shell(360.)
+            .text_color(|| theme().foreground)
+            .child(text(tr("modals.delete_title")).font_weight(FontWeight::SEMIBOLD))
+            .child(text(prompt).w_full().text_size(px(13.)))
+            .child(
+                view()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .child(crate::controls::secondary_button(
+                        tr("modals.cancel"),
+                        cancel,
+                    ))
+                    .child(
+                        crate::controls::primary_button(tr("modals.delete"), move || {
+                            owner.run(delete_cell)
+                        })
+                        .test_id("resource-table.confirm-delete")
+                        .bg(|| theme().destructive),
+                    ),
+            ),
+    )
 }
 
 fn write_cell(
@@ -248,7 +346,7 @@ pub(crate) fn window() -> impl IntoElement {
         is_open,
         |open| {
             if !open {
-                state().update(|s| s.open = false);
+                reset_workspace();
             }
         },
         content,
@@ -267,33 +365,54 @@ fn color_swatch(value: &str) -> impl IntoElement {
 }
 
 fn parse_color(raw: &str) -> AdaptiveColor {
-    let hex = raw.trim().trim_start_matches('#');
-    let normalized = if hex.len() == 6 {
-        format!("#{hex}")
-    } else if hex.len() == 8 {
-        format!("#{}", &hex[..6])
-    } else if hex.len() == 3 {
-        let mut s = String::from("#");
-        for c in hex.chars() {
-            s.push(c);
-            s.push(c);
-        }
-        s
-    } else {
+    let raw = raw.trim();
+    let hex = raw.strip_prefix('#').unwrap_or(raw);
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return AdaptiveColor::TRANSPARENT;
+    }
+    // HarmonyOS stores alpha first. NSH expects #RRGGBBAA.
+    let normalized;
+    let digits = if matches!(hex.len(), 4 | 8) {
+        let (alpha, channels) = hex.split_at(hex.len() / 4);
+        normalized = format!("{channels}{alpha}");
+        normalized.as_str()
+    } else {
+        hex
     };
-    match Hsla::parse_hex(&normalized) {
-        Ok(c) => AdaptiveColor::new(c, c),
+    match Hsla::parse_hex(digits) {
+        Ok(value) => AdaptiveColor::new(value, value),
         Err(_) => AdaptiveColor::TRANSPARENT,
     }
 }
 
+fn empty_table(loading: bool, filtered: bool) -> AnyElement {
+    let key = if loading {
+        "media.table_loading"
+    } else if filtered {
+        "media.table_filtered"
+    } else {
+        "media.table_empty"
+    };
+    view()
+        .test_id("resource-table.empty")
+        .flex_1()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .child(text(tr(key)).text_color(|| theme().muted_foreground))
+        .into_element()
+}
+
 fn content() -> AnyElement {
     crate::windows::dismiss_inline_on_escape(|| {
-        if editing_signal().with_untracked(Option::is_some) {
-            editing_signal().set(None);
-        } else {
-            state().update(|s| s.open = false);
+        if pending_delete().with_untracked(Option::is_some) {
+            cancel_delete();
+        } else if !busy() {
+            if editing_signal().with_untracked(Option::is_some) {
+                editing_signal().set(None);
+            } else {
+                reset_workspace();
+            }
         }
     });
     let query = || state().with(|s| s.filter.to_lowercase());
@@ -318,6 +437,8 @@ fn content() -> AnyElement {
                 .child(
                     text_field()
                         .test_id("resource-table.filter")
+                        .disabled(locked)
+                        .min_w(px(0.))
                         .flex_1()
                         .placeholder(tr_string("media.table_search"))
                         .value(|| state().with(|s| s.filter.clone()))
@@ -328,7 +449,7 @@ fn content() -> AnyElement {
                     tr("lookup.refresh"),
                     || false,
                     reload,
-                ))
+                ).test_id("resource-table.refresh").disabled(locked))
                 .child(when(
                     || state().with(|s| s.busy),
                     || crate::controls::spinner_icon(15.0, || color(theme().ring)),
@@ -365,13 +486,7 @@ fn content() -> AnyElement {
         ))
         .child(dynamic(move || {
             let Some(table) = state().with(|s| s.table.clone()) else {
-                return view()
-                    .flex_1()
-                    .w_full()
-                    .items_center()
-                    .justify_center()
-                    .child(text(tr("media.table_empty")))
-                    .into_element();
+                return empty_table(busy(), false);
             };
             let filter = query();
             let rows: Vec<_> = table
@@ -388,9 +503,13 @@ fn content() -> AnyElement {
                 })
                 .cloned()
                 .collect();
+            if rows.is_empty() {
+                return empty_table(busy(), !filter.is_empty() && !table.rows.is_empty());
+            }
             let kind = table.kind.clone();
             let qualifiers = table.qualifiers.clone();
-            let table_width = px(140.0 + qualifiers.len() as f32 * 120.0);
+            const COLUMN: f32 = 222.;
+            let table_width = px(140.0 + qualifiers.len() as f32 * COLUMN);
             let mut body = view()
                 .flex_1()
                 .w_full()
@@ -419,7 +538,7 @@ fn content() -> AnyElement {
                 header = header.child(
                     view()
                         .flex_1()
-                        .min_w(px(120.0))
+                        .min_w(px(COLUMN))
                         .px_2()
                         .py_1p5()
                         .border_l_1()
@@ -474,7 +593,7 @@ fn content() -> AnyElement {
                                 };
                                 let mut cell_view = view()
                                     .flex_1()
-                                    .min_w(px(120.0))
+                                    .min_w(px(COLUMN))
                                     .px_2()
                                     .py_1()
                                     .border_l_1()
@@ -501,6 +620,8 @@ fn content() -> AnyElement {
                                                 "resource-table.edit:{edit_name}:{edit_qualifier}"
                                             ))
                                             .auto_focus(true)
+                                            .disabled(busy)
+                                            .min_w(px(112.))
                                             .flex_1()
                                             .value(|| {
                                                 editing_signal()
@@ -519,26 +640,15 @@ fn content() -> AnyElement {
                                             })
                                             .on_submit(|_: &str| save_edit())
                                             .on_key_down(|ev: &nsh_core::KeyEvent| {
-                                                if ev.key.as_ref().eq_ignore_ascii_case("escape") {
+                                                if !busy() && ev.key.as_ref().eq_ignore_ascii_case("escape") {
                                                     editing_signal().set(None);
                                                 }
                                             }),
                                     )
                                     .child(
-                                        button()
-                                            .test_id(&format!(
-                                                "resource-table.save:{edit_name}:{edit_qualifier}"
-                                            ))
-                                            .on_press(save_edit)
-                                            .h(px(26.0))
-                                            .px_1p5()
-                                            .rounded(px(4.0))
-                                            .bg(|| theme().primary)
-                                            .child(
-                                                text(tr("lookup.save"))
-                                                    .text_size(px(11.0))
-                                                    .text_color(|| theme().primary_foreground),
-                                            ),
+                                        icon_button(Lucide::Check, tr("lookup.save"), || false, save_edit)
+                                            .test_id(&format!("resource-table.save:{edit_name}:{edit_qualifier}"))
+                                            .disabled(busy),
                                     )
                                     .child(
                                         icon_button(
@@ -548,7 +658,7 @@ fn content() -> AnyElement {
                                             move || {
                                                 editing_signal().set(None);
                                             },
-                                        ),
+                                        ).disabled(busy),
                                     )
                                 };
                                 let display_view = move || {
@@ -556,6 +666,8 @@ fn content() -> AnyElement {
                                         display_cell.as_ref().and_then(|c| c.value.clone())
                                     {
                                         let color_cell = display_kind == "color";
+                                        let anchor = element_ref();
+                                        let delete_id = format!("resource-table.delete:{display_name}:{display_qualifier}");
                                         let cell_for_edit_action = display_cell.clone();
                                         let cell_for_actions = display_cell.clone();
                                         let qualifier_for_delete = display_qualifier.clone();
@@ -587,27 +699,33 @@ fn content() -> AnyElement {
                                                         cell_for_edit_action.as_ref(),
                                                     )
                                                 },
-                                            ))
+                                            ).disabled(locked))
                                             .child(icon_button(
                                                 Lucide::Trash,
                                                 tr("tree_menu.delete"),
                                                 || false,
                                                 move || {
                                                     if let Some(cell) = cell_for_actions.clone() {
-                                                        delete_cell(
+                                                        ask_delete(
+                                                            anchor,
                                                             &row_for_delete,
                                                             &qualifier_for_delete,
                                                             &cell,
                                                         )
                                                     }
                                                 },
-                                            ))
+                                            ).element_ref(&anchor).test_id(&delete_id).disabled(locked))
                                             .into_element()
                                     } else {
                                         let edit_name = display_name.clone();
                                         let edit_qualifier = display_qualifier.clone();
                                         let cell_for_edit = display_cell.clone();
                                         button()
+                                            .disabled(locked)
+                                            .disabled_style(|s|s.opacity(0.45))
+                                            .rounded(px(4.))
+                                            .px_1()
+                                            .hover(|s|s.bg(||theme().accent))
                                             .on_press(move || {
                                                 start_edit(
                                                     &edit_name,
@@ -640,6 +758,7 @@ fn content() -> AnyElement {
                 .child(body)
                 .into_element()
         }))
+        .child(dynamic(|| pending_delete().get().map(confirmation)))
         .into_element()
 }
 
@@ -649,6 +768,14 @@ mod tests {
 
     #[test]
     fn parses_color_swatches() {
+        assert_eq!(parse_color("#FF007DFF"), parse_color("#007DFF"));
+        assert_eq!(parse_color("#FF0000FF"), parse_color("#00F"));
+        assert_eq!(
+            parse_color("#80007DFF"),
+            AdaptiveColor::from(rgba(0x007dff80))
+        );
+        assert_eq!(parse_color("#8123"), parse_color("#88112233"));
+        assert_eq!(parse_color("#12345汉"), AdaptiveColor::TRANSPARENT);
         assert!(parse_color("#ff0000").light != parse_color("#00ff00").light);
         assert_eq!(parse_color("bogus"), AdaptiveColor::TRANSPARENT);
     }
@@ -688,6 +815,7 @@ mod headless_tests {
 
     struct MockProject {
         writes: Arc<Mutex<Vec<ResourceEdit>>>,
+        deletes: Arc<Mutex<Vec<ResourceDelete>>>,
         rows: Vec<ResourceTableRow>,
     }
 
@@ -795,7 +923,8 @@ mod headless_tests {
                 edit.qualifier, edit.kind
             )))
         }
-        fn delete_resource(&self, _: &Path, _: &ResourceDelete) -> CoreResult<PathBuf> {
+        fn delete_resource(&self, _: &Path, item: &ResourceDelete) -> CoreResult<PathBuf> {
+            self.deletes.lock().unwrap().push(item.clone());
             Ok(PathBuf::from(
                 "/proj/entry/src/main/resources/en_US/element/string.json",
             ))
@@ -809,6 +938,15 @@ mod headless_tests {
                     .and_then(|row| row.cells.iter_mut().find(|c| c.qualifier == edit.qualifier))
                 {
                     cell.value = Some(edit.value.clone());
+                }
+            }
+            for item in self.deletes.lock().unwrap().iter() {
+                if let Some(cell) = rows
+                    .iter_mut()
+                    .find(|row| row.name == item.name)
+                    .and_then(|row| row.cells.iter_mut().find(|c| c.qualifier == item.qualifier))
+                {
+                    cell.value = None;
                 }
             }
             Ok(ResourceTable {
@@ -1047,8 +1185,10 @@ mod headless_tests {
                 })
                 .collect::<Vec<_>>()
         };
+        let deletes = Arc::new(Mutex::new(Vec::new()));
         let mock = Arc::new(MockProject {
             writes: writes.clone(),
+            deletes: deletes.clone(),
             rows: vec![
                 ResourceTableRow {
                     name: "title".into(),
@@ -1096,9 +1236,17 @@ mod headless_tests {
         app.wait_for("标题")?;
         app.wait_for("缺少翻译")?;
 
+        app.type_text("id:resource-table.filter", "unmatched-query")?;
+        app.wait_for("没有匹配的资源。")?;
+        app.clear("id:resource-table.filter")?;
+        app.wait_for("Title")?;
         // Edit missing en_US cell via button and save.
         app.press("缺少翻译")?;
-        app.type_text("id:resource-table.edit:title:en_US", "US title")?;
+        let input = "id:resource-table.edit:title:en_US";
+        app.wait_for(input)?;
+        assert!(app.screen().layout(input)?.unwrap().bounds.size.width >= px(112.));
+        assert!(!app.screen().enabled("id:resource-table.refresh")?);
+        app.type_text(input, "US title")?;
         app.press("id:resource-table.save:title:en_US")?;
         // The base-language Title is visible even before a write completes.
         app.wait_for_gone(
@@ -1114,6 +1262,26 @@ mod headless_tests {
             assert_eq!(last.name, "title");
             assert_eq!(last.value, "US title");
         }
+        let trash = "id:resource-table.delete:title:en_US";
+        app.press(trash)?;
+        app.wait_for("id:resource-table.confirm-delete")?;
+        assert!(deletes.lock().unwrap().is_empty());
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:resource-table.confirm-delete",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert!(deletes.lock().unwrap().is_empty());
+        app.press(trash)?;
+        app.wait_for("id:resource-table.confirm-delete")?;
+        app.press("id:resource-table.confirm-delete")?;
+        app.wait_for("缺少翻译")?;
+        let removed = deletes.lock().unwrap().clone();
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].expected.as_deref(), Some("US title"));
+        assert_eq!(removed[0].qualifier, "en_US");
+        assert_eq!(removed[0].name, "title");
+        app.wait_for("标题")?;
         // Close the window so the shared open state does not leak to later tests.
         app.press_window_close("open-deveco-resource-table-8")?;
         Ok(())

@@ -68,7 +68,7 @@ fn start() {
     }
     let (id, batch) = state().with_untracked(|s| (s.id, s.release.products.clone()));
     if batch.is_empty() {
-        return;
+        return error(nsh_core::t!("release.select_product"));
     }
     state().update(|s| {
         s.release.running = true;
@@ -116,6 +116,20 @@ fn muted(value: impl Into<SharedString>) -> impl IntoElement {
     text(value.into())
         .text_size(px(13.))
         .text_color(|| theme().muted_foreground)
+}
+fn result_value(value: String) -> impl IntoElement {
+    text(value.clone())
+        .flex_1()
+        .min_w(px(0.))
+        .truncate()
+        .text_size(px(13.))
+        .text_color(|| theme().muted_foreground)
+        .when(!value.is_empty(), |v| {
+            v.tooltip(crate::controls::hint_tooltip_with_max_width(
+                SharedString::from(value),
+                500.,
+            ))
+        })
 }
 fn table() -> View {
     view()
@@ -286,25 +300,31 @@ fn results() -> View {
                         .gap_2()
                         .child(
                             row()
-                                .child(muted(format!("{} · {}", archive.product, archive.bundle)))
-                                .child(view().flex_1())
+                                .w_full()
+                                .child(result_value(format!(
+                                    "{} · {}",
+                                    archive.product, archive.bundle
+                                )))
                                 .child(link("release.reveal", move || {
                                     drop(nsh_core::element::reveal_path(dir.clone()))
                                 })),
                         )
-                        .child(muted(archive.directory.to_string_lossy().into_owned()))
-                        .child(row().child(label("release.permissions")).child(muted(
-                            if archive.permissions.is_empty() {
+                        .child(row().w_full().child(result_value(
+                            archive.directory.to_string_lossy().into_owned(),
+                        )))
+                        .child(row().w_full().child(label("release.permissions")).child(
+                            result_value(if archive.permissions.is_empty() {
                                 "—".into()
                             } else {
                                 archive.permissions.join(", ")
-                            },
-                        )));
+                            }),
+                        ));
                     for module in archive.modules {
                         let path = archive.directory.join(&module);
                         panel = panel.child(
                             row()
-                                .child(muted(module))
+                                .w_full()
+                                .child(result_value(module))
                                 .child(muted("nameCache.json · sourceMaps.map"))
                                 .child(link("release.fault", move || {
                                     crate::plugins::app_owner().run(|| {
@@ -359,6 +379,20 @@ fn body() -> AnyElement {
                 ),
         )
         .child(when(
+            || {
+                !running()
+                    && !finished()
+                    && state().with(|s| s.release.products.is_empty() && !s.failed)
+            },
+            || {
+                text(tr("release.select_product"))
+                    .test_id("release.select-product")
+                    .px_5()
+                    .text_size(px(13.))
+                    .text_color(|| theme().destructive)
+            },
+        ))
+        .child(when(
             || state().with(|s| s.failed),
             || {
                 text(|| state().with(|s| SharedString::from(s.message.clone())))
@@ -376,9 +410,12 @@ fn body() -> AnyElement {
                 })
                 .otherwise(|| {
                     row().child(cancel()).child(
-                        primary_button(tr("release.build"), build).disabled(|| {
-                            store::build_busy() || state().with(|s| s.release.products.is_empty())
-                        }),
+                        primary_button(tr("release.build"), build)
+                            .test_id("release.build")
+                            .disabled(|| {
+                                store::build_busy()
+                                    || state().with(|s| s.release.products.is_empty())
+                            }),
                     )
                 })
             }),
