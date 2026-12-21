@@ -871,6 +871,7 @@ pub(crate) fn dialog_open() -> bool {
             || s.show_new_project_modal
             || s.show_clone_repo_modal
             || s.creating_entry
+            || s.cloud.draft.is_some()
             || s.cpp.dialog.is_some()
             || s.rename_target.is_some()
             || s.delete_target_rel.is_some()
