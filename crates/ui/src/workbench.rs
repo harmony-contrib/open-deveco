@@ -337,6 +337,7 @@ impl Action {
                 "source.types" => "ctrl+h",
                 "toolbar.run" => "ctrl+r",
                 "toolbar.debug" => "ctrl+d",
+                "run_config.edit" => "ctrl+alt+d",
                 "tabs.project" => "mod+1",
                 "editor.close_tab" => "mod+w",
                 "menu.code_format" => "mod+alt+l",
@@ -666,6 +667,8 @@ mod tests {
     #[test]
     fn editor_defaults_and_custom_bindings_are_preset_specific() {
         let mut prefs = KeymapSettings::default();
+        assert_eq!(action("run_config.edit").keys(&prefs, true), ["ctrl+alt+d"]);
+        assert_eq!(action("toolbar.debug").keys(&prefs, true), ["ctrl+d"]);
         assert_eq!(action("editing.expand").keys(&prefs, false), ["ctrl+w"]);
         assert_eq!(action("editing.expand").keys(&prefs, true), ["alt+up"]);
         for apple in [false, true] {

@@ -2,14 +2,28 @@
 use super::*;
 use open_deveco_core::{DebugBackendKind, DebugCommand, DebugResponse, WatchAccess};
 
-pub(super) fn native() -> bool {
+pub(super) fn session() -> Option<(String, bool)> {
     store::read_debug(|s| {
-        s.backend == DebugBackendKind::LldbDap && matches!(s.status, Status::Paused { .. })
+        let native = s.backend == DebugBackendKind::LldbDap;
+        (matches!(
+            s.status,
+            Status::Starting | Status::Paused { .. } | Status::Running
+        ) && (native || s.capabilities.supports_data_breakpoints))
+            .then(|| (s.session_id.clone(), native))
     })
-    .unwrap_or_default()
+    .flatten()
 }
-pub(super) fn has_tools() -> bool {
-    native() || store::can_watch_data()
+
+// Core dumps can be inspected while paused even though Resume is disabled.
+fn pause_revision() -> Option<u64> {
+    store::read_debug(|s| {
+        (s.backend == DebugBackendKind::LldbDap
+            && matches!(s.status, Status::Paused { .. })
+            && s.active_thread_id.is_some()
+            && s.selected_frame_id.is_some())
+        .then_some(s.revision)
+    })
+    .flatten()
 }
 fn watch_label(access: WatchAccess) -> &'static str {
     match access {
@@ -133,13 +147,62 @@ fn memory_lines(address: &str, bytes: &[u8]) -> Vec<String> {
 }
 fn reader(tab: Tab, address: Signal<String>, offset: Signal<i64>) -> impl IntoElement {
     let page = if tab == Tab::Memory { 256 } else { 32 };
+    let revision = computed(pause_revision);
+    let busy = computed(|| store::inspection().pending);
+    let unavailable =
+        move || revision.get().is_none() || busy.get() || address.with(|v| v.trim().is_empty());
+    let loaded = stored(Some(address.get_untracked()));
     let go = move |n: i64| {
-        if store::inspection().pending {
+        if unavailable() {
             return;
         }
+        let location = address.get_untracked();
+        loaded.replace(Some(location.clone()));
         offset.set(n);
-        load(tab, address.get_untracked(), n);
+        load(tab, location, n);
     };
+    // Read again after a step only if the field still describes the range
+    // the user requested. Never submit an unfinished address while typing.
+    effect(move || {
+        if revision.get().is_some() {
+            untracked(|| {
+                if loaded.get().as_ref() == Some(&address.get_untracked()) {
+                    go(offset.get_untracked());
+                }
+            });
+        }
+    });
+    let lines = signal(String::new());
+    let output = computed(store::inspection);
+    effect(move || {
+        let state = output.get();
+        let text = match state.response {
+            Some(DebugResponse::Memory {
+                address,
+                bytes,
+                unreadable,
+            }) if tab == Tab::Memory => {
+                let mut out = memory_lines(&address, &bytes);
+                if unreadable > 0 {
+                    out.push(format!(
+                        "{}: {unreadable}",
+                        nsh_core::t!("debugger.unreadable")
+                    ));
+                }
+                out.join("\n")
+            }
+            Some(DebugResponse::Instructions(items)) if tab == Tab::Assembly => items
+                .into_iter()
+                .map(|(addr, op)| format!("{addr}   {op}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ if !state.error.is_empty() => String::new(),
+            // Keep the scroll extent while the old pause becomes invalid.
+            _ => return,
+        };
+        lines.set(text);
+    });
+    let selection = console::selection::Selection::new();
     pane()
         .child(
             row()
@@ -153,58 +216,69 @@ fn reader(tab: Tab, address: Signal<String>, offset: Signal<i64>) -> impl IntoEl
                         .test_id("debug.address")
                         .value(move || address.get())
                         .placeholder(tr_string("debugger.address"))
-                        .on_change(move |v: &str| address.set(v.into()))
+                        .on_change(move |v: &str| {
+                            loaded.replace(None);
+                            address.set(v.into());
+                            offset.set(0);
+                        })
                         .on_submit(move |_: &str| go(0)),
                 )
                 .child(
                     secondary_button(tr("debugger.load"), move || go(0))
-                        .disabled(move || address.get().is_empty() || store::inspection().pending),
+                        .test_id("debug.read")
+                        .disabled(unavailable),
                 )
-                .child(icon_button(
-                    Lucide::ChevronLeft,
-                    tr("lookup.prev"),
-                    || false,
-                    move || go(offset.get_untracked().saturating_sub(page)),
-                ))
-                .child(icon_button(
-                    Lucide::ChevronRight,
-                    tr("lookup.next"),
-                    || false,
-                    move || go(offset.get_untracked().saturating_add(page)),
-                )),
+                .child(
+                    icon_button(
+                        Lucide::ChevronLeft,
+                        tr("lookup.prev"),
+                        || false,
+                        move || go(offset.get_untracked().saturating_sub(page)),
+                    )
+                    .test_id("debug.previous")
+                    .disabled(unavailable),
+                )
+                .child(
+                    icon_button(
+                        Lucide::ChevronRight,
+                        tr("lookup.next"),
+                        || false,
+                        move || go(offset.get_untracked().saturating_add(page)),
+                    )
+                    .test_id("debug.next")
+                    .disabled(unavailable),
+                ),
         )
-        .child(scroll().flex_1().min_h(px(0.)).child(dynamic(move || {
-            let mut list = view().flex_col().px_2();
-            let lines = match store::inspection().response {
-                Some(DebugResponse::Memory {
-                    address,
-                    bytes,
-                    unreadable,
-                }) if tab == Tab::Memory => {
-                    let mut out = memory_lines(&address, &bytes);
-                    if unreadable > 0 {
-                        out.push(format!(
-                            "{}: {unreadable}",
-                            nsh_core::t!("debugger.unreadable")
-                        ));
-                    }
-                    out
-                }
-                Some(DebugResponse::Instructions(lines)) if tab == Tab::Assembly => lines
-                    .into_iter()
-                    .map(|(addr, text)| format!("{addr}   {text}"))
-                    .collect(),
-                _ => vec![],
-            };
-            for label in lines {
-                list = list.child(
-                    text(label)
-                        .text_size(px(12.))
-                        .line_height(LineHeight::Normal),
-                );
-            }
-            list
-        })))
+        .child(when(
+            move || lines.with(String::is_empty),
+            || heading("debugger.no_memory"),
+        ))
+        .child(
+            scroll().horizontal().flex_1().min_h(px(0.)).w_full().child(
+                scroll()
+                    .test_id("debug.reader")
+                    .h_full()
+                    .min_h(px(0.))
+                    .child(
+                        selection
+                            .area(view().px_2().flex_col())
+                            .on_context_menu(
+                                selection.menu("build_view.copy", move || lines.get_untracked()),
+                            )
+                            .style_when(
+                                move || busy.get() || revision.get().is_none(),
+                                |v| v.opacity(0.55),
+                            )
+                            .child(
+                                text(move || lines.get())
+                                    .test_id("debug.contents")
+                                    .font_family("monospace")
+                                    .text_size(px(12.))
+                                    .line_height(LineHeight::Normal),
+                            ),
+                    ),
+            ),
+        )
 }
 fn registers() -> impl IntoElement {
     scroll().flex_1().min_h(px(0.)).child(dynamic(|| {
@@ -259,7 +333,7 @@ struct Reader {
     offset: Signal<i64>,
 }
 pub(super) fn memory_item(items: &mut Vec<AnyElement>, var: &DebugVariable, revision: u64) {
-    if !native() {
+    if pause_revision().is_none() {
         return;
     }
     let Some(reader) = use_context::<Reader>() else {
@@ -274,19 +348,18 @@ pub(super) fn memory_item(items: &mut Vec<AnyElement>, var: &DebugVariable, revi
     };
     items.push(
         menu_action(tr("debugger.inspect_memory"), move || {
-            if store::inspection().pending || store::read_debug(|s| s.revision) != Some(revision) {
+            if store::inspection().pending || pause_revision() != Some(revision) {
                 return;
             }
             store::dismiss_inspection();
-            reader.current.set(Tab::Memory);
             reader.address.set(address.clone());
             reader.offset.set(0);
-            load(Tab::Memory, address.clone(), 0);
+            reader.current.set(Tab::Memory);
         })
         .into_element(),
     );
 }
-pub(super) fn tools() -> impl IntoElement {
+pub(super) fn tools(native: bool) -> impl IntoElement {
     let current = signal(Tab::Variables);
     let address = signal(String::new());
     let offset = signal(0i64);
@@ -303,12 +376,18 @@ pub(super) fn tools() -> impl IntoElement {
         Tab::Registers,
         Tab::Watchpoints,
     ] {
-        if !native() && !matches!(tab, Tab::Variables | Tab::Watchpoints) {
+        if !native && !matches!(tab, Tab::Variables | Tab::Watchpoints) {
             continue;
         }
         tabs = tabs.child(
             button()
-                .disabled(move || tab == Tab::Watchpoints && !store::can_watch_data())
+                .test_id(tab.label())
+                .selected(move || current.get() == tab)
+                .flex_shrink_0()
+                .disabled(move || {
+                    store::inspection().pending
+                        || (tab == Tab::Watchpoints && !store::can_watch_data())
+                })
                 .tooltip(crate::controls::hint_tooltip_dynamic_key(move || {
                     if tab == Tab::Watchpoints && !store::can_watch_data() {
                         "debug_capabilities.no_data"
@@ -324,7 +403,7 @@ pub(super) fn tools() -> impl IntoElement {
                 .style_when(move || current.get() == tab, |v| v.bg(|| theme().accent))
                 .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
                 .on_press(move || {
-                    if store::inspection().pending {
+                    if current.get_untracked() == tab || store::inspection().pending {
                         return;
                     }
                     current.set(tab);
@@ -332,29 +411,42 @@ pub(super) fn tools() -> impl IntoElement {
                     if matches!(tab, Tab::Memory | Tab::Assembly) {
                         address.set(program_counter());
                         offset.set(0);
-                        load(tab, address.get_untracked(), 0)
                     }
                 })
                 .child(text(tr(tab.label())).text_size(px(12.))),
         );
     }
     pane()
-        .child(tabs)
-        .child(dynamic(move || match current.get() {
-            Tab::Variables => view()
+        .child(
+            scroll()
+                .horizontal()
+                .test_id("debug.tabs")
+                .w_full()
+                .h(px(28.))
+                .flex_shrink_0()
+                .child(tabs),
+        )
+        .child(
+            view()
                 .flex_1()
                 .min_h(px(0.))
                 .w_full()
+                .style_when(move || current.get() != Tab::Variables, |s| s.hidden())
                 .child(
                     h_resizable()
                         .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-                        .child(resizable_panel().min_size(px(162.)).child(variables()))
-                        .child(resizable_panel().min_size(px(144.)).child(watches())),
-                )
-                .into_element(),
-            Tab::Memory | Tab::Assembly => reader(current.get(), address, offset).into_element(),
-            Tab::Registers => registers().into_element(),
-            Tab::Watchpoints => watchpoints().into_element(),
+                        .child(resizable_panel().min_size(px(130.)).child(variables()))
+                        .child(resizable_panel().min_size(px(110.)).child(watches())),
+                ),
+        )
+        .child(dynamic(move || {
+            let tab = current.get();
+            untracked(|| match tab {
+                Tab::Variables => None,
+                Tab::Memory | Tab::Assembly => Some(reader(tab, address, offset).into_element()),
+                Tab::Registers => Some(registers().into_element()),
+                Tab::Watchpoints => Some(watchpoints().into_element()),
+            })
         }))
 }
 

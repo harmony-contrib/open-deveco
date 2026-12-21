@@ -186,6 +186,9 @@ fn selectors() -> View {
     let devices = computed(|| draft().with(|d| d.devices.clone()));
     row()
         .w_full()
+        .flex_wrap()
+        .flex_shrink_0()
+        .justify_between()
         .child(config_menu(
             Lucide::Smartphone,
             device_label,
@@ -211,30 +214,35 @@ fn selectors() -> View {
                 .into_element(),
             ],
         ))
-        .child(view().flex_1())
-        .child(text(tr("run_config.debug_type")).text_size(px(12.)))
-        .child(config_menu(
-            Lucide::Bug,
-            || {
-                draft().with(|d| {
-                    tr(MODES
-                        .iter()
-                        .find(|(m, _)| *m == d.mode)
-                        .map_or("run_config.arkts", |m| m.1))()
-                })
-            },
-            || px(204.),
-            MODES
-                .into_iter()
-                .map(|(mode, key)| {
-                    menu_action(tr(key), move || draft().update(|d| d.mode = mode)).into_element()
-                })
-                .collect(),
-        ))
         .child(
-            icon_button(Lucide::RefreshCw, tr("lookup.refresh"), || false, refresh)
-                .test_id("attach.refresh")
-                .disabled(|| draft().with(|d| d.busy)),
+            row()
+                .flex_shrink_0()
+                .child(text(tr("run_config.debug_type")).text_size(px(12.)))
+                .child(config_menu(
+                    Lucide::Bug,
+                    || {
+                        draft().with(|d| {
+                            tr(MODES
+                                .iter()
+                                .find(|(m, _)| *m == d.mode)
+                                .map_or("run_config.arkts", |m| m.1))()
+                        })
+                    },
+                    || px(204.),
+                    MODES
+                        .into_iter()
+                        .map(|(mode, key)| {
+                            menu_action(tr(key), move || draft().update(|d| d.mode = mode))
+                                .into_element()
+                        })
+                        .collect(),
+                ))
+                .child(
+                    icon_button(Lucide::RefreshCw, tr("lookup.refresh"), || false, refresh)
+                        .test_id("attach.refresh")
+                        .flex_shrink_0()
+                        .disabled(|| draft().with(|d| d.busy)),
+                ),
         )
 }
 
@@ -258,6 +266,7 @@ fn list() -> View {
         })
     });
     view()
+        .test_id("attach.table")
         .flex_col()
         .flex_1()
         .min_h(px(0.))
@@ -274,66 +283,93 @@ fn list() -> View {
                 tr("attach.user")(),
             )
             .h(px(29.))
+            .flex_shrink_0()
             .bg(|| theme().sidebar)
             .font_weight(FontWeight::MEDIUM),
         )
-        .child(when(
-            move || visible.with(Vec::is_empty),
-            || {
-                view().flex_1().p_3().items_center().justify_center().child(
-                    text(|| {
-                        draft().with(|d| {
-                            if !d.error.is_empty() {
-                                return d.error.clone();
-                            }
-                            let key = if d.busy {
-                                "attach.waiting"
-                            } else if d.device.is_empty() {
-                                "status.no_hdc_device"
-                            } else {
-                                "attach.empty"
-                            };
-                            nsh_core::t!(key)
-                        })
-                    })
-                    .text_size(px(13.))
-                    .text_color(|| theme().muted_foreground),
-                )
-            },
-        ))
         .child(
-            scroll()
-                .w_full()
-                .min_h(px(0.))
-                .flex_1()
-                .child(view().w_full().flex_col().child(each(
-                    move || visible.get(),
-                    |p| (p.pid, p.bundle_name.clone(), p.user.clone()),
-                    |item, _| {
-                        let p = item.get_untracked();
-                        let pid = p.pid;
-                        let selected = move || draft().with(|d| d.selected == Some(pid));
-                        button()
-                            .test_id(&format!("attach.pid-{pid}"))
-                            .accessibility_label(SharedString::from(format!(
-                                "{} ({pid})",
-                                p.bundle_name
-                            )))
-                            .selected(selected)
-                            .on_press(move || draft().update(|d| d.selected = Some(pid)))
-                            .w_full()
-                            .h(px(29.))
-                            .flex_row()
-                            .items_center()
-                            .hover(|s| s.bg(|| theme().sidebar_accent))
-                            .style_when(selected, |s| s.bg(|| theme().accent))
-                            .child(columns(
-                                p.bundle_name.into(),
-                                pid.to_string().into(),
-                                p.user.into(),
-                            ))
-                    },
-                ))),
+            when(
+                move || visible.with(Vec::is_empty),
+                || {
+                    view()
+                        .test_id("attach.status")
+                        .flex_1()
+                        .min_h(px(0.))
+                        .w_full()
+                        .child(
+                            when(
+                                || draft().with(|d| !d.error.is_empty()),
+                                || {
+                                    scroll().size_full().child(
+                                        view().w_full().p_3().child(
+                                            text(|| draft().with(|d| d.error.clone()))
+                                                .test_id("attach.error")
+                                                .text_size(px(13.))
+                                                .text_color(|| theme().destructive),
+                                        ),
+                                    )
+                                },
+                            )
+                            .otherwise(|| {
+                                view()
+                                    .size_full()
+                                    .p_3()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        text(|| {
+                                            draft().with(|d| {
+                                                let key = if d.busy {
+                                                    "attach.waiting"
+                                                } else if d.device.is_empty() {
+                                                    "status.no_hdc_device"
+                                                } else {
+                                                    "attach.empty"
+                                                };
+                                                nsh_core::t!(key)
+                                            })
+                                        })
+                                        .text_size(px(13.))
+                                        .text_color(|| theme().muted_foreground),
+                                    )
+                            }),
+                        )
+                },
+            )
+            .otherwise(move || {
+                scroll()
+                    .w_full()
+                    .min_h(px(0.))
+                    .flex_1()
+                    .child(view().w_full().flex_col().child(each(
+                        move || visible.get(),
+                        |p| (p.pid, p.bundle_name.clone(), p.user.clone()),
+                        |item, _| {
+                            let p = item.get_untracked();
+                            let pid = p.pid;
+                            let selected = move || draft().with(|d| d.selected == Some(pid));
+                            button()
+                                .test_id(&format!("attach.pid-{pid}"))
+                                .accessibility_label(SharedString::from(format!(
+                                    "{} ({pid})",
+                                    p.bundle_name
+                                )))
+                                .selected(selected)
+                                .on_press(move || draft().update(|d| d.selected = Some(pid)))
+                                .w_full()
+                                .h(px(29.))
+                                .flex_row()
+                                .items_center()
+                                .hover(|s| s.bg(|| theme().sidebar_accent))
+                                .style_when(selected, |s| s.bg(|| theme().accent))
+                                .child(columns(
+                                    p.bundle_name.into(),
+                                    pid.to_string().into(),
+                                    p.user.into(),
+                                ))
+                        },
+                    )))
+            }),
         )
 }
 
@@ -490,6 +526,44 @@ mod tests {
         }
     }
     #[component]
+    fn Narrow() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        draft().set(Draft {
+            open: true,
+            mode: Mode::Dual,
+            device: "target-1".into(),
+            devices: vec![DeviceInfo {
+                id: "target-1".into(),
+                name: "Device with an extremely long display name".into(),
+                state: DeviceState::Online,
+                is_emulator: false,
+            }],
+            error: "Unable to read the process list".into(),
+            ..Default::default()
+        });
+        content()
+    }
+    #[test]
+    fn narrow_process_dialog_keeps_refresh_visible_and_uses_the_whole_table() -> Result<(), String>
+    {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Narrow>());
+        cfg.viewport = nsh_engine::Size::new(px(460.), px(360.));
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+        app.wait_for("id:attach.error")?;
+        let refresh = app.screen().layout("id:attach.refresh")?.unwrap();
+        assert!(
+            !refresh.clipped && refresh.bounds.origin.x + refresh.bounds.size.width <= px(460.)
+        );
+        let table = app.screen().layout("id:attach.table")?.unwrap().bounds;
+        let status = app.screen().layout("id:attach.status")?.unwrap().bounds;
+        assert!(table.size.height - status.size.height <= px(32.));
+        assert!(!app.screen().enabled("id:attach.go")?);
+        Ok(())
+    }
+    #[component]
     fn Harness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
@@ -523,8 +597,12 @@ mod tests {
         ui.press("Open")?;
         ui.wait_for("id:attach.pid-100")?;
         ui.wait_for_gone("id:attach.pid-420", Duration::from_secs(1))?;
+        ui.type_text("id:attach.filter", "42")?;
+        ui.wait_for("id:attach.status")?;
+        assert!(!ui.screen().enabled("id:attach.go")?);
         ui.press("Show all processes")?;
-        ui.type_text("id:attach.filter", "420")?;
+        ui.wait_for_gone("id:attach.status", Duration::from_secs(1))?;
+        ui.type_text("id:attach.filter", "0")?;
         ui.wait_for_gone("id:attach.pid-100", Duration::from_secs(1))?;
         ui.press("id:attach.pid-420")?;
         ui.wait_for(

@@ -8,6 +8,14 @@ use super::*;
 
 #[cfg(test)]
 mod capability_tests;
+
+#[cfg(test)]
+pub(crate) fn seed_debug_snapshot(snapshot: DebugSessionSnapshot) {
+    state().update(|s| {
+        s.watches = snapshot.watches.iter().map(|w| w.name.clone()).collect();
+        s.debug_snapshot = Some(snapshot);
+    });
+}
 mod controls;
 pub(crate) use controls::*;
 
@@ -911,8 +919,111 @@ pub fn debug_stop() {
     });
 }
 
-pub fn debug_select_frame(frame_id: i64, _file: Option<PathBuf>, _line: u32, _column: u32) {
-    dispatch(move |d, id| d.select_frame(id, frame_id))
+pub fn debug_select_frame(frame_id: i64, file: Option<PathBuf>, line: u32, column: u32) {
+    let asynchronous = read_debug(|s| {
+        s.frames
+            .iter()
+            .any(|f| f.id == frame_id && f.origin == FrameOrigin::Async)
+    })
+    .unwrap_or(false);
+    if let Some(path) = file
+        && line > 0
+    {
+        // A second click on the selected frame still navigates, even if
+        // the adapter won't publish a new snapshot for it.
+        open_diagnostic_location(path.clone(), line, column);
+        if !asynchronous {
+            state().update(|s| s.last_paused_location = Some((Some(path), line)));
+        }
+    }
+    // Async frames describe a captured stack, not a live adapter frame.
+    if !asynchronous {
+        dispatch(move |d, id| {
+            if d.snapshot(id).is_some_and(|s| {
+                matches!(s.status, DebugSessionStatus::Paused { .. })
+                    && s.selected_frame_id != Some(frame_id)
+                    && s.frames
+                        .iter()
+                        .any(|f| f.id == frame_id && f.origin != FrameOrigin::Async)
+            }) {
+                d.select_frame(id, frame_id)?;
+            }
+            Ok(())
+        });
+    }
+}
+
+#[derive(Clone)]
+struct FramePreview {
+    session: String,
+    frame: i64,
+    file: PathBuf,
+    binding: u64,
+    target: (u32, u32),
+    focused: Signal<bool>,
+}
+
+pub(crate) fn preview_stack_frame(frame: &DebugStackFrame, focused: Signal<bool>) {
+    let pending = crate::projects::local::<Option<FramePreview>>();
+    pending.set(None);
+    debug_select_frame(frame.id, frame.file.clone(), frame.line, frame.column);
+    let Some(file) = &frame.file else { return };
+    if frame.line == 0 {
+        return;
+    }
+    let target = (frame.line - 1, frame.column.saturating_sub(1));
+    // Extract only this request. An ordinary editor navigation issued
+    // before the editor's next update always takes precedence.
+    state().update(|s| {
+        let Some(snapshot) = &s.debug_snapshot else {
+            return;
+        };
+        if s.pending_jump == Some(target)
+            && s.active_file_index
+                .and_then(|i| s.files.get(i))
+                .is_some_and(|entry| &entry.full_path == file)
+        {
+            pending.set(Some(FramePreview {
+                session: snapshot.session_id.clone(),
+                frame: frame.id,
+                file: file.clone(),
+                binding: s.binding_revision,
+                target,
+                focused,
+            }));
+            s.pending_jump = None;
+        }
+    });
+}
+
+pub(crate) fn take_editor_jump() -> Option<(u32, u32, bool)> {
+    let pending = crate::projects::local::<Option<FramePreview>>();
+    let preview = pending.get_untracked();
+    if preview.is_some() {
+        pending.set(None);
+    }
+    if let Some((line, column)) = take_pending_jump() {
+        return Some((line, column, true));
+    }
+    let preview = preview?;
+    let (line, column) = preview.target;
+    let current = state().with_untracked(|s| {
+        s.binding_revision == preview.binding
+            && s.active_file_index
+                .and_then(|i| s.files.get(i))
+                .is_some_and(|entry| entry.full_path == preview.file)
+            && s.debug_snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot.session_id == preview.session
+                    && matches!(snapshot.status, DebugSessionStatus::Paused { .. })
+                    && snapshot.frames.iter().any(|f| {
+                        f.id == preview.frame
+                            && f.file.as_ref() == Some(&preview.file)
+                            && f.line == line + 1
+                            && f.column.saturating_sub(1) == column
+                    })
+            })
+    });
+    current.then(|| (line, column, preview.focused.try_get() != Some(true)))
 }
 
 pub(crate) fn toggle_breakpoint_enabled_at_line(line0: u32) {
@@ -1164,7 +1275,7 @@ pub(crate) fn evaluate_variable_async(
 ) {
     let trimmed = expr.trim().to_owned();
     if trimmed.is_empty() {
-        on_done(Err("Expression is empty".into()));
+        on_done(Err(nsh_core::t!("debugger.eval_empty")));
         return;
     }
     let Some((sid, frame_id, revision)) =
@@ -1183,17 +1294,19 @@ pub(crate) fn evaluate_variable_async(
             Ok((var, revision))
         },
         move |result| {
-            if live_session_id().as_ref() != Some(&sid) {
-                return;
-            }
             poll_runtime_streams();
-            on_done(result);
+            if live_session_id().as_ref() == Some(&sid) {
+                on_done(result);
+            } else {
+                on_done(Err(nsh_core::t!("status.debug_stopped")));
+            }
         },
     );
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Inspection {
+    request: u64,
     session: String,
     revision: u64,
     pub pending: bool,
@@ -1202,14 +1315,24 @@ pub(crate) struct Inspection {
 }
 pub(crate) fn inspection() -> Inspection {
     let value = crate::projects::local::<Inspection>().get();
-    if read_debug(|s| s.session_id == value.session && s.revision == value.revision) == Some(true) {
+    if read_debug(|s| {
+        s.session_id == value.session
+            && s.revision == value.revision
+            && matches!(s.status, DebugSessionStatus::Paused { .. })
+    }) == Some(true)
+    {
         value
     } else {
         Inspection::default()
     }
 }
 pub(crate) fn dismiss_inspection() {
-    crate::projects::local::<Inspection>().set(Inspection::default());
+    crate::projects::local::<Inspection>().update(|state| {
+        *state = Inspection {
+            request: state.request,
+            ..Default::default()
+        };
+    });
 }
 pub(crate) fn inspect(command: DebugCommand) {
     match &command {
@@ -1217,13 +1340,19 @@ pub(crate) fn inspect(command: DebugCommand) {
         DebugCommand::StepTargets | DebugCommand::StepInto(_) if !can_smart_step() => return,
         _ => {}
     }
-    let Some((id, revision)) = read_debug(|s| (s.session_id.clone(), s.revision)) else {
+    let Some((id, revision)) = read_debug(|s| {
+        matches!(s.status, DebugSessionStatus::Paused { .. })
+            .then(|| (s.session_id.clone(), s.revision))
+    })
+    .flatten() else {
         return;
     };
     if inspection().pending {
         return;
     }
     let mut value = Inspection {
+        request: crate::projects::local::<Inspection>()
+            .with_untracked(|i| i.request.wrapping_add(1)),
         session: id.clone(),
         revision,
         pending: true,
@@ -1237,7 +1366,7 @@ pub(crate) fn inspect(command: DebugCommand) {
                 .map_err(|e| e.to_string())
         },
         move |reply| {
-            if crate::projects::local::<Inspection>().get_untracked() != value {
+            if inspection() != value {
                 return;
             }
             value.pending = false;

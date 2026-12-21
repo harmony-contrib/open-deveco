@@ -1,5 +1,7 @@
 //! Debug tool window. Adapter references are only valid for one pause.
 mod inspect;
+#[cfg(test)]
+mod tests;
 use super::console;
 use crate::{
     controls::{
@@ -14,10 +16,6 @@ use crate::{
 use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::{LineHeight, prelude::*};
 use open_deveco_core::{DebugSessionStatus as Status, DebugVariable};
-use std::{
-    cell::Cell,
-    time::{Duration, Instant},
-};
 
 fn paused() -> bool {
     store::can_resume()
@@ -57,12 +55,8 @@ fn engines() -> impl IntoElement {
     when(
         || store::read_debug(|s| s.peer_status.is_some()).unwrap_or(false),
         || {
-            row().children(
-                [
-                    (false, nsh_core::t!("attach.arkts")),
-                    (true, nsh_core::t!("attach.native")),
-                ]
-                .map(|(native, label)| {
+            row().children([(false, "attach.arkts"), (true, "attach.native")].map(
+                |(native, label)| {
                     let selected = move || {
                         store::read_debug(|s| (s.backend == DebugBackendKind::LldbDap) == native)
                             .unwrap_or(false)
@@ -80,6 +74,7 @@ fn engines() -> impl IntoElement {
                         .child(
                             text(move || {
                                 store::read_debug(|s| {
+                                    let label = nsh_core::t!(label);
                                     let active = (s.backend == DebugBackendKind::LldbDap) == native;
                                     let status = if active {
                                         Some(&s.status)
@@ -96,8 +91,8 @@ fn engines() -> impl IntoElement {
                             })
                             .text_size(px(12.)),
                         )
-                }),
-            )
+                },
+            ))
         },
     )
 }
@@ -112,7 +107,7 @@ fn debug_status() -> impl IntoElement {
                 format!("{} · {reason}", nsh_core::t!("debugger.paused"))
             }
             Some(Status::Stopped) => nsh_core::t!("debugger.stopped"),
-            Some(Status::Error(e)) => e,
+            Some(Status::Error(_)) => nsh_core::t!("status.debug_failed"),
         }
         .into()
     })
@@ -120,7 +115,13 @@ fn debug_status() -> impl IntoElement {
     .test_id("debugger.status")
     .max_w(px(160.))
     .text_size(px(11.5))
-    .text_color(|| theme().muted_foreground)
+    .text_color(|| {
+        if store::debug_phase() == Some("failed") {
+            theme().destructive
+        } else {
+            theme().muted_foreground
+        }
+    })
 }
 
 fn evaluate(console: Signal<bool>, compact: bool) -> View {
@@ -375,10 +376,43 @@ fn variable_label(var: &DebugVariable, d: Display) -> String {
     value
 }
 
+// Unlike raw key notifications, focus-scoped bindings are delivered by
+// all desktop hosts. Remove them when the row loses focus to a menu or input.
+fn arrow_keys(
+    focused: Signal<bool>,
+    keys: [&'static str; 2],
+    handle: impl Fn(bool) + Copy + 'static,
+) {
+    effect(move || {
+        if focused.get() {
+            for (index, key) in keys.into_iter().enumerate() {
+                nsh_core::element::on_key_with(
+                    key,
+                    nsh_core::element::KeyOptions {
+                        for_focus: true,
+                        repeat: true,
+                        ..Default::default()
+                    },
+                    move |_| handle(index == 1),
+                );
+            }
+        }
+    });
+}
+
 fn frames() -> impl IntoElement {
     let threads = computed(|| store::read_debug(|s| s.threads.clone()).unwrap_or_default());
+    // A selection or a display option must not tear down the focused row.
     let stack = computed(|| {
-        store::read_debug(|s| (s.selected_frame_id, s.frames.clone())).unwrap_or_default()
+        store::read_debug(|s| {
+            (
+                s.session_id.clone(),
+                s.active_thread_id,
+                s.frames.iter().map(|f| f.id).collect::<Vec<_>>(),
+                s.capabilities.restart_frame,
+            )
+        })
+        .unwrap_or_default()
     });
     pane()
         .child(
@@ -390,6 +424,11 @@ fn frames() -> impl IntoElement {
                         .trigger(
                             row()
                                 .flex_1()
+                                .test_id("debugger.threads")
+                                .accessible(true)
+                                .focusable(true)
+                                .label(tr("debugger.threads"))
+                                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                                 .px_1()
                                 .rounded(px(4.))
                                 .hover(|v| v.bg(|| theme().accent))
@@ -428,82 +467,128 @@ fn frames() -> impl IntoElement {
                 ),
         )
         .child(scroll().flex_1().min_h(px(0.)).child(dynamic(move || {
-            let (selected, frames) = stack.get();
-            let nav_frames = frames.clone();
-            let mut list =
-                view()
-                    .w_full()
-                    .p_1()
-                    .flex_col()
-                    .on_key_down(move |e: &nsh_core::KeyEvent| {
-                        if nav_frames.is_empty() {
-                            return;
-                        }
-                        let delta = match e.key.as_ref() {
-                            "ArrowDown" => 1isize,
-                            "ArrowUp" => -1isize,
-                            _ => return,
-                        };
-                        let current = selected
-                            .and_then(|id| nav_frames.iter().position(|f| f.id == id))
-                            .unwrap_or(0) as isize;
-                        let next =
-                            (current + delta).clamp(0, nav_frames.len() as isize - 1) as usize;
-                        let f = &nav_frames[next];
-                        if f.origin == open_deveco_core::FrameOrigin::Async {
-                            if let Some(path) = f.file.clone() {
-                                store::open_diagnostic_location(path, f.line, f.column);
-                            }
-                        } else {
-                            store::debug_select_frame(f.id, f.file.clone(), f.line, f.column);
-                        }
-                    });
-            for f in frames {
-                use open_deveco_core::FrameOrigin;
-                let engine = match f.origin {
-                    FrameOrigin::ArkTs => "ArkTS".into(),
-                    FrameOrigin::Native => "Native".into(),
-                    FrameOrigin::Async => nsh_core::t!("debugger.async_frame"),
-                    FrameOrigin::Adapter => "DAP".into(),
+            let (_, _, frames, restart) = stack.get();
+            let mut list = view().w_full().p_1().flex_col();
+            if frames.is_empty() {
+                return list.child(heading("debugger.no_frames"));
+            }
+            let cursor = signal(None::<usize>);
+            let targets = stored(
+                frames
+                    .iter()
+                    .map(|_| (element_ref(), signal(false)))
+                    .collect::<Vec<_>>(),
+            );
+            let navigate = move |index: usize| {
+                let Some(frame) = store::read_debug(|s| s.frames.get(index).cloned()).flatten()
+                else {
+                    return;
                 };
-                let label = if f.line > 0 {
-                    format!("[{engine}] {}", frame_label(&f, store::variable_display()))
-                } else if let Some(pc) = &f.instruction_pointer {
-                    format!("[{engine}] {}  {pc}", f.name)
-                } else {
-                    format!("[{engine}] {}", f.name)
+                let (anchor, focused) = targets.with(|items| items[index]);
+                anchor.focus();
+                anchor.reveal(Default::default());
+                store::preview_stack_frame(&frame, focused);
+            };
+            let count = frames.len();
+            for (index, id) in frames.into_iter().enumerate() {
+                let (anchor, focused) = targets.with(|items| items[index]);
+                anchor.on_focus_in(move || {
+                    focused.set(true);
+                    cursor.set(Some(index));
+                });
+                anchor.on_focus_out(move || {
+                    focused.set(false);
+                    if cursor.get_untracked() == Some(index) {
+                        cursor.set(None);
+                    }
+                });
+                arrow_keys(focused, ["up", "down"], move |down| {
+                    if down && index + 1 < count {
+                        navigate(index + 1);
+                    } else if !down && index > 0 {
+                        navigate(index - 1);
+                    }
+                });
+                let at = move || store::read_debug(|s| s.frames.get(index).cloned()).flatten();
+                let active = move || {
+                    cursor.get().map_or_else(
+                        || store::read_debug(|s| s.selected_frame_id).flatten() == Some(id),
+                        |pos| pos == index,
+                    )
                 };
-                let b = button()
+                let b = view()
+                    .role(AccessibilityRole::Button)
+                    .accessible(true)
+                    .focusable(true)
+                    .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
+                    .element_ref(&anchor)
+                    .test_id(&format!("debugger.frame-{index}"))
+                    .accessibility_state(move || AccessibilityState {
+                        selected: active(),
+                        ..Default::default()
+                    })
                     .w_full()
                     .px_2()
                     .h(px(23.))
                     .justify_center()
                     .rounded(px(4.))
                     .hover(|v| v.bg(|| theme().accent))
-                    .style_when(selected == Some(f.id), |v| v.bg(|| theme().accent))
-                    .on_press(move || {
-                        if f.origin == FrameOrigin::Async {
-                            if let Some(path) = f.file.clone() {
-                                store::open_diagnostic_location(path, f.line, f.column);
-                            }
-                        } else {
-                            store::debug_select_frame(f.id, f.file.clone(), f.line, f.column)
-                        }
-                    })
-                    .child(text(label).truncate().text_size(px(12.)));
+                    .style_when(active, |v| v.bg(|| theme().accent))
+                    .on_press(move || navigate(index))
+                    .child(
+                        text(move || {
+                            at().map(|f| {
+                                use open_deveco_core::FrameOrigin;
+                                let engine = match f.origin {
+                                    FrameOrigin::ArkTs => "ArkTS".into(),
+                                    FrameOrigin::Native => "Native".into(),
+                                    FrameOrigin::Async => nsh_core::t!("debugger.async_frame"),
+                                    FrameOrigin::Adapter => "DAP".into(),
+                                };
+                                if f.line > 0 {
+                                    format!(
+                                        "[{engine}] {}",
+                                        frame_label(&f, store::variable_display())
+                                    )
+                                } else if let Some(pc) = &f.instruction_pointer {
+                                    format!("[{engine}] {}  {pc}", f.name)
+                                } else {
+                                    format!("[{engine}] {}", f.name)
+                                }
+                            })
+                            .unwrap_or_default()
+                        })
+                        .truncate()
+                        .text_size(px(12.)),
+                    );
                 let mut menu = Vec::new();
-                if store::read_debug(|s| s.capabilities.restart_frame).unwrap_or(false) {
+                if restart {
                     menu.push(
-                        menu_action(tr("debugger.restart"), move || store::restart_frame(f.id))
-                            .disabled(!f.can_restart || f.id < 0 || f.origin == FrameOrigin::Async)
+                        menu_action(tr("debugger.restart"), move || store::restart_frame(id))
+                            .disabled(move || {
+                                !paused()
+                                    || at().is_none_or(|f| {
+                                        !f.can_restart
+                                            || id < 0
+                                            || f.origin == open_deveco_core::FrameOrigin::Async
+                                    })
+                            })
                             .into_element(),
                     );
                 }
-                menu.push(menu_action(tr("debugger.cursor"), store::run_to_cursor).into_element());
                 menu.push(
-                    menu_action(tr("debugger.force_cursor"), store::force_to_cursor).into_element(),
+                    menu_action(tr("debugger.cursor"), store::run_to_cursor)
+                        .disabled(|| !paused())
+                        .into_element(),
                 );
-                list = list.child(with_context_menu(b, menu));
+                menu.push(
+                    menu_action(tr("debugger.force_cursor"), store::force_to_cursor)
+                        .disabled(|| !paused())
+                        .into_element(),
+                );
+                // ContextMenu installs its own ref on the trigger. Keep the
+                // keyboard target's ref on a separate node.
+                list = list.child(with_context_menu(view().w_full().child(b), menu));
             }
             list
         })))
@@ -556,21 +641,13 @@ fn double_click_action(kind: RowKind, writable_value: bool) -> EditAction {
     }
 }
 
-pub(crate) fn filter_variables(vars: &[DebugVariable], query: &str) -> Vec<DebugVariable> {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return vars.to_vec();
-    }
-    vars.iter()
-        .filter(|v| {
-            v.name.to_ascii_lowercase().contains(&q)
-                || v.value.to_ascii_lowercase().contains(&q)
-                || v.var_type
-                    .as_deref()
-                    .is_some_and(|t| t.to_ascii_lowercase().contains(&q))
-        })
-        .cloned()
-        .collect()
+fn variable_matches(v: &DebugVariable, query: &str) -> bool {
+    query.is_empty()
+        || v.name.to_ascii_lowercase().contains(query)
+        || v.value.to_ascii_lowercase().contains(query)
+        || v.var_type
+            .as_deref()
+            .is_some_and(|t| t.to_ascii_lowercase().contains(query))
 }
 
 pub(crate) fn variable_tree_row(var: DebugVariable, revision: u64, depth: usize) -> AnyElement {
@@ -578,14 +655,14 @@ pub(crate) fn variable_tree_row(var: DebugVariable, revision: u64, depth: usize)
 }
 
 fn children(parent: i64, revision: u64, depth: usize) -> AnyElement {
-    children_filtered(parent, revision, depth, String::new(), RowKind::Variable)
+    children_filtered(parent, revision, depth, None, RowKind::Variable)
 }
 
 fn children_filtered(
     parent: i64,
     revision: u64,
     depth: usize,
-    filter: String,
+    filter: Option<Signal<String>>,
     kind: RowKind,
 ) -> AnyElement {
     let data = computed(move || {
@@ -598,17 +675,42 @@ fn children_filtered(
         })
         .flatten()
     });
+    let query = computed(move || {
+        filter
+            .map(|f| f.with(|s| s.trim().to_ascii_lowercase()))
+            .unwrap_or_default()
+    });
     dynamic(move || {
         let mut list = view().w_full().flex_col();
-        if let Some(vars) = data.get() {
-            let shown = if depth == 1 && !filter.trim().is_empty() {
-                filter_variables(&vars, &filter)
+        let Some(vars) = data.get() else {
+            return list.child(heading("debugger.no_variables"));
+        };
+        if vars.is_empty() {
+            return list.child(heading("debugger.no_variables"));
+        }
+        let mut matches = Vec::new();
+        for var in vars {
+            // Mount controls once per pause and parent. Hiding a filtered
+            // row keeps its expansion and any edit that has not been applied.
+            let child = untracked(|| variable(var.clone(), parent, revision, depth, kind));
+            if filter.is_none() {
+                list = list.child(child);
             } else {
-                vars
-            };
-            for var in shown {
-                list = list.child(variable(var, parent, revision, depth, kind));
+                let visible = computed(move || query.with(|q| variable_matches(&var, q)));
+                matches.push(visible);
+                list = list.child(
+                    view()
+                        .w_full()
+                        .style_when(move || !visible.get(), |v| v.hidden())
+                        .child(child),
+                );
             }
+        }
+        if !matches.is_empty() {
+            list = list.child(when(
+                move || !matches.iter().any(|visible| visible.get()),
+                || heading("panels.search_no_matches"),
+            ));
         }
         list
     })
@@ -624,13 +726,13 @@ fn variable(
 ) -> AnyElement {
     let open = signal(false);
     let editing = signal(false);
-    let offline = store::read_debug(|s| s.offline).unwrap_or_default();
+    let offline = untracked(|| store::read_debug(|s| s.offline).unwrap_or_default());
     let writable_value = kind == RowKind::Variable && parent > 0 && !offline;
     let editable_watch = kind == RowKind::Watch;
     let action_on_dblclick = double_click_action(kind, writable_value);
     let name = var.name.clone();
     let key = name.clone();
-    let previous = Cell::new(None::<Instant>);
+    let anchor = element_ref();
     let child = var.variables_reference;
     let toggle = move || {
         if child <= 0 {
@@ -641,6 +743,16 @@ fn variable(
         }
         open.set(!open.get_untracked());
     };
+    if child > 0 {
+        let focused = signal(false);
+        anchor.on_focus_in(move || focused.set(true));
+        anchor.on_focus_out(move || focused.set(false));
+        arrow_keys(focused, ["left", "right"], move |expand| {
+            if open.get_untracked() != expand {
+                toggle();
+            }
+        });
+    }
     let child_kind = match kind {
         RowKind::Eval => RowKind::Eval,
         RowKind::Watch | RowKind::Variable => RowKind::Variable,
@@ -649,51 +761,43 @@ fn variable(
         .w_full()
         .pl(px(6. + 14. * depth as f32))
         .h(px(23.))
-        .hover(|v| v.bg(|| theme().accent))
-        .on_key_down(move |e: &nsh_core::KeyEvent| match e.key.as_ref() {
-            "ArrowRight" if child > 0 && !open.get_untracked() => {
-                store::expand_variables(child, revision);
-                open.set(true);
-            }
-            "ArrowLeft" if child > 0 && open.get_untracked() => {
-                open.set(false);
-            }
-            "Enter" if editable_watch || writable_value => {
-                editing.set(true);
-            }
-            "Enter" if child > 0 => toggle(),
-            _ => {}
-        });
+        .hover(|v| v.bg(|| theme().accent));
     if child > 0 {
         line = line.child(disclosure(&var.name, open, toggle));
     } else {
         line = line.child(view().w(px(16.)));
     }
-    let value = variable_label(&var, store::variable_display());
     let label = var.name.clone();
-    let display = button()
+    let source = var.clone();
+    let display = view()
+        .element_ref(&anchor)
+        .role(AccessibilityRole::TreeItem)
+        .accessible(true)
+        .focusable(true)
+        .test_id(&format!("debugger.variable-{parent}-{label}"))
+        .label(label.clone())
+        .accessibility_state(move || AccessibilityState {
+            expanded: (child > 0).then(|| open.get()),
+            ..Default::default()
+        })
         .flex_1()
         .min_w(px(0.))
         .h_full()
         .flex_row()
         .items_center()
         .gap_1()
+        .focus(|s| s.bg(|| theme().sidebar_accent))
         .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
-        .on_press(move || {
-            let now = Instant::now();
-            let is_double = previous
-                .replace(Some(now))
-                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(450));
-            if is_double {
-                previous.set(None);
-                match action_on_dblclick {
-                    EditAction::WatchExpression | EditAction::VariableValue => {
-                        editing.set(true);
-                    }
-                    EditAction::ToggleExpand => toggle(),
-                }
-            } else if child > 0 {
-                toggle();
+        // NSH dispatches Enter/Space as a press. The disclosure and Remove
+        // controls are siblings and must never also activate the value.
+        .on_press(move |event: &PressEvent| {
+            if event.clicks == 1 {
+                anchor.focus();
+                return;
+            }
+            match action_on_dblclick {
+                EditAction::WatchExpression | EditAction::VariableValue => editing.set(true),
+                EditAction::ToggleExpand => toggle(),
             }
         })
         .child(
@@ -703,16 +807,20 @@ fn variable(
                 .text_color(|| theme().foreground),
         )
         .child(
-            text(if value.is_empty() {
-                String::new()
-            } else {
-                format!("= {value}")
+            text(move || {
+                let value = variable_label(&source, store::variable_display());
+                if value.is_empty() {
+                    value
+                } else {
+                    format!("= {value}")
+                }
             })
             .min_w(px(0.))
             .truncate()
             .text_size(px(12.))
             .text_color(crate::theme::link),
         );
+    let display = view().flex_1().min_w(px(0.)).h_full().child(display);
     let copy_name = name.clone();
     let copy = menu_action(tr("debugger.copy_json"), move || {
         store::copy_variable(parent, copy_name.clone(), revision)
@@ -729,12 +837,12 @@ fn variable(
             .into_element(),
         );
     }
-    inspect::memory_item(&mut menu, &var, revision);
+    untracked(|| inspect::memory_item(&mut menu, &var, revision));
     if writable_value {
         let mut items =
             vec![menu_action(tr("debugger.set_value"), move || editing.set(true)).into_element()];
         items.extend(menu);
-        inspect::watch_items(&mut items, &name, parent, revision);
+        untracked(|| inspect::watch_items(&mut items, &name, parent, revision));
         line = line.child(with_context_menu(display, items));
     } else if editable_watch {
         let mut items =
@@ -770,6 +878,20 @@ fn variable(
                     var.value.clone()
                 };
                 let input = signal(original);
+                let field = element_ref();
+                let focused = signal(false);
+                nsh_core::element::after_render(move || field.focus());
+                field.on_focus_in(move || focused.set(true));
+                field.on_focus_out(move || focused.set(false));
+                let cancel = move || {
+                    editing.set(false);
+                    anchor.focus();
+                };
+                effect(move || {
+                    if focused.get() {
+                        crate::controls::popup_key("escape", cancel);
+                    }
+                });
                 let commit = move || {
                     let value = input.get_untracked();
                     if !value.trim().is_empty() {
@@ -778,7 +900,7 @@ fn variable(
                         } else {
                             store::set_variable(parent, revision, key.clone(), value);
                         }
-                        editing.set(false);
+                        cancel();
                     }
                 };
                 let submit = commit.clone();
@@ -788,7 +910,7 @@ fn variable(
                         text_field()
                             .flex_1()
                             .min_w(px(0.))
-                            .auto_focus(true)
+                            .element_ref(&field)
                             .test_id(if editable_watch {
                                 "debugger.watch_edit_input"
                             } else {
@@ -808,13 +930,13 @@ fn variable(
                         Lucide::X,
                         tr("debugger.cancel"),
                         || false,
-                        move || editing.set(false),
+                        cancel,
                     ))
             },
         ))
         .child(when(
             move || open.get(),
-            move || children_filtered(child, revision, depth + 1, String::new(), child_kind),
+            move || children_filtered(child, revision, depth + 1, None, child_kind),
         ))
         .into_element()
 }
@@ -863,13 +985,19 @@ fn variables() -> impl IntoElement {
         ))
         .child(scroll().flex_1().min_h(px(0.)).child(dynamic(move || {
             let (revision, scopes) = scopes.get();
-            let query = filter.get();
             let mut list = view().w_full().flex_col().px_1();
+            if scopes.is_empty() {
+                return list.child(heading("debugger.no_variables"));
+            }
             for scope in scopes {
                 let parent = scope.variables_reference;
                 let open = signal(!scope.expensive);
-                let toggle = move || open.set(!open.get_untracked());
-                let scope_filter = query.clone();
+                let toggle = move || {
+                    if !open.get_untracked() && scope.expensive {
+                        store::expand_variables(parent, revision);
+                    }
+                    open.set(!open.get_untracked());
+                };
                 list = list
                     .child(
                         row()
@@ -895,13 +1023,7 @@ fn variables() -> impl IntoElement {
                     .child(when(
                         move || open.get(),
                         move || {
-                            children_filtered(
-                                parent,
-                                revision,
-                                1,
-                                scope_filter.clone(),
-                                RowKind::Variable,
-                            )
+                            children_filtered(parent, revision, 1, Some(filter), RowKind::Variable)
                         },
                     ));
             }
@@ -950,6 +1072,9 @@ fn watches() -> impl IntoElement {
         .child(scroll().flex_1().min_h(px(0.)).child(dynamic(move || {
             let (revision, values, items) = data.get();
             let mut list = view().w_full().flex_col().p_1();
+            if items.is_empty() {
+                return list.child(heading("debugger.no_watches"));
+            }
             for name in items {
                 let v = values
                     .iter()
@@ -962,7 +1087,7 @@ fn watches() -> impl IntoElement {
                         var_type: None,
                         variables_reference: 0,
                     });
-                list = list.child(variable(v, 0, revision, 0, RowKind::Watch));
+                list = list.child(untracked(|| variable(v, 0, revision, 0, RowKind::Watch)));
             }
             list
         })))
@@ -998,34 +1123,180 @@ fn debug_console() -> impl IntoElement {
 }
 
 pub fn debug_panel() -> impl IntoElement {
+    let idle = computed(|| {
+        matches!(store::debug_phase(), None | Some("stopped"))
+            && !store::debug_active()
+            && store::debug_console_logs().is_empty()
+            && store::debug_eval_input().is_empty()
+    });
+    dynamic(move || {
+        if idle.get() {
+            untracked(|| debug_intro().into_element())
+        } else {
+            untracked(|| session_panel().into_element())
+        }
+    })
+}
+
+fn debug_intro() -> impl IntoElement {
+    let details = signal(false);
+    let link = |id: &'static str| {
+        button()
+            .test_id(id)
+            .min_w(px(0.))
+            .items_start()
+            .text_color(crate::theme::link)
+            .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
+    };
+    let config = row()
+        .flex_wrap()
+        .child(
+            text(tr("debugger.intro_launch"))
+                .font_family("monospace")
+                .text_size(px(13.))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            link("debugger.configure")
+                .on_press(store::configurations::open)
+                .child(
+                    text(tr("debugger.intro_config"))
+                        .font_family("monospace")
+                        .text_size(px(13.))
+                        .text_color(crate::theme::success),
+                ),
+        )
+        .child(
+            text(|| {
+                let key = crate::controls::command_shortcut_label("run_config.edit");
+                if key.is_empty() {
+                    String::new()
+                } else {
+                    format!("({key})")
+                }
+            })
+            .font_family("monospace")
+            .text_size(px(13.))
+            .text_color(|| theme().muted_foreground),
+        );
+    let help = link("debugger.guide")
+        .expanded(move || Some(details.get()))
+        .on_press(move || details.set(!details.get_untracked()))
+        .child(
+            text(tr("debugger.intro_help"))
+                .text_color(crate::theme::success)
+                .font_family("monospace")
+                .text_size(px(13.)),
+        );
+    pane()
+        .flex_1()
+        .test_id("debugger.idle")
+        .child(
+            super::tool_header()
+                .child(super::panel_title(store::BottomTab::Debug))
+                .child(view().flex_1())
+                .child(
+                    icon_menu(Lucide::EllipsisVertical, "debugger.options", 24.)
+                        .child(menu_action(
+                            tr("run_config.edit"),
+                            store::configurations::open,
+                        ))
+                        .child(menu_action(tr("debugger.view"), breakpoints::open)),
+                )
+                .child(super::hide_tool()),
+        )
+        .child(
+            scroll().w_full().flex_1().min_h(px(0.)).child(
+                view()
+                    .w_full()
+                    .min_h(relative(1.))
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .p_3()
+                    .child(
+                        view()
+                            .flex_col()
+                            .max_w(relative(1.))
+                            .gap_1()
+                            .text_color(|| theme().muted_foreground)
+                            .child(
+                                text(tr("debugger.intro"))
+                                    .font_family("monospace")
+                                    .text_size(px(13.)),
+                            )
+                            .child(config)
+                            .child(view().h(px(10.)))
+                            .child(help)
+                            .child(when(
+                                move || details.get(),
+                                || {
+                                    text(tr("debugger.guide_steps"))
+                                        .test_id("debugger.steps")
+                                        .font_family("monospace")
+                                        .text_size(px(13.))
+                                },
+                            )),
+                    ),
+            ),
+        )
+}
+
+fn session_panel() -> impl IntoElement {
     let console = signal(false);
+    let session = computed(inspect::session);
     pane()
         .flex_1()
         .child(toolbar(console))
+        .child(when(
+            || store::debug_phase() == Some("failed"),
+            || {
+                scroll().max_h(px(82.)).w_full().child(
+                    view().selectable(true).w_full().px_2().py_1().child(
+                        text(|| {
+                            store::read_debug(|s| match &s.status {
+                                Status::Error(e) => e.clone(),
+                                _ => String::new(),
+                            })
+                            .unwrap_or_default()
+                        })
+                        .test_id("debugger.error")
+                        .text_color(|| theme().destructive)
+                        .text_size(px(12.))
+                        .w_full(),
+                    ),
+                )
+            },
+        ))
         .child(inspect::choices())
-        .child(when(
-            move || !console.get() && inspect::has_tools(),
-            || {
-                view().flex_1().w_full().min_h(px(0.)).child(
-                    h_resizable()
-                        .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-                        .child(resizable_panel().min_size(px(132.)).child(frames()))
-                        .child(resizable_panel().min_size(px(330.)).child(inspect::tools())),
-                )
-            },
-        ))
-        .child(when(
-            move || !console.get() && !inspect::has_tools(),
-            || {
-                view().flex_1().w_full().min_h(px(0.)).child(
-                    h_resizable()
-                        .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-                        .child(resizable_panel().min_size(px(132.)).child(frames()))
-                        .child(resizable_panel().min_size(px(162.)).child(variables()))
-                        .child(resizable_panel().min_size(px(144.)).child(watches())),
-                )
-            },
-        ))
+        .child(
+            view()
+                .w_full()
+                .flex_1()
+                .min_h(px(0.))
+                .style_when(move || console.get(), |s| s.hidden())
+                .child(dynamic(move || {
+                    let kind = session.get();
+                    untracked(|| {
+                        let split = h_resizable()
+                            .handle_class(
+                                "bg-border group-hover:bg-primary group-active:bg-primary",
+                            )
+                            .child(resizable_panel().min_size(px(112.)).child(frames()));
+                        if let Some((_, native)) = kind {
+                            split.child(
+                                resizable_panel()
+                                    .min_size(px(250.))
+                                    .child(inspect::tools(native)),
+                            )
+                        } else {
+                            split
+                                .child(resizable_panel().min_size(px(162.)).child(variables()))
+                                .child(resizable_panel().min_size(px(144.)).child(watches()))
+                        }
+                    })
+                })),
+        )
         .child(when(move || console.get(), debug_console))
 }
 
@@ -1087,7 +1358,7 @@ mod display_tests {
             double_click_action(RowKind::Eval, true),
             EditAction::ToggleExpand
         );
-        let vars = vec![
+        let vars = [
             DebugVariable {
                 memory_reference: None,
                 name: "count".into(),
@@ -1103,9 +1374,10 @@ mod display_tests {
                 variables_reference: 0,
             },
         ];
-        assert_eq!(filter_variables(&vars, "COU").len(), 1);
-        assert_eq!(filter_variables(&vars, "str")[0].name, "user");
-        assert_eq!(filter_variables(&vars, "").len(), 2);
+        assert!(variable_matches(&vars[0], "cou"));
+        assert!(variable_matches(&vars[1], "str"));
+        assert!(vars.iter().all(|v| variable_matches(v, "")));
+        assert!(!variable_matches(&vars[0], "user"));
     }
 
     #[test]
