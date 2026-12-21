@@ -11,6 +11,7 @@ use open_deveco_core::{
     CheckGroup as Group, EnvironmentCheck as Check, EnvironmentReport as Report,
     HealthAction as Action, HealthStatus as Status,
 };
+use std::path::PathBuf;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -21,7 +22,7 @@ struct State {
     running: Option<Arc<AtomicBool>>,
     report: Option<Arc<Report>>,
     selected: Option<usize>,
-    message: String,
+    message: Option<Result<PathBuf, String>>,
     exporting: bool,
 }
 fn state() -> Signal<State> {
@@ -38,6 +39,9 @@ fn cancel() {
     })
 }
 fn scan() {
+    if state().with_untracked(|s| s.exporting) {
+        return;
+    }
     if busy() {
         cancel();
         return;
@@ -51,7 +55,7 @@ fn scan() {
     state().update(|s| {
         s.running = Some(token.clone());
         s.selected = None;
-        s.message.clear();
+        s.message = None;
     });
     crate::plugins::background_task(
         move |_| {
@@ -71,7 +75,7 @@ fn scan() {
                 s.running = None;
                 match result {
                     Ok(report) => s.report = Some(Arc::new(report)),
-                    Err(e) => s.message = e,
+                    Err(e) => s.message = Some(Err(e)),
                 }
             });
         },
@@ -79,46 +83,48 @@ fn scan() {
 }
 
 fn export() {
-    let Some(report) = state().with_untracked(|s| s.report.clone()) else {
+    let Some(report) = state().with_untracked(|s| {
+        s.report
+            .clone()
+            .filter(|_| !s.exporting && s.running.is_none())
+    }) else {
         return;
     };
-    let services = app_services();
-    spawn(async move {
-        let dialog = SaveDialog::new()
-            .file_name("open-deveco-diagnostics.zip")
-            .title(nsh_core::t!("health.export"));
-        let path = match pick_save_path(dialog).await {
-            Ok(Some(path)) => path,
-            Ok(None) => return,
-            Err(e) => {
-                state().update(|s| s.message = e.to_string());
-                return;
-            }
-        };
-        state().update(|s| {
-            s.exporting = true;
-            s.message.clear();
-        });
-        crate::plugins::background_task(
-            move |_| {
-                let logs = services.log.recent_lines(200).map_err(|e| e.to_string())?;
-                services
-                    .project
-                    .export_diagnostics(&report, &logs, &path)
-                    .map_err(|e| e.to_string())?;
-                Ok(path)
-            },
-            |result| {
-                state().update(|s| {
-                    s.exporting = false;
-                    s.message = match result {
-                        Ok(path) => format!("{}  {}", tr("health.saved")(), path.display()),
-                        Err(e) => e,
-                    };
-                })
-            },
-        );
+    state().update(|s| {
+        s.exporting = true;
+        s.message = None;
     });
+    // The save panel and archive belong to the project, even when the user
+    // switches welcome tabs or closes the diagnostics tool in the meantime.
+    crate::plugins::app_owner().run(|| {
+        spawn(async move {
+            let result = save_report(report).await;
+            state().update(|s| {
+                s.exporting = false;
+                s.message = result.transpose();
+            });
+        });
+    });
+}
+
+async fn save_report(report: Arc<Report>) -> Result<Option<PathBuf>, String> {
+    let dialog = SaveDialog::new()
+        .file_name("open-deveco-diagnostics.zip")
+        .title(nsh_core::t!("health.export"));
+    let Some(path) = pick_save_path(dialog).await? else {
+        return Ok(None);
+    };
+    let services = app_services();
+    blocking(move || {
+        let logs = services.log.recent_lines(200).map_err(|e| e.to_string())?;
+        services
+            .project
+            .export_diagnostics(&report, &logs, &path)
+            .map_err(|e| e.to_string())?;
+        Ok(Some(path))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn label(item: &Check) -> SharedString {
@@ -273,6 +279,8 @@ fn table(report: &Report) -> View {
                 .child(
                     button()
                         .test_id(&format!("health.row.{index}"))
+                        .selected(selected)
+                        .expanded(move || Some(selected()))
                         .cursor_pointer()
                         .flex_1()
                         .min_w(px(0.))
@@ -431,29 +439,56 @@ pub(super) fn panel() -> impl IntoElement {
                         .text_color(|| theme().muted_foreground),
                 )
                 .child(view().flex_1())
-                .child(when(busy, || {
-                    text(tr("health.checking")).text_size(px(12.))
-                }))
+                .child(when(
+                    move || busy() && report.get().is_some(),
+                    || text(tr("health.checking")).text_size(px(12.)),
+                ))
                 .child(
                     secondary_button(tr("health.export"), export)
+                        .test_id("health.export")
                         .disabled(|| busy() || state().with(|s| s.exporting || s.report.is_none())),
                 )
-                .child(scope_chip(
-                    || {
-                        if busy() {
-                            tr("health.cancel")()
-                        } else {
-                            tr("health.again")()
-                        }
-                    },
-                    busy,
-                    scan,
-                )),
+                .child(
+                    scope_chip(
+                        || {
+                            if busy() {
+                                tr("health.cancel")()
+                            } else {
+                                tr("health.again")()
+                            }
+                        },
+                        busy,
+                        scan,
+                    )
+                    .disabled(|| state().with(|s| s.exporting)),
+                ),
         )
         .child(when(
-            || state().with(|s| !s.message.is_empty()),
-            || text(|| state().with(|s| s.message.clone())).text_size(px(12.)),
+            move || busy() && report.get().is_none(),
+            || {
+                text(tr("health.checking"))
+                    .test_id("health.loading")
+                    .w_full()
+                    .text_center()
+                    .py_4()
+                    .text_size(px(13.))
+                    .text_color(|| theme().muted_foreground)
+            },
         ))
+        .child(dynamic(|| {
+            state()
+                .with(|s| s.message.clone())
+                .map(|result| match result {
+                    Ok(path) => {
+                        text(move || format!("{}  {}", tr("health.saved")(), path.display()))
+                            .text_size(px(12.))
+                    }
+                    Err(error) => text(error)
+                        .test_id("health.error")
+                        .text_color(|| theme().destructive)
+                        .text_size(px(12.)),
+                })
+        }))
         .child(dynamic(move || {
             report.get().map(|r| table(&r)).unwrap_or_else(view)
         }))
@@ -490,6 +525,63 @@ mod tests {
             }))
     }
 
+    #[component]
+    fn ExportFixture() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        state().update(|s| s.report = Some(Arc::new(Report::default())));
+        let mounted = signal(true);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                when(
+                    move || mounted.get(),
+                    move || {
+                        secondary_button("Export twice then leave", move || {
+                            export();
+                            export();
+                            mounted.set(false);
+                        })
+                    },
+                )
+                .otherwise(move || secondary_button("Return", move || mounted.set(true))),
+            )
+            .child(when(
+                move || !mounted.get() && !state().with(|s| s.exporting),
+                || {
+                    text(|| {
+                        if state().with(|s| s.message.as_ref().is_some_and(Result::is_err)) {
+                            "Export failed"
+                        } else {
+                            "Export cancelled"
+                        }
+                    })
+                },
+            ))
+    }
+
+    #[test]
+    fn export_dialog_is_exclusive_and_releases_on_cancel_or_failure_after_unmount()
+    -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<ExportFixture>(),
+        ))
+        .expect("Export");
+        app.on_pick_save_path(None)?;
+        app.wait_for("Export twice then leave")?;
+        app.press("Export twice then leave")?;
+        app.wait_for("Export cancelled")?;
+        assert_eq!(app.screen().file_requests().len(), 1);
+        app.press("Return")?;
+        app.on_pick_save_path(Some(std::env::temp_dir().join("diagnostics.zip")))?;
+        app.press("Export twice then leave")?;
+        app.wait_for("Export failed")?;
+        assert_eq!(app.screen().file_requests().len(), 2);
+        Ok(())
+    }
+
     #[test]
     fn failed_rows_expose_repairs_without_opening_details_and_the_last_row_has_space()
     -> Result<(), String> {
@@ -499,6 +591,17 @@ mod tests {
         })
         .expect("Diagnose");
         app.wait_for("id:health.repair.0")?;
+        let check = "id:health.row.0";
+        assert_eq!(
+            app.screen().accessibility_state(check)?.expanded,
+            Some(false)
+        );
+        app.press(check)?;
+        let opened = app.screen().accessibility_state(check)?;
+        assert_eq!(opened.expanded, Some(true));
+        assert!(opened.selected);
+        app.press(check)?;
+        assert!(!app.screen().selected(check)?);
         app.press("id:health.repair.0")?;
         app.wait_for("Sdk open")?;
         app.scroll("id:welcome.diagnostics", px(5000.))?;

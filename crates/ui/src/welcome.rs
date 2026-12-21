@@ -147,10 +147,17 @@ fn brand_header() -> impl IntoElement {
                         .text_color(move || theme().sidebar_foreground),
                 )
                 .child(
-                    text(tr("app.brand_version"))
-                        .text_size(px(12.0))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground),
+                    text(|| {
+                        let version = env!("CARGO_PKG_VERSION");
+                        if cfg!(debug_assertions) {
+                            nsh_core::t!("app.brand_version", version = version)
+                        } else {
+                            version.to_owned()
+                        }
+                    })
+                    .text_size(px(12.0))
+                    .line_height(LineHeight::Normal)
+                    .text_color(move || theme().muted_foreground),
                 ),
         )
 }
@@ -295,21 +302,12 @@ fn welcome_content() -> impl IntoElement {
             move || store::welcome_tab() == WelcomeTab::Learn,
             learn_panel,
         ))
-}
-
-fn projects_panel() -> impl IntoElement {
-    view()
-        .flex_1()
-        .w_full()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .flex_col()
-        .child(projects_top_bar())
-        .child(projects_body())
         .child(when(
             move || store::welcome_notice().is_some(),
             || {
                 view()
+                    .test_id("welcome-notice")
+                    .flex_shrink_0()
                     .w_full()
                     .min_w(px(0.0))
                     .px_6()
@@ -321,10 +319,27 @@ fn projects_panel() -> impl IntoElement {
                         text(move || store::welcome_notice().unwrap_or_default())
                             .text_size(px(12.5))
                             .line_height(LineHeight::Normal)
-                            .text_color(move || theme().muted_foreground),
+                            .text_color(|| {
+                                if store::welcome_tab() == WelcomeTab::Customize {
+                                    theme().destructive
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            }),
                     )
             },
         ))
+}
+
+fn projects_panel() -> impl IntoElement {
+    view()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .flex_col()
+        .child(projects_top_bar())
+        .child(projects_body())
 }
 
 fn projects_top_bar() -> impl IntoElement {
@@ -716,6 +731,7 @@ fn diagnose_panel() -> impl IntoElement {
                 .px_5()
                 .pt_5()
                 .flex_col()
+                .flex_shrink_0()
                 .gap_4()
                 .child(health::panel())
                 .child(dynamic(move || {
@@ -753,24 +769,22 @@ fn diagnostic_services(tools: &open_deveco_core::ToolchainSettings) -> View {
             "diag.preview" | "diag.lsp" => SettingsPage::Sdk,
             _ => SettingsPage::Toolchains,
         };
-        let detail = if ready {
-            backend
-        } else if page == SettingsPage::Sdk {
-            tr("health.fix_sdk")()
-        } else {
-            tr("health.unavailable")()
+        let detail = move || {
+            if ready {
+                backend.clone()
+            } else if page == SettingsPage::Sdk {
+                tr("health.fix_sdk")()
+            } else {
+                tr("health.unavailable")()
+            }
         };
         list = list.child(diag_row(key, diag_icon_for_key(key), detail, ready, page));
     }
+    let log_dir = services.log.log_dir();
     list = list.child(diag_row(
         "interaction.diag_log_title",
         Lucide::ScrollText,
-        format!(
-            "{} · {}",
-            services.log.level().as_str(),
-            services.log.log_dir().display()
-        )
-        .into(),
+        move || format!("{} · {}", store::log_level().as_str(), log_dir.display()).into(),
         log_ready,
         SettingsPage::Logging,
     ));
@@ -798,11 +812,12 @@ fn diagnostic_services(tools: &open_deveco_core::ToolchainSettings) -> View {
         Some(version_badge(format!("{installed}/{}", languages.len())).into_element()),
     )));
     for (key, icon, report) in languages {
+        let ready = report.available;
         list = list.child(diag_row(
             key,
             icon,
-            format_toolchain_diag_detail(&report),
-            report.available,
+            move || format_toolchain_diag_detail(&report),
+            ready,
             SettingsPage::Languages,
         ));
     }
@@ -812,7 +827,7 @@ fn diagnostic_services(tools: &open_deveco_core::ToolchainSettings) -> View {
 fn diag_row(
     key: &'static str,
     icon: Lucide,
-    detail: SharedString,
+    detail: impl Fn() -> SharedString + Clone + 'static,
     ready: bool,
     page: store::SettingsPage,
 ) -> impl IntoElement {
@@ -836,6 +851,7 @@ fn diag_row(
                 .cursor_pointer()
                 .rounded(px(4.))
                 .selected(move || expanded.get())
+                .expanded(move || Some(expanded.get()))
                 .hover(|s| s.bg(|| theme().accent))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .on_press(move || expanded.update(|v| *v = !*v))
@@ -966,17 +982,21 @@ pub(crate) fn help_window() -> impl IntoElement {
                 .h_full()
                 .flex_col()
                 .bg(|| theme().background)
-                .child(crate::windows::window_title_bar(
-                    Lucide::BookOpen,
-                    move || {
-                        if page.get() == HelpPage::Diagnose {
-                            tr("health.title")()
-                        } else {
-                            tr("menu.help")()
-                        }
-                    },
-                    None,
-                ))
+                .child(
+                    when(
+                        move || page.get() == HelpPage::Diagnose,
+                        || {
+                            crate::windows::window_title_bar(
+                                Lucide::Activity,
+                                tr("health.title"),
+                                None,
+                            )
+                        },
+                    )
+                    .otherwise(|| {
+                        crate::windows::window_title_bar(Lucide::BookOpen, tr("menu.help"), None)
+                    }),
+                )
                 .child(when(move || page.get() == HelpPage::Learn, learn_panel))
                 .child(when(
                     move || page.get() == HelpPage::Diagnose,
@@ -1176,6 +1196,44 @@ mod tests {
         Ok(())
     }
 
+    #[component]
+    fn LiveDiagnostics() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::controls::secondary_button("Update", || {
+                store::set_ui_language(crate::LanguageOption::ZhCn);
+                store::set_log_level(open_deveco_core::LogRecordLevel::Info);
+            }))
+            .child(untracked(|| {
+                diagnostic_services(&store::current_toolchain())
+            }))
+    }
+
+    #[test]
+    fn expanded_diagnostics_track_locale_and_log_level_without_collapsing() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(px(800.), px(920.)),
+            ..EngineConfig::new(nsh_testing::windowed_root::<LiveDiagnostics>())
+        })
+        .expect("Live diagnostics");
+        let log = "id:diagnostic.interaction.diag_log_title";
+        let dir = open_deveco_core::AppPaths::discover().log_dir;
+        app.wait_for(log)?;
+        app.press(log)?;
+        app.wait_for(&format!("error · {}", dir.display()))?;
+        app.press("id:diagnostic.diag.lsp")?;
+        app.wait_for("Select a complete SDK or install the missing components.")?;
+        app.press("Update")?;
+        app.wait_for("请选择完整的 SDK 或安装缺失组件。")?;
+        app.wait_for(&format!("info · {}", dir.display()))?;
+        assert_eq!(app.screen().accessibility_state(log)?.expanded, Some(true));
+        Ok(())
+    }
+
     #[test]
     fn diagnose_panel_lists_all_backend_and_toolchain_diagnostics() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig {
@@ -1200,12 +1258,61 @@ mod tests {
         app.wait_for("内置终端 (PTY)")?;
         app.wait_for("日志记录 (Log)")?;
 
-        let _ = app.scroll("C/C++ Native NDK (C++)", Points(400.0));
         app.wait_for("语言与原生工具链 (CJ / Rust / C++)")?;
         app.wait_for("仓颉工具链 (Cangjie)")?;
         app.wait_for("Rust 鸿蒙工具链 (Rust)")?;
-        app.wait_for("C/C++ Native NDK (C++)")?;
+        app.wait_for("C/C++ 原生 NDK (C++)")?;
         app.wait_for("配置…")?;
+
+        // The desktop app chooses its own initial window size. Resize the
+        // actual window after mounting and let the first scan settle.
+        app.wait_for("重新检测")?;
+        app.set_viewport(Size::new(px(460.), px(360.)))?;
+        let panel = "id:welcome.diagnostics";
+        let area = app.screen().layout(panel)?.unwrap().bounds;
+        assert!(
+            area.bottom() <= px(360.) && area.size.height > px(0.),
+            "{area:?}"
+        );
+        let last = "id:diagnostic.interaction.diag_cpp";
+        assert!(app.screen().layout(last)?.unwrap().bounds.bottom() > area.bottom());
+        let reveal = |app: &mut Headless, id: &str| -> Result<(), String> {
+            let before = app.screen().layout(id)?.unwrap().bounds;
+            if before.bottom() > area.bottom() {
+                app.scroll(panel, before.bottom() - area.bottom() + px(12.))?;
+            }
+            let row = app.screen().layout(id)?.unwrap();
+            assert!(
+                !row.hidden && !row.clipped && row.bounds.size.height > px(0.),
+                "{id} is not fully visible at {:?} in {area:?}",
+                row.bounds
+            );
+            Ok(())
+        };
+        for key in [
+            "diag.lsp",
+            "diag.project",
+            "diag.build",
+            "diag.device",
+            "diag.dap",
+            "diag.preview",
+            "diag.profiler",
+            "diag.terminal",
+            "interaction.diag_log_title",
+            "interaction.diag_cj",
+            "interaction.diag_rs",
+            "interaction.diag_cpp",
+        ] {
+            reveal(&mut app, &format!("id:diagnostic.{key}"))?;
+            reveal(&mut app, &format!("id:repair.{key}"))?;
+        }
+        app.press(last)?;
+        let detail = "id:detail.interaction.diag_cpp";
+        app.wait_for(detail)?;
+        reveal(&mut app, detail)?;
+        assert_eq!(app.screen().accessibility_state(last)?.expanded, Some(true));
+        app.scroll(panel, px(-5000.))?;
+        assert!(!app.screen().layout("id:health.export")?.unwrap().clipped);
         Ok(())
     }
 

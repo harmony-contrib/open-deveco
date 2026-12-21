@@ -70,6 +70,24 @@ fn mode_label(settings: bool) -> SharedString {
     }
     tr(mode_key(value.mode))()
 }
+
+fn selected_mode(settings: bool) -> Option<ThemeMode> {
+    let prefs = current(settings);
+    let dark = nsh_core::element::dark();
+    if super::palette::high_contrast(&prefs, dark) {
+        return Some(ThemeMode::HighContrast);
+    }
+    if prefs.custom.is_some()
+        || plugin(settings).is_some_and(|id| plugins::catalog().themes.iter().any(|p| p.id == id))
+    {
+        return None;
+    }
+    Some(match prefs.mode {
+        ThemeMode::System if dark => ThemeMode::Dark,
+        ThemeMode::System => ThemeMode::Light,
+        mode => mode,
+    })
+}
 fn choose_mode(settings: bool, mode: ThemeMode) {
     let value = ThemeSettings {
         mode,
@@ -82,11 +100,18 @@ pub(crate) fn combo(
     id: &'static str,
     label: impl Fn() -> SharedString + Copy + 'static,
 ) -> nsh_base::MenuElement {
+    let key = match id {
+        "appearance.zoom" => "customize.zoom",
+        "appearance.font_size" => "customize.font_size",
+        key => key,
+    };
     popup_menu().trigger(
         view()
             .test_id(id)
             .accessible(true)
-            .label(label)
+            .label(move || SharedString::from(format!("{}: {}", tr(key)(), label())))
+            .focusable(true)
+            .cursor_pointer()
             .w(px(198.))
             .min_w(px(96.))
             .flex_shrink(1.)
@@ -115,37 +140,46 @@ pub(crate) fn combo(
 }
 fn themes(settings: bool) -> impl IntoElement {
     let mut menu = combo("appearance.theme", move || mode_label(settings));
+    let selected = computed(move || selected_mode(settings));
     for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::HighContrast] {
+        let active = move || selected.get() == Some(mode);
         menu = menu.child(
-            icon_menu_check_action(
-                move || {
-                    let cur = current(settings);
-                    plugin(settings).is_none() && cur.custom.is_none() && cur.mode == mode
-                },
-                tr(mode_key(mode)),
-                move || choose_mode(settings, mode),
-            )
-            .test_id(mode_key(mode)),
+            icon_menu_check_action(active, tr(mode_key(mode)), move || {
+                choose_mode(settings, mode)
+            })
+            .role(AccessibilityRole::MenuItemRadio)
+            .accessibility_label(tr(mode_key(mode)))
+            .checked(move || Some(active())),
         );
     }
-    for plugin_entry in &plugins::catalog().themes {
-        let id = plugin_entry.id.clone();
-        let active_id = id.clone();
-        menu = menu.child(icon_menu_check_action(
-            move || plugin(settings).as_deref() == Some(active_id.as_str()),
-            plugin_entry.name.clone(),
-            move || {
+    menu = menu.child(each(
+        || {
+            plugins::catalog()
+                .themes
+                .iter()
+                .map(|p| (p.id.clone(), p.name.clone()))
+                .collect::<Vec<_>>()
+        },
+        |(id, _)| id.clone(),
+        move |item, _| {
+            let active = move || {
+                selected.get().is_none()
+                    && item.with(|(id, _)| plugin(settings).as_ref() == Some(id))
+            };
+            let label = move || item.with(|(_, name)| SharedString::from(name.clone()));
+            icon_menu_check_action(active, label, move || {
+                let id = item.with_untracked(|(id, _)| id.clone());
                 prefs::choose(
                     settings,
-                    ThemeSettings {
-                        custom: None,
-                        ..current(settings)
-                    },
-                    Some(id.clone()),
+                    super::select_external(current(settings), None),
+                    Some(id),
                 );
-            },
-        ));
-    }
+            })
+            .role(AccessibilityRole::MenuItemRadio)
+            .accessibility_label(label)
+            .checked(move || Some(active()))
+        },
+    ));
     menu.child(menu_divider()).child(icon_menu_action(
         Some(Lucide::FolderOpen),
         tr("appearance.import"),
@@ -287,7 +321,7 @@ pub(crate) fn selector(settings: bool) -> impl IntoElement {
                                 Some(Lucide::FileDown),
                                 tr("appearance.export"),
                                 None,
-                                prefs::export,
+                                move || prefs::export(settings),
                             ))
                             .child(icon_menu_action(
                                 Some(Lucide::FolderOpen),
@@ -311,3 +345,6 @@ pub(crate) fn selector(settings: bool) -> impl IntoElement {
             },
         ))
 }
+
+#[cfg(test)]
+mod tests;

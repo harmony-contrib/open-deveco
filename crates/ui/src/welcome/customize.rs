@@ -59,7 +59,8 @@ fn form() -> impl IntoElement {
         .child(row("customize.font_size", Form::Welcome.font_size()))
         .child(Form::Welcome.red_green())
         .child(recent::customize())
-        .child(row("welcome.log_level_title", log_choices()))
+        .child(heading("welcome.log_level_title"))
+        .child(log_choices())
 }
 
 pub(super) fn panel() -> impl IntoElement {
@@ -96,6 +97,34 @@ pub(super) fn panel() -> impl IntoElement {
 mod tests {
     use nsh_engine::{EngineConfig, Points, Root, Size};
     use nsh_testing::Headless;
+
+    use super::*;
+
+    #[component]
+    fn NarrowCustomize() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::set_welcome_tab(WelcomeTab::Customize);
+        store::welcome_error("Cannot save preferences".into());
+        welcome_content()
+    }
+
+    #[test]
+    fn narrow_customize_wraps_log_levels_and_surfaces_save_errors() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(230.), Points(520.)),
+            ..EngineConfig::new(nsh_testing::windowed_root::<NarrowCustomize>())
+        })
+        .expect("Customize");
+        app.wait_for("Cannot save preferences")?;
+        app.scroll("id:customize.form", px(5000.))?;
+        let error = app.screen().layout("Error (Default)")?.unwrap().bounds;
+        let info = app.screen().layout("Info")?.unwrap().bounds;
+        assert!(info.top() >= error.bottom(), "{error:?} {info:?}");
+        assert!(info.right() <= px(230.));
+        Ok(())
+    }
 
     #[test]
     fn zoom_menu_shortcuts_and_keymap_share_the_visible_window() -> Result<(), String> {

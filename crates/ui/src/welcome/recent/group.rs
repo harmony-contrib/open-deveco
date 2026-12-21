@@ -138,27 +138,49 @@ fn confirm() {
 
 fn title() -> &'static str {
     edit().with(|e| match e.action {
-        Action::Rename(_) => "projects.rename_group",
+        Action::Rename(_) => "projects.rename_group_title",
         Action::Clean(_) => "projects.clean",
-        _ => "projects.new_group",
+        _ => "projects.create_group_title",
     })
 }
 
 pub(crate) fn dialog() -> impl IntoElement {
+    view().child(group_window(false)).child(group_window(true))
+}
+
+fn group_window(cleaning: bool) -> impl IntoElement {
+    let (id, size) = if cleaning {
+        ("project-group-clean", (440., 230.))
+    } else {
+        ("project-group", (270., 138.))
+    };
+    let mut attrs = nsh_core::desktop::WindowAttributes::default();
+    let compact = Some(Some(nsh_core::geometry::Size::new(px(270.), px(138.))));
+    attrs.min_size = compact;
+    if !cleaning {
+        // Do not restore the size of the previous shared cleanup dialog.
+        attrs.max_size = compact;
+        attrs.resizable = Some(false);
+    }
     crate::windows::tool_window(
-        "project-group",
+        id,
         nsh_core::desktop::WindowKind::Dialog,
-        (440., 230.),
+        size,
         || nsh_core::t!(title()),
-        editing,
+        move || {
+            edit().with(|e| match e.action {
+                Action::Closed => false,
+                Action::Clean(_) => cleaning,
+                _ => !cleaning,
+            })
+        },
         |v| {
             if !v {
                 close()
             }
         },
-        || {
+        move || {
             crate::modals::dismiss_on_escape(close);
-            let cleaning = edit().with_untracked(|e| matches!(e.action, Action::Clean(_)));
             let issue = computed(move || {
                 if cleaning {
                     return None;
@@ -167,11 +189,9 @@ pub(crate) fn dialog() -> impl IntoElement {
             });
             view()
                 .size_full()
-                .p_4()
-                .gap_2()
                 .flex_col()
                 .bg(|| theme().background)
-                .child(text(|| tr(title())()).font_weight(FontWeight::SEMIBOLD))
+                .child(title_bar())
                 .child(if cleaning {
                     let paths = edit().with_untracked(|e| match &e.action {
                         Action::Clean(paths) => paths.clone(),
@@ -182,6 +202,7 @@ pub(crate) fn dialog() -> impl IntoElement {
                         .w_full()
                         .flex_1()
                         .min_h(px(0.))
+                        .p_3()
                         .gap_2()
                         .child(
                             text(tr("projects.clean_hint"))
@@ -207,39 +228,20 @@ pub(crate) fn dialog() -> impl IntoElement {
                             ),
                         )
                 } else {
-                    view()
-                        .flex_col()
-                        .w_full()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .gap_2()
-                        .child(
-                            text_field()
-                                .test_id("recent-group-name")
-                                .auto_focus(true)
-                                .placeholder(tr_string("projects.name"))
-                                .on_submit(|_: &str| confirm())
-                                .w_full()
-                                .value(|| edit().with(|e| e.name.clone()))
-                                .on_change(|s: &str| edit().update(|e| e.name = s.to_owned())),
-                        )
-                        .child(dynamic(move || {
-                            issue
-                                .get()
-                                .filter(|&key| key != "projects.name")
-                                .map(|key| {
-                                    text(tr(key))
-                                        .text_size(px(12.))
-                                        .text_color(|| theme().destructive)
-                                })
-                        }))
+                    name_field(issue)
                 })
                 .child(
                     view()
                         .flex_row()
                         .justify_end()
-                        .gap_2()
-                        .child(secondary_button(tr("projects.cancel"), close))
+                        .px_3()
+                        .pb(px(11.))
+                        .gap_3()
+                        .child(
+                            secondary_button(tr("projects.cancel"), close)
+                                .min_w(px(78.))
+                                .h(px(24.)),
+                        )
                         .child(
                             primary_button(
                                 tr(if cleaning {
@@ -249,12 +251,87 @@ pub(crate) fn dialog() -> impl IntoElement {
                                 }),
                                 confirm,
                             )
+                            .min_w(px(72.))
+                            .h(px(24.))
                             .test_id("recent-group-confirm")
                             .disabled(move || issue.get().is_some()),
                         ),
                 )
         },
     )
+    .restore_bounds(cleaning)
+    .attributes(attrs)
+}
+
+fn title_bar() -> impl IntoElement {
+    view()
+        .relative()
+        .w_full()
+        .flex_shrink_0()
+        .child(crate::windows::window_title_bar(
+            Lucide::FolderOpen,
+            || tr(title())(),
+            None,
+        ))
+        // Dialogs use app-drawn controls on macOS. Other hosts keep the native buttons.
+        .child((os() == nsh_core::platform::Os::MacOs).then(|| {
+            view()
+                .test_id("recent-group-close")
+                .absolute()
+                .top(px(5.))
+                .left(px(6.))
+                .size(px(24.))
+                .role(AccessibilityRole::Button)
+                .label(tr("modals.close"))
+                .focusable(false)
+                .window_control(nsh_core::desktop::WindowControl::Close)
+                .on_press(|_: &()| close())
+                .items_center()
+                .justify_center()
+                .child(
+                    view()
+                        .size(px(12.))
+                        .rounded_full()
+                        .bg(|| theme().destructive),
+                )
+        }))
+}
+
+fn name_field(issue: Memo<Option<&'static str>>) -> View {
+    let name = edit().with_untracked(|e| e.name.clone());
+    let end = name.encode_utf16().count() as u32;
+    let (_, field) = crate::controls::selected_input(name, end);
+    view()
+        .flex_col()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .pt_1()
+        .px_3()
+        .gap_1()
+        .child(
+            text(move || tr(issue.get().unwrap_or("projects.name"))())
+                .h(px(20.))
+                .truncate()
+                .text_size(px(13.))
+                .text_color(move || {
+                    if issue.get() == Some("projects.name_taken") {
+                        theme().destructive
+                    } else {
+                        theme().foreground
+                    }
+                }),
+        )
+        .child(
+            field
+                .test_id("recent-group-name")
+                .label(tr("projects.name"))
+                .on_submit(|_: &str| confirm())
+                .w_full()
+                .h(px(28.))
+                .value(|| edit().with(|e| e.name.clone()))
+                .on_change(|s: &str| edit().update(|e| e.name = s.to_owned())),
+        )
 }
 
 pub(super) fn menu(name: &str) -> Vec<AnyElement> {
