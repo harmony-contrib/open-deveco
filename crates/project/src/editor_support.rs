@@ -29,7 +29,54 @@ const SKIP_DIRS: &[&str] = &[
 struct StoredConfig {
     copyright: CopyrightSettings,
     todos: Option<Vec<TodoPattern>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    scopes: Vec<open_deveco_core::model::SearchScope>,
     spell_words: Vec<String>,
+}
+
+use open_deveco_core::model::SearchScope;
+
+fn validate_scopes(root: &Path, scopes: &[SearchScope]) -> CoreResult<()> {
+    let mut names = std::collections::BTreeSet::new();
+    if root.as_os_str().is_empty()
+        || root.join(".opendeveco").is_symlink()
+        || config_path(root).is_symlink()
+        || scopes.iter().any(|s| {
+            s.name.trim().is_empty()
+                || !names.insert(s.name.trim().to_lowercase())
+                || s.paths.iter().any(|p| {
+                    p.as_os_str().is_empty()
+                        || p.components()
+                            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+                })
+        })
+    {
+        return Err(CoreError::InvalidInput(
+            "Invalid shared search scope".into(),
+        ));
+    }
+    Ok(())
+}
+pub(crate) fn shared_scopes(root: &Path) -> CoreResult<Vec<SearchScope>> {
+    validate_scopes(root, &[])?;
+    let scopes = read_config(root)?.scopes;
+    validate_scopes(root, &scopes)?;
+    Ok(scopes)
+}
+pub(crate) fn save_shared_scopes(
+    root: &Path,
+    before: &[SearchScope],
+    next: &[SearchScope],
+) -> CoreResult<()> {
+    validate_scopes(root, next)?;
+    let mut config = read_config(root)?;
+    if config.scopes != before {
+        return Err(CoreError::InvalidInput(
+            "Shared scopes changed on disk".into(),
+        ));
+    }
+    config.scopes = next.to_owned();
+    write_config(root, &config)
 }
 
 fn config_path(root: &Path) -> PathBuf {
@@ -598,6 +645,28 @@ pub fn scan_todos(root: &Path, patterns: &[TodoPattern]) -> CoreResult<Vec<TodoM
     scan_todo_patterns(root, false, patterns, false)
 }
 
+pub(crate) fn scan_todo_buffer(
+    path: &Path,
+    text: &str,
+    patterns: &[TodoPattern],
+    multiline: bool,
+) -> CoreResult<Vec<TodoMatch>> {
+    let mut matches = Vec::new();
+    if !path.ends_with(".opendeveco/editor-support.json")
+        && !text.contains('\0')
+        && text.len() as u64 <= MAX_SCAN_FILE_BYTES
+    {
+        scan_text(
+            path,
+            text,
+            &compile_todos(patterns)?,
+            multiline,
+            &mut matches,
+        );
+    }
+    Ok(matches)
+}
+
 pub(crate) fn scan_todo_patterns(
     root: &Path,
     file: bool,
@@ -710,6 +779,34 @@ pub fn unified_diff(left_label: &str, left: &str, right_label: &str, right: &str
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn unsaved_markers_use_the_same_rules_without_touching_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("page.ets");
+        let tags = super::TodoPattern::defaults();
+        let results = super::scan_todo_buffer(
+            &path,
+            "😃 // TODO text\n        more\n// FIXME",
+            &tags,
+            true,
+        )
+        .unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].column, 6);
+        assert_eq!(results[0].text, "TODO text\nmore");
+        assert!(!path.exists());
+        assert!(
+            super::scan_todo_buffer(
+                &tmp.path().join(".opendeveco/editor-support.json"),
+                "TODO",
+                &tags,
+                false
+            )
+            .unwrap()
+            .is_empty()
+        );
+    }
 
     #[test]
     fn dictionary_and_copyright_share_a_file_and_refuse_to_overwrite_malformed_data() {
@@ -891,5 +988,32 @@ mod tests {
         assert!(diff.contains("--- a.txt"));
         assert!(diff.contains("-world"));
         assert!(diff.contains("+arkui"));
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn sharing_scopes_preserves_other_tools_and_rejects_stale_or_escaping_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let scope = SearchScope {
+            name: "Views".into(),
+            paths: ["entry/pages".into()].into_iter().collect(),
+        };
+        let words = vec!["arkui".to_owned()];
+        save_spell_dictionary(root, &words).unwrap();
+        save_shared_scopes(root, &[], std::slice::from_ref(&scope)).unwrap();
+        assert_eq!(shared_scopes(root).unwrap(), vec![scope.clone()]);
+        assert_eq!(load_spell_dictionary(root).unwrap(), words);
+        assert!(save_shared_scopes(root, &[], &[]).is_err());
+        let outside = SearchScope {
+            name: "Outside".into(),
+            paths: ["../private".into()].into_iter().collect(),
+        };
+        assert!(save_shared_scopes(root, std::slice::from_ref(&scope), &[outside]).is_err());
+        assert_eq!(shared_scopes(root).unwrap(), vec![scope]);
     }
 }

@@ -182,11 +182,20 @@ fn file(workspace: bool, document: bool, native: bool) -> Item {
     if workspace {
         items.extend([
             action("vcs.attach", store::attach_folders),
+            menu(
+                "tab_menu.local_history",
+                [
+                    action("tab_menu.show_local_history", || {
+                        store::open_selected_history(false)
+                    }),
+                    action("tab_menu.put_label", || store::open_selected_history(true)),
+                ],
+            ),
             action("signing.structure", crate::windows::signing::open_structure),
             Item::separator(),
             action_if(document, "menu.save_file", store::save_active_file),
             action_if(
-                document || (workspace && plugins::vcs::diff_tabs::focused()),
+                document || (workspace && crate::editor::covered_active()),
                 "editor.close_tab",
                 store::close_active_tab,
             ),
@@ -906,8 +915,8 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
             (
                 workspace
                     && store::active_file_index().is_some()
-                    && !plugins::vcs::diff_tabs::focused(),
-                workspace && plugins::vcs::diff_tabs::focused(),
+                    && !crate::editor::covered_active(),
+                workspace && crate::editor::covered_active(),
                 workspace && crate::editor::navigation::can_open(),
                 workspace.then(store::tree_ops::new_selection),
                 store::active_file_index(),

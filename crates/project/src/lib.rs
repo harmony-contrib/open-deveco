@@ -37,6 +37,7 @@ use open_deveco_core::{
 };
 
 use db::{ProjectDb, default_db_path};
+use scanner::history;
 use watcher::WorkspaceWatcher;
 
 // Windows have separate watchers and service objects. Invalidate all cached
@@ -51,6 +52,7 @@ pub struct ProjectManager {
     git_options: std::sync::RwLock<Option<(usize, git::Options)>>,
     project_directory: Option<PathBuf>,
     watcher: WorkspaceWatcher,
+    history: history::Tracker,
     sdk_cancels: std::sync::Mutex<Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
 }
 
@@ -94,6 +96,7 @@ impl ProjectManager {
             git_options: Default::default(),
             project_directory: None,
             watcher: WorkspaceWatcher::new(),
+            history: Default::default(),
             sdk_cancels: Default::default(),
         }
     }
@@ -333,7 +336,7 @@ impl ProjectService for ProjectManager {
     }
 
     fn delete_project_entries(&self, root: &Path, entries: &[PathBuf]) -> CoreResult<()> {
-        scanner::entries::delete(root, entries)
+        history::delete(self, root, entries)
     }
 
     fn read_project_file(&self, file_path: &Path) -> CoreResult<String> {
@@ -417,12 +420,13 @@ impl ProjectService for ProjectManager {
             relative_path.display(),
             workspace_root.display()
         );
-        scanner::delete_project_entry(workspace_root, relative_path).inspect_err(|err| {
-            log::error!(
-                "Failed to delete entry '{}': {err}",
-                relative_path.display()
-            );
-        })
+        self.delete_project_entries(workspace_root, &[relative_path.to_path_buf()])
+            .inspect_err(|err| {
+                log::error!(
+                    "Failed to delete entry '{}': {err}",
+                    relative_path.display()
+                );
+            })
     }
 
     fn index_resources(&self, workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> {
@@ -766,16 +770,23 @@ impl ProjectService for ProjectManager {
 
     fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()> {
         log::info!("Watching workspace directory {}", workspace_root.display());
-        self.watcher.watch(workspace_root).inspect_err(|err| {
-            log::error!(
-                "Failed to watch workspace {}: {err}",
-                workspace_root.display()
-            );
-        })
+        self.watcher
+            .watch(workspace_root)
+            .and_then(|_| {
+                self.history
+                    .start(&self.db, &[workspace_root.to_path_buf()])
+            })
+            .inspect_err(|err| {
+                log::error!(
+                    "Failed to watch workspace {}: {err}",
+                    workspace_root.display()
+                );
+            })
     }
 
     fn watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()> {
-        self.watcher.watch_folders(folders)
+        self.watcher.watch_folders(folders)?;
+        self.history.start(&self.db, folders)
     }
 
     fn git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>> {
@@ -799,7 +810,9 @@ impl ProjectService for ProjectManager {
     }
 
     fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
-        self.watcher.take_changes()
+        self.watcher
+            .take_changes()
+            .inspect(|paths| self.history.changed(paths))
     }
 
     fn resolve_resource(
@@ -807,6 +820,16 @@ impl ProjectService for ProjectManager {
         workspace_root: &Path,
         resource_expr: &str,
     ) -> CoreResult<Option<String>> {
+        if let Some(key) = scanner::resources::system_key(resource_expr) {
+            let sdk = self
+                .load_toolchain_settings()?
+                .sdk_path
+                .or_else(|| toolchain::detect_toolchain_settings().sdk_path);
+            return match sdk {
+                Some(sdk) => scanner::resources::resolve_system(Path::new(&sdk), key),
+                None => Ok(None),
+            };
+        }
         scanner::resolve_resource(workspace_root, resource_expr)
     }
 
@@ -1071,6 +1094,16 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
         scanner::search::search(root, options)
     }
+    /// Find against the latest editor snapshots, without writing the files.
+    fn search_workspace_buffers(
+        &self,
+        root: &Path,
+        options: &open_deveco_core::WorkspaceSearchOptions,
+        buffers: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
+        scanner::search::with_buffers(root, options, buffers)
+    }
+
     fn preview_workspace_replace(
         &self,
         root: &Path,
@@ -1088,6 +1121,31 @@ impl ProjectService for ProjectManager {
     }
     fn resource_catalog(&self, root: &Path) -> CoreResult<open_deveco_core::ResourceCatalog> {
         scanner::resource_edit::catalog(root)
+    }
+    fn add_resource_qualifier(
+        &self,
+        root: &Path,
+        directory: &Path,
+        qualifier: &str,
+    ) -> CoreResult<PathBuf> {
+        scanner::resource_edit::add_qualifier(root, directory, qualifier)
+    }
+    fn import_resource_media(
+        &self,
+        root: &Path,
+        directory: &Path,
+        qualifier: &str,
+        source: &Path,
+    ) -> CoreResult<PathBuf> {
+        scanner::resource_edit::import_media(root, directory, qualifier, source)
+    }
+    fn export_resource_media(
+        &self,
+        root: &Path,
+        file: &Path,
+        destination: &Path,
+    ) -> CoreResult<()> {
+        scanner::resource_edit::export_media(root, file, destination)
     }
     fn upsert_resource(
         &self,
@@ -1191,6 +1249,20 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::CopyrightUpdate> {
         editor_support::update_copyright_headers(root, settings, year)
     }
+    fn shared_search_scopes(
+        &self,
+        root: &Path,
+    ) -> CoreResult<Vec<open_deveco_core::model::SearchScope>> {
+        editor_support::shared_scopes(root)
+    }
+    fn save_shared_search_scopes(
+        &self,
+        root: &Path,
+        before: &[open_deveco_core::model::SearchScope],
+        next: &[open_deveco_core::model::SearchScope],
+    ) -> CoreResult<()> {
+        editor_support::save_shared_scopes(root, before, next)
+    }
     fn load_todo_patterns(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::TodoPattern>> {
         editor_support::load_todo_patterns(root)
     }
@@ -1224,6 +1296,15 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<Vec<open_deveco_core::TodoMatch>> {
         editor_support::scan_todo_patterns(path, is_file, patterns, multiline)
     }
+    fn scan_todo_buffer(
+        &self,
+        path: &Path,
+        text: &str,
+        patterns: &[open_deveco_core::TodoPattern],
+        multiline: bool,
+    ) -> CoreResult<Vec<open_deveco_core::TodoMatch>> {
+        editor_support::scan_todo_buffer(path, text, patterns, multiline)
+    }
     fn load_spell_dictionary(&self, root: &Path) -> CoreResult<Vec<String>> {
         editor_support::load_spell_dictionary(root)
     }
@@ -1234,6 +1315,67 @@ impl ProjectService for ProjectManager {
         editor_support::unified_diff(left_label, left, right_label, right)
     }
 
+    fn write_history_document(&self, root: &Path, path: &Path, content: &str) -> CoreResult<()> {
+        history::review::write(self, root, path, content)
+    }
+    fn review_local_history(
+        &self,
+        root: &Path,
+        scope: &str,
+        directory: bool,
+        selected: i64,
+        mode: open_deveco_core::history::ReviewMode,
+    ) -> CoreResult<open_deveco_core::history::Review> {
+        self.history.flush(root)?;
+        history::review::prepare(self, root, scope, directory, selected, mode)
+    }
+    fn apply_history_review(
+        &self,
+        root: &Path,
+        review: &open_deveco_core::history::Review,
+    ) -> CoreResult<Vec<PathBuf>> {
+        history::review::apply(self, root, review)
+    }
+    fn export_history_patch(
+        &self,
+        root: &Path,
+        review: &open_deveco_core::history::Review,
+        destination: &Path,
+        reverse: bool,
+    ) -> CoreResult<()> {
+        history::review::export(self, root, review, destination, reverse)
+    }
+    fn local_history_timeline(
+        &self,
+        root: &Path,
+        path: &str,
+        directory: bool,
+        query: &str,
+    ) -> CoreResult<open_deveco_core::history::Timeline> {
+        self.history.flush(root)?;
+        self.db.history_timeline(root, path, directory, query)
+    }
+    fn preview_local_history(
+        &self,
+        root: &Path,
+        id: i64,
+    ) -> CoreResult<open_deveco_core::history::Preview> {
+        history::preview(self, root, id)
+    }
+    fn restore_local_history(
+        &self,
+        root: &Path,
+        ids: &[i64],
+        expected: Option<&str>,
+    ) -> CoreResult<Vec<PathBuf>> {
+        history::restore(self, root, ids, expected)
+    }
+    fn label_local_history_entry(&self, root: &Path, path: &str, label: &str) -> CoreResult<()> {
+        history::label(self, root, path, label)
+    }
+    fn set_local_history_days(&self, days: u16) -> CoreResult<()> {
+        self.db.set_history_days(days)
+    }
     fn list_local_history(
         &self,
         workspace_root: &Path,
@@ -1846,7 +1988,7 @@ mod tests {
     }
 
     #[test]
-    fn saves_and_prunes_local_history_to_latest_50_snapshots() {
+    fn keeps_all_local_history_snapshots_within_the_retention_window() {
         let temp_root = temp_test_dir("local_history");
         let ws = temp_root.join("App");
         fs::create_dir_all(&ws).unwrap();
@@ -1869,11 +2011,11 @@ mod tests {
         let entries = pm
             .list_local_history(&ws, "entry/src/main/ets/pages/Index.ets")
             .unwrap();
-        assert_eq!(entries.len(), 50);
+        assert_eq!(entries.len(), 55);
         assert_eq!(entries[0].content, "snapshot-55");
         assert_eq!(entries[0].byte_len, "snapshot-55".len());
         assert_eq!(entries[5].label.as_deref(), Some("checkpoint-50"));
-        assert_eq!(entries[49].content, "snapshot-06");
+        assert_eq!(entries[54].content, "snapshot-01");
 
         let other = pm.list_local_history(&ws, "oh-package.json5").unwrap();
         assert_eq!(other.len(), 1);

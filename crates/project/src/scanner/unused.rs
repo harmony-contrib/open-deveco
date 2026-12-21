@@ -45,7 +45,7 @@ pub(crate) fn inspect_with_progress(
     let mut used = HashSet::new();
     let mut dynamic = HashSet::new();
     let refs = Regex::new(concat!(
-        r"(?:\$(string|media|color|profile):|[a-zA-Z_0-9]+\.(string|media|color|profile)\.)",
+        r"(?:\$(string|media|color|profile):|(?:[a-zA-Z_0-9]+|\[[^\]]+\])\.(string|media|color|profile)\.)",
         r"([a-zA-Z_0-9.-]+)"
     ))
     .unwrap();

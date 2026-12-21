@@ -44,6 +44,7 @@ pub(crate) fn tools() -> impl Iterator<Item = Tool> {
                 B::References,
                 B::Tests,
                 B::Todo,
+                B::Find,
                 B::Inspector,
                 B::Operation,
                 B::Requestor,

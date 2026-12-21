@@ -175,7 +175,7 @@ struct Mark {
 }
 
 static PREVIEW: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r##"#[[:xdigit:]]{6}(?:[[:xdigit:]]{2})?\b|\$r\(\s*['"](app\.(?:color|media)\.[\w.-]+)['"]\s*\)"##).unwrap()
+    Regex::new(r##"#[[:xdigit:]]{6}(?:[[:xdigit:]]{2})?\b|\$r\(\s*['"]((?:app|\[[\w.-]+\])\.(?:color|media)\.[\w.-]+)['"]\s*\)"##).unwrap()
 });
 
 fn marker(path: &std::path::Path, line: u32, text: &str) -> Option<Mark> {

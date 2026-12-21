@@ -17,9 +17,7 @@ use nsh_core::prelude::*;
 struct Destination(Option<String>);
 
 pub(crate) fn can_open() -> bool {
-    !crate::app_menu::distraction_free()
-        && !crate::plugins::vcs::diff_tabs::focused()
-        && format::active_is_text()
+    !crate::app_menu::distraction_free() && !super::covered_active() && format::active_is_text()
 }
 pub(crate) fn is_open() -> bool {
     crate::projects::local::<Destination>().with(|d| d.0.is_some())

@@ -291,8 +291,8 @@ mod tests {
         focus_group(true);
         assert_eq!(active_file_index(), Some(1));
         update_active_content("changed".into());
-        assert!(file_info_at(0).is_none());
-        assert!(apply_restored_file_content(1, "changed".into(), String::new()).is_err());
+        assert!(check_history_targets(&[tab_file_path(0).unwrap()].into(), true).is_err());
+        assert!(check_history_targets(&[tab_file_path(1).unwrap()].into(), true).is_err());
         state().with_untracked(|s| {
             for file in &s.files {
                 assert_eq!(file.content.as_deref(), Some(""));

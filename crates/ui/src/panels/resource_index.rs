@@ -1,4 +1,5 @@
 //! Compare resource variants within one module/source set at a time.
+mod media;
 use crate::{
     controls::{
         button, config_menu, icon_button, menu_action, primary_button, secondary_button,
@@ -18,9 +19,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const KINDS: [&str; 5] = ["string", "color", "float", "media", "rawfile"];
+const KINDS: [&str; 14] = [
+    "string", "color", "float", "media", "rawfile", "resfile", "profile", "boolean", "integer",
+    "intarray", "strarray", "plural", "pattern", "symbol",
+];
 fn scalar(kind: &str) -> bool {
-    matches!(kind, "string" | "color" | "float")
+    ResourceEdit::KINDS.contains(&kind)
 }
 fn language(q: &str) -> bool {
     let lang = q.split('_').next().unwrap_or_default();
@@ -35,6 +39,8 @@ struct Manager {
     catalog: ResourceCatalog,
     directory: usize,
     kind: usize,
+    page: usize,
+    target: String,
     filter: String,
     selection: Option<(String, String)>,
     missing: bool,
@@ -400,7 +406,7 @@ fn detail(m: &Manager, kind: &str, name: &str, entries: &[ResourceEntry]) -> Vie
                 .font_weight(FontWeight::SEMIBOLD),
         );
         if let Some(e) = found
-            && !matches!(kind, "media" | "rawfile")
+            && !matches!(kind, "rawfile" | "resfile")
         {
             let entry = e.clone();
             title = title.child(icon_button(
@@ -432,7 +438,14 @@ fn detail(m: &Manager, kind: &str, name: &str, entries: &[ResourceEntry]) -> Vie
         );
         if let Some(entry) = found {
             if kind == "media" {
-                body = body.child(thumbnail(entry.file_path.clone()));
+                let path = entry.file_path.clone();
+                body = body.child(thumbnail(path.clone())).child(
+                    secondary_button(tr("resource_tools.export"), move || {
+                        media::choose(Some(path.clone()))
+                    })
+                    .disabled(busy)
+                    .test_id(&format!("resource.export:{}", entry.qualifier)),
+                );
             }
             body = body.child(text(entry.value.clone()).text_size(px(12.)));
         } else if kind == "string" && is_language {
@@ -462,6 +475,7 @@ fn list(m: &Manager, entries: Vec<ResourceEntry>) -> View {
         );
     }
     let filter = m.filter.trim().to_lowercase();
+    let mut images = Vec::new();
     let mut count = 0;
     for (key, entries) in groups {
         let first = &entries[0];
@@ -475,6 +489,14 @@ fn list(m: &Manager, entries: Vec<ResourceEntry>) -> View {
                     .iter()
                     .any(|e| e.value.to_lowercase().contains(&filter)))
         {
+            continue;
+        }
+        if first.kind == "media" {
+            let sample = entries
+                .iter()
+                .find(|e| e.qualifier == "base")
+                .unwrap_or(first);
+            images.push((sample.clone(), entries.len()));
             continue;
         }
         let label = first.name.clone();
@@ -524,6 +546,9 @@ fn list(m: &Manager, entries: Vec<ResourceEntry>) -> View {
         count += 1;
         body = body.child(item)
     }
+    if KINDS.get(m.kind) == Some(&"media") {
+        return media::grid(m, &images);
+    }
     if count == 0 && !m.busy {
         body = body.child(note(tr("explorer.no_resources")))
     }
@@ -537,10 +562,21 @@ fn directory_label(root: &Path, dir: &Path) -> SharedString {
         .to_string()
         .into()
 }
+fn select_kind(idx: usize) {
+    if !busy() {
+        state().update(|m| {
+            m.kind = idx;
+            m.missing = false;
+            m.page = 0;
+            m.selection = None;
+            m.message.clear();
+        })
+    }
+}
 fn header() -> View {
     let menu_width = signal(px(150.));
     let mut tabs = row().flex_wrap();
-    for idx in 0..=KINDS.len() {
+    for (idx, name) in KINDS.iter().take(5).enumerate() {
         let label = KINDS
             .get(idx)
             .map_or_else(|| tr("lookup.other")(), |s| SharedString::from(*s));
@@ -559,12 +595,9 @@ fn header() -> View {
                     }
                 })
                 .hover(|s| s.bg(|| theme().sidebar_accent))
-                .on_press(move || {
-                    state().update(|m| {
-                        m.kind = idx;
-                        m.missing = false
-                    })
-                })
+                .test_id(&format!("resource.kind:{name}"))
+                .disabled(busy)
+                .on_press(move || select_kind(idx))
                 .child(text(label).text_size(px(12.))),
         );
     }
@@ -583,7 +616,12 @@ fn header() -> View {
                     .enumerate()
                     .map(|(idx, dir)| {
                         menu_action(directory_label(root, dir), move || {
-                            state().update(|m| m.directory = idx)
+                            state().update(|m| {
+                                m.directory = idx;
+                                m.page = 0;
+                                m.target.clear();
+                                m.message.clear()
+                            })
                         })
                         .into_element()
                     })
@@ -629,7 +667,30 @@ fn header() -> View {
                     )
             })
         }))
-        .child(tabs)
+        .child(
+            tabs.child(config_menu(
+                Lucide::Folder,
+                || {
+                    state().with(|m| {
+                        KINDS
+                            .get(m.kind)
+                            .filter(|_| m.kind >= 5)
+                            .map_or_else(tr("lookup.other"), |k| SharedString::from(*k))
+                    })
+                },
+                || px(100.),
+                (5..=KINDS.len())
+                    .map(|idx| {
+                        let label = KINDS
+                            .get(idx)
+                            .map_or_else(tr("lookup.other"), |k| SharedString::from(*k));
+                        menu_action(label, move || select_kind(idx))
+                            .disabled(busy)
+                            .into_element()
+                    })
+                    .collect(),
+            )),
+        )
         .child(
             row()
                 .child(
@@ -639,7 +700,12 @@ fn header() -> View {
                         .placeholder(tr_string("lookup.resource_search"))
                         .test_id("resource.filter")
                         .value(|| state().with(|m| m.filter.clone()))
-                        .on_change(|v: &str| state().update(|m| m.filter = v.into())),
+                        .on_change(|v: &str| {
+                            state().update(|m| {
+                                m.filter = v.into();
+                                m.page = 0
+                            })
+                        }),
                 )
                 .child(
                     icon_button(
@@ -656,7 +722,10 @@ fn header() -> View {
                             store::open_resource_table(kind, dir);
                         },
                     )
-                    .test_id("resource.table"),
+                    .test_id("resource.table")
+                    .disabled(|| {
+                        state().with(|m| m.busy || !KINDS.get(m.kind).is_some_and(|k| scalar(k)))
+                    }),
                 )
                 .child(
                     icon_button(
@@ -686,7 +755,11 @@ fn header() -> View {
                     )
                     .test_id("resource.new")
                     .disabled(|| {
-                        state().with(|m| m.busy || m.catalog.directories.is_empty() || m.kind >= 3)
+                        state().with(|m| {
+                            m.busy
+                                || m.catalog.directories.is_empty()
+                                || !KINDS.get(m.kind).is_some_and(|k| scalar(k))
+                        })
                     }),
                 ),
         )
@@ -787,6 +860,16 @@ mod tests {
                 resource_expr: format!("$r('app.string.{name}')"),
                 value: format!("{name} in {q}"),
             })
+            .chain((0..9).map(|i| ResourceEntry {
+                module_name: "entry".into(),
+                name: format!("icon{i}"),
+                kind: "media".into(),
+                qualifier: "base".into(),
+                file_path: format!("/root/entry/resources/base/media/icon{i}.svg").into(),
+                line: 1,
+                resource_expr: format!("$r('app.media.icon{i}')"),
+                value: format!("icon{i}.svg"),
+            }))
             .collect::<Vec<_>>()
         });
         view()
@@ -795,6 +878,26 @@ mod tests {
             .h(px(650.))
             .flex_col()
             .child(panel(entries))
+    }
+
+    #[test]
+    fn media_grid_pages_preserve_selection_and_show_export_for_the_actual_variant()
+    -> Result<(), String> {
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Resources>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:resource.kind:media")?;
+        app.press("id:resource.kind:media")?;
+        app.wait_for("id:resource.media.grid")?;
+        app.wait_for("id:resource.import")?;
+        assert!(!app.screen().enabled("id:resource.table")?);
+        assert_eq!(app.screen().count("id:resource.tile:icon8")?, 0);
+        app.press("id:resource.media.next")?;
+        app.press("id:resource.tile:icon8")?;
+        app.wait_for("id:resource.export:base")?;
+        app.press("id:resource.back")?;
+        app.wait_for("id:resource.tile:icon8")?;
+        app.press("id:resource.media.previous")?;
+        app.wait_for("id:resource.tile:icon0")
     }
 
     #[test]

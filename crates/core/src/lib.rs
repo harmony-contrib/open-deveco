@@ -19,6 +19,8 @@ pub mod energy;
 #[cfg(feature = "ide")]
 pub mod git_sync;
 #[cfg(feature = "ide")]
+pub mod history;
+#[cfg(feature = "ide")]
 pub mod kit;
 #[cfg(feature = "ide")]
 mod maintenance;

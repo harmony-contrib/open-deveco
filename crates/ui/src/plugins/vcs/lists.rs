@@ -37,6 +37,11 @@ fn model() -> Signal<Model> {
 }
 
 pub(super) fn reset() {
+    let ticket = search().with_untracked(|s| s.ticket.wrapping_add(1));
+    search().set(SearchLists {
+        ticket,
+        ..Default::default()
+    });
     let serial = model().with_untracked(|m| m.serial + 1);
     model().set(Model {
         serial,
@@ -64,6 +69,87 @@ pub(super) fn enabled() -> bool {
     model().with(|m| !m.data.lists.is_empty() && m.mode.unwrap_or(m.data.lists.len() > 1))
 }
 
+// TODO and the search dialog can be opened before Commit. Load the same
+// repository metadata without displacing the currently selected VCS tool.
+#[derive(Clone, Default)]
+struct SearchLists {
+    requested: bool,
+
+    ticket: u64,
+    changes: Vec<VcsChange>,
+    data: Arc<Snapshot>,
+}
+fn search() -> Signal<SearchLists> {
+    crate::projects::local()
+}
+pub(super) fn search_snapshot() -> Arc<Snapshot> {
+    if store::git::selected().is_none() {
+        return Arc::default();
+    }
+    if !search().with(|s| s.requested) {
+        crate::projects::after_render(|| {
+            if !search().with_untracked(|s| s.requested) {
+                search().update(|s| s.requested = true);
+                load_search();
+            }
+        });
+    }
+    let fallback = search().with(|s| s.data.clone());
+    let latest = snapshot();
+    if !latest.lists.is_empty()
+        && model().with(|m| m.changes.as_deref() == Some(&search().with(|s| s.changes.clone())))
+    {
+        latest
+    } else {
+        fallback
+    }
+}
+pub(super) fn refresh_search(changes: &[VcsChange]) {
+    if search().with_untracked(|s| s.changes == changes) {
+        return;
+    }
+    let requested = search().with_untracked(|s| s.requested);
+    search().update(|s| s.changes = changes.to_vec());
+    if requested {
+        load_search();
+    }
+}
+fn load_search() {
+    let Some(root) = store::git::selected() else {
+        return;
+    };
+    let ticket = search().with_untracked(|s| s.ticket.wrapping_add(1));
+    search().update(|s| {
+        s.ticket = ticket;
+    });
+    let project = crate::services::app_services().project;
+    let work = root.clone();
+    background_task(
+        move |_| {
+            project
+                .git_change_lists(&work, &ListRequest::Refresh)
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            if store::git::selected().as_ref() != Some(&root) {
+                return;
+            }
+            search().update(|s| {
+                if ticket != s.ticket {
+                    return;
+                }
+
+                match result {
+                    Ok(snapshot) => s.data = Arc::new(snapshot),
+                    Err(error) => {
+                        s.data = Arc::default();
+                        log::warn!("Cannot load active changelist: {error}");
+                    }
+                }
+            });
+        },
+    );
+}
 pub(super) fn snapshot() -> Arc<Snapshot> {
     model().with(|m| m.data.clone())
 }

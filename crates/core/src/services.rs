@@ -1105,7 +1105,8 @@ pub trait ProjectService: Send + Sync {
         root: &Path,
         options: &crate::WorkspaceSearchOptions,
     ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
-        if options.use_regex
+        if options.scope.is_some()
+            || options.use_regex
             || options.whole_word
             || !options.include_globs.is_empty()
             || !options.exclude_globs.is_empty()
@@ -1117,6 +1118,21 @@ pub trait ProjectService: Send + Sync {
         }
         self.search_workspace_text(root, &options.query, options.case_sensitive, options.limit)
     }
+    /// Find against the latest editor snapshots, without writing the files.
+    fn search_workspace_buffers(
+        &self,
+        root: &Path,
+        options: &crate::WorkspaceSearchOptions,
+        buffers: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
+        if !buffers.is_empty() {
+            return Err(crate::CoreError::NotImplemented(
+                "search with modified buffers",
+            ));
+        }
+        self.search_workspace(root, options)
+    }
+
     fn preview_workspace_replace(
         &self,
         _root: &Path,
@@ -1136,6 +1152,34 @@ pub trait ProjectService: Send + Sync {
     }
     fn resource_catalog(&self, _root: &Path) -> CoreResult<crate::ResourceCatalog> {
         Err(crate::CoreError::NotImplemented("resource catalog"))
+    }
+    /// Persist an empty column for one source set without inventing a resource.
+    fn add_resource_qualifier(
+        &self,
+        _root: &Path,
+        _directory: &Path,
+        _qualifier: &str,
+    ) -> CoreResult<std::path::PathBuf> {
+        Err(crate::CoreError::NotImplemented("add resource qualifier"))
+    }
+    /// Import one selected image into an indexed directory. Never replace an asset.
+    fn import_resource_media(
+        &self,
+        _root: &Path,
+        _directory: &Path,
+        _qualifier: &str,
+        _source: &Path,
+    ) -> CoreResult<std::path::PathBuf> {
+        Err(crate::CoreError::NotImplemented("import media"))
+    }
+    /// Copy an indexed asset unchanged to a user-selected new file.
+    fn export_resource_media(
+        &self,
+        _root: &Path,
+        _file: &Path,
+        _destination: &Path,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("export media"))
     }
     fn upsert_resource(
         &self,
@@ -1236,6 +1280,17 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::CopyrightUpdate> {
         Ok(crate::CopyrightUpdate::default())
     }
+    fn shared_search_scopes(&self, _root: &Path) -> CoreResult<Vec<crate::model::SearchScope>> {
+        Ok(Vec::new())
+    }
+    fn save_shared_search_scopes(
+        &self,
+        _root: &Path,
+        _before: &[crate::model::SearchScope],
+        _next: &[crate::model::SearchScope],
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("shared scopes"))
+    }
     fn load_todo_patterns(&self, _root: &Path) -> CoreResult<Vec<crate::TodoPattern>> {
         Ok(crate::TodoPattern::defaults())
     }
@@ -1269,6 +1324,16 @@ pub trait ProjectService: Send + Sync {
             self.scan_todos(path, patterns)
         }
     }
+    /// Apply the same project rules to an unsaved editor buffer, without reading or writing its file.
+    fn scan_todo_buffer(
+        &self,
+        _path: &Path,
+        _text: &str,
+        _patterns: &[crate::TodoPattern],
+        _multiline: bool,
+    ) -> CoreResult<Vec<crate::TodoMatch>> {
+        Err(crate::CoreError::NotImplemented("TODO editor buffer"))
+    }
     fn load_spell_dictionary(&self, _root: &Path) -> CoreResult<Vec<String>> {
         Ok(Vec::new())
     }
@@ -1283,6 +1348,71 @@ pub trait ProjectService: Send + Sync {
         _right: &str,
     ) -> String {
         String::new()
+    }
+    /// Record the actual pre-save contents of an existing editor document.
+    fn write_history_document(&self, root: &Path, path: &Path, content: &str) -> CoreResult<()> {
+        let relative = crate::path::to_posix_rel_path(Path::new(""), path)
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| {
+                crate::CoreError::InvalidInput("Expected project-relative file".into())
+            })?;
+        self.write_project_file(&root.join(relative), content)
+    }
+    fn review_local_history(
+        &self,
+        _root: &Path,
+        _scope: &str,
+        _directory: bool,
+        _selected: i64,
+        _mode: crate::history::ReviewMode,
+    ) -> CoreResult<crate::history::Review> {
+        Err(crate::CoreError::NotImplemented("local history review"))
+    }
+    fn apply_history_review(
+        &self,
+        _root: &Path,
+        _review: &crate::history::Review,
+    ) -> CoreResult<Vec<PathBuf>> {
+        Err(crate::CoreError::NotImplemented("local history revert"))
+    }
+    fn export_history_patch(
+        &self,
+        _root: &Path,
+        _review: &crate::history::Review,
+        _destination: &Path,
+        _reverse: bool,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("local history patch"))
+    }
+    /// A directory scope includes its descendants. The empty directory is the project.
+    fn local_history_timeline(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _directory: bool,
+        _query: &str,
+    ) -> CoreResult<crate::history::Timeline> {
+        Err(crate::CoreError::NotImplemented("local history timeline"))
+    }
+    fn preview_local_history(&self, _root: &Path, _id: i64) -> CoreResult<crate::history::Preview> {
+        Err(crate::CoreError::NotImplemented("local history preview"))
+    }
+    /// Restore missing entries from one change without overwriting. Only a
+    /// single text revision may replace an existing file, with its expected body.
+    fn restore_local_history(
+        &self,
+        _root: &Path,
+        _ids: &[i64],
+        _expected: Option<&str>,
+    ) -> CoreResult<Vec<PathBuf>> {
+        Err(crate::CoreError::NotImplemented("local history restore"))
+    }
+    fn label_local_history_entry(&self, _root: &Path, _path: &str, _label: &str) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("local history label"))
+    }
+    /// Retention applies to all workspaces in the current IDE profile.
+    fn set_local_history_days(&self, _days: u16) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("local history retention"))
     }
     fn list_local_history(
         &self,

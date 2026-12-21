@@ -1,6 +1,7 @@
 //! SQLite 本地工程记录持久化存储（记录用户打开与导入的项目列表）。
 
 mod chats;
+mod history;
 
 use open_deveco_core::path::{normalize_workspace_path, to_posix_rel_path};
 use std::fs;
@@ -12,8 +13,6 @@ use open_deveco_core::{
     RunConfigurations, ToolchainSettings, WorkspaceSession,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-
-const MAX_LOCAL_HISTORY_PER_FILE: usize = 50;
 
 /// 计算默认 SQLite 数据库文件路径（跨平台位于本地应用数据目录）。
 pub fn default_db_path() -> PathBuf {
@@ -82,7 +81,16 @@ impl ProjectDb {
                 content TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_local_history_ws_file_ts
-                ON local_history (workspace_root, file_path, timestamp_ms DESC, id DESC);",
+                ON local_history (workspace_root, file_path, timestamp_ms DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_local_history_time ON local_history(timestamp_ms);
+            CREATE TABLE IF NOT EXISTS history_details (
+                id INTEGER PRIMARY KEY,
+                change_id INTEGER NOT NULL,
+                kind INTEGER NOT NULL,
+                deletion INTEGER NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS history_remove_details AFTER DELETE ON local_history
+            BEGIN DELETE FROM history_details WHERE id = OLD.id; END;",
         )
         .map_err(|err| CoreError::Internal(format!("failed to init sqlite schema: {err}")))?;
         migrate_workspace_keys(&conn).map_err(|err| {
@@ -542,20 +550,7 @@ impl ProjectDb {
         )
         .map_err(|err| CoreError::Internal(format!("failed to insert local history: {err}")))?;
 
-        tx.execute(
-            "DELETE FROM local_history
-             WHERE workspace_root = ?1
-               AND file_path = ?2
-               AND id NOT IN (
-                   SELECT id FROM local_history
-                   WHERE workspace_root = ?1 AND file_path = ?2
-                   ORDER BY timestamp_ms DESC, id DESC
-                   LIMIT ?3
-               )",
-            params![ws_key, file_key, MAX_LOCAL_HISTORY_PER_FILE as i64],
-        )
-        .map_err(|err| CoreError::Internal(format!("failed to prune local history: {err}")))?;
-
+        history::prune(&tx)?;
         tx.commit()
             .map_err(|err| CoreError::Internal(format!("failed to commit local history: {err}")))?;
         Ok(())
@@ -573,11 +568,13 @@ impl ProjectDb {
         let file_key = normalize_history_rel_path(trimmed)?;
         let ws_key = normalize_workspace_key(workspace_root);
         let conn = self.open_conn()?;
+        history::prune(&conn)?;
         let mut stmt = conn
             .prepare(
                 "SELECT id, file_path, timestamp_ms, label, content
                  FROM local_history
                  WHERE workspace_root = ?1 AND file_path = ?2
+                   AND NOT EXISTS(SELECT 1 FROM history_details d WHERE d.id = local_history.id AND d.kind <> 0)
                  ORDER BY timestamp_ms DESC, id DESC",
             )
             .map_err(|err| {
@@ -787,7 +784,7 @@ mod tests {
                 params![root.to_str(), name, time],
             )
             .unwrap();
-            conn.execute("INSERT INTO local_history (workspace_root,file_path,timestamp_ms,content) VALUES (?1,'src/a.ets',?2,?3)",params![root.to_str(),time,name]).unwrap();
+            conn.execute("INSERT INTO local_history (workspace_root,file_path,timestamp_ms,content) VALUES (?1,'src/a.ets',?2,?3)",params![root.to_str(),current_epoch_ms() - 10 + time,name]).unwrap();
         }
         conn.pragma_update(None, "user_version", 0).unwrap();
         drop(conn);

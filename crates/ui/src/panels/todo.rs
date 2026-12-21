@@ -1,4 +1,9 @@
 //! TODO tool window: configurable markers, filtering and navigation.
+mod model;
+mod preview;
+mod toolbar;
+mod tree;
+
 use crate::{
     controls::{
         button, icon_button, icon_menu, icon_menu_check_action, menu_action, option_checkbox,
@@ -28,6 +33,17 @@ fn pattern_label(pattern: &TodoPattern) -> String {
     }
 }
 
+fn edit_filters() {
+    todo::close_editor();
+    store::select_settings_page(store::SettingsPage::Todo);
+}
+
+fn open_project_rules() {
+    if index().with_untracked(|s| s.rules.is_none() && s.patterns.is_some()) {
+        draft().update(|s| s.expanded = true);
+    }
+}
+
 fn filters() -> impl IntoElement {
     let rules = computed(|| index().with(|s| s.rules.clone()));
     let patterns = computed(|| index().with(|s| s.patterns.clone().unwrap_or_default()));
@@ -38,13 +54,7 @@ fn filters() -> impl IntoElement {
                 tr("todo.show_all"),
                 || todo::choose(None),
             ))
-            .child(menu_action(tr("todo.edit_filters"), || {
-                if index().with_untracked(|s| s.rules.is_some()) {
-                    store::select_settings_page(store::SettingsPage::Todo);
-                } else {
-                    draft().update(|s| s.expanded = true);
-                }
-            }));
+            .child(menu_action(tr("todo.edit_filters"), edit_filters));
         if let Some(rules) = rules.get() {
             for filter in rules.filters {
                 let selected = filter.clone();
@@ -54,12 +64,21 @@ fn filters() -> impl IntoElement {
                     move || todo::choose_filter(filter.clone()),
                 ));
             }
+        } else {
+            menu = menu.child(menu_action(
+                tr("todo_tools.project_rules"),
+                open_project_rules,
+            ));
         }
         for pattern in patterns.get() {
             let selected = pattern.clone();
             menu = menu.child(icon_menu_check_action(
                 move || index().with(|s| s.selected.as_ref() == Some(&selected)),
-                SharedString::from(pattern_label(&pattern)),
+                SharedString::from(if rules.get().is_some() {
+                    pattern.name.clone()
+                } else {
+                    pattern_label(&pattern)
+                }),
                 move || todo::choose(Some(pattern.clone())),
             ));
         }
@@ -103,12 +122,21 @@ fn pattern_editor() -> View {
             },
         ))
         .child(
-            secondary_button(tr("todo.add"), todo::add_pattern)
-                .test_id("todo.add")
-                .disabled(|| {
-                    draft().with(|s| s.pattern.trim().is_empty())
-                        || index().with(|s| s.patterns.is_none())
-                }),
+            secondary_button(
+                || {
+                    if draft().with(|d| d.editing.is_some()) {
+                        tr("lookup.save")()
+                    } else {
+                        tr("todo.add")()
+                    }
+                },
+                todo::add_pattern,
+            )
+            .test_id("todo.add")
+            .disabled(|| {
+                draft().with(|s| s.pattern.trim().is_empty())
+                    || index().with(|s| s.patterns.is_none())
+            }),
         )
         .child(
             icon_button(
@@ -131,6 +159,7 @@ fn patterns() -> View {
         .label(tr("todo.patterns"));
     for pattern in index().with(|s| s.patterns.clone().unwrap_or_default()) {
         let label = pattern_label(&pattern);
+        let edit = pattern.clone();
         list = list.child(
             view()
                 .w_full()
@@ -145,6 +174,16 @@ fn patterns() -> View {
                         .text_size(px(12.))
                         .text_color(|| theme().foreground)
                         .tooltip(crate::controls::hint_tooltip(SharedString::from(label))),
+                )
+                .child(
+                    icon_button(
+                        Lucide::Pencil,
+                        tr("menu.edit"),
+                        || false,
+                        move || todo::edit_pattern(&edit),
+                    )
+                    .test_id("todo.edit")
+                    .tooltip(crate::controls::hint_tooltip(tr("menu.edit"))),
                 )
                 .child(
                     icon_button(
@@ -167,209 +206,68 @@ pub(crate) fn todo_panel() -> impl IntoElement {
     effect(move || {
         let current = root.get();
         let rules = rules.get();
+        if model::options().with_untracked(|o| o.root.as_ref() != Some(&current)) {
+            model::reset(current.clone());
+        }
         if index().with_untracked(|s| s.root.as_ref() != Some(&current) || s.rules != rules) {
             untracked(todo::refresh_all);
         }
     });
-    let expanded = || draft().with(|s| s.expanded);
-    let query = computed(|| draft().with(|s| s.filter.trim().to_lowercase()));
-
+    todo::watch_buffers();
+    let narrow = signal(false);
+    let stacked = signal(false);
+    let results = model::results();
     view()
         .test_id("todo-panel")
-        .w_full()
-        .h_full()
+        .size_full()
         .min_h(px(0.))
+        .min_w(px(0.))
         .flex_col()
+        .on_layout(move |b: &Bounds<Points>| {
+            narrow.set(b.size.width < px(735.));
+            stacked.set(b.size.width < px(455.));
+        })
+        .child(toolbar::title(narrow))
         .child(
-            super::panel_toolbar()
-                .child(super::panel_title(store::BottomTab::Todo))
-                .child(
-                    text_field()
-                        .flex_1()
-                        .min_w(px(96.))
-                        .max_w(px(300.))
-                        .test_id("todo.filter")
-                        .placeholder(tr_string("todo.filter"))
-                        .value(|| draft().with(|s| s.filter.clone()))
-                        .on_change(|v: &str| draft().update(|s| s.filter = v.to_owned())),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(view().test_id("todo.patterns").child(filters()))
-                        .child(
-                            icon_button(
-                                Lucide::RefreshCw,
-                                tr("explorer.refresh"),
-                                || false,
-                                todo::refresh_all,
-                            )
-                            .test_id("todo.refresh")
-                            .tooltip(crate::controls::hint_tooltip(tr("explorer.refresh"))),
-                        )
-                        .child(super::hide_tool()),
-                ),
-        )
-        .child(
-            scroll()
-                .test_id("todo.list")
-                .flex_1()
+            view()
                 .w_full()
                 .min_h(px(0.))
+                .flex_1()
+                .flex_row()
+                .child(toolbar::actions(results))
                 .child(
                     view()
-                        .w_full()
-                        .flex_col()
-                        .flex_shrink_0()
-                        .child(when(expanded, pattern_editor))
-                        .child(when(
-                            || draft().with(|s| s.error.is_some()),
-                            || {
-                                view()
-                                    .test_id("todo.pattern-error")
-                                    .child(super::error_banner(|| {
-                                        draft().with(|s| s.error.clone().unwrap_or_default().into())
-                                    }))
-                            },
-                        ))
-                        .child(when(
-                            || index().with(|s| s.error.is_some()),
-                            || {
-                                super::error_banner(|| {
-                                    format!(
-                                        "{}: {}",
-                                        nsh_core::t!("todo.scan_failed"),
-                                        index().with(|s| s.error.clone().unwrap_or_default())
-                                    )
-                                    .into()
-                                })
-                            },
-                        ))
-                        .child(when(expanded, || dynamic(patterns)))
-                        .child(dynamic(move || results(query.get()))),
+                        .h_full()
+                        .min_w(px(0.))
+                        .flex_1()
+                        .child(dynamic(move || {
+                            let narrow = stacked.get();
+                            let preview = move || {
+                                !model::options().with(|s| s.hide_preview)
+                                    && !draft().with(|s| s.expanded)
+                                    && (!narrow || matches!(model::selected(), model::Key::Hit(..)))
+                            };
+                            let panel = if narrow {
+                                nsh_base::v_resizable()
+                            } else {
+                                nsh_base::h_resizable()
+                            };
+                            panel
+                                .handle_class(
+                                    "bg-border group-hover:bg-primary group-active:bg-primary",
+                                )
+                                .child(
+                                    nsh_base::resizable_panel()
+                                        .min_size(px(if narrow { 58. } else { 138. }))
+                                        .child(tree::panel(results)),
+                                )
+                                .child(
+                                    nsh_base::resizable_panel()
+                                        .visible(preview)
+                                        .min_size(px(if narrow { 48. } else { 140. }))
+                                        .child(when(preview, move || preview::panel(results))),
+                                )
+                        })),
                 ),
         )
-}
-
-fn results(filter: String) -> View {
-    let (items, busy, root) = index().with(|s| {
-        (
-            s.items.clone(),
-            s.busy(),
-            s.root.clone().unwrap_or_default(),
-        )
-    });
-    let rules = index().with(|s| s.rules.clone());
-    let mut grouped: BTreeMap<PathBuf, Vec<&TodoMatch>> = BTreeMap::new();
-    for item in items.iter() {
-        if !filter.is_empty()
-            && !item.text.to_lowercase().contains(&filter)
-            && !item.name.to_lowercase().contains(&filter)
-            && !item.path.to_string_lossy().to_lowercase().contains(&filter)
-        {
-            continue;
-        }
-        grouped.entry(item.path.clone()).or_default().push(item);
-    }
-    if grouped.is_empty() && (busy || !filter.is_empty()) {
-        return view().w_full().p_3().child(
-            text(if busy {
-                tr("panels.profiler_busy")()
-            } else {
-                tr("todo.empty")()
-            })
-            .text_size(px(12.5))
-            .text_color(|| theme().muted_foreground),
-        );
-    }
-    let total = grouped.values().map(Vec::len).sum::<usize>();
-    let summary = nsh_core::t!("todo.found")
-        .replace("{items}", &total.to_string())
-        .replace("{files}", &grouped.len().to_string());
-    let mut list = view().w_full().flex_col().p_2().gap_1().child(
-        text(summary)
-            .test_id("todo.summary")
-            .px_2()
-            .py_1()
-            .rounded(px(4.))
-            .bg(|| theme().sidebar_accent)
-            .text_size(px(12.))
-            .text_color(|| theme().sidebar_foreground),
-    );
-    for (path, entries) in grouped {
-        let rel = open_deveco_core::path::to_posix_rel_path(&root, &path)
-            .unwrap_or_else(|| path.display().to_string());
-        list = list.child(
-            text(format!("{rel} ({})", entries.len()))
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(|| theme().foreground),
-        );
-        for m in entries {
-            let rule = rules
-                .as_ref()
-                .and_then(|r| r.rules.iter().find(|v| v.pattern == m.name));
-            let mut label = text(if rule.is_some() {
-                m.text.clone()
-            } else {
-                format!("[{}] {}", m.name, m.text)
-            })
-            .flex_1()
-            .min_w(px(0.))
-            .text_size(px(12.))
-            .text_color(|| theme().foreground);
-            if let Some(rule) = rule {
-                if rule.italic {
-                    label = label.italic();
-                }
-                if rule.bold {
-                    label = label.font_weight(FontWeight::BOLD);
-                }
-                if let Ok(color) = Hsla::parse_hex(&rule.foreground) {
-                    label = label.text_color(color);
-                }
-                if let Ok(color) = Hsla::parse_hex(&rule.background) {
-                    label = label.bg(color);
-                }
-                if let Ok(tint) = Hsla::parse_hex(&rule.effect_color) {
-                    label = crate::highlighter::apply_todo_effect(label, rule.effect, tint);
-                }
-            }
-            let jump_path = m.path.clone();
-            let line = m.line;
-            let col = m.column;
-            list = list.child(
-                button()
-                    .test_id("todo.match")
-                    .w_full()
-                    .pl_4()
-                    .py_1()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .hover(|s| s.bg(|| theme().accent))
-                    .on_press(move || store::open_diagnostic_location(jump_path.clone(), line, col))
-                    .child(
-                        text(format!("{}:{}", m.line, m.column))
-                            .w(px(54.))
-                            .text_size(px(11.5))
-                            .text_color(|| theme().muted_foreground),
-                    )
-                    .child(rule.map(|rule| {
-                        text(match rule.icon {
-                            TodoIcon::Check => "✓",
-                            TodoIcon::Question => "?",
-                            TodoIcon::Important => "!",
-                        })
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(|| theme().primary)
-                    }))
-                    .child(label),
-            );
-        }
-    }
-    list
 }

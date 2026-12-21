@@ -393,7 +393,9 @@ fn tree_open_in_submenu(path: &std::path::Path, file_idx: Option<usize>) -> AnyE
     context_submenu(Some(Lucide::FolderOpen), tr("tab_menu.open_in"), items).into_element()
 }
 
-fn tree_local_history_submenu(idx: usize) -> AnyElement {
+fn tree_local_history_submenu(path: &std::path::Path, directory: bool) -> AnyElement {
+    let history = path.to_owned();
+    let label = history.clone();
     context_submenu(
         Some(Lucide::RotateCcwClock),
         tr("tab_menu.local_history"),
@@ -403,7 +405,7 @@ fn tree_local_history_submenu(idx: usize) -> AnyElement {
                 tr("tab_menu.show_local_history"),
                 None,
                 || false,
-                move || store::open_local_history_stub(idx, "show_history"),
+                move || store::open_history_path(&history, directory, false),
             )
             .into_element(),
             context_menu_action(
@@ -411,7 +413,7 @@ fn tree_local_history_submenu(idx: usize) -> AnyElement {
                 tr("tab_menu.put_label"),
                 None,
                 || false,
-                move || store::open_local_history_stub(idx, "put_label"),
+                move || store::open_history_path(&label, directory, true),
             )
             .into_element(),
         ],
@@ -682,6 +684,9 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
             .into_element(),
         );
     }
+    if is_dir {
+        menu_items.push(tree_local_history_submenu(&path, true));
+    }
     if let Some(idx) = file_idx {
         if store::native::interface_file(idx) {
             menu_items.push(
@@ -696,7 +701,7 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
             );
         }
         menu_items.push(menu_divider().into_element());
-        menu_items.push(tree_local_history_submenu(idx));
+        menu_items.push(tree_local_history_submenu(&path, false));
         menu_items.push(crate::plugins::vcs::file_menu(idx));
         let cmp_path = path.clone();
         let cmp_sel = path.clone();

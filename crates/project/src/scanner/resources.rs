@@ -34,10 +34,10 @@ pub(super) fn index_with_progress(
                 continue;
             }
             let qualifier = q_entry.file_name().to_string_lossy().to_string();
-            if qualifier == "rawfile" {
+            if matches!(qualifier.as_str(), "rawfile" | "resfile") {
                 collect_asset_dir(
                     &module_name,
-                    "rawfile",
+                    &qualifier,
                     &qualifier,
                     &q_path,
                     &q_path,
@@ -115,6 +115,11 @@ fn collect_element_json(
         return;
     };
     for (kind, items_val) in map {
+        // Reserved asset kinds must never turn an element descriptor into a
+        // binary deletion candidate, even if a malformed file defines them.
+        if matches!(kind.as_str(), "media" | "profile" | "rawfile" | "resfile") {
+            continue;
+        }
         let Some(items) = items_val.as_array() else {
             continue;
         };
@@ -176,6 +181,8 @@ fn collect_asset_dir(
             };
             let expr = if kind == "profile" {
                 format!("$profile:{name}")
+            } else if kind == "resfile" {
+                format!("resfile/{name}")
             } else if kind == "media" {
                 format!("$r('app.media.{name}')")
             } else {
@@ -211,8 +218,16 @@ pub fn resolve_resource(workspace_root: &Path, resource_expr: &str) -> CoreResul
         .trim()
         .trim_start_matches("$r(")
         .trim_end_matches(')')
+        .trim()
         .trim_matches(|c| c == '\'' || c == '"');
-    let Some(rest) = normalized.strip_prefix("app.") else {
+    let (module, rest) = if let Some(rest) = normalized.strip_prefix("app.") {
+        (None, rest)
+    } else if let Some((module, rest)) = normalized
+        .strip_prefix('[')
+        .and_then(|s| s.split_once("]."))
+    {
+        (Some(module), rest)
+    } else {
         return Ok(None);
     };
     let Some((kind, name)) = rest.split_once('.') else {
@@ -221,9 +236,70 @@ pub fn resolve_resource(workspace_root: &Path, resource_expr: &str) -> CoreResul
     let entries = index_resources(workspace_root)?;
     let found = entries
         .into_iter()
-        .find(|e| e.kind == kind && e.name == name)
+        .filter(|e| e.kind == kind && e.name == name && module.is_none_or(|m| e.module_name == m))
+        .min_by_key(|e| e.qualifier != "base")
         .map(|e| format!("{} ({}:{})", e.value, e.file_path.display(), e.line));
     Ok(found)
+}
+
+pub(crate) fn system_key(expr: &str) -> Option<(&str, &str)> {
+    let expr = expr.trim();
+    let key = expr
+        .strip_prefix("$r(")
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(expr)
+        .trim()
+        .trim_matches(['\'', '"']);
+    key.strip_prefix("sys.")?.split_once('.')
+}
+
+/// Read SDK declarations strictly as data. Never evaluate a JavaScript file.
+pub(crate) fn resolve_system(sdk: &Path, (kind, name): (&str, &str)) -> CoreResult<Option<String>> {
+    for dir in crate::toolchain::sdk_version_roots(sdk).into_iter().chain([
+        sdk.join("default/openharmony"),
+        sdk.join("default/hms"),
+        sdk.join("openharmony"),
+        sdk.join("hms"),
+    ]) {
+        for rel in [
+            "ets/build-tools/ets-loader/sysResource.js",
+            "ets/sysResource.js",
+        ] {
+            let path = dir.join(rel);
+            if !path.is_file()
+                || path.metadata().map_err(super::changes::io)?.len() > 8 * 1024 * 1024
+            {
+                continue;
+            }
+            let raw = fs::read_to_string(&path).map_err(super::changes::io)?;
+            let Some(body) = raw
+                .trim()
+                .strip_prefix("module.exports.sys")
+                .and_then(|s| s.trim_start().strip_prefix('='))
+            else {
+                continue;
+            };
+            let Ok(data) = json5::from_str::<Value>(body.trim().trim_end_matches(';')) else {
+                continue;
+            };
+            if let Some(id) = data
+                .get(kind)
+                .and_then(|o| o.get(name))
+                .and_then(Value::as_u64)
+            {
+                let line = raw
+                    .lines()
+                    .position(|l| {
+                        l.split_once(':')
+                            .is_some_and(|(key, _)| key.trim().trim_matches(['\'', '"']) == name)
+                    })
+                    .unwrap_or(0)
+                    + 1;
+                return Ok(Some(format!("{id} ({}:{line})", path.display())));
+            }
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn directories(root: &Path) -> Vec<(String, PathBuf)> {

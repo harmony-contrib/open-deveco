@@ -922,6 +922,48 @@ pub(crate) fn forget_project(path: &Path) -> bool {
     true
 }
 
+pub(crate) fn search_modules() -> Vec<(String, PathBuf)> {
+    state().with(|s| {
+        s.project
+            .modules
+            .iter()
+            .map(|m| (m.name.clone(), m.root.clone()))
+            .collect()
+    })
+}
+pub(crate) fn search_candidates() -> Vec<PathBuf> {
+    state().with(|s| s.files.iter().map(|f| f.full_path.clone()).collect())
+}
+pub(crate) fn show_find_results() {
+    state().update(|s| s.open_tool(BottomTab::Find));
+}
+pub(crate) fn search_language(path: &Path) -> SharedString {
+    state().with_untracked(|s| {
+        s.files
+            .iter()
+            .find(|f| f.full_path == path)
+            .map(|f| crate::highlighter::editor_language_name(path, f.language).into())
+            .unwrap_or_else(|| "plaintext".into())
+    })
+}
+pub(crate) fn search_buffers(root: &Path) -> std::collections::BTreeMap<PathBuf, String> {
+    state().with_untracked(|s| {
+        s.files
+            .iter()
+            .filter(|f| f.dirty && f.full_path.starts_with(root))
+            .filter_map(|f| Some((f.full_path.clone(), f.content.as_ref()?.to_string())))
+            .collect()
+    })
+}
+pub(crate) fn search_content(path: &Path) -> Option<SharedString> {
+    state().with_untracked(|s| {
+        s.files
+            .iter()
+            .find(|f| f.full_path == path)?
+            .content
+            .clone()
+    })
+}
 pub fn current_project_root() -> PathBuf {
     state().with(|s| s.project.root.clone())
 }
@@ -959,6 +1001,7 @@ fn release_workspace_documents(services: &AppServices) {
     super::session::save();
     super::cloud::reset();
     crate::windows::signing::close();
+    crate::panels::search::reset_workspace();
     crate::windows::resources::reset_workspace();
     crate::editor::media::reset_workspace();
     if super::build_busy() {

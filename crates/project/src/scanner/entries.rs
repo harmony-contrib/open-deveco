@@ -166,7 +166,8 @@ pub(crate) fn create_template_files(root: &Path, files: &[(PathBuf, String)]) ->
     publish(&staged)
 }
 
-pub fn delete_project_entry(root: &Path, path: &Path) -> CoreResult<()> {
+#[cfg(test)]
+fn delete_project_entry(root: &Path, path: &Path) -> CoreResult<()> {
     delete(root, &[path.to_owned()])
 }
 
@@ -301,7 +302,16 @@ pub(crate) fn transfer(
     publish(&paths)
 }
 
-pub(crate) fn delete(workspace: &Path, entries: &[PathBuf]) -> CoreResult<()> {
+#[cfg(test)]
+fn delete(workspace: &Path, entries: &[PathBuf]) -> CoreResult<()> {
+    delete_with_history(workspace, entries, |_, _| Ok(()))
+}
+
+pub(crate) fn delete_with_history(
+    workspace: &Path,
+    entries: &[PathBuf],
+    backup: impl FnOnce(&Path, &[(PathBuf, PathBuf)]) -> CoreResult<()>,
+) -> CoreResult<()> {
     if entries.is_empty() {
         return Ok(());
     }
@@ -326,6 +336,22 @@ pub(crate) fn delete(workspace: &Path, entries: &[PathBuf]) -> CoreResult<()> {
                 staging.display()
             )));
         }
+        return Err(error);
+    }
+    // Snapshot the exact entries that will be removed. If persistence
+    // fails, put them back without clobbering newly created paths.
+    if let Err(error) = backup(&root, &pairs) {
+        let undo = pairs
+            .into_iter()
+            .map(|(original, staged)| (staged, original))
+            .collect::<Vec<_>>();
+        if let Err(rollback) = publish(&undo) {
+            return Err(io(format!(
+                "{error}. Rollback failed: {rollback}. Recovery directory: {}",
+                staging.display()
+            )));
+        }
+        fs::remove_dir(&staging).map_err(|e| io(format!("{error}. {}: {e}", staging.display())))?;
         return Err(error);
     }
     fs::remove_dir_all(&staging).map_err(|e| {

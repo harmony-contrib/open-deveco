@@ -138,11 +138,18 @@ impl Mode {
     }
 }
 
-const RESOURCES: [(&str, &str); 4] = [
+const RESOURCES: [(&str, &str); 11] = [
     ("string", "element"),
     ("color", "element"),
     ("float", "element"),
     ("profile", "profile"),
+    ("boolean", "element"),
+    ("intarray", "element"),
+    ("integer", "element"),
+    ("plural", "element"),
+    ("strarray", "element"),
+    ("pattern", "element"),
+    ("symbol", "element"),
 ];
 
 #[derive(Clone, Default)]

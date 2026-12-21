@@ -93,11 +93,17 @@ pub(crate) fn visible(split: bool) -> bool {
     review(split)
         || tabs().with(|t| {
             let g = &t.groups[split as usize];
-            g.preview.is_some() && (g.active || store::pane_file_index(split).is_none())
+            g.preview.is_some()
+                && (g.active
+                    || (store::pane_file_index(split).is_none()
+                        && !crate::windows::resources::string_tabs::active(split)))
         })
 }
 
 fn activate(split: bool, active: bool) {
+    if active {
+        crate::windows::resources::string_tabs::source(split);
+    }
     let serial = (!split).then(|| crate::projects::local::<Window>().with_untracked(|w| w.serial));
     tabs().update(|t| {
         if !split {

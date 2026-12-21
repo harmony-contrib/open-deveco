@@ -34,6 +34,18 @@ pub(super) fn entry_inner(entry: &ResourceEntry) -> Option<(ResourceKind, String
     Some((kind, inner.to_owned()))
 }
 
+fn expression(entry: &ResourceEntry, typed: &str) -> Option<(ResourceKind, String)> {
+    let (kind, inner) = entry_inner(entry)?;
+    if kind == ResourceKind::R && typed.starts_with('[') {
+        Some((
+            kind,
+            format!("[{}].{}", entry.module_name, inner.strip_prefix("app.")?),
+        ))
+    } else {
+        Some((kind, inner))
+    }
+}
+
 fn resource_completion_context(
     content: &str,
     pos: TextPosition,
@@ -185,7 +197,7 @@ pub(super) fn complete_resources(
         if !ctx.kind.is_match(entry) {
             continue;
         }
-        let Some((_, inner)) = entry_inner(entry) else {
+        let Some((_, inner)) = expression(entry, typed) else {
             continue;
         };
         if !typed.is_empty() && !inner.starts_with(typed) && !inner.contains(typed) {
@@ -257,9 +269,13 @@ pub(super) fn hover_resource(
     let (kind, inner, range) = find_resource_call_at(content, pos)?;
     let entries: Vec<&ResourceEntry> = resources
         .iter()
-        .filter(|entry| entry_inner(entry).is_some_and(|(k, s)| k == kind && s == inner))
+        .filter(|entry| expression(entry, &inner).is_some_and(|(k, s)| k == kind && s == inner))
         .collect();
     if entries.is_empty() {
+        // The SDK resolver supplies system definitions when the native server is unavailable.
+        if kind == ResourceKind::R && inner.starts_with("sys.") {
+            return None;
+        }
         return Some(HoverInfo {
             contents: format!("Resource `{inner}` is not present in the workspace index."),
             range: Some(range),
@@ -297,7 +313,7 @@ pub(super) fn goto_resource(
     let (kind, inner, _) = find_resource_call_at(content, pos)?;
     let entries: Vec<&ResourceEntry> = resources
         .iter()
-        .filter(|entry| entry_inner(entry).is_some_and(|(k, s)| k == kind && s == inner))
+        .filter(|entry| expression(entry, &inner).is_some_and(|(k, s)| k == kind && s == inner))
         .collect();
     let chosen = entries
         .iter()
@@ -312,4 +328,37 @@ pub(super) fn goto_resource(
             end: TextPosition { line, column: 0 },
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn qualified_resources_never_match_another_module() {
+        let entries = ["entry", "features"].map(|m| ResourceEntry {
+            module_name: m.into(),
+            kind: "string".into(),
+            name: "hello".into(),
+            resource_expr: "$r('app.string.hello')".into(),
+            value: format!("{m} value"),
+            qualifier: "base".into(),
+            file_path: format!("{m}/strings.json").into(),
+            line: 3,
+        });
+        let src = "$r('[features].string.hello')";
+        let pos = TextPosition {
+            line: 0,
+            column: 16,
+        };
+        let row = hover_resource(src, pos, &entries).unwrap();
+        assert!(row.contents.contains("features value") && !row.contents.contains("entry value"));
+        assert_eq!(
+            goto_resource(src, pos, &entries).unwrap().file,
+            entries[1].file_path
+        );
+        assert!(goto_resource("$r('[missing].string.hello')", pos, &entries).is_none());
+        let options = complete_resources(src, pos, &entries).unwrap();
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].label, "[features].string.hello");
+    }
 }

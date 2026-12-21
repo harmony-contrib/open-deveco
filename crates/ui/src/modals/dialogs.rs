@@ -9,10 +9,10 @@ use nsh_base::{DiffLayout, diff_view, theme};
 use nsh_core::LineHeight;
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
-use open_deveco_core::{LocalHistoryEntry, NewProjectConfig, ProjectTemplateKind};
+use open_deveco_core::{NewProjectConfig, ProjectTemplateKind};
 
 use crate::controls::{
-    badge_pill, button, empty_state_card, icon_button, lucide_icon, modal_backdrop, modal_shell,
+    button, empty_state_card, icon_button, lucide_icon, modal_backdrop, modal_shell,
     primary_icon_button, scope_chip, secondary_button, secondary_icon_button, text_field,
 };
 use crate::i18n::{tr, tr_string};
@@ -112,7 +112,7 @@ fn styled_modal_input(
 fn diff_layout_toggle_bar(
     summary: impl Fn() -> SharedString + 'static,
     current_layout: impl Fn() -> DiffLayout + Copy + 'static,
-    on_select: fn(DiffLayout),
+    on_select: impl Fn(DiffLayout) + Copy + 'static,
 ) -> impl IntoElement {
     view()
         .h(px(34.0))
@@ -575,587 +575,15 @@ fn clone_content() -> impl IntoElement {
         )
 }
 
-// ── 3. 本地历史记录弹窗 ──────────────────────────────────────────────────────
-
-#[derive(Clone)]
-struct LocalHistoryModalState {
-    loaded_key: Option<(usize, String)>,
-    file_idx: usize,
-    rel_path: String,
-    language: Option<SharedString>,
-    current_content: String,
-    entries: Vec<LocalHistoryEntry>,
-    selected_id: Option<i64>,
-    label_draft: String,
-    loaded: bool,
-    diff_layout: DiffLayout,
-    error: Option<SharedString>,
-}
-
-impl Default for LocalHistoryModalState {
-    fn default() -> Self {
-        Self {
-            loaded_key: None,
-            file_idx: 0,
-            rel_path: String::new(),
-            language: None,
-            current_content: String::new(),
-            entries: Vec::new(),
-            selected_id: None,
-            label_draft: String::new(),
-            loaded: false,
-            diff_layout: DiffLayout::Split,
-            error: None,
-        }
-    }
-}
-
-fn local_history_state() -> Signal<LocalHistoryModalState> {
-    crate::projects::local::<LocalHistoryModalState>()
-}
-
-fn load_local_history_for(idx: usize, action: String) {
-    let services = app_services();
-    let root = store::current_project_root();
-    local_history_state().update(|s| s.loaded = false);
-    let Some((full_path, rel_path, language, current_content)) = store::file_info_at(idx) else {
-        local_history_state().update(|s| {
-            s.loaded_key = Some((idx, action));
-            s.file_idx = idx;
-            s.rel_path.clear();
-            s.language = None;
-            s.current_content.clear();
-            s.entries.clear();
-            s.selected_id = None;
-            s.error = Some(nsh_core::t!("failures.file_info").into());
-        });
-        return;
-    };
-
-    match services.project.list_local_history(&root, &rel_path) {
-        Ok(entries) => {
-            let selected_id = entries.first().map(|e| e.id);
-            local_history_state().update(|s| {
-                s.loaded_key = Some((idx, action));
-                s.file_idx = idx;
-                s.rel_path = rel_path;
-                s.language =
-                    Some(crate::highlighter::editor_language_name(&full_path, language).into());
-                s.loaded = true;
-                s.current_content = current_content;
-                s.entries = entries;
-                s.selected_id = selected_id;
-                s.label_draft.clear();
-                s.error = None;
-            });
-        }
-        Err(err) => {
-            local_history_state().update(|s| {
-                s.loaded_key = Some((idx, action));
-                s.file_idx = idx;
-                s.rel_path = rel_path;
-                s.language =
-                    Some(crate::highlighter::editor_language_name(&full_path, language).into());
-                s.current_content = current_content;
-                s.entries.clear();
-                s.selected_id = None;
-                s.label_draft.clear();
-                s.error = Some(err.to_string().into());
-            });
-        }
-    }
-}
-
-fn close_local_history() {
-    local_history_state().update(|s| {
-        s.loaded_key = None;
-        s.error = None;
-    });
-    store::close_local_history_modal();
-}
-
-fn history_unavailable() -> bool {
-    local_history_state().with(|s| !s.loaded)
-}
-
-fn save_local_history_label() {
-    if history_unavailable() {
-        return;
-    }
-    let (rel_path, current_content, label) = local_history_state().with_untracked(|s| {
-        (
-            s.rel_path.clone(),
-            s.current_content.clone(),
-            s.label_draft.trim().to_owned(),
-        )
-    });
-    if rel_path.is_empty() {
-        return;
-    }
-    if label.is_empty() {
-        local_history_state().update(|s| {
-            s.error = Some(nsh_core::t!("modals.local_history_label_placeholder").into());
-        });
-        return;
-    }
-    let services = app_services();
-    let root = store::current_project_root();
-    if let Err(err) =
-        services
-            .project
-            .save_local_history(&root, &rel_path, &current_content, Some(&label))
-    {
-        local_history_state().update(|s| s.error = Some(err.to_string().into()));
-        return;
-    }
-    match services.project.list_local_history(&root, &rel_path) {
-        Ok(entries) => {
-            let selected_id = entries.first().map(|e| e.id);
-            local_history_state().update(|s| {
-                s.entries = entries;
-                s.selected_id = selected_id;
-                s.label_draft.clear();
-                s.error = None;
-            });
-        }
-        Err(err) => {
-            local_history_state().update(|s| s.error = Some(err.to_string().into()));
-        }
-    }
-}
-
-fn selected_history_entry() -> Option<LocalHistoryEntry> {
-    local_history_state().with(|s| {
-        s.selected_id
-            .and_then(|id| s.entries.iter().find(|e| e.id == id))
-            .or_else(|| s.entries.first())
-            .cloned()
-    })
-}
-
-fn restore_selected_history() {
-    let (idx, rel_path) =
-        local_history_state().with_untracked(|s| (s.file_idx, s.rel_path.clone()));
-    let Some(entry) = untracked(selected_history_entry) else {
-        return;
-    };
-    let tag = entry
-        .label
-        .clone()
-        .unwrap_or_else(|| format_timestamp_ms(entry.timestamp_ms));
-    let status_msg = format!(
-        "{}: {rel_path} ({tag})",
-        nsh_core::t!("modals.history_restore")
-    );
-    if history_unavailable() {
-        return;
-    }
-    if !store::file_info_at(idx).is_some_and(|(_, path, _, _)| path == rel_path) {
-        local_history_state().update(|s| s.error = Some(nsh_core::t!("failures.file_info").into()));
-        return;
-    }
-    match store::apply_restored_file_content(idx, entry.content, status_msg) {
-        Ok(()) => close_local_history(),
-        Err(error) => local_history_state().update(|s| s.error = Some(error.into())),
-    }
-}
-
-/// 本地历史记录时间轴与版本对比/恢复弹窗。
-pub fn local_history_modal() -> impl IntoElement {
-    when(
-        move || store::local_history_modal().is_some(),
-        || {
-            effect(move || {
-                if let Some((idx, action)) = store::local_history_modal() {
-                    untracked(move || {
-                        let needs_load = local_history_state().with_untracked(|s| {
-                            s.loaded_key.as_ref() != Some(&(idx, action.clone()))
-                        });
-                        if needs_load {
-                            load_local_history_for(idx, action);
-                        }
-                    });
-                }
-            });
-
-            cleanup(|| {
-                if let Some(sig) = crate::projects::try_local::<LocalHistoryModalState>() {
-                    sig.update(|s| s.loaded_key = None);
-                }
-            });
-
-            super::dismiss_on_escape(close_local_history);
-            let is_put_label =
-                store::local_history_modal().is_some_and(|(_, action)| action == "put_label");
-
-            let label_input = styled_modal_input(
-                move || local_history_state().with(|s| s.label_draft.clone()),
-                move |val: &str| {
-                    local_history_state().update(|s| {
-                        s.label_draft = val.to_owned();
-                        s.error = None;
-                    });
-                },
-                move |_: &str| save_local_history_label(),
-                "modals.history_label_placeholder",
-            )
-            .disabled(history_unavailable)
-            .flex_1()
-            .when(is_put_label, |el| el.auto_focus(true));
-
-            modal_backdrop(
-                tr("modals.history_title"),
-                modal_shell(960.0)
-                    .h(px(590.0))
-                    .p_0()
-                    .gap_0()
-                    .overflow_hidden()
-                    .child(
-                        view()
-                            .w_full()
-                            .px_5()
-                            .pt_3p5()
-                            .pb_3()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .border_b_1()
-                            .border_color(move || theme().border)
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(
-                                        view()
-                                            .w(px(30.0))
-                                            .h(px(30.0))
-                                            .flex_shrink_0()
-                                            .rounded(move || theme().radius)
-                                            .bg(move || theme().muted)
-                                            .border_1()
-                                            .border_color(move || theme().border)
-                                            .items_center()
-                                            .justify_center()
-                                            .child(lucide_icon(
-                                                Lucide::RotateCcwClock,
-                                                15.0,
-                                                move || color(theme().ring),
-                                            )),
-                                    )
-                                    .child(
-                                        view()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .flex_col()
-                                            .gap_0p5()
-                                            .child(
-                                                text(tr("modals.history_title"))
-                                                    .truncate()
-                                                    .text_size(px(14.5))
-                                                    .line_height(LineHeight::Normal)
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(move || theme().popover_foreground),
-                                            )
-                                            .child(
-                                                text(move || {
-                                                    local_history_state()
-                                                        .with(|s| s.rel_path.clone())
-                                                })
-                                                .truncate()
-                                                .text_size(px(11.5))
-                                                .line_height(LineHeight::Normal)
-                                                .text_color(move || theme().muted_foreground),
-                                            ),
-                                    ),
-                            )
-                            .child(icon_button(
-                                Lucide::X,
-                                tr("modals.close"),
-                                || false,
-                                close_local_history,
-                            )),
-                    )
-                    .child(
-                        view()
-                            .w_full()
-                            .px_5()
-                            .py_2p5()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .bg(move || theme().card)
-                            .border_b_1()
-                            .border_color(move || theme().border)
-                            .child(label_input)
-                            .child(
-                                primary_icon_button(
-                                    Lucide::Tag,
-                                    tr("modals.history_save_label"),
-                                    save_local_history_label,
-                                )
-                                .disabled(|| {
-                                    history_unavailable()
-                                        || local_history_state()
-                                            .with(|s| s.label_draft.trim().is_empty())
-                                }),
-                            ),
-                    )
-                    .child(
-                        when(
-                            move || local_history_state().with(|s| s.entries.is_empty()),
-                            || {
-                                view()
-                                    .flex_1()
-                                    .w_full()
-                                    .min_w(px(0.0))
-                                    .min_h(px(0.0))
-                                    .p_6()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(empty_state_card(
-                                        Lucide::RotateCcwClock,
-                                        tr("modals.history_empty"),
-                                        move || local_history_state().with(|s| s.rel_path.clone()),
-                                    ))
-                            },
-                        )
-                        .otherwise(|| {
-                            view()
-                                .flex_1()
-                                .w_full()
-                                .min_w(px(0.0))
-                                .min_h(px(0.0))
-                                .flex_row()
-                                .child(
-                                    view()
-                                        .w(px(236.0))
-                                        .h_full()
-                                        .min_h(px(0.0))
-                                        .flex_col()
-                                        .bg(move || theme().sidebar)
-                                        .border_r_1()
-                                        .border_color(move || theme().border)
-                                        .child(scroll().flex_1().w_full().min_h(px(0.0)).child(
-                                            view().w_full().p_2().flex_col().gap_1().child(each(
-                                                move || {
-                                                    local_history_state()
-                                                        .with(|s| s.entries.clone())
-                                                },
-                                                |entry| entry.id,
-                                                |item, _| {
-                                                    let entry = item.get_untracked();
-                                                    let entry_id = entry.id;
-                                                    let ts_label =
-                                                        format_timestamp_ms(entry.timestamp_ms);
-                                                    let size_label =
-                                                        format_byte_size(entry.byte_len);
-                                                    let label_opt = entry.label.clone();
-                                                    let selected = move || {
-                                                        local_history_state().with(|s| {
-                                                            s.selected_id == Some(entry_id)
-                                                                || (s.selected_id.is_none()
-                                                                    && s.entries
-                                                                        .first()
-                                                                        .is_some_and(|e| {
-                                                                            e.id == entry_id
-                                                                        }))
-                                                        })
-                                                    };
-                                                    button()
-                                                        .selected(selected)
-                                                        .on_press(move || {
-                                                            local_history_state().update(|s| {
-                                                                s.selected_id = Some(entry_id);
-                                                            });
-                                                        })
-                                                        .w_full()
-                                                        .min_w(px(0.0))
-                                                        .p_2()
-                                                        .flex_col()
-                                                        .items_start()
-                                                        .gap_1()
-                                                        .rounded(move || theme().radius)
-                                                        .bg(move || {
-                                                            if selected() {
-                                                                theme().accent
-                                                            } else {
-                                                                theme().card
-                                                            }
-                                                        })
-                                                        .border_1()
-                                                        .border_color(move || {
-                                                            if selected() {
-                                                                theme().ring
-                                                            } else {
-                                                                theme().border
-                                                            }
-                                                        })
-                                                        .hover(|s| s.bg(move || theme().accent))
-                                                        .when_some(label_opt, |btn, lbl| {
-                                                            btn.child(badge_pill(lbl, move || {
-                                                                theme().ring
-                                                            }))
-                                                        })
-                                                        .child(
-                                                            view()
-                                                                .w_full()
-                                                                .flex_row()
-                                                                .items_center()
-                                                                .gap_1()
-                                                                .child(lucide_icon(
-                                                                    Lucide::Clock,
-                                                                    11.0,
-                                                                    move || {
-                                                                        color(
-                                                                            theme()
-                                                                                .muted_foreground,
-                                                                        )
-                                                                    },
-                                                                ))
-                                                                .child(
-                                                                    text(ts_label)
-                                                                        .flex_1()
-                                                                        .min_w(px(0.0))
-                                                                        .truncate()
-                                                                        .text_size(px(11.5))
-                                                                        .line_height(
-                                                                            LineHeight::Normal,
-                                                                        )
-                                                                        .text_color(move || {
-                                                                            theme().foreground
-                                                                        }),
-                                                                ),
-                                                        )
-                                                        .child(
-                                                            text(size_label)
-                                                                .text_size(px(10.5))
-                                                                .line_height(LineHeight::Normal)
-                                                                .text_color(move || {
-                                                                    theme().muted_foreground
-                                                                }),
-                                                        )
-                                                },
-                                            )),
-                                        )),
-                                )
-                                .child(
-                                    view()
-                                        .flex_1()
-                                        .h_full()
-                                        .min_w(px(0.0))
-                                        .min_h(px(0.0))
-                                        .flex_col()
-                                        .child(diff_layout_toggle_bar(
-                                            move || -> SharedString {
-                                                selected_history_entry()
-                                                    .map(|e| {
-                                                        let ts =
-                                                            format_timestamp_ms(e.timestamp_ms);
-                                                        match e.label {
-                                                            Some(lbl) => format!("[{lbl}] {ts}"),
-                                                            None => ts,
-                                                        }
-                                                    })
-                                                    .unwrap_or_default()
-                                                    .into()
-                                            },
-                                            || local_history_state().with(|s| s.diff_layout),
-                                            |layout| {
-                                                local_history_state()
-                                                    .update(|s| s.diff_layout = layout);
-                                            },
-                                        ))
-                                        .child(
-                                            diff_view()
-                                                .classes(crate::theme::diff_classes())
-                                                .flex_1()
-                                                .w_full()
-                                                .h_full()
-                                                .min_w(px(0.0))
-                                                .min_h(px(0.0))
-                                                .layout(move || {
-                                                    local_history_state().with(|s| s.diff_layout)
-                                                })
-                                                .language(move || {
-                                                    local_history_state()
-                                                        .with(|s| s.language.clone())
-                                                })
-                                                .old_value(move || -> Option<SharedString> {
-                                                    selected_history_entry()
-                                                        .map(|e| SharedString::from(e.content))
-                                                })
-                                                .new_value(move || -> Option<SharedString> {
-                                                    Some(SharedString::from(
-                                                        local_history_state()
-                                                            .with(|s| s.current_content.clone()),
-                                                    ))
-                                                }),
-                                        ),
-                                )
-                        }),
-                    )
-                    .child(
-                        view()
-                            .w_full()
-                            .px_5()
-                            .py_3()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .border_t_1()
-                            .border_color(move || theme().border)
-                            .child(view().flex_1().min_w(px(0.0)).child(when(
-                                move || local_history_state().with(|s| s.error.is_some()),
-                                || {
-                                    text(move || {
-                                        local_history_state()
-                                            .with(|s| s.error.clone())
-                                            .unwrap_or_default()
-                                    })
-                                    .truncate()
-                                    .text_size(px(12.0))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().destructive)
-                                },
-                            )))
-                            .child(
-                                view()
-                                    .flex_shrink_0()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(secondary_button(
-                                        tr("modals.close"),
-                                        close_local_history,
-                                    ))
-                                    .child(
-                                        primary_icon_button(
-                                            Lucide::RotateCcw,
-                                            tr("modals.history_restore"),
-                                            restore_selected_history,
-                                        )
-                                        .disabled(
-                                            move || {
-                                                history_unavailable()
-                                                    || selected_history_entry().is_none()
-                                            },
-                                        ),
-                                    ),
-                            ),
-                    ),
-            )
-        },
-    )
-}
+mod history;
+pub use history::local_history_modal;
 
 #[cfg(test)]
 mod tests {
-    use open_deveco_core::LanguageId;
+    use open_deveco_core::{
+        LanguageId, LocalHistoryEntry,
+        history::{Kind, Preview as HistoryPreview, Review, ReviewMode, Revision, Timeline},
+    };
     use std::fs;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
@@ -1197,6 +625,10 @@ mod tests {
         clone_error: Option<String>,
         fail_history_backup: bool,
         history_entries: Vec<LocalHistoryEntry>,
+        fetched: Vec<i64>,
+        patches: Vec<(PathBuf, bool)>,
+        restored: Vec<i64>,
+        days: Option<u16>,
         disk_content: String,
     }
 
@@ -1377,6 +809,136 @@ mod tests {
                     content: content.to_owned(),
                 },
             );
+            Ok(())
+        }
+        fn local_history_timeline(
+            &self,
+            _: &Path,
+            _: &str,
+            directory: bool,
+            _query: &str,
+        ) -> CoreResult<Timeline> {
+            let s = self.0.lock().unwrap();
+            Ok(Timeline {
+                days: s.days.unwrap_or(5),
+                revisions: s
+                    .history_entries
+                    .iter()
+                    .map(|e| Revision {
+                        id: e.id,
+                        change_id: if directory { 1 } else { e.id },
+                        path: e.file_path.clone(),
+                        kind: Kind::Text,
+                        byte_len: e.byte_len,
+                        label: e.label.clone(),
+                        timestamp_ms: e.timestamp_ms,
+                        deletion: directory && s.disk_content.is_empty(),
+                    })
+                    .collect(),
+            })
+        }
+        fn preview_local_history(&self, root: &Path, id: i64) -> CoreResult<HistoryPreview> {
+            let exists = !self.0.lock().unwrap().disk_content.is_empty();
+            let revision = self
+                .local_history_timeline(root, "", !exists, "")?
+                .revisions
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap();
+            let mut s = self.0.lock().unwrap();
+            s.fetched.push(id);
+            let text = s
+                .history_entries
+                .iter()
+                .find(|r| r.id == id)
+                .unwrap()
+                .content
+                .clone();
+            Ok(HistoryPreview {
+                revision,
+                exists,
+                text: Some(text),
+                current: exists.then(|| s.disk_content.clone()),
+            })
+        }
+        fn review_local_history(
+            &self,
+            root: &Path,
+            scope: &str,
+            directory: bool,
+            selected: i64,
+            mode: ReviewMode,
+        ) -> CoreResult<Review> {
+            let rows = self
+                .local_history_timeline(root, scope, directory, "")?
+                .revisions;
+            let files = rows
+                .iter()
+                .map(|r| self.preview_local_history(root, r.id))
+                .collect::<CoreResult<_>>()?;
+            Ok(Review {
+                root: root.into(),
+                scope: scope.into(),
+                directory,
+                selected,
+                mode,
+                changes: vec![1],
+                files,
+            })
+        }
+        fn apply_history_review(&self, root: &Path, review: &Review) -> CoreResult<Vec<PathBuf>> {
+            assert_eq!(review.mode, ReviewMode::Rollback);
+            self.restore_local_history(
+                root,
+                &review
+                    .files
+                    .iter()
+                    .map(|v| v.revision.id)
+                    .collect::<Vec<_>>(),
+                None,
+            )
+        }
+        fn export_history_patch(
+            &self,
+            _: &Path,
+            review: &Review,
+            path: &Path,
+            reverse: bool,
+        ) -> CoreResult<()> {
+            assert_eq!(review.mode, ReviewMode::Patch);
+            self.0
+                .lock()
+                .unwrap()
+                .patches
+                .push((path.to_path_buf(), reverse));
+            Ok(())
+        }
+        fn restore_local_history(
+            &self,
+            root: &Path,
+            ids: &[i64],
+            expected: Option<&str>,
+        ) -> CoreResult<Vec<PathBuf>> {
+            let mut s = self.0.lock().unwrap();
+            if let Some(before) = expected {
+                assert_eq!(s.disk_content, before);
+            }
+            s.restored = ids.to_vec();
+            let mut paths = vec![];
+            for &id in ids {
+                let item = s
+                    .history_entries
+                    .iter()
+                    .find(|e| e.id == id)
+                    .unwrap()
+                    .clone();
+                paths.push(root.join(item.file_path));
+                s.disk_content = item.content;
+            }
+            Ok(paths)
+        }
+        fn set_local_history_days(&self, days: u16) -> CoreResult<()> {
+            self.0.lock().unwrap().days = Some(days);
             Ok(())
         }
         fn list_local_history(&self, _: &Path, _: &str) -> CoreResult<Vec<LocalHistoryEntry>> {
@@ -1613,6 +1175,17 @@ mod tests {
                         button()
                             .on_press(store::open_clone_repo_modal)
                             .child(text("__open_clone_repo")),
+                    )
+                    .child(
+                        button()
+                            .on_press(|| {
+                                store::open_history_path(
+                                    &store::current_project_root(),
+                                    true,
+                                    false,
+                                )
+                            })
+                            .child(text("__open_root_history")),
                     )
                     .child(
                         button()
@@ -1973,8 +1546,10 @@ mod tests {
 
         app.wait_for("__open_local_history")?;
         app.press("__open_local_history")?;
-        app.wait_for("恢复此版本")?;
-        app.press("恢复此版本")?;
+        app.wait_for("id:history-diff")?;
+        app.press("id:history-revert-version")?;
+        app.wait_for("id:history-confirm")?;
+        app.press("id:history-confirm")?;
         app.wait_for("process failed: backup rejected")?;
         {
             let mut project = state.lock().unwrap();
@@ -1982,13 +1557,204 @@ mod tests {
             assert_eq!(project.history_entries.len(), 1);
             project.fail_history_backup = false;
         }
-        app.press("恢复此版本")?;
-        app.wait_for_gone("恢复此版本", Duration::from_secs(1))?;
+        app.press("id:history-confirm")?;
+        app.wait_for_gone("id:history-revert-version", Duration::from_secs(2))?;
         let project = state.lock().unwrap();
         assert_eq!(project.history_entries[0].content, "abc");
         assert_eq!(project.history_entries[0].file_path, "active.ets");
         assert_eq!(project.disk_content, "old snapshot");
 
         Ok(())
+    }
+
+    #[test]
+    fn root_history_loads_only_selected_bodies_and_requires_confirmation() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let state = Arc::new(Mutex::new(MockProjectState {
+            history_entries: (1..=2)
+                .map(|id| LocalHistoryEntry {
+                    id,
+                    file_path: format!("src/{id}.ets"),
+                    timestamp_ms: 1_700_000_000_000,
+                    label: None,
+                    byte_len: 4,
+                    content: format!("v{id}"),
+                })
+                .collect(),
+            ..Default::default()
+        }));
+        let _restore = install_mock_services(state.clone());
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(1080.), Points(730.)),
+            ..EngineConfig::new(Root::of::<ModalsHarness>())
+        })
+        .unwrap();
+        app.wait_for("__open_root_history")?;
+        app.press("__open_root_history")?;
+        app.wait_for("id:history-diff")?;
+        assert_eq!(state.lock().unwrap().fetched, [1]);
+        app.press("id:history-collapse")?;
+        app.wait_for_gone("id:history-change-2", Duration::from_secs(1))?;
+        app.press("id:history-expand")?;
+        app.wait_for("id:history-change-2")?;
+        app.press("id:history-change-2")?;
+        app.wait_for("id:history-diff")?;
+        assert_eq!(state.lock().unwrap().fetched, [1, 2]);
+        app.press("id:history-revert-change")?;
+        app.wait_for("id:history-confirm")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:history-confirm", Duration::from_secs(1))?;
+        assert!(state.lock().unwrap().restored.is_empty());
+        app.press("id:history-retention")?;
+        app.wait_for("id:history-input")?;
+        app.clear("id:history-input")?;
+        app.type_text("id:history-input", "0")?;
+        assert!(!app.screen().enabled("id:history-confirm")?);
+        app.clear("id:history-input")?;
+        app.type_text("id:history-input", "30")?;
+        app.press("id:history-confirm")?;
+        app.wait_for_gone("id:history-confirm", Duration::from_secs(2))?;
+        app.wait_for("id:history-diff")?;
+        assert_eq!(state.lock().unwrap().days, Some(30));
+        app.press("id:history-revert-change")?;
+        app.wait_for("id:history-confirm")?;
+        app.press("id:history-confirm")?;
+        app.wait_for_gone("id:history-revert-version", Duration::from_secs(2))?;
+        assert_eq!(state.lock().unwrap().restored, [1, 2]);
+        Ok(())
+    }
+
+    #[test]
+    fn history_moves_between_separate_differences_and_stops_at_edges() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let middle = (0..30).map(|n| format!("same {n}\n")).collect::<String>();
+        let old = format!("old start\n{middle}old end\n");
+        let state = Arc::new(Mutex::new(MockProjectState {
+            history_entries: vec![LocalHistoryEntry {
+                id: 1,
+                file_path: "src/a.ets".into(),
+                timestamp_ms: 1_700_000_000_000,
+                label: None,
+                byte_len: old.len(),
+                content: old,
+            }],
+            disk_content: format!("new start\n{middle}new end\n"),
+            ..Default::default()
+        }));
+        let _restore = install_mock_services(state);
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(1080.), Points(730.)),
+            ..EngineConfig::new(Root::of::<ModalsHarness>())
+        })
+        .unwrap();
+        app.wait_for("__open_root_history")?;
+        app.press("__open_root_history")?;
+        app.wait_for("1 / 2")?;
+        assert!(!app.screen().enabled("id:history-previous")?);
+        app.press("id:history-next")?;
+        app.wait_for("2 / 2")?;
+        assert!(!app.screen().enabled("id:history-next")?);
+        app.press("id:history-previous")?;
+        app.wait_for("1 / 2")
+    }
+
+    #[test]
+    fn history_reviews_keep_selection_and_do_not_write_until_confirmed() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let state = Arc::new(Mutex::new(MockProjectState {
+            history_entries: (1..=2)
+                .map(|id| LocalHistoryEntry {
+                    id,
+                    file_path: format!("src/{id}.ets"),
+                    timestamp_ms: 1_700_000_000_000,
+                    label: None,
+                    byte_len: 4,
+                    content: format!("v{id}"),
+                })
+                .collect(),
+            ..Default::default()
+        }));
+        let _restore = install_mock_services(state.clone());
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(1080.), Points(730.)),
+            ..EngineConfig::new(Root::of::<ModalsHarness>())
+        })
+        .unwrap();
+        app.wait_for("__open_root_history")?;
+        app.press("__open_root_history")?;
+        app.wait_for("id:history-diff")?;
+        assert!(!app.screen().enabled("id:history-next")?);
+        app.press("id:history-rollback")?;
+        app.wait_for("id:history-review-diff")?;
+        app.wait_for("id:history-review-1")?;
+        app.press("id:history-review-1")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:history-review-commit", Duration::from_secs(2))?;
+        assert!(state.lock().unwrap().restored.is_empty());
+        app.press("id:history-patch")?;
+        app.wait_for("id:history-review-commit")?;
+        app.on_pick_save_path(None)?;
+        app.press("id:history-review-commit")?;
+        app.wait_for("id:history-review-diff")?;
+        assert!(state.lock().unwrap().patches.is_empty());
+        let path = std::env::temp_dir().join("review.patch");
+        app.on_pick_save_path(Some(path.clone()))?;
+        app.press("id:history-review-commit")?;
+        app.wait_for_gone("id:history-review-commit", Duration::from_secs(2))?;
+        assert_eq!(state.lock().unwrap().patches, [(path, false)]);
+        assert!(state.lock().unwrap().restored.is_empty());
+        app.press("id:history-rollback")?;
+        app.wait_for("id:history-review-commit")?;
+        app.press("id:history-review-commit")?;
+        app.wait_for_gone("id:history-revert-version", Duration::from_secs(2))?;
+        assert_eq!(state.lock().unwrap().restored, [1, 2]);
+        Ok(())
+    }
+
+    #[component]
+    fn HistoryTreeHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        store::seed_sample_workspace_tree();
+        view()
+            .size_full()
+            .flex_row()
+            .child(crate::panels::left_explorer_panel())
+            .child(local_history_modal())
+    }
+
+    #[test]
+    fn root_and_directory_expose_the_real_history_menu_and_label_child() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let _restore = install_mock_services(Arc::new(Mutex::new(MockProjectState::default())));
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<HistoryTreeHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(730.));
+        let mut app = Headless::start(config).unwrap();
+        let source = "id:project-node:entry/src";
+        app.wait_for(source)?;
+        app.right_click(source)?;
+        app.hover("Local History")?;
+        app.wait_for("Show History...")?;
+        app.press("Show History...")?;
+        app.wait_for("Local History: src")?;
+        app.press("id:history-label")?;
+        app.wait_for("id:history-input")?;
+        assert!(!app.screen().enabled("id:history-confirm")?);
+        app.type_text("id:history-input", "before")?;
+        assert!(app.screen().enabled("id:history-confirm")?);
+        app.press_key("escape")?;
+        app.wait_for_gone("id:history-input", Duration::from_secs(1))?;
+        app.wait_for("Local History: src")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:history-search", Duration::from_secs(1))?;
+        app.right_click("id:project-node:")?;
+        app.hover("Local History")?;
+        app.wait_for("Put Label...")?;
+        app.press("Put Label...")?;
+        app.wait_for("id:history-input")?;
+        app.press("id:history-cancel")?;
+        app.wait_for_gone("id:history-input", Duration::from_secs(1))
     }
 }
