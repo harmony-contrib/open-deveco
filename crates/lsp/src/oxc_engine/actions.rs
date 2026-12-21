@@ -178,6 +178,45 @@ pub fn code_actions_local(
     )
 }
 
+pub(crate) fn local_import(path: &Path, target: &Path, word: &str, text: &str) -> Option<TextEdit> {
+    use oxc_span::GetSpan;
+    let spec = relative_import_specifier(path, target);
+    if !word.chars().all(is_ident)
+        || spec.contains(['\'', '"', '\r', '\n', '\u{2028}', '\u{2029}'])
+        || target.to_str().is_none()
+    {
+        return None;
+    }
+    // Keep directives such as 'use strict' and shebangs at the top.
+    let arena = oxc_allocator::Allocator::default();
+    let program = oxc_parser::Parser::new(
+        &arena,
+        text,
+        super::source_type(path, LanguageId::builtin(path)?),
+    )
+    .parse();
+    let mut edit = import_edit(word, &spec);
+    if let Some(last) = program
+        .program
+        .directives
+        .last()
+        .map(|d| d.span().end)
+        .or_else(|| program.program.hashbang.as_ref().map(|h| h.span.end))
+    {
+        let line = text[..last as usize].matches('\n').count() + 1;
+        text[last as usize..].find('\n')?;
+        let pos = TextPosition {
+            line: line as u32,
+            column: 0,
+        };
+        edit.range = TextRange {
+            start: pos,
+            end: pos,
+        };
+    }
+    Some(edit)
+}
+
 pub(super) fn import_edit(word: &str, spec: &str) -> TextEdit {
     TextEdit {
         range: TextRange::default(),

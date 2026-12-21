@@ -52,6 +52,7 @@ pub(crate) mod format;
 pub(crate) mod git;
 pub(crate) mod hilog;
 pub(crate) mod hvigor;
+pub(crate) mod ide_maintenance;
 pub(crate) mod inspection;
 mod lsp;
 pub(crate) mod mcp;

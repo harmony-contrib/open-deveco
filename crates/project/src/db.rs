@@ -712,7 +712,10 @@ fn validate_preferences(p: &open_deveco_core::IdePreferences) -> CoreResult<()> 
             "Expected an absolute Git executable path".into(),
         ));
     }
-    if !p.http_proxy.is_empty() && ureq::Proxy::new(&p.http_proxy).is_err() {
+    if [&p.http_proxy, &p.developer_tools.ohpm.proxy]
+        .into_iter()
+        .any(|value| !value.is_empty() && ureq::Proxy::new(value).is_err())
+    {
         return Err(CoreError::InvalidInput("Invalid proxy URL".into()));
     }
     Ok(())

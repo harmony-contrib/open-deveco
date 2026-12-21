@@ -1,5 +1,14 @@
 //! 全局设置窗口，按分类切换，SDK 草稿只在保存时提交。
 mod arkui_x;
+mod customization;
+mod developer_tools;
+mod editor_options;
+
+pub(crate) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), String> {
+    editor_options::validate(&prefs.editor_options)?;
+    customization::validate(&prefs.customization)?;
+    developer_tools::validate(&prefs.developer_tools)
+}
 pub(crate) mod mcp;
 mod navigation;
 mod options;
@@ -276,10 +285,7 @@ fn settings_window_content() -> impl IntoElement {
                                 || store::settings_page() == SettingsPage::Font,
                                 move || page(options::controls(SettingsPage::Font, query)),
                             ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::CodeStyle,
-                                move || page(options::controls(SettingsPage::CodeStyle, query)),
-                            ))
+                            .child(preference_page())
                             .child(when(
                                 || store::settings_page() == SettingsPage::Inspections,
                                 move || page(options::controls(SettingsPage::Inspections, query)),
@@ -309,6 +315,52 @@ fn settings_window_content() -> impl IntoElement {
         ))
         .child(settings_footer())
         .child(when(move || setup.get(), move || arkui_x::setup(setup)))
+}
+
+// Subscribe only to navigation. Building the page reads its draft for initial
+// selection and must not remount text fields or child dialogs on every edit.
+#[derive(Clone, Copy)]
+struct PageSelection {
+    style: Signal<open_deveco_core::LanguageId>,
+    palette: Signal<&'static str>,
+    role: Signal<&'static str>,
+    live: Signal<usize>,
+    file: Signal<usize>,
+    child: Signal<Option<usize>>,
+}
+
+impl Default for PageSelection {
+    fn default() -> Self {
+        Self {
+            style: signal(open_deveco_core::LanguageId::ArkTs),
+            palette: signal("arkts"),
+            role: signal("keyword"),
+            live: signal(0),
+            file: signal(0),
+            child: signal(None),
+        }
+    }
+}
+
+fn preference_page() -> impl IntoElement {
+    provide_context(PageSelection::default());
+    let active = computed(store::settings_page);
+    dynamic(move || {
+        use SettingsPage::*;
+        let selected = active.get();
+        untracked(move || match selected {
+            EditorGeneral | AutoImport | Folding | SmartKeys | EditorTabs | CodeStyle => {
+                Some(page(editor_options::page(selected)).into_element())
+            }
+            ColorScheme | LiveTemplates | FileTemplates | Todo => {
+                Some(page(customization::page(selected)).into_element())
+            }
+            Ohpm | ExternalTools | Debugger | Hvigor | AutoSync => {
+                Some(page(developer_tools::page(selected)).into_element())
+            }
+            _ => None,
+        })
+    })
 }
 
 fn page(body: impl IntoElement) -> impl IntoElement {
@@ -977,6 +1029,8 @@ mod tests {
         app.wait_for("id:prefs.family")?;
         app.type_text("id:prefs.family", "CancelFont")?;
         app.clear("id:settings-search")?;
+        app.press("id:mcp.tools")?;
+        app.wait_for("id:prefs.terminal")?;
         app.press("id:prefs.terminal")?;
         app.wait_for("id:prefs-env-name")?;
         app.type_text("id:prefs-env-name", "IDE_TEST_FLAG")?;
@@ -998,6 +1052,8 @@ mod tests {
         app.wait_for("COMMITTED_FLAG")?;
         app.press("取消")?;
         app.press_key("mod+,")?;
+        app.wait_for("id:mcp.tools")?;
+        app.press("id:mcp.tools")?;
         app.wait_for("id:prefs.terminal")?;
         app.press("id:prefs.terminal")?;
         app.wait_for("COMMITTED_FLAG")?;

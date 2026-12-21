@@ -963,6 +963,27 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
             ];
             if workspace {
                 tools.insert(0, action("quality.title", crate::panels::quality::open));
+                let mut external = store::external_tools()
+                    .into_iter()
+                    .map(|t| {
+                        let a = t.action();
+                        let label = if t.group.is_empty() {
+                            t.name
+                        } else {
+                            format!("{} · {}", t.group, t.name)
+                        };
+                        command(label, !store::tool_running(), move || {
+                            store::launch_tool(a.clone())
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                if !external.is_empty() {
+                    external.push(Item::separator());
+                }
+                external.push(action("developer.configure", || {
+                    store::select_settings_page(store::SettingsPage::ExternalTools)
+                }));
+                tools.push(menu("settings_categories.external_tools", external));
                 tools.extend([
                     action_if(
                         busy.0.is_none(),

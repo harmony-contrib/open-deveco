@@ -9,6 +9,7 @@ use crate::{
 };
 use nsh_base::theme;
 use nsh_core::{LineHeight, prelude::*};
+use open_deveco_core::model::TabsLayout;
 
 #[derive(Clone, Copy)]
 struct Tab {
@@ -53,7 +54,7 @@ fn accepts(value: &DragValue) -> bool {
     value.downcast_ref::<Tab>().is_some()
 }
 
-fn tab_item(tab: Tab) -> impl IntoElement {
+fn tab_item(tab: Tab, max_title: Memo<f32>) -> impl IntoElement {
     let Tab { index, split } = tab;
     let prefix = if split { "split-" } else { "" };
     let active = computed(move || {
@@ -71,8 +72,14 @@ fn tab_item(tab: Tab) -> impl IntoElement {
     let dot = move || dirty.get() && !hovered.get();
     let title = computed(move || store::tab_title(index));
     let language = computed(move || store::tab_language(index));
-    let file_icon =
-        dynamic(move || plugins::file_icon(move || store::tab_label(index), language.get(), None));
+    let file_icon = when(
+        || store::editor_pref(|p| p.editor_options.editor_tabs.icons),
+        move || {
+            dynamic(move || {
+                plugins::file_icon(move || store::tab_label(index), language.get(), None)
+            })
+        },
+    );
     let item = view()
         .element_ref(&anchor)
         .on_mouse_enter(move |_: &nsh_core::MouseEvent| hovered.set(true))
@@ -122,7 +129,13 @@ fn tab_item(tab: Tab) -> impl IntoElement {
                     selected: active.get(),
                     ..Default::default()
                 })
-                .tooltip(hint_tooltip(move || store::tab_path(index)))
+                .tooltip(hint_tooltip(move || {
+                    if store::editor_pref(|p| p.editor_options.editor_tabs.full_path) {
+                        store::tab_path(index)
+                    } else {
+                        title.get()
+                    }
+                }))
                 .on_press(move |e: &PressEvent| {
                     if e.clicks == 2 {
                         store::keep_tab(split, index);
@@ -157,7 +170,7 @@ fn tab_item(tab: Tab) -> impl IntoElement {
                 .child(
                     text(move || title.get())
                         .style_when(move || store::preview_tab(split, index), |s| s.italic())
-                        .max_w(px(280.))
+                        .max_w(move || px(max_title.get()))
                         .truncate()
                         .text_size(px(13.5))
                         .line_height(LineHeight::Normal)
@@ -275,30 +288,67 @@ fn split_button(icon: Lucide, key: &'static str, direction: SplitDirection) -> i
 
 pub(super) fn tab_bar(split: bool) -> impl IntoElement {
     let tabs = computed(move || store::group_tabs(split));
-    let strip = scroll().horizontal().flex_1().min_w(px(0.)).child(
-        view()
+    let layout = computed(|| store::editor_pref(|p| p.editor_options.editor_tabs.layout));
+    let room = signal(0f32);
+    let height = signal(40f32);
+    let max_title = computed(move || {
+        let label = match layout.get() {
+            TabsLayout::Scroll => 280.,
+            TabsLayout::Squeeze => room.get() / tabs.with(Vec::len).max(1) as f32 - 82.,
+            TabsLayout::MultipleRows => room.get() - 82.,
+        };
+        label.clamp(24., 280.)
+    });
+    let strip = dynamic(move || {
+        let multiline = layout.get() == TabsLayout::MultipleRows;
+        let list = view()
             .role(AccessibilityRole::Tablist)
+            .when(multiline, |v| {
+                v.flex_wrap()
+                    .w_full()
+                    .on_layout(move |b: &Bounds<Points>| height.set(b.size.height.0))
+            })
             .flex_row()
             .items_center()
             .child(each(
                 move || tabs.get(),
                 |idx| *idx,
                 move |item, _| {
-                    tab_item(Tab {
-                        index: item.get_untracked(),
-                        split,
-                    })
+                    tab_item(
+                        Tab {
+                            index: item.get_untracked(),
+                            split,
+                        },
+                        max_title,
+                    )
                 },
             ))
-            .child(plugins::vcs::diff_tabs::strip(split)),
-    );
+            .child(plugins::vcs::diff_tabs::strip(split));
+        let strip = if multiline {
+            scroll()
+        } else {
+            scroll().horizontal()
+        };
+        strip
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .on_layout(move |b: &Bounds<Points>| room.set(b.size.width.0))
+            .child(list)
+    });
     view()
         .test_id(if split {
             "split-editor-tabs"
         } else {
             "editor-tabs"
         })
-        .h(px(40.))
+        .h(move || {
+            px(if layout.get() == TabsLayout::MultipleRows {
+                height.get().clamp(40., 120.)
+            } else {
+                40.
+            })
+        })
         .w_full()
         .min_w(px(0.))
         .flex_shrink_0()

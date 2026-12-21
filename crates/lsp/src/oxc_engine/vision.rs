@@ -255,6 +255,28 @@ fn analyze<T>(
     Some(request(&info.semantic))
 }
 
+pub(crate) fn unresolved(
+    path: &Path,
+    language: LanguageId,
+    text: &str,
+    pos: TextPosition,
+) -> Option<String> {
+    let offset = Lines::new(text).byte(pos)?;
+    analyze(path, language, text, |sem| {
+        occurrences(sem, text)
+            .into_iter()
+            .find_map(|hit| match hit.name {
+                Symbol::Unresolved(name)
+                    if hit.role == HighlightKind::Read && hit.span.end == offset =>
+                {
+                    Some(name.to_owned())
+                }
+                _ => None,
+            })
+    })
+    .flatten()
+}
+
 pub(crate) fn highlights(
     path: &Path,
     language: LanguageId,

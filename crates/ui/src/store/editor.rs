@@ -392,6 +392,7 @@ pub(super) fn select(index: usize, record: bool) {
             if analysis::is_package(&entry.full_path) {
                 s.join_group(index, s.groups.split_focused);
                 s.active_file_index = Some(index);
+                enforce_tab_limit(s, s.groups.split_focused);
                 s.outline.clear();
                 s.folding_ranges.clear();
                 s.pending_jump = None;
@@ -449,6 +450,7 @@ pub(super) fn select(index: usize, record: bool) {
             s.editor_cursor_col = 1;
         }
         s.active_file_index = Some(index);
+        enforce_tab_limit(s, s.groups.split_focused);
         super::project::reveal_active_ancestors(s);
         if !media {
             let _ = services
@@ -465,6 +467,56 @@ pub(super) fn select(index: usize, record: bool) {
     });
 }
 
+// The cap is per physical group. Pinned and unsaved documents never become
+// implicit close decisions; an all-protected group may exceed the cap.
+fn enforce_tab_limit(s: &mut IdeState, split: bool) {
+    use open_deveco_core::model::TabPolicy;
+    let policy = s.preferences.editor_options.editor_tabs;
+    let limit = usize::from(policy.limit.clamp(1, 1000));
+    if s.open_tabs.len() <= limit {
+        return;
+    }
+    let tabs = s.group_tabs(split);
+    if tabs.len() <= limit {
+        return;
+    }
+    let needed = tabs.len() - limit;
+    let mut candidates = if policy.policy == TabPolicy::Unused {
+        super::navigation::ordered_tabs(s)
+            .into_iter()
+            .rev()
+            .filter(|idx| tabs.contains(idx))
+            .collect::<Vec<_>>()
+    } else {
+        s.open_tabs
+            .iter()
+            .copied()
+            .filter(|idx| tabs.contains(idx))
+            .collect()
+    };
+    candidates.retain(|&i| {
+        s.pane_index(split) != Some(i) && s.files.get(i).is_some_and(|f| !f.dirty && !f.pinned)
+    });
+    candidates.sort_by_key(|&i| s.groups.preview[split as usize] != Some(i));
+    for index in candidates.into_iter().take(needed) {
+        remove_tab(s, index, split, true);
+    }
+}
+#[cfg(test)]
+pub(crate) fn seed_smart_keys(settings: open_deveco_core::model::SmartKeys) {
+    state().update(|s| s.preferences.editor_options.smart_keys = settings);
+}
+
+pub(crate) fn apply_editor_tabs() {
+    state().update(|s| {
+        if !s.preferences.editor_options.editor_tabs.preview {
+            s.groups.preview = [None, None];
+        }
+        enforce_tab_limit(s, false);
+        enforce_tab_limit(s, true);
+    });
+}
+
 fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous: Option<usize>) {
     let tabs = s.group_tabs(s.groups.split_focused);
     if tabs.is_empty() {
@@ -477,7 +529,17 @@ fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous:
             .or_else(|| s.open_tabs.first().copied());
         s.unsplit();
     } else if !s.active_file_index.is_some_and(|i| tabs.contains(&i)) {
-        s.active_file_index = Some(tabs[preferred_pos.unwrap_or(0).min(tabs.len() - 1)]);
+        use open_deveco_core::model::AfterClose;
+        let position = preferred_pos.unwrap_or(0);
+        let next = match s.preferences.editor_options.editor_tabs.after_close {
+            AfterClose::Left => position.saturating_sub(1),
+            AfterClose::Right => position,
+            AfterClose::Recent => super::navigation::ordered_tabs(s)
+                .into_iter()
+                .find_map(|idx| tabs.iter().position(|&i| i == idx))
+                .unwrap_or(position),
+        };
+        s.active_file_index = Some(tabs[next.min(tabs.len() - 1)]);
     }
     if previous != s.active_file_index {
         super::project::reveal_active_ancestors(s);
@@ -987,6 +1049,7 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
         s.join_group(index, true);
         s.split_mode = Some(dir);
         s.set_companion(Some(index));
+        enforce_tab_limit(s, true);
         let dir_key = match dir {
             SplitDirection::Right => "status.split_right_done",
             SplitDirection::Down => "status.split_down_done",
@@ -1022,6 +1085,7 @@ pub fn close_split() {
     state().update(|s| {
         s.change_group(false);
         s.unsplit();
+        enforce_tab_limit(s, false);
         s.status_message = StatusText::Key("status.split_closed");
     });
 }
@@ -1813,6 +1877,47 @@ mod tab_tests {
         assert_eq!(s.active_file_index, Some(0));
         assert_eq!((s.cursor_line, s.cursor_column), (4, 14));
         assert_eq!((s.editor_cursor_line, s.editor_cursor_col), (5, 15));
+    }
+
+    #[test]
+    fn tab_policy_protects_dirty_and_pinned_files_and_uses_per_group_recency() {
+        use open_deveco_core::model::{AfterClose, TabPolicy};
+        let mut s = IdeState::default();
+        for (i, name) in ["z.ts", "b.ts", "d.ts", "a.ts", "c.ts"]
+            .into_iter()
+            .enumerate()
+        {
+            s.open_tabs.push(i);
+            s.files.push(FileEntry {
+                full_path: PathBuf::from(name),
+                path: name.into(),
+                display_name: name.into(),
+                language: LanguageId::TypeScript,
+                content: None,
+                dirty: i == 1,
+                pinned: i == 0,
+            });
+        }
+        s.active_file_index = Some(4);
+        s.split_file_index = Some(3);
+        s.groups.secondary = vec![2, 3];
+        s.navigation.visit_tab(&s.files[3].full_path);
+        s.navigation.visit_tab(&s.files[2].full_path);
+        s.preferences.editor_options.editor_tabs.limit = 4;
+        s.preferences.editor_options.editor_tabs.policy = TabPolicy::Unused;
+        enforce_tab_limit(&mut s, false);
+        assert_eq!(s.group_tabs(false), vec![0, 1, 2, 4]);
+        assert_eq!(s.group_tabs(true), vec![2, 3]);
+        s.preferences.editor_options.editor_tabs.limit = 1;
+        enforce_tab_limit(&mut s, true);
+        assert_eq!(s.group_tabs(true), vec![3]);
+        assert_eq!(s.group_tabs(false), vec![0, 1, 2, 4]);
+        s.preferences.editor_options.editor_tabs.after_close = AfterClose::Recent;
+        remove_tab(&mut s, 4, false, false);
+        reconcile_open_tabs(&mut s, Some(0), Some(4));
+        assert_eq!(s.active_file_index, Some(2));
+        enforce_tab_limit(&mut s, false);
+        assert_eq!(s.group_tabs(false), vec![0, 1, 2]);
     }
 
     #[test]

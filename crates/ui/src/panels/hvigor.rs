@@ -510,12 +510,17 @@ pub(crate) fn panel() -> View {
                     .disabled(store::build_busy)
                     .test_id("hvigor.daemon-stop"),
                 )
-                .child(icon_button(
-                    Lucide::Settings,
-                    tr("hvigor.settings"),
-                    || false,
-                    store::open_toolchain_settings,
-                )),
+                .child(
+                    crate::controls::icon_menu(Lucide::Settings, "hvigor.settings", 15.)
+                        .child(crate::controls::menu_action(
+                            tr("developer.sync_settings"),
+                            || store::select_settings_page(store::SettingsPage::AutoSync),
+                        ))
+                        .child(crate::controls::menu_action(
+                            tr("developer.hvigor_settings"),
+                            || store::select_settings_page(store::SettingsPage::Hvigor),
+                        )),
+                ),
         )
         .child(when(
             move || command.get(),

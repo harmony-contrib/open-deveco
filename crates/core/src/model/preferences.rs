@@ -1,5 +1,7 @@
 //! Persistent IDE preferences and editable, revision-checked project metadata.
+mod editor;
 use super::{ModuleTargetInfo, ProductInfo};
+pub use editor::*;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -66,6 +68,11 @@ impl Default for InterfacePreferences {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IdePreferences {
+    pub editor_options: EditorOptions,
+    /// Local project bindings must never be serialized into portable IDE settings.
+    pub inspection_profiles: BTreeMap<PathBuf, InspectionProfiles>,
+    pub customization: super::CustomizationPreferences,
+    pub developer_tools: super::DeveloperToolPreferences,
     pub interface: InterfacePreferences,
     pub breadcrumbs: BreadcrumbPosition,
     pub breadcrumb_members: bool,
@@ -99,6 +106,10 @@ pub struct IdePreferences {
 impl Default for IdePreferences {
     fn default() -> Self {
         Self {
+            editor_options: Default::default(),
+            inspection_profiles: BTreeMap::new(),
+            customization: Default::default(),
+            developer_tools: Default::default(),
             interface: InterfacePreferences::default(),
             breadcrumbs: BreadcrumbPosition::Top,
             breadcrumb_members: true,

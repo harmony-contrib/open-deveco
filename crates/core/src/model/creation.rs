@@ -116,3 +116,31 @@ pub struct ProjectSdkVersion {
     pub version: String,
     pub installed: bool,
 }
+
+impl ProjectSdkVersion {
+    pub fn valid_version(text: &str) -> bool {
+        text.len() <= 32
+            && text
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    /// Parse a numeric API, a release such as 6.1.1(24), or a unified 26+ version.
+    pub fn parse_api(text: &str) -> Option<u32> {
+        let n = if let Some((release, suffix)) = text.split_once('(') {
+            if !Self::valid_version(release) {
+                return None;
+            }
+            suffix.strip_suffix(')')?
+        } else if text.contains('.') && Self::valid_version(text) {
+            let major = text.split('.').next()?.parse::<u32>().ok()?;
+            return (26..1000).contains(&major).then_some(major);
+        } else {
+            text
+        };
+        if n.len() > 3 || !n.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        n.parse().ok()
+    }
+}

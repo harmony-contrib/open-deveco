@@ -46,6 +46,8 @@ mod health;
 #[cfg(feature = "ide")]
 pub mod model;
 #[cfg(feature = "ide")]
+pub use model::{CustomizationPreferences, DeveloperToolPreferences, EditorOptions};
+#[cfg(feature = "ide")]
 pub mod transfer;
 #[cfg(feature = "ide")]
 pub use model::{

@@ -152,6 +152,7 @@ pub(crate) fn apply_plugin_theme(catalog: &Catalog) {
         };
         (appearance, palette::compose(prefs, custom, plugin))
     });
+    crate::highlighter::apply_editor_tints(&mut palette);
     super::display::apply_palette(&mut palette);
     set_tokens(palette);
     nsh_core::element::set_color_scheme(appearance);

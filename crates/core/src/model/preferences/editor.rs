@@ -1,0 +1,235 @@
+//! Editor behavior. A missing language profile inherits the existing formatter
+//! and general editor defaults, including the user's previous indentation.
+use super::*;
+use crate::LanguageId;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorOptions {
+    pub general: GeneralOptions,
+    pub auto_import: AutoImportOptions,
+    pub folding: FoldingOptions,
+    pub smart_keys: SmartKeys,
+    pub editor_tabs: EditorTabs,
+    pub code_style: CodeStyles,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralOptions {
+    pub line_numbers: bool,
+    pub active_line: bool,
+    pub indent_guides: bool,
+    pub whitespaces: bool,
+}
+
+impl Default for GeneralOptions {
+    fn default() -> Self {
+        Self {
+            line_numbers: true,
+            active_line: true,
+            indent_guides: true,
+            whitespaces: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoImportOptions {
+    pub arkts: bool,
+    pub typescript: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FoldingOptions {
+    pub enabled: bool,
+    pub file_header: bool,
+    pub imports: bool,
+    pub comments: bool,
+    pub methods: bool,
+    pub regions: bool,
+}
+
+impl Default for FoldingOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            file_header: false,
+            imports: false,
+            comments: false,
+            methods: false,
+            regions: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SmartKeys {
+    pub paired_brackets: bool,
+    pub paired_quotes: bool,
+    pub surround_selection: bool,
+    pub tab_out: bool,
+    pub smart_indent: bool,
+    pub close_comment: bool,
+    pub documentation_stub: bool,
+}
+
+impl Default for SmartKeys {
+    fn default() -> Self {
+        Self {
+            paired_brackets: true,
+            paired_quotes: true,
+            surround_selection: true,
+            tab_out: false,
+            smart_indent: true,
+            close_comment: false,
+            documentation_stub: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TabsLayout {
+    #[default]
+    Scroll,
+    Squeeze,
+    MultipleRows,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TabPolicy {
+    #[default]
+    Unchanged,
+    Unused,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AfterClose {
+    Left,
+    #[default]
+    Right,
+    Recent,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorTabs {
+    pub limit: u16,
+    pub policy: TabPolicy,
+    pub after_close: AfterClose,
+    pub layout: TabsLayout,
+    pub icons: bool,
+    pub extensions: bool,
+    pub parent_on_duplicate: bool,
+    pub full_path: bool,
+    pub alphabetical: bool,
+    pub preview: bool,
+}
+impl Default for EditorTabs {
+    fn default() -> Self {
+        Self {
+            limit: 30,
+            policy: TabPolicy::Unchanged,
+            after_close: AfterClose::Right,
+            layout: TabsLayout::Scroll,
+            icons: true,
+            extensions: true,
+            parent_on_duplicate: true,
+            full_path: true,
+            alphabetical: false,
+            preview: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrailingComma {
+    #[default]
+    Keep,
+    Remove,
+    Multiline,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LanguageStyle {
+    pub tab_width: u8,
+    pub spaces: bool,
+    pub single_quotes: bool,
+    pub semicolons: bool,
+    pub trailing_comma: TrailingComma,
+    pub bracket_spacing: bool,
+    pub brace_next_line: bool,
+    pub line_width: u16,
+}
+impl Default for LanguageStyle {
+    fn default() -> Self {
+        Self {
+            tab_width: 2,
+            spaces: true,
+            single_quotes: true,
+            semicolons: true,
+            trailing_comma: TrailingComma::Keep,
+            bracket_spacing: true,
+            brace_next_line: false,
+            line_width: 100,
+        }
+    }
+}
+impl LanguageStyle {
+    pub fn valid(self) -> bool {
+        (1..=16).contains(&self.tab_width) && (40..=320).contains(&self.line_width)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodeStyles {
+    pub arkts: Option<LanguageStyle>,
+    pub typescript: Option<LanguageStyle>,
+    pub json5: Option<LanguageStyle>,
+    pub cpp: Option<LanguageStyle>,
+}
+impl CodeStyles {
+    pub fn get(self, language: LanguageId) -> Option<LanguageStyle> {
+        match language {
+            LanguageId::ArkTs => self.arkts,
+            LanguageId::TypeScript => self.typescript,
+            LanguageId::Json5 => self.json5,
+            LanguageId::Cpp => self.cpp,
+            _ => None,
+        }
+        .filter(|s| s.valid())
+    }
+}
+impl EditorOptions {
+    pub fn valid(&self) -> bool {
+        let s = self.code_style;
+        (1..=1000).contains(&self.editor_tabs.limit)
+            && [s.arkts, s.typescript, s.json5, s.cpp]
+                .into_iter()
+                .flatten()
+                .all(LanguageStyle::valid)
+    }
+}
+
+/// The active profile is the workspace's normal code-linter.json5 policy.
+/// Only inactive profiles need snapshots. Keeping overrides keyed by rule ID
+/// lets new rules retain the engine default after an upgrade.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InspectionProfile {
+    #[default]
+    Project,
+    Default,
+    Named(String),
+}
+
+pub type InspectionOverrides = BTreeMap<String, (bool, crate::DiagnosticSeverity)>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InspectionProfiles {
+    pub active: InspectionProfile,
+    pub project: InspectionOverrides,
+    pub default_rules: InspectionOverrides,
+    pub named: BTreeMap<String, InspectionOverrides>,
+}

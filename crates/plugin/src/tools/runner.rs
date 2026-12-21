@@ -1,6 +1,6 @@
 //! Stdio is consumed off the supervisor thread so silent servers and full pipes
 //! cannot prevent cancellation. Only the direct child is owned by this runner.
-use super::{MCP, Output, Profile};
+use super::{MCP, Profile, TaskOutput};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -34,12 +34,17 @@ fn capture(stream: impl Read) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
+pub(super) enum Completion {
+    Mcp(String),
+    Process(TaskOutput),
+}
+
 pub(super) fn run(
     profile: &Profile,
     operation: &crate::api::TestRequest,
     limit: Duration,
     cancelled: impl Fn() -> bool,
-) -> Result<Output, String> {
+) -> Result<Completion, String> {
     if cancelled() {
         return Err("Tool request expired".into());
     }
@@ -90,19 +95,17 @@ pub(super) fn run(
             return Err("Tool timed out".into());
         }
         if mcp && let Some(result) = out.take() {
-            return Ok(Output::Text(result));
+            return Ok(Completion::Mcp(result));
         }
         if out.is_some()
             && err.is_some()
             && let Some(status) = child.0.try_wait().map_err(|e| e.to_string())?
         {
-            return profile.format.decode(
-                &profile.point,
-                &profile.workspace,
-                out.take().unwrap(),
-                err.take().unwrap(),
+            return Ok(Completion::Process(TaskOutput {
+                stdout: out.take().unwrap(),
+                stderr: err.take().unwrap(),
                 status,
-            );
+            }));
         }
         match rx.recv_timeout(Duration::from_millis(30)) {
             Ok((true, result)) => err = Some(result?),

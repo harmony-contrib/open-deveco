@@ -38,6 +38,7 @@ pub fn welcome_screen() -> impl IntoElement {
                 .otherwise(|| welcome_sidebar(false)),
         )
         .child(welcome_content())
+        .child(crate::maintenance::settings_transfer())
 }
 
 fn welcome_sidebar(compact: bool) -> impl IntoElement {
@@ -201,6 +202,24 @@ fn sidebar_footer(compact: bool) -> impl IntoElement {
                     tr("menu.settings"),
                     None,
                     store::open_preferences,
+                ))
+                .child(icon_menu_action(
+                    Some(Lucide::FolderOpen),
+                    tr("ide_maintenance.import"),
+                    None,
+                    crate::maintenance::import_settings,
+                ))
+                .child(icon_menu_action(
+                    Some(Lucide::Save),
+                    tr("ide_maintenance.export"),
+                    None,
+                    crate::maintenance::export_settings,
+                ))
+                .child(icon_menu_action(
+                    Some(Lucide::RotateCcw),
+                    tr("ide_maintenance.restore"),
+                    None,
+                    crate::maintenance::restore_settings,
                 ))
                 .child(icon_menu_action(
                     Some(Lucide::CloudDownload),
@@ -567,6 +586,69 @@ fn projects_body() -> impl IntoElement {
         )
 }
 
+fn api_status(summary: &store::RecentSummary) -> String {
+    summary
+        .apis
+        .iter()
+        .map(|(api, installed)| {
+            let label = match installed {
+                Some(open_deveco_core::HealthStatus::Passed) => "developer.sdk_available",
+                Some(open_deveco_core::HealthStatus::Missing) => "developer.sdk_absent",
+                Some(open_deveco_core::HealthStatus::Incomplete) => "health.incomplete",
+                _ => "developer.sdk_unknown",
+            };
+            format!("API {api} · {}", tr(label)())
+        })
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+fn recent_badges(path: SharedString) -> impl IntoElement {
+    dynamic(move || {
+        let summary = store::recent_summary(path.as_str())?;
+        let mut badges = Vec::new();
+        if let Some(model) = summary.model {
+            badges.push(match model {
+                open_deveco_core::ProjectModel::Stage => "Stage".to_owned(),
+                open_deveco_core::ProjectModel::Fa => "FA".to_owned(),
+            });
+        }
+        if !summary.apis.is_empty() {
+            badges.push(api_status(&summary));
+        }
+        let missing = summary.missing();
+        if let Some(branch) = summary.branch.filter(|s| !s.is_empty()) {
+            badges.push(branch);
+        }
+        if badges.is_empty() {
+            return None;
+        }
+        let detail: SharedString = badges.join("  ·  ").into();
+        Some(
+            view()
+                .max_w(relative(0.76))
+                .min_w(px(0.))
+                .tooltip(hint_tooltip(detail.clone()))
+                .child(
+                    text(detail)
+                        .min_w(px(0.))
+                        .truncate()
+                        .rounded(px(4.))
+                        .px_1()
+                        .text_size(px(11.))
+                        .bg(|| theme().muted)
+                        .text_color(move || {
+                            if missing {
+                                theme().destructive
+                            } else {
+                                theme().muted_foreground
+                            }
+                        }),
+                ),
+        )
+    })
+}
+
 fn recent_project_row(
     name: impl IntoReactive<SharedString>,
     path: SharedString,
@@ -628,14 +710,26 @@ fn recent_project_row(
                         .items_start()
                         .gap_0p5()
                         .child(
-                            text(name)
+                            view()
+                                .flex_row()
                                 .w_full()
-                                .truncate()
-                                .text_size(px(14.5))
-                                .line_height(LineHeight::Points(px(20.0)))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || theme().foreground)
-                                .group_hover(|s| s.text_color(move || theme().accent_foreground)),
+                                .min_w(px(0.))
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    text(name)
+                                        .flex_1()
+                                        .min_w(px(64.))
+                                        .truncate()
+                                        .text_size(px(14.5))
+                                        .line_height(LineHeight::Points(px(20.0)))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().foreground)
+                                        .group_hover(|s| {
+                                            s.text_color(move || theme().accent_foreground)
+                                        }),
+                                )
+                                .child(recent_badges(path.clone())),
                         )
                         .child(
                             text(move || {

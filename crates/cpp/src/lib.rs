@@ -217,6 +217,26 @@ impl LanguageToolchainService for CppNdkManager {
         content: &str,
         settings: &ToolchainSettings,
     ) -> CoreResult<String> {
+        Self::format_cpp(path, content, settings, None)
+    }
+    fn format_file_with_style(
+        &self,
+        path: &Path,
+        content: &str,
+        settings: &ToolchainSettings,
+        style: open_deveco_core::model::LanguageStyle,
+    ) -> CoreResult<String> {
+        Self::format_cpp(path, content, settings, Some(style))
+    }
+}
+
+impl CppNdkManager {
+    fn format_cpp(
+        path: &Path,
+        content: &str,
+        settings: &ToolchainSettings,
+        style: Option<open_deveco_core::model::LanguageStyle>,
+    ) -> CoreResult<String> {
         let bin = Self::resolve_ndk_tool(
             Self::ndk_root(settings).as_deref(),
             &["llvm/bin"],
@@ -225,6 +245,20 @@ impl LanguageToolchainService for CppNdkManager {
         .ok_or(CoreError::MissingFormatter("clang-format"))?;
         let mut cmd = Command::new(bin);
         cmd.arg(format!("--assume-filename={}", path.display()));
+        if let Some(style) = style {
+            let width = style.tab_width.clamp(1, 16);
+            let tabs = if style.spaces {
+                "Never"
+            } else {
+                "ForIndentation"
+            };
+            let braces = if style.brace_next_line {
+                "Allman"
+            } else {
+                "Attach"
+            };
+            cmd.arg(format!("--style={{BasedOnStyle: LLVM, IndentWidth: {width}, TabWidth: {width}, UseTab: {tabs}, BreakBeforeBraces: {braces}, ColumnLimit: {}}}",style.line_width));
+        }
         tools::format(&mut cmd, content)
     }
 }

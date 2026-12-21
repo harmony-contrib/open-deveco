@@ -6,6 +6,8 @@ use open_deveco_core::*;
 use crate::services::app_services;
 
 use super::*;
+mod templates;
+pub(crate) use templates::{begin_template, template_extension, valid_extension};
 
 pub fn current_screen() -> AppScreen {
     state().with(|s| s.screen)
@@ -84,7 +86,61 @@ pub fn set_search_query(query: String) {
     state().update(|s| s.search_query = query);
 }
 
-/// A single worker per welcome list, independent of filtering and row lifetime.
+#[derive(Default, Clone)]
+struct Summaries(std::collections::HashMap<String, RecentSummary>);
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct RecentSummary {
+    pub model: Option<ProjectModel>,
+    pub branch: Option<String>,
+    pub apis: Vec<(u32, Option<HealthStatus>)>,
+}
+impl RecentSummary {
+    pub(crate) fn missing(&self) -> bool {
+        self.apis.iter().any(|(_, installed)| {
+            matches!(
+                installed,
+                Some(HealthStatus::Missing | HealthStatus::Incomplete)
+            )
+        })
+    }
+}
+
+pub(crate) fn recent_for_diagnosis() -> Vec<RecentProject> {
+    state().with(|s| s.recent_projects.clone())
+}
+
+pub(crate) fn recent_summary(path: &str) -> Option<RecentSummary> {
+    crate::projects::local::<Summaries>().with(|s| s.0.get(path).cloned())
+}
+
+fn required_apis(
+    products: &[ProductInfo],
+    installed: Option<&[(u32, HealthStatus)]>,
+) -> Vec<(u32, Option<HealthStatus>)> {
+    let mut apis: Vec<_> = products
+        .iter()
+        .filter_map(|product| {
+            let raw = product.compile_sdk_version.as_deref()?.trim();
+            let api = ProjectSdkVersion::parse_api(raw.strip_prefix("API ").unwrap_or(raw))?;
+            (api > 0).then(|| {
+                (
+                    api,
+                    installed.map(|list| {
+                        list.iter()
+                            .find(|(n, _)| *n == api)
+                            .map_or(HealthStatus::Missing, |(_, s)| *s)
+                    }),
+                )
+            })
+        })
+        .collect();
+    apis.sort_unstable_by_key(|(api, _)| *api);
+    apis.dedup();
+    apis
+}
+
+/// Read project metadata once per list or diagnosis, independent of search and row lifetime.
 pub(crate) fn recent_templates() -> Signal<std::collections::HashMap<String, ProjectTemplateKind>> {
     let hints = signal(std::collections::HashMap::new());
     let paths = state().with_untracked(|s| {
@@ -95,33 +151,75 @@ pub(crate) fn recent_templates() -> Signal<std::collections::HashMap<String, Pro
     });
     if !paths.is_empty() {
         let project = app_services().project;
+        let sdk = super::sdk::sdk_root_ready().then(super::sdk::sdk_root);
+        let summaries = crate::projects::local::<Summaries>();
+        let missing = crate::projects::local::<Missing>();
         spawn(async move {
             match blocking(move || {
-                let missing = paths
-                    .iter()
-                    .filter(|p| !project.project_directory_exists(Path::new(p)))
-                    .map(PathBuf::from)
-                    .collect();
-                let icons = paths
-                    .into_iter()
-                    .filter_map(|path| {
-                        let hint = project.project_template_hint(Path::new(&path))?;
-                        Some((path, hint))
-                    })
-                    .collect();
-                (icons, missing)
+                let installed = sdk.map(|dir| project.project_sdk_health(&dir));
+                let mut icons = std::collections::HashMap::new();
+                let mut reports = Summaries::default();
+                let mut absent = std::collections::HashSet::new();
+                for path in paths {
+                    let root = Path::new(&path);
+                    if !project.project_directory_exists(root) {
+                        absent.insert(root.to_owned());
+                        continue;
+                    }
+                    if let Some(hint) = project.project_template_hint(root) {
+                        icons.insert(path.clone(), hint);
+                    }
+                    let Ok(info) = project.detect_project(root) else {
+                        continue;
+                    };
+                    let summary = RecentSummary {
+                        model: project.project_model(&info),
+                        branch: project.git_branch(root).unwrap_or_else(|err| {
+                            log::debug!("No branch available for recent project: {err}");
+                            None
+                        }),
+                        apis: required_apis(&info.products, installed.as_deref()),
+                    };
+                    reports.0.insert(path, summary);
+                }
+                (icons, absent, reports)
             })
             .await
             {
-                Ok((result, missing)) => {
+                Ok((result, absent, reports)) => {
                     hints.set(result);
-                    crate::projects::local::<Missing>().set(Missing(missing));
+                    missing.set(Missing(absent));
+                    summaries.set(reports);
                 }
-                Err(err) => log::warn!("Failed to load recent project icons: {err}"),
+                Err(err) => log::warn!("Failed to load recent project details: {err}"),
             }
         });
     }
     hints
+}
+
+#[test]
+fn recent_api_matrix_does_not_infer_sdk_from_os_or_minimum_version() {
+    let products = ["6.0.1(21)", "API 21", "7.0.0", "20", "26.0.0", ""].map(|v| ProductInfo {
+        compile_sdk_version: Some(v.into()),
+        compatible_sdk_version: Some("18".into()),
+        ..Default::default()
+    });
+    assert_eq!(
+        required_apis(
+            &products,
+            Some(&[(21, HealthStatus::Passed), (26, HealthStatus::Incomplete)])
+        ),
+        [
+            (20, Some(HealthStatus::Missing)),
+            (21, Some(HealthStatus::Passed)),
+            (26, Some(HealthStatus::Incomplete))
+        ]
+    );
+    assert_eq!(
+        required_apis(&products, None),
+        [(20, None), (21, None), (26, None)]
+    );
 }
 
 /// The project switcher and the system menu are independent of welcome search.
@@ -1048,6 +1146,26 @@ pub fn poll_workspace_fs_changes() {
     }
     if let Some(paths) = services.project.take_workspace_changes() {
         super::todo::refresh_files(&paths);
+        // Only explicitly enabled workspaces may run project tooling on save.
+        // Ignore generated files and lockfiles written by sync itself.
+        let sync = state().with_untracked(|s| {
+            let root = &s.project.root;
+            s.preferences.developer_tools.auto_sync.contains(root)
+                && paths.iter().any(|p| {
+                    let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                        return false;
+                    };
+                    matches!(
+                        name,
+                        "build-profile.json5" | "oh-package.json5" | "hvigorfile.ts"
+                    ) && p.parent().is_some_and(|dir| {
+                        dir == root || s.project.modules.iter().any(|m| m.root == dir)
+                    })
+                })
+        });
+        if sync && !build_busy() {
+            super::trigger_sync();
+        }
         super::migration::profile_changed();
         refresh_workspace_tree_inner(&format!("[watch] {}", nsh_core::t!("activity.tree_change")));
         state().with_untracked(|s| super::lsp::schedule_active_analysis(&services, s));
@@ -1419,6 +1537,7 @@ fn restore_active_tabs(
 }
 
 pub fn begin_new_entry(parent_rel: String, is_dir: bool) {
+    templates::clear();
     if tree_view::external(&parent_rel) {
         return;
     }
@@ -1485,6 +1604,7 @@ pub fn set_new_entry_draft(next: String) {
 }
 
 pub fn cancel_new_entry() {
+    templates::clear();
     state().update(|s| {
         s.creating_entry = false;
         s.new_entry_draft.clear();
@@ -1522,6 +1642,9 @@ pub fn commit_new_entry() {
         };
         target
     };
+    if !is_dir && templates::create(&root, &rel_path) {
+        return;
+    }
     if let Err(err) = services
         .project
         .create_project_entry(&root, &rel_path, is_dir)

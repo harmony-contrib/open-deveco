@@ -102,7 +102,7 @@ fn output_tab(page: Page, key: &'static str) -> impl IntoElement {
                 move || output::select(page),
                 move || {
                     output::summary(page).status != Status::Running
-                        && (page == Page::Sync || output::opened(Page::Sync))
+                        && (page != Page::Build || output::opened(Page::Sync))
                 },
                 move || output::close(page),
             )
@@ -124,6 +124,10 @@ fn header() -> View {
         )
         .child(output_tab(Page::Sync, "toolbar.sync"))
         .child(output_tab(Page::Build, "analysis.output"))
+        .child(output_tab(
+            Page::Tools,
+            "settings_categories.external_tools",
+        ))
         .child(when(analysis::opened, || {
             tab(
                 "analysis.build",
@@ -340,6 +344,9 @@ fn content(page: Page, tree: Signal<bool>, warnings: Signal<bool>, wrap: Signal<
         folded: signal(Default::default()),
         warnings,
     };
+    if page == Page::Tools {
+        return console::panel(m, wrap);
+    }
     let narrow = signal(false);
     view()
         .test_id("build-content")

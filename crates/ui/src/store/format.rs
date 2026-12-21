@@ -155,7 +155,14 @@ pub(crate) fn indent(split: bool) -> (u32, bool) {
         if let Some(explicit) = options(s, f).indent {
             return explicit;
         }
-        editorconfig_for(s, f).indentation(s.preferences.tab_width.into(), s.preferences.spaces)
+        let (width, spaces) = s
+            .preferences
+            .editor_options
+            .code_style
+            .get(f.language)
+            .map(|style| (u32::from(style.tab_width), style.spaces))
+            .unwrap_or((s.preferences.tab_width.into(), s.preferences.spaces));
+        editorconfig_for(s, f).indentation(width, spaces)
     })
 }
 pub(super) fn discard_encoding(formats: &mut Formats, path: &std::path::Path) {

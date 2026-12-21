@@ -35,6 +35,7 @@ pub struct CdpClient {
     pub(super) maps: Mutex<Maps>,
     breakpoint_lock: Mutex<()>,
     local_test: std::sync::atomic::AtomicBool,
+    skip_sdk_scripts: std::sync::atomic::AtomicBool,
     heap: Arc<Mutex<Option<CoreResult<String>>>>,
 }
 
@@ -170,6 +171,7 @@ impl CdpClient {
             maps: Mutex::default(),
             breakpoint_lock: Mutex::default(),
             local_test: Default::default(),
+            skip_sdk_scripts: Default::default(),
         });
 
         thread::spawn(move || {
@@ -371,7 +373,10 @@ impl CdpClient {
         root: Option<&Path>,
         product: Option<&str>,
         local_test: bool,
+        skip_sdk_scripts: bool,
     ) -> CoreResult<()> {
+        self.skip_sdk_scripts
+            .store(skip_sdk_scripts, Ordering::Release);
         self.local_test.store(local_test, Ordering::Release);
         *self.maps.lock().unwrap() = Maps::load_from(
             root,
@@ -406,6 +411,15 @@ impl CdpClient {
         self.state.lock().unwrap().target(id)?.drop_frame = result["protocols"]
             .as_array()
             .is_some_and(|p| p.iter().any(|v| v == "dropFrame"));
+        if self.skip_sdk_scripts.load(Ordering::Acquire)
+            && let Err(error) = self.send(
+                id,
+                "Debugger.setBlackboxPatterns",
+                json!({"patterns": ["/ets/(api|kits)/", "/oh_modules/"]}),
+            )
+        {
+            log::warn!("Skipping SDK sources is unavailable on this target: {error}");
+        }
         if !self.preview {
             self.send(id, "Runtime.enable", json!({}))?;
         }
@@ -422,7 +436,7 @@ impl CdpClient {
     }
 
     pub fn enable(&self) -> CoreResult<()> {
-        self.prepare(None, None, false)?;
+        self.prepare(None, None, false, false)?;
         self.run(1)
     }
 

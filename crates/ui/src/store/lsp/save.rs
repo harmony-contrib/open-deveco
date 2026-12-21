@@ -112,6 +112,7 @@ fn run(actions: SaveActions, save: bool) {
         text: text.clone(),
     };
     let options = actions.reformat.then(|| formatting_options(&path));
+    let style = formatting_style(&path);
     let services = app_services();
     let generation = services.plugins.catalog().generation;
     // Format requests normally discard replies when the active revision
@@ -146,11 +147,7 @@ fn run(actions: SaveActions, save: bool) {
                 },
                 |s| {
                     let options = options.as_ref().expect("reformat requested");
-                    if content == s {
-                        lsp.format_document_with_options(path, s, options)
-                    } else {
-                        lsp.format_snapshot_with_options(path, s, options)
-                    }
+                    lsp.format_with_style(path, s, options, style, content == s)
                 },
                 |s, formatted| {
                     let Some((root, rel)) = git else {

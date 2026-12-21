@@ -1,6 +1,8 @@
 //! Interactive marks share the editor's measured row geometry. The built-in
 //! line numbers, fold controls, Git and breakpoint strips stay clickable.
 mod chooser;
+mod rgb;
+pub(crate) use rgb::opaque_picker;
 mod git;
 
 use std::{
