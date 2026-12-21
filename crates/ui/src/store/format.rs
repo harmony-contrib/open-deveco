@@ -2,6 +2,7 @@
 //! representation in FileEntry so save, diffs and local history agree.
 use super::{FileEntry, IdeState, state};
 use nsh_core::prelude::*;
+use open_deveco_core::FileEncoding;
 use std::{collections::HashMap, path::PathBuf};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -32,6 +33,7 @@ impl Ending {
 pub(super) struct Options {
     ending: Option<Ending>,
     bom: Option<bool>,
+    encoding: Option<FileEncoding>,
     indent: Option<(u32, bool)>,
     locked: bool,
     pub(super) language: Option<open_deveco_core::LanguageId>,
@@ -124,13 +126,177 @@ pub(crate) fn ending() -> Ending {
 pub(crate) fn bom() -> bool {
     state().with(|s| {
         file(s, false).is_some_and(|f| {
-            options(s, f).bom.unwrap_or_else(|| {
-                f.content
-                    .as_deref()
-                    .is_some_and(|text| text.starts_with('\u{feff}'))
-            })
+            let opts = options(s, f);
+            opts.bom
+                .or_else(|| opts.encoding.map(|e| e == FileEncoding::Utf8Bom))
+                .unwrap_or_else(|| {
+                    f.content
+                        .as_deref()
+                        .is_some_and(|text| text.starts_with('\u{feff}'))
+                })
         })
     })
+}
+pub(crate) fn detect_encoding(bytes: &[u8]) -> FileEncoding {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return FileEncoding::Utf8Bom;
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return FileEncoding::Utf16Le;
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return FileEncoding::Utf16Be;
+    }
+    if std::str::from_utf8(bytes).is_ok() {
+        return FileEncoding::Utf8;
+    }
+    let (_, _, had_errors) = encoding_rs::GB18030.decode(bytes);
+    if !had_errors {
+        FileEncoding::Gb18030
+    } else {
+        FileEncoding::Iso88591
+    }
+}
+pub(crate) fn decode_bytes(bytes: &[u8], encoding: FileEncoding) -> String {
+    match encoding {
+        FileEncoding::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+        FileEncoding::Utf8Bom => {
+            let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+            format!("\u{feff}{}", String::from_utf8_lossy(body))
+        }
+        FileEncoding::Gbk => encoding_rs::GBK.decode(bytes).0.into_owned(),
+        FileEncoding::Gb18030 => encoding_rs::GB18030.decode(bytes).0.into_owned(),
+        FileEncoding::Utf16Le => {
+            let body = bytes.strip_prefix(&[0xFF, 0xFE]).unwrap_or(bytes);
+            encoding_rs::UTF_16LE
+                .decode_without_bom_handling(body)
+                .0
+                .into_owned()
+        }
+        FileEncoding::Utf16Be => {
+            let body = bytes.strip_prefix(&[0xFE, 0xFF]).unwrap_or(bytes);
+            encoding_rs::UTF_16BE
+                .decode_without_bom_handling(body)
+                .0
+                .into_owned()
+        }
+        FileEncoding::Iso88591 => bytes.iter().map(|&b| b as char).collect(),
+    }
+}
+pub(crate) fn encode_bytes(text: &str, encoding: FileEncoding) -> Vec<u8> {
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    match encoding {
+        FileEncoding::Utf8 => body.as_bytes().to_vec(),
+        FileEncoding::Utf8Bom => {
+            let mut out = Vec::with_capacity(body.len() + 3);
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            out.extend_from_slice(body.as_bytes());
+            out
+        }
+        FileEncoding::Gbk => encoding_rs::GBK.encode(body).0.into_owned(),
+        FileEncoding::Gb18030 => encoding_rs::GB18030.encode(body).0.into_owned(),
+        FileEncoding::Utf16Le => {
+            let mut out = vec![0xFF, 0xFE];
+            for unit in body.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            out
+        }
+        FileEncoding::Utf16Be => {
+            let mut out = vec![0xFE, 0xFF];
+            for unit in body.encode_utf16() {
+                out.extend_from_slice(&unit.to_be_bytes());
+            }
+            out
+        }
+        FileEncoding::Iso88591 => body
+            .chars()
+            .map(|c| if (c as u32) <= 0xFF { c as u8 } else { b'?' })
+            .collect(),
+    }
+}
+pub(crate) fn encoding() -> FileEncoding {
+    state().with(|s| {
+        file(s, false)
+            .map(|f| {
+                let opts = options(s, f);
+                opts.encoding.unwrap_or_else(|| {
+                    if opts.bom.unwrap_or_else(|| {
+                        f.content
+                            .as_deref()
+                            .is_some_and(|t| t.starts_with('\u{feff}'))
+                    }) {
+                        FileEncoding::Utf8Bom
+                    } else {
+                        FileEncoding::Utf8
+                    }
+                })
+            })
+            .unwrap_or(FileEncoding::Utf8)
+    })
+}
+pub(crate) fn encoding_for(s: &IdeState, path: &std::path::Path) -> FileEncoding {
+    s.formats
+        .get(path)
+        .and_then(|o| o.encoding)
+        .unwrap_or_else(|| {
+            if s.formats.get(path).and_then(|o| o.bom).unwrap_or(false) {
+                FileEncoding::Utf8Bom
+            } else {
+                FileEncoding::Utf8
+            }
+        })
+}
+pub(crate) fn reload_auto_encoding() {
+    let Some(path) = state().with_untracked(|s| file(s, false).map(|f| f.full_path.clone())) else {
+        return;
+    };
+    let Ok(bytes) = std::fs::read(&path) else {
+        return;
+    };
+    let detected = detect_encoding(&bytes);
+    reload_with_encoding(detected);
+}
+pub(crate) fn reload_with_encoding(target: FileEncoding) {
+    let Some(path) = state().with_untracked(|s| file(s, false).map(|f| f.full_path.clone())) else {
+        return;
+    };
+    let Ok(bytes) = std::fs::read(&path) else {
+        return;
+    };
+    let decoded = decode_bytes(&bytes, target);
+    state().update(|s| {
+        let opts = s.formats.entry(path.clone()).or_default();
+        opts.encoding = Some(target);
+        opts.bom = Some(target == FileEncoding::Utf8Bom);
+        if let Some(entry) = s.files.iter_mut().find(|f| f.full_path == path) {
+            entry.content = Some(decoded.into());
+            entry.dirty = false;
+        }
+        s.status_message = super::StatusText::DebugNotice(
+            format!("{} → {}", nsh_core::t!("navigation.reload"), target.label()).into(),
+        );
+    });
+}
+pub(crate) fn convert_to_encoding(target: FileEncoding) {
+    if locked(false) {
+        return;
+    }
+    edit(|o| {
+        o.encoding = Some(target);
+        o.bom = Some(target == FileEncoding::Utf8Bom);
+    });
+    super::update_active_content(super::active_content());
+    state().update(|s| {
+        s.status_message = super::StatusText::DebugNotice(
+            format!(
+                "{} → {}",
+                nsh_core::t!("navigation.convert"),
+                target.label()
+            )
+            .into(),
+        );
+    });
 }
 pub(crate) fn set_ending(value: Ending) {
     if locked(false) {
@@ -144,7 +310,14 @@ pub(crate) fn toggle_bom() {
         return;
     }
     let value = !bom();
-    edit(|o| o.bom = Some(value));
+    edit(|o| {
+        o.bom = Some(value);
+        if value {
+            o.encoding = Some(FileEncoding::Utf8Bom);
+        } else if o.encoding == Some(FileEncoding::Utf8Bom) {
+            o.encoding = Some(FileEncoding::Utf8);
+        }
+    });
     super::update_active_content(super::active_content());
 }
 pub(crate) fn indent(split: bool) -> (u32, bool) {
@@ -168,6 +341,7 @@ pub(crate) fn indent(split: bool) -> (u32, bool) {
 pub(super) fn discard_encoding(formats: &mut Formats, path: &std::path::Path) {
     if let Some(options) = formats.get_mut(path) {
         options.bom = None;
+        options.encoding = None;
         options.ending = None;
     }
 }
@@ -246,5 +420,31 @@ mod tests {
         assert_eq!(display("\u{feff}a\r\nb\r\n".into()).as_str(), "a\nb\n");
         assert_eq!(Ending::detect("a\r\nb"), Ending::Crlf);
         assert_eq!(Ending::detect("a\rb"), Ending::Cr);
+    }
+
+    #[test]
+    fn detects_decodes_and_encodes_multibyte_encodings() {
+        let sample = "你好 Open-DevEco";
+        for enc in FileEncoding::ALL {
+            let bytes = encode_bytes(sample, enc);
+            if matches!(
+                enc,
+                FileEncoding::Utf8
+                    | FileEncoding::Utf8Bom
+                    | FileEncoding::Utf16Le
+                    | FileEncoding::Utf16Be
+            ) {
+                assert_eq!(detect_encoding(&bytes), enc);
+            }
+            if enc != FileEncoding::Iso88591 {
+                let decoded = decode_bytes(&bytes, enc);
+                assert_eq!(decoded.strip_prefix('\u{feff}').unwrap_or(&decoded), sample);
+            }
+        }
+        let gbk = encode_bytes("中文注释", FileEncoding::Gbk);
+        assert_eq!(detect_encoding(&gbk), FileEncoding::Gb18030);
+        assert_eq!(decode_bytes(&gbk, FileEncoding::Gbk), "中文注释");
+        let latin1 = vec![b'h', b'i', 0xE9];
+        assert_eq!(decode_bytes(&latin1, FileEncoding::Iso88591), "hié");
     }
 }

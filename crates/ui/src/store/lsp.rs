@@ -2246,6 +2246,19 @@ pub fn apply_workspace_edit(
     Ok(applied)
 }
 
+pub fn restart_language_servers() {
+    let services = app_services();
+    let (root, toolchain) =
+        state().with_untracked(|s| (s.project.root.clone(), super::current_toolchain()));
+    if !root.as_os_str().is_empty() {
+        services.lsp.configure_workspace(&root, &toolchain);
+    }
+    state().update(|s| {
+        refresh_active_lsp_analysis(&services, s);
+        s.status_message = StatusText::Key("status_bar.lsp_restarted");
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

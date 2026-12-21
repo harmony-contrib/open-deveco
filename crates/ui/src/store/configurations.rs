@@ -524,6 +524,145 @@ pub(crate) fn select(i: usize) {
     });
 }
 
+pub(crate) fn grouped_rows() -> (
+    usize,
+    Vec<(usize, String, open_deveco_core::RunConfigurationKind)>,
+) {
+    state().with(|s| {
+        s.profile_editor
+            .as_ref()
+            .map(|e| {
+                (
+                    e.selected,
+                    e.rows
+                        .iter()
+                        .enumerate()
+                        .map(|(i, d)| (i, d.config.name.clone(), d.config.kind))
+                        .collect(),
+                )
+            })
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn add_kind(kind: open_deveco_core::RunConfigurationKind) {
+    edit(|e, p| {
+        let initial = defaults(p);
+        let mut row: Draft = initial.items[initial.active].clone().into();
+        row.config.kind = kind;
+        let base = match kind {
+            open_deveco_core::RunConfigurationKind::App => row.config.name.clone(),
+            open_deveco_core::RunConfigurationKind::OhosTest => "OHOS Test".into(),
+            open_deveco_core::RunConfigurationKind::LocalTest => "Local Test".into(),
+            open_deveco_core::RunConfigurationKind::Native => "Native".into(),
+            open_deveco_core::RunConfigurationKind::Compound => "Compound".into(),
+            open_deveco_core::RunConfigurationKind::Attach => "Attach".into(),
+            open_deveco_core::RunConfigurationKind::HvigorTask => {
+                row.config.hvigor_task = "assembleApp".into();
+                "Hvigor Task".into()
+            }
+        };
+        row.config.name = base.clone();
+        let mut n = 2;
+        while e.rows.iter().any(|d| d.config.name == row.config.name) {
+            row.config.name = format!("{base} ({n})");
+            n += 1;
+        }
+        e.selected = e.rows.len();
+        e.rows.push(row);
+    });
+}
+
+pub(crate) fn save_hvigor_task(task: &open_deveco_core::HvigorTask) {
+    let mut profiles = state().with_untracked(|s| s.profiles.clone());
+    let active_cfg = profiles.items[profiles.active].clone();
+    let label = match &task.module {
+        Some((m, _)) => format!("{m}:{}", task.name),
+        None => task.name.clone(),
+    };
+    let mut name = label.clone();
+    let mut n = 2;
+    while profiles.items.iter().any(|c| c.name == name) {
+        name = format!("{label} ({n})");
+        n += 1;
+    }
+    let mut cfg = RunConfiguration {
+        name,
+        kind: open_deveco_core::RunConfigurationKind::HvigorTask,
+        hvigor_task: label,
+        product_name: active_cfg.product_name,
+        build_mode: active_cfg.build_mode,
+        ..Default::default()
+    };
+    if let Some((module, target)) = &task.module {
+        cfg.module_name.clone_from(module);
+        cfg.target_name.clone_from(target);
+    }
+    profiles.active = profiles.items.len();
+    profiles.items.push(cfg);
+    persist(profiles);
+    state().update(|s| {
+        s.status_message = StatusText::Key("hvigor.saved_config");
+    });
+}
+
+pub(crate) fn add_before_launch(step: open_deveco_core::BeforeLaunchStep) {
+    let mut profiles = state().with_untracked(|s| s.profiles.clone());
+    let cfg = &mut profiles.items[profiles.active];
+    match &step {
+        open_deveco_core::BeforeLaunchStep::SyncProject => cfg.sync_before_build = true,
+        open_deveco_core::BeforeLaunchStep::CleanBuild => cfg.clean_before_build = true,
+        _ => {}
+    }
+    cfg.before_launch.push(step);
+    persist(profiles);
+    state().update(|s| {
+        s.status_message = StatusText::Key("hvigor.added_before_launch");
+    });
+}
+
+pub(crate) fn module_variants() -> Vec<(String, String, Vec<String>)> {
+    state().with(|s| {
+        let cur = active(s);
+        let product = &cur.product_name;
+        s.project
+            .modules
+            .iter()
+            .filter_map(|m| {
+                let targets = targets_for(m, product);
+                if targets.is_empty() {
+                    return None;
+                }
+                let selected = s
+                    .profiles
+                    .items
+                    .iter()
+                    .find(|c| c.module_name == m.name && c.product_name == *product)
+                    .map(|c| c.target_name.clone())
+                    .filter(|t| targets.contains(t))
+                    .unwrap_or_else(|| targets[0].clone());
+                Some((m.name.clone(), selected, targets))
+            })
+            .collect()
+    })
+}
+
+pub(crate) fn set_module_target(module: &str, target: &str) {
+    let mut profiles = state().with_untracked(|s| s.profiles.clone());
+    let product = profiles.items[profiles.active].product_name.clone();
+    let mut updated = false;
+    for cfg in &mut profiles.items {
+        if cfg.module_name == module && cfg.product_name == product {
+            cfg.target_name = target.into();
+            updated = true;
+        }
+    }
+    if !updated {
+        profiles.items[profiles.active].target_name = target.into();
+    }
+    persist(profiles);
+}
+
 pub(crate) fn add(copy: bool) {
     edit(|e, p| {
         let mut row = if copy {

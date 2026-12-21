@@ -225,7 +225,45 @@ pub(super) fn start_request(req: std::sync::Arc<BuildRequest>) {
 }
 
 pub fn trigger_run() {
-    super::debug::deploy(false);
+    let active = state().with_untracked(|s| configurations::active(s).clone());
+    match active.kind {
+        open_deveco_core::RunConfigurationKind::HvigorTask => {
+            let cmd = if active.hvigor_task.trim().is_empty() {
+                "assembleApp".to_owned()
+            } else {
+                active.hvigor_task
+            };
+            super::hvigor::command(&cmd);
+        }
+        open_deveco_core::RunConfigurationKind::OhosTest
+        | open_deveco_core::RunConfigurationKind::LocalTest => {
+            super::testing::run_all();
+        }
+        open_deveco_core::RunConfigurationKind::Attach => {
+            crate::windows::attach::open();
+        }
+        open_deveco_core::RunConfigurationKind::Compound => {
+            if let Some(first) = active.compound_targets.first().cloned() {
+                let mut found = false;
+                let mut idx = None;
+                state().with_untracked(|s| {
+                    idx = s.profiles.items.iter().position(|c| c.name == first);
+                });
+                if let Some(i) = idx {
+                    found = true;
+                    configurations::choose(i);
+                    super::debug::deploy(false);
+                }
+                if !found {
+                    super::debug::deploy(false);
+                }
+            } else {
+                super::debug::deploy(false);
+            }
+        }
+        open_deveco_core::RunConfigurationKind::App
+        | open_deveco_core::RunConfigurationKind::Native => super::debug::deploy(false),
+    }
 }
 
 /// 轮询后台构建流、HiLog 流、DAP 调试快照与异步任务完成状态（UI 线程定时调用）。
@@ -926,7 +964,7 @@ fn poll_reload() {
         .then_some(true)
     });
     match due {
-        Some(true) => apply(true),
+        Some(true) => apply(true, false),
         Some(false) => state().update(|s| {
             if let Some(d) = s.reload.as_mut() {
                 d.pending = None
@@ -954,10 +992,14 @@ pub(crate) fn can_reload() -> bool {
 }
 
 pub(crate) fn apply_changes() {
-    apply(false)
+    apply(false, false)
 }
 
-fn apply(automatic: bool) {
+pub(crate) fn apply_changes_and_restart() {
+    apply(false, true)
+}
+
+fn apply(automatic: bool, restart: bool) {
     if !can_reload() {
         return;
     }
@@ -975,6 +1017,14 @@ fn apply(automatic: bool) {
     let Some(deploy) = state().with_untracked(|s| s.reload.clone()) else {
         return;
     };
+    let ability = state().with_untracked(|s| {
+        let name = configurations::active(s).ability_name.clone();
+        if name.is_empty() {
+            "EntryAbility".into()
+        } else {
+            name
+        }
+    });
     let job = execution::Job::new(Activity::Build(BuildTask::HotReload));
     let cancel = job.token();
     let owner = job.token();
@@ -1054,6 +1104,20 @@ fn apply(automatic: bool) {
                             if let (Some(id), Some(map)) = (&deploy.session, patch.source_map) {
                                 services.dap.update_source_map(id, &map)?;
                             }
+                        }
+                        if restart {
+                            cancel.check()?;
+                            let _ = services
+                                .device
+                                .force_stop_bundle(&deploy.device_id, &deploy.bundle);
+                            services
+                                .device
+                                .launch_ability(&open_deveco_core::LaunchConfig {
+                                    device_id: deploy.device_id.clone(),
+                                    bundle_name: deploy.bundle.clone(),
+                                    ability_name: ability,
+                                    ..Default::default()
+                                })?;
                         }
                         Ok::<bool, CoreError>(applied)
                     })

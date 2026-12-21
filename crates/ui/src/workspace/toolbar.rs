@@ -103,7 +103,17 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                         .child(project_menu(room))
                         .child(when(
                             move || !compact.get(),
-                            move || crate::plugins::vcs::branch_menu(room),
+                            move || {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .child(crate::plugins::vcs::branch_menu(room))
+                                    .child(when(
+                                        || store::git_branch().is_some(),
+                                        vcs_quick_actions,
+                                    ))
+                            },
                         )),
                 )
                 .child(when(
@@ -288,8 +298,16 @@ fn compact_items() -> impl IntoElement {
         .child(
             command_menu_action(
                 Some(Lucide::RotateCw),
-                "debugger.apply",
+                "debugger.apply_code",
                 store::apply_changes,
+            )
+            .disabled(|| !store::can_reload()),
+        )
+        .child(
+            command_menu_action(
+                Some(Lucide::RefreshCw),
+                "debugger.apply_restart",
+                store::apply_changes_and_restart,
             )
             .disabled(|| !store::can_reload()),
         )
@@ -346,16 +364,88 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
             "toolbar.profile",
             store::trigger_profiler,
         ))
-        .child(
-            toolbar_action(Lucide::RotateCw, "debugger.apply", store::apply_changes)
-                .disabled(|| !store::can_reload()),
-        )
+        .child(apply_menu())
         .child(variant_menu())
         .child(toolbar_action(
             Lucide::ShieldCheck,
             "toolbar.lint",
             store::trigger_lint,
         ))
+}
+
+fn vcs_quick_actions() -> impl IntoElement {
+    view()
+        .test_id("toolbar.vcs-actions")
+        .flex_row()
+        .items_center()
+        .gap_0p5()
+        .child(
+            toolbar_action(
+                Lucide::ArrowDownToLine,
+                "toolbar.vcs_update",
+                crate::plugins::vcs::workflows::pull,
+            )
+            .disabled(crate::plugins::vcs::writing),
+        )
+        .child(toolbar_action(
+            Lucide::GitCommitHorizontal,
+            "toolbar.vcs_commit",
+            crate::plugins::vcs::open,
+        ))
+        .child(
+            toolbar_action(
+                Lucide::ArrowUpFromLine,
+                "toolbar.vcs_push",
+                crate::plugins::vcs::workflows::push,
+            )
+            .disabled(crate::plugins::vcs::writing),
+        )
+}
+
+fn apply_menu() -> impl IntoElement {
+    popup_menu()
+        .trigger(
+            view()
+                .test_id("toolbar.apply-menu")
+                .accessible(true)
+                .focusable(true)
+                .disabled(|| !store::can_reload())
+                .disabled_style(|s| s.opacity(0.45))
+                .cursor_pointer()
+                .h(px(28.))
+                .px_1p5()
+                .gap_0p5()
+                .flex_row()
+                .items_center()
+                .rounded(|| theme().radius)
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .tooltip(hint_tooltip(tr("debugger.apply")))
+                .child(lucide_icon(Lucide::RotateCw, 15.5, || {
+                    color(theme().sidebar_foreground)
+                }))
+                .child(lucide_icon(Lucide::ChevronDown, 10., || {
+                    color(theme().muted_foreground)
+                })),
+        )
+        .child(
+            command_menu_action(
+                Some(Lucide::RotateCw),
+                "debugger.apply_code",
+                store::apply_changes,
+            )
+            .test_id("toolbar.apply-code")
+            .disabled(|| !store::can_reload()),
+        )
+        .child(
+            command_menu_action(
+                Some(Lucide::RefreshCw),
+                "debugger.apply_restart",
+                store::apply_changes_and_restart,
+            )
+            .test_id("toolbar.apply-restart")
+            .disabled(|| !store::can_reload()),
+        )
 }
 
 fn run_stop_visible() -> bool {

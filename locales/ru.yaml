@@ -163,6 +163,14 @@ menu:
   log_level: "Уровень логов"
   help: "Справка"
 
+  reload_all: "Перезагрузить всё с диска"
+  manage_settings: "Управление настройками IDE"
+  invalidate_caches: "Очистить кэш / Перезапуск…"
+  column_selection: "Режим блочного выделения"
+  bookmarks: "Закладки"
+  last_edit: "Последнее место правки"
+  file_structure: "Структура файла"
+  analyze_stack_trace: "Анализ трассировки стека…"
 toolbar:
   overflow: "Другие действия панели инструментов"
   sync: "Синхронизировать"
@@ -174,6 +182,9 @@ toolbar:
   profile: "Профилирование"
   lint: "Проверить код"
 
+  vcs_update: "Обновить проект"
+  vcs_commit: "Зафиксировать изменения"
+  vcs_push: "Отправить"
 stripe:
   more_tools: "Другие окна инструментов"
   left_tools: "Левая панель"
@@ -238,6 +249,11 @@ hvigor:
   device_consent: "При запросе профиля в AGC отправляются UDID выбранного устройства и открытый запрос CSR."
   changed: "Выбранная цель изменена. Повторите попытку."
 
+  save_as_config: "Сохранить как конфигурацию"
+  saved_config: "Сохранено как конфигурация"
+  add_before_launch: "Добавить перед запуском"
+  added_before_launch: "Добавлено перед запуском"
+  build_variants: "Варианты сборки"
 run_config:
   invalid_port: "Укажите номер порта от 1 до 65535."
   asan_help: "Поиск выходов за границы памяти и обращений после освобождения в нативном коде."
@@ -349,6 +365,27 @@ run_config:
   hot_start: "Следить за кодом"
   hot_tip: "Отслеживать изменения HAP или HSP в режиме отладки. Остановить можно на панели сборки."
 
+  type: "Тип"
+  kind_app: "Приложение HarmonyOS"
+  kind_ohos_test: "OHOS тест (Hypium)"
+  kind_local_test: "Локальный тест"
+  kind_native: "C/C++ Native"
+  kind_compound: "Составная"
+  kind_attach: "Подключение к процессу"
+  kind_hvigor: "Задача Hvigor"
+  hvigor_task: "Задача Hvigor"
+  test_filter: "Фильтр тестов"
+  attach_process: "Процесс"
+  compound_targets: "Конфигурации для запуска"
+  add_step: "Добавить шаг"
+  step_build: "Сборка"
+  step_external: "Внешний инструмент"
+  step_config: "Запуск другой конфигурации"
+  move_up: "Вверх"
+  move_down: "Вниз"
+  hvigor_task_hint: "assembleApp"
+  test_filter_hint: "набор#тест"
+  attach_process_hint: "com.example.app"
 companion:
   example: "http://127.0.0.1:8831"
   title: "Удалённый узел разработки"
@@ -455,6 +492,8 @@ navigation:
   lock: "Запретить редактирование"
   unlock: "Разрешить редактирование"
 
+  reload: "Перезагрузить в кодировке"
+  convert: "Преобразовать в кодировку"
 editing:
   inline_ai: "Чат в редакторе"
   expand: "Расширить выделение"
@@ -2319,6 +2358,8 @@ debugger:
   console: "Консоль"
   debugger: "Отладчик"
 
+  apply_code: "Применить изменения кода"
+  apply_restart: "Применить и перезапустить"
 extended:
   light_range: "Введите уровень освещённости от 0 до 100000."
   steps_range: "Введите целое число шагов от 0 до 100000."
@@ -2540,6 +2581,7 @@ build_view:
   filter: "Фильтр вывода сборки"
   copy: "Копировать видимый вывод"
 
+  history: "История сборок"
 analysis:
   binary_header: "Заголовок файла"
   binary_invalid: "Формат не поддерживается или индекс повреждён."
@@ -4280,3 +4322,15 @@ string_editor:
   selected: "Выбранные квалификаторы"
   empty: "Квалификаторы не выбраны"
   no_data: "Нет данных"
+
+status_bar:
+  vcs: "VCS"
+  lsp: "Языковые серверы"
+  lsp_restart: "Перезапустить языковые серверы"
+  lsp_restarted: "Языковые серверы перезапущены"
+  customize: "Настроить строку состояния"
+  caches_invalidated: "Кэш очищен и обновлён"
+settings_io:
+  import: "Импорт настроек…"
+  export: "Экспорт настроек…"
+  restore: "Сбросить настройки…"

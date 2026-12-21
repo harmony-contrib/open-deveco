@@ -200,6 +200,16 @@ fn file(workspace: bool, document: bool, native: bool) -> Item {
                 store::close_active_tab,
             ),
             registered_action("editor.reopen_tab"),
+            action("menu.reload_all", store::reload_all_from_disk),
+            menu(
+                "menu.manage_settings",
+                [
+                    action("settings_io.import", crate::maintenance::import_settings),
+                    action("settings_io.export", crate::maintenance::export_settings),
+                    action("settings_io.restore", crate::maintenance::restore_settings),
+                ],
+            ),
+            action("menu.invalidate_caches", store::invalidate_caches),
             action("menu.back_welcome", store::back_to_welcome),
         ]);
     }
@@ -236,6 +246,20 @@ fn edit(workspace: bool) -> Item {
             action("lookup.replace", || crate::editor::find::open(true)),
             action("menu.find_in_files", crate::workspace::find_in_files),
             action("lookup.files", crate::workspace::replace_in_files),
+            Item::separator(),
+            action("menu.column_selection", store::toggle_column_selection_mode)
+                .checked(store::column_selection_mode()),
+            menu(
+                "menu.bookmarks",
+                [
+                    action("navigation.mark", store::navigation::toggle_bookmark),
+                    action_if(
+                        store::navigation::has_marks(),
+                        "navigation.next",
+                        store::navigation::next_bookmark,
+                    ),
+                ],
+            ),
         ]);
     }
     menu("menu.edit", items)
@@ -620,6 +644,22 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                     "navigation.next",
                     store::navigation::next_bookmark,
                 ),
+                action_if(
+                    store::navigation::can_last_edit(),
+                    "menu.last_edit",
+                    store::navigation::last_edit,
+                ),
+                action("menu.file_structure", || {
+                    store::select_left_stripe_tab(LeftToolTab::Structure)
+                }),
+                action_if(document, "source.implementation", || {
+                    store::source::navigation::go(
+                        store::source::navigation::Navigate::Implementation,
+                    )
+                }),
+                action_if(document, "source.type", || {
+                    store::source::navigation::go(store::source::navigation::Navigate::Type)
+                }),
                 menu("source.hierarchy", navigation_actions(document)),
                 action("workbench.everywhere", plugins::open_everywhere),
                 action("workbench.commands", plugins::open_palette),
@@ -725,6 +765,10 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                     "modals.code_actions_title",
                     store::request_code_actions_at_cursor,
                 ),
+                Item::separator(),
+                action("menu.analyze_stack_trace", || {
+                    store::select_bottom_stripe_tab(BottomTab::HiLog)
+                }),
             ],
         ),
         menu("menu.refactor", refactorings),

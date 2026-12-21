@@ -153,6 +153,28 @@ fn header() -> View {
                 .child(when(analysis::visible, stop))
         }))
         .child(super::analyzer::actions())
+        .child(when(
+            || !output::history().is_empty(),
+            || {
+                crate::controls::icon_menu(Lucide::Clock, "build_view.history", 26.)
+                    .test_id("build-history")
+                    .child(dynamic(|| {
+                        output::history()
+                            .into_iter()
+                            .map(|(i, label, _, elapsed)| {
+                                let text = match elapsed {
+                                    Some(ms) => format!("{label} ({ms} ms)"),
+                                    None => label,
+                                };
+                                icon_menu_action(Some(Lucide::Clock), text, None, move || {
+                                    output::restore_history(i)
+                                })
+                                .into_element()
+                            })
+                            .collect::<Vec<_>>()
+                    }))
+            },
+        ))
         .child(
             icon_menu(Lucide::EllipsisVertical, "build_view.options", 26.)
                 .child(icon_menu_action(
