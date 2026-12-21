@@ -455,7 +455,7 @@ fn navigation(bar: Bar, at: Position) -> impl IntoElement {
             popup_key("escape", move || {
                 picker.dismiss();
                 store::focus_group(split);
-                after_render(|| super::editing::target().focus_source());
+                crate::projects::after_render(|| super::editing::target().focus_source());
             });
             popup_key("down", move || picker.siblings(false));
         }

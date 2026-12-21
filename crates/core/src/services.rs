@@ -161,6 +161,16 @@ pub trait LspService: Send + Sync {
     fn format_snapshot(&self, path: &Path, content: &str) -> CoreResult<String> {
         self.format_document(path, content)
     }
+    /// Apply project formatting rules to an intermediate buffer. Providers
+    /// without EditorConfig support retain their snapshot formatter.
+    fn format_snapshot_with_options(
+        &self,
+        path: &Path,
+        content: &str,
+        _options: &crate::EditorConfigOptions,
+    ) -> CoreResult<String> {
+        self.format_snapshot(path, content)
+    }
     fn organize_imports(&self, _path: &Path, content: &str) -> CoreResult<String> {
         Ok(content.to_owned())
     }

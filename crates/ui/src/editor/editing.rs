@@ -12,17 +12,11 @@ use nsh_core::prelude::*;
 use open_deveco_core::{Diagnostic, DiagnosticSeverity, KeymapPreset, TextPosition, TextRange};
 
 pub(crate) fn target() -> EditorTarget {
-    if local::<EditorTarget>().get() == EditorTarget::Split && store::split_mode().is_some() {
-        EditorTarget::Split
-    } else {
-        EditorTarget::Primary
-    }
+    EditorTarget::active()
 }
 
 pub(crate) fn available() -> bool {
-    !plugins::vcs::diff_tabs::focused()
-        && (target() == EditorTarget::Split || plugins::source_open())
-        && store::active_file_snapshot().is_some()
+    plugins::source_open() && store::active_file_snapshot().is_some()
 }
 
 pub(crate) fn writable() -> bool {
@@ -228,9 +222,7 @@ pub(crate) fn expand(grow: bool) {
                 return;
             }
             let Some((_, api)) = target.api().filter(|(r, _)| {
-                *r == revision
-                    && target.index() == Some(index)
-                    && local::<EditorTarget>().get_untracked() == target
+                *r == revision && target.index() == Some(index) && EditorTarget::active() == target
             }) else {
                 state.set(Expansion {
                     request,

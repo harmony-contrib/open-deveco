@@ -91,15 +91,6 @@ pub(crate) fn is_package(path: &Path) -> bool {
     })
 }
 
-pub(crate) fn active_package() -> Option<PathBuf> {
-    state().with(|s| {
-        s.active_file_index
-            .and_then(|i| s.files.get(i))
-            .filter(|f| is_package(&f.full_path))
-            .map(|f| f.full_path.clone())
-    })
-}
-
 pub(crate) fn choose_package() {
     let root = current_project_root();
     spawn(async move {

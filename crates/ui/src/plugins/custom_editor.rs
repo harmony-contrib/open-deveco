@@ -89,7 +89,7 @@ struct Document {
 }
 
 fn document() -> Option<Document> {
-    let index = store::active_file_index()?;
+    let index = EditorTarget::Primary.index()?;
     let entry = store::plugin_file(index)?;
     let content = entry.content?;
     // JSON escaping can multiply the source size by six. Leave room for
@@ -171,9 +171,7 @@ pub(super) fn read_only() -> bool {
 
 pub(crate) fn show_source() {
     close();
-    if let Some((_, api)) = EditorTarget::Primary.api() {
-        api.focus();
-    }
+    EditorTarget::Primary.focus_source();
 }
 
 pub(super) fn close() {
@@ -218,7 +216,6 @@ fn open(editor: &Descriptor) {
     if let Some((_, api)) = EditorTarget::Primary.api() {
         api.blur();
     }
-    EditorTarget::Primary.focused();
     state().update(|s| {
         s.active = Some(Session {
             editor: editor.clone(),
@@ -248,6 +245,7 @@ pub(super) fn actions() -> Vec<open_deveco_core::plugin::Action> {
 }
 
 pub(super) fn submit(id: &str, values: Values) {
+    EditorTarget::Primary.focused();
     let selected = state().with_untracked(|s| {
         let active = s.active.as_ref()?;
         let actions = s.panel.as_ref()?.get("actions")?.as_array()?;
@@ -369,6 +367,7 @@ fn reconcile(current: Option<Document>, generation: u64) {
 }
 
 fn undo() {
+    EditorTarget::Primary.focused();
     if let Some((_, api)) = EditorTarget::Primary.api()
         && state().with_untracked(|s| {
             !s.running && s.undo.as_ref().is_some_and(|v| v.as_str() == api.value())
@@ -382,7 +381,10 @@ fn undo() {
 
 fn editor_body() -> impl IntoElement {
     let panel = computed(|| state().with(|s| s.panel.clone()));
+    let host = element_ref();
+    host.on_focus_in(|| EditorTarget::Primary.focused());
     view()
+        .element_ref(&host)
         .flex_1()
         .w_full()
         .min_h(px(0.0))
@@ -525,7 +527,12 @@ pub(crate) fn editor_workspace(source: impl IntoElement) -> impl IntoElement {
                 bar = bar.child(scope_chip(
                     label,
                     move || state().with(|s| s.active.as_ref().is_some_and(|a| a.editor.id == id)),
-                    move || open(&editor),
+                    move || {
+                        EditorTarget::Primary.focused();
+                        if crate::editor::manifest::apply_if_open() {
+                            open(&editor)
+                        }
+                    },
                 ));
             }
             vec![bar.into_element()]

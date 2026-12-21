@@ -48,7 +48,7 @@ pub(super) fn run_from_panel(id: &str, values: Values, tab: Option<usize>) {
 }
 
 pub(super) fn run_lens(provider: &str, id: &str, line: u32, column: u32, name: &str) {
-    let target = Target::Editor(super::EditorTarget::Primary);
+    let target = Target::focused();
     if !catalog()
         .actions(PALETTE, &target.context())
         .iter()
@@ -229,6 +229,7 @@ pub(crate) fn menu_items(location: &'static str, target: Target) -> AnyElement {
 /// Show one action directly, collapse several into a compact menu. Avoid
 /// updating the toolbar on caret moves that leave its commands unchanged.
 pub(crate) fn command_menu(location: &'static str) -> impl IntoElement {
+    let active = computed(super::EditorTarget::active);
     let actions = computed(move || {
         let current = catalog();
         if !current.menus.iter().any(|menu| menu.location == location) {
@@ -253,7 +254,7 @@ pub(crate) fn command_menu(location: &'static str) -> impl IntoElement {
             return vec![
                 top_menu(
                     tr("plugins.title"),
-                    vec![menu_items(location, Target::focused())],
+                    vec![menu_items(location, Target::Editor(active.get()))],
                 )
                 .into_element(),
             ];

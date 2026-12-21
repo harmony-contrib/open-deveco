@@ -21,6 +21,16 @@ fn Harness() -> impl IntoElement {
         .child(text(|| {
             format!("Buffer {}", store::active_content().replace('\n', "|"))
         }))
+        .child(secondary_button("Open second", || {
+            store::split_tab(1, store::SplitDirection::Down)
+        }))
+        .child(secondary_button("Inspect target", || {
+            let s = Snapshot::capture().unwrap();
+            assert_eq!(s.target, EditorTarget::Split);
+            assert_eq!(s.path, Path::new("inactive.rs"));
+            assert_eq!(s.original.as_str(), "abc");
+            s.preview("changed", true);
+        }))
         .child(secondary_button("Focus editor", || {
             editor().focus();
         }))
@@ -30,7 +40,7 @@ fn Harness() -> impl IntoElement {
                 EditorPosition::new(0, 0),
                 EditorPosition::new(2, 5),
             )]);
-            let snapshot = Snapshot::capture(false).unwrap();
+            let snapshot = Snapshot::capture().unwrap();
             api.set_selections(vec![EditorSelection::caret(EditorPosition::new(1, 1))]);
             snapshot.preview("ONE\ntwo\nTHREE", false);
         }))
@@ -68,6 +78,19 @@ fn start_editor() -> Result<Headless, String> {
     let mut app = Headless::start(config).unwrap();
     app.wait_for("Buffer one|two|three")?;
     Ok(app)
+}
+
+#[test]
+fn split_review_captures_and_applies_only_the_focused_document() -> Result<(), String> {
+    let mut app = start_editor()?;
+    app.press("Open second")?;
+    app.wait_for("Buffer abc")?;
+    app.press("Inspect target")?;
+    app.wait_for("id:ai-accept-0")?;
+    app.press("id:ai-accept-0")?;
+    app.wait_for("Buffer changed")?;
+    app.press("id:editor-tab-0")?;
+    app.wait_for("Buffer one|two|three")
 }
 
 #[test]

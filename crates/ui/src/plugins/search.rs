@@ -108,7 +108,7 @@ impl Row {
         };
         show(None);
         store::split_tab(index, store::SplitDirection::Right);
-        nsh_core::element::after_render(move || {
+        crate::projects::after_render(move || {
             if store::split_file_index() == Some(index)
                 && let Some((_, api)) = super::EditorTarget::Split.api()
             {

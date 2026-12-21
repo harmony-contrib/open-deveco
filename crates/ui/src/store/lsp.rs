@@ -241,6 +241,15 @@ fn format_problem(path: &Path, error: &CoreError) -> String {
     message
 }
 
+fn formatting_options(path: &Path) -> EditorConfigOptions {
+    let root = current_project_root();
+    if root.as_os_str().is_empty() {
+        EditorConfigOptions::default()
+    } else {
+        app_services().project.editorconfig_for_file(&root, path)
+    }
+}
+
 /// 使用 LSP / oxc_formatter 格式化当前打开的源码文件。
 pub fn format_active_file() {
     if super::format::locked(false) {
@@ -252,12 +261,7 @@ pub fn format_active_file() {
     if open_deveco_core::MediaKind::from_path(&path).is_some() {
         return;
     }
-    let root = current_project_root();
-    let ec = if root.as_os_str().is_empty() {
-        open_deveco_core::EditorConfigOptions::default()
-    } else {
-        app_services().project.editorconfig_for_file(&root, &path)
-    };
+    let ec = formatting_options(&path);
     let source = path.clone();
     query_document(
         Query::Format,
@@ -906,7 +910,7 @@ fn apply_rename(services: &AppServices, edit: WorkspaceEdit, old_name: &str, new
     let result = apply_workspace_edit(services, edit, &nsh_core::t!("status.renamed_symbol"));
     if result.is_ok() {
         Query::References.cancel();
-        nsh_core::element::after_render(|| crate::plugins::EditorTarget::Primary.focus_source());
+        crate::projects::after_render(|| crate::plugins::EditorTarget::active().focus_source());
     }
     state().update(|s| {
         s.plugin_preview = None;

@@ -1,7 +1,6 @@
 //! Physical groups share open documents. The focused group's selected
 //! file is the target of workspace commands, independent of its position.
 use super::*;
-use crate::plugins::EditorTarget;
 use crate::services::app_services;
 
 #[derive(Clone, Default)]
@@ -77,15 +76,20 @@ impl IdeState {
             }
         }
     }
+    pub(super) fn set_companion(&mut self, index: Option<usize>) {
+        if index.is_none() || self.split_file_index != index {
+            self.groups.other_folds.clear();
+            self.groups.other_diagnostics.clear();
+            self.groups.other_cursor = (0, 0);
+            self.split_file_index = index;
+        }
+    }
     pub(super) fn unsplit(&mut self) {
         self.groups.split_focused = false;
         self.groups.secondary.clear();
         self.groups.secondary_only.clear();
         self.groups.preview[1] = None;
-        self.groups.other_folds.clear();
-        self.groups.other_diagnostics.clear();
-        self.groups.other_cursor = (0, 0);
-        self.split_file_index = None;
+        self.set_companion(None);
         self.split_mode = None;
     }
     pub(super) fn change_group(&mut self, split: bool) {
@@ -126,12 +130,6 @@ pub(crate) fn split_focused() -> bool {
 }
 pub(crate) fn focus_group(split: bool) {
     let split = split && split_mode().is_some();
-    let target = if split {
-        EditorTarget::Split
-    } else {
-        EditorTarget::Primary
-    };
-    crate::projects::local::<EditorTarget>().set(target);
     if state().with_untracked(|s| s.groups.split_focused != split && s.split_mode.is_some()) {
         state().update(|s| s.change_group(split));
     }
@@ -251,4 +249,66 @@ pub(crate) fn tab_title(index: usize) -> SharedString {
         }
         path[start..].to_owned().into()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacing_the_companion_clears_only_its_document_state() {
+        let mut s = IdeState::default();
+        s.set_companion(Some(1));
+        s.groups.other_cursor = (3, 2);
+        s.groups.other_folds.push(FoldingRange {
+            start_line: 2,
+            end_line: 6,
+            kind: None,
+        });
+        s.groups.other_diagnostics.push(Diagnostic {
+            file: "old.ets".into(),
+            line: 2,
+            column: 0,
+            severity: DiagnosticSeverity::Error,
+            message: "old".into(),
+            code: None,
+            range: None,
+        });
+        s.set_companion(Some(1));
+        assert_eq!(s.groups.other_cursor, (3, 2));
+        assert_eq!(s.groups.other_folds.len(), 1);
+        assert_eq!(s.groups.other_diagnostics.len(), 1);
+        s.set_companion(Some(2));
+        assert_eq!(s.groups.other_cursor, (0, 0));
+        assert!(s.groups.other_folds.is_empty());
+        assert!(s.groups.other_diagnostics.is_empty());
+    }
+
+    #[component]
+    fn GroupCommands() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        seed_plugin_editor();
+        split_tab(1, SplitDirection::Right);
+        assert!(can_close_other_tabs(false, 1));
+        assert!(!can_close_other_tabs(true, 1));
+        toggle_pin_tab(1);
+        for split in [true, false] {
+            focus_group(split);
+            assert!(can_close_all_tabs(false));
+            assert!(!can_close_all_tabs(true));
+            assert!(can_close_unmodified_tabs(false));
+            assert!(!can_close_unmodified_tabs(true));
+        }
+        text("Group actions checked")
+    }
+
+    #[test]
+    fn close_commands_check_the_context_menu_group_even_when_unfocused() -> Result<(), String> {
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<GroupCommands>());
+        nsh_testing::Headless::start(config)
+            .unwrap()
+            .wait_for("Group actions checked")
+    }
 }

@@ -177,6 +177,16 @@ impl LspService for LspManager {
         self.format_buffer(path, content, false)
     }
 
+    fn format_snapshot_with_options(
+        &self,
+        path: &Path,
+        content: &str,
+        options: &open_deveco_core::EditorConfigOptions,
+    ) -> CoreResult<String> {
+        let formatted = self.format_snapshot(path, content)?;
+        Ok(crate::spell::apply_editorconfig(&formatted, options))
+    }
+
     fn selection_ranges(
         &self,
         path: &Path,

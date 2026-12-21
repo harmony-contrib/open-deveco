@@ -48,25 +48,25 @@ pub fn is_tab_pinned(idx: usize) -> bool {
     state().with(|s| s.files.get(idx).is_some_and(|f| f.pinned))
 }
 
-pub fn can_close_other_tabs(idx: usize) -> bool {
+pub fn can_close_other_tabs(split: bool, idx: usize) -> bool {
     state().with(|s| {
-        s.group_tabs(s.groups.split_focused)
+        s.group_tabs(split)
             .iter()
             .any(|&other| other != idx && s.files.get(other).is_some_and(|f| !f.pinned))
     })
 }
 
-pub fn can_close_all_tabs() -> bool {
+pub fn can_close_all_tabs(split: bool) -> bool {
     state().with(|s| {
-        s.group_tabs(s.groups.split_focused)
+        s.group_tabs(split)
             .iter()
             .any(|&idx| s.files.get(idx).is_some_and(|f| !f.pinned))
     })
 }
 
-pub fn can_close_unmodified_tabs() -> bool {
+pub fn can_close_unmodified_tabs(split: bool) -> bool {
     state().with(|s| {
-        s.group_tabs(s.groups.split_focused)
+        s.group_tabs(split)
             .iter()
             .any(|&idx| s.files.get(idx).is_some_and(|f| !f.dirty && !f.pinned))
     })
@@ -511,6 +511,7 @@ fn remove_tab(s: &mut IdeState, index: usize, split: bool, record: bool) {
         return;
     }
     s.open_tabs.retain(|&i| i != index);
+    super::requests::cancel_save(index);
     let Some(file) = s.files.get_mut(index) else {
         return;
     };
@@ -549,13 +550,8 @@ fn close_one(index: usize, record: bool) {
         reconcile_open_tabs(s, Some(pos), previous);
     });
     if record && active_file_index().is_some() {
-        nsh_core::element::after_render(|| {
-            let target = if split_focused() {
-                crate::plugins::EditorTarget::Split
-            } else {
-                crate::plugins::EditorTarget::Primary
-            };
-            target.focus_source();
+        crate::projects::after_render(|| {
+            crate::plugins::EditorTarget::active().focus_source();
         });
     }
 }
@@ -633,8 +629,13 @@ pub(crate) fn move_tab(index: usize, from: bool, to: bool, before: Option<usize>
                 let next = Some(left[pos.min(left.len() - 1)]);
                 if s.groups.split_focused == from {
                     s.active_file_index = next;
+                    s.diagnostics.clear();
+                    s.folding_ranges.clear();
+                    s.outline.clear();
+                    (s.cursor_line, s.cursor_column) = (0, 0);
+                    (s.editor_cursor_line, s.editor_cursor_col) = (1, 1);
                 } else {
-                    s.split_file_index = next;
+                    s.set_companion(next);
                 }
             }
         }
@@ -761,6 +762,8 @@ pub(crate) fn can_split_active() -> bool {
 }
 
 pub fn split_tab(index: usize, dir: SplitDirection) {
+    use crate::plugins::EditorTarget;
+
     if state().with_untracked(|s| {
         s.files
             .get(index)
@@ -768,6 +771,8 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
     }) {
         return;
     }
+    let copy_view =
+        EditorTarget::Primary.index() == Some(index) && EditorTarget::Split.index() != Some(index);
     let services = app_services();
     state().update(|s| {
         let (display_name, rel_path) = {
@@ -812,7 +817,7 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
         }
         s.join_group(index, true);
         s.split_mode = Some(dir);
-        s.split_file_index = Some(index);
+        s.set_companion(Some(index));
         let dir_key = match dir {
             SplitDirection::Right => "status.split_right_done",
             SplitDirection::Down => "status.split_down_done",
@@ -822,12 +827,31 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
         push_log(s, format!("[editor] {}{rel_path}", nsh_core::t!(dir_key)));
     });
     if pane_file_index(true) == Some(index) {
-        nsh_core::element::after_render(|| crate::plugins::EditorTarget::Split.focus_source());
+        crate::projects::after_render(move || {
+            let split = EditorTarget::Split;
+            if split.index() != Some(index) || !split.visible() {
+                return;
+            }
+            // A new view of this file starts at the same position. Changing
+            // the splitter orientation keeps the independent selections.
+            let primary = EditorTarget::Primary;
+            if copy_view
+                && primary.index() == Some(index)
+                && primary.visible()
+                && let Some((_, source)) = primary.api()
+                && let Some((_, destination)) = split.api()
+            {
+                destination.set_selections(source.selections());
+                destination.set_scroll_offset(source.scroll_offset());
+            }
+            split.focus_source();
+        });
     }
 }
 
 pub fn close_split() {
     state().update(|s| {
+        s.change_group(false);
         s.unsplit();
         s.status_message = StatusText::Key("status.split_closed");
     });
@@ -1127,11 +1151,14 @@ pub fn commit_rename_tab() {
 }
 
 pub fn update_active_content(next: SharedString) {
+    if let Some(index) = active_file_index() {
+        update_file_content(index, next);
+    }
+}
+
+pub(crate) fn update_file_content(idx: usize, next: SharedString) {
     let services = app_services();
     state().update(|s| {
-        let Some(idx) = s.active_file_index else {
-            return;
-        };
         if s.files
             .get(idx)
             .is_some_and(|file| super::tree_view::readonly(s, &file.full_path))
@@ -1169,9 +1196,13 @@ pub fn update_active_content(next: SharedString) {
         let _ = services
             .lsp
             .change_document(&full_path, language, next.as_str());
-        refresh_active_lsp_analysis(&services, s);
+        if s.active_file_index == Some(idx) {
+            refresh_active_lsp_analysis(&services, s);
+        }
     });
-    refresh_signature_help();
+    if active_file_index() == Some(idx) {
+        refresh_signature_help();
+    }
 }
 
 pub fn save_active_file() {
@@ -1182,12 +1213,18 @@ pub fn save_active_file() {
 }
 
 pub(super) fn write_active_file() {
+    if let Some(index) = active_file_index() {
+        super::requests::cancel_save(index);
+        write_file(index, None);
+    }
+}
+
+/// A user can keep typing while optional save actions run. In that case
+/// persist the revision they saved and keep subsequent edits dirty.
+pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
     let mut profile = false;
     let services = app_services();
     state().update(|s| {
-        let Some(idx) = s.active_file_index else {
-            return;
-        };
         if s.files.get(idx).is_none_or(|file| {
             analysis::is_package(&file.full_path) || super::tree_view::readonly(s, &file.full_path)
         }) {
@@ -1206,11 +1243,11 @@ pub(super) fn write_active_file() {
             let Some(content) = file.content.as_ref() else {
                 return;
             };
-            let snapshot = content.clone();
+            let snapshot = requested.unwrap_or_else(|| content.clone());
             let res = services
                 .project
                 .write_project_file(&file.full_path, snapshot.as_str());
-            if res.is_ok() {
+            if res.is_ok() && *content == snapshot {
                 file.dirty = false;
             }
             (file.full_path.clone(), file.path.clone(), snapshot, res)
@@ -1221,7 +1258,7 @@ pub(super) fn write_active_file() {
                     history.saved(&full_path, &snapshot);
                 }
                 profile = full_path == s.project.root.join("build-profile.json5");
-                log::info!("Saved active file {}", rel_path);
+                log::info!("Saved file {}", rel_path);
                 crate::plugins::saved(&full_path);
                 if changed {
                     super::build::saved(s, &full_path)
@@ -1235,7 +1272,9 @@ pub(super) fn write_active_file() {
                 if !s.preview_watched {
                     s.preview_revision = s.preview_revision.wrapping_add(1);
                 }
-                refresh_active_lsp_analysis(&services, s);
+                if s.active_file_index == Some(idx) {
+                    refresh_active_lsp_analysis(&services, s);
+                }
                 s.status_message = StatusText::Custom(
                     format!("{}{rel_path}", nsh_core::t!("status.saved_file")).into(),
                 );

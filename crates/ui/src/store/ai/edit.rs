@@ -7,7 +7,7 @@ mod tests;
 pub(crate) use inline::{blocks, render};
 
 use crate::{
-    plugins::{EditorTarget, byte_at, source_open},
+    plugins::{EditorTarget, byte_at},
     services::app_services,
     store,
 };
@@ -35,24 +35,15 @@ pub(crate) struct Snapshot {
     pub original: SharedString,
     pub selection: String,
     target: EditorTarget,
-    path: PathBuf,
+    pub(super) path: PathBuf,
     range: Range<usize>,
     anchor_line: u32,
 }
 
-fn visible(target: EditorTarget) -> bool {
-    (target == EditorTarget::Split || source_open())
-        && !crate::plugins::vcs::diff_tabs::visible(target == EditorTarget::Split)
-}
-
 impl Snapshot {
-    pub(super) fn capture(primary: bool) -> Option<Self> {
-        let target = if !primary && store::split_focused() {
-            EditorTarget::Split
-        } else {
-            EditorTarget::Primary
-        };
-        if !visible(target) {
+    pub(super) fn capture() -> Option<Self> {
+        let target = EditorTarget::active();
+        if !target.visible() {
             return None;
         }
         let (_, api) = target.api()?;
@@ -87,7 +78,7 @@ impl Snapshot {
     }
 
     fn current(&self) -> Option<(Rc<EditorApi>, SharedString)> {
-        if !visible(self.target)
+        if !self.target.visible()
             || store::pane_path(self.split()).as_ref() != Some(&self.path)
             || store::format::locked(self.split() != store::split_focused())
         {
@@ -137,7 +128,7 @@ impl Snapshot {
 }
 
 pub(crate) fn insert(code: &str) {
-    let Some((api, _)) = Snapshot::capture(false).and_then(|s| s.current()) else {
+    let Some((api, _)) = Snapshot::capture().and_then(|s| s.current()) else {
         super::error(nsh_core::t!("ai.no_editor"));
         return;
     };
@@ -238,7 +229,7 @@ pub(crate) fn begin() {
     if crate::modals::is_open() || !crate::editor::editing::writable() {
         return;
     }
-    let Some(snapshot) = Snapshot::capture(false) else {
+    let Some(snapshot) = Snapshot::capture() else {
         return;
     };
     super::dismiss_inline();
@@ -261,7 +252,7 @@ fn close(id: u64) {
         return;
     };
     reset();
-    if visible(snapshot.target)
+    if snapshot.target.visible()
         && store::pane_path(snapshot.split()).as_ref() == Some(&snapshot.path)
     {
         snapshot.target.focused();

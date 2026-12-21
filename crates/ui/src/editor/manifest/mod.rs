@@ -43,16 +43,20 @@ fn cancel() {
 fn error(message: String) {
     state().update(|s| s.error = message);
 }
+fn snapshot() -> Option<(PathBuf, SharedString)> {
+    let file = store::plugin_file(EditorTarget::Primary.index()?)?;
+    Some((file.full_path, file.content?))
+}
 fn kind() -> Option<Kind> {
-    store::active_file_snapshot()
+    snapshot()
         .as_ref()
         .and_then(|(file, _)| Kind::for_path(file))
 }
-fn opened() -> bool {
+pub(crate) fn opened() -> bool {
     state().with(|s| {
         s.form
             .as_ref()
-            .is_some_and(|f| store::active_file_snapshot().is_some_and(|(p, _)| p == f.file))
+            .is_some_and(|f| snapshot().is_some_and(|(p, _)| p == f.file))
     })
 }
 fn edit(structural: bool, change: impl FnOnce(&mut Form)) {
@@ -67,10 +71,11 @@ fn edit(structural: bool, change: impl FnOnce(&mut Form)) {
     });
 }
 fn open() {
+    EditorTarget::Primary.focused();
     if opened() {
         return;
     }
-    let Some((file, source)) = store::active_file_snapshot() else {
+    let Some((file, source)) = snapshot() else {
         return;
     };
     let Some(kind) = Kind::for_path(&file) else {
@@ -119,8 +124,8 @@ fn open() {
 
 fn apply(form: &Form) -> Result<(), String> {
     let stale = || nsh_core::t!("manifest.stale");
-    let (file, source) = store::active_file_snapshot().ok_or_else(stale)?;
-    if file != form.file || source != form.source || !crate::plugins::source_open() {
+    let (file, source) = snapshot().ok_or_else(stale)?;
+    if file != form.file || source != form.source || EditorTarget::Primary.locked() {
         return Err(stale());
     }
     let next = app_services()
@@ -153,7 +158,15 @@ fn apply(form: &Form) -> Result<(), String> {
     store::update_active_content(next.into());
     Ok(())
 }
+fn apply_primary() {
+    EditorTarget::Primary.focused();
+    apply_if_open();
+}
+
 pub(crate) fn apply_if_open() -> bool {
+    if store::split_focused() {
+        return true;
+    }
     let Some(form) = state().with_untracked(|s| s.form.clone()) else {
         return true;
     };
@@ -169,13 +182,15 @@ pub(crate) fn apply_if_open() -> bool {
 }
 
 pub(super) fn workspace(source: impl IntoElement) -> impl IntoElement {
+    let host = element_ref();
+    host.on_focus_in(|| EditorTarget::Primary.focused());
     let supported = computed(kind);
     let visible = computed(opened);
     let error = computed(|| state().with(|s| s.error.clone()));
     let section =
         computed(|| state().with(|s| s.form.as_ref().map(|f| (f.file.clone(), f.revision))));
     effect(move || {
-        let file = store::active_file_snapshot().map(|(path, _)| path);
+        let file = snapshot().map(|(path, _)| path);
         if state().with_untracked(|s| {
             s.form
                 .as_ref()
@@ -185,6 +200,7 @@ pub(super) fn workspace(source: impl IntoElement) -> impl IntoElement {
         }
     });
     view()
+        .element_ref(&host)
         .flex_col()
         .flex_1()
         .w_full()
@@ -212,9 +228,7 @@ pub(super) fn workspace(source: impl IntoElement) -> impl IntoElement {
                                 scope_chip(
                                     tr("manifest.text"),
                                     move || !visible.get(),
-                                    || {
-                                        apply_if_open();
-                                    },
+                                    apply_primary,
                                 )
                                 .test_id("manifest-text"),
                             )
@@ -234,10 +248,8 @@ pub(super) fn workspace(source: impl IntoElement) -> impl IntoElement {
                                                 .test_id("manifest-cancel"),
                                         )
                                         .child(
-                                            primary_button(tr("settings.apply"), || {
-                                                apply_if_open();
-                                            })
-                                            .test_id("manifest-apply"),
+                                            primary_button(tr("settings.apply"), apply_primary)
+                                                .test_id("manifest-apply"),
                                         )
                                 },
                             )),

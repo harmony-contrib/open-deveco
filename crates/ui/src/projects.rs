@@ -56,6 +56,18 @@ pub(crate) fn scope() -> Option<Rc<Scope>> {
     use_context::<Rc<Scope>>()
 }
 
+/// NSH runs after-render callbacks detached from their component owner.
+/// Keep document lookups in the initiating project even if another window
+/// takes focus, and ignore work for projects which have since closed.
+pub(crate) fn after_render(action: impl FnOnce() + 'static) {
+    let owner = scope().map(|scope| scope.owner);
+    nsh_core::element::after_render(move || match owner {
+        Some(owner) if owner.is_live() => owner.run(action),
+        Some(_) => {}
+        None => action(),
+    });
+}
+
 pub(crate) fn services() -> Option<AppServices> {
     try_global::<Focused>()?;
     scope().map(|s| s.services.clone())

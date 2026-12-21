@@ -13,6 +13,7 @@ pub(crate) fn save() {
     if let Some(a) = actions
         && (a.reformat || a.optimize_imports || a.cleanup)
         && !super::super::format::locked(false)
+        && crate::plugins::source_open()
     {
         run(a, true);
     } else {
@@ -21,7 +22,7 @@ pub(crate) fn save() {
 }
 
 pub(crate) fn optimize_imports() {
-    if !super::super::format::locked(false) {
+    if !super::super::format::locked(false) && crate::plugins::source_open() {
         run(
             SaveActions {
                 optimize_imports: true,
@@ -69,6 +70,30 @@ fn transform(
     Ok((next, None))
 }
 
+// The requested save can outlive a tab selection, never a document or
+// project. Keep "new edits" distinct from "no longer this document".
+struct Revision {
+    root: PathBuf,
+    index: usize,
+    path: PathBuf,
+    text: SharedString,
+}
+
+impl Revision {
+    fn unchanged(&self, s: &IdeState, save: bool) -> Option<bool> {
+        let file = s.files.get(self.index)?;
+        if s.screen != AppScreen::Workspace
+            || s.project.root != self.root
+            || !s.open_tabs.contains(&self.index)
+            || file.full_path != self.path
+            || (save && !file.dirty)
+        {
+            return None;
+        }
+        Some(std::ptr::eq(file.content.as_deref()?, self.text.as_str()))
+    }
+}
+
 fn run(actions: SaveActions, save: bool) {
     let Some((path, text)) = active_file_snapshot() else {
         return;
@@ -78,16 +103,34 @@ fn run(actions: SaveActions, save: bool) {
     } else {
         None
     };
-    let source = path.clone();
-    let before = text.clone();
-    request(
-        Query::Format,
-        app_services(),
-        &path,
-        &text,
-        move |services, path, content, _| {
+    let target = EditorTarget::active();
+    let Some(index) = target.index() else { return };
+    let revision = Revision {
+        root: current_project_root(),
+        index,
+        path: path.clone(),
+        text: text.clone(),
+    };
+    let options = actions.reformat.then(|| formatting_options(&path));
+    let services = app_services();
+    let generation = services.plugins.catalog().generation;
+    // Format requests normally discard replies when the active revision
+    // changes. A save belongs to the requested file even after switching
+    // groups, and must never be superseded by formatting a different tab.
+    let lane = if save {
+        Query::Save(index)
+    } else {
+        Query::Format
+    };
+    lane.schedule(
+        move |plugins, _| {
+            if plugins.catalog().generation != generation {
+                return Err("registry changed".into());
+            }
+            let path = path.as_path();
+            let content = text.as_str();
             let lsp = &*services.lsp;
-            transform(
+            Ok(transform(
                 actions,
                 content,
                 || lsp.organize_imports(path, content),
@@ -102,10 +145,11 @@ fn run(actions: SaveActions, save: bool) {
                     }
                 },
                 |s| {
+                    let options = options.as_ref().expect("reformat requested");
                     if content == s {
-                        lsp.format_document(path, s)
+                        lsp.format_document_with_options(path, s, options)
                     } else {
-                        lsp.format_snapshot(path, s)
+                        lsp.format_snapshot_with_options(path, s, options)
                     }
                 },
                 |s, formatted| {
@@ -116,21 +160,43 @@ fn run(actions: SaveActions, save: bool) {
                         .project
                         .git_format_changes(&root, &rel, s, formatted)
                 },
-            )
+            ))
         },
         move |result| {
-            let result = result.map(|(new, skipped)| {
-                if let Some(error) = skipped {
-                    format_problem(&source, &error);
+            let Some(unchanged) = state().with_untracked(|s| revision.unchanged(s, save)) else {
+                return;
+            };
+            let Revision {
+                path: source,
+                text: before,
+                ..
+            } = revision;
+            let mounted = target.index() == Some(index);
+            if !unchanged
+                || app_services().plugins.catalog().generation != generation
+                || (mounted && (!target.visible() || target.locked()))
+                || (!save && (!mounted || target != EditorTarget::active()))
+            {
+                if save {
+                    super::super::editor::write_file(index, Some(before));
                 }
-                new
-            });
+                return;
+            }
+            let result = result
+                .unwrap_or_else(|message| Err(CoreError::ProcessFailed(message)))
+                .map(|(new, skipped)| {
+                    if let Some(error) = skipped {
+                        format_problem(&source, &error);
+                    }
+                    new
+                });
             let status = match result {
                 Ok(new) if new != before.as_str() => {
-                    if !apply(before, new) {
-                        return;
+                    if apply(target, index, before, new) {
+                        Some("vision.optimized")
+                    } else {
+                        None
                     }
-                    Some("vision.optimized")
                 }
                 Ok(_) => Some("vision.unchanged"),
                 Err(e) => {
@@ -144,8 +210,8 @@ fn run(actions: SaveActions, save: bool) {
                 }
             };
             if save {
-                super::super::editor::write_active_file();
-                if status.is_none() && active_file_index().is_some_and(|i| !is_tab_dirty(i)) {
+                super::super::editor::write_file(index, None);
+                if status.is_none() && !is_tab_dirty(index) {
                     set_status_custom(nsh_core::t!("vision.skipped").to_string());
                 }
             } else if let Some(key) = status {
@@ -155,13 +221,15 @@ fn run(actions: SaveActions, save: bool) {
     )
 }
 
-fn apply(original: SharedString, next: String) -> bool {
+fn apply(target: EditorTarget, index: usize, original: SharedString, next: String) -> bool {
     let old = super::super::format::display(original);
     let replacement = super::super::format::display(next.into());
     if old == replacement {
         return true;
     }
-    if let Some((_, api)) = EditorTarget::Primary.api() {
+    if target.index() == Some(index)
+        && let Some((_, api)) = target.api()
+    {
         let current = api.value();
         if current != old.as_str() {
             return false;
@@ -194,7 +262,7 @@ fn apply(original: SharedString, next: String) -> bool {
             ))]);
         }
     }
-    update_active_content(replacement);
+    update_file_content(index, replacement);
     true
 }
 
@@ -213,6 +281,8 @@ fn caret_line(old: &str, new: &str, line: u32) -> u32 {
     }
 }
 
+#[cfg(test)]
+mod split_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

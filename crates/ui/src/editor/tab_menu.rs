@@ -28,7 +28,7 @@ pub(super) fn tab_context_menu_items(idx: usize, split: bool) -> Vec<AnyElement>
             None,
             tr("tab_menu.close_others"),
             None,
-            move || !store::can_close_other_tabs(idx),
+            move || !store::can_close_other_tabs(split, idx),
             move || {
                 focus();
                 store::close_other_tabs(idx)
@@ -61,7 +61,7 @@ pub(super) fn tab_context_menu_items(idx: usize, split: bool) -> Vec<AnyElement>
             None,
             tr("tab_menu.close_all"),
             None,
-            || !store::can_close_all_tabs(),
+            move || !store::can_close_all_tabs(split),
             move || {
                 focus();
                 store::close_all_tabs()
@@ -72,7 +72,7 @@ pub(super) fn tab_context_menu_items(idx: usize, split: bool) -> Vec<AnyElement>
             None,
             tr("tab_menu.close_unmodified"),
             None,
-            || !store::can_close_unmodified_tabs(),
+            move || !store::can_close_unmodified_tabs(split),
             move || {
                 focus();
                 store::close_unmodified_tabs()

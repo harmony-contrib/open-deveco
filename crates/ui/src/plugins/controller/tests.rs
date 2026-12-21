@@ -777,7 +777,40 @@ fn CustomEditor() -> impl IntoElement {
                 .on_press(|| mutate(|host| host.set_enabled("example.tools", false)))
                 .child(text("Revoke")),
         )
+        .child(
+            button()
+                .on_press(|| store::split_tab(1, store::SplitDirection::Right))
+                .child(text("Split other file")),
+        )
+        .child(text(|| {
+            format!(
+                "Group {:?} source {}",
+                EditorTarget::active(),
+                plugins::source_open()
+            )
+        }))
         .child(crate::editor::editor_pane())
+}
+
+#[test]
+fn plugin_editor_preserves_its_unsaved_draft_when_the_split_gets_focus() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(1240.), px(850.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<CustomEditor>())
+    })
+    .expect("split custom editor");
+    ui.wait_for("Preview abc")?;
+    ui.wait_for("Group Primary source false")?;
+    ui.type_text("id:plugin-field-example.tools.card-title", "x")?;
+    ui.press("Split other file")?;
+    ui.wait_for("Group Split source true")?;
+    ui.wait_for("Preview abc")?;
+    ui.press("Uppercase")?;
+    ui.wait_for("Group Primary source false")?;
+    ui.wait_for("Preview ABCX")?;
+    ui.press("id:split-editor-tab-1")?;
+    ui.wait_for("Group Split source true")?;
+    ui.wait_for("buffer abc dirty true")
 }
 
 #[test]

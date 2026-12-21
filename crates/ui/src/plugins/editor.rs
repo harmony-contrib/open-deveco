@@ -41,6 +41,29 @@ struct EditorState {
 struct Editors([EditorState; 2]);
 
 impl EditorTarget {
+    // Group selection is also the command target while a toolbar, popup or
+    // search field owns keyboard focus. Do not keep a second focus flag.
+    pub(crate) fn active() -> Self {
+        if store::split_focused() {
+            Self::Split
+        } else {
+            Self::Primary
+        }
+    }
+    pub(crate) fn split(self) -> bool {
+        self == Self::Split
+    }
+    pub(crate) fn locked(self) -> bool {
+        // Format options address the active/companion document, not the
+        // physical pane. The two orders reverse while the split is active.
+        store::format::locked(self != Self::active())
+    }
+    pub(crate) fn visible(self) -> bool {
+        store::pane_path(self.split()).is_some_and(|p| store::format::is_text(&p))
+            && !super::vcs::diff_tabs::visible(self.split())
+            && (self.split()
+                || (!super::custom_editor::is_open() && !crate::editor::manifest::opened()))
+    }
     pub(crate) fn mount(self) -> ComponentRef<Editor> {
         let handle = component_ref::<Editor>();
         crate::projects::local::<Editors>().update(|editors| {
@@ -53,7 +76,9 @@ impl EditorTarget {
     }
 
     pub(crate) fn focus_source(self) {
-        if let Some((_, api)) = self.api() {
+        if self.visible()
+            && let Some((_, api)) = self.api()
+        {
             api.focus();
         }
     }
@@ -158,7 +183,7 @@ pub(super) struct EditGuard {
 
 impl EditGuard {
     pub(super) fn apply(self, replacement: String) -> Option<()> {
-        if self.target == EditorTarget::Primary && super::custom_editor::is_open() {
+        if !self.target.visible() || self.target.locked() {
             return None;
         }
         let (revision, api) = self.target.api()?;
@@ -184,12 +209,7 @@ impl EditGuard {
 impl Target {
     /// Keep the last editor target while the palette or toolbar has focus.
     pub(super) fn focused() -> Self {
-        let focused = crate::projects::local::<EditorTarget>().get();
-        if focused == EditorTarget::Split && store::split_mode().is_some() {
-            Self::Editor(EditorTarget::Split)
-        } else {
-            Self::Editor(EditorTarget::Primary)
-        }
+        Self::Editor(EditorTarget::active())
     }
 
     pub(super) fn context(&self) -> Context {
@@ -203,7 +223,7 @@ impl Target {
                 (
                     file.map(|f| f.display_name).unwrap_or_default(),
                     false,
-                    selected && open && !(primary && super::custom_editor::is_open()),
+                    selected && open && editor.visible(),
                     open && !(primary && super::custom_editor::read_only()),
                 )
             }
@@ -242,7 +262,7 @@ impl Target {
         if read_text {
             request.text = original.to_string();
         }
-        if *target == EditorTarget::Primary && super::custom_editor::is_open() {
+        if !target.visible() {
             return None;
         }
         let selection = api.selections().last().copied()?;
@@ -266,7 +286,7 @@ impl Target {
 }
 
 pub(crate) fn source_open() -> bool {
-    crate::store::analysis::active_package().is_none() && !super::custom_editor::is_open()
+    EditorTarget::active().visible()
 }
 
 pub(crate) fn refactor_range() -> Option<open_deveco_core::TextRange> {
