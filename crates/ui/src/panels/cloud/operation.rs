@@ -1,6 +1,6 @@
 //! APM reports and mapped stack traces share the device FaultLog frame control.
 use super::*;
-use cloud::Report;
+use cloud::{Report, Trace};
 use std::collections::BTreeSet;
 
 const REPORTS: [&str; 5] = [
@@ -42,7 +42,7 @@ fn side() -> View {
                 .on_press(move || {
                     edit(|s| {
                         s.category = i;
-                        s.clear_detail()
+                        s.select_first_fault()
                     });
                 })
                 .child(label(tr(key))),
@@ -87,7 +87,7 @@ fn filter(i: usize, key: &'static str) -> impl IntoElement {
         menu = menu.child(menu_action(tr(key), move || {
             edit(|s| {
                 s.filters[i].clear();
-                s.clear_detail()
+                s.select_first_fault()
             })
         }));
         let values = get(|s| {
@@ -103,7 +103,7 @@ fn filter(i: usize, key: &'static str) -> impl IntoElement {
             menu = menu.child(menu_action(v.clone(), move || {
                 edit(|s| {
                     s.filters[i].clone_from(&v);
-                    s.clear_detail()
+                    s.select_first_fault()
                 })
             }));
         }
@@ -179,16 +179,23 @@ fn faults() -> View {
     if items.is_empty() {
         return get(|s| report_message(&s.faults, s.app.is_some()));
     }
-    let mut list = col().w_full().p_1().gap_1();
+    let mut list = col().w_full().p_3();
     for (index, title, time, selected) in items {
         let mut item = button()
             .test_id(&format!("cloud.report.{index}"))
             .w_full()
-            .p_2()
-            .rounded(px(4.))
+            .h(px(58.))
+            .flex_shrink_0()
+            .px_2()
+            .pt_1()
+            .pb_2()
+            .border_b_1()
+            .border_color(|| theme().border)
+            .rounded(px(if selected { 8. } else { 0. }))
             .flex_col()
-            .bg(move || item_background(selected, false))
-            .hover(move |s| s.bg(move || item_background(selected, true)))
+            .justify_between()
+            .bg(move || item_background(false, selected))
+            .hover(|s| s.bg(|| theme().accent).rounded(px(8.)))
             .on_press(move || cloud::inspect(index))
             .child(
                 text(title)
@@ -200,7 +207,7 @@ fn faults() -> View {
         if !time.trim().is_empty() {
             item = item.child(
                 text(time)
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .text_color(|| theme().muted_foreground),
             );
         }
@@ -238,12 +245,28 @@ fn detail() -> View {
             .child(caption("cloud.mapping"))
             .child(mappings()),
     );
-    if let Some(trace) = trace {
-        for warning in trace.warnings {
-            info = info.child(label(warning))
+    match trace {
+        Trace::Idle => {}
+        Trace::Loading(_) => {
+            info = info.child(
+                row()
+                    .justify_center()
+                    .gap_2()
+                    .child(crate::controls::spinner_icon(16., || color(theme().ring)))
+                    .child(
+                        secondary_button(tr("modals.cancel"), cloud::cancel_trace)
+                            .test_id("cloud.trace-cancel"),
+                    ),
+            );
         }
-        for (i, frame) in trace.frames.into_iter().enumerate() {
-            info = info.child(super::super::faultlog::frame_row(frame, i));
+        Trace::Failed(message) => info = info.child(label(message)),
+        Trace::Ready(trace) => {
+            for warning in trace.warnings {
+                info = info.child(label(warning))
+            }
+            for (i, frame) in trace.frames.into_iter().enumerate() {
+                info = info.child(super::super::faultlog::frame_row(frame, i));
+            }
         }
     }
     if !fault.stack.trim().is_empty() {
@@ -267,7 +290,7 @@ fn reports() -> View {
                     .on_change(|v: &str| {
                         edit(|s| {
                             s.search = v.into();
-                            s.clear_detail()
+                            s.select_first_fault()
                         })
                     }),
             ),

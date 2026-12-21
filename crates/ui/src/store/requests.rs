@@ -51,6 +51,7 @@ pub(super) enum Query {
     Actions,
     Workspace,
     SearchText,
+    FaultTrace,
 }
 
 impl Query {
