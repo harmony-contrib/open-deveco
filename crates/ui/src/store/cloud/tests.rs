@@ -22,6 +22,7 @@ struct Mock {
     mappings: std::sync::atomic::AtomicUsize,
     pause: Mutex<Option<Pause>>,
     traces: Mutex<Vec<String>>,
+    trace_archives: Mutex<Vec<PathBuf>>,
     fail_trace: AtomicBool,
     queries: Mutex<Vec<(String, u16, &'static str)>>,
 }
@@ -191,10 +192,15 @@ impl open_deveco_core::ProfilerService for Mock {
         &self,
         fault: &Fault,
         _: &Path,
-        _: Option<&Path>,
+        archive: Option<&Path>,
         _: &open_deveco_core::ToolchainSettings,
         _: Arc<AtomicBool>,
     ) -> CoreResult<SymbolicatedFaultLog> {
+        let archive = archive.expect("Raw mode must not start symbolication");
+        self.trace_archives
+            .lock()
+            .unwrap()
+            .push(archive.to_path_buf());
         self.traces.lock().unwrap().push(fault.fingerprint.clone());
         // Intentionally finish after cancellation, just like a slow reader.
         self.pause_after(Step::Symbolication);
@@ -202,7 +208,10 @@ impl open_deveco_core::ProfilerService for Mock {
             return Err(CoreError::ProcessFailed("Invalid mapping".into()));
         }
         Ok(SymbolicatedFaultLog {
-            warnings: vec![format!("Resolved {}", fault.fingerprint)],
+            warnings: vec![
+                format!("Resolved {}", fault.fingerprint),
+                format!("From {}", archive.file_name().unwrap().to_string_lossy()),
+            ],
             ..Default::default()
         })
     }
@@ -318,6 +327,7 @@ fn Harness() -> impl IntoElement {
         s.cloud.update_inventory(
             Inventory {
                 resources: vec![resource()],
+                archives: vec!["batch/release/alpha".into(), "batch/release/beta".into()],
                 ..Default::default()
             },
             None,
@@ -564,6 +574,7 @@ fn selecting_a_fault_replaces_the_pending_detail_and_skips_stale_results() -> Re
     ui.press("id:cloud.connect >> nth=1")?;
     ui.wait_for("id:cloud.report.0")?;
     ui.wait_for("at start")?;
+    ui.press("Symbolicated Stack")?;
     ui.wait_for("id:cloud.trace-cancel")?;
     waiting.recv_timeout(Duration::from_secs(5)).unwrap();
     ui.press("id:cloud.report.2")?;
@@ -601,6 +612,8 @@ fn selecting_after_failure_cancellation_and_filter_changes_keeps_details_current
     ui.press("Show operation reports")?;
     backend.fail_trace.store(true, Ordering::Release);
     ui.press("id:cloud.connect >> nth=1")?;
+    ui.wait_for("at start")?;
+    ui.press("Symbolicated Stack")?;
     ui.wait_for("process failed: Invalid mapping")?;
     let (waiting, release) = pause_trace(&backend);
     ui.press("id:cloud.report.2")?;
@@ -618,6 +631,83 @@ fn selecting_after_failure_cancellation_and_filter_changes_keeps_details_current
     ui.wait_for("No Data >> nth=1")?;
     assert_eq!(ui.screen().count("at click")?, 0);
     Ok(())
+}
+
+#[test]
+fn switching_archives_and_returning_to_raw_retires_the_old_mapping() -> Result<(), String> {
+    let (_restore, backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.connect")?;
+    ui.press("Show operation reports")?;
+    ui.press("id:cloud.connect >> nth=1")?;
+    ui.wait_for("at start")?;
+    assert!(backend.traces.lock().unwrap().is_empty());
+    let (waiting, release) = pause_trace(&backend);
+    ui.press("Symbolicated Stack")?;
+    ui.wait_for("id:cloud.trace-cancel")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.press("id:cloud.mapping-menu >> nth=1")?;
+    ui.press("batch/release/beta")?;
+    ui.wait_for("batch/release/beta >> nth=1")?;
+    release.send(()).unwrap();
+    ui.wait_for("From beta")?;
+    assert_eq!(ui.screen().count("From alpha")?, 0);
+
+    let (waiting, release) = pause_trace(&backend);
+    ui.press("id:cloud.mapping-menu >> nth=0")?;
+    ui.press("batch/release/alpha")?;
+    ui.wait_for("id:cloud.trace-cancel")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(ui.screen().count("From beta")?, 0);
+    ui.press("Raw Stack")?;
+    ui.wait_for_gone("id:cloud.trace-cancel", Duration::from_secs(1))?;
+    ui.wait_for("at start")?;
+    release.send(()).unwrap();
+    ui.press("Symbolicated Stack")?;
+    ui.wait_for("From alpha")?;
+    ui.press("id:cloud.mapping-menu >> nth=1")?;
+    ui.press("Raw Stack >> nth=1")?;
+    ui.wait_for_gone("From alpha", Duration::from_secs(1))?;
+    ui.wait_for("at start")?;
+    ui.right_click("id:cloud.stack")?;
+    ui.press("Copy Visible Output")?;
+    assert_eq!(ui.screen().clipboard(), Some("at start"));
+    assert_eq!(
+        backend
+            .trace_archives
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["alpha", "beta", "alpha", "alpha"]
+    );
+    Ok(())
+}
+
+#[test]
+fn refreshing_archives_does_not_reassign_an_explicit_or_removed_mapping() {
+    let files = Inventory {
+        archives: vec!["alpha".into(), "beta".into()],
+        ..Default::default()
+    };
+    let mut s = State::default();
+    s.update_inventory(files.clone(), None);
+    assert!(!s.symbolicated);
+    s.select_mapping(None);
+    s.update_inventory(files, None);
+    assert!(s.mapping.is_none());
+    s.select_mapping(Some("beta".into()));
+    let cancel = Arc::new(AtomicBool::new(false));
+    s.trace = Trace::Loading(cancel.clone());
+    s.update_inventory(
+        Inventory {
+            archives: vec!["alpha".into()],
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(cancel.load(Ordering::Acquire));
+    assert!(s.mapping.is_none() && !s.symbolicated);
 }
 
 #[test]

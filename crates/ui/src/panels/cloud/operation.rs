@@ -239,12 +239,23 @@ fn detail() -> View {
     if !fields.is_empty() {
         info = info.child(label(fields));
     }
-    info = info.child(
-        row()
-            .flex_wrap()
-            .child(caption("cloud.mapping"))
-            .child(mappings()),
-    );
+    let (symbolicated, has_map) = get(|s| (s.symbolicated, s.mapping.is_some()));
+    let mut modes = row().flex_wrap().gap_1();
+    for (key, mapped) in [("cloud.raw", false), ("cloud.symbolicated", true)] {
+        modes = modes.child(crate::controls::tab_item(
+            tr(key),
+            move || get(|s| s.symbolicated == mapped),
+            move || edit(|s| s.show_stack(mapped)),
+        ));
+    }
+    if symbolicated && has_map {
+        modes = modes.child(mappings());
+    }
+    info = info.child(modes);
+    if symbolicated && !has_map {
+        info = info.child(caption("cloud.no_mapping"));
+    }
+    let mut show_raw = true;
     match trace {
         Trace::Idle => {}
         Trace::Loading(_) => {
@@ -261,6 +272,7 @@ fn detail() -> View {
         }
         Trace::Failed(message) => info = info.child(label(message)),
         Trace::Ready(trace) => {
+            show_raw = trace.frames.is_empty();
             for warning in trace.warnings {
                 info = info.child(label(warning))
             }
@@ -269,7 +281,7 @@ fn detail() -> View {
             }
         }
     }
-    if !fault.stack.trim().is_empty() {
+    if show_raw && !fault.stack.trim().is_empty() {
         info = info.child(super::code_output("cloud.stack", move || {
             fault.stack.clone()
         }));

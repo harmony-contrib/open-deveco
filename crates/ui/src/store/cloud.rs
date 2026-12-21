@@ -70,6 +70,7 @@ pub(crate) struct State {
     pub selected_fault: Option<usize>,
     pub trace: Trace,
     pub mapping: Option<PathBuf>,
+    pub symbolicated: bool,
     pub auto_upload: bool,
     release: Option<ReleaseTarget>,
     pub pending: Option<Action>,
@@ -234,7 +235,7 @@ impl State {
         self.account = None;
         self.apps.clear();
         self.select_app(None);
-        self.mapping = None;
+        self.select_mapping(None);
     }
 
     fn cancel_job(&self, kind: Job) {
@@ -265,8 +266,11 @@ impl State {
         if self
             .mapping
             .as_ref()
-            .is_none_or(|p| !files.archives.contains(p))
+            .is_some_and(|p| !files.archives.contains(p))
         {
+            self.select_mapping(None);
+        } else if self.files.archives.is_empty() && self.mapping.is_none() {
+            // Preselect the upload target without changing the raw stack view.
             self.mapping = files.archives.first().cloned();
         }
         if first.is_some() {
@@ -336,12 +340,29 @@ impl State {
         self.pending = None;
         self.status.clear();
     }
-    fn clear_detail(&mut self) {
+    fn clear_trace(&mut self) {
         if let Trace::Loading(cancel) = &self.trace {
             cancel.store(true, Ordering::Release);
         }
-        self.selected_fault = None;
         self.trace = Trace::Idle;
+    }
+    fn clear_detail(&mut self) {
+        self.clear_trace();
+        self.selected_fault = None;
+    }
+    pub fn select_mapping(&mut self, path: Option<PathBuf>) {
+        // The menu may unmount as its label changes. Invalidate the old
+        // result and publish the new target in the same update.
+        self.clear_trace();
+        self.symbolicated = path.is_some();
+        self.mapping = path;
+    }
+    pub fn show_stack(&mut self, symbolicated: bool) {
+        self.clear_trace();
+        self.symbolicated = symbolicated;
+        if symbolicated && self.mapping.is_none() {
+            self.mapping = self.files.archives.first().cloned();
+        }
     }
     pub fn select_first_fault(&mut self) {
         self.clear_detail();
@@ -729,7 +750,7 @@ pub(crate) fn cancel_trace() {
 fn poll_trace() {
     let Some((fault, root, archive, tools)) = state().with_untracked(|s| {
         let cloud = &s.cloud;
-        if !matches!(cloud.trace, Trace::Idle) {
+        if !cloud.symbolicated || !matches!(cloud.trace, Trace::Idle) {
             return None;
         }
         let fault = cloud.faults.rows().get(cloud.selected_fault?)?;
@@ -739,7 +760,7 @@ fn poll_trace() {
         Some((
             fault.clone(),
             s.project.root.clone(),
-            cloud.mapping.clone(),
+            cloud.mapping.clone()?,
             s.toolchain.clone(),
         ))
     }) else {
@@ -752,7 +773,7 @@ fn poll_trace() {
     Query::FaultTrace.schedule(
         move |_, _| {
             profiler
-                .symbolicate_cloud_fault(&fault, &root, archive.as_deref(), &tools, worker)
+                .symbolicate_cloud_fault(&fault, &root, Some(&archive), &tools, worker)
                 .map_err(|e| e.to_string())
         },
         move |result| {
