@@ -2852,6 +2852,7 @@ interaction:
   clear_all: "全部清除"
   empty: "暫無通知"
   search: "搜尋通知"
+  recorded_at: "記錄時間"
   output: "檢視建置輸出"
   tools: "工具鏈設定"
   picker: "無法開啟檔案選擇器"

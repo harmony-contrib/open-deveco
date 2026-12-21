@@ -2852,6 +2852,7 @@ interaction:
   clear_all: "全部清除"
   empty: "暂无通知"
   search: "搜索通知"
+  recorded_at: "记录时间"
   output: "查看构建输出"
   tools: "工具链设置"
   picker: "无法打开文件选择器"
