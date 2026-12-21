@@ -52,6 +52,7 @@ pub(crate) struct State {
     pub files: Inventory,
     pub selected: Option<Resource>,
     pub draft: Option<Kind>,
+    pub draft_error: String,
     pub name: String,
     pub definition: String,
     pub function: String,
@@ -81,6 +82,7 @@ pub(crate) struct State {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Job {
     Local,
+    Create,
     Account,
     Debug,
     AutomaticMapping,
@@ -486,6 +488,7 @@ pub(super) fn poll() {
             Event::Failed(note) if matches!(c.metrics, Report::Loading) => {
                 c.metrics = Report::Failed(note);
             }
+            Event::Failed(message) if op.kind == Job::Create => c.draft_error = message,
             Event::Note(note) | Event::Failed(note) => c.status = note,
             Event::Done => c.status = nsh_core::t!("cloud.done"),
             Event::Debug(_) => unreachable!(),
@@ -500,6 +503,20 @@ pub(super) fn poll() {
 pub(crate) fn refresh() {
     scan(None)
 }
+pub(crate) fn creating() -> bool {
+    get(|s| {
+        s.operation
+            .as_ref()
+            .is_some_and(|op| op.kind == Job::Create)
+    })
+}
+
+pub(crate) fn cancel_draft() {
+    if !creating() {
+        edit(|s| s.draft = None);
+    }
+}
+
 pub(crate) fn can_create() -> bool {
     get(|s| {
         s.operation.is_none()
@@ -535,7 +552,13 @@ fn scan(request: Option<Scaffold>) {
         }
         s.loaded = true
     });
-    start(Job::Local, move |svc, _, _| {
+    let job = if request.is_some() {
+        edit(|s| s.draft_error.clear());
+        Job::Create
+    } else {
+        Job::Local
+    };
+    start(job, move |svc, _, _| {
         let project = svc
             .project
             .cloud_project()
