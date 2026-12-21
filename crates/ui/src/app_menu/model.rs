@@ -275,6 +275,19 @@ mod tests {
             .iter_mut()
             .find(|i| i.key == Some("menu.help"))
             .unwrap();
+        let export = help
+            .children
+            .iter()
+            .position(|item| item.label == tr_string("maintenance.export")())
+            .unwrap();
+        let snapshot = &help.children[export + 1];
+        assert_eq!(snapshot.label, "Capture Memory Snapshot");
+        assert!(snapshot.run.is_some());
+        assert!(help.children[export - 1].separator && help.children[export + 2].separator);
+        let tools = &help.children[export + 3];
+        assert_eq!(tools.key, Some("maintenance.tools"));
+        assert_eq!(tools.children[0].label, snapshot.label);
+        assert!(tools.children[0].run.is_some() && tools.children[1].separator);
         let help_about = help.children.pop().unwrap();
         assert_eq!(help_about.label, about.label);
         assert!(help_about.run.is_some());

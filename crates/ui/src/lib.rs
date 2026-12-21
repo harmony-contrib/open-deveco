@@ -191,6 +191,7 @@ fn shell() -> impl IntoElement {
             .child(windows::settings_window())
             .child(maintenance::notice_window())
             .child(maintenance::about_window())
+            .child(maintenance::snapshot_window())
             .child(plugins::diagnosis_window())
             .child(windows::settings::mcp::approval_window())
             .child(windows::configurations::window())
