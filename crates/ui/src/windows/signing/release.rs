@@ -118,8 +118,7 @@ fn configuration() {
     let product = selected();
     crate::plugins::app_owner().run(|| {
         close();
-        open_structure();
-        structure::signing_tab();
+        open_signing_configs();
         state().update(|s| s.select(product));
     });
 }

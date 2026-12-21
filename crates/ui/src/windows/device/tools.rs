@@ -17,8 +17,11 @@ use crate::{
     store,
 };
 use nsh_base::theme;
-use nsh_core::{file_dialog::SaveDialog, prelude::*};
-use open_deveco_core::{CoreResult, DeviceService, DeviceState};
+use nsh_core::{
+    file_dialog::{FileFilter, OpenDialog, SaveDialog},
+    prelude::*,
+};
+use open_deveco_core::{BundleDetails, CoreResult, DeviceService, DeviceState, LaunchConfig};
 use std::{path::PathBuf, time::Duration};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -72,6 +75,9 @@ struct Manager {
     address: String,
     apps: Vec<String>,
     search: String,
+    expanded_app: Option<String>,
+    inspected: Option<BundleDetails>,
+    inspect_error: String,
 }
 
 type Main = Tool<Manager>;
@@ -463,7 +469,7 @@ pub(super) fn files_panel() -> impl IntoElement {
 }
 
 pub(super) fn mirror_panel() -> impl IntoElement {
-    Screen::mount(|| {});
+    screen::mount_sessions();
     let _timer = set_interval(Duration::from_millis(150), screen::poll);
     panel()
         .test_id("device.mirror-panel")
@@ -483,6 +489,7 @@ pub(super) fn mirror_panel() -> impl IntoElement {
                 )
                 .child(crate::panels::hide_tool()),
         )
+        .child(screen::tab_strip())
         .child(screen::canvas())
         .child(Screen::status())
         .child(screen::screenshot_modal())
@@ -556,6 +563,11 @@ pub(super) fn content() -> impl IntoElement {
                             .on_change(|v: &str| {
                                 Main::state().update(|s| s.page.search = v.to_owned())
                             }),
+                    )
+                    .child(
+                        secondary_button(tr("device_tools.install_pkg"), install_package)
+                            .test_id("device_tools.install-pkg")
+                            .disabled(Main::unavailable),
                     )
                     .child(
                         secondary_button(tr("device_tools.sync"), apps).disabled(Main::unavailable),
@@ -644,6 +656,278 @@ fn apps() {
         |values| Main::state().update(|s| s.page.apps = values),
     )
 }
+fn install_package() {
+    if Main::unavailable() {
+        return;
+    }
+    let target = id();
+    let epoch = Main::state().with_untracked(|s| s.epoch);
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let dialog = OpenDialog::files()
+                .filter(FileFilter::new("HAP / HSP", ["hap", "hsp"]))
+                .title(nsh_core::t!("device_tools.install_pkg"));
+            if let Ok(Some(files)) = pick_paths(dialog).await
+                && let Some(path) = files.into_iter().next()
+                && id() == target
+                && Main::state().with_untracked(|s| s.epoch) == epoch
+            {
+                Main::run(
+                    move |d, id| d.install_package(id, &path),
+                    |_| {
+                        Main::message(nsh_core::t!("device_tools.done"));
+                        apps();
+                    },
+                );
+            }
+        });
+    });
+}
+fn inspect_app(bundle: String) {
+    let collapse =
+        Main::state().with_untracked(|s| s.page.expanded_app.as_deref() == Some(&bundle));
+    if collapse {
+        Main::state().update(|s| {
+            s.page.expanded_app = None;
+            s.page.inspected = None;
+            s.page.inspect_error.clear();
+        });
+        return;
+    }
+    Main::state().update(|s| {
+        s.page.expanded_app = Some(bundle.clone());
+        s.page.inspected = None;
+        s.page.inspect_error.clear();
+    });
+    load_bundle_details(bundle);
+}
+fn load_bundle_details(bundle: String) {
+    if Main::busy() || id().is_empty() {
+        return;
+    }
+    let service = app_services().device;
+    let target = id();
+    let toolchain = store::current_toolchain();
+    let epoch = Main::state().with_untracked(|s| s.epoch);
+    let wanted = bundle.clone();
+    Main::state().update(|s| {
+        s.busy = true;
+        s.page.inspect_error.clear();
+    });
+    background_task(
+        move |_| {
+            service.configure_toolchain(&toolchain);
+            service
+                .dump_bundle(&target, &bundle)
+                .map_err(|e| e.to_string())
+        },
+        move |res| {
+            if Main::state().with_untracked(|s| s.epoch) != epoch {
+                return;
+            }
+            Main::state().update(|s| {
+                s.busy = false;
+                if s.page.expanded_app.as_deref() != Some(wanted.as_str()) {
+                    return;
+                }
+                match res {
+                    Ok(details) => {
+                        s.page.inspected = Some(details);
+                        s.page.inspect_error.clear();
+                    }
+                    Err(e) => s.page.inspect_error = e,
+                }
+            });
+        },
+    );
+}
+fn toggle_permission(bundle: String, permission: String, next_granted: bool) {
+    let refresh_bundle = bundle.clone();
+    Main::run(
+        move |d, id| d.set_bundle_permission(id, &bundle, &permission, next_granted),
+        move |_| {
+            Main::message(nsh_core::t!("device_tools.done"));
+            load_bundle_details(refresh_bundle);
+        },
+    );
+}
+fn launch_ability(bundle: String, ability: String) {
+    Main::run(
+        move |d, id| {
+            d.launch_ability(&LaunchConfig {
+                device_id: id.into(),
+                bundle_name: bundle,
+                ability_name: ability,
+                ..Default::default()
+            })
+        },
+        |_| Main::message(nsh_core::t!("device_tools.done")),
+    );
+}
+fn open_sandbox_in_files(bundle: String) {
+    super::open_files();
+    browser::open_path(format!("/data/app/el2/100/base/{bundle}"));
+}
+fn filter_hilog_by_bundle(bundle: String) {
+    let device = id();
+    if !device.is_empty() {
+        store::select_hilog_device(device);
+    }
+    store::set_hilog_filter(bundle);
+    store::focus_hilog_panel();
+}
+fn app_details(bundle: String) -> impl IntoElement {
+    let b_files = bundle.clone();
+    let b_db = bundle.clone();
+    let b_hilog = bundle.clone();
+    let b_refresh = bundle.clone();
+    let details = computed(move || {
+        Main::state().with(|s| {
+            s.page
+                .inspected
+                .as_ref()
+                .filter(|d| d.bundle == bundle)
+                .cloned()
+        })
+    });
+    let err = computed(|| Main::state().with(|s| s.page.inspect_error.clone()));
+    view()
+        .test_id(&format!("device_tools.details-{b_refresh}"))
+        .w_full()
+        .px_5()
+        .py_2()
+        .flex_col()
+        .gap_2()
+        .bg(|| theme().muted.opacity(0.35))
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .child(
+                    secondary_button(tr("device_tools.open_sandbox"), move || {
+                        open_sandbox_in_files(b_files.clone())
+                    })
+                    .test_id(&format!("device_tools.open-sandbox-{b_refresh}")),
+                )
+                .child(
+                    secondary_button(tr("device_tools.open_db"), move || {
+                        crate::panels::sandbox::open_for_bundle(b_db.clone())
+                    })
+                    .test_id(&format!("device_tools.open-db-{b_refresh}")),
+                )
+                .child(
+                    secondary_button(tr("device_tools.filter_hilog"), move || {
+                        filter_hilog_by_bundle(b_hilog.clone())
+                    })
+                    .test_id(&format!("device_tools.filter-hilog-{b_refresh}")),
+                )
+                .child(
+                    secondary_button(
+                        tr("device_tools.attach_debugger"),
+                        crate::windows::attach::open,
+                    )
+                    .test_id(&format!("device_tools.attach-{b_refresh}")),
+                ),
+        )
+        .child(when(
+            move || !err.with(String::is_empty),
+            move || {
+                text(move || SharedString::from(err.get()))
+                    .text_size(px(12.))
+                    .text_color(|| theme().destructive)
+            },
+        ))
+        .child(dynamic(move || {
+            let Some(d) = details.get() else {
+                return view().into_element();
+            };
+            let mut body = view().w_full().flex_col().gap_1p5();
+            body = body.child(
+                text(SharedString::from(format!(
+                    "{}: {} ({})  ·  API {}/{}  ·  {}: {}  ·  {}",
+                    nsh_core::t!("device_tools.version"),
+                    d.version_name,
+                    d.version_code,
+                    d.target_api,
+                    d.min_api,
+                    nsh_core::t!("device_tools.debuggable"),
+                    d.debuggable,
+                    d.install_path
+                )))
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground),
+            );
+            if !d.abilities.is_empty() {
+                body = body.child(
+                    text(tr("device_tools.abilities"))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                );
+                for ab in d.abilities {
+                    let b_name = d.bundle.clone();
+                    let a_name = ab.clone();
+                    body = body.child(
+                        row()
+                            .w_full()
+                            .child(
+                                text(SharedString::from(ab.clone()))
+                                    .flex_1()
+                                    .text_size(px(12.)),
+                            )
+                            .child(
+                                secondary_button(tr("device_tools.launch"), move || {
+                                    launch_ability(b_name.clone(), a_name.clone())
+                                })
+                                .test_id(&format!("device_tools.launch-{}-{}", d.bundle, ab))
+                                .disabled(Main::unavailable),
+                            ),
+                    );
+                }
+            }
+            if !d.permissions.is_empty() {
+                body = body.child(
+                    text(tr("device_tools.permissions"))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                );
+                for perm in d.permissions {
+                    let b_name = d.bundle.clone();
+                    let p_name = perm.name.clone();
+                    let granted = perm.granted;
+                    body = body.child(
+                        row()
+                            .w_full()
+                            .child(
+                                text(SharedString::from(format!(
+                                    "{} ({})",
+                                    perm.name, perm.grant_type
+                                )))
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(12.)),
+                            )
+                            .child(
+                                secondary_button(
+                                    tr(if granted {
+                                        "device_tools.revoke"
+                                    } else {
+                                        "device_tools.grant"
+                                    }),
+                                    move || {
+                                        toggle_permission(b_name.clone(), p_name.clone(), !granted)
+                                    },
+                                )
+                                .test_id(&format!("device_tools.perm-{}-{}", d.bundle, perm.name))
+                                .disabled(Main::unavailable),
+                            ),
+                    );
+                }
+            }
+            body.into_element()
+        }))
+}
 fn app_list() -> impl IntoElement {
     let visible = computed(|| {
         Main::state().with(|s| {
@@ -668,6 +952,10 @@ fn app_list() -> impl IntoElement {
                 move || visible.get(),
                 String::clone,
                 |item, _| {
+                    let bundle_for_details = item.get_untracked();
+                    let is_expanded = move || {
+                        Main::state().with(|s| s.page.expanded_app.as_deref() == Some(&item.get()))
+                    };
                     let mut line = row()
                         .h(px(38.))
                         .w_full()
@@ -682,6 +970,13 @@ fn app_list() -> impl IntoElement {
                             .flex_1()
                             .tooltip(hint_tooltip(move || item.get())),
                     );
+                    line = line.child(
+                        secondary_button(tr("device_tools.inspect"), move || {
+                            inspect_app(item.get_untracked())
+                        })
+                        .test_id(&format!("device_tools.inspect-{}", item.get_untracked()))
+                        .disabled(Main::unavailable),
+                    );
                     for action in [Action::Stop, Action::Cache, Action::Data, Action::Uninstall] {
                         line = line.child(
                             secondary_button(tr(action.key()), move || {
@@ -691,7 +986,13 @@ fn app_list() -> impl IntoElement {
                             .disabled(Main::unavailable),
                         );
                     }
-                    line
+                    view()
+                        .w_full()
+                        .flex_col()
+                        .child(line)
+                        .child(when(is_expanded, move || {
+                            app_details(bundle_for_details.clone())
+                        }))
                 },
             )),
     )

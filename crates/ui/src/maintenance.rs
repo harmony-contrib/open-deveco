@@ -70,6 +70,9 @@ pub(super) fn start() {
             show(Notice::Crash(path));
         }
         let settings = store::preferences();
+        if settings.maintenance.show_tips_on_startup && !notice_open() {
+            crate::tips::show();
+        }
         check(settings.maintenance, settings.http_proxy, true);
     }
     sample();

@@ -214,6 +214,7 @@ impl LeftToolTab {
 impl RightPanelTab {
     pub(crate) fn icon(self) -> Lucide {
         match self {
+            Self::QuickStart => Lucide::LayoutGrid,
             Self::Kits => Lucide::Puzzle,
             Self::Notifications => Lucide::Bell,
             Self::Assistant => Lucide::Sparkles,

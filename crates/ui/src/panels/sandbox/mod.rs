@@ -415,6 +415,68 @@ fn targets() -> impl IntoElement {
         )
 }
 
+pub(crate) fn open_for_bundle(bundle: String) {
+    if !store::RightPanelTab::Database.visible() {
+        store::select_right_stripe_tab(store::RightPanelTab::Database);
+    }
+    let key = (
+        store::current_project_root(),
+        store::selected_device_id(),
+        bundle.clone(),
+    );
+    state().update(|s| {
+        s.target = Some(key);
+        s.select_app(bundle);
+    });
+    if store::selected_device_id().is_some() {
+        connect();
+    }
+}
+
+pub(crate) fn open_for_path(bundle: Option<String>, path: String, prefs: bool) {
+    if !store::RightPanelTab::Database.visible() {
+        store::select_right_stripe_tab(store::RightPanelTab::Database);
+    }
+    let chosen = bundle.unwrap_or_else(|| state().with_untracked(|s| s.bundle.clone()));
+    if !chosen.is_empty() {
+        let key = (
+            store::current_project_root(),
+            store::selected_device_id(),
+            chosen.clone(),
+        );
+        state().update(|s| {
+            s.target = Some(key);
+            s.select_app(chosen.clone());
+        });
+    }
+    if state().with_untracked(|s| s.connection.is_some()) {
+        open(path, prefs, false);
+        return;
+    }
+    let device = app_services().device;
+    let settings = store::current_toolchain();
+    let id = store::selected_device_id().unwrap_or_default();
+    let active_bundle = state().with_untracked(|s| s.bundle.clone());
+    if id.is_empty() || active_bundle.is_empty() {
+        state().update(|s| s.path = path);
+        return;
+    }
+    job(
+        move || {
+            device.configure_toolchain(&settings);
+            device.inspect_app(&id, &active_bundle)
+        },
+        move |s, access| {
+            s.clear_results();
+            s.database = None;
+            s.prefs.clear();
+            s.path.clear();
+            s.connection = Some(access);
+            open(path, prefs, false);
+        },
+    );
+}
+
 pub(crate) fn panel() -> impl IntoElement {
     effect(move || {
         let key = (

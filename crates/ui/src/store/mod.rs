@@ -272,6 +272,7 @@ impl BottomTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
+    QuickStart,
     Kits,
     Notifications,
     Assistant,
@@ -291,6 +292,7 @@ pub enum RightPanelTab {
 impl RightPanelTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
+            Self::QuickStart => "learn.start",
             Self::Kits => "kit.title",
             Self::Notifications => "interaction.notices",
             Self::Assistant => "ai.title",

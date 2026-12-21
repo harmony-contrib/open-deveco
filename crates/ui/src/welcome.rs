@@ -1033,7 +1033,12 @@ enum HelpPage {
     #[default]
     Closed,
     Learn,
+    Start,
     Diagnose,
+}
+
+pub(crate) fn show_start() {
+    crate::projects::local::<HelpPage>().set(HelpPage::Start);
 }
 
 pub(crate) fn show_learn() {
@@ -1092,6 +1097,7 @@ pub(crate) fn help_window() -> impl IntoElement {
                     }),
                 )
                 .child(when(move || page.get() == HelpPage::Learn, learn_panel))
+                .child(when(move || page.get() == HelpPage::Start, learn::start))
                 .child(when(
                     move || page.get() == HelpPage::Diagnose,
                     diagnose_panel,

@@ -1910,6 +1910,25 @@ pub trait DeviceService: Send + Sync {
     ) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("clean_bundle_data"))
     }
+    fn dump_bundle(&self, _device_id: &str, _bundle: &str) -> CoreResult<crate::BundleDetails> {
+        Err(crate::CoreError::NotImplemented("dump_bundle"))
+    }
+    fn set_bundle_permission(
+        &self,
+        _device_id: &str,
+        _bundle: &str,
+        _permission: &str,
+        _granted: bool,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("set_bundle_permission"))
+    }
+    fn apply_device_appearance(
+        &self,
+        _device_id: &str,
+        _appearance: crate::DeviceAppearance,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("apply_device_appearance"))
+    }
     fn take_screenshot(&self, _device_id: &str) -> CoreResult<DeviceScreen> {
         Err(crate::CoreError::NotImplemented("take_screenshot"))
     }

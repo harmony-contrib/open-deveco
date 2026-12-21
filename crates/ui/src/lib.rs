@@ -22,6 +22,7 @@ mod services;
 pub use projects::set_workspace_factory;
 mod store;
 mod theme;
+mod tips;
 mod welcome;
 mod windows;
 mod workbench;
@@ -191,6 +192,7 @@ fn shell() -> impl IntoElement {
             .child(windows::settings_window())
             .child(panels::search::window())
             .child(panels::search::scope_window())
+            .child(tips::window())
             .child(maintenance::notice_window())
             .child(maintenance::about_window())
             .child(maintenance::snapshot_window())
