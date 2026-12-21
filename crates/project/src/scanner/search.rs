@@ -59,6 +59,17 @@ pub(super) fn paths(root: &Path, options: &Options) -> CoreResult<Vec<PathBuf>> 
     if !root.is_dir() {
         return Err(invalid("Expected a project directory"));
     }
+    if let Some(scope) = &options.scope {
+        if scope.is_empty() {
+            return Ok(Vec::new());
+        }
+        if scope.iter().any(|p| {
+            p.components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        }) {
+            return Err(invalid("Scope paths must be relative to the project"));
+        }
+    }
     let includes = globs(&options.include_globs)?;
     let excludes = globs(&options.exclude_globs)?;
     let walker = ignore::WalkBuilder::new(root)
@@ -85,7 +96,15 @@ pub(super) fn paths(root: &Path, options: &Options) -> CoreResult<Vec<PathBuf>> 
             continue;
         }
         let relative = entry.path().strip_prefix(root).map_err(invalid)?;
-        if relative.to_str().is_none()
+        if options.scope.as_ref().is_some_and(|scope| {
+            if options.direct_children {
+                !relative
+                    .parent()
+                    .is_some_and(|parent| scope.contains(parent))
+            } else {
+                !relative.ancestors().any(|part| scope.contains(part))
+            }
+        }) || relative.to_str().is_none()
             || (!includes.is_empty() && !includes.is_match(relative))
             || excludes.is_match(relative)
         {
@@ -163,6 +182,14 @@ impl Position {
 }
 
 pub(crate) fn search(root: &Path, options: &Options) -> CoreResult<Vec<Hit>> {
+    with_buffers(root, options, &Default::default())
+}
+
+pub(crate) fn with_buffers(
+    root: &Path,
+    options: &Options,
+    buffers: &std::collections::BTreeMap<PathBuf, String>,
+) -> CoreResult<Vec<Hit>> {
     if options.query.is_empty() || options.limit == 0 {
         return Ok(vec![]);
     }
@@ -179,7 +206,15 @@ pub(crate) fn search(root: &Path, options: &Options) -> CoreResult<Vec<Hit>> {
             workers.push(scope.spawn(move || -> CoreResult<Vec<Hit>> {
                 let mut rows = vec![];
                 for path in chunk {
-                    let Some(text) = read(path)? else { continue };
+                    let text = if let Some(buffer) = buffers.get(path) {
+                        if buffer.len() > MAX_SEARCH_FILE_BYTES as usize || buffer.contains('\0') {
+                            continue;
+                        }
+                        std::borrow::Cow::Borrowed(buffer.as_str())
+                    } else {
+                        let Some(text) = read(path)? else { continue };
+                        std::borrow::Cow::Owned(text)
+                    };
                     let mut position = Position::default();
                     for m in matcher.find_iter(&text) {
                         rows.push(position.hit(root, path, &text, m.start()));
@@ -357,4 +392,95 @@ fn is_likely_binary_extension(path: &Path) -> bool {
             | "p7b"
             | "bin"
     )
+}
+
+#[cfg(test)]
+mod scoped_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    #[test]
+    fn pending_buffer_replaces_disk_matches_but_cannot_bypass_scope() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let file = root.join("Page.ets");
+        fs::write(&file, "item on disk").unwrap();
+        let options = Options {
+            query: "item".into(),
+            ..Default::default()
+        };
+        let mut buffers = std::collections::BTreeMap::from([
+            (file.clone(), "no matches".to_string()),
+            (root.join("missing.ets"), "item".to_string()),
+        ]);
+        assert!(with_buffers(&root, &options, &buffers).unwrap().is_empty());
+        buffers.insert(file.clone(), "Hello\n🌳 item updated".into());
+        let result = with_buffers(&root, &options, &buffers).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!((result[0].line, result[0].column), (2, 4));
+        assert_eq!(result[0].preview, "🌳 item updated");
+        assert_eq!(fs::read_to_string(file).unwrap(), "item on disk");
+    }
+
+    #[test]
+    fn scopes_match_path_components_and_replace_all_is_independent_of_the_page() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        for name in ["entry/pages", "entry2", "shared"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        fs::write(root.join("entry/Index.ets"), "item\n".repeat(1101)).unwrap();
+        for path in [
+            "entry/pages/Page.ets",
+            "entry2/Other.ets",
+            "shared/Index.ets",
+        ] {
+            fs::write(root.join(path), "item").unwrap();
+        }
+        let mut opts = Options {
+            query: "item".into(),
+            scope: Some(BTreeSet::from(["entry".into()])),
+            ..Default::default()
+        };
+        let first = search(&root, &opts).unwrap();
+        assert!(first.len() > 200);
+        assert_eq!(first.len(), opts.limit);
+        opts.limit = 2001;
+        let all = search(&root, &opts).unwrap();
+        assert_eq!(all.len(), 1102);
+        assert!(all.iter().all(|m| m.relative_path.starts_with("entry/")));
+        opts.direct_children = true;
+        assert_eq!(search(&root, &opts).unwrap().len(), 1101);
+        opts.limit = 2;
+        let request = Request {
+            options: opts.clone(),
+            replacement: "value".into(),
+            selection: None,
+        };
+        let plan = preview(&root, &request).unwrap();
+        assert_eq!(plan.occurrences, 1101);
+        let manager = crate::ProjectManager::with_db_path(root.join("local.db"));
+        assert_eq!(
+            replace(&manager, &root, &request, &plan)
+                .unwrap()
+                .replacements,
+            1101
+        );
+        for path in [
+            "entry/pages/Page.ets",
+            "entry2/Other.ets",
+            "shared/Index.ets",
+        ] {
+            assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "item");
+        }
+        opts.direct_children = false;
+        opts.scope = Some(BTreeSet::new());
+        assert!(search(&root, &opts).unwrap().is_empty());
+        opts.scope = Some(BTreeSet::from(["../shared".into()]));
+        assert!(search(&root, &opts).is_err());
+        opts.scope = Some(BTreeSet::from(["shared/Index.ets".into()]));
+        assert_eq!(
+            search(&root, &opts).unwrap()[0].relative_path,
+            "shared/Index.ets"
+        );
+    }
 }

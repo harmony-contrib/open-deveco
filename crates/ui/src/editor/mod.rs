@@ -20,6 +20,17 @@ pub(crate) mod templates;
 
 pub use pane::editor_pane;
 
+/// Non-source tabs cover the editor without discarding its selection or undo stack.
+pub(crate) fn covered(split: bool) -> bool {
+    crate::plugins::vcs::diff_tabs::visible(split)
+        || crate::windows::resources::string_tabs::visible(split)
+}
+
+pub(crate) fn covered_active() -> bool {
+    crate::plugins::vcs::diff_tabs::focused()
+        || crate::windows::resources::string_tabs::visible(crate::store::split_focused())
+}
+
 /// Activating a source tab should send the next keystroke to its editor.
 /// Wait for the selected buffer (or a plugin's custom view) to mount.
 pub(crate) fn activate_file(index: usize) {

@@ -737,7 +737,19 @@ fn parse_resource_ref(raw: &str) -> Option<(&str, &str)> {
     let (kind, name) = rest.split_once(':')?;
     matches!(
         kind,
-        "string" | "color" | "media" | "float" | "boolean" | "plural" | "profile" | "rawfile"
+        "string"
+            | "color"
+            | "media"
+            | "float"
+            | "boolean"
+            | "plural"
+            | "profile"
+            | "rawfile"
+            | "integer"
+            | "intarray"
+            | "strarray"
+            | "pattern"
+            | "symbol"
     )
     .then_some((kind, name))
 }

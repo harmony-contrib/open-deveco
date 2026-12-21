@@ -90,7 +90,7 @@ pub(super) fn general() -> impl IntoElement {
                     text_field()
                         .test_id("run-config-hvigor-task")
                         .w_full()
-                        .placeholder("assembleApp")
+                        .placeholder(tr_string("run_config.hvigor_task_hint"))
                         .value(|| profiles::draft().config.hvigor_task)
                         .on_change(|v: &str| {
                             profiles::update(|d| d.config.hvigor_task = v.to_owned())
@@ -112,7 +112,7 @@ pub(super) fn general() -> impl IntoElement {
                     text_field()
                         .test_id("run-config-test-filter")
                         .w_full()
-                        .placeholder("suite#case")
+                        .placeholder(tr_string("run_config.test_filter_hint"))
                         .value(|| profiles::draft().config.test_filter)
                         .on_change(|v: &str| {
                             profiles::update(|d| d.config.test_filter = v.to_owned())
@@ -128,7 +128,7 @@ pub(super) fn general() -> impl IntoElement {
                     text_field()
                         .test_id("run-config-attach-process")
                         .w_full()
-                        .placeholder("com.example.app")
+                        .placeholder(tr_string("run_config.attach_process_hint"))
                         .value(|| profiles::draft().config.attach_process)
                         .on_change(|v: &str| {
                             profiles::update(|d| d.config.attach_process = v.to_owned())

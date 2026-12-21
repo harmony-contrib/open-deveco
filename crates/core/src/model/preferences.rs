@@ -70,6 +70,11 @@ impl Default for InterfacePreferences {
 pub struct IdePreferences {
     pub editor_options: EditorOptions,
     /// Local project bindings must never be serialized into portable IDE settings.
+    #[serde(default)]
+    pub local_scopes: BTreeMap<PathBuf, Vec<super::SearchScope>>,
+    #[serde(default)]
+    pub find_history: BTreeMap<PathBuf, Vec<String>>,
+    #[serde(default)]
     pub inspection_profiles: BTreeMap<PathBuf, InspectionProfiles>,
     pub customization: super::CustomizationPreferences,
     pub developer_tools: super::DeveloperToolPreferences,
@@ -107,6 +112,8 @@ impl Default for IdePreferences {
     fn default() -> Self {
         Self {
             editor_options: Default::default(),
+            local_scopes: BTreeMap::new(),
+            find_history: BTreeMap::new(),
             inspection_profiles: BTreeMap::new(),
             customization: Default::default(),
             developer_tools: Default::default(),

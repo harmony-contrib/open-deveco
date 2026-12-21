@@ -204,10 +204,11 @@ pub enum BottomTab {
     ApiChange,
     Tests,
     Todo,
+    Find,
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Operation,
         Self::Requestor,
         Self::BuildOutput,
@@ -226,6 +227,7 @@ impl BottomTab {
         Self::Reports,
         Self::ApiChange,
         Self::Todo,
+        Self::Find,
     ];
 
     pub const DEFAULT_PINNED: [Self; 8] = [
@@ -259,6 +261,7 @@ impl BottomTab {
             Self::Reports => "plugin_tools.results",
             Self::Tests => "testing.title",
             Self::Todo => "todo.title",
+            Self::Find => "find_window.title",
         }
     }
 
@@ -526,7 +529,7 @@ pub(super) struct IdeState {
     editor_cursor_col: u32,
     show_new_project_modal: bool,
     show_clone_repo_modal: bool,
-    local_history_modal: Option<(usize, String)>,
+    local_history_modal: Option<HistoryTarget>,
     preview_revision: u64,
     sdk_packages: Vec<SdkPackageInfo>,
     sdk_installed: Vec<SdkInstalledVersion>,

@@ -1107,6 +1107,7 @@ mod tests {
             .size_full()
             .flex_col()
             .child(crate::controls::text_field().test_id("before-tree"))
+            .child(crate::panels::search::window())
             .child(
                 view()
                     .flex_1()

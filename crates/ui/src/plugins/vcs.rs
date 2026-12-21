@@ -5,6 +5,27 @@ mod branches;
 pub(crate) mod diff_tabs;
 use diff_tabs::{edit_change, preview_change};
 mod lists;
+
+pub(crate) fn active_search_list() -> (String, std::collections::BTreeSet<PathBuf>) {
+    let snapshot = lists::search_snapshot();
+    let changes = store::git::selected().unwrap_or_else(store::current_project_root);
+    let name = snapshot
+        .lists
+        .iter()
+        .find(|l| l.id == snapshot.active)
+        .map(lists::title)
+        .unwrap_or_else(|| nsh_core::t!("vcs.changes"));
+    let files = snapshot
+        .files
+        .iter()
+        .filter(|(_, assignment)| {
+            assignment.list == snapshot.active
+                || assignment.blocks.values().any(|id| *id == snapshot.active)
+        })
+        .map(|(path, _)| changes.join(path))
+        .collect();
+    (name, files)
+}
 mod menus;
 mod panel;
 mod repositories;
@@ -338,6 +359,9 @@ fn current(window: &Window) -> bool {
 }
 
 pub(crate) fn live_status(answer: Result<Response, String>) {
+    if let Ok(Response::Status { changes, .. }) = &answer {
+        lists::refresh_search(changes);
+    }
     let signal = crate::projects::local::<Window>();
     if !signal.with_untracked(|w| {
         current(w) && !w.busy && w.provider.as_ref().is_some_and(|p| p.id.is_empty())

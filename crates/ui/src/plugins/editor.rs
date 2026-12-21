@@ -60,7 +60,7 @@ impl EditorTarget {
     }
     pub(crate) fn visible(self) -> bool {
         store::pane_path(self.split()).is_some_and(|p| store::format::is_text(&p))
-            && !super::vcs::diff_tabs::visible(self.split())
+            && !crate::editor::covered(self.split())
             && (self.split()
                 || (!super::custom_editor::is_open() && !crate::editor::manifest::opened()))
     }

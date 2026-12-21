@@ -1,0 +1,406 @@
+use super::*;
+use open_deveco_core::ProjectService;
+
+fn fixture() -> (tempfile::TempDir, ProjectManager, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    fs::create_dir(&root).unwrap();
+    let project = ProjectManager::with_db_path(tmp.path().join("history.db"));
+    (tmp, project, root.canonicalize().unwrap())
+}
+
+#[test]
+fn deleted_tree_is_one_change_with_empty_dirs_and_non_text_bytes() {
+    let (tmp, p, root) = fixture();
+    fs::create_dir_all(root.join("src/components/empty")).unwrap();
+    fs::write(root.join("src/components/Icon.png"), [0xff, 0, 0x01]).unwrap();
+    fs::write(root.join("src/Index.ets"), "示例").unwrap();
+    p.delete_project_entry(&root, Path::new("src")).unwrap();
+    assert!(!root.join("src").exists());
+    let rows = p
+        .local_history_timeline(&root, "", true, "")
+        .unwrap()
+        .revisions;
+    assert_eq!(rows.len(), 5);
+    assert!(
+        rows.iter()
+            .all(|item| item.deletion && item.change_id == rows[0].change_id)
+    );
+    let ids: Vec<_> = rows.iter().map(|e| e.id).collect();
+    let text = rows.iter().find(|e| e.kind == Kind::Text).unwrap();
+    assert_eq!(text.byte_len, 6);
+    assert_eq!(
+        p.local_history_timeline(&root, "", true, "Index")
+            .unwrap()
+            .revisions
+            .len(),
+        1
+    );
+    assert_eq!(
+        p.local_history_timeline(&root, "src/Index.ets", false, "示例")
+            .unwrap()
+            .revisions
+            .len(),
+        1
+    );
+    assert!(
+        p.local_history_timeline(&root, "src/Index.ets", false, "Absent")
+            .unwrap()
+            .revisions
+            .is_empty()
+    );
+    let preview = p.preview_local_history(&root, text.id).unwrap();
+    assert_eq!(preview.text.as_deref(), Some("示例"));
+    assert!(!preview.exists);
+    let binary = rows.iter().find(|e| e.kind == Kind::Binary).unwrap();
+    assert!(
+        p.preview_local_history(&root, binary.id)
+            .unwrap()
+            .text
+            .is_none()
+    );
+    assert!(
+        p.list_local_history(&root, &binary.path)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(p.restore_local_history(tmp.path(), &ids, None).is_err());
+    assert!(p.preview_local_history(tmp.path(), text.id).is_err());
+    p.restore_local_history(&root, &ids, None).unwrap();
+    assert_eq!(
+        fs::read(root.join("src/components/Icon.png")).unwrap(),
+        [0xff, 0, 1]
+    );
+    assert!(root.join("src/components/empty").is_dir());
+    assert_eq!(
+        fs::read_to_string(root.join("src/Index.ets")).unwrap(),
+        "示例"
+    );
+}
+
+#[test]
+fn mixed_selections_changed_files_and_recreated_targets_are_protected() {
+    let (_tmp, p, root) = fixture();
+    fs::write(root.join("a"), "first").unwrap();
+    fs::write(root.join("b"), "second").unwrap();
+    p.delete_project_entries(&root, &["a".into(), "b".into()])
+        .unwrap();
+    let rows = p
+        .local_history_timeline(&root, "", true, "")
+        .unwrap()
+        .revisions;
+    let first = rows.iter().find(|row| row.path == "a").unwrap().id;
+    let second = rows.iter().find(|row| row.path == "b").unwrap().id;
+    fs::write(root.join("b"), "recreated").unwrap();
+    assert!(
+        p.restore_local_history(&root, &[first, second], None)
+            .is_err()
+    );
+    assert!(!root.join("a").exists());
+    assert!(
+        p.restore_local_history(&root, &[second], Some("stale"))
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(root.join("b")).unwrap(), "recreated");
+    p.restore_local_history(&root, &[second], Some("recreated"))
+        .unwrap();
+    assert_eq!(fs::read_to_string(root.join("b")).unwrap(), "second");
+    let checkpoint = p.list_local_history(&root, "b").unwrap().remove(0);
+    assert_eq!(checkpoint.content, "recreated");
+    assert!(
+        p.restore_local_history(&root, &[checkpoint.id, first], None)
+            .is_err()
+    );
+}
+
+#[test]
+fn backup_error_preserves_every_original_entry() {
+    let (tmp, _, root) = fixture();
+    let p = ProjectManager::with_db_path(tmp.path().to_owned());
+    fs::write(root.join("a"), "A").unwrap();
+    fs::create_dir(root.join("b")).unwrap();
+    assert!(
+        p.delete_project_entries(&root, &["a".into(), "b".into()])
+            .is_err()
+    );
+    assert!(root.join("b").is_dir());
+    assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "A");
+}
+
+#[test]
+fn directory_filter_is_literal_and_retention_prunes_by_age() {
+    let (_tmp, p, root) = fixture();
+    for name in ["a_%/entry.ets", "a_edit/entry.ets", "a_%more/other"] {
+        p.save_local_history(&root, name, "body", None).unwrap();
+    }
+    let rows = p
+        .local_history_timeline(&root, "a_%", true, "")
+        .unwrap()
+        .revisions;
+    assert_eq!(rows.len(), 1);
+    let id = rows[0].id;
+    assert!(p.set_local_history_days(0).is_err());
+    let conn = rusqlite::Connection::open(p.db_path()).unwrap();
+    conn.execute(
+        "UPDATE local_history SET timestamp_ms=timestamp_ms-2*86400000 WHERE id=?1",
+        [id],
+    )
+    .unwrap();
+    assert!(p.preview_local_history(&root, id).is_ok());
+    p.set_local_history_days(1).unwrap();
+    let reopened = ProjectManager::with_db_path(p.db_path().to_owned());
+    assert!(reopened.preview_local_history(&root, id).is_err());
+    let timeline = reopened
+        .local_history_timeline(&root, "", true, "")
+        .unwrap();
+    assert_eq!(timeline.days, 1);
+    assert_eq!(timeline.revisions.len(), 2);
+    assert!(
+        reopened
+            .local_history_timeline(&root, "../outside", true, "")
+            .is_err()
+    );
+}
+
+#[test]
+fn watched_tree_captures_external_deletion_and_respects_ignored_entries() {
+    let (_tmp, p, root) = fixture();
+    fs::create_dir_all(root.join("entry/build")).unwrap();
+    fs::write(root.join("entry/Index.ets"), "initial").unwrap();
+    fs::write(root.join("entry/.env"), "excluded").unwrap();
+    fs::write(root.join("entry/build/cache"), "ignored").unwrap();
+    p.watch_workspace(&root).unwrap();
+    assert!(
+        p.local_history_timeline(&root, "", true, "")
+            .unwrap()
+            .revisions
+            .is_empty()
+    );
+    fs::write(root.join("entry/Index.ets"), "changed").unwrap();
+    p.history.changed(&[root.join("entry/Index.ets")]);
+    p.history.flush(&root).unwrap();
+    fs::remove_dir_all(root.join("entry")).unwrap();
+    let rows = p
+        .local_history_timeline(&root, "", true, "")
+        .unwrap()
+        .revisions;
+    assert_eq!(rows.len(), 2);
+    let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
+    p.restore_local_history(&root, &ids, None).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("entry/Index.ets")).unwrap(),
+        "changed"
+    );
+    assert!(!root.join("entry/.env").exists());
+    assert!(!root.join("entry/build").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_rejects_symlink_components_and_outside_paths() {
+    let (tmp, p, root) = fixture();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/a"), "a").unwrap();
+    p.label_local_history_entry(&root, "src", "Saved").unwrap();
+    let snap = p
+        .local_history_timeline(&root, "src/a", false, "")
+        .unwrap()
+        .revisions
+        .remove(0);
+    assert_eq!(snap.label.as_deref(), Some("Saved"));
+    fs::remove_dir_all(root.join("src")).unwrap();
+    std::os::unix::fs::symlink(tmp.path(), root.join("src")).unwrap();
+    assert!(p.preview_local_history(&root, snap.id).is_err());
+    assert!(p.restore_local_history(&root, &[snap.id], None).is_err());
+    assert!(!tmp.path().join("a").exists());
+}
+
+#[test]
+fn range_review_combines_earliest_preimages_and_deletions_in_scope_only() {
+    use open_deveco_core::history::ReviewMode;
+    let (_tmp, p, root) = fixture();
+    fs::create_dir_all(root.join("src/old")).unwrap();
+    fs::write(root.join("src/old/b.ets"), "recover").unwrap();
+    fs::write(root.join("src/a.ets"), "first").unwrap();
+    fs::write(root.join("outside"), "stay").unwrap();
+    let a = Path::new("src/a.ets");
+    p.write_history_document(&root, a, "second").unwrap();
+    let selected = p
+        .local_history_timeline(&root, "src", true, "")
+        .unwrap()
+        .revisions[0]
+        .id;
+    p.write_history_document(&root, a, "third").unwrap();
+    p.delete_project_entry(&root, Path::new("src/old")).unwrap();
+    p.write_history_document(&root, Path::new("outside"), "untouched")
+        .unwrap();
+    let review = p
+        .review_local_history(&root, "src", true, selected, ReviewMode::Rollback)
+        .unwrap();
+    assert_eq!(review.changes.len(), 3);
+    assert_eq!(review.files.len(), 3);
+    assert_eq!(review.files[0].text.as_deref(), Some("first"));
+    assert_eq!(review.files[0].current.as_deref(), Some("third"));
+    assert!(!root.join("src/old").exists());
+    assert_eq!(fs::read_to_string(root.join(a)).unwrap(), "third");
+    let mut tampered = review.clone();
+    tampered.files[0].text = Some("unexpected".into());
+    assert!(p.apply_history_review(&root, &tampered).is_err());
+    fs::write(root.join(a), "external").unwrap();
+    assert!(p.apply_history_review(&root, &review).is_err());
+    assert!(!root.join("src/old").exists());
+    fs::write(root.join(a), "third").unwrap();
+    assert_eq!(p.apply_history_review(&root, &review).unwrap().len(), 3);
+    assert_eq!(fs::read_to_string(root.join(a)).unwrap(), "first");
+    assert_eq!(
+        fs::read_to_string(root.join("src/old/b.ets")).unwrap(),
+        "recover"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("outside")).unwrap(),
+        "untouched"
+    );
+    assert!(p.apply_history_review(&root, &review).is_err());
+}
+
+#[test]
+fn history_patch_preserves_line_endings_and_never_overwrites_or_changes_project() {
+    use open_deveco_core::history::ReviewMode;
+    let (tmp, p, root) = fixture();
+    let a = "a b.ets";
+    fs::write(root.join(a), "first\r\nold").unwrap();
+    p.write_history_document(&root, Path::new(a), "first\r\nnew\r\n")
+        .unwrap();
+    let selected = p
+        .local_history_timeline(&root, a, false, "")
+        .unwrap()
+        .revisions[0]
+        .id;
+    let plan = p
+        .review_local_history(&root, a, false, selected, ReviewMode::Patch)
+        .unwrap();
+    assert!(p.apply_history_review(&root, &plan).is_err());
+    let export = |path: &Path, reverse| p.export_history_patch(&root, &plan, path, reverse);
+    assert!(export(&root.join("inside.patch"), false).is_err());
+    assert!(export(&tmp.path().join("outside.txt"), false).is_err());
+    let path = tmp.path().join("outside.patch");
+    export(&path, false).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("--- a/a b.ets\t\n+++ b/a b.ets\t\n"));
+    assert!(
+        text.contains("@@ -1,2 +1,2 @@\n first\r\n-old\n\\ No newline at end of file\n+new\r\n")
+    );
+    assert!(export(&path, true).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    assert_eq!(
+        fs::read_to_string(root.join(a)).unwrap(),
+        "first\r\nnew\r\n"
+    );
+    fs::write(root.join(a), "changed").unwrap();
+    assert!(export(&tmp.path().join("stale.patch"), true).is_err());
+    p.delete_project_entry(&root, Path::new(a)).unwrap();
+    let selected = p
+        .local_history_timeline(&root, a, false, "")
+        .unwrap()
+        .revisions[0]
+        .id;
+    let deleted = p
+        .review_local_history(&root, a, false, selected, ReviewMode::Patch)
+        .unwrap();
+    let reverse = tmp.path().join("reverse.diff");
+    p.export_history_patch(&root, &deleted, &reverse, true)
+        .unwrap();
+    assert!(
+        fs::read_to_string(reverse)
+            .unwrap()
+            .contains("--- /dev/null\t\n+++ b/a b.ets\t\n@@ -0,0 +1,1 @@\n+changed\n")
+    );
+    assert!(!root.join(a).exists());
+}
+
+#[test]
+fn reviewed_deletions_refuse_recreated_paths_and_can_restore_missing_binary() {
+    use open_deveco_core::history::ReviewMode;
+    let (_tmp, p, root) = fixture();
+    fs::write(root.join("a"), "deleted").unwrap();
+    p.delete_project_entry(&root, Path::new("a")).unwrap();
+    let selected = p
+        .local_history_timeline(&root, "", true, "")
+        .unwrap()
+        .revisions[0]
+        .id;
+    fs::write(root.join("a"), "different").unwrap();
+    assert!(
+        p.review_local_history(&root, "", true, selected, ReviewMode::Rollback)
+            .is_err()
+    );
+    fs::write(root.join("icon"), [0xff, 0]).unwrap();
+    p.delete_project_entry(&root, Path::new("icon")).unwrap();
+    let id = p
+        .local_history_timeline(&root, "icon", false, "")
+        .unwrap()
+        .revisions[0]
+        .id;
+    assert!(
+        p.review_local_history(&root, "icon", false, id, ReviewMode::Patch)
+            .is_err()
+    );
+    let restore = p
+        .review_local_history(&root, "icon", false, id, ReviewMode::Rollback)
+        .unwrap();
+    p.apply_history_review(&root, &restore).unwrap();
+    assert_eq!(fs::read(root.join("icon")).unwrap(), [0xff, 0]);
+}
+
+#[test]
+fn directory_label_skips_unchanged_assets_and_aborts_on_newer_history() {
+    use open_deveco_core::history::ReviewMode;
+    let (_tmp, p, root) = fixture();
+    fs::write(root.join("source"), "old").unwrap();
+    fs::write(root.join("media"), [0xff, 0]).unwrap();
+    p.label_local_history_entry(&root, "", "before").unwrap();
+    let selected = p
+        .local_history_timeline(&root, "", true, "")
+        .unwrap()
+        .revisions[0]
+        .id;
+    fs::write(root.join("source"), "now").unwrap();
+    let plan = p
+        .review_local_history(&root, "", true, selected, ReviewMode::Rollback)
+        .unwrap();
+    assert_eq!(plan.files.len(), 1);
+    assert_eq!(plan.files[0].revision.path, "source");
+    p.label_local_history_entry(&root, "", "after").unwrap();
+    assert!(p.apply_history_review(&root, &plan).is_err());
+    assert_eq!(fs::read_to_string(root.join("source")).unwrap(), "now");
+    fs::write(root.join("media"), [0xfe, 0]).unwrap();
+    assert!(
+        p.review_local_history(&root, "", true, selected, ReviewMode::Patch)
+            .is_err()
+    );
+}
+
+#[test]
+fn mixed_restore_removes_newly_created_files_when_existing_writes_fail() {
+    let (_tmp, p, root) = fixture();
+    fs::create_dir_all(root.join("lost")).unwrap();
+    fs::write(root.join("lost/file"), "sample").unwrap();
+    p.delete_project_entry(&root, Path::new("lost")).unwrap();
+    let ids = p
+        .local_history_timeline(&root, "", true, "")
+        .unwrap()
+        .revisions
+        .into_iter()
+        .map(|r| r.id)
+        .collect::<Vec<_>>();
+    let records = p.db.history_records(&root, &ids, false).unwrap();
+    let result = publish_missing(&root, &records, || {
+        assert_eq!(
+            fs::read_to_string(root.join("lost/file")).unwrap(),
+            "sample"
+        );
+        Err(invalid("Existing file changed"))
+    });
+    assert!(result.is_err());
+    assert!(!root.join("lost").exists());
+}
