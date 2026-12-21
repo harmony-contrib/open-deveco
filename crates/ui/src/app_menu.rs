@@ -42,8 +42,8 @@ pub(crate) fn command(label: String, enabled: bool, run: impl Fn() + 'static) ->
 }
 
 fn with_shortcut(item: Item, key: &str) -> Item {
-    if let Some(key) = crate::workbench::shortcut(key) {
-        item.shortcut(&key)
+    if let Some(keys) = crate::workbench::shortcut(key) {
+        item.shortcut(&keys, crate::workbench::editor_only(key))
     } else {
         item
     }
@@ -70,7 +70,7 @@ fn application() -> Item {
     Item::submenu(
         "Open-DevEco",
         [
-            Item::role(Role::About),
+            registered_action("maintenance.about"),
             action("maintenance.check", crate::maintenance::manual_check),
             Item::separator(),
             action("menu.settings", store::open_preferences),
@@ -84,7 +84,7 @@ fn application() -> Item {
     )
 }
 
-fn file(workspace: bool, document: bool) -> Item {
+fn file(workspace: bool, document: bool, native: bool) -> Item {
     let mut new = vec![
         action("menu.new_project", store::open_new_project_modal),
         action("welcome.clone_repo", store::open_clone_repo_modal),
@@ -168,6 +168,9 @@ fn file(workspace: bool, document: bool) -> Item {
             registered_action("editor.reopen_tab"),
             action("menu.back_welcome", store::back_to_welcome),
         ]);
+    }
+    if !native && matches!(nsh_core::element::os(), Os::Windows | Os::Linux) {
+        items.extend([Item::separator(), Item::role(Role::Quit)]);
     }
     menu("menu.file", items)
 }
@@ -378,10 +381,12 @@ fn build_menu(busy: bool) -> Item {
         action("analysis.build", store::analysis::show),
         action("analysis.package", store::analysis::choose_package),
         Item::separator(),
-        action("run_config.debug", || profiles::set_mode(BuildMode::Debug)),
+        action("run_config.debug", || profiles::set_mode(BuildMode::Debug))
+            .checked(profiles::mode() == BuildMode::Debug),
         action("run_config.release", || {
             profiles::set_mode(BuildMode::Release)
-        }),
+        })
+        .checked(profiles::mode() == BuildMode::Release),
         command(
             profiles::sign_action().to_string(),
             true,
@@ -721,6 +726,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                             "debugger.resume",
                             store::debug_continue,
                         ),
+                        registered_action("debugger.evaluate"),
                         action_if(store::can_pause(), "panels.debug_pause", store::debug_pause),
                         action_if(store::can_resume(), "debugger.cursor", store::run_to_cursor),
                         action_if(
@@ -870,6 +876,9 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 store::activity(),
                 store::cancelling(),
                 store::debug_controls(),
+                store::can_resume(),
+                store::read_debug(|s| s.capabilities.restart_frame).unwrap_or(false),
+                store::run_output::can_stop(),
                 store::can_reload(),
                 (
                     store::testing::can_run(),
@@ -885,6 +894,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
             (
                 store::selected_module_label(),
                 profiles::sign_action(),
+                profiles::mode(),
                 store::arkui_x::targets(),
                 store::arkui_x::allows_run(),
                 store::arkui_x::allows_debug(),
@@ -894,6 +904,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 workspace && store::refactor::available(),
                 workspace && store::source::available(),
                 workspace && store::source::can_undo(),
+                workspace && store::inspection::linter::git_available(),
             ),
             workspace && plugins::vcs::commit_available(),
             (
@@ -917,8 +928,8 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
             // Keep menu titles in place as dialogs open. Edit and native
             // window actions continue to target the focused child.
             let mut bar = vec![
-                file(workspace, document).disabled(blocked),
-                edit(workspace && !blocked),
+                file(workspace, document, native).disabled(blocked),
+                edit(workspace && !blocked).disabled(!native && blocked),
             ];
             if native {
                 bar.insert(0, application());
@@ -1021,7 +1032,9 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 }
                 bar.push(menu("vcs.git", items).disabled(blocked));
             }
-            bar.push(window_menu(workspace && !blocked, document, split));
+            bar.push(
+                window_menu(workspace && !blocked, document, split).disabled(!native && blocked),
+            );
             bar.push(
                 menu(
                     "menu.help",
@@ -1042,7 +1055,10 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                             "maintenance.memory_settings",
                             crate::maintenance::open_system,
                         ),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain((!native).then(Item::separator))
+                    .chain((!native).then(|| registered_action("maintenance.about"))),
                 )
                 .disabled(blocked),
             );

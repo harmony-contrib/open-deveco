@@ -78,6 +78,11 @@ fn project_window(
 /// Application commands remain available while typing in an editor, but
 /// must never reach the workspace behind a modal input.
 fn bind_main_shortcut(key: &str, run: impl Fn() + 'static) {
+    // An app binding consumes the key before the focused view sees it,
+    // even if the callback is blocked by the settings dialog.
+    if workbench::recording() {
+        return;
+    }
     let options = nsh_core::element::KeyOptions {
         when: nsh_core::keymap::When::Always,
         ..Default::default()
@@ -184,6 +189,7 @@ fn shell() -> impl IntoElement {
             .child(windows::troubleshoot::dialog())
             .child(windows::settings_window())
             .child(maintenance::notice_window())
+            .child(maintenance::about_window())
             .child(plugins::diagnosis_window())
             .child(windows::settings::mcp::approval_window())
             .child(windows::configurations::window())

@@ -30,9 +30,16 @@ pub(crate) const GENERATE: &[(ArkAction, &str, &str)] = &[
     (Export, "source.export", ""),
 ];
 
+#[derive(Clone, Copy)]
+pub(crate) enum Picker {
+    Refactor,
+    Generate,
+    Empty(ElementRef),
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Draft {
-    pub picker: Option<bool>,
+    pub picker: Option<Picker>,
     pub title: &'static str,
     pub parameter: String,
     pub needs_input: bool,
@@ -96,6 +103,11 @@ pub(crate) fn script(p: &Path) -> bool {
     matches!(p.extension().and_then(|e| e.to_str()), Some("ets" | "ts"))
 }
 pub(crate) fn dismiss() {
+    if let Some(Picker::Empty(origin)) = draft().with_untracked(|d| d.picker) {
+        close();
+        nsh_core::element::after_render(move || origin.focus());
+        return;
+    }
     close();
     nsh_core::element::after_render(|| crate::plugins::EditorTarget::Primary.focus_source());
 }
@@ -110,14 +122,25 @@ pub(crate) fn picker(generate: bool) {
     if !available() {
         return;
     }
+    show_picker(if generate {
+        Picker::Generate
+    } else {
+        Picker::Refactor
+    });
+}
+
+pub(crate) fn empty_refactor(origin: ElementRef) {
+    show_picker(Picker::Empty(origin));
+}
+
+fn show_picker(picker: Picker) {
     close();
     draft().set(Draft {
-        title: if generate {
-            "source.generate"
-        } else {
-            "source.this"
+        title: match picker {
+            Picker::Generate => "source.generate",
+            Picker::Refactor | Picker::Empty(_) => "source.this",
         },
-        picker: Some(generate),
+        picker: Some(picker),
         ..Default::default()
     });
 }

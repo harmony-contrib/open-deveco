@@ -165,7 +165,8 @@ fn main() -> CoreResult<()> {
     device.0.lock().unwrap().clear();
     fs::remove_file(root.join("fail-ark")).unwrap();
     let running = manager.start_session(config.clone())?;
-    manager.shutdown_device_sessions();
+    let service: &dyn DapService = &manager;
+    service.shutdown_device_sessions();
     assert!(manager.snapshot(&running.session_id).is_none());
     assert!(manager.start_session(config).is_err());
     assert_eq!(*device.0.lock().unwrap(), expected);

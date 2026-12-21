@@ -1,7 +1,13 @@
 //! Host maintenance actions shared by the desktop menu, settings and status bar.
+mod about;
 mod notices;
+pub(crate) use about::{about_window, show_about};
 use notices::{Notice, show};
-pub(super) use notices::{is_open as notice_open, notice_window, report};
+pub(super) use notices::{notice_window, report};
+
+pub(crate) fn notice_open() -> bool {
+    about::is_open() || notices::is_open()
+}
 
 use crate::{
     controls::{

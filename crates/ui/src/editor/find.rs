@@ -48,7 +48,10 @@ pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
     let focused = signal(false);
     let scripts = computed(store::source::available);
     effect(move || {
-        if !focused.get() || crate::projects::local::<EditorTarget>().get() != target {
+        if !focused.get()
+            || crate::projects::local::<EditorTarget>().get() != target
+            || crate::workbench::recording()
+        {
             return;
         }
         let options = nsh_core::element::KeyOptions {
@@ -61,15 +64,11 @@ pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
             nsh_core::element::on_key_with(key, options, |_| {});
         }
         for (action, key, _) in bindings {
-            let source_binding = nsh_core::element::apple_keys()
-                && match (action.id, key.as_str()) {
-                    ("source.this", "ctrl+t") => scripts.get(),
-                    ("source.show_api", "alt+a") | ("source.types", "ctrl+h") => true,
-                    _ => false,
-                };
-            if !(source_binding
+            if action.id == "source.this" && !scripts.get() {
+                continue;
+            }
+            if !(crate::workbench::editor_only(action.id)
                 || action.id.starts_with("navigation.")
-                || action.id.starts_with("editing.")
                 || action.id == "menu.toggle_bottom_panel"
                 || matches!(action.id, "lookup.find" | "lookup.replace" | "source.super"))
             {
@@ -160,11 +159,42 @@ fn row() -> View {
         .gap_1()
 }
 
+// In a Find or Replace input DevEco still opens Refactor This, but no
+// source action applies. Keep other text-editing gestures with the field.
+fn refactor_in_field(field: ElementRef) {
+    let focused = signal(false);
+    field.on_focus_in(move || focused.set(true));
+    field.on_focus_out(move || focused.set(false));
+    effect(move || {
+        if !focused.get()
+            || !crate::workbench::editor_only("source.this")
+            || crate::workbench::recording()
+            || crate::workbench::shortcut("source.this").as_deref() != Some("ctrl+t")
+        {
+            return;
+        }
+        nsh_core::element::on_key_with(
+            "ctrl+t",
+            nsh_core::element::KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                over_focused: nsh_core::keymap::OverFocused::Always,
+                ..Default::default()
+            },
+            move |_| {
+                if !crate::modals::is_open() {
+                    store::source::empty_refactor(field);
+                }
+            },
+        );
+    });
+}
+
 pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
     when(
         move || state().with(|s| s.target == Some(target)),
         move || {
             let field = element_ref();
+            refactor_in_field(field);
             crate::controls::viewport::reveal_field(field);
             let section = element_ref();
             let editing = signal(false);
@@ -277,11 +307,14 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                         ),
                 )
                 .child(when(show, move || {
+                    let value = element_ref();
+                    refactor_in_field(value);
                     row()
                         .pl_7()
                         .child(
                             text_field()
                                 .test_id("find.value")
+                                .element_ref(&value)
                                 .max_w(px(380.))
                                 .min_w(px(0.))
                                 .flex_1()

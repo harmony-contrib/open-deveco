@@ -65,7 +65,7 @@ impl TerminalService for Sandbox {
 
 #[test]
 fn pairs_once_mirrors_changes_streams_terminal_and_downloads_a_chunked_build() {
-    let (mut services, _) = super::assemble_services().unwrap();
+    let mut services = super::assemble_services().unwrap();
     services.build = Arc::new(Sandbox::default());
     services.terminal = Arc::new(Sandbox::default());
     // Keep the integration test independent of installed language servers.

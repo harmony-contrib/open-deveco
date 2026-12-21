@@ -21,6 +21,10 @@ impl TransportHandle {
 }
 
 impl DapService for DapManager {
+    fn shutdown_device_sessions(&self) {
+        DapManager::shutdown_device_sessions(self);
+    }
+
     fn debug_command(
         &self,
         id: &str,

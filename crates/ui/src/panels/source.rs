@@ -52,7 +52,8 @@ pub(crate) fn is_open() -> bool {
 pub(crate) fn editor_popup() -> impl IntoElement {
     use source::draft;
     crate::modals::dismiss_on_escape(source::dismiss);
-    popup(480.)
+    let empty = draft().with_untracked(|s| matches!(s.picker, Some(source::Picker::Empty(_))));
+    popup(if empty { 240. } else { 480. })
         .test_id("source.popup")
         .child(
             row()
@@ -73,7 +74,23 @@ pub(crate) fn editor_popup() -> impl IntoElement {
             || draft().with(|d| d.picker.is_some()),
             || {
                 dynamic(|| {
-                    let generate = draft().with(|s| s.picker.unwrap_or_default());
+                    let picker = draft().with(|s| s.picker);
+                    if let Some(source::Picker::Empty(_)) = picker {
+                        let empty = element_ref();
+                        nsh_core::element::after_render(move || empty.focus());
+                        return view()
+                            .test_id("source.empty")
+                            .element_ref(&empty)
+                            .focusable(true)
+                            .w_full()
+                            .py_1()
+                            .child(
+                                text(tr("source.nothing_here"))
+                                    .text_color(|| theme().muted_foreground),
+                            )
+                            .into_element();
+                    }
+                    let generate = matches!(picker, Some(source::Picker::Generate));
                     let mut list = view().flex_col().gap_1().w_full();
                     for &(op, key, _) in if generate {
                         source::GENERATE
