@@ -188,6 +188,30 @@ fn new_items(directory: Option<String>, labels: [&'static str; 2]) -> Vec<AnyEle
             .into_element(),
         );
     }
+    let templates = store::editor_pref(|p| {
+        p.customization
+            .file_templates
+            .items
+            .iter()
+            .map(|v| v.name.clone())
+            .collect::<Vec<_>>()
+    });
+    if !templates.is_empty() {
+        items.push(menu_divider().into_element());
+        for name in templates {
+            let target = directory.clone().unwrap_or_default();
+            items.push(
+                context_menu_action(
+                    Some(Lucide::FileCode),
+                    SharedString::from(name.clone()),
+                    None,
+                    || false,
+                    move || store::begin_template(target.clone(), &name),
+                )
+                .into_element(),
+            );
+        }
+    }
     items
 }
 

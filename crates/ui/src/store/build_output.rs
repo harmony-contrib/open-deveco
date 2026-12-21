@@ -10,6 +10,7 @@ pub(crate) enum Page {
     #[default]
     Build,
     Sync,
+    Tools,
 }
 
 #[derive(Clone)]
@@ -67,6 +68,7 @@ pub(super) struct Outputs {
     selected: Page,
     build: Output,
     sync: Output,
+    tools: Output,
     revision: u64,
 }
 
@@ -75,6 +77,7 @@ impl Outputs {
         match page {
             Page::Build => &self.build,
             Page::Sync => &self.sync,
+            Page::Tools => &self.tools,
         }
     }
 
@@ -82,6 +85,7 @@ impl Outputs {
         match page {
             Page::Build => &mut self.build,
             Page::Sync => &mut self.sync,
+            Page::Tools => &mut self.tools,
         }
     }
 
@@ -169,6 +173,23 @@ pub(super) fn begin(s: &mut IdeState, rerun: Option<Rerun>, activate: bool) {
     };
     if activate {
         output.selected = page;
+        s.analysis.select_output();
+        s.open_tool(BottomTab::BuildOutput);
+    }
+}
+
+pub(super) fn append_tool(
+    s: &mut IdeState,
+    lines: impl IntoIterator<Item = String>,
+    activate: bool,
+) {
+    let output = &mut s.output.tools;
+    output.open = true;
+    for line in lines {
+        output.push(line.into());
+    }
+    if activate {
+        s.output.selected = Page::Tools;
         s.analysis.select_output();
         s.open_tool(BottomTab::BuildOutput);
     }

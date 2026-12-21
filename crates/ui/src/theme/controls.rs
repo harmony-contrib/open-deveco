@@ -187,6 +187,10 @@ fn themes(settings: bool) -> impl IntoElement {
         move || prefs::import(settings),
     ))
 }
+pub(crate) fn editor_scheme(settings: bool) -> impl IntoElement {
+    scheme(settings, false)
+}
+
 fn scheme(settings: bool, terminal: bool) -> impl IntoElement {
     let label = move |value: ColorScheme| {
         tr(match value {
@@ -314,7 +318,7 @@ pub(crate) fn selector(settings: bool) -> impl IntoElement {
                     .items_center()
                     .gap_1p5()
                     .flex_shrink_0()
-                    .child(scheme(settings, false))
+                    .child(editor_scheme(settings))
                     .child(
                         icon_menu(Lucide::Settings, "appearance.actions", 26.)
                             .child(icon_menu_action(

@@ -13,8 +13,10 @@ pub mod media;
 pub(crate) mod navigation;
 mod package;
 pub mod pane;
+mod smart;
 pub(crate) mod status;
 pub mod tab_menu;
+pub(crate) mod templates;
 
 pub use pane::editor_pane;
 

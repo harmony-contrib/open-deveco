@@ -288,6 +288,7 @@ pub struct DebugSessionConfig {
     pub native_symbol_dirs: Vec<PathBuf>,
     /// Device-side port for the managed server, distinct from the host port.
     pub lldb_remote_port: Option<u16>,
+    pub skip_sdk_scripts: bool,
     pub symbol_directories: Vec<String>,
     pub show_globals: bool,
     pub lldb_log_packets: bool,

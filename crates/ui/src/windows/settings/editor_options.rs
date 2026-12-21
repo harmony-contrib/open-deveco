@@ -1,0 +1,603 @@
+//! Editor options share the settings draft. Mounted editors only read committed values.
+use super::*;
+use crate::controls::{config_menu, menu_action, option_checkbox};
+use crate::modals::dialogs::form_row;
+use open_deveco_core::LanguageId;
+use open_deveco_core::model::{
+    AfterClose, CodeStyles, LanguageStyle, TabPolicy, TabsLayout, TrailingComma,
+};
+
+pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
+    use SettingsPage::*;
+    match page {
+        EditorGeneral => &[
+            "editor_options.lines",
+            "editor_options.active",
+            "editor_options.guides",
+            "editor_options.whitespace",
+        ],
+        AutoImport => &[
+            "editor_options.auto",
+            "editor_options.arkts",
+            "editor_options.typescript",
+        ],
+        Folding => &[
+            "editor_options.fold",
+            "editor_options.fold_default",
+            "editor_options.header",
+            "editor_options.imports",
+            "editor_options.comments",
+            "editor_options.methods",
+            "editor_options.regions",
+        ],
+        SmartKeys => &[
+            "editor_options.brackets",
+            "editor_options.quotes",
+            "editor_options.surround",
+            "editor_options.tab_out",
+            "editor_options.indent",
+            "editor_options.close_comment",
+            "editor_options.stub",
+        ],
+        EditorTabs => &[
+            "editor_options.layout",
+            "editor_options.scroll",
+            "editor_options.squeeze",
+            "editor_options.rows",
+            "editor_options.icons",
+            "editor_options.extensions",
+            "editor_options.parent",
+            "editor_options.full_path",
+            "editor_options.sort",
+            "editor_options.preview",
+            "editor_options.limit",
+            "editor_options.policy",
+            "editor_options.active_tab",
+            "editor_options.unchanged",
+            "editor_options.unused",
+            "editor_options.left",
+            "editor_options.right",
+            "editor_options.recent",
+        ],
+        CodeStyle => &[
+            "editor_options.arkts",
+            "editor_options.typescript",
+            "editor_options.json5",
+            "editor_options.cpp",
+            "prefs.tab",
+            "prefs.spaces",
+            "prefs.wrap",
+            "editor_options.indents",
+            "editor_options.width",
+            "editor_options.punctuation",
+            "editor_options.semicolons",
+            "editor_options.single",
+            "editor_options.spacing",
+            "editor_options.comma",
+            "editor_options.brace",
+            "settings.code_style_preview",
+        ],
+        _ => &[],
+    }
+}
+
+pub(super) fn validate(options: &open_deveco_core::EditorOptions) -> Result<(), String> {
+    if !(1..=1000).contains(&options.editor_tabs.limit) {
+        return Err(nsh_core::t!("editor_options.invalid_limit"));
+    }
+    Ok(())
+}
+
+fn limit_field() -> View {
+    let invalid = || store::draft_pref(|p| validate(&p.editor_options).is_err());
+    view()
+        .w_full()
+        .flex_col()
+        .gap_1()
+        .child(form_row(
+            "editor_options.limit",
+            text_field()
+                .test_id("editor_options.limit")
+                .w(px(96.))
+                .value(|| {
+                    store::draft_pref(|p| {
+                        let n = p.editor_options.editor_tabs.limit;
+                        if n == 0 { String::new() } else { n.to_string() }
+                    })
+                })
+                .on_change(|input: &str| {
+                    store::edit_pref(|p| {
+                        p.editor_options.editor_tabs.limit = input.trim().parse().unwrap_or(0)
+                    })
+                })
+                .style_when(invalid, |s| s.border_color(|| theme().destructive)),
+        ))
+        .child(when(invalid, || {
+            text(tr("editor_options.invalid_limit"))
+                .text_color(|| theme().destructive)
+                .whitespace_normal()
+        }))
+}
+
+fn number(
+    key: &'static str,
+    values: &[u16],
+    get: impl Fn() -> u16 + Copy + 'static,
+    set: impl Fn(u16) + Copy + 'static,
+) -> View {
+    form_row(
+        key,
+        config_menu(
+            Lucide::Settings,
+            move || get().to_string().into(),
+            || px(160.),
+            values
+                .iter()
+                .copied()
+                .map(|n| menu_action(n.to_string(), move || set(n)).into_element())
+                .collect(),
+        ),
+    )
+}
+
+fn choice<T: Copy + Eq + 'static, const N: usize>(
+    key: &'static str,
+    values: [(T, &'static str); N],
+    get: impl Fn() -> T + Copy + 'static,
+    set: impl Fn(T) + Copy + 'static,
+) -> View {
+    form_row(
+        key,
+        config_menu(
+            Lucide::Settings,
+            move || {
+                let selected = get();
+                tr(values
+                    .iter()
+                    .find(|v| v.0 == selected)
+                    .expect("exhaustive choices")
+                    .1)()
+            },
+            || px(290.),
+            values
+                .into_iter()
+                .map(|(value, label)| menu_action(tr(label), move || set(value)).into_element())
+                .collect(),
+        ),
+    )
+}
+
+fn heading(key: &'static str) -> impl IntoElement {
+    text(tr(key))
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(|| theme().foreground)
+}
+
+pub(super) fn page(page: SettingsPage) -> AnyElement {
+    use SettingsPage::*;
+    macro_rules! check {
+        ($key:literal,$group:ident.$field:ident) => {
+            option_checkbox(
+                concat!("editor_options.", $key),
+                || store::draft_pref(|p| p.editor_options.$group.$field),
+                |value| store::edit_pref(|p| p.editor_options.$group.$field = value),
+            )
+        };
+    }
+    let body = view().w_full().min_w(px(0.)).flex_col().gap_3();
+    match page {
+        EditorGeneral => body
+            .child(check!("lines", general.line_numbers))
+            .child(check!("active", general.active_line))
+            .child(check!("guides", general.indent_guides))
+            .child(check!("whitespace", general.whitespaces)),
+        AutoImport => body
+            .child(heading("editor_options.auto"))
+            .child(check!("arkts", auto_import.arkts))
+            .child(check!("typescript", auto_import.typescript)),
+        Folding => body.child(check!("fold", folding.enabled)).child(when(
+            || store::draft_pref(|p| p.editor_options.folding.enabled),
+            || {
+                view()
+                    .w_full()
+                    .flex_col()
+                    .gap_3()
+                    .child(heading("editor_options.fold_default"))
+                    .child(check!("header", folding.file_header))
+                    .child(check!("imports", folding.imports))
+                    .child(check!("comments", folding.comments))
+                    .child(check!("methods", folding.methods))
+                    .child(check!("regions", folding.regions))
+            },
+        )),
+        SmartKeys => body
+            .child(check!("brackets", smart_keys.paired_brackets))
+            .child(check!("quotes", smart_keys.paired_quotes))
+            .child(check!("surround", smart_keys.surround_selection))
+            .child(check!("tab_out", smart_keys.tab_out))
+            .child(check!("indent", smart_keys.smart_indent))
+            .child(check!("close_comment", smart_keys.close_comment))
+            .child(check!("stub", smart_keys.documentation_stub)),
+        EditorTabs => body
+            .child(choice(
+                "editor_options.layout",
+                [
+                    (TabsLayout::Scroll, "editor_options.scroll"),
+                    (TabsLayout::Squeeze, "editor_options.squeeze"),
+                    (TabsLayout::MultipleRows, "editor_options.rows"),
+                ],
+                || store::draft_pref(|p| p.editor_options.editor_tabs.layout),
+                |v| store::edit_pref(|p| p.editor_options.editor_tabs.layout = v),
+            ))
+            .child(check!("icons", editor_tabs.icons))
+            .child(check!("extensions", editor_tabs.extensions))
+            .child(check!("parent", editor_tabs.parent_on_duplicate))
+            .child(check!("full_path", editor_tabs.full_path))
+            .child(check!("sort", editor_tabs.alphabetical))
+            .child(check!("preview", editor_tabs.preview))
+            .child(limit_field())
+            .child(choice(
+                "editor_options.policy",
+                [
+                    (TabPolicy::Unchanged, "editor_options.unchanged"),
+                    (TabPolicy::Unused, "editor_options.unused"),
+                ],
+                || store::draft_pref(|p| p.editor_options.editor_tabs.policy),
+                |v| store::edit_pref(|p| p.editor_options.editor_tabs.policy = v),
+            ))
+            .child(choice(
+                "editor_options.active_tab",
+                [
+                    (AfterClose::Left, "editor_options.left"),
+                    (AfterClose::Right, "editor_options.right"),
+                    (AfterClose::Recent, "editor_options.recent"),
+                ],
+                || store::draft_pref(|p| p.editor_options.editor_tabs.after_close),
+                |v| store::edit_pref(|p| p.editor_options.editor_tabs.after_close = v),
+            )),
+        CodeStyle => body.child(style_page()),
+        _ => unreachable!("expected editor settings"),
+    }
+    .into_element()
+}
+
+fn profile(language: LanguageId) -> LanguageStyle {
+    store::draft_pref(|p| {
+        p.editor_options
+            .code_style
+            .get(language)
+            .unwrap_or(LanguageStyle {
+                tab_width: p.tab_width,
+                spaces: p.spaces,
+                ..Default::default()
+            })
+    })
+}
+fn slot(styles: &mut CodeStyles, language: LanguageId) -> &mut Option<LanguageStyle> {
+    match language {
+        LanguageId::ArkTs => &mut styles.arkts,
+        LanguageId::TypeScript => &mut styles.typescript,
+        LanguageId::Json5 => &mut styles.json5,
+        LanguageId::Cpp => &mut styles.cpp,
+        _ => unreachable!("unsupported language"),
+    }
+}
+fn update(language: LanguageId, f: impl FnOnce(&mut LanguageStyle)) {
+    let mut draft = profile(language);
+    f(&mut draft);
+    store::edit_pref(|p| *slot(&mut p.editor_options.code_style, language) = Some(draft))
+}
+
+fn style_page() -> View {
+    use LanguageId::*;
+    let language = use_context::<super::PageSelection>()
+        .unwrap_or_default()
+        .style;
+    let selected = move || language.get();
+    let style = move || profile(selected());
+    macro_rules! toggle {
+        ($key:literal,$field:ident) => {
+            option_checkbox(
+                $key,
+                move || style().$field,
+                move |value| update(selected(), |s| s.$field = value),
+            )
+        };
+    }
+    let mut tabs = view().w_full().flex_row().flex_wrap().gap_1();
+    for (id, label) in [
+        (ArkTs, "editor_options.arkts"),
+        (Cpp, "editor_options.cpp"),
+        (Json5, "editor_options.json5"),
+        (TypeScript, "editor_options.typescript"),
+    ] {
+        tabs = tabs.child(
+            secondary_button(tr(label), move || language.set(id))
+                .selected(move || selected() == id)
+                .bg(move || {
+                    if selected() == id {
+                        theme().accent
+                    } else {
+                        theme().background
+                    }
+                }),
+        );
+    }
+    let options = view()
+        .min_w(px(238.))
+        .flex_1()
+        .flex_col()
+        .gap_3()
+        .child(heading("editor_options.indents"))
+        .child(number(
+            "prefs.tab",
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+            move || style().tab_width.into(),
+            move |n| update(selected(), |s| s.tab_width = n as u8),
+        ))
+        .child(toggle!("prefs.spaces", spaces))
+        .child(option_checkbox(
+            "prefs.wrap",
+            || store::draft_pref(|p| p.wrap),
+            |v| store::edit_pref(|p| p.wrap = v),
+        ))
+        .child(number(
+            "editor_options.width",
+            &[40, 60, 72, 80, 88, 100, 120, 140, 160, 200, 240, 320],
+            move || style().line_width,
+            move |n| update(selected(), |s| s.line_width = n),
+        ))
+        .child(when(
+            move || selected() == Cpp,
+            move || toggle!("editor_options.brace", brace_next_line),
+        ))
+        .child(when(
+            move || selected() != Cpp,
+            move || {
+                view()
+                    .w_full()
+                    .flex_col()
+                    .gap_3()
+                    .child(heading("editor_options.punctuation"))
+                    .child(when(
+                        move || selected() != Json5,
+                        move || toggle!("editor_options.semicolons", semicolons),
+                    ))
+                    .child(toggle!("editor_options.single", single_quotes))
+                    .child(toggle!("editor_options.spacing", bracket_spacing))
+                    .child(choice(
+                        "editor_options.comma",
+                        [
+                            (TrailingComma::Keep, "editor_options.keep"),
+                            (TrailingComma::Remove, "editor_options.remove"),
+                            (TrailingComma::Multiline, "editor_options.multiline"),
+                        ],
+                        move || style().trailing_comma,
+                        move |v| update(selected(), |s| s.trailing_comma = v),
+                    ))
+            },
+        ))
+        .child(secondary_button(tr("editor_options.inherit"), move || {
+            store::edit_pref(|p| *slot(&mut p.editor_options.code_style, selected()) = None)
+        }));
+    let preview = view()
+        .min_w(px(238.))
+        .flex_1()
+        .flex_col()
+        .gap_2()
+        .child(heading("settings.code_style_preview"))
+        .child(
+            nsh_base::editor()
+                .test_id("code-style-preview")
+                .w_full()
+                .h(px(300.))
+                .read_only(true)
+                .tab_size(move || Some(style().tab_width.into()))
+                .soft_wrap(|| store::draft_pref(|p| p.wrap))
+                .language(move || {
+                    Some(
+                        match selected() {
+                            ArkTs => "arkts",
+                            TypeScript => "typescript",
+                            Json5 => "json5",
+                            _ => "cpp",
+                        }
+                        .into(),
+                    )
+                })
+                .value(move || Some(example(selected(), style()).into())),
+        );
+    view().w_full().flex_col().gap_3().child(tabs).child(
+        view()
+            .w_full()
+            .flex_row()
+            .flex_wrap()
+            .gap_4()
+            .child(options)
+            .child(preview),
+    )
+}
+
+// Keep the example local. Changing a draft must never invoke the project's
+// formatter or execute an external language tool.
+fn example(language: LanguageId, s: LanguageStyle) -> String {
+    let indent = if s.spaces {
+        " ".repeat(s.tab_width as usize)
+    } else {
+        "\t".to_string()
+    };
+    let q = if s.single_quotes { "'" } else { "\"" };
+    let semi = if s.semicolons { ";" } else { "" };
+    let gap = if s.bracket_spacing { " " } else { "" };
+    let comma = if s.trailing_comma == TrailingComma::Remove {
+        ""
+    } else {
+        ","
+    };
+    let value = format!("{{{gap}name: {q}HarmonyOS{q}{gap}}}");
+    let width = s.line_width as usize;
+    if language == LanguageId::Cpp {
+        let sep = if s.brace_next_line { "\n" } else { " " };
+        let param = if width < 60 {
+            format!("\n{indent}{indent}int minimum, int maximum")
+        } else {
+            "int minimum, int maximum".to_owned()
+        };
+        return format!(
+            "int clampValue(int value, {param}){sep}{{\n{indent}return std::clamp(value, minimum, maximum);\n}}"
+        );
+    }
+    let second = format!("{{{gap}name: {q}OpenHarmony{q}{gap}}}");
+    let row = if width < 65 {
+        format!("{value},\n{indent}{indent}{second}")
+    } else {
+        format!("{value}, {second}")
+    };
+    if language == LanguageId::Json5 {
+        format!("{{\n{indent}devices: [\n{indent}{indent}{row}{comma}\n{indent}]{comma}\n}}")
+    } else {
+        format!(
+            "function devices() {{\n{indent}return [\n{indent}{indent}{row}{comma}\n{indent}]{semi}\n}}"
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_testing::Headless;
+
+    #[component]
+    fn EditorOptionsFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        store::select_settings_page(SettingsPage::EditorGeneral);
+        let active = computed(store::settings_page);
+        let mut nav = view().w_full().flex_row();
+        for (label, p) in [
+            ("General options", SettingsPage::EditorGeneral),
+            ("Imports page", SettingsPage::AutoImport),
+            ("Folding page", SettingsPage::Folding),
+            ("Smart keys page", SettingsPage::SmartKeys),
+            ("Tabs page", SettingsPage::EditorTabs),
+            ("Styles page", SettingsPage::CodeStyle),
+        ] {
+            nav = nav.child(secondary_button(label, move || {
+                store::select_settings_page(p)
+            }));
+        }
+        view()
+            .size_full()
+            .flex_col()
+            .child(nav)
+            .child(
+                view()
+                    .flex_row()
+                    .child(secondary_button(
+                        "Apply edits",
+                        store::apply_toolchain_draft,
+                    ))
+                    .child(secondary_button(
+                        "Discard edits",
+                        store::close_settings_modal,
+                    ))
+                    .child(text(|| {
+                        if store::settings_changed() {
+                            "Unsaved"
+                        } else {
+                            "Saved"
+                        }
+                    }))
+                    .child(text(|| {
+                        store::editor_pref(|prefs| {
+                            let e = &prefs.editor_options;
+                            format!(
+                                "flags {}{}{}{}{}",
+                                e.general.line_numbers as u8,
+                                e.auto_import.arkts as u8,
+                                e.folding.methods as u8,
+                                e.smart_keys.paired_quotes as u8,
+                                e.editor_tabs.icons as u8
+                            )
+                        })
+                    }))
+                    .child(text(|| {
+                        store::draft_pref(|prefs| {
+                            let s = prefs.editor_options.code_style;
+                            format!(
+                                "profiles {}{}",
+                                s.arkts.is_some() as u8,
+                                s.typescript.is_some() as u8
+                            )
+                        })
+                    })),
+            )
+            .child(when(store::show_settings_modal, move || {
+                dynamic(move || {
+                    let selected = active.get();
+                    untracked(move || page(selected))
+                })
+            }))
+    }
+
+    #[test]
+    fn editor_pages_share_a_transaction_but_keep_language_profiles_independent()
+    -> Result<(), String> {
+        let mut ui = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1080.), px(1080.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EditorOptionsFixture>())
+        })
+        .expect("editor options");
+        ui.wait_for("Show line numbers")?;
+        ui.press("Show line numbers")?;
+        ui.wait_for("Unsaved")?;
+        ui.press("Imports page")?;
+        ui.press("ArkTS")?;
+        ui.press("Folding page")?;
+        ui.press("Method bodies")?;
+        ui.press("Smart keys page")?;
+        ui.press("Insert pair quote")?;
+        ui.press("Tabs page")?;
+        ui.press("Show file icon")?;
+        ui.type_text("id:editor_options.limit", "1001")?;
+        ui.wait_for("Enter a tab limit between 1 and 1000.")?;
+        ui.press("Apply edits")?;
+        ui.wait_for("flags 10011")?;
+        ui.type_text("id:editor_options.limit", "17")?;
+        ui.press("Apply edits")?;
+        ui.wait_for("flags 01100")?;
+        ui.wait_for("Saved")?;
+        ui.press("Styles page")?;
+        ui.wait_for("id:code-style-preview")?;
+        ui.press("Use single quotes")?;
+        ui.wait_for("profiles 10")?;
+        ui.press("TypeScript")?;
+        ui.press("Use semicolon to terminate statements")?;
+        ui.wait_for("profiles 11")?;
+        ui.press("Reset language settings")?;
+        ui.wait_for("profiles 10")?;
+        ui.press("Discard edits")?;
+        ui.press("Styles page")?;
+        ui.wait_for("profiles 00")?;
+        ui.wait_for("flags 01100")
+    }
+
+    #[test]
+    fn preview_uses_the_selected_languages_punctuation_and_indentation() {
+        let style = LanguageStyle {
+            tab_width: 3,
+            trailing_comma: TrailingComma::Remove,
+            single_quotes: false,
+            semicolons: false,
+            brace_next_line: true,
+            ..Default::default()
+        };
+        let ts = example(LanguageId::TypeScript, style);
+        assert!(ts.contains("\n   return [") && ts.contains("\"HarmonyOS\"") && !ts.contains(';'));
+        assert!(example(LanguageId::Cpp, style).contains(")\n{"));
+        assert!(!example(LanguageId::Json5, style).contains("],"));
+    }
+}

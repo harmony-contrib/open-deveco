@@ -1,0 +1,195 @@
+//! Keep syntactic punctuation decisions in the language adapter. A comma
+//! inside a quoted string, regex, comment or template is never a list marker.
+use open_deveco_core::{
+    CoreError, CoreResult, LanguageId,
+    model::{LanguageStyle, TrailingComma},
+};
+use oxc_allocator::Allocator;
+use oxc_formatter::{JsFormatOptions, QuoteStyle, Semicolons, TrailingCommas};
+use oxc_parser::{Parser, config::TokensParserConfig};
+use std::path::Path;
+
+fn script(
+    path: &Path,
+    language: LanguageId,
+    text: &str,
+    style: LanguageStyle,
+) -> CoreResult<String> {
+    let options = JsFormatOptions {
+        indent_width: style
+            .tab_width
+            .try_into()
+            .map_err(|e| CoreError::InvalidInput(format!("{e}")))?,
+        line_width: style
+            .line_width
+            .try_into()
+            .map_err(|e| CoreError::InvalidInput(format!("{e}")))?,
+        quote_style: if style.single_quotes {
+            QuoteStyle::Single
+        } else {
+            QuoteStyle::Double
+        },
+        semicolons: if style.semicolons {
+            Semicolons::Always
+        } else {
+            Semicolons::AsNeeded
+        },
+        trailing_commas: if style.trailing_comma == TrailingComma::Multiline {
+            TrailingCommas::All
+        } else {
+            TrailingCommas::None
+        },
+        bracket_spacing: style.bracket_spacing.into(),
+        ..Default::default()
+    };
+    let formatted = super::format_with_options(path, language, text, options)?;
+    if style.trailing_comma != TrailingComma::Keep {
+        return Ok(formatted);
+    }
+    Ok(keep_trailing(path, language, text, formatted))
+}
+
+fn keep_trailing(path: &Path, language: LanguageId, original: &str, mut output: String) -> String {
+    let positions = |text: &str| {
+        let arena = Allocator::default();
+        let parsed = Parser::new(&arena, text, super::source_type(path, language))
+            .with_config(TokensParserConfig)
+            .parse();
+        if !parsed.diagnostics.is_empty() {
+            return vec![];
+        }
+        let mut result = Vec::new();
+        let mut prev = ("", 0);
+        for token in &parsed.tokens {
+            let literal = &text[token.start() as usize..token.end() as usize];
+            if matches!(literal, ")" | "]" | "}") {
+                result.push((literal.as_bytes()[0], prev.0 == ",", prev.1));
+            }
+            prev = (literal, token.end() as usize);
+        }
+        result
+    };
+    let before = positions(original);
+    let after = positions(&output);
+    if before.len() != after.len() || before.iter().zip(&after).any(|(a, b)| a.0 != b.0) {
+        return output;
+    }
+    for ((_, trailing, _), (_, already, at)) in before.into_iter().zip(after).rev() {
+        if trailing && !already {
+            output.insert(at, ',');
+        }
+    }
+    output
+}
+
+pub(crate) fn format_styled(
+    path: &Path,
+    language: LanguageId,
+    text: &str,
+    style: LanguageStyle,
+) -> CoreResult<String> {
+    if language != LanguageId::Json5 {
+        return script(path, language, text, style);
+    }
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+    {
+        // Never introduce JSON5 extensions in strict JSON files.
+        use serde::Serialize;
+        let data: serde_json::Value =
+            serde_json::from_str(text).map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+        let indent = " ".repeat(style.tab_width.into());
+        let mut bytes = vec![];
+        data.serialize(&mut serde_json::Serializer::with_formatter(
+            &mut bytes,
+            serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes()),
+        ))
+        .map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+        bytes.push(b'\n');
+        return String::from_utf8(bytes).map_err(|e| CoreError::Internal(e.to_string()));
+    }
+    let parse = |text: &str| {
+        json5::from_str::<serde_json::Value>(text)
+            .map_err(|e| CoreError::InvalidInput(e.to_string()))
+    };
+    let original = parse(text)?;
+    let input = format!("const data = {text}\n;");
+    let formatted = script(
+        Path::new("settings.ts"),
+        LanguageId::TypeScript,
+        &input,
+        LanguageStyle {
+            semicolons: true,
+            ..style
+        },
+    )?;
+    let body = formatted
+        .trim_end()
+        .strip_prefix("const data =")
+        .ok_or_else(|| CoreError::Internal("unexpected JSON5 wrapper".into()))?
+        .trim();
+    let body = body.strip_suffix(';').unwrap_or(body).trim_end();
+    if parse(body)? != original {
+        return Err(CoreError::InvalidInput(
+            "formatting would change JSON5 values".into(),
+        ));
+    }
+    Ok(format!("{body}\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn punctuation_uses_tokens_and_never_rewrites_string_contents() {
+        let style = LanguageStyle {
+            single_quotes: false,
+            semicolons: false,
+            bracket_spacing: false,
+            ..Default::default()
+        };
+        let output = format_styled(
+            Path::new("x.ts"),
+            LanguageId::TypeScript,
+            "const x = { key: 'a,]', };",
+            style,
+        )
+        .unwrap();
+        assert_eq!(output.trim(), r#"const x = {key: "a,]",}"#);
+        let out = format_styled(
+            Path::new("x.ts"),
+            LanguageId::TypeScript,
+            "const x = [1,2,];",
+            LanguageStyle {
+                trailing_comma: TrailingComma::Remove,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(out.trim(), "const x = [1, 2];");
+    }
+    #[test]
+    fn json_profiles_distinguish_strict_and_json5_syntax() {
+        let style = LanguageStyle {
+            tab_width: 4,
+            ..Default::default()
+        };
+        let strict = format_styled(
+            Path::new("x.json"),
+            LanguageId::Json5,
+            r#"{"label":"abc"}"#,
+            style,
+        )
+        .unwrap();
+        assert!(strict.contains("    \"label\": \"abc\""));
+        let json5 = format_styled(
+            Path::new("x.json5"),
+            LanguageId::Json5,
+            "{ label: \"abc\", /* note */ }",
+            style,
+        )
+        .unwrap();
+        assert!(json5.contains("'abc'") && json5.contains("/* note */"));
+    }
+}

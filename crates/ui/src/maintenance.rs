@@ -1,12 +1,18 @@
 //! Host maintenance actions shared by the desktop menu, settings and status bar.
 mod about;
+mod ide;
+pub(crate) use ide::{export_settings, import_settings, restore_settings};
 mod notices;
 pub(crate) use about::{about_window, show_about};
 use notices::{Notice, show};
 pub(super) use notices::{notice_window, report};
 
 pub(crate) fn notice_open() -> bool {
-    about::is_open() || notices::is_open()
+    about::is_open() || notices::is_open() || ide::is_open()
+}
+
+pub(crate) fn settings_transfer() -> impl IntoElement {
+    ide::windows()
 }
 
 use crate::{

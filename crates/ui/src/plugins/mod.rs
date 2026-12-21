@@ -32,6 +32,7 @@ pub(super) use controller::{
 pub(super) use custom_editor::{editor_workspace, show_source};
 pub(super) use editor::{
     EditorTarget, Target, byte_at, editor_menu, editor_menu_at, refactor_range, source_open,
+    syntax_decoration,
 };
 pub(super) use manager::{dialog_open, plugin_window};
 pub(super) use settings::{settings_plugins, settings_themes};

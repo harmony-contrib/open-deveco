@@ -117,8 +117,9 @@ impl EditorTarget {
         let language = computed(move || store::pane_language(self == Self::Split));
         computed(move || {
             let snapshot = catalog();
-            if !theme::use_plugin_syntax(snapshot.active_theme.as_deref())
-                || theme::active_plugin_theme(&snapshot).is_none_or(|t| t.syntax.is_empty())
+            if !highlighter::has_tints(&language.get())
+                && (!theme::use_plugin_syntax(snapshot.active_theme.as_deref())
+                    || theme::active_plugin_theme(&snapshot).is_none_or(|t| t.syntax.is_empty()))
             {
                 return Vec::new();
             }
@@ -126,23 +127,50 @@ impl EditorTarget {
                 highlighter::syntax_colors(snapshot.generation, &language.get(), &content.get());
             visible_colors(&spans, || viewport.get())
                 .iter()
-                .map(|&(range, color)| {
-                    let mut decoration = EditorDecoration::default();
-                    decoration.range = range;
-                    decoration.style = Some(StyleRefinement::default().text_color(color).into());
-                    decoration
-                })
+                .map(|&(range, color)| syntax_decoration(range, color))
                 .collect()
         })
     }
 }
 
+pub(crate) fn syntax_decoration(
+    range: EditorRange,
+    color: highlighter::SyntaxStyle,
+) -> EditorDecoration {
+    let mut decoration = EditorDecoration::default();
+    decoration.range = range;
+    let mut style = StyleRefinement::default().text_color(color.color);
+    if let Some(bg) = color.background {
+        style = style.bg(bg);
+    }
+    if color.bold {
+        style = style.font_weight(FontWeight::BOLD);
+    }
+    if color.italic {
+        style = style.italic();
+    }
+    if color.underline {
+        style = style.underline();
+    }
+    if let Some((effect, tint)) = color.effect {
+        style = highlighter::apply_todo_effect(style, effect, tint);
+    }
+    if let Some(stripe) = color.stripe {
+        let mut mark = nsh_base::editor::EditorOverviewRulerMark::default();
+        mark.lane = nsh_base::editor::EditorOverviewRulerLane::Right;
+        mark.style = Some(StyleRefinement::default().bg(stripe).into());
+        decoration.overview_ruler = Some(mark);
+    }
+    decoration.style = Some(style.into());
+    decoration
+}
+
 // Small documents never subscribe to scrolling. For larger ones materialize
 // only the decorations intersecting the buffered viewport.
-fn visible_colors(
-    spans: &[(EditorRange, Hsla)],
+fn visible_colors<T>(
+    spans: &[(EditorRange, T)],
     viewport: impl FnOnce() -> (u32, u32),
-) -> &[(EditorRange, Hsla)] {
+) -> &[(EditorRange, T)] {
     if spans.len() <= 512 {
         return spans;
     }

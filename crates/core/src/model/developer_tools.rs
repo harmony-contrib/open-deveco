@@ -1,0 +1,219 @@
+//! Host preferences. Execution grants are local to one workspace and are
+//! deliberately absent from both portable settings and project metadata.
+use serde::{Deserialize, Serialize};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    path::{Component, Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeveloperToolPreferences {
+    pub debugger: DebuggerPreferences,
+    pub ohpm: OhpmPreferences,
+    pub external_tools: Vec<ExternalTool>,
+    pub hvigor: HvigorPreferences,
+    pub auto_sync: std::collections::BTreeSet<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DebuggerPreferences {
+    pub skip_sdk: bool,
+    pub smart_step: bool,
+    pub lldb_port: Option<u16>,
+    pub log_packets: bool,
+    pub hot_swap: HotSwap,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HotSwap {
+    #[default]
+    Configuration,
+    OnSave,
+    Manual,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OhpmPreferences {
+    pub proxy: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HvigorPreferences {
+    pub offline: bool,
+    pub log_level: Option<HvigorLogLevel>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HvigorLogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+impl HvigorLogLevel {
+    pub fn flag(self) -> &'static str {
+        match self {
+            Self::Debug => "--debug",
+            Self::Info => "--info",
+            Self::Warn => "--warn",
+            Self::Error => "--error",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExternalTool {
+    pub workspace: PathBuf,
+    pub name: String,
+    pub group: String,
+    pub description: String,
+    pub program: String,
+    /// For a workspace macro this pins the absolute path the user confirmed.
+    /// A project-supplied relative path alone never grants permission to run.
+    pub approved_project_program: Option<PathBuf>,
+    pub arguments: Vec<String>,
+    pub directory: String,
+    pub synchronize: bool,
+    pub console: ToolConsole,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolConsole {
+    pub show_output: bool,
+    pub activate_stdout: bool,
+    pub activate_stderr: bool,
+}
+
+impl Default for ToolConsole {
+    fn default() -> Self {
+        Self {
+            show_output: true,
+            activate_stdout: true,
+            activate_stderr: true,
+        }
+    }
+}
+
+impl ExternalTool {
+    pub const PREFIX: &'static str = "ide.external:";
+    /// Expand a workspace program for review without consulting the filesystem.
+    /// The desktop checks its physical target immediately before execution.
+    pub fn project_program_path(&self) -> Option<PathBuf> {
+        let tail = self.program.strip_prefix("$ProjectFileDir$/")?;
+        let path = Path::new(tail);
+        if !self.workspace.is_absolute()
+            || self.workspace.to_str()?.chars().any(char::is_control)
+            || self
+                .workspace
+                .components()
+                .any(|part| part == Component::ParentDir)
+            || tail.is_empty()
+            || tail.contains(['\\', ':'])
+            || tail.chars().any(char::is_control)
+            || tail.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || !path
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return None;
+        }
+        Some(self.workspace.join(path))
+    }
+
+    /// Resolve only absolute programs or a confirmed macro for this workspace.
+    pub fn approved_program(&self) -> Option<&Path> {
+        let program = Path::new(&self.program);
+        if !self.workspace.is_absolute() || self.program.chars().any(char::is_control) {
+            return None;
+        }
+        if program.is_absolute() && self.approved_project_program.is_none() {
+            return Some(program);
+        }
+        let approved = self.approved_project_program.as_deref()?;
+        (approved == self.project_program_path()?).then_some(approved)
+    }
+
+    /// The ID remains stable across edits, the revision invalidates open menus.
+    pub fn action(&self) -> crate::plugin::ToolAction {
+        let mut revision = DefaultHasher::new();
+        self.hash(&mut revision);
+        crate::plugin::ToolAction {
+            id: format!("{}{}", Self::PREFIX, self.name),
+            title: self.name.clone(),
+            point: "run.task".into(),
+            generation: revision.finish(),
+            debugger: false,
+            test_cases: false,
+            test_coverage: false,
+            coverage_only: false,
+            test_debug: None,
+            discovery_events: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_direct_tools_keep_console_output_and_changes_revoke_actions() {
+        let mut tool: ExternalTool = serde_json::from_str(r#"{"name":"inspect"}"#).unwrap();
+        tool.workspace = std::env::temp_dir();
+        tool.program = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(tool.approved_program(), Some(Path::new(&tool.program)));
+        assert!(
+            tool.console.show_output
+                && tool.console.activate_stdout
+                && tool.console.activate_stderr
+        );
+        let revision = tool.action().generation;
+        tool.console.activate_stdout = false;
+        assert_ne!(revision, tool.action().generation);
+        let json = serde_json::to_string(&tool).unwrap();
+        assert_eq!(serde_json::from_str::<ExternalTool>(&json).unwrap(), tool);
+    }
+
+    #[test]
+    fn a_macro_requires_consent_for_the_exact_program_and_project() {
+        let mut tool = ExternalTool {
+            workspace: std::env::temp_dir().join("test project"),
+            program: "$ProjectFileDir$/bin/my tool".into(),
+            ..Default::default()
+        };
+        assert!(tool.approved_program().is_none());
+        tool.approved_project_program = tool.project_program_path();
+        assert_eq!(
+            tool.approved_program().unwrap(),
+            tool.workspace.join("bin/my tool")
+        );
+        tool.program.push('2');
+        assert!(tool.approved_program().is_none());
+        tool.program.pop();
+        tool.workspace.push("other");
+        assert!(tool.approved_program().is_none());
+        for invalid in [
+            "",
+            "../escape",
+            "bin/../escape",
+            "/abs",
+            r"..\escape",
+            "c:/escape",
+            "bin/.",
+            "a\nb",
+        ] {
+            tool.program = format!("$ProjectFileDir$/{invalid}");
+            assert!(tool.project_program_path().is_none(), "{invalid}");
+        }
+    }
+}

@@ -104,6 +104,68 @@ pub fn create_project_entry(workspace_root: &Path, path: &Path, is_dir: bool) ->
     }
 }
 
+pub(crate) fn template_targets(
+    root: &Path,
+    files: &[PathBuf],
+) -> CoreResult<(PathBuf, Vec<PathBuf>)> {
+    let root = directory(root)?;
+    if files.is_empty() || files.len() > 32 {
+        return Err(invalid("Expected between one and 32 template files"));
+    }
+    let parent = resolve(&root, &files[0])?
+        .parent()
+        .ok_or_else(|| invalid("Expected a parent directory"))?
+        .to_owned();
+    let mut names = HashSet::new();
+    let mut targets = Vec::new();
+    if !parent.is_dir() {
+        return Err(invalid("Expected an existing parent directory"));
+    }
+    for relative in files {
+        let target = resolve(&root, relative)?;
+        let name = target
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or_else(|| invalid("Invalid output name"))?;
+        if target.parent() != Some(&parent)
+            || !names.insert(name.to_lowercase())
+            || name.contains(':')
+            || name.chars().any(char::is_control)
+        {
+            return Err(invalid("Invalid or duplicate template sibling"));
+        }
+        absent(&target)?;
+        targets.push(target);
+    }
+    Ok((parent, targets))
+}
+
+pub(crate) fn create_template_files(root: &Path, files: &[(PathBuf, String)]) -> CoreResult<()> {
+    if files.len() > 32
+        || files
+            .iter()
+            .any(|(_, text)| text.contains('\0') || text.len() > 1024 * 1024)
+    {
+        return Err(invalid("Invalid template content"));
+    }
+    let names = files
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect::<Vec<_>>();
+    let (parent, targets) = template_targets(root, &names)?;
+    let staging = Builder::new()
+        .prefix(".ode-template-")
+        .tempdir_in(parent)
+        .map_err(io)?;
+    let mut staged = Vec::new();
+    for (i, (target, (_, text))) in targets.into_iter().zip(files).enumerate() {
+        let path = staging.path().join(i.to_string());
+        fs::write(&path, text).map_err(io)?;
+        staged.push((path, target));
+    }
+    publish(&staged)
+}
+
 pub fn delete_project_entry(root: &Path, path: &Path) -> CoreResult<()> {
     delete(root, &[path.to_owned()])
 }
@@ -401,5 +463,49 @@ mod tests {
         assert!(!root.join("next").exists());
         assert!(!external.path().join("new").exists());
         assert_eq!(fs::read(external.path().join("secret")).unwrap(), b"keep");
+    }
+}
+
+#[cfg(test)]
+mod template_tests {
+    use super::*;
+
+    #[test]
+    fn template_siblings_require_a_common_safe_directory_and_never_replace_existing_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let mut files = vec![
+            (PathBuf::from("A.cpp"), "source".to_string()),
+            (PathBuf::from("A.h"), "header".to_string()),
+        ];
+        fs::write(root.join("A.h"), "mine").unwrap();
+        assert!(create_template_files(root, &files).is_err());
+        assert!(!root.join("A.cpp").exists());
+        assert_eq!(fs::read_to_string(root.join("A.h")).unwrap(), "mine");
+        for path in ["../bad", "elsewhere/A.h", "A.cpp", "A.CPP", "A:stream"] {
+            files[1].0 = path.into();
+            assert!(create_template_files(root, &files).is_err());
+            assert!(!root.join("A.cpp").exists());
+        }
+        files[1].0 = "A.hpp".into();
+        create_template_files(root, &files).unwrap();
+        assert_eq!(fs::read_to_string(root.join("A.cpp")).unwrap(), "source");
+        assert_eq!(fs::read_to_string(root.join("A.hpp")).unwrap(), "header");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn template_preflight_and_publication_both_refuse_a_linked_directory() {
+        let folder = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let dir = root.join("src");
+        let relative = PathBuf::from("src/Item.ets");
+        fs::create_dir(&dir).unwrap();
+        assert!(template_targets(root, std::slice::from_ref(&relative)).is_ok());
+        fs::remove_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(external.path(), &dir).unwrap();
+        assert!(template_targets(root, std::slice::from_ref(&relative)).is_err());
+        assert!(create_template_files(root, &[(relative, "ignored".into())]).is_err());
+        assert!(!external.path().join("Item.ets").exists());
     }
 }

@@ -511,11 +511,20 @@ fn compile_todos(patterns: &[TodoPattern]) -> CoreResult<Vec<CompiledTodo>> {
         .collect()
 }
 
-fn scan_text(path: &Path, content: &str, compiled: &[CompiledTodo], out: &mut Vec<TodoMatch>) {
+fn scan_text(
+    path: &Path,
+    content: &str,
+    compiled: &[CompiledTodo],
+    multiline: bool,
+    out: &mut Vec<TodoMatch>,
+) {
+    let mut continuation = None;
     for (line_idx, line) in content.lines().enumerate() {
+        let previous = continuation.take();
         for pat in compiled {
             if let Some(m) = pat.regex.find(line) {
                 let col = line[..m.start()].chars().count() as u32 + 1;
+                continuation = multiline.then_some((out.len(), col));
                 out.push(TodoMatch {
                     path: path.to_path_buf(),
                     line: line_idx as u32 + 1,
@@ -526,12 +535,35 @@ fn scan_text(path: &Path, content: &str, compiled: &[CompiledTodo], out: &mut Ve
                 break;
             }
         }
+        // Another marker always starts a new item. Continuations must be
+        // indented further than the original marker, including comment prefixes.
+        if continuation.is_none()
+            && let Some((index, col)) = previous
+        {
+            let body = line.trim_start();
+            let body = ["//", "*", "#", "--"]
+                .iter()
+                .find_map(|prefix| body.strip_prefix(prefix))
+                .unwrap_or(body)
+                .trim_start();
+            let start = &line[..line.len() - body.len()];
+            if !body.is_empty() && start.chars().count() >= col as usize {
+                let item = &mut out[index].text;
+                let left = 1024usize.saturating_sub(item.chars().count());
+                if left > 1 {
+                    item.push('\n');
+                    item.extend(body.trim_end().chars().take(left - 1));
+                    continuation = previous;
+                }
+            }
+        }
     }
 }
 
 fn scan_todo_file(
     path: &Path,
     compiled: &[CompiledTodo],
+    multiline: bool,
     out: &mut Vec<TodoMatch>,
 ) -> CoreResult<()> {
     // The persisted list contains the markers themselves. Never index it.
@@ -546,7 +578,7 @@ fn scan_todo_file(
         Err(e) => return Err(fail(e)),
     }
     match fs::read_to_string(path) {
-        Ok(text) if !text.contains('\0') => scan_text(path, &text, compiled, out),
+        Ok(text) if !text.contains('\0') => scan_text(path, &text, compiled, multiline, out),
         Ok(_) => {}
         Err(e)
             if matches!(
@@ -559,18 +591,28 @@ fn scan_todo_file(
 }
 
 pub fn scan_todos_in_file(path: &Path, patterns: &[TodoPattern]) -> CoreResult<Vec<TodoMatch>> {
-    let compiled = compile_todos(patterns)?;
-    let mut matches = Vec::new();
-    scan_todo_file(path, &compiled, &mut matches)?;
-    Ok(matches)
+    scan_todo_patterns(path, true, patterns, false)
 }
 
 pub fn scan_todos(root: &Path, patterns: &[TodoPattern]) -> CoreResult<Vec<TodoMatch>> {
+    scan_todo_patterns(root, false, patterns, false)
+}
+
+pub(crate) fn scan_todo_patterns(
+    root: &Path,
+    file: bool,
+    patterns: &[TodoPattern],
+    multiline: bool,
+) -> CoreResult<Vec<TodoMatch>> {
     let compiled = compile_todos(patterns)?;
     if compiled.is_empty() {
         return Ok(Vec::new());
     }
     let mut matches = Vec::new();
+    if file {
+        scan_todo_file(root, &compiled, multiline, &mut matches)?;
+        return Ok(matches);
+    }
     let walker = WalkBuilder::new(root)
         .hidden(false)
         .filter_entry(|entry| {
@@ -584,7 +626,7 @@ pub fn scan_todos(root: &Path, patterns: &[TodoPattern]) -> CoreResult<Vec<TodoM
     for entry in walker {
         let entry = entry.map_err(|e| CoreError::Internal(e.to_string()))?;
         if entry.file_type().is_some_and(|ft| ft.is_file()) {
-            scan_todo_file(entry.path(), &compiled, &mut matches)?;
+            scan_todo_file(entry.path(), &compiled, multiline, &mut matches)?;
         }
     }
     matches.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
@@ -756,10 +798,46 @@ mod tests {
     }
 
     #[test]
+    fn multiline_todos_stop_at_a_new_marker_and_unindented_text() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("Task.ets");
+        fs::write(
+            &path,
+            "// TODO first\n//   detail\n//   TODO second\n// outside\n//     ignored",
+        )
+        .unwrap();
+        let rules = [TodoPattern {
+            name: "Task".into(),
+            pattern: r"\bTODO\b.*".into(),
+            regex: true,
+        }];
+        let items = scan_todo_patterns(dir.path(), false, &rules, true).unwrap();
+        assert_eq!(
+            items,
+            scan_todo_patterns(&path, true, &rules, true).unwrap()
+        );
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].text, "TODO first\ndetail");
+        assert_eq!(items[1].text, "TODO second");
+        assert_eq!(
+            scan_todos(dir.path(), &rules).unwrap()[0].text,
+            "TODO first"
+        );
+    }
+
+    #[test]
     fn todo_validation_preserves_config_and_incremental_scans_remove_deleted_files() {
         let dir = tempdir().unwrap();
         let root = dir.path();
-        let patterns = TodoPattern::defaults();
+        let mut patterns = TodoPattern::defaults();
+        assert_eq!(load_todo_patterns(root).unwrap(), patterns);
+        // Existing projects may contain the former four defaults, including
+        // HACK and XXX. A new default must never replace a saved list.
+        patterns.extend(["HACK", "XXX"].map(|name| TodoPattern {
+            name: name.into(),
+            pattern: name.into(),
+            regex: false,
+        }));
         save_todo_patterns(root, &patterns).unwrap();
         let invalid = [TodoPattern {
             name: "TODO".into(),

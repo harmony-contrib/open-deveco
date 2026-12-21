@@ -336,6 +336,7 @@ pub fn search_ohpm_registry(
     custom_host: Option<&str>,
     keywords: &str,
     page: u32,
+    proxy: &str,
 ) -> CoreResult<OhpmSearchResult> {
     let page = page.max(1);
     let cond = percent_encode_component(keywords.trim());
@@ -352,9 +353,13 @@ pub fn search_ohpm_registry(
         )
     };
 
-    let cfg = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(8)))
-        .build();
+    let mut cfg = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8)));
+    if !proxy.trim().is_empty() {
+        let value = ureq::Proxy::new(proxy.trim())
+            .map_err(|_| CoreError::InvalidInput("Invalid OHPM proxy".into()))?;
+        cfg = cfg.proxy(Some(value));
+    }
+    let cfg = cfg.build();
     let agent: ureq::Agent = cfg.into();
     let mut req = agent.get(&url);
     if custom.is_none() {

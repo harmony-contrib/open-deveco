@@ -77,6 +77,20 @@ pub enum SettingsPage {
     System,
     Updates,
     Editor,
+    EditorGeneral,
+    AutoImport,
+    Folding,
+    SmartKeys,
+    EditorTabs,
+    ColorScheme,
+    LiveTemplates,
+    FileTemplates,
+    Todo,
+    Debugger,
+    Ohpm,
+    ExternalTools,
+    Hvigor,
+    AutoSync,
     Font,
     CodeStyle,
     Inspections,
@@ -216,8 +230,58 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
                 || s.pref_draft.line_height_percent != s.preferences.line_height_percent
                 || s.pref_draft.ligatures != s.preferences.ligatures
         }),
+        EditorGeneral => state()
+            .with(|s| s.pref_draft.editor_options.general != s.preferences.editor_options.general),
+        AutoImport => state().with(|s| {
+            s.pref_draft.editor_options.auto_import != s.preferences.editor_options.auto_import
+        }),
+        Folding => state()
+            .with(|s| s.pref_draft.editor_options.folding != s.preferences.editor_options.folding),
+        SmartKeys => state().with(|s| {
+            s.pref_draft.editor_options.smart_keys != s.preferences.editor_options.smart_keys
+        }),
+        EditorTabs => state().with(|s| {
+            s.pref_draft.editor_options.editor_tabs != s.preferences.editor_options.editor_tabs
+        }),
+        ColorScheme => {
+            state()
+                .with(|s| s.pref_draft.customization.colors != s.preferences.customization.colors)
+                || draft_appearance().editor != crate::theme::saved().editor
+        }
+        LiveTemplates => state().with(|s| {
+            s.pref_draft.customization.live_templates != s.preferences.customization.live_templates
+        }),
+        FileTemplates => state().with(|s| {
+            s.pref_draft.customization.file_templates != s.preferences.customization.file_templates
+        }),
+        Todo => {
+            state().with(|s| s.pref_draft.customization.todo != s.preferences.customization.todo)
+        }
+        Debugger => state().with(|s| {
+            s.pref_draft.developer_tools.debugger != s.preferences.developer_tools.debugger
+        }),
+        Ohpm => {
+            pending().with(|p| p.ohpm_registry.is_some())
+                || state().with(|s| {
+                    s.pref_draft.developer_tools.ohpm != s.preferences.developer_tools.ohpm
+                        || s.toolchain_draft.ohpm_path != s.toolchain.ohpm_path
+                })
+        }
+        ExternalTools => state().with(|s| {
+            s.pref_draft.developer_tools.external_tools
+                != s.preferences.developer_tools.external_tools
+        }),
+        Hvigor => state().with(|s| {
+            s.pref_draft.developer_tools.hvigor != s.preferences.developer_tools.hvigor
+                || s.toolchain_draft.hvigorw_path != s.toolchain.hvigorw_path
+                || s.toolchain_draft.disable_hvigor_daemon != s.toolchain.disable_hvigor_daemon
+        }),
+        AutoSync => state().with(|s| {
+            s.pref_draft.developer_tools.auto_sync != s.preferences.developer_tools.auto_sync
+        }),
         CodeStyle => state().with(|s| {
-            s.pref_draft.tab_width != s.preferences.tab_width
+            s.pref_draft.editor_options.code_style != s.preferences.editor_options.code_style
+                || s.pref_draft.tab_width != s.preferences.tab_width
                 || s.pref_draft.spaces != s.preferences.spaces
                 || s.pref_draft.wrap != s.preferences.wrap
         }),
@@ -277,6 +341,7 @@ pub fn open_sdk_settings() {
 
 #[derive(Default, Clone)]
 struct Pending {
+    ohpm_registry: Option<String>,
     retry_agc: bool,
     theme: Option<Option<String>>,
     appearance: Option<open_deveco_core::ThemeSettings>,
@@ -286,6 +351,17 @@ struct Pending {
 }
 fn pending() -> Signal<Pending> {
     crate::projects::local::<Pending>()
+}
+
+pub(crate) fn draft_ohpm_registry() -> String {
+    pending()
+        .with(|p| p.ohpm_registry.clone())
+        .unwrap_or_else(|| state().with(|s| super::ohpm::registry(s).unwrap_or_default()))
+}
+
+pub(crate) fn set_draft_ohpm_registry(url: String) {
+    let saved = state().with_untracked(|s| super::ohpm::registry(s).unwrap_or_default());
+    pending().update(|p| p.ohpm_registry = (url != saved).then_some(url));
 }
 
 pub(crate) fn agc_changed() -> bool {
@@ -364,6 +440,18 @@ pub(crate) fn choose_keymap(value: open_deveco_core::KeymapSettings) {
     pending().update(|p| p.keys = (value != crate::workbench::settings()).then_some(value));
 }
 
+pub(crate) fn external_tools() -> Vec<open_deveco_core::model::developer_tools::ExternalTool> {
+    state().with(|s| {
+        s.preferences
+            .developer_tools
+            .external_tools
+            .iter()
+            .filter(|tool| tool.workspace == s.project.root)
+            .cloned()
+            .collect()
+    })
+}
+
 pub(crate) fn preferences() -> IdePreferences {
     state().with(|s| s.preferences.clone())
 }
@@ -394,6 +482,7 @@ pub(crate) fn settings_changed() -> bool {
         || super::sdk::sdk_config_changed()
         || pending().with(|p| {
             p.retry_agc
+                || p.ohpm_registry.is_some()
                 || p.theme.is_some()
                 || p.appearance.is_some()
                 || p.language.is_some()
@@ -602,6 +691,8 @@ fn persist_toolchain(close: bool) {
         super::sdk::sdk_config_changed() || sdk_changed || prefs.http_proxy != previous.http_proxy;
     let persist = || -> open_deveco_core::CoreResult<()> {
         // Finish validating every draft before making changes to any page.
+        crate::windows::settings::validate(&prefs)
+            .map_err(open_deveco_core::CoreError::InvalidInput)?;
         let listener = mcp::prepare()?;
         quality_settings::validate().map_err(open_deveco_core::CoreError::InvalidInput)?;
         if sdk_cfg_changed {
@@ -627,10 +718,17 @@ fn persist_toolchain(close: bool) {
         } else {
             crate::theme::restore();
         }
-        quality_settings::commit().map_err(open_deveco_core::CoreError::InvalidInput)?;
-        mcp::apply(listener)?;
-        if prefs != previous {
-            services.project.save_preferences(&prefs)?;
+        quality_settings::persist_preferences(|| {
+            mcp::apply(listener)?;
+            if prefs != previous {
+                services.project.save_preferences(&prefs)?;
+            }
+            Ok(())
+        })?;
+        if let Some(host) = changes.ohpm_registry.as_deref().map(str::trim) {
+            services
+                .project
+                .save_ohpm_custom_host((!host.is_empty()).then_some(host))?;
         }
         Ok(())
     };
@@ -658,6 +756,11 @@ fn persist_toolchain(close: bool) {
             let root = state().with(|s| s.project.root.clone());
             services.lsp.configure_workspace(&root, &draft);
             state().update(|s| {
+                if let Some(url) = &changes.ohpm_registry {
+                    s.ohpm_custom_host = url.trim().to_owned();
+                    s.ohpm_use_custom_host = !s.ohpm_custom_host.is_empty();
+                    s.ohpm_confirmation = None;
+                }
                 s.preferences = prefs;
                 s.preference_error = None;
                 if let Some(lang) = changes.language {
@@ -672,6 +775,16 @@ fn persist_toolchain(close: bool) {
                 s.status_message = StatusText::Key("status.saved_toolchain");
                 push_log(s, format!("[settings] {}", s.status_message.resolve()));
             });
+            if let Some(url) = changes.ohpm_registry {
+                crate::projects::other_windows(|| {
+                    state().update(|s| {
+                        s.ohpm_custom_host = url.trim().to_owned();
+                        s.ohpm_use_custom_host = !s.ohpm_custom_host.is_empty();
+                        s.ohpm_confirmation = None;
+                    });
+                });
+            }
+            crate::store::apply_editor_tabs();
             quality_settings::refresh();
             sync_settings();
             if cross_changed {
@@ -731,6 +844,64 @@ fn sync_interface(
     }
 }
 
+// Merge each settings page independently. A grant edited in another project
+// must not be erased by applying a still-open settings window.
+fn sync_pages(draft: &mut IdePreferences, saved: &IdePreferences, incoming: &IdePreferences) {
+    fn sync<T: PartialEq + Clone>(draft: &mut T, saved: &T, incoming: &T) {
+        if draft == saved {
+            draft.clone_from(incoming);
+        }
+    }
+    macro_rules! page {
+        ($group:ident, $($field:ident),+) => {
+            $(sync(&mut draft.$group.$field, &saved.$group.$field, &incoming.$group.$field);)+
+        };
+    }
+    page!(
+        editor_options,
+        general,
+        auto_import,
+        folding,
+        smart_keys,
+        editor_tabs,
+        code_style
+    );
+    page!(customization, colors, live_templates, file_templates, todo);
+    page!(developer_tools, debugger, ohpm, hvigor);
+    let old = &saved.developer_tools;
+    let new = &incoming.developer_tools;
+    let local = &mut draft.developer_tools;
+    for root in old.auto_sync.symmetric_difference(&new.auto_sync) {
+        if new.auto_sync.contains(root) {
+            local.auto_sync.insert(root.clone());
+        } else {
+            local.auto_sync.remove(root);
+        }
+    }
+    let changed = local
+        .external_tools
+        .iter()
+        .chain(&old.external_tools)
+        .map(|t| t.workspace.clone())
+        .filter(|root| {
+            local
+                .external_tools
+                .iter()
+                .filter(|t| t.workspace == *root)
+                .ne(old.external_tools.iter().filter(|t| t.workspace == *root))
+        })
+        .collect::<std::collections::HashSet<_>>();
+    local
+        .external_tools
+        .retain(|t| changed.contains(&t.workspace));
+    local.external_tools.extend(
+        new.external_tools
+            .iter()
+            .filter(|t| !changed.contains(&t.workspace))
+            .cloned(),
+    );
+}
+
 fn sync_windows(reload_sdk: bool) {
     let (lang, level, prefs, tools) = state().with_untracked(|s| {
         (
@@ -752,6 +923,8 @@ fn sync_windows(reload_sdk: bool) {
             if s.pref_draft == s.preferences {
                 s.pref_draft = prefs.clone();
             } else {
+                sync_pages(&mut s.pref_draft, &s.preferences, &prefs);
+                quality_settings::merge_profiles(&mut s.pref_draft, &s.preferences, &prefs);
                 // A settings draft in another project can outlive a quick change on Welcome.
                 sync_interface(
                     &mut s.pref_draft.interface,
@@ -888,6 +1061,30 @@ pub fn reset_stripe_pins() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn simultaneous_project_tool_edits_preserve_local_drafts_and_remote_revocations() {
+        use open_deveco_core::model::developer_tools::ExternalTool;
+        let tool = |dir: &str| ExternalTool {
+            workspace: PathBuf::from(dir),
+            name: "Inspect".into(),
+            ..Default::default()
+        };
+        let mut saved = IdePreferences::default();
+        saved.developer_tools.external_tools = vec![tool("one"), tool("two")];
+        let mut draft = saved.clone();
+        draft.developer_tools.external_tools[0].name = "Test".into();
+        draft.developer_tools.debugger.lldb_port = Some(2222);
+        let mut other = saved.clone();
+        other.developer_tools.external_tools = vec![tool("one"), tool("three")];
+        other.developer_tools.hvigor.offline = true;
+        sync_pages(&mut draft, &saved, &other);
+        assert_eq!(draft.developer_tools.external_tools.len(), 2);
+        assert_eq!(draft.developer_tools.external_tools[0].name, "Test");
+        assert_eq!(draft.developer_tools.external_tools[1], tool("three"));
+        assert_eq!(draft.developer_tools.debugger.lldb_port, Some(2222));
+        assert!(draft.developer_tools.hvigor.offline);
+    }
+
     #[component]
     fn DraftChecks() -> impl IntoElement {
         crate::theme::apply_ide_theme();
@@ -905,6 +1102,19 @@ mod tests {
         assert!(settings_page_modified(SettingsPage::Toolchains));
         assert!(settings_page_modified(SettingsPage::Build));
         assert!(!settings_page_modified(SettingsPage::Font));
+        let old_tools = preferences().developer_tools;
+        edit_pref(|p| p.developer_tools.debugger.lldb_port = Some(0));
+        apply_toolchain_draft();
+        assert!(preference_error().is_some());
+        assert!(settings_page_modified(SettingsPage::Debugger));
+        assert_eq!(preferences().developer_tools, old_tools);
+        edit_pref(|p| p.developer_tools.debugger.lldb_port = Some(1234));
+        set_draft_ohpm_registry("https://:0".into());
+        apply_toolchain_draft();
+        assert!(preference_error().is_some());
+        assert!(settings_page_modified(SettingsPage::Ohpm));
+        assert_eq!(preferences().developer_tools, old_tools);
+        set_draft_ohpm_registry("https://registry.example.org".into());
         mcp::edit(|s| s.enabled = true);
         mcp::set_port("65536");
         apply_toolchain_draft();

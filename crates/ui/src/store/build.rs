@@ -888,7 +888,7 @@ impl ReloadTarget {
 }
 
 pub(super) fn saved(s: &mut IdeState, path: &std::path::Path) {
-    if configurations::active(s).auto_apply
+    if automatic_updates(s)
         && s.reload
             .as_ref()
             .is_some_and(|d| d.launch_pid.is_some() && d.active(s) && d.source(path))
@@ -900,11 +900,20 @@ pub(super) fn saved(s: &mut IdeState, path: &std::path::Path) {
 
 // Coalesce saves during a build. Only one signed HQF may be in flight. The
 // existing runtime pump drives the queue, so closing a window drops its work.
+pub(super) fn automatic_updates(s: &IdeState) -> bool {
+    use open_deveco_core::model::developer_tools::HotSwap;
+    match s.preferences.developer_tools.debugger.hot_swap {
+        HotSwap::Configuration => configurations::active(s).auto_apply,
+        HotSwap::Manual => false,
+        HotSwap::OnSave => true,
+    }
+}
+
 fn poll_reload() {
     let due = state().with_untracked(|s| {
         let d = s.reload.as_ref()?;
         let saved = d.pending?;
-        if !d.active(s) || !configurations::active(s).auto_apply {
+        if !d.active(s) || !automatic_updates(s) {
             return Some(false);
         }
         (s.activity().is_none()
@@ -1013,7 +1022,7 @@ fn apply(automatic: bool) {
                     if !state().with_untracked(|s| {
                         s.reload.is_some()
                             && deploy.active(s)
-                            && (!automatic || configurations::active(s).auto_apply)
+                            && (!automatic || automatic_updates(s))
                     }) =>
                 {
                     Err(nsh_core::t!("hvigor.changed"))

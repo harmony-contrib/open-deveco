@@ -1,0 +1,275 @@
+//! Editor pages share the outer Settings draft. A child dialog edits its own
+//! copy first, so cancelling it cannot mutate a pending change on another page.
+use super::*;
+use crate::controls::{button, icon_menu_check_action, option_checkbox};
+use open_deveco_core::model::{
+    CustomizationPreferences, EditorTint, ExpansionKey, FileTemplate, FileTemplates, LiveTemplate,
+    LiveTemplates, TemplateFile, TodoFilter, TodoIcon, TodoRule, TodoRules,
+};
+use std::collections::HashSet;
+mod colors;
+mod templates;
+mod todo;
+
+pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
+    match page {
+        SettingsPage::ColorScheme => &[
+            "appearance.scheme",
+            "customization.foreground",
+            "customization.background",
+            "customization.keyword",
+            "customization.preview",
+        ],
+        SettingsPage::LiveTemplates => &[
+            "customization.abbreviation",
+            "customization.expand",
+            "customization.context",
+            "customization.template_text",
+        ],
+        SettingsPage::FileTemplates => &[
+            "customization.header",
+            "customization.create_child",
+            "customization.extension",
+            "customization.reformat",
+            "customization.template_text",
+        ],
+        SettingsPage::Todo => &[
+            "customization.patterns",
+            "customization.filters",
+            "customization.case_sensitive",
+            "customization.multiline",
+        ],
+        _ => &[],
+    }
+}
+
+pub(super) fn page(page: SettingsPage) -> AnyElement {
+    match page {
+        SettingsPage::ColorScheme => colors::page().into_element(),
+        SettingsPage::LiveTemplates => templates::live().into_element(),
+        SettingsPage::FileTemplates => templates::files().into_element(),
+        SettingsPage::Todo => todo::page().into_element(),
+        _ => view().into_element(),
+    }
+}
+
+fn valid_hex(value: &str) -> bool {
+    matches!(value.len(), 7 | 9)
+        && value.starts_with('#')
+        && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+fn valid_bg(value: &str) -> bool {
+    value.is_empty() || valid_hex(value)
+}
+
+pub(super) fn validate(value: &CustomizationPreferences) -> Result<(), String> {
+    let mut colors = HashSet::new();
+    if value.colors.iter().any(|t| {
+        !valid_hex(&t.color)
+            || !valid_bg(&t.background)
+            || !valid_bg(&t.stripe)
+            || !colors.insert((&t.language, &t.role))
+    }) {
+        return Err(nsh_core::t!("customization.bad_color"));
+    }
+    let mut abbreviations = HashSet::new();
+    for item in &value.live_templates.items {
+        if item.abbreviation.is_empty()
+            || item.abbreviation.chars().any(char::is_whitespace)
+            || item.text.trim().is_empty()
+            || !abbreviations.insert((&item.language, &item.abbreviation))
+        {
+            return Err(nsh_core::t!("customization.bad_live"));
+        }
+    }
+    let mut names = HashSet::new();
+    for item in &value.file_templates.items {
+        let mut extensions = HashSet::new();
+        if item.name.trim().is_empty()
+            || !names.insert(item.name.trim().to_lowercase())
+            || item.children.len() >= 32
+            || std::iter::once(&item.file)
+                .chain(&item.children)
+                .any(|file| {
+                    !store::valid_extension(&file.extension)
+                        || !extensions.insert(file.extension.to_lowercase())
+                })
+        {
+            return Err(nsh_core::t!("customization.bad_file"));
+        }
+    }
+    if let Some(todo) = &value.todo {
+        todo::validate(todo)?;
+    }
+    Ok(())
+}
+
+fn draft<T>(read: impl FnOnce(&CustomizationPreferences) -> T) -> T {
+    store::draft_pref(|p| read(&p.customization))
+}
+fn edit(f: impl FnOnce(&mut CustomizationPreferences)) {
+    store::edit_pref(|p| f(&mut p.customization));
+}
+fn column() -> View {
+    view().w_full().min_w(px(0.)).flex_col().gap_2()
+}
+fn row() -> View {
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+}
+fn hint(key: &'static str) -> impl IntoElement {
+    text(tr(key))
+        .text_size(px(12.))
+        .text_color(|| theme().muted_foreground)
+}
+fn field(
+    key: &'static str,
+    value: impl Fn() -> String + 'static,
+    set: impl Fn(String) + 'static,
+) -> View {
+    row()
+        .child(text(tr(key)).w(px(150.)).text_size(px(13.)))
+        .child(
+            text_field()
+                .test_id(key)
+                .flex_1()
+                .min_w(px(120.))
+                .value(value)
+                .on_change(move |v: &str| set(v.to_owned())),
+        )
+}
+fn area(
+    key: &'static str,
+    value: impl Fn() -> String + 'static,
+    set: impl Fn(String) + 'static,
+) -> View {
+    column().child(text(tr(key)).text_size(px(13.))).child(
+        text_field()
+            .multiline(true)
+            .test_id(key)
+            .w_full()
+            .h(px(108.))
+            .max_length(131072)
+            .value(value)
+            .on_change(move |v: &str| set(v.to_owned())),
+    )
+}
+fn choices<T: Copy + PartialEq + 'static>(
+    key: &'static str,
+    values: impl IntoIterator<Item = T>,
+    label: impl Fn(T) -> SharedString + Copy + 'static,
+    get: impl Fn() -> T + Copy + 'static,
+    set: impl Fn(T) + Copy + 'static,
+) -> impl IntoElement {
+    crate::theme::combo(key, move || label(get())).children(values.into_iter().map(move |value| {
+        icon_menu_check_action(
+            move || get() == value,
+            move || label(value),
+            move || set(value),
+        )
+    }))
+}
+fn languages() -> Vec<&'static str> {
+    let mut langs = app_services().syntax.languages().to_vec();
+    for lang in [
+        "arkts",
+        "typescript",
+        "javascript",
+        "cpp",
+        "json5",
+        "css",
+        "hml",
+        "rust",
+    ] {
+        if !langs.contains(&lang) {
+            langs.push(lang);
+        }
+    }
+    langs
+}
+fn language(id: &str) -> SharedString {
+    match id {
+        "" => tr("customization.general")(),
+        "arkts" => "ArkTS".into(),
+        "typescript" => "TypeScript".into(),
+        "javascript" => "JavaScript".into(),
+        "cpp" => "C++".into(),
+        "rust" => "Rust".into(),
+        "cangjie" => "Cangjie".into(),
+        name => name.to_ascii_uppercase().into(),
+    }
+}
+
+fn item(
+    label: impl Fn() -> String + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .w_full()
+        .min_w(px(0.))
+        .h(px(26.))
+        .px_2()
+        .flex_row()
+        .items_center()
+        .cursor_pointer()
+        .rounded(px(3.))
+        .bg(move || {
+            if active() {
+                theme().sidebar_primary
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
+        .on_press(press)
+        .child(
+            text(label)
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(12.5))
+                .text_color(move || {
+                    if active() {
+                        theme().sidebar_primary_foreground
+                    } else {
+                        theme().foreground
+                    }
+                }),
+        )
+}
+fn table(content: impl IntoElement, height: f32) -> impl IntoElement {
+    scroll()
+        .w_full()
+        .h(px(height))
+        .bg(|| theme().background)
+        .border_1()
+        .border_color(|| theme().border)
+        .child(
+            view()
+                .w_full()
+                .min_w(px(0.))
+                .flex_col()
+                .p_1()
+                .child(content),
+        )
+}
+fn error(message: impl Fn() -> Option<String> + Copy + 'static) -> impl IntoElement {
+    when(
+        move || message().is_some(),
+        move || {
+            text(move || message().unwrap_or_default())
+                .text_size(px(12.))
+                .text_color(|| theme().destructive)
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests;

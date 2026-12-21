@@ -321,6 +321,65 @@ fn to_editor_completion_kind(kind: CompletionKind) -> EditorCompletionKind {
     }
 }
 
+// Reuse the indexed matches instead of running pattern searches in a render pass.
+// Only apply a decoration when the indexed text still matches the editor buffer.
+fn todo_decorations(path: &std::path::Path, content: &str) -> Vec<EditorDecoration> {
+    store::todo::index().with(|index| {
+        let Some(rules) = &index.rules else {
+            return Vec::new();
+        };
+        let mut lines = std::collections::BTreeMap::new();
+        for item in index.items.iter().filter(|m| m.path == path) {
+            if let Some(rule) = rules.rules.iter().find(|r| r.pattern == item.name) {
+                lines.entry(item.line).or_insert((item, rule));
+            }
+        }
+        if lines.is_empty() {
+            return Vec::new();
+        }
+        let mut decorations = Vec::new();
+        for (i, line) in content.lines().enumerate() {
+            let Some((item, rule)) = lines.remove(&(i as u32 + 1)) else {
+                continue;
+            };
+            let Some(text) = item.text.lines().next() else {
+                continue;
+            };
+            let Some((byte, _)) = line
+                .char_indices()
+                .nth(item.column.saturating_sub(1) as usize)
+            else {
+                continue;
+            };
+            if !line[byte..].starts_with(text) {
+                continue;
+            }
+            let start = line[..byte].encode_utf16().count() as u32;
+            let span = EditorRange::new(
+                EditorPosition::new(i as u32, start),
+                EditorPosition::new(i as u32, start + text.encode_utf16().count() as u32),
+            );
+            let style = crate::highlighter::SyntaxStyle {
+                color: Hsla::parse_hex(&rule.foreground)
+                    .unwrap_or_else(|_| color(theme().muted_foreground)),
+                background: Hsla::parse_hex(&rule.background).ok(),
+                stripe: Hsla::parse_hex(&rule.stripe).ok(),
+                bold: rule.bold,
+                italic: rule.italic,
+                underline: false,
+                effect: Hsla::parse_hex(&rule.effect_color)
+                    .ok()
+                    .map(|color| (rule.effect, color)),
+            };
+            decorations.push(plugins::syntax_decoration(span, style));
+            if lines.is_empty() {
+                break;
+            }
+        }
+        decorations
+    })
+}
+
 fn to_editor_decorations(
     breakpoints: Vec<open_deveco_core::SourceBreakpoint>,
     paused_line: Option<u32>,
@@ -620,6 +679,8 @@ fn code_editor_pane(
     let path = computed(move || store::pane_path(split));
     let suggestions = computed(move || store::ai::edit::blocks(split, source, path));
     let focused = super::find::source_focus(target);
+    let key_revision = super::smart::bind(target, focused);
+    super::smart::fold_defaults(target);
     reveal_on_keyboard(target, focused);
     effect(move || {
         if !focused.get() {
@@ -651,6 +712,11 @@ fn code_editor_pane(
     let display = computed(move || store::format::display(source.get()));
     let syntax_viewport = signal((0, 127));
     let syntax = target.syntax(display, syntax_viewport);
+    let todo = computed(move || {
+        path.get()
+            .map(|file| todo_decorations(&file, &display.get()))
+            .unwrap_or_default()
+    });
     let coverage = store::coverage_decorations(split);
     let hypium = store::testing::decorations(split);
     let debug_marks = computed(move || {
@@ -802,6 +868,28 @@ fn code_editor_pane(
                 .child(
                     editor()
                         .auto_focus(active() && store::focus_binding())
+                        .line_numbers(|| {
+                            store::editor_pref(|p| p.editor_options.general.line_numbers)
+                        })
+                        .active_line(|| {
+                            store::editor_pref(|p| p.editor_options.general.active_line)
+                        })
+                        .indent_guides(|| {
+                            store::editor_pref(|p| p.editor_options.general.indent_guides)
+                        })
+                        .show_whitespaces(|| {
+                            store::editor_pref(|p| p.editor_options.general.whitespaces)
+                        })
+                        .folding(|| store::editor_pref(|p| p.editor_options.folding.enabled))
+                        .auto_indent(|| {
+                            store::editor_pref(|p| p.editor_options.smart_keys.smart_indent)
+                        })
+                        .auto_close(|| {
+                            store::editor_pref(|p| {
+                                p.editor_options.smart_keys.paired_brackets
+                                    || p.editor_options.smart_keys.paired_quotes
+                            })
+                        })
                         .test_id(if split {
                             "split-editor"
                         } else {
@@ -851,6 +939,7 @@ fn code_editor_pane(
                             decorations.extend(hypium.get());
                             decorations.extend(to_editor_decorations(breakpoints, paused_line));
                             decorations.extend(syntax.get());
+                            decorations.extend(todo.get());
                             if active() {
                                 decorations.extend(plugins::annotations::decorations());
                             }
@@ -947,12 +1036,17 @@ fn code_editor_pane(
                             if let Some(index) = target.index()
                                 && store::tab_file_path(index) == mounted_path
                             {
+                                let grew = next.len() > display.get().len();
                                 target.changed(None);
                                 store::update_file_content(index, store::vision::edit(split, next));
+                                if grew && focused.get_untracked() {
+                                    store::request_auto_import(target, focused);
+                                }
                             }
                         })
                         .on_selection_change(move |selections: &Vec<EditorSelection>| {
                             target.changed(Some(selections));
+                            key_revision.update(|n| *n += 1);
                             if let Some(primary) = selections.last() {
                                 cursor.set(TextPosition {
                                     line: primary.head.line,
