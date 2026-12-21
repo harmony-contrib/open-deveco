@@ -205,7 +205,7 @@ mod tests {
         let strings = base.join("resources/base/element/string.json");
         let source = base.join("ets/pages/Index.ets");
         let route = base.join("resources/base/profile/router_map.json");
-        let ability = base.join("ets/EntryAbility.ets");
+        let ability = base.join("ets").join("EntryAbility.ets");
         for dir in [
             pages.parent().unwrap(),
             strings.parent().unwrap(),

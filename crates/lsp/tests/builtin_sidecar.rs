@@ -148,7 +148,7 @@ fn main() -> CoreResult<()> {
             );
         } else {
             assert!(first["cwd"].as_str().unwrap().ends_with("cj"));
-            assert_eq!(first["cj_home"], json!(root.join("sdk/cangjie")));
+            assert_eq!(first["cj_home"], json!(root.join("sdk").join("cangjie")));
             let second = root.join("cj-other/main.cj");
             manager.open_document(&second, id, "other")?;
             let other = inspect(&manager, &second, "other")?;
