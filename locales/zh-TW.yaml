@@ -3042,6 +3042,8 @@ cloud:
   interrupted: "作業已中斷"
   mapping: "發行版對應"
   raw: "原始堆疊"
+  symbolicated: "還原堆疊"
+  no_mapping: "沒有可用的發行版對應檔。請先建立發行版封存，再還原堆疊。"
   send: "上傳對應檔"
   auto: "在此工作階段自動上傳此應用程式的發行版對應檔"
   review: "審核狀態"

@@ -3042,6 +3042,8 @@ cloud:
   interrupted: "操作中断"
   mapping: "发布版映射"
   raw: "原始堆栈"
+  symbolicated: "还原堆栈"
+  no_mapping: "没有可用的发布版映射。请先创建发布归档，再还原堆栈。"
   send: "上传映射"
   auto: "本次会话中为此应用自动上传发布构建映射"
   review: "审核状态"

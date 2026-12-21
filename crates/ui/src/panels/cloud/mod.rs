@@ -329,32 +329,27 @@ fn mapping_name(path: &Path) -> String {
 }
 fn mappings() -> impl IntoElement {
     dynamic(|| {
-        let mut menu = popup_menu().trigger(trigger(|| {
-            get(|s| {
-                s.mapping
-                    .as_ref()
-                    .map(|p| SharedString::from(mapping_name(p)))
-                    .unwrap_or_else(tr("cloud.mapping"))
+        let mut menu = popup_menu().trigger(
+            trigger(|| {
+                get(|s| {
+                    s.mapping
+                        .as_ref()
+                        .map(|p| SharedString::from(mapping_name(p)))
+                        .unwrap_or_else(tr("cloud.raw"))
+                })
             })
+            .test_id("cloud.mapping-menu"),
+        );
+        menu = menu.child(menu_action(tr("cloud.raw"), || {
+            edit(|s| s.select_mapping(None))
         }));
-        menu = menu.child(menu_action(tr("cloud.raw"), || set_mapping(None)));
         for path in get(|s| s.files.archives.clone()) {
             menu = menu.child(menu_action(mapping_name(&path), move || {
-                set_mapping(Some(path.clone()))
+                edit(|s| s.select_mapping(Some(path.clone())))
             }));
         }
         menu
     })
-}
-fn set_mapping(path: Option<std::path::PathBuf>) {
-    if busy() {
-        return;
-    }
-    let selected = get(|s| s.selected_fault);
-    edit(|s| s.mapping = path);
-    if let Some(i) = selected {
-        cloud::inspect(i)
-    }
 }
 fn confirm() -> View {
     col()
