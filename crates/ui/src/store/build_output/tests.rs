@@ -108,6 +108,7 @@ fn tree_filters_and_problem_navigation_follow_visible_rows() -> Result<(), Strin
     app.press("id:build-previous")?;
     app.wait_for("active.ets:1:3")?;
     app.press("id:build-task-0")?;
+    app.wait_for("CompileArkTS   84 ms")?;
     app.press("id:build-copy")?;
     assert!(app.screen().clipboard().unwrap().contains("84 ms"));
     Ok(())
