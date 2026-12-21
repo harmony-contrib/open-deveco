@@ -328,6 +328,92 @@ mod tests {
     }
 
     #[component]
+    fn ApiMenus() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        store::update_active_content("Widget".into());
+        let mut keys = open_deveco_core::KeymapSettings::default();
+        keys.overrides
+            .entry(keys.preset)
+            .or_default()
+            .insert("source.api".into(), "ctrl+alt+8".into());
+        crate::workbench::apply_keymap(keys);
+        let mut menu = menus(false)();
+        let actions = ["menu.help", "menu.view", "menu.tools"].map(|id| {
+            let mut group = menu.iter_mut().find(|g| g.key == Some(id)).unwrap();
+            if id == "menu.view" {
+                group = group
+                    .children
+                    .iter_mut()
+                    .find(|g| g.key == Some("menu.tool_windows"))
+                    .unwrap();
+            }
+            let item = group
+                .children
+                .iter_mut()
+                .find(|i| i.label == "API Reference")
+                .unwrap();
+            assert_eq!(item.shortcut.as_deref(), Some("ctrl+alt+8"));
+            crate::controls::secondary_button(id, item.run.take().unwrap())
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(view().flex_row().children(actions))
+            .child(text(|| {
+                format!(
+                    "{:?} {} {}",
+                    store::active_file_index(),
+                    store::is_tab_dirty(0),
+                    store::active_content()
+                )
+            }))
+            .child(when(store::show_settings_modal, || {
+                text(|| format!("{:?} settings", store::settings_page()))
+            }))
+            .child(crate::workspace::workspace_shell())
+    }
+
+    #[test]
+    fn api_reference_menus_share_one_window_and_preserve_the_unsaved_file() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ApiMenus>());
+        config.environment.os = Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut ui = Headless::start(config).unwrap();
+        let timeout = std::time::Duration::from_secs(2);
+        ui.wait_for("Some(0) true Widget")?;
+        ui.press("menu.help")?;
+        ui.wait_for("id:source.api.sdk")?;
+        assert_eq!(ui.screen().input_text("id:source.query")?, Some("Widget"));
+        ui.clear("id:source.query")?;
+        ui.type_text("id:source.query", "Button")?;
+        for action in ["menu.view", "menu.tools"] {
+            ui.press(action)?;
+            assert_eq!(ui.screen().count("id:source.api")?, 1);
+            assert_eq!(ui.screen().input_text("id:source.query")?, Some("Button"));
+        }
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:source.api", timeout)?;
+        ui.wait_for("Some(0) true Widget")?;
+        ui.press_key("x")?;
+        ui.wait_for("Some(0) true xWidget")?;
+        ui.press_key("ctrl+alt+8")?;
+        ui.wait_for("id:source.api.sdk")?;
+        ui.press_window_close("source.api-8")?;
+        ui.wait_for_gone("id:source.api", timeout)?;
+        ui.wait_for("Some(0) true xWidget")?;
+        ui.press_key("y")?;
+        ui.wait_for("Some(0) true xyWidget")?;
+        ui.press("menu.tools")?;
+        ui.wait_for("id:source.api.sdk")?;
+        ui.press("id:source.api.sdk")?;
+        ui.wait_for("Sdk settings")
+    }
+
+    #[component]
     fn NativeEditorCommands() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);

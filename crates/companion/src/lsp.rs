@@ -297,6 +297,7 @@ impl LspService for Client {
         fn outgoing_calls(site: &SymbolSite) -> CoreResult<Vec<SymbolSite>>;
         fn type_hierarchy(site: &SymbolSite, supertypes: bool) -> CoreResult<Vec<SymbolSite>>;
         fn api_reference(query: &str) -> CoreResult<Vec<ApiEntry>>;
+        fn api_reference_for(query: &str, sdk: Option<&Path>, api: Option<u32>) -> CoreResult<Option<Vec<ApiEntry>>>;
         fn export_docs(req: &DocExport, job: &mut LanguageBuildRequest<'_>) -> CoreResult<LanguageBuildReport>;
         fn cpp_language() -> Option<&dyn cpp::CppLanguage>;
         fn selection_ranges(path: &Path, content: &str, pos: TextPosition) -> CoreResult<Vec<TextRange>>;

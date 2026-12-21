@@ -15,12 +15,22 @@ fn names(value: &Value) -> Names {
         .map(str::to_owned)
         .collect()
 }
-fn dirs(root: &Path, level: Option<u32>, exact: bool) -> Vec<PathBuf> {
+
+enum Fallback {
+    None,
+    Unversioned,
+    Any,
+}
+
+fn dirs(root: &Path, level: Option<u32>, policy: Fallback) -> Vec<PathBuf> {
     let mut selected = Vec::new();
     let mut fallback = Vec::new();
+    let mut versioned = false;
     for hms in [false, true] {
         for dir in sdk::roots_for(root, level, hms) {
-            if !dir.join("ets").is_dir() && !dir.join("native").is_dir() {
+            if !dir.join("ets").is_dir()
+                && (matches!(policy, Fallback::Unversioned) || !dir.join("native").is_dir())
+            {
                 continue;
             }
             let actual = sdk::json(&dir.join("ets/oh-uni-package.json"))
@@ -36,6 +46,7 @@ fn dirs(root: &Path, level: Option<u32>, exact: bool) -> Vec<PathBuf> {
                                 .ok()
                         })
                 });
+            versioned |= actual.is_some();
             let bucket = if level.is_none() || actual == level {
                 &mut selected
             } else {
@@ -46,12 +57,30 @@ fn dirs(root: &Path, level: Option<u32>, exact: bool) -> Vec<PathBuf> {
             }
         }
     }
-    // A single current SDK still describes past APIs through versioned annotations.
-    if selected.is_empty() && !exact {
+    // Migration can infer past APIs from annotations. Reference searches must
+    // never present a known different SDK as the requested one.
+    let allow_fallback = match policy {
+        Fallback::None => false,
+        Fallback::Unversioned => !versioned,
+        Fallback::Any => true,
+    };
+    if selected.is_empty() && allow_fallback {
         fallback
     } else {
         selected
     }
+}
+
+pub(crate) fn reference_dirs(root: &Path, level: Option<u32>) -> Vec<PathBuf> {
+    let root = if root.ends_with("ets") {
+        root.parent().unwrap_or(root)
+    } else {
+        root
+    };
+    dirs(root, level, Fallback::Unversioned)
+        .into_iter()
+        .map(|dir| dir.join("ets"))
+        .collect()
 }
 
 pub(crate) fn versions(root: &Path) -> Vec<(u32, String)> {
@@ -141,17 +170,17 @@ impl Environment {
         let (from, to) = levels.unwrap_or((0, compile.unwrap_or(u32::MAX)));
         let min = min.unwrap_or(if from == 0 { to } else { from });
         let target = levels.map(|v| v.1).or(compile);
-        let exact_dirs = dirs(sdk_root, target, true);
+        let exact_dirs = dirs(sdk_root, target, Fallback::None);
         let exact = !exact_dirs.is_empty();
         let dirs = if exact {
             exact_dirs
         } else {
-            dirs(sdk_root, target, false)
+            dirs(sdk_root, target, Fallback::Any)
         };
         let previous = if from == 0 {
             vec![]
         } else {
-            self::dirs(sdk_root, Some(from), true)
+            self::dirs(sdk_root, Some(from), Fallback::None)
         };
         let overrides = sdk::json(&module.join("src/main/syscap.json"))
             .or_else(|| sdk::json(&module.join("syscap.json")))

@@ -83,6 +83,7 @@ pub struct LspManager {
     pub(super) api_catalog: crate::migration::catalog::Catalog,
     pub(crate) in_process_only: bool,
     pub(super) api_index: Mutex<crate::source::ApiIndex>,
+    pub(super) api_index_dirty: std::sync::atomic::AtomicBool,
     pub(super) workspace_index: Mutex<crate::oxc_engine::index::WorkspaceIndex>,
     pub(super) i18n: crate::i18n::Cache,
     pub(super) lint_policy: crate::oxc_engine::policy::PolicyCache,

@@ -158,24 +158,7 @@ fn reference() -> impl IntoElement {
                     .text_color(|| theme().muted_foreground)
                     .into_element();
             }
-            // Opening a project normally supplies the SDK to the LSP. Initialize
-            // it here for the welcome window only, leaving an open workspace alone.
-            untracked(|| {
-                if store::current_screen() == store::AppScreen::Welcome {
-                    app_services().lsp.configure_workspace(
-                        &store::current_project_root(),
-                        &store::current_toolchain(),
-                    );
-                }
-                let query = store::source::reference::browser().with_untracked(|r| r.query.clone());
-                store::source::reference::search(query);
-            });
-            scroll()
-                .w_full()
-                .flex_1()
-                .min_h(px(0.))
-                .child(crate::panels::source::api())
-                .into_element()
+            crate::panels::source::api().into_element()
         }))
 }
 

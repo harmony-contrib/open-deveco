@@ -77,6 +77,7 @@ pub(crate) fn roots_for(root: &Path, version: Option<u32>, hms: bool) -> Vec<Pat
             dirs.push(base.join(format!("API{v}")));
         }
         dirs.push(root.join(v.to_string()).join(platform));
+        dirs.push(root.join(format!("API{v}")).join(platform));
     }
     dirs.extend(bases);
     dirs

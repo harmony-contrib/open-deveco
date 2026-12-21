@@ -288,6 +288,9 @@ fn main_row(focus: [ElementRef; 6]) -> View {
 }
 
 fn detached(t: Tool, mode: Mode) -> impl IntoElement {
+    if t == Tool::Right(RightPanelTab::ApiReference) && mode == Mode::Window {
+        return crate::panels::source::api_window(t);
+    }
     let kind = if mode == Mode::Float {
         WindowKind::Panel
     } else {

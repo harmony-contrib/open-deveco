@@ -104,7 +104,7 @@ actions! {
         "source.super", "mod+u", "", document, || navigation::go(Navigate::Super);
         "source.calls", "ctrl+alt+h", "shift+alt+h", document, || navigation::go(Navigate::Calls);
         "source.types", "ctrl+alt+t", "", document, || navigation::go(Navigate::Types);
-        "source.show_api", "alt+a", "", document, source::reference::open;
+        "source.show_api", "alt+a", "", document, source::reference::open_selection;
         "workbench.lite_companion", "", "", ||store::lite_companion().is_some(), store::open_lite_companion;
         "modals.workspace_symbol_title", "ctrl+alt+shift+n", "mod+shift+o", always, store::open_workspace_symbol_modal;
         "menu.references", "alt+f7", "shift+f12", document, store::find_references_at_cursor;
@@ -146,7 +146,7 @@ actions! {
     }
     "menu.tools" {
         "source.docs", "", "", always, source::reference::open_export;
-        "source.api", "", "", always, source::reference::open;
+        "source.api", "", "", || store::current_screen() == store::AppScreen::Workspace, source::reference::open;
     }
     "menu.code" {
         "editing.inline_ai", "mod+i", "mod+i", editing::writable, store::ai::edit::begin;

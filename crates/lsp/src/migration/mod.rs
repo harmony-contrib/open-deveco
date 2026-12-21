@@ -2,7 +2,7 @@
 mod arkts;
 pub(crate) mod catalog;
 mod environment;
-pub(crate) use environment::versions;
+pub(crate) use environment::{reference_dirs, versions};
 mod native;
 
 use crate::{LspManager, json5_validator::locate};
