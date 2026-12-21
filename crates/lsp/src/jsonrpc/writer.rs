@@ -8,11 +8,16 @@ use std::thread;
 use open_deveco_core::{CoreError, CoreResult};
 use serde_json::Value;
 
-use super::{Pending, write_lsp_frame};
+use super::{Pending, events::Notification, write_lsp_frame};
+
+enum Message {
+    Frame(Value),
+    Notify(Notification),
+}
 
 #[derive(Clone)]
 pub(super) struct Writer {
-    queue: mpsc::SyncSender<Value>,
+    queue: mpsc::SyncSender<Message>,
     closed: Arc<AtomicBool>,
 }
 
@@ -26,7 +31,11 @@ impl Writer {
                 if stopped.load(Ordering::Acquire) {
                     break;
                 }
-                if let Err(err) = write_lsp_frame(&mut stdin, &message) {
+                let result = match message {
+                    Message::Frame(frame) => write_lsp_frame(&mut stdin, &frame),
+                    Message::Notify(job) => job.write(&mut stdin),
+                };
+                if let Err(err) = result {
                     log::warn!("LSP writer error: {err}");
                     break;
                 }
@@ -38,6 +47,14 @@ impl Writer {
     }
 
     pub(super) fn send(&self, message: Value) -> CoreResult<()> {
+        self.enqueue(Message::Frame(message))
+    }
+
+    pub(super) fn notify(&self, notification: Notification) -> CoreResult<()> {
+        self.enqueue(Message::Notify(notification))
+    }
+
+    fn enqueue(&self, message: Message) -> CoreResult<()> {
         if self.closed.load(Ordering::Acquire) {
             return Err(CoreError::ProcessFailed("LSP connection closed".into()));
         }

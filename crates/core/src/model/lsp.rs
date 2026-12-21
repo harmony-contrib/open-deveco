@@ -218,6 +218,36 @@ pub struct CompletionItem {
     pub range: Option<TextRange>,
     pub filter_text: Option<String>,
     pub sort_text: Option<String>,
+    /// UTF-16 edits against the same snapshot as the main replacement.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_text_edits: Vec<TextEdit>,
+    /// Opaque, session-local lookup key. Server data never crosses a plugin
+    /// boundary or survives serialization and cannot be supplied by a guest.
+    #[serde(skip)]
+    pub resolve_id: Option<u64>,
+}
+
+/// One non-overlapping semantic span decoded with the server's legend.
+/// The half-open range is measured in UTF-16, as for TextEdit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemanticToken {
+    pub range: TextRange,
+    pub token_type: String,
+    pub modifiers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchedFileKind {
+    Created,
+    Changed,
+    Deleted,
+}
+
+/// A filesystem event, distinct from a revision of an unsaved document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchedFileChange {
+    pub path: PathBuf,
+    pub kind: WatchedFileKind,
 }
 
 /// 跳转到定义位置链接 DTO。

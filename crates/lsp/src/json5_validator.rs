@@ -229,6 +229,8 @@ pub fn complete_json5_with(
                     format!("\"{key}\": ")
                 };
                 items.push(CompletionItem {
+                    additional_text_edits: Vec::new(),
+                    resolve_id: None,
                     label: key.clone(),
                     kind: CompletionKind::Property,
                     detail: Some(detail),
@@ -265,6 +267,8 @@ pub fn complete_json5_with(
                         format!("\"{permission}\"")
                     };
                     items.push(CompletionItem {
+                        additional_text_edits: Vec::new(),
+                        resolve_id: None,
                         label: (*permission).to_owned(),
                         kind: CompletionKind::Property,
                         detail: Some(
@@ -314,6 +318,8 @@ pub fn complete_json5_with(
                         format!("\"{text}\"")
                     };
                     items.push(CompletionItem {
+                        additional_text_edits: Vec::new(),
+                        resolve_id: None,
                         label: text.clone(),
                         kind: CompletionKind::Property,
                         detail: Some(kind.id().to_owned()),
@@ -346,6 +352,8 @@ pub fn complete_json5_with(
                         format!("\"{text}\"")
                     };
                     items.push(CompletionItem {
+                        additional_text_edits: Vec::new(),
+                        resolve_id: None,
                         label: text.clone(),
                         kind: CompletionKind::Property,
                         detail: Some(format!("{}[]", kind.id())),
@@ -688,6 +696,8 @@ fn resource_choices(
             continue;
         }
         items.push(CompletionItem {
+            additional_text_edits: Vec::new(),
+            resolve_id: None,
             label: reference.clone(),
             kind: CompletionKind::Property,
             detail: Some(format!("$resource {}", entry.kind)),

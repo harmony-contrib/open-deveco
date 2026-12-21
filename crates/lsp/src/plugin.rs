@@ -1,6 +1,7 @@
 //! Language adapter. A plugin either handles a method in Wasm, or opts
 //! into a language server whose executable is chosen by the host.
 mod assets;
+mod events;
 mod index;
 mod symbols;
 #[cfg(test)]
@@ -461,6 +462,8 @@ impl Document<'_> {
         let language = self.language()?;
         for (label, insert_text) in &language.snippets {
             items.push(CompletionItem {
+                additional_text_edits: Vec::new(),
+                resolve_id: None,
                 label: label.clone(),
                 kind: CompletionKind::Snippet,
                 insert_text: Some(insert_text.clone()),
@@ -479,6 +482,8 @@ impl Document<'_> {
             items.extend_from_slice(assets.snippets(language));
         }
         items.extend(language.keywords.iter().map(|word| CompletionItem {
+            additional_text_edits: Vec::new(),
+            resolve_id: None,
             label: word.clone(),
             kind: CompletionKind::Keyword,
             insert_text: None,

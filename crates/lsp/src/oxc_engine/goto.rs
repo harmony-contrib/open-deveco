@@ -17,11 +17,26 @@ pub fn goto_definition_local(
     open_docs: &[(PathBuf, String)],
     resources: &[ResourceEntry],
 ) -> Option<LocationLink> {
+    let snapshot = super::index::Snapshot::buffers(open_docs, Some((current_path, content)));
+    goto_indexed(current_path, content, pos, open_docs, resources, &snapshot)
+}
+
+pub(crate) fn goto_indexed(
+    current_path: &Path,
+    content: &str,
+    pos: TextPosition,
+    open_docs: &[(PathBuf, String)],
+    resources: &[ResourceEntry],
+    index: &super::index::Snapshot,
+) -> Option<LocationLink> {
     if let Some(link) = goto_resource(content, pos, resources) {
         return Some(link);
     }
     if let Some(spec) = extract_import_specifier_at(content, pos) {
-        if let Some(target_file) = resolve_import_file(current_path, &spec, open_docs) {
+        if let Some(target_file) = index
+            .resolve(current_path, &spec)
+            .or_else(|| resolve_import_file(current_path, &spec, open_docs))
+        {
             return Some(LocationLink {
                 file: target_file,
                 range: TextRange::default(),
@@ -30,6 +45,14 @@ pub fn goto_definition_local(
         return None;
     }
 
+    if let Some(owner) = index.at(current_path, content, pos)
+        && let Some(symbol) = index.declaration(&owner)
+    {
+        return Some(LocationLink {
+            file: owner.file,
+            range: symbol.range,
+        });
+    }
     let word = extract_word_at(content, pos)?;
     if let Some(spec) = find_imported_specifier_for_symbol(content, &word)
         && let Some(target_file) = resolve_import_file(current_path, &spec, open_docs)

@@ -13,7 +13,7 @@ pub(super) struct Features {
     lenses: bool,
     resolve: bool,
     organize: bool,
-    resolve_action: bool,
+    pub(super) resolve_action: bool,
 }
 
 impl Features {

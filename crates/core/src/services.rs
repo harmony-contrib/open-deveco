@@ -219,6 +219,37 @@ pub trait LspService: Send + Sync {
     fn close_document(&self, _path: &Path) -> CoreResult<()> {
         Ok(())
     }
+    /// Notify open servers only after a successful disk write. The text is
+    /// the saved snapshot, which may differ from a subsequent editor revision.
+    fn did_save(&self, _path: &Path, _content: &str) -> CoreResult<()> {
+        Ok(())
+    }
+    /// Forward project filesystem changes independently of buffer changes.
+    fn did_change_watched_files(&self, _changes: &[crate::WatchedFileChange]) -> CoreResult<()> {
+        Ok(())
+    }
+    /// Request full semantic tokens for the exact supplied document.
+    fn semantic_tokens(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<Vec<crate::SemanticToken>> {
+        Ok(Vec::new())
+    }
+    /// Resolve only the candidate chosen by the user. Never apply an
+    /// unresolved edit when its originating provider has gone away.
+    fn resolve_completion(
+        &self,
+        _path: &Path,
+        _content: &str,
+        item: &CompletionItem,
+    ) -> CoreResult<CompletionItem> {
+        if item.resolve_id.is_some() {
+            return Err(crate::CoreError::InvalidInput("Completion expired".into()));
+        }
+        Ok(item.clone())
+    }
     /// Refine scenario requirements using declarations from the selected SDK.
     fn kit_metadata(&self, _items: &mut crate::kit::KitCatalog) {}
     fn kit_code(

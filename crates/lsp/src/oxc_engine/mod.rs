@@ -2,7 +2,6 @@
 //! ArkTS Code Linter 静态规则检查、代码格式化与本地补全/悬浮/跳转符号解析。
 
 mod actions;
-pub(crate) use actions::local_import;
 pub(crate) mod kit;
 pub(crate) use actions::configured_actions;
 pub(crate) use format::format_with_options;
@@ -30,7 +29,9 @@ pub use complete::{complete_arkts, refine_import_completions};
 pub use folding::folding_ranges_arkts;
 pub use format::format_source_code;
 pub use goto::goto_definition_local;
+pub(crate) use goto::goto_indexed;
 pub use hover::hover_arkts;
+pub(crate) use hover::hover_indexed;
 pub use lint::lint_arkts_or_ts;
 pub(crate) use references::{references_in_workspace, rename_in_workspace};
 pub use references::{references_local, rename_local};

@@ -1184,6 +1184,52 @@ pub fn open_resource_entry(entry: ResourceEntry) {
     open_diagnostic_location(entry.file_path, entry.line, 1);
 }
 
+fn watched_paths() -> std::collections::BTreeSet<PathBuf> {
+    state().with_untracked(|s| s.files.iter().map(|f| f.full_path.clone()).collect())
+}
+
+// A directory operation or overflow is reported as an empty batch. Diff
+// the file inventories so that a deleted subtree is not sent as "changed".
+fn watched_changes(
+    before: &std::collections::BTreeSet<PathBuf>,
+    after: &std::collections::BTreeSet<PathBuf>,
+    paths: &[PathBuf],
+) -> Vec<open_deveco_core::WatchedFileChange> {
+    use open_deveco_core::{WatchedFileChange, WatchedFileKind as Kind};
+    let mut changes: std::collections::BTreeMap<_, _> =
+        paths.iter().map(|p| (p, Kind::Changed)).collect();
+    if paths.is_empty() {
+        changes.extend(after.intersection(before).map(|p| (p, Kind::Changed)));
+    }
+    changes.extend(before.difference(after).map(|p| (p, Kind::Deleted)));
+    changes.extend(after.difference(before).map(|p| (p, Kind::Created)));
+    changes
+        .into_iter()
+        .map(|(p, kind)| WatchedFileChange {
+            path: p.clone(),
+            kind,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn a_watcher_rename_classifies_both_ends_even_for_a_directory_event() {
+    use open_deveco_core::WatchedFileKind::*;
+    let before = [PathBuf::from("A"), PathBuf::from("C")].into();
+    let after = [PathBuf::from("B"), PathBuf::from("C")].into();
+    for paths in [
+        vec![],
+        vec![PathBuf::from("C"), PathBuf::from("A"), PathBuf::from("C")],
+    ] {
+        let kinds = watched_changes(&before, &after, &paths)
+            .into_iter()
+            .map(|c| c.kind)
+            .collect::<Vec<_>>();
+        assert_eq!(kinds, [Deleted, Created, Changed]);
+    }
+}
+
 pub fn poll_workspace_fs_changes() {
     let services = app_services();
     let git_changed = services.project.take_git_changed();
@@ -1191,6 +1237,7 @@ pub fn poll_workspace_fs_changes() {
         bump_preview_revision();
     }
     if let Some(paths) = services.project.take_workspace_changes() {
+        let before = watched_paths();
         super::todo::refresh_files(&paths);
         // Only explicitly enabled workspaces may run project tooling on save.
         // Ignore generated files and lockfiles written by sync itself.
@@ -1214,6 +1261,10 @@ pub fn poll_workspace_fs_changes() {
         }
         super::migration::profile_changed();
         refresh_workspace_tree_inner(&format!("[watch] {}", nsh_core::t!("activity.tree_change")));
+        let events = watched_changes(&before, &watched_paths(), &paths);
+        if let Err(e) = services.lsp.did_change_watched_files(&events) {
+            log::warn!("LSP workspace file changes: {e}");
+        }
         state().with_untracked(|s| super::lsp::schedule_active_analysis(&services, s));
     } else if git_changed {
         super::git::rescan();

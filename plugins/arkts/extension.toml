@@ -14,7 +14,7 @@ name = "ArkTS Language Server"
 targets = ["arkts", "typescript"]
 priority = 0
 adapter = "arkts-lsp"
-methods = ["diagnostics", "completion", "hover", "signatureHelp", "definition", "implementation", "references", "rename", "codeAction", "inlayHint", "documentHighlight", "codeLens", "linkedEditingRange", "foldingRange", "documentSymbol", "workspaceSymbol"]
+methods = ["diagnostics", "completion", "hover", "signatureHelp", "definition", "implementation", "references", "rename", "codeAction", "inlayHint", "documentHighlight", "codeLens", "linkedEditingRange", "semanticTokens", "foldingRange", "documentSymbol", "workspaceSymbol"]
 
 [[languages]]
 id = "open-deveco.arkts.resources"

@@ -1,17 +1,18 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use open_deveco_core::{
     CoreError, CoreResult, FileEdit, LocationLink, TextEdit, TextPosition, TextRange, WorkspaceEdit,
 };
 
-use super::imports::{load_doc_text, resolve_import_file};
-use super::index::{FileSummary, related_files, resolve_export_owner};
+use super::imports::load_doc_text;
+use super::index::{
+    Snapshot,
+    owners::{Owner, contains, word_at},
+};
 
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
-use oxc_span::GetSpan;
 
 fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
@@ -82,8 +83,8 @@ fn find_occurrences(content: &str, word: &str) -> Vec<TextRange> {
 
 struct Binding {
     ranges: Vec<TextRange>,
-    imported: Option<String>,
-    exported: bool,
+    imported: bool,
+    root: bool,
 }
 
 /// With a caret select its exact declaration, including block-local
@@ -151,256 +152,195 @@ fn binding(
             .collect::<Vec<_>>();
         ranges.sort_by_key(|r| (r.start.line, r.start.column));
         ranges.dedup();
-        let module = &parsed.module_record;
-        let imported = module
+        let imported = parsed
+            .module_record
             .import_entries
             .iter()
-            .find(|e| {
-                e.local_name.span == definition
-                    && !e.import_name.is_default()
-                    && !e.import_name.is_namespace_object()
-            })
-            .map(|e| e.module_request.name.to_string());
+            .any(|i| i.local_name.span == definition);
         return Some(Binding {
             ranges,
             imported,
-            exported: root && module.exported_bindings.contains_key(word),
+            root,
         });
     }
     None
 }
 
-fn offset_to_range(text: &str, start: u32, end: u32) -> TextRange {
-    let lines = std::iter::once(0)
-        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
-        .collect::<Vec<_>>();
-    let position = |offset: u32| {
-        let at = (offset as usize).min(text.len());
-        let line = lines.partition_point(|&s| s <= at) - 1;
-        TextPosition {
-            line: line as u32,
-            column: text[lines[line]..at].encode_utf16().count() as u32,
-        }
-    };
-    TextRange {
-        start: position(start),
-        end: position(end),
-    }
+pub(super) fn import_binding(file: &Path, text: &str, name: &str, at: usize) -> bool {
+    binding(file, text, name, Some(at), false).is_some_and(|b| b.imported)
 }
 
-/// Find re-export specifier spans (`export { Foo } from './Foo'` or `export { Foo as Bar } from './Foo'`)
-/// inside `text` that point to `(owner_file, owner_name)`.
-fn reexport_spans(
-    file: &Path,
-    text: &str,
-    owner_file: &Path,
-    owner_name: &str,
-    summaries: &HashMap<PathBuf, FileSummary>,
-    open_docs: &[(PathBuf, String)],
-) -> Vec<TextRange> {
-    let alloc = Allocator::default();
-    let Some(lang) = open_deveco_core::LanguageId::builtin(file) else {
-        return Vec::new();
-    };
-    let parsed = Parser::new(&alloc, text, super::source_type(file, lang)).parse();
-    if parsed.fatal_error {
-        return Vec::new();
-    }
-    let target = (owner_file.to_path_buf(), owner_name.to_owned());
-    let mut out = Vec::new();
-    for stmt in &parsed.program.body {
-        let oxc_ast::ast::Statement::ExportFromDeclaration(exp) = stmt else {
-            continue;
-        };
-        let Some(spec) = exp.source.value.as_str() else {
-            continue;
-        };
-        let Some(resolved) = resolve_import_file(file, spec, open_docs) else {
-            continue;
-        };
-        for sp in &exp.specifiers {
-            let local_name = sp.local.name();
-            if resolve_export_owner(&resolved, local_name.as_str(), summaries, open_docs).as_ref()
-                == Some(&target)
-            {
-                let local_span = sp.local.span();
-                out.push(offset_to_range(text, local_span.start, local_span.end));
-                // If unaliased (`export { Foo } from './Foo'`), `sp.exported` shares the same span.
-                let exp_span = sp.exported.span();
-                if exp_span != local_span {
-                    // Only push exported span when it matches owner_name (so renaming Foo keeps custom alias).
-                    if sp.exported.name().as_str() == owner_name {
-                        out.push(offset_to_range(text, exp_span.start, exp_span.end));
-                    }
-                }
-            }
-        }
-    }
-    out
+fn member_after(text: &str, at: TextPosition) -> Option<(&str, TextRange)> {
+    let after = text[crate::text::offset_at(text, at)..].trim_start();
+    let tail = after
+        .strip_prefix("?.")
+        .or_else(|| after.strip_prefix('.'))?
+        .trim_start();
+    let name = tail.split(|c| !is_ident_char(c)).next()?;
+    let start = text.len() - tail.len();
+    (!name.is_empty()).then(|| {
+        (
+            name,
+            crate::text::range_of(text, &(start..start + name.len())),
+        )
+    })
 }
 
-/// Find the canonical owner `(owner_file, owner_name)` when caret sits on a re-export specifier.
-fn owner_at_reexport(
-    file: &Path,
-    text: &str,
-    offset: usize,
-    summaries: &HashMap<PathBuf, FileSummary>,
-    open_docs: &[(PathBuf, String)],
-) -> Option<(PathBuf, String)> {
-    let alloc = Allocator::default();
-    let lang = open_deveco_core::LanguageId::builtin(file)?;
-    let parsed = Parser::new(&alloc, text, super::source_type(file, lang)).parse();
-    if parsed.fatal_error {
-        return None;
-    }
-    for stmt in &parsed.program.body {
-        let oxc_ast::ast::Statement::ExportFromDeclaration(exp) = stmt else {
-            continue;
-        };
-        let Some(spec) = exp.source.value.as_str() else {
-            continue;
-        };
-        for sp in &exp.specifiers {
-            let local_span = sp.local.span();
-            let exp_span = sp.exported.span();
-            let hit = (local_span.start as usize..=local_span.end as usize).contains(&offset)
-                || (exp_span.start as usize..=exp_span.end as usize).contains(&offset);
-            if hit && let Some(resolved) = resolve_import_file(file, spec, open_docs) {
-                return resolve_export_owner(
-                    &resolved,
-                    sp.local.name().as_str(),
-                    summaries,
-                    open_docs,
-                );
-            }
-        }
-    }
-    None
+#[derive(Clone, Copy)]
+enum Purpose {
+    References(bool),
+    Rename,
 }
 
-/// Workspace-aware references across opened and unopened files, following `export * from`
-/// and `export { X } from` re-exports (such as `Index.ets`).
-pub(crate) fn references_in_workspace(
-    current_path: &Path,
+fn linked(
+    current: &Path,
     content: &str,
     pos: TextPosition,
-    include_declaration: bool,
-    open_docs: &[(PathBuf, String)],
-    summaries: &HashMap<PathBuf, FileSummary>,
+    purpose: Purpose,
+    docs: &[(PathBuf, String)],
+    index: &Snapshot,
 ) -> Vec<LocationLink> {
-    let Ok(offsets) = TextRange::byte_ranges(
-        content,
-        [TextRange {
-            start: pos,
-            end: pos,
-        }],
-    ) else {
+    let Some((word, start)) = word_at(content, pos) else {
         return vec![];
     };
-    let offset = offsets[0].start;
-    let left = content[..offset]
-        .rsplit(|c| !is_ident_char(c))
-        .next()
-        .unwrap_or_default();
-    let right = content[offset..]
-        .split(|c| !is_ident_char(c))
-        .next()
-        .unwrap_or_default();
-    let word = &content[offset - left.len()..offset + right.len()];
-    if word.is_empty() {
-        return vec![];
-    }
-
+    let rename = matches!(purpose, Purpose::Rename);
+    let declarations = !matches!(purpose, Purpose::References(false));
     let mut locations = Vec::new();
     let mut append = |file: &Path, ranges: Vec<TextRange>| {
         locations.extend(ranges.into_iter().map(|range| LocationLink {
-            file: file.to_owned(),
+            file: file.into(),
             range,
         }))
     };
-
-    let (owner_file, owner_name) = if let Some(local) = binding(
-        current_path,
-        content,
-        word,
-        Some(offset),
-        include_declaration,
-    ) {
-        append(current_path, local.ranges);
-        if let Some(spec) = local.imported {
-            let Some(resolved) = resolve_import_file(current_path, &spec, open_docs) else {
-                return locations;
-            };
-            // Determine original imported name in case of `import { Orig as Local }`.
-            let imported_name = summaries
-                .get(current_path)
-                .and_then(|s| s.imports.iter().find(|i| i.local == word))
-                .map_or(word, |i| i.imported.as_str());
-            let Some(owner) = resolve_export_owner(&resolved, imported_name, summaries, open_docs)
-            else {
-                return locations;
-            };
-            owner
-        } else if local.exported
-            || summaries
-                .get(current_path)
-                .is_some_and(|s| s.exports.values().any(|v| v == word))
-        {
-            (current_path.to_owned(), word.to_owned())
-        } else {
+    let Some(summary) = index.file(current) else {
+        return vec![];
+    };
+    let local = binding(current, content, word, Some(start), declarations);
+    // Renaming a local alias changes just that binding, not the public API.
+    if rename
+        && let Some(local) = &local
+        && local.imported
+        && summary
+            .imports
+            .iter()
+            .any(|i| i.local == word && (i.is_namespace || i.is_default || i.original != i.alias))
+    {
+        append(current, local.ranges.clone());
+        return locations;
+    }
+    let owner = if let Some(id) = index.external_at(current, content, pos) {
+        id
+    } else if let Some(local) = local {
+        append(current, local.ranges);
+        if !local.root || local.imported || !summary.exports.values().any(|v| v == word) {
             return locations;
         }
-    } else if let Some(owner) =
-        owner_at_reexport(current_path, content, offset, summaries, open_docs)
-    {
-        owner
+        Owner::local(current, word)
+    } else if let Some(decl) = summary.declarations.iter().find(|d| contains(d.range, pos)) {
+        Owner {
+            file: current.into(),
+            name: decl.name.clone(),
+            parent: decl.parent.clone(),
+        }
     } else {
         let matches = find_occurrences(content, word);
-        if matches.iter().any(|r| {
-            r.start.line == pos.line && (r.start.column..=r.end.column).contains(&pos.column)
-        }) {
-            append(current_path, matches);
+        if matches.iter().any(|r| contains(*r, pos)) {
+            append(current, matches);
         }
         return locations;
     };
+    if rename && !index.editable(&owner.file) {
+        return vec![];
+    }
 
-    let candidates = related_files(&owner_file, &owner_name, summaries, open_docs);
-    for file in candidates {
-        let text = if file == current_path {
-            Some(content.to_owned())
-        } else {
-            load_doc_text(&file, open_docs)
-        };
-        let Some(text) = text else {
-            continue;
-        };
-        if !text.contains(&owner_name) {
+    // Only load consumers of the selected binding. A differently named
+    // alias and a default import may not contain the original name at all.
+    for (file, summary) in index.files() {
+        if rename && !index.editable(file) {
             continue;
         }
-        if file != current_path {
-            // Direct declaration / local usage of owner symbol or unaliased import.
-            if let Some(other) = binding(&file, &text, &owner_name, None, include_declaration) {
-                let is_owner = file == owner_file && other.exported;
-                let imports_owner = other.imported.as_deref().is_some_and(|spec| {
-                    resolve_import_file(&file, spec, open_docs)
-                        .and_then(|src| {
-                            resolve_export_owner(&src, &owner_name, summaries, open_docs)
-                        })
-                        .as_ref()
-                        == Some(&(owner_file.clone(), owner_name.clone()))
-                });
-                if is_owner || imports_owner {
-                    append(&file, other.ranges);
+        let source = || {
+            if current == file {
+                Some(content.to_owned())
+            } else {
+                load_doc_text(file, docs)
+            }
+        };
+        if file == owner.file {
+            if declarations && let Some(def) = index.declaration(&owner) {
+                append(file, vec![def.range]);
+            }
+            if owner.parent.is_none()
+                && let Some(text) = source()
+                && let Some(local) = binding(file, &text, &owner.name, None, declarations)
+            {
+                append(file, local.ranges);
+            }
+        }
+        for item in &summary.reexports {
+            if let Some(target) = index.resolve(file, &item.specifier)
+                && index.owner(&target, &item.local).as_ref() == Some(&owner)
+                && (!rename || item.local == owner.name)
+            {
+                append(file, vec![item.original]);
+                if !rename && declarations {
+                    append(file, vec![item.alias]);
                 }
             }
         }
-        // Always include re-export specifiers pointing at the owner symbol (including in Index.ets).
-        let reexp = reexport_spans(&file, &text, &owner_file, &owner_name, summaries, open_docs);
-        if !reexp.is_empty() {
-            append(&file, reexp);
+        for import in &summary.imports {
+            if import.is_namespace || owner.parent.is_some() {
+                let Some(target) = index.resolve(file, &import.specifier) else {
+                    continue;
+                };
+                if import.is_namespace {
+                    if index.file(&target).is_none_or(|t| {
+                        t.star_reexports.is_empty()
+                            && t.reexports.is_empty()
+                            && !t.exports.values().any(|name| name == &owner.name)
+                            && !t.exports.contains_key(&owner.name)
+                    }) {
+                        continue;
+                    }
+                } else {
+                    let Some(ns) = index.owner(&target, &import.imported) else {
+                        continue;
+                    };
+                    if ns.file != owner.file || Some(&ns.name) != owner.parent.as_ref() {
+                        continue;
+                    }
+                }
+                let Some(text) = source() else { continue };
+                let Some(local) = binding(file, &text, &import.local, None, false) else {
+                    continue;
+                };
+                for range in local.ranges {
+                    if let Some((name, member)) = member_after(&text, range.end)
+                        && (!rename || name == owner.name)
+                        && index.imported(file, import, Some(name)).as_ref() == Some(&owner)
+                    {
+                        append(file, vec![member])
+                    }
+                }
+            } else if index.imported(file, import, None).as_ref() == Some(&owner) {
+                if rename && (import.is_default || import.imported != owner.name) {
+                    continue;
+                }
+                if !import.is_default && import.original != import.alias {
+                    append(file, vec![import.original]);
+                    if rename {
+                        continue;
+                    }
+                }
+                if let Some(text) = source()
+                    && let Some(local) = binding(file, &text, &import.local, None, declarations)
+                    && local.imported
+                {
+                    append(file, local.ranges);
+                }
+            }
         }
     }
-
     locations.sort_by(|a, b| {
         a.file
             .cmp(&b.file)
@@ -411,33 +351,52 @@ pub(crate) fn references_in_workspace(
     locations
 }
 
-/// Workspace-aware rename across opened and unopened files, following re-exports.
-pub(crate) fn rename_in_workspace(
-    current_path: &Path,
-    content: &str,
+pub(crate) fn references_in_workspace(
+    current: &Path,
+    text: &str,
     pos: TextPosition,
-    new_name: &str,
-    open_docs: &[(PathBuf, String)],
-    summaries: &HashMap<PathBuf, FileSummary>,
+    include: bool,
+    docs: &[(PathBuf, String)],
+    index: &Snapshot,
+) -> Vec<LocationLink> {
+    linked(
+        current,
+        text,
+        pos,
+        Purpose::References(include),
+        docs,
+        index,
+    )
+}
+
+pub(crate) fn rename_in_workspace(
+    current: &Path,
+    text: &str,
+    pos: TextPosition,
+    name: &str,
+    docs: &[(PathBuf, String)],
+    index: &Snapshot,
 ) -> CoreResult<Option<WorkspaceEdit>> {
-    if !is_valid_identifier(new_name) {
+    if !is_valid_identifier(name) {
         return Err(CoreError::InvalidInput(format!(
-            "invalid ArkTS symbol name '{new_name}'"
+            "invalid ArkTS symbol name '{name}'"
         )));
     }
-    let references =
-        references_in_workspace(current_path, content, pos, true, open_docs, summaries);
-    if references.is_empty() {
+    if !index.editable(current) {
+        return Ok(None);
+    }
+    let locations = linked(current, text, pos, Purpose::Rename, docs, index);
+    if locations.is_empty() {
         return Ok(None);
     }
     let mut file_edits: Vec<FileEdit> = Vec::new();
-    for loc in references {
+    for loc in locations {
         let edit = TextEdit {
             range: loc.range,
-            new_text: new_name.to_owned(),
+            new_text: name.into(),
         };
-        if let Some(existing) = file_edits.iter_mut().find(|f| f.file == loc.file) {
-            existing.edits.push(edit);
+        if let Some(last) = file_edits.last_mut().filter(|e| e.file == loc.file) {
+            last.edits.push(edit);
         } else {
             file_edits.push(FileEdit {
                 file: loc.file,
@@ -458,85 +417,15 @@ pub fn references_local(
     include_declaration: bool,
     open_docs: &[(PathBuf, String)],
 ) -> Vec<LocationLink> {
-    let Ok(offsets) = TextRange::byte_ranges(
-        content,
-        [TextRange {
-            start: pos,
-            end: pos,
-        }],
-    ) else {
-        return vec![];
-    };
-    let offset = offsets[0].start;
-    let left = content[..offset]
-        .rsplit(|c| !is_ident_char(c))
-        .next()
-        .unwrap_or_default();
-    let right = content[offset..]
-        .split(|c| !is_ident_char(c))
-        .next()
-        .unwrap_or_default();
-    let word = &content[offset - left.len()..offset + right.len()];
-    if word.is_empty() {
-        return vec![];
-    }
-    let mut locations = Vec::new();
-    let mut append = |file: &Path, ranges: Vec<TextRange>| {
-        locations.extend(ranges.into_iter().map(|range| LocationLink {
-            file: file.to_owned(),
-            range,
-        }))
-    };
-    let Some(local) = binding(
+    let snapshot = Snapshot::buffers(open_docs, Some((current_path, content)));
+    references_in_workspace(
         current_path,
         content,
-        word,
-        Some(offset),
+        pos,
         include_declaration,
-    ) else {
-        // ArkUI member expressions do not always have a lexical binding.
-        // Never expand this fallback to unrelated open tabs.
-        let matches = find_occurrences(content, word);
-        if matches.iter().any(|r| {
-            r.start.line == pos.line && (r.start.column..=r.end.column).contains(&pos.column)
-        }) {
-            append(current_path, matches);
-        }
-        return locations;
-    };
-    append(current_path, local.ranges);
-    let owner = if let Some(spec) = local.imported {
-        resolve_import_file(current_path, &spec, open_docs)
-    } else {
-        local.exported.then(|| current_path.to_owned())
-    };
-    if let Some(owner) = owner {
-        for (path, text) in open_docs {
-            if path == current_path || !text.contains(word) {
-                continue;
-            }
-            let Some(other) = binding(path, text, word, None, include_declaration) else {
-                continue;
-            };
-            if (path == &owner && other.exported)
-                || other
-                    .imported
-                    .as_deref()
-                    .and_then(|spec| resolve_import_file(path, spec, open_docs))
-                    .as_ref()
-                    == Some(&owner)
-            {
-                append(path, other.ranges)
-            }
-        }
-    }
-    locations.sort_by(|a, b| {
-        a.file
-            .cmp(&b.file)
-            .then(a.range.start.line.cmp(&b.range.start.line))
-            .then(a.range.start.column.cmp(&b.range.start.column))
-    });
-    locations
+        open_docs,
+        &snapshot,
+    )
 }
 
 fn is_valid_identifier(name: &str) -> bool {
@@ -558,32 +447,6 @@ pub fn rename_local(
     new_name: &str,
     open_docs: &[(PathBuf, String)],
 ) -> CoreResult<Option<WorkspaceEdit>> {
-    if !is_valid_identifier(new_name) {
-        return Err(CoreError::InvalidInput(format!(
-            "invalid ArkTS symbol name '{new_name}'"
-        )));
-    }
-    let references = references_local(current_path, content, pos, true, open_docs);
-    if references.is_empty() {
-        return Ok(None);
-    }
-    let mut file_edits: Vec<FileEdit> = Vec::new();
-    for loc in references {
-        let edit = TextEdit {
-            range: loc.range,
-            new_text: new_name.to_owned(),
-        };
-        if let Some(existing) = file_edits.iter_mut().find(|f| f.file == loc.file) {
-            existing.edits.push(edit);
-        } else {
-            file_edits.push(FileEdit {
-                file: loc.file,
-                edits: vec![edit],
-            });
-        }
-    }
-    Ok(Some(WorkspaceEdit {
-        file_edits,
-        snapshot: None,
-    }))
+    let snapshot = Snapshot::buffers(open_docs, Some((current_path, content)));
+    rename_in_workspace(current_path, content, pos, new_name, open_docs, &snapshot)
 }

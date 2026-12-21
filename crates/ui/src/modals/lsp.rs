@@ -135,10 +135,12 @@ pub fn actions_popup() -> impl IntoElement {
     actions.sort_by_key(|a| (a.0, a.1));
     let len = actions.len();
     let selected = popup_selection(move || len);
-    let indices = actions.iter().map(|a| a.2).collect::<Vec<_>>();
+    let indices = stored(actions.iter().map(|a| a.2).collect::<Vec<_>>());
+    let preview = signal(false);
+    popup_key("f1", move || preview.update(|open| *open = !*open));
     popup_key("enter", move || {
-        if let Some(i) = indices.get(selected.get_untracked()) {
-            apply(*i)
+        if let Some(i) = indices.with(|v| v.get(selected.get_untracked()).copied()) {
+            apply(i)
         }
     });
     let focus = element_ref();
@@ -202,15 +204,42 @@ pub fn actions_popup() -> impl IntoElement {
         );
     }
     editor_popup(Placement::Bottom, false, store::close_code_actions).child(
-        scroll()
+        view()
             .w(px(346.))
-            .max_h(px(268.))
+            .flex_col()
             .bg(|| theme().popover)
             .rounded_md()
             .border_1()
             .border_color(|| theme().border)
             .shadow_md()
-            .child(list),
+            .child(scroll().w_full().max_h(px(268.)).child(list))
+            .child(when(
+                move || preview.get(),
+                move || {
+                    scroll().max_h(px(148.)).w_full().child(dynamic(move || {
+                        let idx = indices.with(|v| v.get(selected.get()).copied());
+                        let snippet = idx.map(store::action_preview).unwrap_or_default();
+                        text(snippet)
+                            .test_id("editor-action-preview")
+                            .text_size(px(12.))
+                            .p_2()
+                    }))
+                },
+            ))
+            .child(
+                crate::controls::button()
+                    .h(px(25.))
+                    .justify_start()
+                    .px_2()
+                    .border_t_1()
+                    .border_color(|| theme().border)
+                    .on_press(move || preview.update(|open| *open = !*open))
+                    .child(
+                        text(tr("inline.toggle_preview"))
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground),
+                    ),
+            ),
     )
 }
 fn apply(i: usize) {

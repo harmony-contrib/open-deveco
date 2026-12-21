@@ -88,6 +88,8 @@ fn parse_snippets(language: &Language) -> Result<Vec<CompletionItem>, String> {
                 return Err("snippet expansion limit exceeded".into());
             }
             output.push(CompletionItem {
+                additional_text_edits: Vec::new(),
+                resolve_id: None,
                 label: prefix.into(),
                 kind: CompletionKind::Snippet,
                 insert_text: Some(body.clone()),

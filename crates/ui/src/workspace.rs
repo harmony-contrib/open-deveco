@@ -49,6 +49,8 @@ pub fn workspace_shell() -> impl IntoElement {
     store::vision::watch(true);
     store::watch_inlay_hints(false);
     store::watch_inlay_hints(true);
+    store::watch_semantics(false);
+    store::watch_semantics(true);
     crate::plugins::bind_shortcuts();
     let shift = crate::projects::local::<crate::workbench::DoubleShift>();
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
