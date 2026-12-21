@@ -1,5 +1,6 @@
 //! Shared process and filesystem primitives for language adapters. No build
 //! policy or language-specific command selection belongs here.
+pub mod ohos;
 mod runner;
 use open_deveco_core::{CoreError, Diagnostic, DiagnosticSeverity};
 pub use runner::{format, stream};

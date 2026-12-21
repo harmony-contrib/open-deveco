@@ -278,6 +278,8 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
         }),
         AutoSync => state().with(|s| {
             s.pref_draft.developer_tools.auto_sync != s.preferences.developer_tools.auto_sync
+                || s.pref_draft.developer_tools.cmake_sync
+                    != s.preferences.developer_tools.cmake_sync
         }),
         CodeStyle => state().with(|s| {
             s.pref_draft.editor_options.code_style != s.preferences.editor_options.code_style
@@ -871,6 +873,13 @@ fn sync_pages(draft: &mut IdePreferences, saved: &IdePreferences, incoming: &Ide
     let old = &saved.developer_tools;
     let new = &incoming.developer_tools;
     let local = &mut draft.developer_tools;
+    for root in old.cmake_sync.symmetric_difference(&new.cmake_sync) {
+        if new.cmake_sync.contains(root) {
+            local.cmake_sync.insert(root.clone());
+        } else {
+            local.cmake_sync.remove(root);
+        }
+    }
     for root in old.auto_sync.symmetric_difference(&new.auto_sync) {
         if new.auto_sync.contains(root) {
             local.auto_sync.insert(root.clone());

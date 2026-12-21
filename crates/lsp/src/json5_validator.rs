@@ -2,6 +2,7 @@
 
 pub(crate) mod locate;
 use crate::text::offset_at;
+mod navigation;
 mod permissions;
 mod profiles;
 mod schema;
@@ -28,6 +29,8 @@ pub(crate) fn workspace_config(path: &Path) -> bool {
                 "module.json5"
                     | "app.json5"
                     | "oh-package.json5"
+                    | "mock-config.json5"
+                    | "oh-package-lock.json5"
                     | "build-profile.json5"
                     | "syscap.json"
                     | "layered_image.json"
@@ -167,6 +170,10 @@ pub(crate) fn lint_with_plugins(
 pub fn format_json5(content: &str) -> CoreResult<String> {
     let value: Value = json5::from_str(content)
         .map_err(|err| CoreError::InvalidInput(format!("invalid JSON5: {err}")))?;
+    if content.contains("//") || content.contains("/*") {
+        return open_deveco_json5_edit::format_commented(content)
+            .map_err(|err| CoreError::InvalidInput(err.into()));
+    }
     let mut formatted = serde_json::to_string_pretty(&value)
         .map_err(|err| CoreError::Internal(format!("failed to format JSON5: {err}")))?;
     formatted.push('\n');

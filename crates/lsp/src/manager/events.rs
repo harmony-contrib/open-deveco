@@ -26,8 +26,7 @@ impl LspManager {
             .sidecars
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .backends
-            .get(&Adapter::Linter)
+            .backend(Adapter::Linter, path)
             .cloned();
         let Some(client) = backend.and_then(|backend| backend.active()) else {
             return vec![];
@@ -49,7 +48,7 @@ impl LspManager {
             .registry
             .native(path, doc.language)
             .into_iter()
-            .filter_map(|route| servers.backends.get(&route).cloned())
+            .filter_map(|route| servers.backend(route, path).cloned())
             .collect()
     }
     fn live_clients(&self, path: &Path) -> Vec<Arc<LspClient>> {
@@ -112,16 +111,28 @@ impl LspManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .backends
-            .values()
-            .cloned()
+            .iter()
+            .map(|(key, backend)| (key.root.clone(), backend.clone()))
             .collect::<Vec<_>>();
         if changes.is_empty() || backends.is_empty() {
             return Ok(());
         }
         let changes: Arc<[WatchedFileChange]> = Arc::from(changes);
         let mut result = Ok(());
-        for backend in backends {
-            result = result.and(backend.changed(changes.clone()));
+        for (root, backend) in backends {
+            let scoped = if changes.iter().all(|change| change.path.starts_with(&root)) {
+                changes.clone()
+            } else {
+                changes
+                    .iter()
+                    .filter(|change| change.path.starts_with(&root))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .into()
+            };
+            if !scoped.is_empty() {
+                result = result.and(backend.changed(scoped));
+            }
         }
         result
     }

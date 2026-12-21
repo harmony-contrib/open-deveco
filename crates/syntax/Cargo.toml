@@ -8,6 +8,7 @@ description = "Tree-sitter syntax services for native and WebAssembly grammars"
 [dependencies]
 log.workspace = true
 open-deveco-core = { workspace = true, features = ["ide"] }
+open-deveco-interop.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 onig.workspace = true

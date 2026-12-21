@@ -68,6 +68,9 @@ impl Catalog {
             LanguageId::Json5 => ("json5", if ext == "json" { "json" } else { "json5" }),
             LanguageId::Rust => ("rust", "rust"),
             LanguageId::Cangjie => ("cangjie", "cangjie"),
+            LanguageId::Idl => ("idl", "idl"),
+            LanguageId::CMake => ("cmake", "cmake"),
+            LanguageId::Taihe => ("taihe", "taihe"),
             LanguageId::Plugin => {
                 let lang = self.language_for_path(path)?;
                 (lang.id.as_str(), lang.id.as_str())

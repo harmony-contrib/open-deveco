@@ -179,3 +179,29 @@ fn cpp_relative_includes_stay_in_the_project_and_ignore_partial_tokens() {
             .starts_with("#include \"../include/Point.h\"\n")
     );
 }
+
+#[test]
+fn native_servers_keep_nested_targets_in_their_own_module() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut files = vec![];
+    for name in ["entry", "other"] {
+        let module = root.join(name);
+        let cpp = module.join("src/main/cpp");
+        std::fs::create_dir_all(cpp.join("nested")).unwrap();
+        std::fs::write(module.join("build-profile.json5"), "{}").unwrap();
+        std::fs::write(cpp.join("nested/CMakeLists.txt"), "").unwrap();
+        assert_eq!(server_root(root, &cpp.join("nested/a.cpp")), module);
+        files.push(cpp.join("build/ohos-cpp/arm64-v8a/compile_commands.json"));
+        files.push(cpp.join("build/ohos-cpp/host/compile_commands.json"));
+    }
+    assert_eq!(compilation_dir(root, &files), None);
+    assert_eq!(
+        compilation_dir(&root.join("entry"), &files),
+        files[0].parent()
+    );
+    assert_eq!(
+        compilation_dir(&root.join("other"), &files),
+        files[2].parent()
+    );
+}

@@ -24,6 +24,9 @@ pub(crate) fn language_id(path: &Path, language: LanguageId) -> CoreResult<&'sta
         (LanguageId::Rust, _) => "rust",
         (LanguageId::Hml, _) => "hml",
         (LanguageId::Css, _) => "css",
+        (LanguageId::Idl, _) => "idl",
+        (LanguageId::CMake, _) => "cmake",
+        (LanguageId::Taihe, _) => "taihe",
         (LanguageId::PlainText, _) => "plaintext",
         (LanguageId::Plugin, _) => {
             return Err(CoreError::InvalidInput(

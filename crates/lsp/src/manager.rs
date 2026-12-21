@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -15,12 +15,17 @@ pub(super) struct OpenDoc {
 
 mod backend;
 mod events;
+mod packages;
 use crate::registry::{Adapter, Registry};
 use backend::Backend;
+use packages::ServerKey;
 
 #[derive(Default)]
 pub(super) struct Sidecars {
-    backends: HashMap<Adapter, Arc<Backend>>,
+    backends: BTreeMap<ServerKey, Arc<Backend>>,
+    /// Keep affinity stable between didOpen and didClose. A document edit
+    /// must not query the filesystem or drift to another active server.
+    affinity: HashMap<PathBuf, PathBuf>,
     registry: Arc<Registry>,
     oxk: bool,
     pub(super) settings: ToolchainSettings,
@@ -29,12 +34,13 @@ pub(super) struct Sidecars {
 }
 
 impl Sidecars {
-    fn close(&self, path: &Path, language: LanguageId) {
+    fn close(&mut self, path: &Path, language: LanguageId) {
         for route in self.registry.native(path, language) {
-            if let Some(server) = self.backends.get(&route) {
+            if let Some(server) = self.backend(route, path) {
                 server.close(path);
             }
         }
+        self.affinity.remove(path);
     }
 
     fn send(&mut self, manager: &LspManager, path: &Path, doc: &OpenDoc, previous: Option<&str>) {
@@ -51,7 +57,7 @@ impl Sidecars {
         doc: &OpenDoc,
         previous: Option<&str>,
     ) {
-        if let Some(server) = self.ensure(manager, route, doc.language) {
+        if let Some(server) = self.ensure(manager, route, doc.language, Some(path)) {
             server.send(path, doc, previous);
         }
     }
@@ -61,15 +67,17 @@ impl Sidecars {
         manager: &LspManager,
         route: Adapter,
         language: LanguageId,
+        document: Option<&Path>,
     ) -> Option<&Arc<Backend>> {
-        let root = self.root.as_ref()?;
         if manager.in_process_only || !route.enabled(self.oxk) {
             return None;
         }
-        Some(self.backends.entry(route).or_insert_with(|| {
+        let key = self.route_key(route, document)?;
+        let root = key.root.clone();
+        Some(self.backends.entry(key).or_insert_with(|| {
             Backend::start(
                 route,
-                root.clone(),
+                root,
                 self.settings.clone(),
                 manager.arkts_override.clone(),
                 manager.toolchains.get(&language).cloned(),
@@ -137,42 +145,48 @@ impl LspManager {
         if servers.root.as_deref() != Some(root) {
             return;
         }
-        let retired = if reload_cpp {
-            servers.backends.remove(&Adapter::Clangd)
-        } else {
-            None
-        };
+        let mut retired = vec![];
+        if reload_cpp {
+            servers.backends.retain(|key, backend| {
+                if key.route == Adapter::Clangd {
+                    retired.push(backend.clone());
+                    return false;
+                }
+                true
+            });
+        }
         for &(language, route, target) in &[
             (LanguageId::Rust, Adapter::Rust, "rust"),
             (LanguageId::Cangjie, Adapter::Cangjie, "cangjie"),
             (LanguageId::Cpp, Adapter::Clangd, "cpp"),
         ] {
-            let replay = route == Adapter::Clangd && retired.is_some();
-            if !replay && !languages.contains(&language) {
-                continue;
-            }
-            if !servers
-                .registry
-                .adapters
-                .get(target)
-                .is_some_and(|set| set.contains(&route))
+            let replay = route == Adapter::Clangd && reload_cpp;
+            if (!replay && !languages.contains(&language))
+                || !servers
+                    .registry
+                    .adapters
+                    .get(target)
+                    .is_some_and(|set| set.contains(&route))
             {
                 continue;
             }
-            let Some(server) = servers.ensure(self, route, language) else {
-                continue;
-            };
             if replay {
                 for (path, doc) in self.docs.read().unwrap_or_else(|e| e.into_inner()).iter() {
                     if doc.language == language {
-                        server.send(path, doc, None);
+                        servers.affinity.remove(path);
+                        servers.sync_route(self, route, path, doc, None);
                     }
                 }
             }
+            // The workspace root isn't an arbitrary Cangjie package. Each
+            // package is started lazily when its first document is opened.
+            if route != Adapter::Cangjie && !servers.backends.keys().any(|k| k.route == route) {
+                let _ = servers.ensure(self, route, language, None);
+            }
         }
         drop(servers);
-        if let Some(old) = retired {
-            old.stop();
+        for backend in retired {
+            backend.stop();
         }
     }
 
@@ -319,8 +333,11 @@ impl LspManager {
             return;
         }
         let mut retired = Vec::new();
-        servers.backends.retain(|route, backend| {
-            let keep = registry.adapters.values().any(|set| set.contains(route));
+        servers.backends.retain(|key, backend| {
+            let keep = registry
+                .adapters
+                .values()
+                .any(|set| set.contains(&key.route));
             if !keep {
                 retired.push(backend.clone());
             }
@@ -331,8 +348,11 @@ impl LspManager {
             let before = old.native(path, doc.language);
             let after = registry.native(path, doc.language);
             for route in before.difference(&after) {
-                if let Some(backend) = servers.backends.get(route) {
+                if let Some(backend) = servers.backend(*route, path) {
                     backend.close(path);
+                }
+                if matches!(route, Adapter::Cangjie | Adapter::Clangd) {
+                    servers.affinity.remove(path);
                 }
             }
             for route in after.difference(&before) {
@@ -353,7 +373,14 @@ impl LspManager {
         // Select the document and its server in the same workspace. An analysis
         // queued before a project switch must not send an old URI to a new process.
         let servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-        let server = servers.backends.get(&route)?.clone();
+        let server = match document {
+            Some((path, _)) => servers.backend(route, path)?,
+            None => servers.backends.get(&ServerKey {
+                route,
+                root: servers.root.clone()?,
+            })?,
+        }
+        .clone();
         if let Some((path, language)) = document {
             let docs = self.docs.read().unwrap_or_else(|e| e.into_inner());
             if docs.get(path)?.language != language {
@@ -371,19 +398,41 @@ impl LspManager {
         let switch = root.is_none() || servers.root.as_deref() != root;
         let sdk_changed = servers.settings.sdk_path != settings.sdk_path;
         let node_changed = servers.settings.node_path != settings.node_path;
+        let cj_changed = servers.settings.cangjie_home != settings.cangjie_home;
+        let rust_changed = servers.settings.cargo_home != settings.cargo_home;
+        let cpp_changed = servers.settings.clangd != settings.clangd
+            || servers.settings.ndk_path != settings.ndk_path;
         let adapters_changed = servers.registry.adapters != registry.adapters;
         servers.registry = registry;
-        if !switch && !sdk_changed && !node_changed && !adapters_changed {
-            return;
-        }
-        let mut retired = std::mem::take(&mut servers.backends);
         if !switch
             && !sdk_changed
+            && !node_changed
             && !adapters_changed
-            && let Some(clangd) = retired.remove(&Adapter::Clangd)
+            && !cj_changed
+            && !rust_changed
+            && !cpp_changed
         {
-            servers.backends.insert(Adapter::Clangd, clangd);
+            return;
         }
+        let restart = |route: Adapter| {
+            switch
+                || sdk_changed
+                || adapters_changed
+                || match route {
+                    Adapter::Cangjie => cj_changed,
+                    Adapter::Rust => rust_changed,
+                    Adapter::Clangd => cpp_changed,
+                    _ => node_changed,
+                }
+        };
+        let mut retired = Vec::new();
+        servers.backends.retain(|key, backend| {
+            if restart(key.route) {
+                retired.push(backend.clone());
+                return false;
+            }
+            true
+        });
         servers.oxk =
             self.system_oxk || std::env::var_os("OXK_PATH").is_some_and(|path| !path.is_empty());
         servers.root = root.map(Path::to_owned);
@@ -393,6 +442,7 @@ impl LspManager {
         }
         if switch {
             servers.product.clear();
+            servers.affinity.clear();
             *self
                 .workspace_root
                 .write()
@@ -408,13 +458,15 @@ impl LspManager {
             // Restart only affected backends, preserving unsaved changes.
             let docs = self.docs.read().unwrap_or_else(|e| e.into_inner());
             for (path, doc) in docs.iter() {
-                if sdk_changed || adapters_changed || doc.language != LanguageId::Cpp {
-                    servers.send(self, path, doc, None);
+                for route in servers.registry.native(path, doc.language) {
+                    if restart(route) {
+                        servers.sync_route(self, route, path, doc, None);
+                    }
                 }
             }
         }
         drop(servers);
-        for backend in retired.into_values() {
+        for backend in retired {
             backend.stop();
         }
     }
@@ -451,7 +503,7 @@ impl LspManager {
     }
 
     pub(super) fn remove_document(&self, path: &Path) {
-        let servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let mut servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
         let removed = self
             .docs
             .write()

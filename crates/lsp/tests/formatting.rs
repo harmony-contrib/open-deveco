@@ -13,14 +13,6 @@ fn unavailable_formatters_are_distinct_from_successful_no_edits() {
     };
     for (name, expected) in [
         (
-            "index.hml",
-            CoreError::UnsupportedFormatting(LanguageId::Hml),
-        ),
-        (
-            "site.css",
-            CoreError::UnsupportedFormatting(LanguageId::Css),
-        ),
-        (
             "plain.txt",
             CoreError::UnsupportedFormatting(LanguageId::PlainText),
         ),
@@ -59,4 +51,30 @@ fn editorconfig_never_converts_a_formatter_error_into_an_edit() {
             .unwrap(),
         unchanged
     );
+}
+
+#[test]
+fn lite_formatting_is_structural_idempotent_and_uses_the_editor_indentation() {
+    let lsp = LspManager::in_process();
+    let css = Path::new("page.css");
+    let raw = ".card{color:red;margin:0  1px;content:';{}';}\r\n";
+    let formatted = ".card {\r\n  color: red;\r\n  margin: 0  1px;\r\n  content: ';{}';\r\n}\r\n";
+    assert_eq!(lsp.format_document(css, raw).unwrap(), formatted);
+    assert_eq!(lsp.format_snapshot(css, formatted).unwrap(), formatted);
+    let hml = Path::new("page.hml");
+    let raw = r#"<div><text class="foo">  {{ count < 3 ? 'a' : 'b' }}  </text><image src="a.png"/></div>"#;
+    let formatted = "<div>\n  <text class=\"foo\">  {{ count < 3 ? 'a' : 'b' }}  </text>\n  <image src=\"a.png\" />\n</div>";
+    assert_eq!(lsp.format_document(hml, raw).unwrap(), formatted);
+    assert_eq!(lsp.format_snapshot(hml, formatted).unwrap(), formatted);
+    let tabs = EditorConfigOptions {
+        indent_style: Some(open_deveco_core::IndentStyle::Tab),
+        insert_final_newline: Some(true),
+        ..Default::default()
+    };
+    assert_eq!(
+        lsp.format_snapshot_with_options(hml, raw, &tabs).unwrap(),
+        formatted.replace("\n  ", "\n\t") + "\n"
+    );
+    let mixed = "<div>Before <span>  text  </span> after</div>";
+    assert_eq!(lsp.format_document(hml, mixed).unwrap(), mixed);
 }

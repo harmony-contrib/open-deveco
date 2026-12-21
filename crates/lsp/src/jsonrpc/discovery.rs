@@ -161,7 +161,7 @@ pub fn find_clangd_binary(toolchain: &ToolchainSettings) -> Option<(PathBuf, Vec
     } else {
         resolve("clangd", directories)?
     };
-    Some((clangd, vec!["--background-index=false".into()]))
+    Some((clangd, vec!["--background-index".into()]))
 }
 
 pub(crate) fn start_native(
@@ -177,16 +177,10 @@ pub(crate) fn start_native(
         .unwrap_or_default();
     let mut options = Value::Null;
     let mut args = Vec::new();
-    let mut cwd = root;
     let (name, bin) = match route {
         Adapter::Clangd => {
-            args.push("--background-index=false".to_owned());
-            if let Some(dir) = files
-                .iter()
-                .filter(|p| p.ends_with("compile_commands.json"))
-                .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
-                .and_then(|p| p.parent())
-            {
+            args.push("--background-index".to_owned());
+            if let Some(dir) = crate::cpp::compilation_dir(root, &files) {
                 args.push(format!("--compile-commands-dir={}", dir.display()));
             }
             (
@@ -210,9 +204,6 @@ pub(crate) fn start_native(
             )
         }
         Adapter::Cangjie => {
-            if let Some(dir) = files.first().and_then(|p| p.parent()) {
-                cwd = dir;
-            }
             let dirs = settings
                 .cangjie_home
                 .as_ref()
@@ -245,7 +236,7 @@ pub(crate) fn start_native(
     Some(LspClient::start_command(
         name.to_owned(),
         &mut command,
-        cwd,
+        root,
         options,
         Some(cancelled),
     ))

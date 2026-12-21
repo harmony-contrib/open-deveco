@@ -1,15 +1,22 @@
 //! SDK-backed IDL/Taihe actions. Keep the last successful output on compiler errors.
+mod inputs;
+pub(crate) mod language;
+mod projection;
+#[cfg(test)]
+mod regression;
+
+use inputs::{module_file, within};
 use open_deveco_core::{
     CoreError, CoreResult, Diagnostic, DiagnosticSeverity, LanguageBuildReport,
-    LanguageBuildRequest, ToolchainSettings,
+    LanguageBuildRequest, LanguageId, ToolchainSettings,
 };
+use open_deveco_interop::idl::Dialect;
 use open_deveco_toolchain as tools;
-use regex::Regex;
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::{LazyLock, atomic::Ordering},
+    sync::atomic::Ordering,
 };
 
 fn compiler(settings: &ToolchainSettings, idl: bool) -> CoreResult<PathBuf> {
@@ -49,102 +56,48 @@ fn diagnostic(dir: &Path, line: &str) -> Option<Diagnostic> {
     tools::located_message(dir, line)
 }
 
-fn ark_type(raw: &str) -> Option<String> {
-    let t = raw.trim();
-    for (container, name) in [
-        ("Array", "Array"),
-        ("Optional", "Optional"),
-        ("Vector", "Array"),
-    ] {
-        if let Some(inner) = t
-            .strip_prefix(container)
-            .and_then(|s| s.strip_prefix('<'))
-            .and_then(|s| s.strip_suffix('>'))
-        {
-            let value = ark_type(inner)?;
-            return Some(if name == "Optional" {
-                format!("{value} | undefined")
-            } else {
-                format!("Array<{value}>")
-            });
-        }
-    }
-    Some(
-        match t {
-            "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "f32" | "f64" => "number",
-            "bool" => "boolean",
-            "String" | "string" => "string",
-            "void" | "" => "void",
-            _ => return None,
-        }
-        .to_string(),
-    )
-}
-
-// SDKs exposing only ABI/C++ generators have no ArkTS emitter. Project the
-// supported free functions and report unsupported declarations explicitly.
-fn taihe_declarations(src: &str) -> CoreResult<String> {
-    static SIGNATURE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?s)^\s*function\s+([A-Za-z_]\w*)\s*\(([^()]*)\)\s*(?::\s*([^;]*))?\s*;")
-            .unwrap()
-    });
-    let code = open_deveco_interop::mask(src, true);
-    let mut remaining = code.trim();
-    let mut output = String::new();
-    let unsupported = || {
-        CoreError::InvalidInput(
-            "Taihe ArkTS projection requires free functions with supported types".into(),
-        )
+fn supports_ani(bin: &Path, job: &LanguageBuildRequest<'_>) -> CoreResult<bool> {
+    let mut advertised = false;
+    let mut probe = LanguageBuildRequest {
+        root: job.root,
+        toolchain: job.toolchain,
+        cancel: job.cancel,
+        output: &mut |_| {},
     };
-    while !remaining.is_empty() {
-        let caps = SIGNATURE.captures(remaining).ok_or_else(unsupported)?;
-        let mut params = vec![];
-        for param in caps[2].split(',').filter(|p| !p.trim().is_empty()) {
-            let (name, ty) = param.split_once(':').ok_or_else(unsupported)?;
-            params.push(format!(
-                "{}: {}",
-                name.trim(),
-                ark_type(ty).ok_or_else(unsupported)?
-            ));
-        }
-        let result = ark_type(caps.get(3).map_or("", |r| r.as_str())).ok_or_else(unsupported)?;
-        output.push_str(&format!(
-            "export function {}({}): {result};\n",
-            &caps[1],
-            params.join(", ")
-        ));
-        remaining = remaining[caps[0].len()..].trim_start();
+    if !tools::stream(Command::new(bin).arg("--help"), &mut probe, |line| {
+        advertised |= line
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .any(|word| word == "ani-bridge");
+    })? {
+        return Err(tools::failure("Unable to query taihec backends"));
     }
-    if output.is_empty() {
-        return Err(unsupported());
-    }
-    Ok(output)
+    Ok(advertised)
 }
 
 pub(super) fn generate(
     file: &Path,
     job: &mut LanguageBuildRequest<'_>,
 ) -> CoreResult<LanguageBuildReport> {
-    let idl = match file.extension().and_then(|s| s.to_str()) {
-        Some("idl") => true,
-        Some("taihe") => false,
-        _ => return Err(CoreError::InvalidInput("Expected .idl or .taihe".into())),
-    };
+    let dialect = LanguageId::builtin(file)
+        .and_then(language::dialect)
+        .ok_or_else(|| CoreError::InvalidInput("Expected .idl or .taihe".into()))?;
     let root = job.root;
-    if file.parent() != Some(root) || !file.is_absolute() || !file.is_file() || file.is_symlink() {
+    if !file.is_absolute() || !file.is_file() || !within(root, file) {
         return Err(CoreError::InvalidInput(
             "Expected a local interface file in the build directory".into(),
         ));
     }
+    let idl = dialect == Dialect::Idl;
     let bin = compiler(job.toolchain, idl)?;
-    let source = fs::read_to_string(file).map_err(tools::failure)?;
-    let folder = root.join("build/generated");
+    let sources = inputs::collect(file, dialect, job)?;
+    let relative = file.strip_prefix(root).unwrap();
+    let folder = root
+        .join("build/generated")
+        .join(relative.parent().unwrap());
     let output = folder.join(file.file_name().unwrap());
     let marker = ".open-deveco-generated";
-    if root.join("build").is_symlink()
-        || folder.is_symlink()
-        || output.is_symlink()
-        || output.exists() && !output.join(marker).is_file()
+    if !within(root, &output)
+        || output.exists() && (!output.join(marker).is_file() || output.join(marker).is_symlink())
     {
         return Err(CoreError::InvalidInput(format!(
             "Refusing to replace {}",
@@ -156,6 +109,7 @@ pub(super) fn generate(
     let next = stage.path().join("output");
     fs::create_dir(&next).map_err(tools::failure)?;
     let mut commands = vec![];
+    let mut original = std::collections::BTreeMap::new();
     if idl {
         for (mode, subdir) in [("--gen-ts", "arkts"), ("--gen-cpp", "cpp")] {
             let mut cmd = Command::new(&bin);
@@ -178,13 +132,22 @@ pub(super) fn generate(
         ] {
             cmd.args(["-G", backend]);
         }
-        cmd.arg(file);
+        if supports_ani(&bin, job)? {
+            cmd.args(["-G", "ani-bridge"]);
+        } else {
+            (job.output)("[taihec] ani-bridge unavailable in this SDK. Generating C++ and ArkTS declarations.".into());
+        }
+        original = inputs::taihe_inputs(root, &sources, &stage.path().join("sources"))?;
+        cmd.args(original.keys());
         commands.push(cmd);
     }
     let mut report = LanguageBuildReport::default();
     for cmd in &mut commands {
         let success = tools::stream(cmd, job, |line| {
-            if let Some(d) = diagnostic(root, line) {
+            if let Some(mut d) = diagnostic(root, line) {
+                if let Some(path) = original.get(&d.file) {
+                    d.file = path.clone();
+                }
                 report.diagnostics.push(d);
             }
         })?;
@@ -199,12 +162,14 @@ pub(super) fn generate(
     }
     if !idl {
         let dest = next.join("arkts");
-        fs::create_dir(&dest).map_err(tools::failure)?;
-        fs::write(
-            dest.join(file.with_extension("d.ts").file_name().unwrap()),
-            taihe_declarations(&source)?,
-        )
-        .map_err(tools::failure)?;
+        for (source, text) in &sources {
+            let declaration = dest
+                .join(source.strip_prefix(root).unwrap())
+                .with_extension("d.ts");
+            fs::create_dir_all(declaration.parent().unwrap()).map_err(tools::failure)?;
+            fs::write(declaration, projection::declarations(root, source, text)?)
+                .map_err(tools::failure)?;
+        }
     }
     let artifacts = tools::discover(&next, true, |_| true);
     if !["arkts", "cpp"]
@@ -213,10 +178,13 @@ pub(super) fn generate(
     {
         return Err(tools::failure("SDK did not generate both interfaces"));
     }
-    if job.cancel.load(Ordering::Acquire)
-        || fs::read_to_string(file).map_err(tools::failure)? != source
-    {
-        return Err(tools::failure("Generation cancelled or input changed"));
+    for (path, text) in sources {
+        if job.cancel.load(Ordering::Acquire)
+            || !within(root, &path)
+            || fs::read_to_string(path).map_err(tools::failure)? != text
+        {
+            return Err(tools::failure("Generation cancelled or input changed"));
+        }
     }
     fs::write(next.join(marker), b"").map_err(tools::failure)?;
     let previous = folder.join(format!(
@@ -256,6 +224,9 @@ mod tests {
 
     #[test]
     fn projects_taihe_signatures_and_maps_sdk_errors() {
+        let taihe_declarations = |text: &str| {
+            projection::declarations(Path::new("."), Path::new("./example.taihe"), text)
+        };
         assert_eq!(
             taihe_declarations("// a\nfunction plus(x: i32, y: i32): i32;\nfunction reset();")
                 .unwrap(),
@@ -321,5 +292,41 @@ mod tests {
                     .is_dir()
             );
         }
+        let nested = root.join("entry/idl");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(
+            nested.join("types.taihe"),
+            "struct Position { x: i32; y: i32; }",
+        )
+        .unwrap();
+        let api = nested.join("tracker.taihe");
+        fs::write(
+            &api,
+            "from types use Position;\ninterface Tracker { locate(): Position; }",
+        )
+        .unwrap();
+        let report = generate(&api, &mut job).unwrap();
+        assert!(report.success, "{:?}", report.diagnostics);
+        let declarations = root.join("build/generated/entry/idl/tracker.taihe/arkts/entry/idl");
+        assert!(declarations.join("types.d.ts").is_file());
+        assert!(
+            fs::read_to_string(declarations.join("tracker.d.ts"))
+                .unwrap()
+                .contains("locate(): Position;")
+        );
+        // Nested storage uses the package name, not the basename, for taihec.
+        let model = nested.join("model/types.taihe");
+        fs::create_dir(nested.join("model")).unwrap();
+        fs::rename(nested.join("types.taihe"), &model).unwrap();
+        fs::write(
+            &api,
+            "from model.types use Position;\ninterface Tracker { locate(): Position; }",
+        )
+        .unwrap();
+        let report = generate(&api, &mut job).unwrap();
+        assert!(report.success, "{:?}", report.diagnostics);
+        fs::write(&model, "struct Position { x: Invalid; }").unwrap();
+        let report = generate(&api, &mut job).unwrap();
+        assert!(!report.success && report.diagnostics.iter().any(|d| d.file == model));
     }
 }

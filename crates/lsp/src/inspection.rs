@@ -9,7 +9,11 @@ use crate::{
 
 fn inspection_kind(path: &Path) -> Option<LanguageId> {
     match LanguageId::builtin(path)? {
-        kind @ (LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Cpp) => Some(kind),
+        kind @ (LanguageId::ArkTs
+        | LanguageId::TypeScript
+        | LanguageId::Cpp
+        | LanguageId::Hml
+        | LanguageId::Css) => Some(kind),
         LanguageId::Json5 if path.file_name()? == "module.json5" => Some(LanguageId::Json5),
         _ => None,
     }
@@ -98,6 +102,9 @@ impl LspManager {
         policy: &Policy,
         rtl: bool,
     ) -> Vec<Diagnostic> {
+        if matches!(kind, LanguageId::Hml | LanguageId::Css) {
+            return crate::lite::diagnostics(path, kind, source);
+        }
         let mut rows = self.compatibility(path, source, None).0;
         if matches!(kind, LanguageId::Cpp | LanguageId::Json5)
             || self.dispatch(path, source).script()
@@ -194,6 +201,8 @@ impl LspManager {
                             | LanguageId::TypeScript
                             | LanguageId::Cpp
                             | LanguageId::Json5
+                            | LanguageId::Hml
+                            | LanguageId::Css
                     )
             })
             .map(|(path, doc)| (path.clone(), doc.content.clone()))
@@ -227,11 +236,13 @@ impl LspManager {
                 Some(LanguageId::Json5) if crate::json5_validator::workspace_config(path) => {
                     LanguageId::Json5
                 }
-                Some(k @ (LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Cpp))
-                    if policy.accepts(path) =>
-                {
-                    k
-                }
+                Some(
+                    k @ (LanguageId::ArkTs
+                    | LanguageId::TypeScript
+                    | LanguageId::Cpp
+                    | LanguageId::Hml
+                    | LanguageId::Css),
+                ) if policy.accepts(path) => k,
                 _ => continue,
             };
             files.push((entry, kind));

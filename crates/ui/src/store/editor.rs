@@ -140,6 +140,9 @@ fn editor_language(s: &IdeState, file: &FileEntry) -> SharedString {
             LanguageId::Css => "css",
             LanguageId::Cpp => "cpp",
             LanguageId::Rust => "rust",
+            LanguageId::Idl => "idl",
+            LanguageId::CMake => "cmake",
+            LanguageId::Taihe => "taihe",
             LanguageId::Json5 => "json5",
             LanguageId::Cangjie => "cangjie",
             _ => "plaintext",
@@ -161,6 +164,9 @@ pub fn plugin_language_id(name: &str) -> String {
         LanguageId::Cpp => "cpp",
         LanguageId::Cangjie => "cangjie",
         LanguageId::Rust => "rust",
+        LanguageId::Idl => "idl",
+        LanguageId::CMake => "cmake",
+        LanguageId::Taihe => "taihe",
         LanguageId::PlainText => "plaintext",
         LanguageId::Plugin => {
             return catalog
@@ -221,7 +227,7 @@ pub fn rename_error() -> Option<SharedString> {
     state().with(|s| s.rename_error.clone())
 }
 
-pub const LANGUAGES: [(LanguageId, &str); 9] = [
+pub const LANGUAGES: [(LanguageId, &str); 12] = [
     (LanguageId::ArkTs, "ArkTS"),
     (LanguageId::TypeScript, "TypeScript"),
     (LanguageId::Hml, "HML"),
@@ -230,6 +236,9 @@ pub const LANGUAGES: [(LanguageId, &str); 9] = [
     (LanguageId::Cpp, "C++"),
     (LanguageId::Cangjie, "Cangjie"),
     (LanguageId::Rust, "Rust"),
+    (LanguageId::Idl, "IDL"),
+    (LanguageId::Taihe, "Taihe"),
+    (LanguageId::CMake, "CMake"),
     (LanguageId::PlainText, "Plain"),
 ];
 pub fn active_language_label() -> SharedString {
@@ -237,13 +246,6 @@ pub fn active_language_label() -> SharedString {
         let Some(file) = s.active_file_index.and_then(|i| s.files.get(i)) else {
             return "Plain".into();
         };
-        if file.language == LanguageId::PlainText {
-            match file.full_path.extension().and_then(|s| s.to_str()) {
-                Some("idl") => return "IDL".into(),
-                Some("taihe") => return "Taihe".into(),
-                _ => {}
-            }
-        }
         if let Some((_, label)) = LANGUAGES.iter().find(|(id, _)| *id == file.language) {
             return (*label).into();
         }

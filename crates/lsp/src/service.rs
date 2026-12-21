@@ -6,6 +6,7 @@ use open_deveco_core::{
     TextRange, ToolchainSettings, WorkspaceEdit, WorkspaceSymbol,
 };
 
+use crate::interfaces::language as idl;
 use crate::json5_validator;
 use crate::manager::LspManager;
 use crate::oxc_engine;
@@ -236,6 +237,12 @@ impl LspService for LspManager {
         content: &str,
         options: &open_deveco_core::EditorConfigOptions,
     ) -> CoreResult<String> {
+        if matches!(
+            LanguageId::builtin(path),
+            Some(LanguageId::Hml | LanguageId::Css)
+        ) {
+            return self.format_with_style(path, content, options, Some(Default::default()), true);
+        }
         let formatted = self.format_buffer(path, content, true)?;
         Ok(crate::spell::apply_editorconfig(&formatted, options))
     }
@@ -285,6 +292,17 @@ impl LspService for LspManager {
         });
         config.tab_width = Some(style.tab_width.into());
         let formatted = self.format_styled_buffer(path, content, synchronized, Some(style))?;
+        if matches!(
+            LanguageId::builtin(path),
+            Some(LanguageId::Hml | LanguageId::Css)
+        ) {
+            // The structural formatter has already applied indentation. A second
+            // line-based pass would rewrite text and multiline template literals.
+            config.indent_style = None;
+            if config.end_of_line.is_none() && content.contains("\r\n") {
+                config.end_of_line = Some(open_deveco_core::EndOfLine::Crlf);
+            }
+        }
         Ok(crate::spell::apply_editorconfig(&formatted, &config))
     }
 
@@ -294,6 +312,12 @@ impl LspService for LspManager {
         content: &str,
         options: &open_deveco_core::EditorConfigOptions,
     ) -> CoreResult<String> {
+        if matches!(
+            LanguageId::builtin(path),
+            Some(LanguageId::Hml | LanguageId::Css)
+        ) {
+            return self.format_with_style(path, content, options, Some(Default::default()), false);
+        }
         let formatted = self.format_snapshot(path, content)?;
         Ok(crate::spell::apply_editorconfig(&formatted, options))
     }
@@ -304,6 +328,9 @@ impl LspService for LspManager {
         content: &str,
         position: TextPosition,
     ) -> CoreResult<Vec<TextRange>> {
+        if let Some(dialect) = idl::dialect(self.infer_language(path)) {
+            return Ok(idl::ranges(dialect, content, position));
+        }
         crate::selection::ranges(path, content, position)
     }
 
@@ -312,6 +339,9 @@ impl LspService for LspManager {
         path: &Path,
         content: &str,
     ) -> CoreResult<Vec<open_deveco_core::BreadcrumbSymbol>> {
+        if let Some(dialect) = idl::dialect(self.infer_language(path)) {
+            return Ok(idl::breadcrumbs(dialect, content));
+        }
         crate::selection::breadcrumbs(path, content)
     }
 
@@ -320,6 +350,9 @@ impl LspService for LspManager {
         path: &Path,
         content: &str,
     ) -> CoreResult<Vec<open_deveco_core::StructureSymbol>> {
+        if let Some(dialect) = idl::dialect(self.infer_language(path)) {
+            return Ok(idl::symbols(dialect, content));
+        }
         crate::selection::structure::symbols(path, content)
     }
 
@@ -549,6 +582,12 @@ impl LspService for LspManager {
             },
             |d| d.diagnostics(),
             |_| match route.kind {
+                LanguageId::Idl | LanguageId::Taihe => {
+                    idl::diagnostics(path, idl::dialect(route.kind).unwrap(), content)
+                }
+                LanguageId::Hml | LanguageId::Css => {
+                    crate::lite::diagnostics(path, route.kind, content)
+                }
                 LanguageId::Json5 => {
                     let mut rows = json5_validator::lint_with_plugins(
                         path,
@@ -690,6 +729,19 @@ impl LspService for LspManager {
     ) -> CoreResult<Option<HoverInfo>> {
         let route = self.dispatch(path, content);
         let result = route.first(Method::Hover, |c| c.hover(path, pos), |d| d.hover(pos))?;
+        if result.is_none()
+            && let Some(dialect) = idl::dialect(route.kind)
+        {
+            return Ok(self
+                .interface_target(path, dialect, content, pos)
+                .map(|target| target.1));
+        }
+        if result.is_none()
+            && matches!(route.kind, LanguageId::Hml | LanguageId::Css)
+            && route.local_enabled()
+        {
+            return Ok(self.lite_hover(path, route.kind, content, pos));
+        }
         if result.is_none() && route.kind == LanguageId::Json5 && route.local_enabled() {
             return Ok(json5_validator::hover_json5(
                 path,
@@ -733,6 +785,16 @@ impl LspService for LspManager {
             |c| c.goto_definition(path, pos),
             |d| d.goto_definition(pos),
         )?;
+        if result.is_none() && route.kind == LanguageId::Json5 && route.local_enabled() {
+            return Ok(self.json_definition(path, content, pos));
+        }
+        if result.is_none()
+            && let Some(dialect) = idl::dialect(route.kind)
+        {
+            return Ok(self
+                .interface_target(path, dialect, content, pos)
+                .map(|target| target.0));
+        }
         if result.is_none()
             && matches!(route.kind, LanguageId::Hml | LanguageId::Css)
             && route.local_enabled()
@@ -838,6 +900,9 @@ impl LspService for LspManager {
     ) -> CoreResult<Option<WorkspaceEdit>> {
         if let Some(links) = self.resource_links(path, content, pos, true, Some(new_name))? {
             return Ok(crate::source::resource_edit(links, new_name));
+        }
+        if let Some(edit) = self.native_rename(path, content, pos, new_name)? {
+            return Ok(Some(edit));
         }
         let route = self.dispatch(path, content);
         let result = route.first(
@@ -1003,11 +1068,14 @@ impl LspService for LspManager {
 
     fn folding_ranges(&self, path: &Path, content: &str) -> CoreResult<Vec<FoldingRange>> {
         let route = self.dispatch(path, content);
-        route.merge(
+        let mut folds = route.merge(
             Method::FoldingRange,
             |_, c| c.folding_ranges(path),
             |d| d.folding_ranges(),
             |native| {
+                if !native && let Some(dialect) = idl::dialect(route.kind) {
+                    return idl::folds(dialect, content);
+                }
                 if !native && (route.script() || route.kind == LanguageId::Json5) {
                     oxc_engine::folding_ranges_arkts(content)
                 } else {
@@ -1015,7 +1083,11 @@ impl LspService for LspManager {
                 }
             },
             |fold| (fold.start_line, fold.end_line),
-        )
+        )?;
+        if folds.is_empty() && crate::selection::native::supports(path) {
+            folds = crate::selection::native::folds(path, content)?;
+        }
+        Ok(folds)
     }
 
     fn set_workspace_files(&self, root: &Path, paths: Vec<std::path::PathBuf>) {
@@ -1076,7 +1148,14 @@ impl LspService for LspManager {
                 index.extend(symbols.index);
                 Ok(symbols.outline)
             },
-            |_| vec![],
+            |_| {
+                idl::dialect(route.kind).map_or_else(Vec::new, |dialect| {
+                    idl::symbols(dialect, content)
+                        .into_iter()
+                        .map(|s| s.symbol)
+                        .collect()
+                })
+            },
             |symbol| (symbol.name.clone(), symbol.line, symbol.depth),
         )?;
         // Publish the union in a single write. A pending query must not
@@ -1089,6 +1168,12 @@ impl LspService for LspManager {
             && doc.content == content
         {
             doc.plugin_symbols = Some((route.registry.catalog.generation, index));
+        }
+        if outline.is_empty() && crate::selection::native::supports(path) {
+            return Ok(crate::selection::structure::symbols(path, content)?
+                .into_iter()
+                .map(|s| s.symbol)
+                .collect());
         }
         Ok(outline)
     }
@@ -1106,10 +1191,14 @@ impl LspService for LspManager {
                     if adapter == Adapter::Arkts {
                         fallback = true;
                     }
-                    let Some(client) = self.client(adapter, None) else {
-                        continue;
-                    };
-                    client.workspace_symbols(query)
+                    let mut rows = Vec::new();
+                    for client in self.workspace_clients(adapter) {
+                        match client.workspace_symbols(query) {
+                            Ok(batch) => rows.extend(batch),
+                            Err(err) => log::debug!("Workspace symbol provider failed: {err}"),
+                        }
+                    }
+                    Ok(rows)
                 }
                 Source::Extension(index) => self.server_symbols(&registry, index, query),
             };
@@ -1226,9 +1315,12 @@ impl LspManager {
         }
         match route.kind {
             language if !local => Err(CoreError::UnsupportedFormatting(language)),
-            LanguageId::Hml | LanguageId::Css | LanguageId::Plugin | LanguageId::PlainText => {
-                Err(CoreError::UnsupportedFormatting(route.kind))
-            }
+            LanguageId::Hml | LanguageId::Css => crate::lite::format(route.kind, content, style),
+            LanguageId::Idl
+            | LanguageId::Taihe
+            | LanguageId::CMake
+            | LanguageId::Plugin
+            | LanguageId::PlainText => Err(CoreError::UnsupportedFormatting(route.kind)),
             LanguageId::Json5 => json5_validator::format_json5(content),
             LanguageId::Rust => Err(CoreError::MissingFormatter("rustfmt")),
             LanguageId::Cpp => Err(CoreError::MissingFormatter("clang-format")),

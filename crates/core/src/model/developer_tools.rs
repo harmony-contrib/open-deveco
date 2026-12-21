@@ -13,6 +13,8 @@ pub struct DeveloperToolPreferences {
     pub ohpm: OhpmPreferences,
     pub external_tools: Vec<ExternalTool>,
     pub hvigor: HvigorPreferences,
+    /// Local permission to configure native modules on open and CMake changes.
+    pub cmake_sync: std::collections::BTreeSet<PathBuf>,
     pub auto_sync: std::collections::BTreeSet<PathBuf>,
 }
 

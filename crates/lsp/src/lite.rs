@@ -1,6 +1,14 @@
 //! Companion-file navigation and completion for Lite Wearable and FA pages.
+mod format;
+mod hover;
+mod links;
+#[cfg(test)]
+mod offline_tests;
+mod syntax;
+pub(crate) use format::format;
 use std::ops::Range;
 use std::path::Path;
+pub(crate) use syntax::diagnostics;
 
 use open_deveco_core::{CompletionItem, CompletionKind, LanguageId, LocationLink, TextPosition};
 use oxc_allocator::Allocator;
@@ -154,24 +162,17 @@ fn script_symbols(path: &Path, text: &str, events_only: bool) -> Vec<Range<usize
 
 // Walk only structural selector/attribute nodes, avoiding CSS comments,
 // declarations, HML text and attributes with the same spelling.
-fn selectors(text: &str, css: bool, class: bool) -> Vec<Range<usize>> {
-    let mut parser = tree_sitter::Parser::new();
-    let language = if css {
-        tree_sitter_css::LANGUAGE
-    } else {
-        tree_sitter_html::LANGUAGE
-    };
-    if parser.set_language(&language.into()).is_err() {
-        return vec![];
-    }
-    let Some(tree) = parser.parse(text, None) else {
-        return vec![];
-    };
-    let mut cursor = tree.walk();
+fn selectors(text: &str, snapshot: &syntax::Syntax, css: bool, class: bool) -> Vec<Range<usize>> {
+    let mut cursor = snapshot.tree.walk();
     let mut matches = vec![];
     loop {
         let node = cursor.node();
-        if css && node.kind() == if class { "class_name" } else { "id_name" } {
+        if css
+            && node.kind() == if class { "class_name" } else { "id_name" }
+            && node
+                .parent()
+                .is_some_and(|p| matches!(p.kind(), "class_selector" | "id_selector"))
+        {
             matches.push(node.byte_range());
         }
         if !css
@@ -184,7 +185,7 @@ fn selectors(text: &str, css: bool, class: bool) -> Vec<Range<usize>> {
             let mut offset = value.start_byte();
             for part in raw.split_inclusive(char::is_whitespace) {
                 let word = part.trim_end().trim_matches(['"', '\'']);
-                if !word.is_empty() {
+                if !word.is_empty() && word.chars().all(word_char) {
                     let start = offset + usize::from(part.starts_with(['"', '\'']));
                     matches.push(start..start + word.len());
                 }
@@ -203,22 +204,6 @@ fn selectors(text: &str, css: bool, class: bool) -> Vec<Range<usize>> {
 }
 
 impl LspManager {
-    fn companion(&self, path: &Path) -> Option<String> {
-        if let Some(doc) = self
-            .docs
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(path)
-        {
-            return Some(doc.content.clone());
-        }
-        let meta = path.symlink_metadata().ok()?;
-        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
-            return None;
-        }
-        std::fs::read_to_string(path).ok()
-    }
-
     fn companions(
         &self,
         path: &Path,
@@ -227,7 +212,9 @@ impl LspManager {
     ) {
         let extensions: &[&str] = match context {
             Context::Event | Context::Binding => &["js", "ts"],
-            Context::Class | Context::Id => &["css"],
+            Context::Class | Context::Id => {
+                return self.visit_styles(path, context == Context::Class, accept);
+            }
             _ => return,
         };
         for ext in extensions {
@@ -235,11 +222,7 @@ impl LspManager {
             let Some(text) = self.companion(&sibling) else {
                 continue;
             };
-            let ranges = if *ext == "css" {
-                selectors(&text, true, context == Context::Class)
-            } else {
-                script_symbols(&sibling, &text, context == Context::Event)
-            };
+            let ranges = script_symbols(&sibling, &text, context == Context::Event);
             if ranges
                 .into_iter()
                 .any(|range| accept(&sibling, &text, range))
@@ -311,24 +294,38 @@ impl LspManager {
         pos: TextPosition,
     ) -> Option<LocationLink> {
         let offset = offset_at(text, pos);
+        let snapshot = syntax::parse(language, text).ok()?;
+        let node = syntax::at(snapshot.tree.root_node(), offset)?;
+        if node.kind() == "comment" {
+            return None;
+        }
+        if let Some(link) = self.lite_import(path, language, text, offset, &snapshot) {
+            return Some(link);
+        }
         let start = text[..offset].trim_end_matches(word_char).len();
         let end = text.len() - text[offset..].trim_start_matches(word_char).len();
         let name = text.get(start..end).filter(|s| !s.is_empty())?;
         if language == LanguageId::Css {
-            let class = match text[..start].chars().next_back()? {
-                '.' => true,
-                '#' => false,
+            let class = match node.kind() {
+                "class_name" if node.parent()?.kind() == "class_selector" => true,
+                "id_name" => false,
                 _ => return None,
             };
             let file = path.with_extension("hml");
             let source = self.companion(&file)?;
-            let span = selectors(&source, false, class)
+            let markup = syntax::parse(LanguageId::Hml, &source).ok()?;
+            let span = selectors(&source, &markup, false, class)
                 .into_iter()
                 .find(|r| &source[r.clone()] == name)?;
             return Some(LocationLink {
                 file,
                 range: range_of(&source, &span),
             });
+        }
+        if node.kind() != "attribute_value"
+            && !snapshot.bindings.iter().any(|span| span.contains(&start))
+        {
+            return None;
         }
         let mut result = None;
         self.companions(

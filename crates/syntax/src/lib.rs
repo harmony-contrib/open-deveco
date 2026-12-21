@@ -2,6 +2,7 @@
 //! before opening a project, starting a server or installing any extensions.
 mod builtin;
 mod engine;
+mod interfaces;
 mod semantic;
 mod structure;
 #[cfg(test)]
@@ -27,6 +28,7 @@ pub use worker::serve as serve_worker;
 
 enum Parser {
     Native(Engine),
+    Interface(open_deveco_interop::idl::Dialect),
     #[cfg(not(target_env = "ohos"))]
     Guest(worker::Worker),
     TextMate(textmate::Grammar),
@@ -47,6 +49,7 @@ impl Document {
         }
         let output = match &mut self.parser {
             Parser::Native(engine) => engine.parse(text)?,
+            Parser::Interface(dialect) => interfaces::snapshot(*dialect, text),
             #[cfg(not(target_env = "ohos"))]
             Parser::Guest(worker) => worker.parse(text)?,
             Parser::TextMate(grammar) => Snapshot {
@@ -119,7 +122,10 @@ impl SyntaxManager {
         registered: Option<(&Language, u64)>,
     ) -> Result<Parser, String> {
         let Some((entry, generation)) = registered else {
+            use open_deveco_interop::idl::Dialect;
             let grammar = match language {
+                "idl" => return Ok(Parser::Interface(Dialect::Idl)),
+                "taihe" => return Ok(Parser::Interface(Dialect::Taihe)),
                 "cangjie" => include_str!("../queries/cangjie/grammar.json"),
                 "cmake" => include_str!("../queries/cmake/grammar.json"),
                 _ => return Engine::native(language, &Default::default()).map(Parser::Native),

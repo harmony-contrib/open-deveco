@@ -3910,6 +3910,8 @@ developer:
   warn: "警告"
   error: "錯誤"
   sync: "建置組態變更後同步目前專案"
+  cmake_sync: "為此專案自動設定 CMake"
+  cmake_hint: "開啟專案或變更 CMakeLists.txt 時會執行專案指令碼。請僅在可信專案中啟用。"
   sync_hint: "變更 build-profile.json5、oh-package.json5 或 hvigorfile.ts 會執行專案工具。請僅在可信專案中啟用。"
   sync_settings: "自動同步設定…"
   hvigor_settings: "Hvigor 設定…"

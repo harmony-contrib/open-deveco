@@ -7,6 +7,9 @@ license.workspace = true
 [dependencies]
 open-deveco-core = { workspace = true, features = ["ide"] }
 tempfile.workspace = true
+json5.workspace = true
+open-deveco-json5-edit.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
