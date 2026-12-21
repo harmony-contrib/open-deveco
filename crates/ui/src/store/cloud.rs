@@ -82,6 +82,7 @@ pub(crate) struct State {
 enum Job {
     Local,
     Account,
+    Report,
     Debug,
     AutomaticMapping,
 }
@@ -226,7 +227,7 @@ impl State {
         if self
             .operation
             .as_ref()
-            .is_some_and(|op| matches!(op.kind, Job::Account | Job::AutomaticMapping))
+            .is_some_and(|op| matches!(op.kind, Job::Account | Job::Report | Job::AutomaticMapping))
             && let Some(op) = self.operation.take()
         {
             op.cancel.store(true, Ordering::Release);
@@ -319,7 +320,25 @@ impl State {
                 matches!(self.faults, Report::Unrequested)
             }
     }
-    pub fn select_app(&mut self, app: Option<App>) {
+    pub fn can_choose_app(&self) -> bool {
+        !self.apps.is_empty()
+            && self
+                .operation
+                .as_ref()
+                .is_none_or(|op| op.kind == Job::Report)
+    }
+    pub fn choose_app(&mut self, app: &App) {
+        if !self.can_choose_app() || self.app.as_ref() == Some(app) || !self.apps.contains(app) {
+            return;
+        }
+        // Retire the receiver as well as cancelling the provider. A late
+        // success or failure belongs to the old application.
+        if let Some(op) = self.operation.take() {
+            op.cancel.store(true, Ordering::Release);
+        }
+        self.select_app(Some(app.clone()));
+    }
+    fn select_app(&mut self, app: Option<App>) {
         self.app = app;
         // DevEco resets the Reports search to Last Week on app change.
         // Metrics has its own time filter and retains it across apps.
@@ -439,7 +458,7 @@ pub(super) fn poll() {
         c.operation = None;
         // Providers may return a successful response after cancellation.
         let event = if op.cancel.load(Ordering::Acquire)
-            && (matches!(c.faults, Report::Loading) || matches!(c.metrics, Report::Loading))
+            && op.kind == Job::Report
             && !matches!(event, Event::SignedOut)
         {
             Event::Failed(nsh_core::t!("cloud.interrupted"))
@@ -649,13 +668,16 @@ pub(crate) fn invoke(debug: bool) {
     })
 }
 
-fn remote(work: impl FnOnce(&dyn Agc, &AtomicBool) -> CoreResult<Event> + Send + 'static) {
+fn remote(
+    kind: Job,
+    work: impl FnOnce(&dyn Agc, &AtomicBool) -> CoreResult<Event> + Send + 'static,
+) {
     if !configured() {
         edit(|s| s.status = nsh_core::t!("cloud.setup"));
         return;
     }
     let account = get(|s| s.account.clone());
-    start(Job::Account, move |svc, cancel, _| {
+    start(kind, move |svc, cancel, _| {
         let provider = svc
             .build
             .cloud_runtime()
@@ -669,7 +691,7 @@ fn remote(work: impl FnOnce(&dyn Agc, &AtomicBool) -> CoreResult<Event> + Send +
     })
 }
 pub(crate) fn connect() {
-    remote(|provider, cancel| {
+    remote(Job::Account, |provider, cancel| {
         let account = match provider.account(cancel)? {
             Some(name) => name,
             None => provider.sign_in(cancel)?,
@@ -678,7 +700,9 @@ pub(crate) fn connect() {
     })
 }
 pub(crate) fn disconnect() {
-    remote(|provider, cancel| provider.sign_out(cancel).map(|()| Event::SignedOut))
+    remote(Job::Account, |provider, cancel| {
+        provider.sign_out(cancel).map(|()| Event::SignedOut)
+    })
 }
 pub(crate) fn reports() {
     if busy() {
@@ -697,7 +721,7 @@ pub(crate) fn reports() {
             s.clear_detail();
         }
     });
-    remote(move |provider, cancel| {
+    remote(Job::Report, move |provider, cancel| {
         if metrics {
             provider.metrics(&app, days, cancel).map(Event::Metrics)
         } else {
@@ -774,7 +798,9 @@ pub(crate) fn review() {
     let Some(app) = get(|s| s.app.clone()) else {
         return;
     };
-    remote(move |p, c| p.review_status(&app, c).map(Event::Note))
+    remote(Job::Account, move |p, c| {
+        p.review_status(&app, c).map(Event::Note)
+    })
 }
 pub(crate) fn confirm() {
     if busy() {
@@ -789,7 +815,7 @@ pub(crate) fn confirm() {
         return;
     }
     edit(|s| s.pending = None);
-    remote(move |p, c| {
+    remote(Job::Account, move |p, c| {
         match action {
             Action::Deploy(resource) => p.deploy(&app, &root, &resource, c)?,
             Action::Sync => p.sync_schema(&app, &root, c)?,
