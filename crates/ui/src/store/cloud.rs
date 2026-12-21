@@ -302,6 +302,19 @@ impl State {
         }
     }
     pub fn set_range(&mut self, range: usize) {
+        if self.range() == range {
+            return;
+        }
+        // Only the visible page's own query can be superseded. During a
+        // different job, poll will start the new range once the slot is free.
+        let loading = if self.showing_metrics() {
+            matches!(self.metrics, Report::Loading)
+        } else {
+            matches!(self.faults, Report::Loading)
+        };
+        if loading && let Some(op) = self.operation.take() {
+            op.cancel.store(true, Ordering::Release);
+        }
         if self.showing_metrics() {
             self.metric_range = range;
             self.metrics = Report::Unrequested;
