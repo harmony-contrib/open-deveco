@@ -40,8 +40,22 @@ pub(crate) fn field(depth: usize, rename: bool) -> impl IntoElement {
     } else {
         store::set_new_entry_draft
     };
+    let placeholder = if rename {
+        match store::tree_ops::active_edit() {
+            Some(store::tree_ops::Edit::Move) => "explorer.destination_placeholder",
+            Some(_) => "explorer.name_placeholder",
+            None => "modals.rename_placeholder",
+        }
+    } else if store::new_entry_is_dir() {
+        "modals.new_folder_placeholder"
+    } else {
+        "modals.new_file_placeholder"
+    };
     let name = draft();
     let (input, field) = selected_input(name.clone(), stem_end(&name));
+    // Cascading context menus restore focus as they close. Hand it to the
+    // field after that render, once the inline row has been mounted.
+    nsh_core::element::after_render(move || input.focus());
     let closed = signal(false);
     nsh_core::element::on_key_with(
         "escape",
@@ -55,12 +69,20 @@ pub(crate) fn field(depth: usize, rename: bool) -> impl IntoElement {
         },
     );
     input.on_focus_out(move || {
-        if !closed.get_untracked() {
-            if draft().trim().is_empty() {
-                cancel()
-            } else if error().is_none() {
-                commit()
-            }
+        if closed.get_untracked() {
+            return;
+        }
+        closed.set(true);
+        if draft().trim().is_empty() || error().is_some() {
+            cancel();
+            return;
+        }
+        commit();
+        if let Some(message) = error() {
+            // On Enter the field retains focus for correction. After a blur
+            // report failed disk writes without trapping the next tree action.
+            store::set_status_custom(message);
+            cancel();
         }
     });
     view()
@@ -71,15 +93,12 @@ pub(crate) fn field(depth: usize, rename: bool) -> impl IntoElement {
         .child(
             field
                 .test_id("tree-edit")
+                .auto_focus(false)
+                .submit_behavior(SubmitBehavior::Submit)
                 .h(px(23.))
                 .w_full()
-                .placeholder(|| {
-                    if store::new_entry_is_dir() {
-                        nsh_core::t!("modals.new_folder_placeholder")
-                    } else {
-                        nsh_core::t!("modals.new_file_placeholder")
-                    }
-                })
+                .placeholder(crate::i18n::tr_string(placeholder))
+                .label(crate::i18n::tr(placeholder))
                 .on_change(move |value: &str| edit(value.to_owned()))
                 .on_submit(move |_: &str| {
                     closed.set(true);

@@ -364,6 +364,7 @@ fn apply_disk(root: &Path, plan: &SourcePlan, undo: bool) -> Result<(), String> 
         state().update(|s| {
             for f in s.files.iter_mut().filter(|f| f.full_path.starts_with(from)) {
                 let path = relocate(&f.full_path, from, to);
+                s.navigation.rename(&f.full_path, &path);
                 if let Some(text) = &f.content {
                     if let Err(err) = services.lsp.close_document(&f.full_path) {
                         log::warn!("LSP close after move: {err}");

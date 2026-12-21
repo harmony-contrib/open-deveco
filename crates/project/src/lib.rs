@@ -737,6 +737,10 @@ impl ProjectService for ProjectManager {
         self.watcher.take_changed()
     }
 
+    fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
+        self.watcher.take_changes()
+    }
+
     fn resolve_resource(
         &self,
         workspace_root: &Path,

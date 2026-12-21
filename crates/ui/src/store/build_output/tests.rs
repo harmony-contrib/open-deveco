@@ -190,13 +190,15 @@ fn EmptyPanel() -> impl IntoElement {
 }
 
 #[test]
-fn empty_analyzer_has_an_overview_without_a_phantom_build_tab() -> Result<(), String> {
+fn empty_analyzer_has_no_report_controls_or_phantom_build_tab() -> Result<(), String> {
     let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<EmptyPanel>());
     cfg.viewport = Size::new(px(960.), px(330.));
     let mut app = Headless::start(cfg).unwrap();
     app.wait_for("id:build-analyzer-open")?;
     app.press("id:build-analyzer-open")?;
-    app.wait_for("Overview")?;
+    app.wait_for("No History")?;
+    assert_eq!(app.screen().count("text:Overview")?, 0);
+    app.wait_for("id:analysis.import")?;
     assert!(
         app.screen()
             .layout("id:build-tab-analysis.output")?

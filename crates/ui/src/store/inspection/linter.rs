@@ -17,7 +17,15 @@ pub(crate) struct Results {
     pub busy: bool,
     pub error: Option<String>,
     pub items: Option<Arc<Vec<Diagnostic>>>,
-    pub selected: Option<Diagnostic>,
+}
+
+// A click updates the detail pane and row highlight without recreating the
+// result tree, the export menu or the scene list.
+#[derive(Default)]
+pub(crate) struct Selection(pub Option<Diagnostic>);
+
+pub(crate) fn selection() -> Signal<Selection> {
+    crate::projects::local::<Selection>()
 }
 
 pub(crate) fn results() -> Signal<Results> {
@@ -25,6 +33,7 @@ pub(crate) fn results() -> Signal<Results> {
 }
 pub(super) fn reset() {
     Query::CodeLinter.cancel();
+    selection().set(Selection::default());
     results().set(Results::default());
 }
 pub(crate) fn visible() -> bool {
@@ -63,6 +72,7 @@ fn run(scope: Scope) {
         store::workspace_folders()
     };
     state().update(|s| s.open_tool(BottomTab::CodeLinter));
+    selection().set(Selection::default());
     results().set(Results {
         scope: scope.clone(),
         busy: true,

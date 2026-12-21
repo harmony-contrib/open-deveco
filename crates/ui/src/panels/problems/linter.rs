@@ -55,15 +55,12 @@ impl Options {
                 !value[..i].ends_with(word) && !value[i + query.len()..].starts_with(word)
             })
         };
-        [d.code.as_deref().unwrap_or_default(), &d.message]
-            .into_iter()
-            .any(|s| {
-                if self.case_sensitive {
-                    contains(s, query)
-                } else {
-                    contains(&s.to_lowercase(), &query.to_lowercase())
-                }
-            })
+        if self.case_sensitive {
+            matches_text(d, |s| contains(s, query))
+        } else {
+            let query = query.to_lowercase();
+            matches_text(d, |s| contains(&s.to_lowercase(), &query))
+        }
     }
 }
 
@@ -150,7 +147,7 @@ fn filters(filter: Signal<Filter>, options: Signal<Options>) -> View {
         .child(
             text(|| {
                 format!(
-                    "{} ({})",
+                    "{}({}):",
                     nsh_core::t!("inspection.defects"),
                     results().with(|s| s.items.as_ref().map_or(0, |r| r.len()))
                 )
@@ -211,7 +208,7 @@ fn filters(filter: Signal<Filter>, options: Signal<Options>) -> View {
                 tr("inspection.clear"),
                 || false,
                 move || {
-                    filter.set(Filter::default());
+                    filter.update(Filter::clear);
                     options.set(Options::default());
                 },
             )
@@ -262,19 +259,53 @@ fn findings(
     let selection = Selection::new();
     let mut body = selection.area(view().w_full().flex_col().py_1());
     if groups.is_empty() {
+        let empty = r.items.as_ref().is_none_or(|items| items.is_empty());
+        if empty && !r.busy && r.error.is_none() {
+            return body
+                .items_center()
+                .pt_4()
+                .gap_1()
+                .child(
+                    text(tr("inspection.none"))
+                        .text_size(px(13.))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    button()
+                        .test_id("linter.start")
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                        .on_press(linter::full)
+                        .child(
+                            text(tr("inspection.start_full"))
+                                .text_size(px(12.))
+                                .text_color(crate::theme::link),
+                        ),
+                )
+                .child(
+                    text(tr("inspection.start"))
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground),
+                );
+        }
         let key = if r.busy {
             "inspection.running"
-        } else if r.items.is_none() {
-            "inspection.start"
-        } else if r.items.as_ref().is_some_and(|items| items.is_empty()) {
-            "inspection.none"
         } else {
             "inspection.empty"
         };
+        let failed = r.error.is_some();
         return body.items_center().pt_4().child(
             text(r.error.unwrap_or_else(|| nsh_core::t!(key).to_string()))
                 .text_size(px(13.))
-                .text_color(|| theme().muted_foreground),
+                .text_color(move || {
+                    if failed {
+                        theme().destructive
+                    } else {
+                        theme().muted_foreground
+                    }
+                }),
         );
     }
     let mut rank = 0;
@@ -304,13 +335,14 @@ fn findings(
 fn description() -> View {
     let selection = Selection::new();
     let mut body = selection.area(view().w_full().flex_col().p_3().gap_2());
-    if let Some(d) = results().with(|s| s.selected.clone()) {
+    if let Some(d) = linter::selection().with(|s| s.0.clone()) {
+        let localized = crate::i18n::diagnostic_message(&d);
         let message = format!(
             "{}:{}:{}  {}",
             d.file.display(),
             d.line,
             d.column,
-            d.message
+            localized
         );
         body = body
             .on_context_menu(
@@ -322,7 +354,8 @@ fn description() -> View {
                     .text_color(|| theme().foreground),
             )
             .child(
-                text(d.message)
+                text(localized)
+                    .test_id("linter.details")
                     .text_size(px(12.))
                     .text_color(|| theme().foreground),
             )
@@ -330,7 +363,7 @@ fn description() -> View {
                 text(format!(
                     "{}:{}:{}",
                     d.file
-                        .strip_prefix(store::current_project_root())
+                        .strip_prefix(untracked(store::current_project_root))
                         .unwrap_or(&d.file)
                         .display(),
                     d.line,
@@ -347,6 +380,18 @@ pub(crate) fn panel() -> impl IntoElement {
     let rows = crate::controls::rows::Rows::new();
     let filter = signal(Filter::default());
     let opts = signal(Options::default());
+    effect(move || {
+        let rows = results().with(|r| r.items.clone());
+        if let Some(rows) = rows
+            && opts.with_untracked(|o| {
+                o.scene
+                    .as_deref()
+                    .is_some_and(|key| !rows.iter().any(|row| scene(row) == key))
+            })
+        {
+            opts.update(|o| o.scene = None);
+        }
+    });
     let busy = || results().with(|s| s.busy);
     view()
         .size_full()
@@ -407,51 +452,70 @@ pub(crate) fn panel() -> impl IntoElement {
                 .w_full()
                 .min_h(px(0.))
                 .child(
-                    view()
-                        .flex_col()
+                    scroll()
+                        .test_id("linter.actions")
                         .flex_shrink_0()
-                        .items_center()
+                        .h_full()
+                        .min_h(px(0.))
                         .w(px(30.))
-                        .py_1()
-                        .gap_1()
-                        .border_r_1()
-                        .border_color(|| theme().border)
                         .child(
-                            action(Lucide::Square, "inspection.stop", linter::stop)
-                                .disabled(move || !busy()),
-                        )
-                        .child(
-                            action(Lucide::RefreshCw, "inspection.rerun", linter::rerun)
-                                .disabled(busy),
-                        )
-                        .child(
-                            icon_button(
-                                Lucide::ChevronsUpDown,
-                                tr("inspection.expand"),
-                                || false,
-                                move || filter.update(|f| f.collapsed.clear()),
-                            )
-                            .tooltip(crate::controls::hint_tooltip(tr("inspection.expand"))),
-                        )
-                        .child(
-                            icon_button(
-                                Lucide::ChevronsDownUp,
-                                tr("inspection.collapse"),
-                                || false,
-                                move || {
-                                    filter.update(|f| {
-                                        f.collapsed = results().with(|s| {
-                                            s.items
-                                                .iter()
-                                                .flat_map(|v| v.iter().map(|d| d.file.clone()))
-                                                .collect()
-                                        })
-                                    })
-                                },
-                            )
-                            .tooltip(crate::controls::hint_tooltip(tr("inspection.collapse"))),
-                        )
-                        .child(report_menu()),
+                            view()
+                                .flex_col()
+                                .flex_shrink_0()
+                                .items_center()
+                                .w_full()
+                                .py_1()
+                                .gap_1()
+                                .border_r_1()
+                                .border_color(|| theme().border)
+                                .child(
+                                    action(Lucide::Square, "inspection.stop", linter::stop)
+                                        .disabled(move || !busy()),
+                                )
+                                .child(
+                                    action(Lucide::RefreshCw, "inspection.rerun", linter::rerun)
+                                        .disabled(busy),
+                                )
+                                .child(
+                                    icon_button(
+                                        Lucide::ChevronsUpDown,
+                                        tr("inspection.expand"),
+                                        || false,
+                                        move || filter.update(|f| f.collapsed.clear()),
+                                    )
+                                    .tooltip(
+                                        crate::controls::hint_tooltip(tr("inspection.expand")),
+                                    ),
+                                )
+                                .child(
+                                    icon_button(
+                                        Lucide::ChevronsDownUp,
+                                        tr("inspection.collapse"),
+                                        || false,
+                                        move || {
+                                            filter.update(|f| {
+                                                f.collapsed = results().with(|s| {
+                                                    s.items
+                                                        .iter()
+                                                        .flat_map(|v| {
+                                                            v.iter().map(|d| d.file.clone())
+                                                        })
+                                                        .collect()
+                                                })
+                                            })
+                                        },
+                                    )
+                                    .tooltip(
+                                        crate::controls::hint_tooltip(tr("inspection.collapse")),
+                                    ),
+                                )
+                                .child(
+                                    view()
+                                        .test_id("linter.export")
+                                        .flex_shrink_0()
+                                        .child(report_menu()),
+                                ),
+                        ),
                 )
                 .child(
                     view().flex_1().min_w(px(0.)).h_full().child(
@@ -513,6 +577,92 @@ mod tests {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         panel()
+    }
+
+    #[component]
+    fn LocalizedLinter() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::ZhCn);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let d = Diagnostic {
+            file: "active.ets".into(),
+            line: 1,
+            column: 1,
+            severity: Severity::Warning,
+            code: Some("@i18n/translation-not-provided".into()),
+            message: "Translation not provided · en_US".into(),
+            range: None,
+        };
+        results().set(linter::Results {
+            items: Some(std::sync::Arc::new(vec![d.clone()])),
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                button()
+                    .test_id("rescan")
+                    .child(text("Replace results"))
+                    .on_press(move || {
+                        results().set(linter::Results {
+                            items: Some(std::sync::Arc::new(vec![Diagnostic {
+                                code: Some("@arkui/foreach-key".into()),
+                                message: "Use a key".into(),
+                                ..d.clone()
+                            }])),
+                            ..Default::default()
+                        });
+                    }),
+            )
+            .child(view().flex_1().w_full().min_h(px(0.)).child(panel()))
+    }
+
+    #[test]
+    fn selection_uses_visible_translation_and_new_results_release_a_missing_scene()
+    -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LocalizedLinter>());
+        config.viewport = nsh_engine::Size::new(px(1100.), px(320.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("缺少翻译 · en_US")?;
+        app.type_text("id:linter.search", "缺少翻译")?;
+        app.press("id:inspection.problem")?;
+        app.wait_for("id:linter.details")?;
+        assert!(app.screen().selected("id:inspection.problem")?);
+        assert_eq!(app.screen().count("text:缺少翻译 · en_US")?, 2);
+        app.press("id:inspection.group")?;
+        app.press("id:linter.clear")?;
+        assert_eq!(app.screen().count("id:inspection.problem")?, 0);
+        app.press("id:inspection.group")?;
+        app.type_text("id:linter.search", "translation not provided")?;
+        app.wait_for("id:inspection.problem")?;
+        app.press("id:linter.clear")?;
+        app.press("按场景筛选  ▾")?;
+        app.press("@i18n  (1)")?;
+        app.wait_for("@i18n  ▾")?;
+        app.press("id:rescan")?;
+        app.wait_for("Use a key")?;
+        app.wait_for("按场景筛选  ▾")
+    }
+
+    #[test]
+    fn short_linter_panel_scrolls_to_the_export_menu() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LinterPanel>());
+        config.viewport = nsh_engine::Size::new(px(1100.), px(172.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:linter.actions")?;
+        app.wait_for("No defects.")?;
+        assert!(app.screen().enabled("id:linter.start")?);
+        let rail = app.screen().layout("id:linter.actions")?.unwrap().bounds;
+        let button = app.screen().layout("id:linter.export")?.unwrap().bounds;
+        assert!(button.bottom() > rail.bottom());
+        app.scroll("id:linter.actions", px(500.))?;
+        let after = app.screen().layout("id:linter.export")?.unwrap();
+        assert!(!after.hidden && !after.clipped);
+        assert!(after.bounds.bottom() <= rail.bottom());
+        Ok(())
     }
 
     #[test]

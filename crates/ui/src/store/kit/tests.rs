@@ -193,3 +193,165 @@ fn partner_selection_routes_to_ohpm_after_the_picker_closes() -> Result<(), Stri
     ui.press("Select dependency")?;
     ui.wait_for("OHPM true / SDK false")
 }
+
+fn init_catalog() {
+    crate::theme::apply_ide_theme();
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    crate::plugins::initialize();
+    store::seed_plugin_editor();
+    let source = catalog_source();
+    state().update(|s| s.kit.source = Some(source));
+}
+
+#[component]
+fn KitControls() -> impl IntoElement {
+    init_catalog();
+    let mut catalog = KitCatalog::default();
+    let snippet = |name: &str, permission: &str| KitSnippet {
+        kit: "Example".into(),
+        name: name.into(),
+        permissions: vec![permission.into()],
+        ..Default::default()
+    };
+    catalog.groups.push(KitGroup {
+        name: "Example".into(),
+        snippets: vec![
+            snippet("Nearby", "ohos.permission.APPROXIMATELY_LOCATION"),
+            snippet("Camera", "ohos.permission.CAMERA"),
+            snippet("Recorder", "ohos.permission.MICROPHONE"),
+        ],
+        ..Default::default()
+    });
+    state().update(|s| s.kit.catalog = Arc::new(catalog));
+    view()
+        .size_full()
+        .flex_col()
+        .child(primary_button("Change product", || {
+            state().update(|s| s.profiles.items[s.profiles.active].product_name = "custom".into())
+        }))
+        .child(primary_button("Change SDK", || {
+            state().update(|s| s.toolchain.sdk_path = Some("updated-sdk".into()))
+        }))
+        .child(primary_button("Change project", || {
+            state().update(|s| s.project.root = "next-project".into())
+        }))
+        .child(text(|| {
+            state().with(|s| format!("Catalog {} ready {}", s.kit.revision, !s.kit.busy))
+        }))
+        .child(
+            view()
+                .w_full()
+                .flex_1()
+                .min_h(px(0.))
+                .child(crate::panels::kit::panel()),
+        )
+}
+
+#[test]
+fn permission_reason_is_scoped_to_the_selected_snippet() -> Result<(), String> {
+    let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<KitControls>());
+    config.viewport = nsh_engine::Size::new(px(820.), px(680.));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:kit-reason")?;
+    assert_eq!(
+        app.screen().input_text("id:kit-reason")?,
+        Some("Use approximate location to show nearby results.")
+    );
+    app.press("Example")?;
+    app.press("Camera")?;
+    assert_eq!(app.screen().input_text("id:kit-reason")?, Some(""));
+    assert!(!app.screen().enabled("id:kit-preview")?);
+    app.type_text("id:kit-reason", "Take a photo")?;
+    assert!(app.screen().enabled("id:kit-preview")?);
+    app.press("Recorder")?;
+    assert_eq!(app.screen().input_text("id:kit-reason")?, Some(""));
+    assert!(!app.screen().enabled("id:kit-preview")?);
+    app.press("Camera")?;
+    assert_eq!(
+        app.screen().input_text("id:kit-reason")?,
+        Some("Take a photo")
+    );
+    Ok(())
+}
+
+#[test]
+fn kit_source_changes_replace_the_catalog_and_reject_stale_completions() -> Result<(), String> {
+    let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<KitControls>());
+    config.viewport = nsh_engine::Size::new(px(820.), px(680.));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("Catalog 0 ready true")?;
+    app.press("Change product")?;
+    app.wait_for("Catalog 1 ready true")?;
+    assert!(!app.screen().matches("id:kit-reason")?);
+    app.press("Change SDK")?;
+    app.press("Change project")?;
+    app.wait_for("Catalog 3 ready true")
+}
+
+#[component]
+fn PartnerBrowser() -> impl IntoElement {
+    init_catalog();
+    let mut catalog = KitCatalog::default();
+    for i in 0..40 {
+        catalog.partners.push(PartnerSdk {
+            name: format!("SDK {i}"),
+            package: format!("@example/sdk-{i}"),
+            publisher: "Example".into(),
+            version: "1.0.0".into(),
+            category: "Maps".into(),
+            description: format!("Description {i}"),
+            guide: format!("Guide {i}"),
+            permissions: vec![format!("Permission {i}")],
+            compatibility: String::new(),
+            api: String::new(),
+            registry: None,
+        });
+    }
+    state().update(|s| s.kit.catalog = Arc::new(catalog));
+    view()
+        .size_full()
+        .flex_col()
+        .child(primary_button("Add stale module", || {
+            state().update(|s| {
+                s.ohpm_modules = vec![OhpmModuleDeps {
+                    module_name: "stale".into(),
+                    ..Default::default()
+                }]
+            })
+        }))
+        .child(text(|| format!("Modules {}", store::ohpm_modules().len())))
+        .child(
+            view()
+                .w_full()
+                .flex_1()
+                .min_h(px(0.))
+                .child(crate::panels::kit::partner_body()),
+        )
+}
+
+#[test]
+fn partner_list_keeps_scroll_across_selection_and_tabs_and_refresh_reloads_modules()
+-> Result<(), String> {
+    let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PartnerBrowser>());
+    config.viewport = nsh_engine::Size::new(px(1150.), px(705.));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:partner-list")?;
+    app.scroll("id:partner-list", px(100_000.))?;
+    let last = "id:partner-item-39";
+    let location = |app: &Headless| -> Result<_, String> {
+        Ok(app.screen().layout(last)?.unwrap().bounds.origin.y)
+    };
+    let y = location(&app)?;
+    app.press(last)?;
+    assert_eq!(location(&app)?, y);
+    app.press("Privacy & Permissions")?;
+    app.wait_for("Permission 39")?;
+    assert_eq!(location(&app)?, y);
+    app.press("Usage Guide")?;
+    app.wait_for("Guide 39")?;
+    assert_eq!(location(&app)?, y);
+    app.press("Add stale module")?;
+    app.wait_for("Modules 1")?;
+    app.press("id:partner-refresh")?;
+    app.wait_for("Modules 0")
+}

@@ -64,6 +64,30 @@ pub(crate) fn terminal_panel() -> impl IntoElement {
     )
 }
 
+/// Text inputs consume key-down events before the surrounding panel. Bind
+/// Escape only while this field owns focus, allowing other tools to use it.
+fn escape_field(cancel: fn()) -> nsh_core::element::Input {
+    let field = element_ref();
+    crate::controls::viewport::reveal_field(field);
+    let focused = signal(false);
+    field.on_focus_in(move || focused.set(true));
+    field.on_focus_out(move || focused.set(false));
+    effect(move || {
+        if focused.get() {
+            nsh_core::element::on_key_with(
+                "escape",
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| cancel(),
+            );
+        }
+    });
+    crate::controls::text_field().element_ref(&field)
+}
+
 pub(crate) fn hide_tool() -> impl IntoElement {
     crate::controls::icon_button(
         Lucide::Minus,

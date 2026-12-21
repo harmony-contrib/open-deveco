@@ -1,7 +1,7 @@
 //! Modeless editor popovers and right-hand navigation tools.
 use crate::{
     controls::{
-        icon_button, modal_shell, option_checkbox, primary_button, scope_chip, secondary_button,
+        icon_button, modal_shell, primary_button, scope_chip, secondary_button, state_checkbox,
         text_field,
     },
     i18n::{tr, tr_string},
@@ -265,12 +265,16 @@ pub(crate) fn hierarchy() -> impl IntoElement {
                 || tree().with(|s| s.pinned.is_some()),
                 navigation::pin,
             ))
-            .child(icon_button(
-                Lucide::Download,
-                tr("source.export_text"),
-                || false,
-                navigation::export_text,
-            ))
+            .child(
+                icon_button(
+                    Lucide::Download,
+                    tr("source.export_text"),
+                    || false,
+                    navigation::export_text,
+                )
+                .disabled(navigation::cannot_export)
+                .test_id("hierarchy.export"),
+            )
             .child(icon_button(
                 Lucide::ChevronsDownUp,
                 tr("source.collapse"),
@@ -320,6 +324,8 @@ pub(crate) fn hierarchy() -> impl IntoElement {
                     line.child(
                         view()
                             .role(AccessibilityRole::Button)
+                            .focusable(true)
+                            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                             .flex_1()
                             .min_w(px(0.))
                             .on_press(move |event: &PressEvent| {
@@ -345,8 +351,14 @@ pub(crate) fn hierarchy() -> impl IntoElement {
         }))
 }
 pub(crate) fn api() -> impl IntoElement {
+    // Row identity and the list viewport survive changes to the detail pane.
+    let items = computed(|| browser().with(|s| s.items.clone()));
+    let selected = computed(|| browser().with(|s| s.selection));
     view()
         .test_id("source.api")
+        .p_3()
+        .flex_1()
+        .min_h(px(0.))
         .flex_col()
         .gap_2()
         .w_full()
@@ -361,157 +373,135 @@ pub(crate) fn api() -> impl IntoElement {
                 .on_submit(|s: &str| reference::search(s.to_owned())),
         )
         .child(when(|| browser().with(|s| s.busy), working))
-        .child(dynamic(|| {
-            let state = browser().get();
-            if let Some(error) = state.error {
-                return text(error)
-                    .text_size(px(12.))
-                    .text_color(|| theme().destructive)
-                    .into_element();
-            }
-            let Some(active) = state.items.get(state.selection) else {
-                return text(tr("source.empty")).text_size(px(12.)).into_element();
-            };
-            let mut rows = view().w_full().flex_col();
-            for (i, item) in state.items.iter().enumerate() {
-                rows = rows.child(
-                    row()
-                        .role(AccessibilityRole::Button)
-                        .px_1()
-                        .h(px(25.))
-                        .hover(|s| s.bg(|| theme().accent))
-                        .style_when(i == state.selection, |s| s.bg(|| theme().sidebar_accent))
-                        .on_press(move |_: &PressEvent| browser().update(|s| s.selection = i))
-                        .child(text(item.site.label.clone()).text_size(px(13.)).truncate())
-                        .child(
-                            text(item.module.clone())
-                                .flex_1()
-                                .truncate()
-                                .text_size(px(11.))
-                                .text_color(|| theme().muted_foreground),
-                        ),
-                );
-            }
-            let mut details = view()
-                .flex_col()
-                .gap_2()
+        .child(when(
+            move || !items.get().is_empty() && browser().with(|s| !s.busy),
+            move || {
+                scroll()
+                    .w_full()
+                    .max_h(px(182.))
+                    .min_h(px(0.))
+                    .test_id("source.api.results")
+                    .child(dynamic(move || {
+                        let mut rows = view().w_full().flex_col();
+                        for (i, item) in items.get().iter().enumerate() {
+                            rows = rows.child(
+                                row()
+                                    .test_id(&format!("source.api.item.{i}"))
+                                    .flex_shrink_0()
+                                    .role(AccessibilityRole::Button)
+                                    .focusable(true)
+                                    .focus_visible(|s| {
+                                        s.outline(px(2.)).outline_color(|| theme().ring)
+                                    })
+                                    .px_1()
+                                    .h(px(25.))
+                                    .hover(|s| s.bg(|| theme().accent))
+                                    .style_when(
+                                        move || i == selected.get(),
+                                        |s| s.bg(|| theme().sidebar_accent),
+                                    )
+                                    .on_press(move |_: &PressEvent| {
+                                        browser().update(|s| s.selection = i)
+                                    })
+                                    .child(
+                                        text(item.site.label.clone())
+                                            .text_size(px(13.))
+                                            .min_w(px(0.))
+                                            .truncate(),
+                                    )
+                                    .child(
+                                        text(item.module.clone())
+                                            .flex_1()
+                                            .truncate()
+                                            .text_size(px(11.))
+                                            .text_color(|| theme().muted_foreground),
+                                    ),
+                            );
+                        }
+                        rows
+                    }))
+            },
+        ))
+        .child(
+            scroll()
+                .test_id("source.api.detail")
                 .w_full()
-                .child(scroll().w_full().max_h(px(182.)).child(rows))
-                .child(
-                    text(active.module.clone())
-                        .text_size(px(12.))
-                        .text_color(|| theme().muted_foreground),
-                )
-                .child(
-                    text(active.signature.clone())
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(text(active.summary.clone()).text_size(px(12.5)));
-            for (tag, value) in [
-                ("@since", &active.since),
-                ("@syscap", &active.syscap),
-                ("@permission", &active.permission),
-            ] {
-                if !value.is_empty() {
-                    details = details.child(text(format!("{tag} {value}")).text_size(px(12.)));
-                }
-            }
-            for (name, description) in &active.parameters {
-                details = details.child(
-                    row()
+                .flex_1()
+                .min_h(px(0.))
+                .child(dynamic(|| {
+                    let state = browser().get();
+                    if state.busy {
+                        return view().into_element();
+                    }
+                    if let Some(error) = state.error {
+                        return text(error)
+                            .text_size(px(12.))
+                            .text_color(|| theme().destructive)
+                            .into_element();
+                    }
+                    let Some(active) = state.items.get(state.selection) else {
+                        return text(tr("source.empty")).text_size(px(12.)).into_element();
+                    };
+                    let mut details = view()
+                        .flex_col()
+                        .gap_2()
+                        .w_full()
                         .child(
-                            text(name.clone())
+                            text(active.module.clone())
                                 .text_size(px(12.))
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(
+                            text(active.signature.clone())
+                                .text_size(px(13.))
                                 .font_weight(FontWeight::SEMIBOLD),
                         )
-                        .child(text(description.clone()).flex_1().text_size(px(12.))),
-                );
-            }
-            if !active.example.is_empty() {
-                details = details
-                    .child(section("source.example"))
-                    .child(text(active.example.clone()).text_size(px(12.)));
-            }
-            details.into_element()
-        }))
+                        .child(text(active.summary.clone()).text_size(px(12.5)));
+                    for (tag, value) in [
+                        ("@since", &active.since),
+                        ("@syscap", &active.syscap),
+                        ("@permission", &active.permission),
+                    ] {
+                        if !value.is_empty() {
+                            details =
+                                details.child(text(format!("{tag} {value}")).text_size(px(12.)));
+                        }
+                    }
+                    for (name, description) in &active.parameters {
+                        details = details.child(
+                            row()
+                                .child(
+                                    text(name.clone())
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                )
+                                .child(text(description.clone()).flex_1().text_size(px(12.))),
+                        );
+                    }
+                    if !active.example.is_empty() {
+                        details = details
+                            .child(section("source.example"))
+                            .child(text(active.example.clone()).text_size(px(12.)));
+                    }
+                    details.into_element()
+                })),
+        )
 }
 pub(crate) fn doc_popup() -> impl IntoElement {
     crate::modals::dismiss_on_escape(reference::close);
+    let output = element_ref();
+    crate::controls::viewport::reveal_field(output);
+    nsh_core::element::after_render(move || output.focus());
     popup(526.)
         .test_id("source.docs")
-        .child(section("source.docs"))
-        .child(section("source.scope"))
-        .child(dynamic(|| {
-            let data = form().get_untracked();
-            let mut scopes = row().flex_wrap().child(scope_chip(
-                tr("source.project"),
-                || form().with(|f| f.scope.as_os_str().is_empty()),
-                || form().update(|f| f.scope.clear()),
-            ));
-            for (label, path) in data.modules {
-                let current = path.clone();
-                scopes = scopes.child(scope_chip(
-                    SharedString::from(label),
-                    move || form().with(|f| f.scope == current),
-                    move || form().update(|f| f.scope = path.clone()),
-                ));
-            }
-            if let Some(path) = data.current {
-                let current = path.clone();
-                scopes = scopes.child(scope_chip(
-                    tr("source.file"),
-                    move || form().with(|f| f.scope == current),
-                    move || form().update(|f| f.scope = path.clone()),
-                ));
-            }
-            scopes.into_element()
-        }))
-        .child(section("source.options"))
         .child(
-            row()
-                .child(scope_chip(
-                    "ArkTSDoc",
-                    || form().with(|f| f.format.is_none()),
-                    || form().update(|f| f.format = None),
-                ))
-                .child(scope_chip(
-                    "Markdown",
-                    || form().with(|f| f.format == Some(DocFormat::Markdown)),
-                    || form().update(|f| f.format = Some(DocFormat::Markdown)),
-                ))
-                .child(scope_chip(
-                    "HTML",
-                    || form().with(|f| f.format == Some(DocFormat::Html)),
-                    || form().update(|f| f.format = Some(DocFormat::Html)),
-                )),
+            row().justify_between().child(section("source.docs")).child(
+                icon_button(Lucide::X, tr("modals.close"), || false, reference::close)
+                    .test_id("source.docs.close"),
+            ),
         )
-        .child(
-            text_field()
-                .w_full()
-                .h(px(30.))
-                .placeholder(tr_string("source.excludes"))
-                .value(|| form().with(|f| f.excludes.clone()))
-                .on_change(|s: &str| form().update(|f| f.excludes = s.to_owned())),
-        )
-        .child(section("source.output"))
-        .child(
-            row()
-                .child(
-                    text_field()
-                        .h(px(30.))
-                        .flex_1()
-                        .value(|| form().with(|f| f.output.clone()))
-                        .on_change(|s: &str| form().update(|f| f.output = s.to_owned())),
-                )
-                .child(secondary_button(tr("source.browse"), reference::browse)),
-        )
-        .child(option_checkbox(
-            "source.show",
-            || form().with(|f| f.show_result),
-            |v| form().update(|f| f.show_result = v),
-        ))
-        .child(when(|| form().with(|f| f.cancel.is_some()), working))
+        .child(scroll().w_full().min_h(px(0.)).child(doc_options(output)))
+        .child(when(exporting, working))
         .child(when(
             || form().with(|f| f.error.is_some()),
             || {
@@ -525,11 +515,122 @@ pub(crate) fn doc_popup() -> impl IntoElement {
                 .justify_end()
                 .child(secondary_button(tr("modals.cancel"), reference::close))
                 .child(
-                    primary_button(tr("source.run"), reference::generate).disabled(|| {
-                        form().with(|f| f.cancel.is_some() || f.output.trim().is_empty())
-                    }),
+                    primary_button(tr("source.run"), reference::generate)
+                        .disabled(|| exporting() || form().with(|f| f.output.trim().is_empty())),
                 ),
         )
+}
+fn exporting() -> bool {
+    form().with(|f| f.cancel.is_some())
+}
+fn doc_options(output: ElementRef) -> impl IntoElement {
+    view()
+        .flex_col()
+        .gap_2()
+        .w_full()
+        .child(section("source.scope"))
+        .child(dynamic(|| {
+            let data = form().get_untracked();
+            let mut scopes = row().flex_wrap().child(
+                scope_chip(
+                    tr("source.project"),
+                    || form().with(|f| f.scope.as_os_str().is_empty()),
+                    || form().update(|f| f.scope.clear()),
+                )
+                .disabled(exporting),
+            );
+            for (label, path) in data.modules {
+                let current = path.clone();
+                scopes = scopes.child(
+                    scope_chip(
+                        SharedString::from(label),
+                        move || form().with(|f| f.scope == current),
+                        move || form().update(|f| f.scope = path.clone()),
+                    )
+                    .disabled(exporting),
+                );
+            }
+            if let Some(path) = data.current {
+                let current = path.clone();
+                scopes = scopes.child(
+                    scope_chip(
+                        tr("source.file"),
+                        move || form().with(|f| f.scope == current),
+                        move || form().update(|f| f.scope = path.clone()),
+                    )
+                    .disabled(exporting),
+                );
+            }
+            scopes.into_element()
+        }))
+        .child(section("source.options"))
+        .child(
+            row()
+                .flex_wrap()
+                .child(
+                    scope_chip(
+                        "ArkTSDoc",
+                        || form().with(|f| f.format.is_none()),
+                        || form().update(|f| f.format = None),
+                    )
+                    .disabled(exporting),
+                )
+                .child(
+                    scope_chip(
+                        "Markdown",
+                        || form().with(|f| f.format == Some(DocFormat::Markdown)),
+                        || form().update(|f| f.format = Some(DocFormat::Markdown)),
+                    )
+                    .disabled(exporting),
+                )
+                .child(
+                    scope_chip(
+                        "HTML",
+                        || form().with(|f| f.format == Some(DocFormat::Html)),
+                        || form().update(|f| f.format = Some(DocFormat::Html)),
+                    )
+                    .disabled(exporting),
+                ),
+        )
+        .child(
+            text_field()
+                .disabled(exporting)
+                .w_full()
+                .h(px(30.))
+                .placeholder(tr_string("source.excludes"))
+                .value(|| form().with(|f| f.excludes.clone()))
+                .on_change(|s: &str| form().update(|f| f.excludes = s.to_owned())),
+        )
+        .child(section("source.output"))
+        .child(
+            row()
+                .child(
+                    text_field()
+                        .disabled(exporting)
+                        .h(px(30.))
+                        .flex_1()
+                        .element_ref(&output)
+                        .test_id("source.docs.output")
+                        .min_w(px(0.))
+                        .value(|| form().with(|f| f.output.clone()))
+                        .on_change(|s: &str| form().update(|f| f.output = s.to_owned())),
+                )
+                .child(
+                    secondary_button(tr("source.browse"), reference::browse).disabled(exporting),
+                ),
+        )
+        .child(state_checkbox(
+            tr("source.show"),
+            || {
+                if form().with(|f| f.show_result) {
+                    nsh_core::Checked::True
+                } else {
+                    nsh_core::Checked::False
+                }
+            },
+            exporting,
+            |v| form().update(|f| f.show_result = v),
+        ))
 }
 
 #[cfg(test)]
@@ -602,6 +703,69 @@ mod tests {
         crate::modals::tests::check_blocked(&mut ui)?;
         ui.press_key("escape")?;
         ui.wait_for_gone("id:source.docs", Duration::from_secs(2))?;
+        ui.wait_for("Guard false hits 0")?;
+        ui.press("Export docs")?;
+        ui.wait_for("id:source.docs.close")?;
+        ui.press("id:source.docs.close")?;
+        ui.wait_for_gone("id:source.docs", Duration::from_secs(2))?;
         crate::modals::tests::check_released(&mut ui)
+    }
+    #[component]
+    fn ReferencePanel() -> impl IntoElement {
+        use open_deveco_core::{
+            LocationLink,
+            source::{ApiEntry, SymbolSite},
+        };
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let entries = (0..40)
+            .map(|i| ApiEntry {
+                site: SymbolSite {
+                    label: format!("Item {i}"),
+                    location: LocationLink {
+                        file: "source.ets".into(),
+                        range: Default::default(),
+                    },
+                },
+                module: "widgets".into(),
+                signature: format!("Declaration {i}"),
+                summary: "Description ".repeat(40),
+                since: String::new(),
+                permission: String::new(),
+                syscap: String::new(),
+                parameters: Vec::new(),
+                example: String::new(),
+            })
+            .collect::<Vec<_>>();
+        browser().update(|s| s.items = entries.into());
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button("Loading", || {
+                browser().update(|s| {
+                    s.items = Default::default();
+                    s.busy = true
+                })
+            }))
+            .child(api())
+    }
+
+    #[test]
+    fn api_selection_keeps_scrolled_rows_and_loading_suppresses_empty_text() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ReferencePanel>());
+        config.viewport = nsh_engine::Size::new(px(310.), px(440.));
+        let mut ui = Headless::start(config).unwrap();
+        ui.wait_for("Declaration 0")?;
+        ui.scroll("id:source.api.results", px(400.))?;
+        let item = "id:source.api.item.18";
+        let before = ui.screen().layout(item)?.unwrap().bounds.origin.y;
+        ui.press(item)?;
+        ui.wait_for("Declaration 18")?;
+        assert_eq!(before, ui.screen().layout(item)?.unwrap().bounds.origin.y);
+        ui.press("Loading")?;
+        ui.wait_for_gone("Declaration 18", Duration::from_secs(1))?;
+        assert!(!ui.screen().matches("No results")?);
+        Ok(())
     }
 }

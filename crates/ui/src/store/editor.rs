@@ -1425,6 +1425,7 @@ pub(super) fn write_active_file() {
 /// persist the revision they saved and keep subsequent edits dirty.
 pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
     let mut profile = false;
+    let mut written = None;
     let services = app_services();
     state().update(|s| {
         if s.files.get(idx).is_none_or(|file| {
@@ -1462,6 +1463,7 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
                 profile = full_path == s.project.root.join("build-profile.json5");
                 log::info!("Saved file {}", rel_path);
                 crate::plugins::saved(&full_path);
+                written = Some(full_path.clone());
                 if changed {
                     super::build::saved(s, &full_path)
                 }
@@ -1497,6 +1499,9 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
             }
         }
     });
+    if let Some(path) = written {
+        super::todo::refresh_file(&path);
+    }
     super::testing::saved();
     super::inspection::changed();
     if profile {
@@ -1661,6 +1666,7 @@ pub fn file_info_at(idx: usize) -> Option<(PathBuf, String, LanguageId, String)>
 
 pub fn apply_restored_file_content(idx: usize, new_content: String, status_msg: String) {
     let services = app_services();
+    let mut written = None;
     state().update(|s| {
         if s.files
             .get(idx)
@@ -1688,6 +1694,7 @@ pub fn apply_restored_file_content(idx: usize, new_content: String, status_msg: 
             s.plugin_undo = None;
         }
         crate::plugins::saved(&entry.full_path);
+        written = Some(entry.full_path.clone());
         entry.content = Some(new_content.clone().into());
         entry.dirty = false;
         let full_path = entry.full_path.clone();
@@ -1702,6 +1709,9 @@ pub fn apply_restored_file_content(idx: usize, new_content: String, status_msg: 
         s.status_message = StatusText::Custom(status_msg.clone().into());
         push_log(s, status_msg);
     });
+    if let Some(path) = written {
+        super::todo::refresh_file(&path);
+    }
 }
 
 pub fn editor_cursor_pos() -> (u32, u32) {

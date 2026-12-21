@@ -72,6 +72,7 @@ pub(crate) mod source;
 #[cfg(feature = "terminal")]
 pub(crate) mod terminal;
 pub(crate) mod testing;
+pub(crate) mod todo;
 mod tools;
 pub(crate) mod transfer;
 pub(crate) mod vision;

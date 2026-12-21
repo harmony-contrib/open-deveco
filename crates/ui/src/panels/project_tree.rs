@@ -26,6 +26,11 @@ use super::structure_outline::structure_outline_body;
 pub fn left_explorer_panel() -> View {
     let locate = signal(0u64);
     let roomy = signal(false);
+    let revision = computed(tree_view::revision);
+    let nodes = computed(move || {
+        revision.get();
+        untracked(store::visible_tree_nodes)
+    });
     view()
         .w_full()
         .h_full()
@@ -51,7 +56,7 @@ pub fn left_explorer_panel() -> View {
                         .items_center()
                         .child(when(
                             move || store::active_left_tab() == LeftToolTab::Project,
-                            move || tree_actions(roomy, locate),
+                            move || tree_actions(roomy, locate, nodes),
                         ))
                         .child(when(
                             move || store::active_left_tab() == LeftToolTab::Structure,
@@ -71,7 +76,7 @@ pub fn left_explorer_panel() -> View {
         )
         .child(when(
             move || store::active_left_tab() == LeftToolTab::Project,
-            move || project_tree_body(locate),
+            move || project_tree_body(locate, nodes),
         ))
         .child(when(
             move || store::active_left_tab() == LeftToolTab::Git,
@@ -128,8 +133,13 @@ fn view_menu() -> impl IntoElement {
         crate::controls::popup_menu()
             .trigger(
                 title
+                    .accessible(true)
+                    .label(|| SharedString::from(nsh_core::t!(view_key(tree_view::mode()))))
+                    .focusable(true)
+                    .cursor_pointer()
                     .rounded(|| theme().radius)
                     .hover(|s| s.bg(|| theme().accent))
+                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                     .child(lucide_icon(Lucide::ChevronDown, 12., || {
                         color(theme().muted_foreground)
                     })),
@@ -148,6 +158,9 @@ fn view_menu() -> impl IntoElement {
                         tr(view_key(mode)),
                         move || tree_view::set_mode(mode),
                     )
+                    .role(AccessibilityRole::MenuItemRadio)
+                    .accessibility_label(tr(view_key(mode)))
+                    .checked(move || Some(tree_view::mode() == mode))
                     .into_element()
                 }),
             )
@@ -155,25 +168,48 @@ fn view_menu() -> impl IntoElement {
     }))
 }
 
-fn tree_actions(roomy: Signal<bool>, locate: Signal<u64>) -> impl IntoElement {
-    let add = crate::controls::icon_menu(Lucide::Plus, "explorer.new_entry", 26.)
-        .children(crate::windows::scaffold::menu(None))
-        .child(crate::windows::transfer::imports(None))
-        .child(menu_divider())
-        .child(context_menu_action(
-            Some(Lucide::FilePlus),
-            tr("explorer.new_file"),
-            None,
-            || false,
-            || store::begin_new_entry(String::new(), false),
-        ))
-        .child(context_menu_action(
-            Some(Lucide::FolderPlus),
-            tr("explorer.new_folder"),
-            None,
-            || false,
-            || store::begin_new_entry(String::new(), true),
-        ));
+fn new_items(directory: Option<String>, labels: [&'static str; 2]) -> Vec<AnyElement> {
+    let mut items = crate::windows::scaffold::menu(directory.clone());
+    items.push(crate::windows::transfer::imports(directory.clone()));
+    items.push(menu_divider().into_element());
+    for (icon, label, is_dir) in [
+        (Lucide::FilePlus, labels[0], false),
+        (Lucide::FolderPlus, labels[1], true),
+    ] {
+        let target = directory.clone().unwrap_or_default();
+        items.push(
+            context_menu_action(
+                Some(icon),
+                tr(label),
+                None,
+                || false,
+                move || store::begin_new_entry(target.clone(), is_dir),
+            )
+            .into_element(),
+        );
+    }
+    items
+}
+
+fn tree_actions(
+    roomy: Signal<bool>,
+    locate: Signal<u64>,
+    nodes: Memo<Vec<Node>>,
+) -> impl IntoElement {
+    let add = crate::controls::icon_menu(Lucide::Plus, "explorer.new_entry", 26.).child(dynamic(
+        move || {
+            untracked(|| {
+                // Snapshot the visible selection when the menu opens. A logical
+                // group or an active tab absent from this view has no destination.
+                let directory = nodes.with(|rows| {
+                    tree_ops::selected_node(rows)
+                        .filter(|node| !tree_view::external(&node.id))
+                        .map(|node| parent(node).to_string())
+                });
+                new_items(directory, ["explorer.new_file", "explorer.new_folder"])
+            })
+        },
+    ));
 
     let folds: [(Lucide, &str, fn()); 2] = [
         (
@@ -439,10 +475,15 @@ fn open_in_editor(index: usize) {
 }
 
 fn parent(node: &Node) -> SharedString {
+    // Logical parents can be configuration groups or merged test roots.
+    // The node's scanner ID always retains the physical root and directory.
     if node.is_dir {
         node.id.clone()
     } else {
-        node.parent_id.clone().unwrap_or_default()
+        node.id
+            .rsplit_once('/')
+            .map(|(dir, _)| SharedString::from(dir.to_owned()))
+            .unwrap_or_default()
     }
 }
 fn rename(id: &SharedString, file: Option<usize>) {
@@ -469,8 +510,10 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
     let file_idx = snapshot.file_index;
     let is_dir = snapshot.is_dir;
     let folder_header = snapshot.root_path.is_some();
-    let target_dir_for_menu = parent(&snapshot).to_string();
-    let path = tree_view::path(&snapshot.id).unwrap_or_default();
+    let target = parent(&snapshot);
+    let Some(path) = tree_view::path(&snapshot.id) else {
+        return Vec::new();
+    };
     let mut menu_items = Vec::new();
     if let Some(idx) = file_idx {
         menu_items.extend([
@@ -502,41 +545,22 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
         ]);
     }
     if tree_view::external(&snapshot.id) {
-        if tree_view::path(&snapshot.id).is_some() {
-            menu_items.extend([
-                tree_copy_path_submenu(&path),
-                tree_open_in_submenu(&path, file_idx),
-            ]);
-        }
+        menu_items.extend([
+            tree_copy_path_submenu(&path),
+            tree_open_in_submenu(&path, file_idx),
+        ]);
         return menu_items;
     }
-    let mut new_items = crate::windows::scaffold::menu(Some(target_dir_for_menu.clone()));
-    new_items.push(crate::windows::transfer::imports(Some(
-        target_dir_for_menu.clone(),
-    )));
-    new_items.extend([
-        menu_divider().into_element(),
-        context_menu_action(
-            Some(Lucide::FilePlus),
-            tr("tree_menu.new_file"),
-            None,
-            || false,
-            {
-                let dir = target_dir_for_menu.clone();
-                move || store::begin_new_entry(dir.clone(), false)
-            },
-        )
-        .into_element(),
-        context_menu_action(
-            Some(Lucide::FolderPlus),
-            tr("tree_menu.new_folder"),
-            None,
-            || false,
-            move || store::begin_new_entry(target_dir_for_menu.clone(), true),
-        )
-        .into_element(),
-    ]);
+    let new_items = new_items(
+        Some(target.to_string()),
+        ["tree_menu.new_file", "tree_menu.new_folder"],
+    );
     menu_items.push(context_submenu(Some(Lucide::Plus), tr("menu.new"), new_items).into_element());
+    let directory = if is_dir {
+        path.clone()
+    } else {
+        path.parent().unwrap_or(&path).to_owned()
+    };
     menu_items.extend([
         tree_copy_path_submenu(&path),
         tree_open_in_submenu(&path, file_idx),
@@ -545,7 +569,7 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
             tr("menu.find_in_files"),
             None,
             || false,
-            crate::workspace::find_in_files,
+            move || super::search::open_directory(directory.clone()),
         )
         .into_element(),
     ]);
@@ -573,7 +597,6 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
             .into_element(),
         ]);
     }
-    let target = parent(&snapshot);
     menu_items.push(
         context_menu_action(
             None,
@@ -716,7 +739,7 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
             .into_element(),
         ]);
     }
-    if is_dir && snapshot.name == "media" {
+    if is_dir && path.ends_with("media") {
         let tree_dir = snapshot.id.to_string();
         menu_items.push(menu_divider().into_element());
         menu_items.push(
@@ -753,12 +776,7 @@ struct Tree {
     mounted: Stored<std::collections::HashMap<SharedString, ElementRef>>,
 }
 
-fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
-    let revision = computed(tree_view::revision);
-    let nodes = computed(move || {
-        revision.get();
-        untracked(store::visible_tree_nodes)
-    });
+fn project_tree_body(locate: Signal<u64>, nodes: Memo<Vec<Node>>) -> impl IntoElement {
     let list_ref = element_ref();
     let tree = Tree {
         nodes,
@@ -796,7 +814,20 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
             reveal(index);
         }
     });
-    list(
+    let creating = computed(store::creation_parent);
+    let pinned = computed(move || {
+        creating
+            .get()
+            .filter(|id| !nodes.with(|rows| rows.iter().any(|node| node.is_dir && &node.id == id)))
+    });
+    effect(move || {
+        if let Some(id) = creating.get()
+            && let Some(rank) = nodes.with(|rows| rows.iter().position(|node| node.id == id))
+        {
+            tree.reveal(rank, &id);
+        }
+    });
+    let rows = list(
         move || nodes.with(Vec::len),
         move |position| {
             let row = computed(move || nodes.with(|rows| rows.get(position.index()).cloned()));
@@ -813,7 +844,69 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
     .min_h(px(0.))
     .on_context_menu(|ev: &ContextMenuEvent| {
         show_floating_context_menu(ev.page_position, tree_empty_context_menu())
-    })
+    });
+    view()
+        .flex_1()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .w_full()
+        .flex_col()
+        // A filtered or logical tree may omit the physical directory entirely.
+        // Keep its entry field in the current view, above the virtual rows.
+        .child(when(
+            move || pinned.with(Option::is_some),
+            move || {
+                view()
+                    .w_full()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .child(
+                        text(move || {
+                            let dir = pinned
+                                .get()
+                                .and_then(|id| tree_view::path(&id))
+                                .unwrap_or_default();
+                            format!(
+                                "{}{}",
+                                nsh_core::t!("modals.parent_dir_prefix"),
+                                dir.display()
+                            )
+                        })
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground)
+                        .truncate(),
+                    )
+                    .child(crate::modals::entry::field(0, false))
+            },
+        ))
+        .child(rows)
+        .child(when(
+            move || {
+                nodes.with(Vec::is_empty)
+                    && creating.get().is_none()
+                    && matches!(tree_view::mode(), Mode::OpenFiles | Mode::Problems)
+            },
+            || {
+                view()
+                    .absolute()
+                    .inset_0()
+                    .pointer_events(nsh_core::PointerEvents::None)
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        text(|| {
+                            tr(if tree_view::mode() == Mode::OpenFiles {
+                                "explorer.empty_open_files"
+                            } else {
+                                "explorer.empty_problems"
+                            })()
+                        })
+                        .text_size(px(13.))
+                        .text_color(|| theme().muted_foreground),
+                    )
+            },
+        ))
 }
 
 impl Tree {
@@ -984,7 +1077,12 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
     let root_path = snapshot.root_path.clone();
     let folder_header = root_path.is_some();
     let anchor = element_ref();
-    let path = tree_view::path(&snapshot.id).unwrap_or_default();
+    let path = tree_view::path(&snapshot.id);
+    let virtual_group = path.is_none();
+    let tooltip = path
+        .as_ref()
+        .map(|path| SharedString::from(path.display().to_string()));
+    let path = path.unwrap_or_default();
     let error_path = path.clone();
     let cut_id = snapshot.id.clone();
     let row_focus = element_ref();
@@ -999,9 +1097,9 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
             expanded: expansion(),
             ..Default::default()
         })
-        .tooltip(crate::controls::hint_tooltip(SharedString::from(
-            path.display().to_string(),
-        )))
+        .when_some(tooltip, |row, path| {
+            row.tooltip(crate::controls::hint_tooltip(path))
+        })
         .test_id(&format!("project-node:{}", snapshot.id))
         .on_press(move |event: &PressEvent| {
             let toggle = event.modifiers.ctrl || event.modifiers.cmd;
@@ -1097,7 +1195,11 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
                     } else {
                         file_idx
                             .and_then(store::git::status)
-                            .or_else(|| is_dir.then(|| store::git::path_status(&path)).flatten())
+                            .or_else(|| {
+                                (is_dir && !virtual_group)
+                                    .then(|| store::git::path_status(&path))
+                                    .flatten()
+                            })
                             .map(crate::plugins::vcs::change_color)
                             .unwrap_or_else(|| theme().sidebar_foreground)
                     }
@@ -1132,10 +1234,22 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
         }
     };
     let menu_node = snapshot.clone();
-    let menu = with_context_menu(
-        row_btn,
-        [dynamic(move || untracked(|| menu_items(menu_node.clone())))],
-    );
+    let menu = if virtual_group {
+        // Consume the context click here so it cannot open the tree's blank
+        // area menu and accidentally operate on the workspace root.
+        row_btn
+            .on_context_menu(move |_: &ContextMenuEvent| {
+                tree_ops::select(&menu_node.id, false, false);
+                row_focus.focus();
+            })
+            .into_element()
+    } else {
+        with_context_menu(
+            row_btn,
+            [dynamic(move || untracked(|| menu_items(menu_node.clone())))],
+        )
+        .into_element()
+    };
     let edit_id = snapshot.id.clone();
     let renaming = computed(move || {
         tree_ops::editing(&edit_id) || (file_idx.is_some() && file_idx == store::rename_target())

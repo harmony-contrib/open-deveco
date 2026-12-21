@@ -9,7 +9,7 @@ use crate::{
     services::app_services,
     store,
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::{
     WorkspaceReplacePreview, WorkspaceReplaceRequest, WorkspaceSearchMatch, WorkspaceSearchOptions,
@@ -27,7 +27,7 @@ struct Search {
     exclude: String,
     show_filters: bool,
     replacing: bool,
-    replacement: String,
+    directory: Option<PathBuf>,
     hits: Vec<WorkspaceSearchMatch>,
     folded: BTreeSet<String>,
     preview: Option<(WorkspaceReplaceRequest, WorkspaceReplacePreview)>,
@@ -39,12 +39,21 @@ struct Search {
     changed: Option<usize>,
     focus: u64,
 }
+// The result tree does not depend on replacement text until a preview is requested.
+#[derive(Default)]
+struct Replacement(String);
+
+fn replacement() -> Signal<Replacement> {
+    crate::projects::local::<Replacement>()
+}
+
 fn state() -> Signal<Search> {
     crate::projects::local::<Search>()
 }
 fn reset(root: PathBuf) {
     state().update(|s| {
         if s.root.as_ref() != Some(&root) {
+            replacement().set(Replacement::default());
             *s = Search {
                 root: Some(root),
                 job: s.job + 1,
@@ -53,8 +62,21 @@ fn reset(root: PathBuf) {
         }
     });
 }
-pub(crate) fn open(replacing: bool) {
+pub(crate) fn open_directory(directory: PathBuf) {
+    crate::workspace::open_search(false, Some(directory));
+}
+
+fn search_root() -> PathBuf {
+    state()
+        .with_untracked(|s| s.directory.clone())
+        .unwrap_or_else(store::current_project_root)
+}
+
+pub(crate) fn open(replacing: bool, directory: Option<PathBuf>) {
     reset(store::current_project_root());
+    if state().with_untracked(|s| s.directory != directory) {
+        edit(|s| s.directory = directory);
+    }
     state().update(|s| {
         if s.writing {
             return;
@@ -121,7 +143,20 @@ fn job<T: Send + 'static>(
     });
     let id = state().with_untracked(|s| s.job);
     let project = app_services().project;
-    let dir = root.clone();
+    let dir = search_root();
+    if dir != root
+        && !store::workspace_folders()
+            .iter()
+            .any(|base| dir.starts_with(base))
+    {
+        state().update(|s| {
+            s.busy = false;
+            s.writing = false;
+            s.preview = None;
+            s.error = nsh_core::t!("failures.workspace_root");
+        });
+        return;
+    }
     crate::plugins::background_task(
         move |_| task(project.as_ref(), &dir).map_err(|e| e.to_string()),
         move |result| {
@@ -161,9 +196,12 @@ fn search() {
     );
 }
 fn preview(selection: Option<WorkspaceSearchMatch>) {
+    if blocked() {
+        return;
+    }
     let request = state().with_untracked(|s| WorkspaceReplaceRequest {
         options: s.options.clone(),
-        replacement: s.replacement.clone(),
+        replacement: replacement().with_untracked(|v| v.0.clone()),
         selection,
     });
     let original = request.clone();
@@ -185,7 +223,7 @@ fn confirm() {
     let Some((request, preview)) = state().with_untracked(|s| s.preview.clone()) else {
         return;
     };
-    let root = store::current_project_root();
+    let root = search_root();
     let targets = preview
         .files
         .iter()
@@ -241,6 +279,7 @@ fn blocked() -> bool {
 }
 fn header() -> View {
     let field = element_ref();
+    let directory = computed(|| state().with(|s| s.directory.clone()));
     crate::controls::viewport::reveal_field(field);
     let serial = computed(|| state().with(|s| s.focus));
     effect(move || {
@@ -298,6 +337,37 @@ fn header() -> View {
                     .test_id("search.filters"),
                 ),
         )
+        .child(when(
+            move || directory.get().is_some(),
+            move || {
+                row()
+                    .child(lucide_icon(Lucide::Folder, 14., || {
+                        color(theme().muted_foreground)
+                    }))
+                    .child(
+                        text(move || {
+                            SharedString::from(
+                                directory.get().unwrap_or_default().display().to_string(),
+                            )
+                        })
+                        .min_w(px(0.))
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(12.))
+                        .test_id("search.directory"),
+                    )
+                    .child(
+                        icon_button(
+                            Lucide::X,
+                            tr("modals.close"),
+                            || false,
+                            || edit(|s| s.directory = None),
+                        )
+                        .disabled(locked)
+                        .test_id("search.clear_directory"),
+                    )
+            },
+        ))
         .child(when(replacing, || {
             row()
                 .child(
@@ -306,12 +376,23 @@ fn header() -> View {
                         .min_w(px(0.))
                         .h(px(28.))
                         .test_id("search.value")
-                        .value(|| state().with(|s| s.replacement.clone()))
+                        .value(|| replacement().with(|s| s.0.clone()))
                         .placeholder(tr_string("lookup.replace"))
                         .disabled(locked)
                         .on_change(|v: &str| {
+                            if state().with_untracked(|s| s.writing) {
+                                return;
+                            }
+                            replacement().set(Replacement(v.into()));
+                            if state().with_untracked(|s| {
+                                !s.busy
+                                    && s.preview.is_none()
+                                    && s.changed.is_none()
+                                    && s.error.is_empty()
+                            }) {
+                                return;
+                            }
                             state().update(|s| {
-                                s.replacement = v.into();
                                 s.job += 1;
                                 s.busy = false;
                                 s.preview = None;
@@ -406,34 +487,18 @@ fn header() -> View {
                         })
                         .on_submit(|_: &str| search()),
                 )
-                .child(
-                    button()
-                        .test_id("search.ignore")
-                        .h(px(24.))
-                        .px_1p5()
-                        .rounded(px(4.))
-                        .hover(|s| s.bg(|| theme().accent))
-                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                        .on_press(|| {
-                            edit(|s| s.options.respect_gitignore = !s.options.respect_gitignore)
-                        })
-                        .disabled(locked)
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(dynamic(|| {
-                            lucide_icon(
-                                if state().with(|s| s.options.respect_gitignore) {
-                                    Lucide::SquareCheck
-                                } else {
-                                    Lucide::Square
-                                },
-                                14.,
-                                || color(crate::theme::link()),
-                            )
-                        }))
-                        .child(text(tr("lookup.ignore")).text_size(px(12.))),
-                )
+                .child(crate::controls::state_checkbox(
+                    tr("lookup.ignore"),
+                    || {
+                        if state().with(|s| s.options.respect_gitignore) {
+                            nsh_core::Checked::True
+                        } else {
+                            nsh_core::Checked::False
+                        }
+                    },
+                    locked,
+                    |checked| edit(|s| s.options.respect_gitignore = checked),
+                ))
         }))
 }
 
@@ -552,6 +617,7 @@ fn results(s: &Search, rows: crate::controls::rows::Rows) -> View {
                 })
             })
             .w_full()
+            .min_w(px(0.))
             .h(px(26.))
             .flex_row()
             .items_center()
@@ -569,6 +635,7 @@ fn results(s: &Search, rows: crate::controls::rows::Rows) -> View {
             ))
             .child(
                 text(SharedString::from(path.to_owned()))
+                    .min_w(px(0.))
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
@@ -576,6 +643,7 @@ fn results(s: &Search, rows: crate::controls::rows::Rows) -> View {
             )
             .child(
                 text(hits.len().to_string())
+                    .flex_shrink_0()
                     .text_size(px(11.))
                     .text_color(|| theme().muted_foreground),
             );
@@ -808,6 +876,7 @@ mod tests {
     }
 
     struct SearchMockProject {
+        roots: Arc<Mutex<Vec<PathBuf>>>,
         calls: Arc<Mutex<Vec<(String, bool, usize)>>>,
         writes: Arc<Mutex<Vec<WorkspaceReplaceRequest>>>,
         matches: Vec<WorkspaceSearchMatch>,
@@ -908,6 +977,7 @@ mod tests {
             _: &Path,
             req: &WorkspaceReplaceRequest,
         ) -> CoreResult<WorkspaceReplacePreview> {
+            assert!(!req.options.query.is_empty());
             Ok(WorkspaceReplacePreview {
                 occurrences: 1,
                 files: vec![open_deveco_core::WorkspaceFilePreview {
@@ -933,11 +1003,12 @@ mod tests {
         }
         fn search_workspace_text(
             &self,
-            _: &Path,
+            root: &Path,
             query: &str,
             case_sensitive: bool,
             limit: usize,
         ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
+            self.roots.lock().unwrap().push(root.to_owned());
             self.calls
                 .lock()
                 .unwrap()
@@ -1141,6 +1212,9 @@ mod tests {
             .flex_col()
             .bg(move || theme().sidebar)
             .child(search_panel_body())
+            .child(secondary_button("In Directory", || {
+                open_directory(store::current_project_root().join("entry"))
+            }))
             .child(secondary_button("Unsaved", || {
                 store::seed_dirty_project_file("entry/src/main/ets/pages/Index.ets")
             }))
@@ -1153,7 +1227,9 @@ mod tests {
         let prev = app_services();
         let _restore = RestoreServices(prev);
         let writes = Arc::new(Mutex::new(Vec::new()));
+        let roots = Arc::new(Mutex::new(Vec::new()));
         let mock = Arc::new(SearchMockProject {
+            roots: roots.clone(),
             writes: writes.clone(),
             calls: calls.clone(),
             matches: vec![WorkspaceSearchMatch {
@@ -1192,6 +1268,13 @@ mod tests {
         .expect("headless search panel should start");
 
         app.wait_for("输入关键词在当前工作区源码与配置文件中全文检索。")?;
+        app.press("id:search.mode")?;
+        app.type_text("id:search.value", "value")?;
+        app.press_key("enter")?;
+        app.clear("id:search.value")?;
+        assert!(!app.screen().enabled("id:search.all")?);
+        assert!(!app.screen().matches("id:search.confirm")?);
+        app.press("id:search.mode")?;
         app.press("区分大小写")?;
         app.type_text("在工作区中搜索文本...", "Harmony")?;
         app.press("搜索")?;
@@ -1244,7 +1327,20 @@ mod tests {
         app.type_text("在工作区中搜索文本...", "harmony")?;
         app.press("搜索")?;
         app.wait_for("未找到匹配结果。")?;
-
+        app.press("In Directory")?;
+        app.wait_for("id:search.clear_directory")?;
+        app.press("搜索")?;
+        app.wait_for("未找到匹配结果。")?;
+        {
+            let recorded = roots.lock().unwrap();
+            assert_eq!(recorded.last(), Some(&recorded[0].join("entry")));
+        }
+        app.press("id:search.clear_directory")?;
+        app.wait_for_gone("id:search.directory", std::time::Duration::from_secs(1))?;
+        app.press("搜索")?;
+        app.wait_for("未找到匹配结果。")?;
+        let recorded = roots.lock().unwrap();
+        assert_eq!(recorded.last(), recorded.first());
         Ok(())
     }
 }

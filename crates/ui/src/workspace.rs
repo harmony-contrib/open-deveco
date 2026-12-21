@@ -29,13 +29,15 @@ use crate::panels::{
 use crate::store::{self, Activity, BottomTab, LeftToolTab, RightPanelTab};
 
 pub(crate) fn find_in_files() {
-    open_search(false);
+    open_search(false, None);
 }
 pub(crate) fn replace_in_files() {
-    open_search(true);
+    open_search(true, None);
 }
-fn open_search(replace: bool) {
-    crate::panels::search::open(replace);
+pub(crate) fn open_search(replace: bool, directory: Option<std::path::PathBuf>) {
+    // Switching the active tool unmounts the originating project tree row.
+    // Commit its scope while the project context is still live.
+    crate::panels::search::open(replace, directory);
     if !LeftToolTab::Search.visible() {
         store::select_left_stripe_tab(LeftToolTab::Search);
     }
@@ -2272,6 +2274,7 @@ mod tests {
 
     #[component]
     fn TreeContextHarness() -> impl IntoElement {
+        crate::projects::test_scope();
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(LanguageOption::ZhCn);
         crate::store::seed_sample_workspace_tree();
@@ -2314,6 +2317,25 @@ mod tests {
         app.press("id:stripe.pin.tabs.structure")?;
         app.press_key("escape")?;
         app.wait_for("结构")?;
+        Ok(())
+    }
+
+    #[test]
+    fn tree_find_in_files_keeps_the_directory_after_switching_tools() -> Result<(), String> {
+        for node in ["entry/src", "entry/src/Index.ets"] {
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<TreeContextHarness>());
+            config.environment.os = Os::MacOs;
+            config.viewport = Size::new(px(1280.), px(740.));
+            let mut app = Headless::start(config).expect("project context");
+            let row = format!("id:project-node:{node}");
+            app.wait_for(&row)?;
+            app.right_click(&row)?;
+            app.press("在项目中查找…")?;
+            app.wait_for("id:search.query")?;
+            app.wait_for("/samples/Atlas/entry/src")?;
+            app.press("id:search.clear_directory")?;
+            app.wait_for_gone("id:search.directory", Duration::from_secs(1))?;
+        }
         Ok(())
     }
 
