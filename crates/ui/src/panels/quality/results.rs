@@ -95,14 +95,13 @@ fn locate(source: &QualitySource) {
     );
 }
 
-fn level_color(n: u8) -> Hsla {
+fn level_color(n: u8) -> AdaptiveColor {
     match n {
-        1 => rgb(0x2581fa),
-        2 => rgb(0x15ae79),
-        3 => rgb(0xffa800),
-        _ => rgb(0xf33743),
+        1 => theme().ring,
+        2 => crate::theme::success(),
+        3 => crate::theme::warning(),
+        _ => theme().destructive,
     }
-    .into()
 }
 fn canvas(
     snapshot: &UiInspectorSnapshot,
@@ -138,7 +137,7 @@ fn canvas(
                 .top(relative(rect.top as f32 / h as f32))
                 .w(relative(rect.width() as f32 / w as f32))
                 .h(relative(rect.height() as f32 / h as f32))
-                .bg(level_color(region.layers).opacity(0.38))
+                .bg(move || color(level_color(region.layers)).opacity(0.38))
                 .pointer_events(PointerEvents::None),
         );
     }
@@ -154,8 +153,12 @@ fn canvas(
 }
 
 fn selected_issue(report: &AppQualityReport, i: usize) -> View {
-    let issue = &report.violations[i];
-    let snapshot = &report.pages[issue.page];
+    let Some(issue) = report.violations.get(i) else {
+        return view();
+    };
+    let Some(snapshot) = report.pages.get(issue.page) else {
+        return view();
+    };
     let mut detail = column()
         .child(
             row()
@@ -184,12 +187,32 @@ fn selected_issue(report: &AppQualityReport, i: usize) -> View {
                         Lucide::ChevronRight,
                         tr("quality.next"),
                         || false,
-                        move || state().update(|s| s.violation = Some(i + 1)),
+                        move || {
+                            state().update(|s| {
+                                if s.reports
+                                    .get(s.selected)
+                                    .is_some_and(|r| i + 1 < r.violations.len())
+                                {
+                                    s.violation = Some(i + 1);
+                                }
+                            })
+                        },
                     )
                     .disabled({
                         let last = i + 1 == report.violations.len();
                         move || last
                     }),
+                )
+                .child(
+                    icon_button(
+                        Lucide::X,
+                        tr("tab_menu.close"),
+                        || false,
+                        || {
+                            state().update(|s| s.violation = None);
+                        },
+                    )
+                    .test_id("quality-close-finding"),
                 ),
         )
         .child(canvas(snapshot, issue.rect, vec![]));
@@ -197,8 +220,12 @@ fn selected_issue(report: &AppQualityReport, i: usize) -> View {
         let Some(report) = state().with_untracked(|s| s.reports.get(s.selected).cloned()) else {
             return;
         };
-        let issue = &report.violations[i];
-        inspector::inspect_quality_node(&report.pages[issue.page], issue.node);
+        if let Some(issue) = report.violations.get(i)
+            && let Some(page) = report.pages.get(issue.page)
+            && issue.node < page.nodes.len()
+        {
+            inspector::inspect_quality_node(page, issue.node);
+        }
     }));
     if let Some(src) = issue.source.clone() {
         actions = actions.child(secondary_button(tr("quality.source"), move || locate(&src)));
@@ -279,7 +306,8 @@ pub(super) fn report() -> impl IntoElement {
                     .px_1()
                     .gap_2()
                     .items_center()
-                    .hover(|s| s.bg(|| theme().accent))
+                    .disabled(move || !enabled)
+                    .hover(move |s| if enabled { s.bg(|| theme().accent) } else { s })
                     .on_press(move || {
                         if let Some(src) = &source {
                             locate(src)
@@ -293,7 +321,13 @@ pub(super) fn report() -> impl IntoElement {
                             .min_w(px(0.))
                             .truncate()
                             .text_size(px(12.))
-                            .text_color(|| theme().foreground),
+                            .text_color(move || {
+                                if enabled {
+                                    theme().foreground
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            }),
                     )
                     .child(text(value).text_size(px(12.)))
                     .child(outcome(check.outcome))
@@ -314,6 +348,19 @@ pub(super) fn report() -> impl IntoElement {
     })
 }
 
+// Steps are one-based prefix lengths. Zero is reserved for an empty frame.
+// Clamp against live state as multiple presses may precede the next render.
+fn bounded_step(target: usize, total: usize) -> usize {
+    target.max(1).min(total)
+}
+
+fn select_step(target: impl FnOnce(usize) -> usize) {
+    state().update(|s| {
+        let total = s.frame.as_ref().map_or(0, |frame| frame.steps.len());
+        s.step = bounded_step(target(s.step), total);
+    })
+}
+
 pub(super) fn graphics() -> impl IntoElement {
     column()
         .child(heading("quality.graphics"))
@@ -329,8 +376,11 @@ pub(super) fn graphics() -> impl IntoElement {
             else {
                 return hint("quality.graphics_hint").into_element();
             };
-            let step = &frame.steps[count - 1];
             let total = frame.steps.len();
+            let count = bounded_step(count, total);
+            let Some(step) = frame.steps.get(count.saturating_sub(1)) else {
+                return hint("quality.graphics_hint").into_element();
+            };
             let regions = if heat {
                 app_services().profiler.overdraw(&frame, count)
             } else {
@@ -354,14 +404,7 @@ pub(super) fn graphics() -> impl IntoElement {
                         format!("{n}×")
                     })
                     .text_size(px(12.))
-                    // Keep the screenshot overlay fixed and adapt the legend
-                    // to the IDE surface so all four levels stay legible.
-                    .text_color(move || match n {
-                        1 => theme().ring,
-                        2 => crate::theme::success(),
-                        3 => crate::theme::warning(),
-                        _ => theme().destructive,
-                    }),
+                    .text_color(move || level_color(n)),
                 );
             }
             body = body
@@ -394,7 +437,8 @@ pub(super) fn graphics() -> impl IntoElement {
                             }
                         })
                         .hover(|s| s.bg(|| theme().muted))
-                        .on_press(move || state().update(|s| s.step = i + 1))
+                        .selected(move || count == i + 1)
+                        .on_press(move || select_step(|_| i + 1))
                         .child(
                             text(item.name.clone())
                                 .flex_1()
@@ -413,7 +457,7 @@ pub(super) fn graphics() -> impl IntoElement {
                             Lucide::ChevronLeft,
                             tr("quality.previous"),
                             || false,
-                            || state().update(|s| s.step -= 1),
+                            || select_step(|n| n.saturating_sub(1)),
                         )
                         .disabled(move || count <= 1),
                     )
@@ -423,7 +467,7 @@ pub(super) fn graphics() -> impl IntoElement {
                             Lucide::ChevronRight,
                             tr("quality.next"),
                             || false,
-                            || state().update(|s| s.step += 1),
+                            || select_step(|n| n.saturating_add(1)),
                         )
                         .disabled(move || count >= total),
                     ),
@@ -441,4 +485,12 @@ pub(super) fn graphics() -> impl IntoElement {
             .child(scroll().w_full().h(px(170.)).child(list))
             .into_element()
         }))
+}
+
+#[test]
+fn step_limits_include_empty_capture_and_repeated_presses() {
+    assert_eq!(bounded_step(1, 0), 0);
+    assert_eq!(bounded_step(0, 3), 1);
+    assert_eq!(bounded_step(usize::MAX, 3), 3);
+    assert_eq!(bounded_step(2, 3), 2);
 }

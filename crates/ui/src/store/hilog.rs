@@ -264,19 +264,34 @@ pub(crate) fn compile() {
         })
     });
 }
-pub(crate) fn message() -> String {
+pub(crate) fn error_message() -> Option<String> {
     filters().with(|f| {
         if let Some(Err(_)) = &f.pattern {
-            return nsh_core::t!("device_tools.regex_error");
+            Some(nsh_core::t!("device_tools.regex_error"))
+        } else {
+            f.error.clone()
         }
-        if let Some(e) = &f.error {
-            return e.clone();
-        }
-        if f.current && f.pids.is_empty() {
-            return nsh_core::t!("device_tools.waiting_pid");
-        }
-        String::new()
     })
+}
+
+pub(crate) fn empty_hint() -> &'static str {
+    if state().with(|s| !s.hilog_entries.is_empty()) {
+        return "panels.hilog_no_matches";
+    }
+    if hilog_device().is_none() {
+        return "panels.hilog_waiting";
+    }
+    if !hilog_running() {
+        return "panels.hilog_stopped";
+    }
+    if filters().with(|f| f.current && f.pids.is_empty()) {
+        return "device_tools.waiting_pid";
+    }
+    if !hilog_filter().is_empty() || filters().with(|f| !f.domain.is_empty() || !f.tag.is_empty()) {
+        "panels.hilog_no_matches"
+    } else {
+        "panels.hilog_listening"
+    }
 }
 
 fn matches_field(input: &str, value: &str) -> bool {

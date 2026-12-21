@@ -1,4 +1,4 @@
-use super::{ensure_owner, ux::valid};
+use super::{check_cancel, ensure_owner, ux::valid};
 use open_deveco_core::{
     CoreError, CoreResult, DeviceService, GraphicsFrameCapture, GraphicsStep, OverdrawRegion,
     UiRect,
@@ -108,15 +108,24 @@ pub(crate) fn capture(
     device: &dyn DeviceService,
     id: &str,
     bundle: &str,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> CoreResult<GraphicsFrameCapture> {
+    // A device call can block. Don't start the next one after Cancel.
+    check_cancel(cancel)?;
     ensure_owner(device, id, bundle)?;
+    check_cancel(cancel)?;
     let pid = device.resolve_pid(id, bundle)?;
-    let mut steps = device
-        .render_tree(id)
+    check_cancel(cancel)?;
+    let tree = device.render_tree(id);
+    check_cancel(cancel)?;
+    let mut steps = tree
         .map(|s| render_steps(&s, bundle, pid))
         .unwrap_or_default();
+    check_cancel(cancel)?;
     let snapshot = super::scoped_page(device.capture_ui_inspector(id)?, bundle)?;
+    check_cancel(cancel)?;
     ensure_owner(device, id, bundle)?;
+    check_cancel(cancel)?;
     let layout_only = steps.is_empty();
     if layout_only {
         steps = snapshot

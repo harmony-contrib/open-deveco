@@ -1140,6 +1140,9 @@ profiles:
   regex: "正则表达式"
 
 panels:
+  hilog_listening: "正在等待日志…"
+  hilog_no_matches: "没有符合当前筛选条件的日志。"
+  hilog_stopped: "HiLog 采集已停止。"
   device_name: "设备名称"
   device_status: "状态"
   preview_title: "ArkUI Previewer"
@@ -2936,6 +2939,7 @@ inspector:
   tree: "组件树"
 
 quality:
+  cancelling: "正在取消采集…"
   title: "AppAnalyzer"
   graphics: "图形分析器"
   description: "在本地体检已安装的应用。截图仅保留在当前会话，导出报告不包含截图。"
@@ -3463,6 +3467,7 @@ energy_view:
   scope: "CPU 和定位为应用估算值。亮屏、Wi-Fi、GPU 和电池数据为设备级数据。横线表示数据不可用。"
 
 net_capture:
+  url: "网址"
   inspector: "Inspector"
   hilog: "HiLog"
   authorize: "请选择正在运行的调试应用或输入包名。录制需获得设备调试权限。"
@@ -3480,6 +3485,10 @@ net_capture:
   download: "接收响应"
 
 profile_view:
+  clear_confirm: "清除所有堆快照？"
+  network_help: "查看 HTTP 请求各阶段的耗时，定位网络瓶颈。"
+  next_page: "下一页"
+  previous_page: "上一页"
   import: "导入"
   open: "打开文件"
   create: "创建会话"

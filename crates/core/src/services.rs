@@ -2075,6 +2075,7 @@ pub trait ProfilerService: Send + Sync {
         &self,
         _device: &str,
         _bundle: &str,
+        _cancel: &std::sync::atomic::AtomicBool,
     ) -> CoreResult<crate::GraphicsFrameCapture> {
         Err(crate::CoreError::NotImplemented("Graphics Profiler"))
     }

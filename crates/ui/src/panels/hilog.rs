@@ -52,7 +52,11 @@ fn device_picker(narrow: Signal<bool>) -> impl IntoElement {
                     .collect::<Vec<_>>()
             })
             .into_element(),
-            menu_divider().into_element(),
+            when(
+                move || devices.with(|d| d.iter().any(|d| d.state == DeviceState::Online)),
+                menu_divider,
+            )
+            .into_element(),
             icon_menu_action(
                 Some(Lucide::RefreshCw),
                 tr("panels.refresh_devices"),
@@ -326,20 +330,16 @@ pub fn hilog_panel() -> impl IntoElement {
                         .placeholder(tr_string("device_tools.tag"))
                         .value(|| filters().with(|f| f.tag.clone()))
                         .on_change(|v: &str| filters().update(|f| f.tag = v.to_string())),
-                )
-                .child(
-                    text(hilog::message)
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(|| theme().muted_foreground),
                 ),
         )
         .child(when(
-            move || entries.with(Vec::is_empty),
+            || hilog::error_message().is_some(),
+            || super::error_banner(|| hilog::error_message().unwrap_or_default().into()),
+        ))
+        .child(when(
+            move || entries.with(Vec::is_empty) && hilog::error_message().is_none(),
             || {
-                text(tr("panels.hilog_waiting"))
+                text(|| tr(hilog::empty_hint())())
                     .px_2()
                     .py_1()
                     .text_size(px(12.5))

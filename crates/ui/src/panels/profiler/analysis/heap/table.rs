@@ -329,7 +329,21 @@ fn line(row: Row, h: &Heap, s: &Options) -> impl IntoElement {
                 (s.mode == Mode::Graph && s.query.trim().is_empty() && !node.children.is_empty())
                     .then_some((i, !s.expanded.contains(&i)));
             let cells = if compare {
-                Vec::new()
+                // Only classes have cross-snapshot deltas. Expanded rows
+                // describe a single instance in the current snapshot.
+                vec![
+                    cell(Column::Count, "1".into(), String::new()),
+                    cell(
+                        Column::Shallow,
+                        format!("{} B", node.shallow_bytes),
+                        String::new(),
+                    ),
+                    cell(
+                        Column::Retained,
+                        format!("{} B", node.retained_bytes),
+                        String::new(),
+                    ),
+                ]
             } else {
                 stats(
                     h,
@@ -378,7 +392,9 @@ fn line(row: Row, h: &Heap, s: &Options) -> impl IntoElement {
         .bg(move || item_background(selected(), false))
         .hover(move |st| st.bg(move || item_background(selected(), true)))
         .on_press(move || {
-            select(object);
+            if object.is_some() {
+                select(object);
+            }
             if let Some((i, _)) = expand {
                 options().update(|s| {
                     if !s.expanded.remove(&i) {

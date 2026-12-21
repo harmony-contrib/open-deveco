@@ -2,6 +2,8 @@
 use super::*;
 use open_deveco_core::{NetworkPhase, NetworkPhaseKind as Kind};
 
+pub(super) const WIDTH: f32 = 112.;
+
 fn label(kind: Kind) -> &'static str {
     match kind {
         Kind::Queue => "net_capture.queue",
@@ -51,7 +53,7 @@ fn track() -> View {
 }
 
 pub(super) fn summary(item: &Entry, first: u64, total: u64) -> View {
-    let mut bar = track().w(px(108.));
+    let mut bar = track().w(px(WIDTH)).flex_shrink_0();
     let offset = item.start_ms.saturating_sub(first);
     if item.phases.is_empty() || failed(item) {
         let bad = failed(item);
