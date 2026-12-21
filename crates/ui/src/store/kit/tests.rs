@@ -451,20 +451,19 @@ fn locking_any_target_blocks_kit_preview_insert_and_apply() -> Result<(), String
     // Locking the main .ets file disables Insert and blocks apply.
     ui.press("Toggle main lock")?;
     ui.wait_for("File is read-only (locked): Index.ets")?;
+    ui.wait_for("This template cannot be inserted here")?;
     assert!(!ui.screen().enabled("id:kit-insert")?);
     ui.press("Direct apply")?;
     ui.wait_for("Notice File is read-only (locked): Index.ets")?;
     ui.wait_for("Buffers abc abc abc / 0 dirty")?;
     ui.press("Toggle main lock")?;
-    ui.wait_for_gone(
-        "File is read-only (locked): Index.ets",
-        std::time::Duration::from_secs(1),
-    )?;
+    ui.wait_for("Review all edits before inserting. Undo reverts the whole group.")?;
     assert!(ui.screen().enabled("id:kit-insert")?);
 
     // Locking a resource file after preview disables Insert and blocks the whole batch.
     ui.press("Toggle resource lock")?;
     ui.wait_for("File is read-only (locked): string.json")?;
+    ui.wait_for("This template cannot be inserted here")?;
     assert!(!ui.screen().enabled("id:kit-insert")?);
     ui.press("Direct apply")?;
     ui.wait_for("Notice File is read-only (locked): string.json")?;
@@ -472,10 +471,7 @@ fn locking_any_target_blocks_kit_preview_insert_and_apply() -> Result<(), String
 
     // Unlocking restores Insert and commits all three buffers together.
     ui.press("Toggle resource lock")?;
-    ui.wait_for_gone(
-        "File is read-only (locked): string.json",
-        std::time::Duration::from_secs(1),
-    )?;
+    ui.wait_for("Review all edits before inserting. Undo reverts the whole group.")?;
     assert!(ui.screen().enabled("id:kit-insert")?);
     ui.press("id:kit-insert")?;
     ui.wait_for("Buffers Xabc Xabc Xabc / 3 dirty")
