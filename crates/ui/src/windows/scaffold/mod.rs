@@ -123,7 +123,12 @@ impl Kind {
         if is_open() {
             return;
         }
-        match scaffold::context(tree_dir) {
+        let context = if self == Kind::Module {
+            scaffold::module_context(tree_dir)
+        } else {
+            scaffold::context(tree_dir)
+        };
+        match context {
             Ok((project, dir, active)) => draft().set(Draft::start(
                 self,
                 project,
