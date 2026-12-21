@@ -713,9 +713,14 @@ fn status_notice_banner() -> impl IntoElement {
 }
 
 fn ohpm_online_column() -> impl IntoElement {
-    // A completed page owns its viewport. Reusing a bottom-anchored scroll
-    // across differently sized result sets can hide the first row on Back.
+    // Resolve the first row against the new layout. The page controls stay
+    // outside the scroll view so focused buttons cannot pull the list back.
+    let first = element_ref();
     let displayed = computed(store::ohpm_displayed_page);
+    effect(move || {
+        displayed.with(|_| ());
+        nsh_core::element::after_render(move || first.reveal(Default::default()));
+    });
     let mut quick_tags = view()
         .w_full()
         .min_w(px(0.0))
@@ -831,9 +836,9 @@ fn ohpm_online_column() -> impl IntoElement {
                 .child(quick_tags)
                 .child(custom_host_section()),
         )
-        .child(dynamic(move || {
-            displayed.with(|_| ());
+        .child(
             scroll()
+                .test_id("ohpm.results")
                 .flex_1()
                 .w_full()
                 .min_w(px(0.0))
@@ -842,9 +847,17 @@ fn ohpm_online_column() -> impl IntoElement {
                     view()
                         .w_full()
                         .min_w(px(0.0))
-                        .p_3()
+                        .px_3()
+                        .pb_3()
                         .flex_col()
                         .gap_2()
+                        .child(
+                            view()
+                                .element_ref(&first)
+                                .test_id("ohpm.page-start")
+                                .w_full()
+                                .h(px(4.)),
+                        )
                         .child(when(
                             move || store::ohpm_results().is_empty() && store::ohpm_busy(),
                             || {
@@ -873,14 +886,22 @@ fn ohpm_online_column() -> impl IntoElement {
                             store::ohpm_results,
                             |p| format!("{}@{}#{}", p.name, p.latest_version, p.popularity),
                             |item, _| ohpm_package_card(item.get_untracked()),
-                        ))
-                        .child(when(
-                            move || !store::ohpm_results().is_empty(),
-                            ohpm_pagination_bar,
                         )),
-                )
-                .into_element()
-        }))
+                ),
+        )
+        .child(when(
+            || !store::ohpm_results().is_empty(),
+            || {
+                view()
+                    .flex_shrink_0()
+                    .w_full()
+                    .px_3()
+                    .pb_2()
+                    .border_t_1()
+                    .border_color(|| theme().border)
+                    .child(ohpm_pagination_bar())
+            },
+        ))
 }
 
 fn custom_host_section() -> impl IntoElement {
@@ -1932,6 +1953,40 @@ mod tests {
         assert!(!app.screen().enabled("id:ohpm.next")?);
         app.wait_for("25 · 2/3")?;
         app.wait_for(online)?;
+        Ok(())
+    }
+
+    #[component]
+    fn PagedResults() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        store::seed_ohpm_results(1);
+        view()
+            .size_full()
+            .flex_col()
+            .child(primary_button("Second", || store::seed_ohpm_results(2)))
+            .child(primary_button("First", || store::seed_ohpm_results(1)))
+            .child(ohpm_online_column())
+    }
+
+    #[test]
+    fn flipping_between_unequal_pages_returns_to_the_first_row() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(620.), Points(620.)),
+            ..EngineConfig::new(nsh_testing::windowed_root::<PagedResults>())
+        })
+        .unwrap();
+        let list = "id:ohpm.results";
+        let marker = "id:ohpm.page-start";
+        app.wait_for(marker)?;
+        for (page, summary) in [("Second", "19 · 2/2"), ("First", "19 · 1/2")] {
+            let top = app.screen().layout(list)?.unwrap().bounds.top();
+            app.scroll(list, px(5000.))?;
+            assert!(app.screen().layout(marker)?.unwrap().bounds.top() < top);
+            app.press(page)?;
+            app.wait_for(summary)?;
+            assert_eq!(app.screen().layout(marker)?.unwrap().bounds.top(), top);
+        }
         Ok(())
     }
 

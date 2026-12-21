@@ -572,6 +572,18 @@ pub(crate) fn seed_ohpm_window(busy: bool) {
 }
 
 #[cfg(test)]
+pub(crate) fn seed_ohpm_results(page: u32) {
+    state().update(|s| {
+        s.ohpm_page = page;
+        s.ohpm_pages = 2;
+        s.ohpm_total = 19;
+        s.ohpm_results = (1..=if page == 1 { 10 } else { 9 })
+            .map(|i| tests::package(&format!("sample-{page}-{i}")))
+            .collect();
+    });
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::controls::primary_button;
