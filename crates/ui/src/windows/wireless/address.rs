@@ -40,6 +40,15 @@ impl Picker {
         self.shown.set(false);
         self.index.set(None);
     }
+    fn escape(self) {
+        // Empty history is a hint, not a second dialog.
+        if self.shown.get_untracked() && !self.matches.with_untracked(Vec::is_empty) {
+            self.dismiss();
+            self.input.focus();
+        } else {
+            super::close();
+        }
+    }
     fn choose(self, address: String) {
         state().update(|s| {
             s.address = address;
@@ -178,17 +187,36 @@ pub(super) fn field() -> impl IntoElement {
             })
         }),
     };
-    group.on_focus_out(move || picker.dismiss());
-    crate::modals::dismiss_on_escape(move || {
-        // A list of selectable addresses owns the first Escape. The empty
-        // history bubble is only a hint, so Escape still closes the dialog.
-        if picker.shown.get_untracked() && !picker.matches.with_untracked(Vec::is_empty) {
-            picker.dismiss();
-            picker.input.focus();
-        } else {
-            super::close();
+    let focused = signal(false);
+    // The field and its suggestions share a focus group. Returning from a
+    // suggestion must not reopen the list we just dismissed.
+    group.on_focus_in(move || {
+        focused.set(true);
+        if state().with_untracked(|s| !s.busy && s.address.is_empty()) {
+            picker.shown.set(true);
         }
     });
+    group.on_focus_out(move || {
+        focused.set(false);
+        picker.dismiss();
+    });
+    effect(move || {
+        if focused.get() && !state().with(|s| s.busy) {
+            for (key, down) in [("up", false), ("down", true)] {
+                nsh_core::element::on_key_with(
+                    key,
+                    nsh_core::element::KeyOptions {
+                        when: nsh_core::keymap::When::Always,
+                        for_focus: true,
+                        repeat: true,
+                        ..Default::default()
+                    },
+                    move |_| picker.step(down),
+                );
+            }
+        }
+    });
+    crate::modals::dismiss_on_escape(move || picker.escape());
     let error = computed(validation_error);
     view()
         .element_ref(&group)
@@ -228,11 +256,6 @@ pub(super) fn field() -> impl IntoElement {
                                 .shown
                                 .set(!picker.matches.with_untracked(Vec::is_empty));
                         })
-                        .on_key_press(move |key: &str| match key {
-                            "ArrowUp" => picker.step(false),
-                            "ArrowDown" => picker.step(true),
-                            _ => {}
-                        })
                         .on_submit(move |_: &str| picker.submit()),
                 )
                 .child(
@@ -259,7 +282,7 @@ pub(super) fn field() -> impl IntoElement {
                     })
                     .margin(px(5.))
                     .on_press_outside(move |_: &Point<Points>| picker.dismiss())
-                    .on_cancel(move || picker.dismiss())
+                    .on_cancel(move || picker.escape())
                     .child(picker.suggestions(width))
             },
         ))

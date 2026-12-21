@@ -111,7 +111,6 @@ fn connecting_only_remembers_successful_targets_and_can_reconnect() -> Result<()
     app.wait_for("id:wireless.empty")?;
     assert!(!app.screen().matches("id:wireless.history")?);
     app.type_text("id:wireless.address", "")?;
-    app.press_key("down")?;
     app.wait_for("No history records")?;
     app.press_key("escape")?;
     app.wait_for_gone("id:wireless.address", std::time::Duration::from_secs(1))?;
