@@ -2332,7 +2332,8 @@ mod tests {
             app.right_click(&row)?;
             app.press("在项目中查找…")?;
             app.wait_for("id:search.query")?;
-            app.wait_for("/samples/Atlas/entry/src")?;
+            let directory = std::path::Path::new("/samples/Atlas").join("entry/src");
+            app.wait_for(&directory.to_string_lossy())?;
             app.press("id:search.clear_directory")?;
             app.wait_for_gone("id:search.directory", Duration::from_secs(1))?;
         }
