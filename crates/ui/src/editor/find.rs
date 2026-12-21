@@ -3,7 +3,7 @@ use crate::{
     controls::{icon_button, secondary_button, text_field},
     i18n::{tr, tr_string},
     icons::Lucide,
-    plugins::{self, EditorTarget},
+    plugins::EditorTarget,
     store,
 };
 use nsh_base::{
@@ -26,9 +26,7 @@ fn state() -> Signal<Find> {
 
 pub(crate) fn open(replace: bool) {
     let target = super::editing::target();
-    if target == EditorTarget::Primary
-        && (!plugins::source_open() || store::active_file_index().is_none())
-    {
+    if !target.visible() {
         return;
     }
     let Some((_, api)) = target.api() else { return };
@@ -47,11 +45,10 @@ pub(crate) fn open(replace: bool) {
 pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
     let focused = signal(false);
     let scripts = computed(store::source::available);
+    let active = computed(move || EditorTarget::active() == target && target.visible());
+    let searching = computed(move || state().with(|s| s.target == Some(target)));
     effect(move || {
-        if !focused.get()
-            || crate::projects::local::<EditorTarget>().get() != target
-            || crate::workbench::recording()
-        {
+        if !focused.get() || !active.get() || crate::workbench::recording() {
             return;
         }
         let options = nsh_core::element::KeyOptions {
@@ -59,6 +56,13 @@ pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
             over_focused: nsh_core::keymap::OverFocused::Always,
             ..Default::default()
         };
+        if searching.get() {
+            nsh_core::element::on_key_with("escape", options, |_| {
+                if !crate::modals::is_open() {
+                    close();
+                }
+            });
+        }
         let bindings = crate::workbench::bindings();
         for key in crate::workbench::released_editor_keys(&bindings) {
             nsh_core::element::on_key_with(key, options, |_| {});
@@ -111,7 +115,11 @@ pub(super) fn result(target: EditorTarget, r: &EditorSearchResult) {
     }
 }
 fn act(task: impl FnOnce(&EditorApi)) {
-    if let Some((_, api)) = state().with_untracked(|s| s.target).and_then(|t| t.api()) {
+    if let Some(target) = state().with_untracked(|s| s.target)
+        && target.visible()
+        && let Some((_, api)) = target.api()
+    {
+        target.focused();
         task(&api)
     }
 }
@@ -124,7 +132,7 @@ fn previous() {
 fn replace(all: bool) {
     if state()
         .with_untracked(|s| s.target)
-        .is_some_and(|target| crate::store::format::locked(target == EditorTarget::Split))
+        .is_none_or(EditorTarget::locked)
     {
         return;
     }
@@ -142,10 +150,18 @@ fn replace(all: bool) {
         }
     });
 }
-fn close() {
-    let target = state().with_untracked(|s| s.target);
+fn clear() {
     state().update(|s| s.target = None);
     crate::projects::local::<EditorSearchResult>().set(Default::default());
+}
+pub(super) fn clear_split() {
+    if state().with_untracked(|s| s.target == Some(EditorTarget::Split)) {
+        clear();
+    }
+}
+fn close() {
+    let target = state().with_untracked(|s| s.target);
+    clear();
     if let Some(t) = target {
         t.focus_source();
     }
@@ -156,6 +172,7 @@ fn row() -> View {
         .min_w(px(0.))
         .items_center()
         .flex_row()
+        .flex_wrap()
         .gap_1()
 }
 
@@ -198,7 +215,10 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
             crate::controls::viewport::reveal_field(field);
             let section = element_ref();
             let editing = signal(false);
-            section.on_focus_in(move || editing.set(true));
+            section.on_focus_in(move || {
+                target.focused();
+                editing.set(true);
+            });
             section.on_focus_out(move || editing.set(false));
             let focus = computed(|| state().with(|s| s.focus));
             effect(move || {
@@ -215,7 +235,7 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
             });
             let empty = || crate::projects::local::<EditorSearchResult>().with(|s| s.count == 0);
             let show = || state().with(|s| s.replace);
-            let locked = move || crate::store::format::locked(target == EditorTarget::Split);
+            let locked = move || target.locked();
             view()
                 .element_ref(&section)
                 .flex_col()
@@ -248,7 +268,7 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                                 .max_w(px(380.))
                                 .element_ref(&field)
                                 .auto_focus(true)
-                                .min_w(px(0.))
+                                .min_w(px(116.))
                                 .flex_1()
                                 .placeholder(tr_string("lookup.find"))
                                 .value(|| state().with(|s| s.search.query.to_string()))
@@ -300,7 +320,7 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                                 .disabled(empty)
                                 .test_id("find.next"),
                         )
-                        .child(view().flex_1().max_w(relative(0.35)))
+                        .child(view().flex_1().min_w(px(0.)))
                         .child(
                             icon_button(Lucide::X, tr("modals.close"), || false, close)
                                 .test_id("find.close"),
@@ -316,7 +336,7 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                                 .test_id("find.value")
                                 .element_ref(&value)
                                 .max_w(px(380.))
-                                .min_w(px(0.))
+                                .min_w(px(116.))
                                 .flex_1()
                                 .placeholder(tr_string("lookup.replace"))
                                 .value(|| state().with(|s| s.value.clone()))
@@ -364,7 +384,65 @@ mod tests {
             .size_full()
             .flex_col()
             .child(text(|| format!("Buffer {}", store::active_content())))
+            .child(text(|| {
+                format!(
+                    "Panes {} | {} {:?}",
+                    store::pane_content(false),
+                    store::pane_content(true),
+                    EditorTarget::active()
+                )
+            }))
+            .child(
+                view()
+                    .flex_row()
+                    .child(secondary_button("Split files", || {
+                        store::format::toggle_lock();
+                        store::split_tab(1, store::SplitDirection::Right);
+                    }))
+                    .child(secondary_button("Lock", store::format::toggle_lock))
+                    .child(secondary_button("Unsplit", store::close_split)),
+            )
             .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn split_search_uses_its_own_lock_and_survives_focus_changes() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.environment.os = nsh_core::platform::Os::Linux;
+        config.viewport = nsh_engine::Size::new(px(684.), px(640.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:workspace-editor")?;
+        app.press("Split files")?;
+        app.wait_for("Panes fox fox fox | abc Split")?;
+        app.press_key("ctrl+r")?;
+        app.wait_for("id:find.query")?;
+        app.type_text("id:find.query", "abc")?;
+        app.type_text("id:find.value", "right")?;
+        app.wait_for("0 / 1")?;
+        for selector in ["id:find.all", "id:find.close"] {
+            let bounds = app.screen().layout(selector)?.unwrap().bounds;
+            assert!(bounds.right() <= px(684.) && bounds.size.width > px(0.));
+        }
+        assert!(app.screen().enabled("id:find.all")?);
+        app.press("Lock")?;
+        assert!(!app.screen().enabled("id:find.all")?);
+        app.press("Lock")?;
+        app.press("id:editor-tab-0")?;
+        app.wait_for("Panes fox fox fox | abc Primary")?;
+        app.press("id:find.all")?;
+        app.wait_for("Panes fox fox fox | right Split")?;
+        app.press("id:split-editor-tab-1")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:find.query", std::time::Duration::from_secs(1))?;
+        app.press_key("ctrl+f")?;
+        app.wait_for("id:find.query")?;
+        app.press("Unsplit")?;
+        app.wait_for("Panes fox fox fox |  Primary")?;
+        app.wait_for_gone("id:find.query", std::time::Duration::from_secs(1))?;
+        app.press_key("ctrl+f")?;
+        app.wait_for("id:find.query")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:find.query", std::time::Duration::from_secs(1))
     }
 
     #[test]

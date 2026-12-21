@@ -76,7 +76,7 @@ pub(crate) struct Chat {
     pub tool_result: String,
     pub inline: bool,
     pending: Option<std::rc::Rc<Pending>>,
-    suggestion: Option<Arc<AtomicBool>>,
+    suggestion: Option<(EditorTarget, Arc<AtomicBool>)>,
 }
 
 pub(crate) fn chat() -> Signal<Chat> {
@@ -85,7 +85,7 @@ pub(crate) fn chat() -> Signal<Chat> {
 pub(crate) fn reset() {
     edit::reset();
     chat().update(|c| {
-        if let Some(cancel) = c.suggestion.take() {
+        if let Some((_, cancel)) = c.suggestion.take() {
             cancel.store(true, Ordering::Release)
         }
         *c = Chat::default();
@@ -240,17 +240,14 @@ pub(crate) fn send() {
     if req.prompt.is_empty() {
         return;
     }
-    let snapshot = Snapshot::capture(diagnostic.is_some());
+    let snapshot = Snapshot::capture();
     if context != Context::None {
         let Some(s) = &snapshot else {
             error(nsh_core::t!("ai.no_source"));
             return;
         };
         if let Some(d) = diagnostic.as_ref() {
-            if active_file_index()
-                .and_then(plugin_file)
-                .is_none_or(|f| f.full_path != d.file)
-            {
+            if s.path != d.file {
                 error(nsh_core::t!("ai.stale"));
                 return;
             }
@@ -368,18 +365,16 @@ pub(crate) fn dismiss_inline() {
     if !chat().with_untracked(|s| s.inline) {
         return;
     }
-    if let Some((_, api)) = EditorTarget::Primary.api() {
-        api.hide_inline_completion();
-    }
-    chat().with_untracked(|s| {
-        if let Some(cancel) = &s.suggestion {
-            cancel.store(true, Ordering::Release)
+    if let Some((target, cancel)) = chat().with_untracked(|s| s.suggestion.clone()) {
+        cancel.store(true, Ordering::Release);
+        if let Some((_, api)) = target.api() {
+            api.hide_inline_completion();
         }
-    });
+    }
 }
 
-pub(crate) fn inline(req: &EditorInlineCompletionRequest) {
-    if !chat().with_untracked(|s| s.inline) {
+pub(crate) fn inline(target: EditorTarget, req: &EditorInlineCompletionRequest) {
+    if target != EditorTarget::active() || target.locked() || !chat().with_untracked(|s| s.inline) {
         return;
     }
     let Some(service) = app_services().ai else {
@@ -388,11 +383,10 @@ pub(crate) fn inline(req: &EditorInlineCompletionRequest) {
     let Ok(service) = service.provider() else {
         return;
     };
-    let target = EditorTarget::Primary;
     let Some((revision, api)) = target.api() else {
         return;
     };
-    let Some(file) = active_file_index().and_then(plugin_file) else {
+    let Some(file) = target.index().and_then(plugin_file) else {
         return;
     };
     if !matches!(file.language, LanguageId::ArkTs | LanguageId::TypeScript)
@@ -401,6 +395,9 @@ pub(crate) fn inline(req: &EditorInlineCompletionRequest) {
         return;
     }
     let source = api.value();
+    if source != super::format::display(file.content.unwrap_or_default()).as_str() {
+        return;
+    }
     let Some(offset) = byte_at(&source, req.position) else {
         return;
     };
@@ -417,8 +414,13 @@ pub(crate) fn inline(req: &EditorInlineCompletionRequest) {
     };
     let cancel = Arc::new(AtomicBool::new(false));
     chat().update(|s| {
-        if let Some(old) = s.suggestion.replace(cancel.clone()) {
-            old.store(true, Ordering::Release)
+        if let Some((previous, old)) = s.suggestion.replace((target, cancel.clone())) {
+            old.store(true, Ordering::Release);
+            if previous != target
+                && let Some((_, api)) = previous.api()
+            {
+                api.hide_inline_completion();
+            }
         }
     });
     let id = req.id;
@@ -434,7 +436,11 @@ pub(crate) fn inline(req: &EditorInlineCompletionRequest) {
         if cancel.load(Ordering::Acquire) {
             return;
         }
-        if let Some((current, api)) = target.api()
+        if target == EditorTarget::active()
+            && target.visible()
+            && !target.locked()
+            && target.index().and_then(tab_file_path).as_ref() == Some(&file.full_path)
+            && let Some((current, api)) = target.api()
             && current == revision
             && chat().with_untracked(|c| c.inline)
         {

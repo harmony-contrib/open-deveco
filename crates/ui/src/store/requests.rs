@@ -34,6 +34,8 @@ pub(super) enum Query {
     CodeLinter,
     FixDocument,
     Format,
+    // Supersede a pending save only with another save of that same tab.
+    Save(usize),
     Completion,
     Hover,
     Definition,
@@ -161,6 +163,18 @@ impl Query {
     }
 }
 
+// A synchronous write or closing the last copy of this tab also supersedes
+// its background formatter. Other open documents keep their own saves.
+pub(super) fn cancel_save(index: usize) {
+    if let Some(queues) = crate::projects::try_local::<Queues>() {
+        queues.with_untracked(|queues| {
+            if let Some(lane) = queues.borrow_mut().get_mut(&Query::Save(index)) {
+                lane.reset();
+            }
+        });
+    }
+}
+
 pub(super) fn cancel_all() {
     super::tasks::clear_queries();
     crate::projects::local::<Queues>().with_untracked(|queues| {
@@ -181,4 +195,42 @@ pub(crate) fn request_annotations<T: Send + 'static>(
 
 pub(crate) fn cancel_annotations() {
     Query::Annotations.cancel();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store;
+    use nsh_core::prelude::*;
+
+    #[component]
+    fn PendingSaves() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let first = Query::Save(0).lane(|lane| lane.ticket.clone());
+        let second = Query::Save(1).lane(|lane| lane.ticket.clone());
+        // The first save is superseded by a direct write before its
+        // formatter answers. Only closing the second file retires its save.
+        store::save_active_file();
+        assert!(first.cancelled());
+        assert!(!second.cancelled());
+        store::split_tab(1, store::SplitDirection::Right);
+        store::close_tab(1);
+        assert!(!second.cancelled());
+        store::focus_group(true);
+        store::close_tab(1);
+        assert!(second.cancelled());
+        text("Saves retired")
+    }
+
+    #[test]
+    fn a_direct_write_or_closing_the_last_view_supersedes_only_its_own_save() -> Result<(), String>
+    {
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PendingSaves>());
+        nsh_testing::Headless::start(config)
+            .unwrap()
+            .wait_for("Saves retired")
+    }
 }

@@ -15,7 +15,7 @@ use std::time::Duration;
 
 fn editor_popup(placement: Placement, rename: bool, close: fn()) -> Overlay {
     let anchor = move || {
-        let (_, api) = EditorTarget::Primary.api()?;
+        let (_, api) = EditorTarget::active().api()?;
         if rename && let Some((line, col)) = store::rename_start() {
             let pos = EditorPosition::new(line, col);
             if let Some(bounds) = api.range_bounds(EditorRange::new(pos, pos)).first() {
@@ -47,7 +47,7 @@ fn editor_popup(placement: Placement, rename: bool, close: fn()) -> Overlay {
         .on_press_outside(move |_: &Point<Points>| close())
         .on_cancel(move || {
             close();
-            EditorTarget::Primary.focus_source()
+            EditorTarget::active().focus_source()
         })
 }
 
@@ -143,7 +143,7 @@ pub fn actions_popup() -> impl IntoElement {
     });
     let focus = element_ref();
     popup_tabs(vec![focus]);
-    if let Some((_, api)) = EditorTarget::Primary.api() {
+    if let Some((_, api)) = EditorTarget::active().api() {
         api.blur();
     }
     nsh_core::element::after_render(move || focus.focus());
@@ -215,7 +215,7 @@ pub fn actions_popup() -> impl IntoElement {
 }
 fn apply(i: usize) {
     store::apply_code_action(i);
-    nsh_core::element::after_render(|| EditorTarget::Primary.focus_source());
+    nsh_core::element::after_render(|| EditorTarget::active().focus_source());
 }
 
 pub(crate) fn signature() -> impl IntoElement {

@@ -54,6 +54,7 @@ fn matches(extension: &Extension, path: &Path) -> bool {
 
 #[derive(Clone, PartialEq)]
 struct Document {
+    target: EditorTarget,
     generation: u64,
     path: PathBuf,
     text: SharedString,
@@ -64,8 +65,7 @@ struct Document {
 impl Document {
     fn active() -> Option<Self> {
         let c = catalog();
-        if store::current_screen() != store::AppScreen::Workspace || super::custom_editor::is_open()
-        {
+        if store::current_screen() != store::AppScreen::Workspace || !super::source_open() {
             return None;
         }
         let file = store::plugin_file(store::active_file_index()?)?;
@@ -103,6 +103,7 @@ impl Document {
             return None;
         }
         Some(Self {
+            target: EditorTarget::active(),
             generation: c.generation,
             path,
             text,
@@ -361,7 +362,7 @@ pub(super) fn watch() {
         if crate::projects::local::<State>().with(|s| s.overlays.lenses.is_empty()) {
             return Enabled::default();
         }
-        let ctx = Target::Editor(EditorTarget::Primary).context();
+        let ctx = Target::focused().context();
         Enabled(
             catalog()
                 .actions("commandPalette", &ctx)
@@ -512,7 +513,7 @@ pub(crate) fn render(block: &EditorBlock) -> AnyElement {
 fn selection_item(serial: u64, title: String, range: EditorRange) -> FloatingMenuItem {
     FloatingMenuItem::action(Some(Lucide::ArrowUpRight), title, None, false, move || {
         if current(serial)
-            && let Some((_, api)) = EditorTarget::Primary.api()
+            && let Some((_, api)) = EditorTarget::active().api()
             && api.value() == store::active_content().as_str()
         {
             api.set_selections(vec![EditorSelection::new(range.start, range.end)]);

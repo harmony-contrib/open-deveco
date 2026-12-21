@@ -442,6 +442,7 @@ mod tests {
                     store::split_focused()
                 )
             }))
+            .child(text(|| format!("Caret {:?}", store::editor_cursor_pos())))
             .child(crate::editor::editor_pane())
     }
 
@@ -466,6 +467,29 @@ mod tests {
             SplitDirection::Down => assert!(primary.bottom() <= secondary.top()),
         }
         Ok(app)
+    }
+
+    #[test]
+    fn a_new_split_copies_the_caret_and_unsplit_restores_the_original_view() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Panes>());
+        config.environment.os = Os::Linux;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:workspace-editor")?;
+        app.press("id:editor-tab-0")?;
+        app.press_key("right")?;
+        app.wait_for("Caret (1, 2)")?;
+        for direction in ["Split Right", "Split Down"] {
+            app.press(direction)?;
+            app.wait_for(r#"Panes "alpha" "alpha" split true"#)?;
+            app.press_key("right")?;
+            app.wait_for("Caret (1, 3)")?;
+            app.press("Close Split")?;
+            app.wait_for(r#"Panes "alpha" "" split false"#)?;
+            app.wait_for("Caret (1, 2)")?;
+        }
+        app.press_key("x")?;
+        app.wait_for(r#"Panes "axlpha" "" split false"#)
     }
 
     #[test]

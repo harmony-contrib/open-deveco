@@ -34,6 +34,7 @@ pub fn editor_pane() -> impl IntoElement {
         let split = split_mode.get().is_some();
         if was_split.replace(split) && !split {
             untracked(|| {
+                super::find::clear_split();
                 diff_tabs::close_group(true);
                 store::focus_group(false);
                 nsh_core::element::after_render(|| EditorTarget::Primary.focus_source());
@@ -585,6 +586,7 @@ fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoEleme
     let active = move || store::split_focused() == split;
     let companion = move || !active();
     let editor_ref = target.mount();
+    let mounted_path = store::pane_path(split);
     let source = computed(move || store::pane_content(split));
     let path = computed(move || store::pane_path(split));
     let suggestions = computed(move || store::ai::edit::blocks(split, source, path));
@@ -631,7 +633,15 @@ fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoEleme
             && let Some((line, col)) = store::take_pending_jump()
         {
             // A source location must never transfer focus to a hidden buffer.
-            plugins::show_source();
+            if !split {
+                if !super::manifest::apply_if_open() {
+                    return;
+                }
+                plugins::show_source();
+            }
+            if !target.visible() {
+                return;
+            }
             store::set_editor_cursor(line, col);
             store::set_editor_cursor_pos(line.saturating_add(1), col.saturating_add(1));
             if let Some(api) = jump_ref.api::<EditorApi>() {
@@ -855,7 +865,11 @@ fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoEleme
                         })
                         .completion(true)
                         .inline_completion_delay(750.)
-                        .on_inline_completion_request(store::ai::inline)
+                        .on_inline_completion_request(
+                            move |req: &nsh_base::editor::EditorInlineCompletionRequest| {
+                                store::ai::inline(target, req)
+                            },
+                        )
                         .completion_trigger_characters(vec![
                             ".".into(),
                             "@".into(),
@@ -888,11 +902,14 @@ fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoEleme
                             plugins::editor_menu(target, event);
                         })
                         .on_change(move |next: &SharedString| {
-                            if !active() {
-                                return;
+                            // NSH delivers edits on the following frame. A focus
+                            // change must not drop them or redirect them.
+                            if let Some(index) = target.index()
+                                && store::tab_file_path(index) == mounted_path
+                            {
+                                target.changed(None);
+                                store::update_file_content(index, store::vision::edit(split, next));
                             }
-                            target.changed(None);
-                            store::update_active_content(store::vision::edit(split, next));
                         })
                         .on_selection_change(move |selections: &Vec<EditorSelection>| {
                             target.changed(Some(selections));
