@@ -1,6 +1,6 @@
 //! Non-modal notifications and the workspace timeline.
 use crate::{
-    controls::{field_frame, icon_button, inline_input, lucide_icon, tool_title},
+    controls::{field_frame, hint_tooltip, icon_button, inline_input, lucide_icon, tool_title},
     i18n::tr,
     icons::Lucide,
     store::{
@@ -43,6 +43,8 @@ fn action(n: &Notice, transient: bool) -> Option<AnyElement> {
 fn link(key: &'static str, run: impl Fn() + 'static) -> impl IntoElement {
     button()
         .test_id(key)
+        .cursor_pointer()
+        .tooltip(hint_tooltip(tr(key)))
         .on_press(run)
         .h(px(23.))
         .px_1()

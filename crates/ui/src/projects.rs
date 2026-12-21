@@ -3,6 +3,8 @@
 use crate::{
     controls::{option_checkbox, primary_button, secondary_button},
     i18n::tr,
+    icons::Lucide,
+    modals::dialogs::{dialog_footer, dialog_surface},
     services::{app_services, default_services},
     store::{self, AppScreen},
 };
@@ -10,7 +12,7 @@ use nsh_core::{
     element::desktop::{WindowRef, current_window},
     prelude::*,
 };
-use open_deveco_core::{AppServices, ProjectOpening, WelcomeSettings};
+use open_deveco_core::{AppServices, CoreResult, ProjectOpening, WelcomeSettings};
 use std::{
     any::{Any, TypeId},
     cell::RefCell,
@@ -234,6 +236,7 @@ fn mount(id: WorkspaceId, folders: Vec<PathBuf>, title: Signal<String>) -> impl 
 struct Pending {
     folders: Vec<PathBuf>,
     remember: bool,
+    error: Option<String>,
 }
 pub(crate) fn asking() -> bool {
     local::<Pending>().with(|p| !p.folders.is_empty())
@@ -256,14 +259,19 @@ impl Default for Welcome {
 pub(crate) fn settings() -> WelcomeSettings {
     global::<Welcome>().with(|s| s.0.clone())
 }
-pub(crate) fn edit_settings(change: impl FnOnce(&mut WelcomeSettings)) -> bool {
+fn try_edit_settings(change: impl FnOnce(&mut WelcomeSettings)) -> CoreResult<()> {
     let mut next = settings();
     change(&mut next);
-    if let Err(e) = app_services().project.save_welcome(&next) {
+    app_services().project.save_welcome(&next)?;
+    global::<Welcome>().set(Welcome(next));
+    Ok(())
+}
+
+pub(crate) fn edit_settings(change: impl FnOnce(&mut WelcomeSettings)) -> bool {
+    if let Err(e) = try_edit_settings(change) {
         store::welcome_error(e.to_string());
         return false;
     }
-    global::<Welcome>().set(Welcome(next));
     true
 }
 
@@ -310,7 +318,7 @@ fn request_here(folders: Vec<PathBuf>) {
     }
     local::<Pending>().set(Pending {
         folders,
-        remember: false,
+        ..Default::default()
     });
     match settings().opening {
         ProjectOpening::Ask => {}
@@ -322,22 +330,24 @@ fn cancel() {
     local::<Pending>().set(Pending::default())
 }
 
+fn in_use() -> bool {
+    store::build_busy()
+        || store::ohpm_busy()
+        || store::can_stop_debugging()
+        || store::has_dirty_path(|_| true)
+}
+
 fn choose(choice: ProjectOpening) {
     let (folders, remember) =
         local::<Pending>().with_untracked(|s| (s.folders.clone(), s.remember));
     if folders.is_empty() {
         return;
     }
-    if choice == ProjectOpening::Current
-        && (store::has_dirty_path(|_| true)
-            || store::build_busy()
-            || store::ohpm_busy()
-            || store::can_stop_debugging())
-    {
-        store::set_status_custom(nsh_core::t!("projects.in_use"));
+    if choice == ProjectOpening::Current && in_use() {
         return;
     }
-    if remember && !edit_settings(|s| s.opening = choice) {
+    if remember && let Err(error) = try_edit_settings(|s| s.opening = choice) {
+        local::<Pending>().update(|s| s.error = Some(error.to_string()));
         return;
     }
     let owner = Owner::current();
@@ -357,7 +367,7 @@ pub(crate) fn open_prompt() -> impl IntoElement {
     crate::windows::tool_window(
         "open-project",
         nsh_core::desktop::WindowKind::Dialog,
-        (454., 203.),
+        (454., 240.),
         crate::i18n::tr_string("projects.open"),
         asking,
         |v| {
@@ -368,64 +378,73 @@ pub(crate) fn open_prompt() -> impl IntoElement {
         || {
             crate::modals::dismiss_on_escape(cancel);
             on_key("enter", |_| choose(ProjectOpening::Current));
-            let name = local::<Pending>().with_untracked(|s| {
-                s.folders
-                    .first()
-                    .and_then(|f| f.file_name())
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned()
-            });
-            view()
-                .size_full()
+            let pending = local::<Pending>();
+            let body = view()
+                .w_full()
                 .flex_col()
                 .px_5()
-                .pt_8()
-                .pb_4()
+                .py_3()
                 .gap_2()
-                .bg(|| nsh_base::theme().background)
                 .child(
-                    view()
-                        .flex_row()
-                        .gap_2()
-                        .items_center()
-                        .child(crate::controls::lucide_icon(
-                            crate::icons::Lucide::Info,
-                            18.,
-                            || color(nsh_base::theme().ring),
-                        ))
-                        .child(text(tr("projects.open")).font_weight(FontWeight::SEMIBOLD)),
+                    text(move || {
+                        pending.with(|s| {
+                            let name = s
+                                .folders
+                                .first()
+                                .and_then(|f| f.file_name())
+                                .unwrap_or_default();
+                            nsh_core::t!("projects.where")
+                                .replace("{name}", &name.to_string_lossy())
+                        })
+                    })
+                    .w_full(),
                 )
-                .child(text(move || {
-                    nsh_core::t!("projects.where").replace("{name}", &name)
-                }))
                 .child(option_checkbox(
                     "projects.remember",
-                    || local::<Pending>().with(|s| s.remember),
-                    |b| local::<Pending>().update(|s| s.remember = b),
-                ))
-                .child(when(
-                    || {
-                        store::has_dirty_path(|_| true)
-                            || store::build_busy()
-                            || store::ohpm_busy()
-                            || store::can_stop_debugging()
+                    move || pending.with(|s| s.remember),
+                    move |b| {
+                        pending.update(|s| {
+                            s.remember = b;
+                            s.error = None;
+                        })
                     },
-                    || text(tr("projects.in_use")).text_size(px(12.)),
                 ))
-                .child(view().flex_1())
+                .child(when(in_use, || {
+                    text(tr("projects.in_use")).w_full().text_size(px(12.))
+                }))
+                .child(when(
+                    move || pending.with(|s| s.error.is_some()),
+                    move || {
+                        text(move || {
+                            pending.with(|s| {
+                                format!(
+                                    "{}: {}",
+                                    nsh_core::t!("status.save_failed"),
+                                    s.error.as_deref().unwrap_or_default()
+                                )
+                            })
+                        })
+                        .w_full()
+                        .text_size(px(12.))
+                        .text_color(|| nsh_base::theme().destructive)
+                        .test_id("projects.save-error")
+                    },
+                ));
+            dialog_surface(Lucide::Info, "projects.open")
+                .child(scroll().flex_1().min_h(px(0.)).w_full().child(body))
                 .child(
-                    view()
-                        .flex_row()
-                        .justify_end()
-                        .gap_2()
+                    dialog_footer()
+                        .flex_wrap()
                         .child(secondary_button(tr("projects.cancel"), cancel))
                         .child(secondary_button(tr("projects.new"), || {
                             choose(ProjectOpening::New)
                         }))
-                        .child(primary_button(tr("projects.current"), || {
-                            choose(ProjectOpening::Current)
-                        })),
+                        .child(
+                            primary_button(tr("projects.current"), || {
+                                choose(ProjectOpening::Current)
+                            })
+                            .disabled(in_use),
+                        ),
                 )
         },
     )
@@ -437,6 +456,82 @@ mod tests {
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
     use std::time::Duration;
+
+    #[component]
+    fn OpenPromptHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        global::<Focused>().set(Focused::default());
+        provide_context(Rc::new(Scope {
+            id: WorkspaceId(0),
+            owner: Owner::current(),
+            signals: RefCell::new(HashMap::new()),
+            services: crate::services::test_services(),
+        }));
+        store::seed_plugin_editor();
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button("Dirty", || {
+                store::seed_dirty_project_file("main.ets");
+                request(vec!["next".into()]);
+            }))
+            .child(secondary_button("Busy", || {
+                store::simulate(Some(store::Activity::Sync), None);
+                request(vec!["next".into()]);
+            }))
+            .child(secondary_button("Clean", || request(vec!["next".into()])))
+            .child(text(|| {
+                let count = global::<Windows>().with(|s| s.windows.len());
+                format!("{count} windows, {:?}", settings().opening)
+            }))
+            .child(open_prompt())
+    }
+
+    fn prompt_app() -> Headless {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<OpenPromptHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        Headless::start(config).unwrap()
+    }
+
+    #[test]
+    fn busy_and_dirty_windows_can_only_open_the_project_separately() -> Result<(), String> {
+        for trigger in ["Dirty", "Busy"] {
+            let mut app = prompt_app();
+            app.wait_for(trigger)?;
+            app.press(trigger)?;
+            app.wait_for("Save changes and stop tasks before replacing this window.")?;
+            let current = "role:button[This Window]";
+            assert!(app.screen().accessibility(Some(current))?.unwrap().disabled);
+            app.press_key("enter")?;
+            app.wait_for(current)?;
+            app.press("New Window")?;
+            app.wait_for_gone(current, Duration::from_secs(1))?;
+            app.wait_for("2 windows, Ask")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_opening_preference_stays_in_the_prompt_and_can_be_cleared() -> Result<(), String> {
+        let mut app = prompt_app();
+        app.wait_for("Clean")?;
+        app.press("Clean")?;
+        app.wait_for("role:checkbox")?;
+        app.press("role:checkbox")?;
+        // The test project service rejects writes to the welcome settings.
+        app.press("New Window")?;
+        app.wait_for("id:projects.save-error")?;
+        app.press("role:checkbox")?;
+        app.wait_for_gone("id:projects.save-error", Duration::from_secs(1))?;
+        app.press_key("escape")?;
+        app.wait_for("1 windows, Ask")?;
+        app.press("Clean")?;
+        app.wait_for("This Window")?;
+        app.press("New Window")?;
+        app.wait_for("2 windows, Ask")
+    }
 
     #[component]
     fn MultipleFolders() -> impl IntoElement {

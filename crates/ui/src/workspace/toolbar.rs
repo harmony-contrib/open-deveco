@@ -3,6 +3,7 @@ use super::*;
 
 const BUILD_WIDTH: f32 = 640.;
 const FULL_WIDTH: f32 = 920.;
+const MENU_BUTTON_WIDTH: f32 = 30.;
 
 type Action = (Lucide, &'static str, fn());
 const UTILITIES: [Action; 3] = [
@@ -23,8 +24,27 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
     // Measure the content after NSH reserves the native window controls.
     let available = signal(0.);
     let mac = nsh_core::element::apple_keys();
-    let menu_width = signal(0.);
     let plugin_width = signal(0.);
+    // Reserve the full toolbar before expanding the system menu. Keep its
+    // measured width across collapses so the smaller hamburger cannot trigger
+    // another expansion at the same window width.
+    let measured_menu = signal(None::<(LanguageOption, f32)>);
+    let menu_width = computed(move || {
+        if mac {
+            return 0.;
+        }
+        let language = store::ui_language();
+        let width = match measured_menu.get() {
+            Some((lang, width)) if lang == language => width,
+            _ if language == LanguageOption::Ru => 940.,
+            _ => 640.,
+        };
+        if available.get() - plugin_width.get() >= FULL_WIDTH + width {
+            width
+        } else {
+            MENU_BUTTON_WIDTH
+        }
+    });
     // Measure contributed actions separately. Their visibility must not depend on
     // their own measured width, or crossing a breakpoint can flicker.
     let plugins = computed(move || available.get() - menu_width.get() >= BUILD_WIDTH);
@@ -38,14 +58,6 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
             }
     });
     let compact = computed(move || room.get() < BUILD_WIDTH);
-    let expanded = move || {
-        let menu_width = if store::ui_language() == LanguageOption::Ru {
-            1420.
-        } else {
-            1200.
-        };
-        available.get() >= menu_width
-    };
     crate::controls::viewport::title_bar(40.)
         .bg(|| theme().sidebar)
         .border_b_1()
@@ -63,14 +75,22 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                 .child(when(
                     move || !mac,
                     move || {
-                        view()
-                            .flex_shrink_0()
-                            .on_layout(move |bounds: &Bounds<Points>| {
-                                menu_width.set(bounds.size.width.0)
-                            })
-                            .child(
-                                when(expanded, expanded_menu).otherwise(|| main_menu(Lucide::Menu)),
+                        view().flex_shrink_0().child(
+                            when(
+                                move || menu_width.get() > MENU_BUTTON_WIDTH,
+                                move || {
+                                    view()
+                                        .on_layout(move |bounds: &Bounds<Points>| {
+                                            measured_menu.set(Some((
+                                                store::ui_language(),
+                                                bounds.size.width.0,
+                                            )))
+                                        })
+                                        .child(expanded_menu())
+                                },
                             )
+                            .otherwise(|| main_menu(Lucide::Menu)),
+                        )
                     },
                 ))
                 .child(
@@ -218,6 +238,9 @@ fn compact_items() -> impl IntoElement {
             tr("toolbar.build"),
             build_items(),
         ))
+        .child(when(store::arkui_x::running, || {
+            command_menu_action(Some(Lucide::Square), "cross.stop", store::arkui_x::stop)
+        }))
         .child(when(store::build_busy, || {
             command_menu_action(
                 Some(Lucide::Square),
@@ -298,7 +321,6 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
                 store::cancel_active_build,
             )
             .disabled(store::cancelling)
-            .style_when(store::cancelling, |s| s.opacity(0.4))
         }))
         .child(separator())
         .child(module_config_menu())
@@ -308,8 +330,7 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
         .child(run_actions())
         .child(
             toolbar_action(Lucide::RotateCw, "debugger.apply", store::apply_changes)
-                .disabled(|| !store::can_reload())
-                .style_when(|| !store::can_reload(), |s| s.opacity(0.38)),
+                .disabled(|| !store::can_reload()),
         )
         .child(variant_menu())
         .child(toolbar_action(
@@ -371,67 +392,62 @@ fn run_actions() -> impl IntoElement {
 }
 
 fn build_menu() -> impl IntoElement {
-    when(
-        move || {
-            matches!(
-                store::activity(),
-                Some(Activity::Build(_) | Activity::Native(_))
-            )
-        },
-        || {
-            view()
-                .test_id("toolbar.build.progress")
-                .accessible(true)
-                .label(store::progress_label)
-                .tooltip(hint_tooltip(store::progress_label))
-                .size(px(30.))
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
+    let building = || {
+        matches!(
+            store::activity(),
+            Some(Activity::Build(_) | Activity::Native(_))
+        )
+    };
+    // Analysis commands stay usable during a job. Keep the popup mounted
+    // when the job finishes and only swap the hammer for its progress marker.
+    popup_menu()
+        .offset(px(4.))
+        .popup_style(|s| {
+            s.p_1()
+                .min_w(px(248.))
                 .rounded(|| theme().radius)
-                .bg(|| theme().ring.opacity(0.12))
-                .child(spinner_icon(17., || color(theme().ring)))
-        },
-    )
-    .otherwise(|| {
-        popup_menu()
-            .offset(px(4.))
-            .popup_style(|s| {
-                s.p_1()
-                    .min_w(px(248.))
-                    .rounded(|| theme().radius)
-                    .bg(|| theme().popover)
-                    .border_1()
-                    .border_color(|| theme().border)
-                    .shadow_md()
-            })
-            .trigger(
-                view()
-                    .test_id("toolbar.build")
-                    .accessible(true)
-                    .focusable(true)
-                    .label(tr("toolbar.build"))
-                    .cursor_pointer()
-                    .h(px(30.))
-                    .px_1p5()
-                    .flex_row()
-                    .items_center()
-                    .gap_0p5()
-                    .rounded(|| theme().radius)
-                    .hover(|s| s.bg(|| theme().accent))
-                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                    .tooltip(hint_tooltip_with_shortcut("toolbar.build"))
-                    .disabled(store::build_busy)
-                    .style_when(store::build_busy, |s| s.opacity(0.38))
-                    .child(lucide_icon(Lucide::Hammer, 16.5, || {
-                        color(theme().sidebar_foreground)
-                    }))
-                    .child(lucide_icon(Lucide::ChevronDown, 10., || {
-                        color(theme().muted_foreground)
-                    })),
-            )
-            .children(build_items())
-    })
+                .bg(|| theme().popover)
+                .border_1()
+                .border_color(|| theme().border)
+                .shadow_md()
+        })
+        .trigger(
+            view()
+                .accessible(true)
+                .focusable(true)
+                .label(tr("toolbar.build"))
+                .cursor_pointer()
+                .h(px(30.))
+                .px_1p5()
+                .flex_row()
+                .items_center()
+                .gap_0p5()
+                .rounded(|| theme().radius)
+                .style_when(building, |s| s.bg(|| theme().ring.opacity(0.12)))
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .tooltip(hint_tooltip_with_shortcut("toolbar.build"))
+                .child(
+                    when(building, || {
+                        view()
+                            .test_id("toolbar.build.progress")
+                            .accessible(true)
+                            .label(store::progress_label)
+                            .child(spinner_icon(17., || color(theme().ring)))
+                    })
+                    .otherwise(|| {
+                        view().test_id("toolbar.build").child(lucide_icon(
+                            Lucide::Hammer,
+                            16.5,
+                            || color(theme().sidebar_foreground),
+                        ))
+                    }),
+                )
+                .child(lucide_icon(Lucide::ChevronDown, 10., || {
+                    color(theme().muted_foreground)
+                })),
+        )
+        .children(build_items())
 }
 
 fn build_targets() -> impl IntoElement {
@@ -458,8 +474,8 @@ fn build_targets() -> impl IntoElement {
 fn build_items() -> Vec<AnyElement> {
     let mut items = vec![
         project_menu_heading("toolbar.build_menu").into_element(),
-        icon_menu_action(
-            Some(Lucide::Hammer),
+        crate::controls::menu_action_row(
+            lucide_icon(Lucide::Hammer, 13., || color(theme().muted_foreground)),
             || {
                 SharedString::from(format!(
                     "{} '{}'",
@@ -467,8 +483,7 @@ fn build_items() -> Vec<AnyElement> {
                     store::selected_module_label()
                 ))
             },
-            crate::workbench::shortcut("menu.build_target")
-                .map(|keys| SharedString::from(key_label(&keys))),
+            || crate::controls::command_shortcut_label("menu.build_target"),
             store::trigger_build,
         )
         .disabled(store::build_busy)
@@ -596,11 +611,37 @@ mod tests {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(LanguageOption::ZhCn);
         store::seed_plugin_editor();
+        crate::workbench::apply_keymap(Default::default());
         view()
             .w_full()
             .flex_col()
             .child(menu_bar_row())
             .child(when(store::show_settings_modal, || text("settings opened")))
+            .child(when(store::analysis::visible, || text("analysis opened")))
+            .child(
+                view()
+                    .flex_row()
+                    .children(
+                        [
+                            ("Sync", Activity::Sync),
+                            ("Build", Activity::Build(open_deveco_core::BuildTask::Build)),
+                            ("Run", Activity::Run),
+                            ("Test", Activity::Tests),
+                        ]
+                        .map(|(name, job)| {
+                            crate::controls::secondary_button(name, move || {
+                                store::simulate(Some(job), None);
+                                store::analysis::hide(true);
+                            })
+                        }),
+                    )
+                    .child(crate::controls::secondary_button("VS Code", || {
+                        crate::workbench::apply_keymap(open_deveco_core::KeymapSettings {
+                            preset: open_deveco_core::KeymapPreset::VsCode,
+                            ..Default::default()
+                        });
+                    })),
+            )
     }
 
     fn toolbar(os: Os, width: f32) -> Headless {
@@ -663,6 +704,76 @@ mod tests {
             app.press("设置…")?;
             app.wait_for("settings opened")?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn expanding_system_menus_never_displaces_the_toolbar() -> Result<(), String> {
+        for os in [Os::Windows, Os::Linux] {
+            let mut app = toolbar(os, 1100.);
+            app.wait_for("主菜单")?;
+            for width in [1100., 1200., 1300., 1440., 1600., 1970., 1300.] {
+                app.set_viewport(Size::new(px(width), px(610.)))?;
+                for id in [
+                    "toolbar.vcs",
+                    "toolbar.build",
+                    "toolbar.run_config",
+                    "toolbar.device",
+                    "toolbar.run",
+                    "toolbar.debug",
+                    "select-product",
+                    "workbench.everywhere",
+                ] {
+                    let layout = app
+                        .screen()
+                        .layout(&format!("id:{id}"))?
+                        .ok_or_else(|| format!("{os:?} missing {id} at {width}"))?;
+                    assert!(
+                        !layout.clipped && layout.bounds.right() <= px(width),
+                        "{os:?} clipped {id} at {width}"
+                    );
+                }
+                if width == 1970. {
+                    app.wait_for("文件")?;
+                }
+            }
+            app.wait_for("主菜单")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn analysis_remains_available_while_build_commands_are_disabled() -> Result<(), String> {
+        let mut app = toolbar(Os::MacOs, 1140.);
+        app.wait_for("Sync")?;
+        for job in ["Sync", "Run", "Test", "Build"] {
+            app.press(job)?;
+            app.press(if job == "Build" {
+                "id:toolbar.build.progress"
+            } else {
+                "id:toolbar.build"
+            })?;
+            app.wait_for("构建分析器")?;
+            assert!(!app.screen().enabled("清理工程")?);
+            assert!(!app.screen().enabled("重新构建工程")?);
+            assert!(app.screen().enabled("分析 HAP/APP…")?);
+            app.press("构建分析器")?;
+            app.wait_for("analysis opened")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn build_module_shortcut_tracks_the_live_keymap() -> Result<(), String> {
+        let mut app = toolbar(Os::Linux, 1120.);
+        app.wait_for("id:toolbar.build")?;
+        app.press("id:toolbar.build")?;
+        app.wait_for("Ctrl+F9")?;
+        app.press_key("escape")?;
+        app.press("VS Code")?;
+        app.press("id:toolbar.build")?;
+        app.wait_for("Ctrl+Shift+B")?;
+        assert!(!app.screen().texts().contains(&"Ctrl+F9"));
         Ok(())
     }
 

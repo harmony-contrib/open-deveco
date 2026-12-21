@@ -490,9 +490,12 @@ fn more_tools() -> impl IntoElement {
         .child(when(move || shown.get(), move || chooser(controls)))
 }
 
-fn icon(entry: Entry, focused: Signal<bool>) -> View {
+fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
     let button = stripe_button(
-        focused,
+        move || match entry {
+            Entry::Panel(tool) if tool.mode() == Mode::Dock => dock_focus.is_some_and(|s| s.get()),
+            _ => crate::windows::tool_focused(entry.key()),
+        },
         entry.icon(),
         move || entry.title(),
         move || entry.visible(),
@@ -516,7 +519,12 @@ fn segment(slot: Slot, focus: [Signal<bool>; 6]) -> AnyElement {
                 .collect::<Vec<_>>()
         },
         |tool| tool.key(),
-        move |item, _| icon(Entry::Panel(item.get_untracked()), focus[slot as usize]),
+        move |item, _| {
+            icon(
+                Entry::Panel(item.get_untracked()),
+                Some(focus[slot as usize]),
+            )
+        },
     )
 }
 
@@ -554,12 +562,10 @@ pub(super) fn stripe(left: bool, focus: [Signal<bool>; 6]) -> impl IntoElement {
                 || Entry::WINDOWS.into_iter().any(Entry::in_stripe),
                 divider,
             ))
-            .children(Entry::WINDOWS.map(move |entry| {
-                when(
-                    move || entry.in_stripe(),
-                    move || icon(entry, focus[Slot::RightTop as usize]),
-                )
-            }))
+            .children(
+                Entry::WINDOWS
+                    .map(move |entry| when(move || entry.in_stripe(), move || icon(entry, None))),
+            )
             .child(gap)
             .child(segment(Slot::RightBottom, focus))
             .child(segment(Slot::BottomRight, focus))
