@@ -381,9 +381,11 @@ mod tests {
         ui.press("id:appearance.theme")?;
         ui.press("High Contrast")?;
         ui.wait_for("Surface #000000 · Editor #000000")?;
+        ui.wait_for_gone("Dark", std::time::Duration::from_secs(1))?;
         ui.press("id:appearance.scheme")?;
         ui.press("Light")?;
         ui.wait_for("Surface #000000 · Editor #FFFFFF")?;
+        ui.wait_for_gone("Dark", std::time::Duration::from_secs(1))?;
         ui.press("Cancel")?;
         ui.wait_for("Surface #1E1F22 · Editor #1E1F22")?;
         Ok(())

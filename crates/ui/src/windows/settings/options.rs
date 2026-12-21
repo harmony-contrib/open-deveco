@@ -1754,10 +1754,12 @@ mod tests {
         ui.clear("id:inspections-filter")?;
         ui.press("Warning")?;
         ui.press("Information")?;
+        ui.wait_for_gone("Warning", std::time::Duration::from_secs(1))?;
         ui.press("View terminal")?;
         ui.press("View inspections")?;
         ui.press("Information")?;
         ui.press("Hint")?;
+        ui.wait_for_gone("Information", std::time::Duration::from_secs(1))?;
         ui.press("View editor")?;
         ui.press("View inspections")?;
         ui.wait_for("Hint")
@@ -1796,6 +1798,7 @@ mod tests {
         ui.wait_for("Top")?;
         ui.press("Top")?;
         ui.press("Bottom")?;
+        ui.wait_for_gone("Top", std::time::Duration::from_secs(1))?;
         ui.press("id:reset-navigation.bar")?;
         ui.wait_for("Top")?;
         ui.press("View actions")?;
@@ -1806,6 +1809,7 @@ mod tests {
         assert!(ui.screen().enabled(scope)?);
         ui.press("Whole file")?;
         ui.press("Changed lines")?;
+        ui.wait_for_gone("Whole file", std::time::Duration::from_secs(1))?;
         ui.press("Reformat code")?;
         assert!(!ui.screen().enabled(scope)?);
         Ok(())

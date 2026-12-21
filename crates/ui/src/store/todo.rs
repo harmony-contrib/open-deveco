@@ -428,13 +428,16 @@ mod tests {
         app.press("Filter TODO Items")?;
         app.press("FIXME")?;
         app.wait_for("Scan FIXME")?;
+        app.wait_for_gone("Edit Filters", Duration::from_secs(1))?;
         app.press("id:todo.refresh")?;
         app.wait_for("Scan FIXME")?;
         app.press("Filter TODO Items")?;
         app.press("Show All")?;
         app.wait_for("Scan TODO,FIXME,HACK,XXX")?;
+        app.wait_for_gone("Edit Filters", Duration::from_secs(1))?;
         app.press("Filter TODO Items")?;
         app.press("Edit Filters")?;
+        app.wait_for_gone("Show All", Duration::from_secs(1))?;
         app.type_text("id:todo.new-pattern", "uncommitted")?;
         app.press_key("escape")?;
         app.wait_for_gone("id:todo.new-pattern", Duration::from_secs(2))
