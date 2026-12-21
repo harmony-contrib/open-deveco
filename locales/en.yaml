@@ -1151,6 +1151,9 @@ panels:
   open_hilog: "Open HiLog Panel"
   problems_empty: "No problems detected in active workspace."
   hilog_waiting: "HiLog stream waiting for connected HarmonyOS / OpenHarmony device..."
+  hilog_listening: "Waiting for log entries…"
+  hilog_no_matches: "No logs match the current filters."
+  hilog_stopped: "HiLog capture is stopped."
   hilog_start: "Start HiLog"
   hilog_stop: "Stop HiLog"
   hilog_clear: "Clear"
@@ -2951,6 +2954,7 @@ quality:
   settings: "Settings"
   home: "Back to AppAnalyzer"
   collecting: "Collecting evidence from the selected app…"
+  cancelling: "Cancelling collection…"
   stop: "Cancel"
   select: "Select at least one check."
   target: "Select a runnable module and an online device for device checks."
@@ -3480,6 +3484,7 @@ energy_view:
 net_capture:
   inspector: "Inspector"
   hilog: "HiLog"
+  url: "URL"
   authorize: "Select a running debug app or enter its bundle name. Recording requires device debugging access."
   privacy: "Common credentials are masked. Request and response previews may still contain personal data."
   connecting: "Connecting…"
@@ -3495,6 +3500,7 @@ net_capture:
   download: "Downloading"
 
 profile_view:
+  network_help: "Inspect HTTP request timings to identify bottlenecks at each stage."
   import: "Import"
   open: "Open File"
   create: "Create Session"
@@ -3504,6 +3510,9 @@ profile_view:
   markers: "Markers"
   arkts: "ArkTS Snapshot"
   clear: "Clear snapshots"
+  clear_confirm: "Clear all heap snapshots?"
+  previous_page: "Previous page"
+  next_page: "Next page"
   import_limit: "Open one profile or up to ten heap snapshots at a time."
 
 heap_view:

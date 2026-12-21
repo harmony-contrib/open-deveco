@@ -36,7 +36,7 @@ fn nearest(samples: &[EnergySample], time: f64) -> usize {
 }
 
 fn choose(time: Option<f64>) {
-    options().update(|s| s.energy_time = time);
+    selection().update(|s| s.energy_time = time);
 }
 fn amount(mw: Option<f64>, unit: &str) -> String {
     mw.map_or_else(|| "—".into(), |v| format!("{v:.2} {unit}"))
@@ -102,63 +102,80 @@ fn marker(alert: EnergyAlert, s: &EnergySample) -> String {
     interval.map_or(label.clone(), |ms| format!("{label} · {ms} ms"))
 }
 
-pub(super) fn panel(report: Arc<ProfileReport>, width: f32, at: Option<f64>) -> View {
+pub(super) fn panel(report: Arc<ProfileReport>, width: f32) -> View {
     let mut root = view().w_full().min_w(px(0.)).flex_col().gap_1p5();
     let samples = &report.energy;
     let Some(last) = samples.last() else {
         return root.child(caption(tr_string("energy_view.waiting")()));
     };
     let duration = last.time_ms.max(report.duration_ms as f64).max(1.);
-    let index = nearest(samples, at.unwrap_or(last.time_ms));
-    let selected = &samples[index];
-    let summary = format!(
-        "{:.0} ms   ·   {}  {}   ·   CPU  {}",
-        selected.time_ms,
-        tr("energy_view.total")(),
-        amount(selected.discharge_mwh, "mWh"),
-        selected
-            .cpu_frequency_khz
-            .map_or_else(|| "—".into(), |v| format!("{:.1} MHz", v as f64 / 1000.))
-    );
-    let previous = index.checked_sub(1).map(|n| samples[n].time_ms);
-    let next = samples.get(index + 1).map(|s| s.time_ms);
-    let mut header = view()
+    let first = samples[0].time_ms;
+    let last = last.time_ms;
+    let data = stored(report.clone());
+    let at = computed(|| selection().with(|s| s.energy_time));
+    let index = computed(move || nearest(&report.energy, at.get().unwrap_or(last)));
+    let adjacent = move |step: isize| {
+        let target = index.get().checked_add_signed(step)?;
+        data.with(|r| r.energy.get(target).map(|sample| sample.time_ms))
+    };
+    let step = move |delta: isize| {
+        if let Some(time) = adjacent(delta) {
+            choose(Some(time));
+        }
+    };
+    let header = view()
         .w_full()
         .flex_row()
         .flex_wrap()
         .items_center()
         .gap_1()
         .child(
-            secondary_button("‹", move || choose(previous))
-                .disabled(move || previous.is_none())
+            secondary_button("‹", move || step(-1))
+                .disabled(move || adjacent(-1).is_none())
                 .accessibility_label(tr("energy_view.prev"))
                 .test_id("energy-prev"),
         )
         .child(
-            secondary_button("›", move || choose(next))
-                .disabled(move || next.is_none())
+            secondary_button("›", move || step(1))
+                .disabled(move || adjacent(1).is_none())
                 .accessibility_label(tr("energy_view.next"))
                 .test_id("energy-next"),
         )
         .child(scope_chip(
             tr("energy_view.latest"),
-            move || at.is_none(),
+            move || at.get().is_none(),
             || choose(None),
-        ));
-    let next_alert = samples[index + 1..]
-        .iter()
-        .chain(samples[..index].iter())
-        .find(|s| !s.alerts.is_empty())
-        .map(|s| s.time_ms);
-    if let Some(time) = next_alert {
-        header = header.child(
-            secondary_button(tr("energy_view.next_alert"), move || choose(Some(time)))
-                .test_id("energy-next-alert"),
-        );
-    }
-    root = root.child(header).child(caption(summary));
+        ))
+        .child(dynamic(move || {
+            data.with(|r| {
+                let index = index.get();
+                r.energy[index + 1..]
+                    .iter()
+                    .chain(r.energy[..index].iter())
+                    .find(|s| !s.alerts.is_empty())
+                    .map(|s| {
+                        let time = s.time_ms;
+                        secondary_button(tr("energy_view.next_alert"), move || choose(Some(time)))
+                            .test_id("energy-next-alert")
+                    })
+            })
+        }));
+    root = root.child(header).child(dynamic(move || {
+        data.with(|r| {
+            let selected = &r.energy[index.get()];
+            caption(format!(
+                "{:.0} ms   ·   {}  {}   ·   CPU  {}",
+                selected.time_ms,
+                tr("energy_view.total")(),
+                amount(selected.discharge_mwh, "mWh"),
+                selected
+                    .cpu_frequency_khz
+                    .map_or_else(|| "—".into(), |v| format!("{:.1} MHz", v as f64 / 1000.))
+            ))
+        })
+    }));
     let mut labels = view().flex_col().w(px(112.)).flex_shrink_0().pt(px(18.));
-    for ((key, tint), mw) in LANES.into_iter().zip(values(selected)) {
+    for (lane, (key, tint)) in LANES.into_iter().enumerate() {
         labels = labels.child(
             view()
                 .flex_col()
@@ -171,7 +188,7 @@ pub(super) fn panel(report: Arc<ProfileReport>, width: f32, at: Option<f64>) -> 
                         .text_color(move || crate::theme::role(tint)),
                 )
                 .child(
-                    text(amount(mw, "mW"))
+                    text(move || data.with(|r| amount(values(&r.energy[index.get()])[lane], "mW")))
                         .truncate()
                         .text_size(px(11.))
                         .text_color(|| theme().foreground),
@@ -179,8 +196,18 @@ pub(super) fn panel(report: Arc<ProfileReport>, width: f32, at: Option<f64>) -> 
         );
     }
     let width = (width - 112.).clamp(280., 16384.);
-    let click = report.clone();
-    let drawing = report.clone();
+    let host = element_ref();
+    chart_keys(
+        host,
+        &["left", "right", "home", "end"],
+        move |key| match key {
+            "left" => step(-1),
+            "right" => step(1),
+            "home" => choose(Some(first)),
+            "end" => choose(None),
+            _ => {}
+        },
+    );
     let plot = view()
         .test_id("energy-plot")
         .relative()
@@ -190,25 +217,21 @@ pub(super) fn panel(report: Arc<ProfileReport>, width: f32, at: Option<f64>) -> 
         .accessible(true)
         .label(tr("energy_view.title"))
         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-        .on_key_down(move |e: &KeyEvent| match e.key.as_str() {
-            "ArrowLeft" if previous.is_some() => choose(previous),
-            "ArrowRight" if next.is_some() => choose(next),
-            "End" => choose(None),
-            _ => {}
+        .element_ref(&host)
+        .on_press(move |e: &PressEvent| {
+            host.focus();
+            if e.clicks > 0 {
+                let time = f64::from((e.position.x.0 / width).clamp(0., 1.)) * duration;
+                choose(Some(
+                    data.with(|r| r.energy[nearest(&r.energy, time)].time_ms),
+                ));
+            }
         })
         .child(
-            canvas(move || paint(&drawing.energy, width, duration, index))
-                .absolute()
-                .inset_0(),
-        )
-        .child(
-            view()
+            canvas(move || data.with(|r| paint(&r.energy, width, duration, index.get())))
                 .absolute()
                 .inset_0()
-                .on_mouse_up(move |e: &MouseEvent| {
-                    let time = f64::from((e.position.x.0 / width).clamp(0., 1.)) * duration;
-                    choose(Some(click.energy[nearest(&click.energy, time)].time_ms))
-                }),
+                .pointer_events(PointerEvents::None),
         );
     root = root.child(
         view()
@@ -227,15 +250,23 @@ pub(super) fn panel(report: Arc<ProfileReport>, width: f32, at: Option<f64>) -> 
                 ),
             ),
     );
-    for &alert in &selected.alerts {
-        root = root.child(
-            text(marker(alert, selected))
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(|| theme().destructive),
-        );
-    }
-    root.child(caption(tr_string("energy_view.scope")()))
+    root.child(dynamic(move || {
+        data.with(|r| {
+            let selected = &r.energy[index.get()];
+            selected
+                .alerts
+                .iter()
+                .map(|&alert| {
+                    text(marker(alert, selected))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().destructive)
+                        .into_element()
+                })
+                .collect::<Vec<_>>()
+        })
+    }))
+    .child(caption(tr_string("energy_view.scope")()))
 }
 
 #[cfg(test)]
@@ -253,6 +284,11 @@ mod tests {
                     time_ms: 0.,
                     background_lock_ms: Some(8100),
                     alerts: vec![EnergyAlert::BackgroundLock],
+                    ..Default::default()
+                },
+                EnergySample {
+                    time_ms: 700.,
+                    cpu_mw: Some(7.),
                     ..Default::default()
                 },
                 EnergySample {
@@ -277,6 +313,36 @@ mod tests {
         app.press("id:energy-next-alert")?;
         app.wait_for("Background lock held too long · 8100 ms")?;
         app.press("id:energy-next")?;
+        app.wait_for("7.00 mW")?;
+        app.press("id:energy-next")?;
         app.wait_for("5.00 mW")
+    }
+
+    #[test]
+    fn lane_click_and_repeated_keys_keep_the_plot_focused() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EnergyHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        let plot = "id:energy-plot";
+        app.wait_for(plot)?;
+        let original = app.screen().id(plot)?;
+        app.press_at(plot, point(px(2.), px(25.)))?;
+        let first = "Background lock held too long · 8100 ms";
+        app.wait_for(first)?;
+        for (key, text) in [
+            ("right", "7.00 mW"),
+            ("right", "5.00 mW"),
+            ("left", "7.00 mW"),
+            ("left", first),
+            ("end", "5.00 mW"),
+            ("home", first),
+        ] {
+            app.press_key(key)?;
+            app.wait_for(text)?;
+            assert_eq!(app.screen().id(plot)?, original);
+        }
+        Ok(())
     }
 }

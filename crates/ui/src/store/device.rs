@@ -460,6 +460,19 @@ mod tests {
     }
 
     #[test]
+    fn hilog_distinguishes_empty_filters_from_an_unavailable_device() -> Result<(), String> {
+        let mut app =
+            Headless::start(EngineConfig::new(nsh_testing::windowed_root::<LogTargets>())).unwrap();
+        app.wait_for("previous phone output")?;
+        app.type_text("id:hilog.query", "missing")?;
+        app.wait_for("No logs match the current filters.")?;
+        app.press("Phone [a]")?;
+        app.press("Phone [c]")?;
+        app.wait_for("HiLog capture is stopped.")?;
+        Ok(())
+    }
+
+    #[test]
     fn hilog_target_changes_without_replacing_the_run_device_set() -> Result<(), String> {
         let mut app =
             Headless::start(EngineConfig::new(nsh_testing::windowed_root::<LogTargets>())).unwrap();

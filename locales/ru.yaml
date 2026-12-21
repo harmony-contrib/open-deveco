@@ -1151,6 +1151,9 @@ panels:
   open_hilog: "Открыть панель HiLog"
   problems_empty: "В текущем проекте проблем не обнаружено."
   hilog_waiting: "Ожидание потока HiLog от подключённого устройства HarmonyOS / OpenHarmony..."
+  hilog_listening: "Ожидание записей журнала…"
+  hilog_no_matches: "Нет записей, соответствующих фильтрам."
+  hilog_stopped: "Сбор HiLog остановлен."
   hilog_start: "Запустить HiLog"
   hilog_stop: "Остановить"
   hilog_clear: "Очистить"
@@ -2951,6 +2954,7 @@ quality:
   settings: "Настройки"
   home: "Назад в AppAnalyzer"
   collecting: "Сбор данных приложения…"
+  cancelling: "Отмена сбора данных…"
   stop: "Отмена"
   select: "Выберите хотя бы одну проверку."
   target: "Выберите запускаемый модуль и доступное устройство для проверки."
@@ -3480,6 +3484,7 @@ energy_view:
 net_capture:
   inspector: "Инспектор"
   hilog: "HiLog"
+  url: "URL"
   authorize: "Выберите запущенное отлаживаемое приложение или введите имя пакета. Для записи нужен доступ к отладке устройства."
   privacy: "Известные поля учётных данных скрыты. Запросы и ответы могут содержать персональные данные."
   connecting: "Подключение…"
@@ -3495,6 +3500,7 @@ net_capture:
   download: "Загрузка"
 
 profile_view:
+  network_help: "Изучите длительность этапов HTTP-запросов, чтобы найти узкие места."
   import: "Импорт"
   open: "Открыть файл"
   create: "Создать сеанс"
@@ -3504,6 +3510,9 @@ profile_view:
   markers: "Метки"
   arkts: "Снимок ArkTS"
   clear: "Очистить снимки"
+  clear_confirm: "Удалить все снимки кучи?"
+  previous_page: "Предыдущая страница"
+  next_page: "Следующая страница"
   import_limit: "Можно открыть один профиль или до десяти снимков кучи."
 
 heap_view:

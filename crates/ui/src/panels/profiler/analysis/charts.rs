@@ -6,17 +6,21 @@ mod energy;
 mod heap;
 use crate::{
     controls::{
-        button, context_menu_action, scope_chip, secondary_button, text_field, with_context_menu,
+        button, context_menu_action, hint_tooltip, scope_chip, secondary_button, text_field,
+        with_context_menu,
     },
     i18n::{tr, tr_string},
     store,
 };
-use nsh_base::{theme, tooltip};
-use nsh_core::{KeyEvent, MouseButton, MouseEvent, PressEvent, WheelEvent, prelude::*};
+use nsh_base::theme;
+use nsh_core::{PressEvent, WheelEvent, prelude::*};
 use open_deveco_core::{
     FlameNode, LaunchStage, ProfilePoint, ProfileReport, ProfileSampleKind as Kind,
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Mode {
@@ -29,23 +33,37 @@ enum Mode {
 #[derive(Default, Clone)]
 struct Options {
     zoom: u8,
-    energy_time: Option<f64>,
     high_rate: bool,
     query: String,
     expanded: HashSet<usize>,
     mode: Mode,
     pages: usize,
-    selected: Option<String>,
     brush: Option<(f64, f64)>,
     focus_node: Option<usize>,
+}
+
+// Cursor changes must leave the focused chart and its scroll position intact.
+// Only Options controls the report's layout and the dynamic plot subtree.
+#[derive(Default, Clone)]
+struct ChartSelection {
     active_node: Option<usize>,
+    selected: Option<String>,
+    energy_time: Option<f64>,
+}
+
+fn selection() -> Signal<ChartSelection> {
+    crate::projects::local::<ChartSelection>()
 }
 fn options() -> Signal<Options> {
     crate::projects::local::<Options>()
 }
 pub(super) fn reset() {
-    options().set(Options::default());
+    clear_chart();
     heap::reset();
+}
+pub(super) fn clear_chart() {
+    options().set(Options::default());
+    selection().set(ChartSelection::default());
 }
 pub(super) fn active_window() -> Option<(f64, f64)> {
     options().with(|s| s.brush)
@@ -74,38 +92,73 @@ fn point_in_window(time_ms: f64, window: Option<(f64, f64)>) -> bool {
         Some((t0, t1)) => time_ms >= t0 && time_ms <= t1,
     }
 }
-fn next_flame_node(r: &ProfileReport, current: Option<usize>, key: &str) -> Option<usize> {
-    let cur = current.or_else(|| r.flame_roots.first().copied())?;
+fn chart_keys(host: ElementRef, keys: &'static [&'static str], handle: impl Fn(&str) + 'static) {
+    use nsh_core::element::{KeyOptions, on_key_with};
+    let focused = signal(false);
+    host.on_focus_in(move || focused.set(true));
+    host.on_focus_out(move || focused.set(false));
+    let handle = stored(handle);
+    effect(move || {
+        if focused.get() {
+            for &key in keys {
+                on_key_with(
+                    key,
+                    KeyOptions {
+                        for_focus: true,
+                        repeat: !matches!(key, "enter" | "escape"),
+                        ..Default::default()
+                    },
+                    move |_| handle.with(|f| f(key)),
+                );
+            }
+        }
+    });
+}
+
+fn next_flame_node(
+    r: &ProfileReport,
+    current: Option<usize>,
+    key: &str,
+    visible: impl Fn(&usize) -> bool,
+) -> Option<usize> {
+    let cur = current.or_else(|| r.flame_roots.iter().copied().find(&visible))?;
     let node = r.flame_nodes.get(cur)?;
+    // The root is at the bottom. Skip frames that rounded below a pixel,
+    // and do not leave the focused subtree when navigating its root.
     match key {
-        "ArrowUp" => node.parent,
-        "ArrowDown" => node.children.first().copied(),
-        "ArrowLeft" | "ArrowRight" => {
+        "down" => node.parent.filter(visible),
+        "up" => node.children.iter().copied().find(visible),
+        "left" | "right" => {
             let siblings: &[usize] = match node.parent {
                 Some(p) => &r.flame_nodes.get(p)?.children,
                 None => &r.flame_roots,
             };
             let pos = siblings.iter().position(|&idx| idx == cur)?;
-            if key == "ArrowLeft" {
-                pos.checked_sub(1).map(|i| siblings[i])
+            if key == "left" {
+                siblings[..pos].iter().rev().copied().find(visible)
             } else {
-                siblings.get(pos + 1).copied()
+                siblings[pos + 1..].iter().copied().find(visible)
             }
         }
-        _ => Some(cur),
+        _ => None,
     }
 }
-fn zoom_subtree(index: usize, label: &str) {
-    options().update(|s| {
-        s.focus_node = Some(index);
+fn zoom_subtree(index: usize, label: &str, host: ElementRef) {
+    if options().with_untracked(|s| s.focus_node != Some(index)) {
+        options().update(|s| s.focus_node = Some(index));
+    }
+    select_node(index, label);
+    crate::projects::after_render(move || host.focus());
+}
+fn select_node(index: usize, label: &str) {
+    selection().update(|s| {
         s.active_node = Some(index);
         s.selected = Some(label.into());
     });
 }
-fn reset_focus() {
-    options().update(|s| {
-        s.focus_node = None;
-    });
+fn reset_focus(host: ElementRef) {
+    options().update(|s| s.focus_node = None);
+    crate::projects::after_render(move || host.focus());
 }
 fn focus_chain(r: &ProfileReport, focus: usize) -> Vec<(usize, String)> {
     let mut chain = Vec::new();
@@ -121,7 +174,7 @@ fn focus_chain(r: &ProfileReport, focus: usize) -> Vec<(usize, String)> {
     chain
 }
 fn select(label: &str) {
-    options().update(|s| s.selected = Some(label.into()));
+    selection().update(|s| s.selected = Some(label.into()));
 }
 fn source(n: &FlameNode, label: &str) {
     select(label);
@@ -148,8 +201,8 @@ fn mode(label: &'static str, m: Mode) -> impl IntoElement {
                 s.mode = m;
                 s.expanded.clear();
                 s.pages = 0;
-                s.selected = None;
-            })
+            });
+            selection().set(ChartSelection::default());
         },
     )
 }
@@ -207,6 +260,7 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
     if cpu || !r.launch.is_empty() {
         controls = controls.child(
             text_field()
+                .test_id("profiler.search")
                 .flex_1()
                 .min_w(px(180.))
                 .placeholder(tr_string("panels.profiler_search"))
@@ -221,6 +275,7 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
     }
     // Measure the unzoomed viewport so scrolling a zoomed plot cannot grow it.
     let viewport = signal(1_f32);
+    let flame_host = element_ref();
     view()
         .w_full()
         .min_w(px(0.))
@@ -256,9 +311,10 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
             },
         ))
         .child(when(
-            || options().with(|s| s.selected.is_some()),
+            || selection().with(|s| s.selected.is_some()),
             || {
-                text(|| options().with(|s| s.selected.clone().unwrap_or_default()))
+                text(|| selection().with(|s| s.selected.clone().unwrap_or_default()))
+                    .test_id("profiler.selection")
                     .text_size(px(11.))
                     .text_color(|| theme().ring)
                     .w_full()
@@ -268,7 +324,7 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
             let s = options().get();
             let width = viewport.get().max(1.) * (1 << s.zoom) as f32;
             if kind == Kind::Energy {
-                return energy::panel(r.clone(), width, s.energy_time).into_element();
+                return energy::panel(r.clone(), width).into_element();
             }
             let mut out = view().w_full().flex_col().gap_1();
             let mut rows = Rows::new(&s);
@@ -276,13 +332,7 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
             if cpu {
                 match s.mode {
                     Mode::Plot => {
-                        out = out.child(flame(
-                            r.clone(),
-                            width,
-                            &s.query,
-                            s.focus_node,
-                            s.active_node,
-                        ))
+                        out = out.child(flame(r.clone(), width, &s.query, s.focus_node, flame_host))
                     }
                     Mode::Tree => tree(&mut rows, r.clone()),
                     Mode::Callers => callers(&mut rows, r.clone()),
@@ -395,7 +445,7 @@ fn flame(
     width: f32,
     query: &str,
     focus: Option<usize>,
-    active: Option<usize>,
+    host: ElementRef,
 ) -> impl IntoElement {
     let blocks = layout_from(&r, focus, width);
     let levels = 1 + blocks.iter().map(|n| n.depth).max().unwrap_or(0);
@@ -404,6 +454,7 @@ fn flame(
         .map(|n| n.total_ms)
         .unwrap_or_else(|| cost(&r));
     let mut canvas = view().test_id("profile-flame-canvas");
+    let mut targets = HashMap::with_capacity(blocks.len());
     let q = query.to_lowercase();
     for Block {
         index: i,
@@ -418,33 +469,43 @@ fn flame(
         let label = describe(n, total);
         let label_menu = label.clone();
         let matched = !q.is_empty() && n.symbol.to_lowercase().contains(&q);
-        let is_active = active == Some(i);
+        let is_active = move || selection().with(|s| s.active_node == Some(i));
         let shade = (i + depth * 3) % 13;
         let show_symbol = w > 18.;
+        let anchor = element_ref();
+        targets.insert(i, (anchor, show_symbol));
+        if show_symbol {
+            let focus_label = label.clone();
+            anchor.on_focus_in(move || {
+                select_node(i, &focus_label);
+                anchor.reveal(Default::default());
+            });
+        }
         let block_btn = view()
+            .element_ref(&anchor)
+            .size_full()
             .test_id(&format!("profile-flame-{i}"))
             .role(AccessibilityRole::Button)
             .accessible(true)
             .label(label.clone())
+            .accessibility_state(move || AccessibilityState {
+                selected: is_active(),
+                ..Default::default()
+            })
             .focusable(show_symbol)
             .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-            .absolute()
-            .left(px(left))
-            .top(px((levels - depth - 1) as f32 * 20.))
-            .w(px((w - 0.6).max(1.)))
-            .h(px(19.))
             .overflow_hidden()
             .bg(move || crate::theme::flame(matched, shade))
-            .when(is_active, |b| {
+            .style_when(is_active, |b| {
                 b.border_1().border_color(|| theme().foreground)
             })
             .hover(|s| s.bg(|| color(crate::theme::role("chart-hover"))))
-            .tooltip(tooltip().child(text(label.clone())))
+            .tooltip(hint_tooltip(SharedString::from(label.clone())))
             .on_press(move |e: &PressEvent| {
-                if e.clicks >= 2 {
+                if e.clicks != 1 {
                     source(&report_click.flame_nodes[i], &label);
                 } else {
-                    zoom_subtree(i, &label);
+                    zoom_subtree(i, &label, host);
                 }
             })
             .when(show_symbol, |v| {
@@ -459,15 +520,23 @@ fn flame(
             });
         let report_src = report_menu.clone();
         let label_zoom = label_menu.clone();
+        // The context menu owns its trigger ref. Keep keyboard focus on the
+        // inner block so Tab and Return address the same frame.
         canvas = canvas.child(with_context_menu(
-            block_btn,
+            view()
+                .absolute()
+                .left(px(left))
+                .top(px((levels - depth - 1) as f32 * 20.))
+                .w(px((w - 0.6).max(1.)))
+                .h(px(19.))
+                .child(block_btn),
             [
                 context_menu_action(
                     None,
                     tr("panels.profiler_zoom_subtree"),
                     None,
                     || false,
-                    move || zoom_subtree(i, &label_zoom),
+                    move || zoom_subtree(i, &label_zoom, host),
                 )
                 .into_element(),
                 context_menu_action(
@@ -483,13 +552,46 @@ fn flame(
                     tr("panels.profiler_reset_zoom"),
                     None,
                     move || focus.is_none(),
-                    reset_focus,
+                    move || reset_focus(host),
                 )
                 .into_element(),
             ],
         ));
     }
     let key_report = r.clone();
+    chart_keys(
+        host,
+        &["up", "down", "left", "right", "enter", "escape"],
+        move |key| {
+            let current = selection()
+                .with_untracked(|s| s.active_node)
+                .filter(|idx| targets.contains_key(idx))
+                .or(focus);
+            match key {
+                "enter" => {
+                    if let Some(node) = current.and_then(|idx| key_report.flame_nodes.get(idx)) {
+                        source(node, &describe(node, total));
+                    }
+                }
+                "escape" if focus.is_some() => reset_focus(host),
+                "up" | "down" | "left" | "right" => {
+                    if let Some(next) =
+                        next_flame_node(&key_report, current, key, |i| targets.contains_key(i))
+                        && let Some(&(target, wide)) = targets.get(&next)
+                    {
+                        select_node(next, &describe(&key_report.flame_nodes[next], total));
+                        if wide {
+                            target.focus();
+                        } else {
+                            host.focus();
+                        }
+                        target.reveal(Default::default());
+                    }
+                }
+                _ => {}
+            }
+        },
+    );
     let mut wrap = view().w_full().flex_col().gap_1();
     if let Some(f) = focus {
         let mut crumb = view()
@@ -499,8 +601,12 @@ fn flame(
             .items_center()
             .gap_1();
         crumb = crumb.child(
-            scope_chip(tr("panels.profiler_reset_zoom"), || false, reset_focus)
-                .test_id("profiler.reset-zoom"),
+            scope_chip(
+                tr("panels.profiler_reset_zoom"),
+                || false,
+                move || reset_focus(host),
+            )
+            .test_id("profiler.reset-zoom"),
         );
         for (idx, sym) in focus_chain(&r, f) {
             let label = describe(&r.flame_nodes[idx], cost(&r));
@@ -513,7 +619,7 @@ fn flame(
                 .child(scope_chip(
                     SharedString::from(sym),
                     move || idx == f,
-                    move || zoom_subtree(idx, &label),
+                    move || zoom_subtree(idx, &label, host),
                 ));
         }
         wrap = wrap.child(crumb);
@@ -525,30 +631,7 @@ fn flame(
             .focusable(true)
             .label(tr("panels.profiler_flame"))
             .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-            .on_key_down(move |e: &KeyEvent| {
-                let current = options().with_untracked(|s| s.active_node);
-                match e.key.as_str() {
-                    "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" => {
-                        if let Some(next) = next_flame_node(&key_report, current, &e.key) {
-                            let label = describe(&key_report.flame_nodes[next], cost(&key_report));
-                            options().update(|s| {
-                                s.active_node = Some(next);
-                                s.selected = Some(label);
-                            });
-                        }
-                    }
-                    "Enter" => {
-                        if let Some(idx) =
-                            current.and_then(|i| key_report.flame_nodes.get(i).map(|_| i))
-                        {
-                            let label = describe(&key_report.flame_nodes[idx], cost(&key_report));
-                            source(&key_report.flame_nodes[idx], &label);
-                        }
-                    }
-                    "Escape" => reset_focus(),
-                    _ => {}
-                }
-            })
+            .element_ref(&host)
             .on_wheel(move |e: &WheelEvent| {
                 if e.modifiers.ctrl || e.modifiers.cmd {
                     let dy = e.delta.points(px(32.)).y.0;
@@ -624,6 +707,7 @@ impl<'a> Rows<'a> {
             };
             line = line.child(
                 button()
+                    .test_id(&format!("profiler.fold-{id}"))
                     .w(px(17.))
                     .accessibility_label(crate::controls::disclosure_label(title.clone()))
                     .expanded(Some(!self.s.expanded.contains(&id)))
@@ -668,7 +752,7 @@ fn tree(rows: &mut Rows<'_>, r: Arc<ProfileReport>) {
             let report = r.clone();
             rows.row(
                 depth,
-                (!n.children.is_empty()).then_some(i),
+                (rows.query.is_empty() && !n.children.is_empty()).then_some(i),
                 n.symbol.clone(),
                 metrics(n, total),
                 move || source(&report.flame_nodes[i], &label),
@@ -786,6 +870,50 @@ fn ruler(width: f32, duration_ms: f64) -> View {
     bar
 }
 
+fn brush_interaction(
+    bars: View,
+    samples: Vec<(ElementRef, f32)>,
+    drag: Signal<Option<(f32, f32)>>,
+    width: f32,
+    duration_ms: f64,
+) -> View {
+    use nsh_core::{TouchEvent, TouchPhase};
+    // A touch keeps its original target. Convert a sample's local x to
+    // chart coordinates once, then follow the pointer even outside the plot.
+    let origin = stored((0_f32, 0_f32));
+    let range = move |event: &ResponderEvent| {
+        let (start, left) = origin.get();
+        (start, (event.page.x.0 - left).clamp(0., width))
+    };
+    bars.on_touch(move |event: &TouchEvent| {
+        if event.phase == TouchPhase::Start && event.points.len() == 1 {
+            let point = &event.points[0];
+            let offset = samples
+                .iter()
+                .find(|(bar, _)| bar.node() == Some(point.target))
+                .map_or(0., |(_, offset)| *offset);
+            let start = (offset + point.location.x.0).clamp(0., width);
+            origin.replace((start, point.page.x.0 - start));
+        }
+    })
+    .claim_touches(TouchClaim::on_move().ask(move |request: &ClaimRequest| {
+        let gesture = request.event.gesture;
+        if gesture.active_touches == 1 && gesture.delta.x.0.abs() >= 4. {
+            request.claim();
+        }
+    }))
+    .keep_touches(true)
+    .on_responder_move(move |event: &ResponderEvent| drag.set(Some(range(event))))
+    .on_responder_release(move |event: &ResponderEvent| {
+        let (a, b) = range(event);
+        drag.set(None);
+        if let Some(interval) = window_from_drag(a, b, width, duration_ms) {
+            options().update(|s| s.brush = Some(interval));
+        }
+    })
+    .on_responder_terminate(move |_: &ResponderEvent| drag.set(None))
+}
+
 fn timeline_and_lanes(
     r: Arc<ProfileReport>,
     kind: Kind,
@@ -829,15 +957,21 @@ fn timeline_and_lanes(
             .overflow_hidden();
         let bins = peaks(&r.timeline, width);
         let step = width / bins.len().max(1) as f32;
+        let mut sample_offsets = Vec::with_capacity(bins.len());
         for (i, p) in bins {
             let tip = format!("{:.2} ms · {:.2} {unit}", p.time_ms, p.value);
             let height = 96. * (p.value / max.max(f64::EPSILON)) as f32;
             let in_window = point_in_window(p.time_ms, window);
+            let bar = element_ref();
+            let left = i as f32 * step;
+            sample_offsets.push((bar, left));
             bars = bars.child(
                 button()
+                    .test_id(&format!("profile-sample-{i}"))
+                    .element_ref(&bar)
                     .absolute()
                     .bottom(px(0.))
-                    .left(px(i as f32 * step))
+                    .left(px(left))
                     .w(px((step - 1.).clamp(1., 16.)))
                     .h(px(height.max(1.)))
                     .bg(move || {
@@ -850,7 +984,7 @@ fn timeline_and_lanes(
                     })
                     .hover(|s| s.bg(|| theme().foreground))
                     .accessibility_label(SharedString::from(tip.clone()))
-                    .tooltip(tooltip().child(text(tip.clone())))
+                    .tooltip(hint_tooltip(SharedString::from(tip.clone())))
                     .on_press(move || select(&tip)),
             );
         }
@@ -884,35 +1018,12 @@ fn timeline_and_lanes(
                     .border_color(|| theme().primary)
                     .into_element()
             }));
-        bars = bars.child(overlay).child(
-            view()
-                .absolute()
-                .inset_0()
-                .on_mouse_move(move |e: &MouseEvent| {
-                    if e.pressed_button == Some(MouseButton::Left) {
-                        let x = e.position.x.0.clamp(0., width);
-                        drag.update(|d| match d {
-                            Some((_, end)) => *end = x,
-                            None => *d = Some((x, x)),
-                        });
-                    }
-                })
-                .on_mouse_up(move |_: &MouseEvent| {
-                    if let Some((a, b)) = drag.get_untracked()
-                        && let Some(win) = window_from_drag(a, b, width, duration_ms)
-                    {
-                        options().update(|s| s.brush = Some(win));
-                    }
-                    drag.set(None);
-                })
-                .on_mouse_leave(move |_: &MouseEvent| {
-                    if let Some((a, b)) = drag.get_untracked()
-                        && let Some(win) = window_from_drag(a, b, width, duration_ms)
-                    {
-                        options().update(|s| s.brush = Some(win));
-                    }
-                    drag.set(None);
-                }),
+        bars = brush_interaction(
+            bars.child(overlay),
+            sample_offsets,
+            drag,
+            width,
+            duration_ms,
         );
         stack = stack.child(bars);
     }
@@ -975,7 +1086,7 @@ fn timeline_and_lanes(
                                         }
                                     })
                                     .accessibility_label(SharedString::from(label.clone()))
-                                    .tooltip(tooltip().child(text(label.clone())))
+                                    .tooltip(hint_tooltip(SharedString::from(label.clone())))
                                     .on_press(move || select(&label)),
                             ),
                     ),
@@ -1016,12 +1127,26 @@ mod tests {
             kind: Some(Kind::Cpu),
             duration_ms: 40,
             flame_roots: vec![0],
-            flame_nodes: vec![FlameNode {
-                symbol: "renderPage".into(),
-                self_ms: 40.,
-                total_ms: 40.,
-                ..Default::default()
-            }],
+            flame_nodes: vec![
+                FlameNode {
+                    symbol: "renderPage".into(),
+                    total_ms: 40.,
+                    children: vec![1, 2],
+                    ..Default::default()
+                },
+                FlameNode {
+                    symbol: "renderText".into(),
+                    parent: Some(0),
+                    total_ms: 24.,
+                    ..Default::default()
+                },
+                FlameNode {
+                    symbol: "renderImage".into(),
+                    parent: Some(0),
+                    total_ms: 16.,
+                    ..Default::default()
+                },
+            ],
             hotspots: vec![ProfileHotspot {
                 symbol: "renderPage".into(),
                 self_ms: 40.,
@@ -1071,6 +1196,144 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn flame_keys_follow_visible_blocks_without_remounting() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PlotHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        let root = "id:profile-flame-0";
+        app.wait_for(root)?;
+        let original = app.screen().id(root)?;
+        // Traverse the report controls and reach the first wide block.
+        for _ in 0..12 {
+            app.press_key("tab")?;
+            if app.screen().selected(root)? {
+                break;
+            }
+        }
+        assert!(app.screen().selected(root)?);
+        for (key, index) in [("up", 1), ("right", 2), ("left", 1), ("down", 0)] {
+            app.press_key(key)?;
+            assert!(
+                app.screen()
+                    .selected(&format!("id:profile-flame-{index}"))?,
+                "{key}"
+            );
+            assert_eq!(app.screen().id(root)?, original);
+        }
+        // Enter opens the block reached with Tab, without zooming its subtree.
+        app.press_key("tab")?;
+        let expected = if app.screen().selected("id:profile-flame-2")? {
+            "renderImage"
+        } else {
+            assert!(app.screen().selected("id:profile-flame-1")?);
+            "renderText"
+        };
+        app.press_key("return")?;
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.starts_with(expected) && text.contains(" ms"))
+        );
+        assert!(!app.screen().matches("id:profiler.reset-zoom")?);
+        assert_eq!(app.screen().id(root)?, original);
+        app.press(root)?;
+        app.wait_for("id:profiler.reset-zoom")?;
+        app.press_key("up")?;
+        assert!(app.screen().selected("id:profile-flame-1")?);
+        app.press_key("escape")?;
+        assert!(!app.screen().matches("id:profiler.reset-zoom")?);
+        app.press_key("down")?;
+        assert!(app.screen().selected(root)?);
+        Ok(())
+    }
+
+    #[test]
+    fn tree_search_shows_matches_without_changing_fold_state() -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<PlotHarness>(),
+        ))
+        .unwrap();
+        app.wait_for("调用树")?;
+        app.press("调用树")?;
+        let toggle = "id:profiler.fold-0";
+        app.press(toggle)?;
+        assert!(!app.screen().matches("renderText")?);
+        app.type_text("id:profiler.search", "render")?;
+        app.wait_for("renderText")?;
+        assert!(!app.screen().matches(toggle)?);
+        app.clear("id:profiler.search")?;
+        app.wait_for(toggle)?;
+        assert!(!app.screen().matches("renderText")?);
+        app.press(toggle)?;
+        app.wait_for("renderText")
+    }
+
+    #[component]
+    fn TimelineHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let data = ProfileReport {
+            duration_ms: 100,
+            timeline: vec![
+                ProfilePoint {
+                    time_ms: 0.,
+                    value: 10.,
+                },
+                ProfilePoint {
+                    time_ms: 50.,
+                    value: 20.,
+                },
+            ],
+            launch: vec![LaunchStage {
+                name: "Boot".into(),
+                start_ms: 42.,
+                duration_ms: 10.,
+            }],
+            ..Default::default()
+        };
+        view()
+            .size_full()
+            .flex_col()
+            .child(report(Arc::new(data), Kind::Launch))
+    }
+
+    #[test]
+    fn samples_are_clickable_under_the_brush_and_can_start_drags() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TimelineHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        let bar = "id:profile-sample-1";
+        let clear = "id:profiler.clear-window";
+        app.wait_for(bar)?;
+        let sample_tip = "text:50.00 ms · 20.00 ms";
+        assert!(!app.screen().matches(sample_tip)?);
+        app.hover(bar)?;
+        app.wait_for(sample_tip)?;
+        app.press(bar)?;
+        app.wait_for("id:profiler.selection")?;
+        assert!(!app.screen().matches(clear)?);
+        app.drag(bar, point(px(-120.), px(0.)), Default::default())?;
+        app.wait_for(clear)?;
+        // The second sample begins halfway through the timeline. Its local
+        // x must not be mistaken for the start of the entire chart.
+        app.wait_for("id:profile-launch-lanes")?;
+        app.press("id:profile-sample-0")?;
+        app.wait_for("text:0.00 ms · 10.00 ms")?;
+        app.press(clear)?;
+        assert!(!app.screen().matches(clear)?);
+        app.drag(
+            "id:profile-timeline-canvas",
+            point(px(120.), px(0.)),
+            Default::default(),
+        )?;
+        app.wait_for(clear)
+    }
+
     #[component]
     fn NarrowFrame() -> impl IntoElement {
         crate::theme::apply_ide_theme();
@@ -1096,7 +1359,7 @@ mod tests {
         view()
             .size_full()
             .flex_col()
-            .child(flame(Arc::new(report), 240., "", None, None))
+            .child(flame(Arc::new(report), 240., "", None, element_ref()))
             .child(secondary_button("After", move || done.set(true)))
             .child(when(move || done.get(), || text("Reached")))
     }
@@ -1200,10 +1463,13 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert_eq!(next_flame_node(&r, Some(0), "ArrowDown"), Some(1));
-        assert_eq!(next_flame_node(&r, Some(1), "ArrowRight"), Some(2));
-        assert_eq!(next_flame_node(&r, Some(2), "ArrowLeft"), Some(1));
-        assert_eq!(next_flame_node(&r, Some(1), "ArrowUp"), Some(0));
+        let navigate = |i, key| next_flame_node(&r, Some(i), key, |_| true);
+        assert_eq!(navigate(0, "up"), Some(1));
+        assert_eq!(navigate(1, "right"), Some(2));
+        assert_eq!(navigate(2, "left"), Some(1));
+        assert_eq!(navigate(1, "down"), Some(0));
+        assert_eq!(next_flame_node(&r, Some(0), "up", |i| *i != 1), Some(2));
+        assert_eq!(next_flame_node(&r, Some(1), "down", |i| *i == 1), None);
         let zoomed = layout_from(&r, Some(1), 200.);
         assert_eq!(zoomed.len(), 1);
         assert_eq!(zoomed[0].index, 1);
