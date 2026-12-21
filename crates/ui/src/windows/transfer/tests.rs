@@ -122,6 +122,10 @@ fn product_ids_require_both_modules_and_sources() -> Result<(), String> {
     app.wait_for("Select at least one module to continue.")?;
     app.press("id:transfer-pcid-modules")?;
     app.wait_for("entry")?;
+    app.press("id:transfer-pcid-expand")?;
+    app.wait_for_gone("entry", Duration::from_secs(1))?;
+    app.press("id:transfer-pcid-expand")?;
+    app.wait_for("entry")?;
     app.press("All")?;
     app.wait_for("Ready false / 1 / ")?;
     app.press_key("escape")?;

@@ -231,6 +231,17 @@ pub fn ohpm_results() -> Vec<OhpmRegistryPackage> {
     state().with(|s| s.ohpm_results.clone())
 }
 
+/// Identity of the displayed page, independent of edits or a failed request.
+pub(crate) fn ohpm_displayed_page() -> (Option<String>, String, u32) {
+    state().with(|s| {
+        (
+            s.ohpm_result_source.clone(),
+            s.ohpm_result_query.clone(),
+            s.ohpm_page,
+        )
+    })
+}
+
 pub fn ohpm_page_summary() -> SharedString {
     state().with(|s| {
         if s.ohpm_results.is_empty() {
@@ -616,7 +627,9 @@ mod tests {
             .child(primary_button("Fail", || {
                 assert_eq!(adjacent_page(false), Some(1));
                 assert_eq!(adjacent_page(true), Some(3));
+                let displayed = ohpm_displayed_page();
                 finish_page(Err("unavailable".into()));
+                assert_eq!(ohpm_displayed_page(), displayed);
             }))
             .child(primary_button("Back", || {
                 let page = adjacent_page(false).unwrap();
@@ -629,6 +642,7 @@ mod tests {
                 assert!(!ohpm_can_prev_page());
                 assert_eq!(adjacent_page(true), Some(2));
                 set_ohpm_search_query("unsubmitted".into());
+                assert_eq!(ohpm_displayed_page(), (None, "demo".into(), 1));
                 assert!(!ohpm_can_next_page());
                 assert!(!ohpm_can_prev_page());
             }))

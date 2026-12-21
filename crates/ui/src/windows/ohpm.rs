@@ -315,17 +315,13 @@ fn ohpm_window_content() -> impl IntoElement {
     super::track_tool_focus("tabs.ohpm");
     let pending = pending_removal();
     cleanup(move || pending.set(None));
-    effect(move || {
-        if pending.with(Option::is_some) {
-            crate::modals::dismiss_on_escape(cancel_removal);
+    crate::modals::dismiss_on_escape(move || {
+        if pending.with_untracked(Option::is_some) {
+            cancel_removal();
+        } else if store::pending_registry().is_some() {
+            store::confirm_registry(false);
         } else {
-            super::dismiss_inline_on_escape(|| {
-                if store::pending_registry().is_some() {
-                    store::confirm_registry(false);
-                } else {
-                    store::set_ohpm_window_open(false);
-                }
-            });
+            store::set_ohpm_window_open(false);
         }
     });
     untracked(store::ohpm_ensure_initial_search);
@@ -717,6 +713,12 @@ fn status_notice_banner() -> impl IntoElement {
 }
 
 fn ohpm_online_column() -> impl IntoElement {
+    let results = element_ref();
+    let displayed = computed(store::ohpm_displayed_page);
+    effect(move || {
+        displayed.with(|_| ());
+        results.scroll_to(nsh_core::geometry::point(px(0.), px(0.)), false);
+    });
     let mut quick_tags = view()
         .w_full()
         .min_w(px(0.0))
@@ -834,6 +836,7 @@ fn ohpm_online_column() -> impl IntoElement {
         )
         .child(
             scroll()
+                .element_ref(&results)
                 .flex_1()
                 .w_full()
                 .min_w(px(0.0))

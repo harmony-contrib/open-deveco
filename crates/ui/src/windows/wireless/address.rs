@@ -237,6 +237,24 @@ pub(super) fn field() -> impl IntoElement {
                     move || error.get().is_some(),
                     |s| s.border_color(|| theme().destructive),
                 )
+                .focus_within(|s| {
+                    s.border_color(move || {
+                        if error.get().is_some() {
+                            theme().destructive
+                        } else {
+                            theme().ring
+                        }
+                    })
+                })
+                .hover(|s| {
+                    s.border_color(move || {
+                        if error.get().is_some() {
+                            theme().destructive
+                        } else {
+                            theme().ring.opacity(0.65)
+                        }
+                    })
+                })
                 .child(
                     inline_input()
                         .test_id("wireless.address")
