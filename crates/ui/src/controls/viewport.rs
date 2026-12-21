@@ -100,12 +100,53 @@ pub(crate) fn centered_title() -> View {
         .justify_center()
 }
 
+/// A command palette is a separate window. Unlike an inline NSH modal,
+/// closing it restores the window but not the input that owned the caret.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum InputFocus {
+    #[default]
+    None,
+    Field(ElementRef),
+    Source(ComponentRef<nsh_base::editor::Editor>),
+}
+
+impl InputFocus {
+    pub(crate) fn current() -> Self {
+        crate::projects::local::<Self>().get_untracked()
+    }
+
+    pub(crate) fn changed(self, active: bool) {
+        let focus = crate::projects::local::<Self>();
+        if active {
+            focus.set(self);
+        } else if focus.get_untracked() == self {
+            focus.set(Self::None);
+        }
+    }
+
+    pub(crate) fn restore(self) {
+        match self {
+            Self::None => {}
+            Self::Field(field) => field.focus(),
+            Self::Source(handle) => {
+                if let Some(api) = handle.api::<nsh_base::editor::EditorApi>() {
+                    api.focus();
+                }
+            }
+        }
+    }
+}
+
 /// An input can already be focused when the keyboard appears or grows.
 /// Reveal after layout so all ancestor scroll views have the new bounds.
 pub(crate) fn reveal_field(field: ElementRef) {
     let active = signal(false);
-    field.on_focus_in(move || active.set(true));
-    field.on_focus_out(move || active.set(false));
+    let changed = move |value| {
+        active.set(value);
+        InputFocus::Field(field).changed(value);
+    };
+    field.on_focus_in(move || changed(true));
+    field.on_focus_out(move || changed(false));
     effect(move || {
         if active.get() && keyboard_height().0 > 0. {
             nsh_core::element::after_render(move || {

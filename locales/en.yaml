@@ -162,6 +162,7 @@ menu:
   language: "Language"
   log_level: "Log Level"
   help: "Help"
+  find_action: "Find Action…"
 
 toolbar:
   overflow: "More Toolbar Actions"
@@ -809,6 +810,7 @@ workbench:
   lite_companion: "Next Lite component file"
   everywhere: "Search Everywhere"
   commands: "Command Palette"
+  include_disabled: "Include disabled actions"
   definition: "Go to Declaration or Usages"
   left: "Toggle Left Sidebar"
   keymap: "Keymap"
@@ -824,6 +826,7 @@ workbench:
   searching: "Searching…"
   find_text: "Type text to find"
   command_query: "Type a command name"
+  assign_shortcut: "Assign Shortcut"
   more: "Show more results"
   deveco: "DevEco (IntelliJ)"
   vscode: "VS Code"

@@ -418,8 +418,19 @@ fn title_key() -> &'static str {
 }
 
 fn content() -> impl IntoElement {
-    crate::modals::dismiss_on_escape(|| show(None));
     let page = computed(|| ui_state().with(|w| w.page.clone()));
+    let origin = crate::controls::viewport::InputFocus::current();
+    crate::modals::dismiss_on_escape(move || {
+        let restore = matches!(page.get_untracked(), Some(Page::Palette));
+        show(None);
+        if restore {
+            crate::projects::after_render(move || {
+                if !crate::modals::is_open() {
+                    origin.restore();
+                }
+            });
+        }
+    });
     view()
         .w_full()
         .h_full()
@@ -430,14 +441,17 @@ fn content() -> impl IntoElement {
         .overflow_hidden()
         .bg(|| theme().background)
         .text_color(|| theme().foreground)
-        .child(dynamic(move || {
-            let icon = if matches!(page.get(), Some(Page::Palette | Page::Everywhere)) {
-                Lucide::Search
-            } else {
-                Lucide::Puzzle
-            };
-            window_title_bar(icon, || SharedString::from(nsh_core::t!(title_key())), None)
-        }))
+        .child(when(
+            move || !matches!(page.get(), Some(Page::Palette)),
+            move || {
+                let icon = if matches!(page.get(), Some(Page::Everywhere)) {
+                    Lucide::Search
+                } else {
+                    Lucide::Puzzle
+                };
+                window_title_bar(icon, || SharedString::from(nsh_core::t!(title_key())), None)
+            },
+        ))
         .child(dynamic(move || {
             page.with(|page| match page {
                 Some(Page::Palette) => super::search::palette(false).into_element(),
@@ -459,7 +473,7 @@ fn content() -> impl IntoElement {
             })
         }))
         .child(when(
-            move || !matches!(page.get(), Some(Page::Everywhere)),
+            move || !matches!(page.get(), Some(Page::Everywhere | Page::Palette)),
             || {
                 view()
                     .w_full()
@@ -481,17 +495,27 @@ pub(crate) fn dialog_open() -> bool {
 }
 
 pub(crate) fn plugin_window() -> impl IntoElement {
-    tool_window(
-        "open-deveco-plugins",
-        WindowKind::Dialog,
-        (660.0, 580.0),
-        || nsh_core::t!(title_key()),
-        dialog_open,
-        |open| {
-            if !open {
-                show(None);
-            }
-        },
-        content,
-    )
+    // Keep the chooser's placement separate from plugin panels.
+    let palette =
+        computed(|| ui_state().with(|s| s.page.as_ref().map(|p| matches!(p, Page::Palette))));
+    dynamic(move || {
+        let (id, size) = if palette.get()? {
+            ("open-deveco-actions", (670., 713.))
+        } else {
+            ("open-deveco-plugins", (660., 580.))
+        };
+        Some(tool_window(
+            id,
+            WindowKind::Dialog,
+            size,
+            || nsh_core::t!(title_key()),
+            true,
+            |open| {
+                if !open {
+                    show(None);
+                }
+            },
+            content,
+        ))
+    })
 }
