@@ -392,7 +392,9 @@ fn LockedScreen() -> impl IntoElement {
         files.push((rel.to_string_lossy().into_owned(), format!("X{content}")));
     }
     let generation = app_services().plugins.catalog().generation;
+    let source = catalog_source();
     state().update(|s| {
+        s.kit.source = Some(source);
         s.kit.pending = Some(Arc::new(Preview {
             plan,
             target,
