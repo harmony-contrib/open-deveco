@@ -121,8 +121,7 @@ impl Session {
     }
 
     fn request(&self, event: &str, action: &str, values: Values) -> Request {
-        let mut data =
-            json!({"event":event,"read_only":!self.writable,"locale":store::ui_language().tag()});
+        let mut data = json!({"event":event,"read_only":!self.writable || EditorTarget::Primary.locked(),"locale":store::ui_language().tag()});
         if event == "submit" {
             data["action"] = json!(action);
             data["panel"] = json!({"id":self.editor.id,"values":values});
@@ -136,7 +135,7 @@ impl Session {
             text: if event == "close" {
                 String::new()
             } else {
-                self.document.content.to_string()
+                store::format::display(self.document.content.clone()).to_string()
             },
             data,
             ..Default::default()
@@ -166,7 +165,11 @@ pub(super) fn is_open() -> bool {
 }
 
 pub(super) fn read_only() -> bool {
-    state().with(|s| s.active.as_ref().is_some_and(|a| !a.writable))
+    state().with(|s| {
+        s.active
+            .as_ref()
+            .is_some_and(|a| !a.writable || EditorTarget::Primary.locked())
+    })
 }
 
 pub(crate) fn show_source() {
@@ -246,6 +249,9 @@ pub(super) fn actions() -> Vec<open_deveco_core::plugin::Action> {
 
 pub(super) fn submit(id: &str, values: Values) {
     EditorTarget::Primary.focused();
+    if EditorTarget::Primary.locked() {
+        return fail(nsh_core::t!("plugins.editor_readonly"));
+    }
     let selected = state().with_untracked(|s| {
         let active = s.active.as_ref()?;
         let actions = s.panel.as_ref()?.get("actions")?.as_array()?;
@@ -294,22 +300,22 @@ fn invoke(event: &'static str, action: &str, values: Values) {
                 Err(error) => return fail(error),
             };
             if let Some(edit) = response.data.get("editor").and_then(|e| e.get("text")) {
-                let Some(text) = edit
-                    .as_str()
-                    .filter(|_| event == "submit" && session.writable)
-                else {
+                let Some(text) = edit.as_str().filter(|_| {
+                    event == "submit" && session.writable && !EditorTarget::Primary.locked()
+                }) else {
                     return fail(nsh_core::t!("plugins.editor_readonly"));
                 };
                 let Some((now, api)) = EditorTarget::Primary.api() else {
                     return close();
                 };
-                let source = &session.document.content;
+                let source = store::format::display(session.document.content.clone());
                 if Some(now) != revision || api.value() != source.as_str() {
                     return fail(nsh_core::t!("plugins.stale"));
                 }
-                if text != source.as_str() {
-                    state().update(|s| s.undo = Some(text.to_owned().into()));
-                    api.set_value(text.to_owned());
+                let text = store::format::display(text.to_owned().into());
+                if text != source {
+                    state().update(|s| s.undo = Some(text.clone()));
+                    api.set_value(text.to_string());
                     if api.value() == source.as_str() {
                         state().update(|s| {
                             s.running = false;
@@ -354,7 +360,10 @@ fn reconcile(current: Option<Document>, generation: u64) {
     }
     if file.content != active.document.content {
         state().update(|s| {
-            if s.undo.as_ref() != Some(&file.content) {
+            if s.undo
+                .as_ref()
+                .is_some_and(|last| last != &store::format::display(file.content.clone()))
+            {
                 s.undo = None;
             }
             if let Some(active) = s.active.as_mut() {
@@ -367,6 +376,9 @@ fn reconcile(current: Option<Document>, generation: u64) {
 }
 
 fn undo() {
+    if read_only() {
+        return;
+    }
     EditorTarget::Primary.focused();
     if let Some((_, api)) = EditorTarget::Primary.api()
         && state().with_untracked(|s| {
@@ -404,7 +416,7 @@ fn editor_body() -> impl IntoElement {
                     .disabled(running),
                 )
                 .child(when(
-                    || state().with(|s| s.active.as_ref().is_some_and(|a| a.writable)),
+                    || is_open() && !read_only(),
                     || {
                         view()
                             .flex_row()
@@ -414,10 +426,12 @@ fn editor_body() -> impl IntoElement {
                                     .disabled(|| running() || state().with(|s| s.undo.is_none())),
                             )
                             .child(
-                                secondary_button(
-                                    tr("plugins.save_editor"),
-                                    store::save_active_file,
-                                )
+                                secondary_button(tr("plugins.save_editor"), || {
+                                    EditorTarget::Primary.focused();
+                                    if !read_only() {
+                                        store::save_active_file()
+                                    }
+                                })
                                 .disabled(running),
                             )
                     },
@@ -439,6 +453,7 @@ fn editor_body() -> impl IntoElement {
         }))
         .child(
             scroll()
+                .disabled(|| EditorTarget::Primary.locked())
                 .flex_1()
                 .w_full()
                 .min_h(px(0.0))

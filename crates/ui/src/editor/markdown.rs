@@ -1,16 +1,14 @@
 //! Safe Markdown live preview rendered with native NSH elements from an
 //! `mdast` tree (`markdown::to_mdast`). Never executes HTML or scripts, and
-//! restricts relative images and local links to the active project root.
-use crate::{
-    controls::{lucide_icon, scope_chip},
-    i18n::tr,
-    icons::Lucide,
-    services::app_services,
-    store,
-};
+//! restricts relative images and local links to the owning workspace folder.
+mod assets;
+mod scroll;
+use crate::{controls::scope_chip, i18n::tr, services::app_services, store};
+use assets::{inline_image, open_link};
 use markdown::{ParseOptions, mdast::Node, to_mdast};
 use nsh_base::theme;
-use nsh_core::{LineHeight, element::ImageSrc, prelude::*};
+use nsh_core::{LineHeight, prelude::*};
+pub(super) use scroll::ScrollSync;
 use std::{
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -34,7 +32,7 @@ pub(crate) fn is_markdown_path(path: &Path) -> bool {
     )
 }
 
-/// Resolve a relative Markdown path strictly inside `project_root`.
+/// Lexical filter only. Check canonical paths on a worker before opening.
 /// Returns `None` for traversal attempts (`..`) that escape the workspace.
 pub(crate) fn resolve_project_path(
     base_file: &Path,
@@ -49,11 +47,7 @@ pub(crate) fn resolve_project_path(
         .next()
         .unwrap_or(raw)
         .trim();
-    if trimmed.is_empty()
-        || trimmed.contains("://")
-        || trimmed.starts_with("data:")
-        || trimmed.starts_with("mailto:")
-    {
+    if trimmed.is_empty() || trimmed.contains(':') || !base_file.starts_with(project_root) {
         return None;
     }
     let rel = Path::new(trimmed);
@@ -66,7 +60,7 @@ pub(crate) fn resolve_project_path(
         match comp {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !normalized.pop() {
+                if normalized == project_root || !normalized.pop() {
                     return None;
                 }
             }
@@ -74,13 +68,7 @@ pub(crate) fn resolve_project_path(
             _ => return None,
         }
     }
-    let root_norm = project_root
-        .canonicalize()
-        .unwrap_or_else(|_| project_root.to_path_buf());
-    let cand_norm = normalized
-        .canonicalize()
-        .unwrap_or_else(|_| normalized.clone());
-    cand_norm.starts_with(&root_norm).then_some(normalized)
+    normalized.starts_with(project_root).then_some(normalized)
 }
 
 fn plain_text(node: &Node) -> String {
@@ -103,23 +91,6 @@ fn collect_text(node: &Node, out: &mut String) {
                 }
             }
         }
-    }
-}
-
-fn open_link(base_file: &Path, url: &str) {
-    let trimmed = url.trim();
-    if trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
-        || trimmed.starts_with("mailto:")
-    {
-        drop(nsh_core::element::open_url(trimmed.to_owned()));
-        return;
-    }
-    let root = store::current_project_root();
-    if let Some(target) = resolve_project_path(base_file, &root, trimmed)
-        && target.is_file()
-    {
-        store::open_diagnostic_location(target, 1, 1);
     }
 }
 
@@ -171,6 +142,7 @@ fn render_inline(children: &[Node], base_file: &Path) -> AnyElement {
                 .text_color(|| theme().foreground)
                 .into_element(),
             Node::Emphasis(_) => text(plain_text(child))
+                .italic()
                 .text_size(px(13.5))
                 .line_height(LineHeight::Normal)
                 .text_color(|| theme().foreground)
@@ -187,6 +159,7 @@ fn render_inline(children: &[Node], base_file: &Path) -> AnyElement {
                 .bg(|| theme().muted)
                 .child(
                     text(c.value.clone())
+                        .font_family("monospace")
                         .text_size(px(12.5))
                         .text_color(crate::theme::link),
                 )
@@ -202,54 +175,7 @@ fn render_inline(children: &[Node], base_file: &Path) -> AnyElement {
                     .on_press(move || open_link(&base, &url))
                     .into_element()
             }
-            Node::Image(img) => {
-                let root = store::current_project_root();
-                if let Some(resolved) = resolve_project_path(base_file, &root, &img.url)
-                    && let Ok(bytes) = std::fs::read(&resolved)
-                {
-                    use base64::{Engine as _, engine::general_purpose::STANDARD};
-                    let mime = match resolved
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .map(|s| s.to_ascii_lowercase())
-                        .as_deref()
-                    {
-                        Some("jpg" | "jpeg") => "image/jpeg",
-                        Some("gif") => "image/gif",
-                        Some("webp") => "image/webp",
-                        Some("svg") => "image/svg+xml",
-                        _ => "image/png",
-                    };
-                    let uri = format!("data:{mime};base64,{}", STANDARD.encode(bytes));
-                    image(ImageSrc::from(SharedString::from(uri)))
-                        .max_w(px(480.))
-                        .max_h(px(320.))
-                        .object_fit(ResizeMode::Contain)
-                        .into_element()
-                } else {
-                    view()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(4.))
-                        .bg(|| theme().muted)
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(lucide_icon(Lucide::FileImage, 13., || {
-                            color(theme().muted_foreground)
-                        }))
-                        .child(
-                            text(if img.alt.is_empty() {
-                                img.url.clone()
-                            } else {
-                                img.alt.clone()
-                            })
-                            .text_size(px(12.))
-                            .text_color(|| theme().muted_foreground),
-                        )
-                        .into_element()
-                }
-            }
+            Node::Image(img) => inline_image(base_file, img),
             Node::Break(_) => view().w_full().h(px(2.)).into_element(),
             _ => text(plain_text(child))
                 .text_size(px(13.5))
@@ -261,9 +187,25 @@ fn render_inline(children: &[Node], base_file: &Path) -> AnyElement {
     flow.into_element()
 }
 
+fn code_language(hint: &str) -> SharedString {
+    let hint = hint.trim().to_ascii_lowercase();
+    match hint.as_str() {
+        "" | "txt" | "text" => "plaintext".into(),
+        "c++" => "cpp".into(),
+        "shell" => "bash".into(),
+        "ets" => "arkts".into(),
+        "ts" => "typescript".into(),
+        "js" => "javascript".into(),
+        _ => app_services()
+            .syntax
+            .language_for_path(Path::new(&format!("snippet.{hint}")))
+            .map(SharedString::from)
+            .unwrap_or_else(|| hint.into()),
+    }
+}
+
 fn render_code_block(lang: Option<&str>, code: &str) -> AnyElement {
-    let syntax = app_services().syntax;
-    let _highlighted = lang.and_then(|l| syntax.highlight(l, code).ok());
+    let language = code_language(lang.unwrap_or_default());
     let badge = lang
         .filter(|l| !l.trim().is_empty())
         .map(|l| l.trim().to_owned());
@@ -285,12 +227,24 @@ fn render_code_block(lang: Option<&str>, code: &str) -> AnyElement {
     }
     box_view
         .child(
-            scroll().horizontal().w_full().child(
-                text(code.to_owned())
-                    .flex_shrink_0()
-                    .text_size(px(12.5))
-                    .text_color(|| theme().foreground),
-            ),
+            // Use the same asynchronous language factories and theme as
+            // source tabs. No second parse or discarded captures on the UI.
+            nsh_base::editor()
+                .test_id("markdown-code")
+                .accessibility_label(tr("markdown.code_block"))
+                .classes(crate::theme::editor_classes())
+                .w_full()
+                .h(px(code.lines().count().clamp(1, 18) as f32 * 19. + 14.))
+                .read_only(true)
+                .line_numbers(false)
+                .scroll_beyond_last_line(nsh_base::editor::EditorScrollBeyond::None)
+                .language(Some(language))
+                .value(Some(SharedString::from(code.to_owned())))
+                .font_family(Some(SharedString::from("monospace")))
+                .font_size(px(12.5))
+                .line_height(px(19.))
+                .bg(|| crate::theme::role("editor-background"))
+                .text_color(|| crate::theme::role("editor-foreground")),
         )
         .into_element()
 }
@@ -504,41 +458,45 @@ pub(crate) fn preview_toolbar(mode: Signal<PreviewMode>) -> impl IntoElement {
         )
 }
 
-pub(crate) fn markdown_preview_view(
+pub(super) fn markdown_preview_view(
     path: PathBuf,
-    content: Arc<str>,
-    scroll_ratio: Signal<f32>,
+    split: bool,
+    sync: ScrollSync,
 ) -> impl IntoElement {
-    let scroller = element_ref();
-    let content_h = signal(1f32);
-    let view_h = signal(1f32);
+    let content_h = signal(0f32);
+    let view_h = signal(0f32);
     effect(move || {
-        let ratio = scroll_ratio.get().clamp(0., 1.);
-        let max_scroll = (content_h.get() - view_h.get()).max(0.);
-        if max_scroll > 0. {
-            scroller.scroll_to(point(px(0.), px(max_scroll * ratio)), false);
-        }
+        sync.preview_resized(content_h.get() - view_h.get());
     });
-    let mut opts = ParseOptions::gfm();
-    opts.constructs.frontmatter = true;
-    let ast = to_mdast(&content, &opts);
+    let content = computed(move || store::pane_content(split));
+    let document = signal_with(None::<Result<Arc<Node>, String>>, SignalEquals::Never);
+    effect(move || {
+        // A new buffer revision disposes the previous effect and its task.
+        // Keep the old rendered document until the new tree is ready.
+        let value = content.get();
+        spawn(async move {
+            let result = blocking(move || {
+                let mut opts = ParseOptions::gfm();
+                opts.constructs.frontmatter = true;
+                to_mdast(&store::format::display(value), &opts)
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+            document.set(Some(result));
+        });
+    });
     scroll()
         .test_id("markdown-preview")
         .flex_1()
         .w_full()
         .min_h(px(0.))
         .bg(|| theme().card)
-        .element_ref(&scroller)
+        .element_ref(&sync.preview)
         .on_layout(move |b: &Bounds<Points>| view_h.set(b.size.height.0))
-        .on_scroll(move |e: &nsh_core::element::ScrollEvent| {
-            let max_scroll = (e.content_size.height.0 - e.size.height.0).max(0.);
-            if max_scroll > 0. {
-                let next = (e.offset.y.0 / max_scroll).clamp(0., 1.);
-                if (next - scroll_ratio.get_untracked()).abs() > 0.02 {
-                    scroll_ratio.set(next);
-                }
-            }
-        })
+        .on_scroll(move |e: &nsh_core::element::ScrollEvent| sync.preview_scrolled(e))
         .child(
             view()
                 .w_full()
@@ -546,19 +504,34 @@ pub(crate) fn markdown_preview_view(
                 .gap_2()
                 .flex_col()
                 .on_layout(move |b: &Bounds<Points>| content_h.set(b.size.height.0))
-                .child(match ast {
-                    Ok(Node::Root(root)) => view()
-                        .w_full()
-                        .flex_col()
-                        .gap_2()
-                        .children(root.children.iter().map(|c| render_block(c, &path, 0)))
-                        .into_element(),
-                    Ok(other) => render_block(&other, &path, 0),
-                    Err(err) => text(err.to_string())
+                .child(dynamic(move || match document.get() {
+                    Some(Ok(node)) => match node.as_ref() {
+                        Node::Root(root) => {
+                            sync.reset_blocks(root.children.len());
+                            view()
+                                .w_full()
+                                .flex_col()
+                                .gap_2()
+                                .children(root.children.iter().enumerate().map(|(index, c)| {
+                                    let line = c.position().map_or(1, |p| p.start.line);
+                                    view()
+                                        .w_full()
+                                        .flex_col()
+                                        .on_layout(move |b: &Bounds<Points>| {
+                                            sync.block(index, line, b.origin.y.0);
+                                        })
+                                        .child(render_block(c, &path, 0))
+                                }))
+                                .into_element()
+                        }
+                        other => render_block(other, &path, 0),
+                    },
+                    Some(Err(err)) => text(err)
                         .text_size(px(12.))
                         .text_color(|| theme().destructive)
                         .into_element(),
-                }),
+                    None => view().into_element(),
+                })),
         )
 }
 
@@ -579,5 +552,77 @@ mod tests {
             resolve_project_path(base, root, "https://example.com"),
             None
         );
+        assert_eq!(resolve_project_path(base, root, "file:///secret"), None);
+        assert_eq!(
+            resolve_project_path(base, root, "data:image/png;base64,AAAA"),
+            None
+        );
+        assert_eq!(
+            resolve_project_path(base, Path::new("/different"), "logo.png"),
+            None
+        );
+        assert_eq!(
+            resolve_project_path(base, root, "../assets/a.png?raw=1#x"),
+            Some(root.join("assets/a.png"))
+        );
+    }
+
+    #[component]
+    fn Viewer() -> impl IntoElement {
+        use crate::plugins::EditorTarget;
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::highlighter::register_ide_languages();
+        store::seed_dirty_project_file("GUIDE.md");
+        let example = "*emphasized* and `inline`\n\n```ets\nconst x = 12\n```\n\n";
+        store::update_active_content(format!("{example}{}", "paragraph\n\n".repeat(90)).into());
+        let status = signal(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::controls::secondary_button(
+                "Inspect source",
+                move || {
+                    let (_, editor) = EditorTarget::Primary.api().unwrap();
+                    status.set(editor.scroll_offset().y > px(0.));
+                },
+            ))
+            .child(text(move || format!("Scrolled {}", status.get())))
+            .child(crate::controls::secondary_button("Go to top", || {
+                let (_, editor) = EditorTarget::Primary.api().unwrap();
+                editor.set_scroll_offset(point(px(0.), px(0.)));
+            }))
+            .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn markdown_preview_syncs_with_the_source_and_renders_native_code() -> Result<(), String> {
+        use std::time::Duration;
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Viewer>());
+        config.viewport = nsh_engine::Size::new(px(980.), px(570.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:markdown-code")?;
+        app.scroll("id:markdown-preview", px(100.))?;
+        app.press("Inspect source")?;
+        app.wait_for("Scrolled true")?;
+        app.press("Go to top")?;
+        app.press("Inspect source")?;
+        app.wait_for("Scrolled false")?;
+        app.press("Preview")?;
+        app.wait_for_gone("id:workspace-editor", Duration::from_secs(1))?;
+        app.wait_for("id:markdown-code")?;
+        assert!(app.screen().span_style("text:emphasized")?.italic);
+        assert!(
+            app.screen()
+                .span_style("text:inline")?
+                .font_family
+                .is_some()
+        );
+        assert_eq!(code_language("ETS"), "arkts");
+        assert_eq!(code_language("ts"), "typescript");
+        app.press("Editor")?;
+        app.wait_for_gone("id:markdown-preview", Duration::from_secs(1))?;
+        app.wait_for("id:workspace-editor")
     }
 }

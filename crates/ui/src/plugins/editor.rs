@@ -190,7 +190,7 @@ impl EditGuard {
         let file = store::plugin_file(self.target.index()?)?;
         if self.revision != revision
             || file.full_path != self.path
-            || file.content.as_ref()? != &self.original
+            || store::format::display(file.content?) != self.original
             || api.selections().last()? != &self.selection
             || api.value() != self.original.as_str()
             || self.selection.head == self.selection.anchor
@@ -224,7 +224,7 @@ impl Target {
                     file.map(|f| f.display_name).unwrap_or_default(),
                     false,
                     selected && open && editor.visible(),
-                    open && !(primary && super::custom_editor::read_only()),
+                    open && !editor.locked() && !(primary && super::custom_editor::read_only()),
                 )
             }
             Self::Tab(idx) => (
@@ -258,7 +258,7 @@ impl Target {
         };
         let (revision, api) = target.api()?;
         let file = store::plugin_file(target.index()?)?;
-        let original = file.content?;
+        let original = store::format::display(file.content?);
         if read_text {
             request.text = original.to_string();
         }
@@ -453,7 +453,7 @@ fn append_code_items(items: &mut Vec<FloatingMenuItem>, pos: EditorPosition, rea
             store::begin_rename_symbol_at_cursor();
         },
     ));
-    if store::source::available() {
+    if !read_only && store::source::available() {
         items.push(FloatingMenuItem::submenu(
             None,
             nsh_core::t!("menu.refactor"),
@@ -495,7 +495,7 @@ fn append_code_items(items: &mut Vec<FloatingMenuItem>, pos: EditorPosition, rea
                         None,
                         nsh_core::t!(store::cpp::generate_key(kind)),
                         None,
-                        false,
+                        read_only,
                         move || store::cpp::generate_at(kind, at),
                     )
                 })
@@ -506,7 +506,7 @@ fn append_code_items(items: &mut Vec<FloatingMenuItem>, pos: EditorPosition, rea
             None,
             nsh_core::t!("cpp.insert"),
             None,
-            false,
+            read_only,
             move || store::cpp::insert_at(at),
         ));
     }
@@ -515,7 +515,7 @@ fn append_code_items(items: &mut Vec<FloatingMenuItem>, pos: EditorPosition, rea
             None,
             nsh_core::t!("refactor.open"),
             None,
-            false,
+            read_only,
             store::refactor::open,
         ));
     }
@@ -526,7 +526,7 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
     let target = Target::Editor(editor);
     let ctx = target.context();
     let actions = catalog().actions("editor.context", &ctx);
-    let read_only = ctx.read_only || store::format::locked(false);
+    let read_only = ctx.read_only;
     let mut items = Vec::new();
 
     if editor.index().is_some() {

@@ -122,9 +122,10 @@ impl Document {
             return Err("registry changed".into());
         }
         let mut overlays = Overlays::default();
-        let positions = Positions::index(&self.text);
+        let text = store::format::display(self.text.clone());
+        let positions = Positions::index(&text);
         if let Some((owner, language)) = &self.grammar {
-            match syntax.structure(language, &self.path, &self.text) {
+            match syntax.structure(language, &self.path, &text) {
                 Ok(tree) => overlays.regions(tree, owner, &positions, &c),
                 Err(e) => log::warn!("Syntax regions: {e}"),
             }
@@ -143,7 +144,7 @@ impl Document {
                     .unwrap_or_default()
                     .into(),
                 command: id.clone(),
-                text: self.text.to_string(),
+                text: text.to_string(),
                 data: serde_json::json!({"point":POINT}),
                 ..Default::default()
             };
@@ -514,7 +515,7 @@ fn selection_item(serial: u64, title: String, range: EditorRange) -> FloatingMen
     FloatingMenuItem::action(Some(Lucide::ArrowUpRight), title, None, false, move || {
         if current(serial)
             && let Some((_, api)) = EditorTarget::active().api()
-            && api.value() == store::active_content().as_str()
+            && api.value() == store::format::display(store::active_content()).as_str()
         {
             api.set_selections(vec![EditorSelection::new(range.start, range.end)]);
             api.focus();

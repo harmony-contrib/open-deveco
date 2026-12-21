@@ -72,7 +72,7 @@ fn edit(structural: bool, change: impl FnOnce(&mut Form)) {
 }
 fn open() {
     EditorTarget::Primary.focused();
-    if opened() {
+    if opened() || EditorTarget::Primary.locked() {
         return;
     }
     let Some((file, source)) = snapshot() else {
@@ -82,6 +82,7 @@ fn open() {
         return;
     };
     let project = app_services().project;
+    let source = store::format::display(source);
     let data = match project.read_manifest(kind, &source) {
         Ok(data) => data,
         Err(e) => {
@@ -125,6 +126,7 @@ fn open() {
 fn apply(form: &Form) -> Result<(), String> {
     let stale = || nsh_core::t!("manifest.stale");
     let (file, source) = snapshot().ok_or_else(stale)?;
+    let source = store::format::display(source);
     if file != form.file || source != form.source || EditorTarget::Primary.locked() {
         return Err(stale());
     }
@@ -132,12 +134,13 @@ fn apply(form: &Form) -> Result<(), String> {
         .project
         .patch_manifest(form.kind, &source, &form.data)
         .map_err(|e| e.to_string())?;
-    if next == source.as_str() {
+    let next = store::format::display(next.into());
+    if next == source {
         return Ok(());
     }
     let (_, api) = EditorTarget::Primary.api().ok_or_else(stale)?;
     let actual = api.value();
-    if actual != source.as_str() && actual != source.replace("\r\n", "\n") {
+    if actual != source.as_str() {
         return Err(stale());
     }
     let end = EditorPosition::new(
@@ -151,11 +154,11 @@ fn apply(form: &Form) -> Result<(), String> {
     );
     api.edit(vec![EditorEdit::new(
         EditorRange::new(EditorPosition::new(0, 0), end),
-        next.clone(),
+        next.to_string(),
     )]);
     // The editor reports its change on the next frame. Save may run in this
     // very event, so keep the store in sync before handing control back.
-    store::update_active_content(next.into());
+    store::update_active_content(next);
     Ok(())
 }
 fn apply_primary() {
@@ -234,7 +237,8 @@ pub(super) fn workspace(source: impl IntoElement) -> impl IntoElement {
                             )
                             .child(
                                 scope_chip(tr("manifest.form"), move || visible.get(), open)
-                                    .test_id("manifest-form"),
+                                    .test_id("manifest-form")
+                                    .disabled(|| EditorTarget::Primary.locked()),
                             )
                             .child(view().flex_1())
                             .child(when(
@@ -249,7 +253,8 @@ pub(super) fn workspace(source: impl IntoElement) -> impl IntoElement {
                                         )
                                         .child(
                                             primary_button(tr("settings.apply"), apply_primary)
-                                                .test_id("manifest-apply"),
+                                                .test_id("manifest-apply")
+                                                .disabled(|| EditorTarget::Primary.locked()),
                                         )
                                 },
                             )),
@@ -370,6 +375,82 @@ mod tests {
         app.press("id:manifest-abilities")?;
         app.wait_for("id:manifest/module/abilities/0/skills/0/uris/0/scheme")?;
         Ok(())
+    }
+
+    #[test]
+    fn renaming_a_permission_rebinds_its_checkbox_to_the_new_index() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = nsh_engine::Size::new(px(980.), px(900.));
+        let mut app = Headless::start(config).unwrap();
+        let camera = "ohos.permission.CAMERA · user_grant";
+        app.wait_for(camera)?;
+        app.press(camera)?;
+        app.wait_for("id:manifest/module/requestPermissions/0/name")?;
+        app.type_text("id:manifest/module/requestPermissions/0/name", "_EDITED")?;
+        app.press(camera)?;
+        app.wait_for("id:manifest/module/requestPermissions/1/name")?;
+        app.press(camera)?;
+        app.wait_for_gone(
+            "id:manifest/module/requestPermissions/1/name",
+            Duration::from_secs(1),
+        )?;
+        app.wait_for("id:manifest/module/requestPermissions/0/name")
+    }
+
+    #[component]
+    fn Syscap() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let form = Form {
+            file: "syscap.json".into(),
+            source: "{}".into(),
+            kind: Kind::SysCap,
+            data: serde_json::json!({"development":{"addedSysCaps":[]}}),
+            catalog: Rc::new(ManifestCatalog {
+                devices: vec!["phone".into()],
+                ..Default::default()
+            }),
+            section: 0,
+            revision: 0,
+            search: String::new(),
+        };
+        state().set(State {
+            form: Some(form.clone()),
+            error: String::new(),
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                state().with(|s| {
+                    let data = &s.form.as_ref().unwrap().data;
+                    format!(
+                        "Devices {} caps {}",
+                        data["devices"]["general"], data["development"]["addedSysCaps"]
+                    )
+                })
+            }))
+            .child(fields::body(form))
+    }
+
+    #[test]
+    fn a_missing_devices_object_and_list_backspaces_update_the_draft() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Syscap>());
+        config.viewport = nsh_engine::Size::new(px(980.), px(780.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("phone")?;
+        app.press("phone")?;
+        app.wait_for(r#"Devices ["phone"] caps []"#)?;
+        app.type_text("id:manifest/development/addedSysCaps", "a, b")?;
+        app.wait_for(r#"Devices ["phone"] caps ["a","b"]"#)?;
+        app.press_key("backspace")?;
+        app.wait_for(r#"Devices ["phone"] caps ["a"]"#)?;
+        app.press_key("backspace")?;
+        app.press_key("backspace")?;
+        app.press_key("x")?;
+        app.wait_for(r#"Devices ["phone"] caps ["ax"]"#)?;
+        app.press("phone")?;
+        app.wait_for(r#"Devices [] caps ["ax"]"#)
     }
 
     #[test]

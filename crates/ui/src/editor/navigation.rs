@@ -318,7 +318,11 @@ mod tests {
         app.wait_for("4 spaces")?;
         app.press("id:status-lock")?;
         app.wait_for("id:status-unlock")?;
+        assert!(!app.screen().enabled("id:status-indent")?);
         app.press("id:status-unlock")?;
+        app.wait_for("id:status-lock")?;
+        assert!(app.screen().enabled("id:status-indent")?);
+        app.wait_for("4 spaces")?;
         app.press("id:status-encoding")?;
         app.press("Remove BOM")?;
         app.wait_for("UTF-8")?;

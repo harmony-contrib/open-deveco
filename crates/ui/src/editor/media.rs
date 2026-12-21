@@ -8,7 +8,7 @@ use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 use open_deveco_core::{MediaKind, MediaPreview};
 
-use crate::controls::icon_button;
+use crate::controls::{icon_button, lucide_icon};
 use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::services::app_services;
@@ -107,7 +107,7 @@ pub(crate) fn set_zoom<const SPLIT: bool>(next: MediaZoom) {
     state::<SPLIT>().update(|s| s.zoom = next);
 }
 
-fn media_root(folders: Vec<PathBuf>, path: &Path) -> Option<PathBuf> {
+pub(super) fn media_root(folders: Vec<PathBuf>, path: &Path) -> Option<PathBuf> {
     folders
         .into_iter()
         .filter(|folder| path.starts_with(folder))
@@ -164,33 +164,25 @@ fn current_preview<const SPLIT: bool>() -> Option<LoadedMedia> {
 }
 
 fn checkerboard(width: f32, height: f32) -> impl IntoElement {
-    let cols = ((width / 12.0).ceil() as usize).clamp(1, 32);
-    let rows = ((height / 12.0).ceil() as usize).clamp(1, 32);
-    let cell_w = (width / cols as f32).max(1.0);
-    let cell_h = (height / rows as f32).max(1.0);
-    let mut grid = view()
-        .absolute()
-        .left_0()
-        .top_0()
-        .w(px(width))
-        .h(px(height))
-        .flex_col()
-        .overflow_hidden();
-    for row in 0..rows {
-        let mut line = view().w_full().h(px(cell_h)).flex_row();
-        for col in 0..cols {
-            let dark = (row + col) % 2 == 0;
-            line = line.child(view().w(px(cell_w)).h(px(cell_h)).bg(move || {
-                if dark {
-                    crate::theme::role("transparency-a")
-                } else {
-                    crate::theme::role("transparency-b")
-                }
-            }));
+    // Keep a single paint node at every zoom level. Cap the number of
+    // squares for very large images without stretching each tile.
+    canvas(move || {
+        let step = 12f32.max(width.max(height) / 32.);
+        let mut grid = Painter::new()
+            .fill_color(color(crate::theme::role("transparency-a")))
+            .fill_rect(0., 0., width, height)
+            .fill_color(color(crate::theme::role("transparency-b")));
+        for row in 0..(height / step).ceil() as usize {
+            for col in ((row + 1) % 2..(width / step).ceil() as usize).step_by(2) {
+                let (x, y) = (col as f32 * step, row as f32 * step);
+                grid = grid.fill_rect(x, y, step.min(width - x), step.min(height - y));
+            }
         }
-        grid = grid.child(line);
-    }
-    grid
+        grid
+    })
+    .absolute()
+    .inset_0()
+    .size_full()
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -204,22 +196,29 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 fn toolbar<const SPLIT: bool>(loaded: &LoadedMedia, fit: Signal<f32>) -> impl IntoElement {
-    let (kind_label, info) = match &loaded.preview {
-        Ok(p) => {
-            let kind = if p.kind == MediaKind::Svg {
-                "media.kind_svg"
-            } else {
-                "media.kind_image"
-            };
-            (
-                kind,
-                format!("{} × {} · {}", p.width, p.height, format_bytes(p.byte_len)),
-            )
-        }
-        Err(_) => ("media.kind_image", String::new()),
+    let available = loaded.preview.is_ok();
+    let kind_label = if MediaKind::from_path(&loaded.path) == Some(MediaKind::Svg) {
+        "media.kind_svg"
+    } else {
+        "media.kind_image"
     };
+    let info = loaded
+        .preview
+        .as_ref()
+        .map(|preview| {
+            format!(
+                "{} × {} · {}",
+                preview.width,
+                preview.height,
+                format_bytes(preview.byte_len)
+            )
+        })
+        .unwrap_or_default();
     let room = signal(350f32);
     view()
+        .test_id("media.zoom-toolbar")
+        .disabled(!available)
+        .disabled_style(|s| s.opacity(0.45))
         .w_full()
         .min_w(px(0.0))
         .h(px(34.0))
@@ -268,6 +267,7 @@ fn toolbar<const SPLIT: bool>(loaded: &LoadedMedia, fit: Signal<f32>) -> impl In
                         || zoom::<SPLIT>() == MediaZoom::Fit,
                         || set_zoom::<SPLIT>(MediaZoom::Fit),
                     )
+                    .disabled(!available)
                     .test_id(if SPLIT {
                         "media.split.fit"
                     } else {
@@ -281,6 +281,7 @@ fn toolbar<const SPLIT: bool>(loaded: &LoadedMedia, fit: Signal<f32>) -> impl In
                         || zoom::<SPLIT>() == MediaZoom::Actual,
                         || set_zoom::<SPLIT>(MediaZoom::Actual),
                     )
+                    .disabled(!available)
                     .test_id(if SPLIT {
                         "media.split.actual"
                     } else {
@@ -294,6 +295,7 @@ fn toolbar<const SPLIT: bool>(loaded: &LoadedMedia, fit: Signal<f32>) -> impl In
                         || zoom::<SPLIT>() == MediaZoom::Double,
                         || set_zoom::<SPLIT>(MediaZoom::Double),
                     )
+                    .disabled(!available)
                     .test_id(if SPLIT {
                         "media.split.double"
                     } else {
@@ -362,7 +364,22 @@ pub(super) fn preview<const SPLIT: bool>(path: &Path) -> impl IntoElement {
                             .w_full()
                             .items_center()
                             .justify_center()
+                            .flex_col()
+                            .gap_2()
                             .p_6()
+                            .child(lucide_icon(Lucide::CircleExclamationPoint, 28., || {
+                                color(theme().destructive)
+                            }))
+                            .child(
+                                text(tr("media.image_error"))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(|| theme().foreground),
+                            )
+                            .child(
+                                text(tr("media.repair_hint"))
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().muted_foreground),
+                            )
                             .child(
                                 text(SharedString::from(err.clone()))
                                     .text_size(px(12.0))
@@ -828,7 +845,10 @@ mod tests {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<ErrorHarness>());
         config.viewport = Size::new(Points(900.0), Points(560.0));
         let mut app = Headless::start(config).expect("headless media preview should start");
+        app.wait_for("Image not loaded")?;
         app.wait_for("invalid input: unsupported image")?;
+        assert!(!app.screen().enabled("id:media.fit")?);
+        assert!(!app.screen().enabled("id:media.zoom-toolbar")?);
         Ok(())
     }
 }

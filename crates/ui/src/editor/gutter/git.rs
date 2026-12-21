@@ -100,13 +100,20 @@ impl Pane {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Added,
+    Modified,
+    Removed,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 struct Bar {
     index: usize,
     line: u32,
     top: Points,
     height: Points,
     left: Points,
-    color: u32,
+    color: Kind,
 }
 
 fn visible(pane: Pane) -> Vec<Bar> {
@@ -148,7 +155,7 @@ fn visible(pane: Pane) -> Vec<Bar> {
             } else {
                 bounds.top()
             };
-            ((edge - px(3.)).max(px(0.)), px(6.), 0xd15050)
+            ((edge - px(3.)).max(px(0.)), px(6.), Kind::Removed)
         } else {
             let end = (line + change.added - 1).min(view.last);
             let pos = EditorPosition::new(end, u32::MAX);
@@ -157,9 +164,9 @@ fn visible(pane: Pane) -> Vec<Bar> {
                 .first()
                 .map_or(bounds.bottom(), |r| r.bounds.bottom());
             let color = if change.removed == 0 {
-                0x21865b
+                Kind::Added
             } else {
-                0x3775bc
+                Kind::Modified
             };
             (bounds.top(), (bottom - bounds.top()).max(view.row), color)
         };
@@ -177,6 +184,8 @@ fn visible(pane: Pane) -> Vec<Bar> {
 
 fn original(value: Arc<str>, split: bool) -> impl IntoElement {
     let lines = value.lines().count().clamp(1, 7);
+    let size = move || store::pane_font_size(split);
+    let row = move || size() * store::editor_pref(|p| f32::from(p.line_height_percent)) / 100.;
     nsh_base::editor()
         .test_id("git-hunk-original")
         .read_only(true)
@@ -185,10 +194,10 @@ fn original(value: Arc<str>, split: bool) -> impl IntoElement {
         .classes(crate::theme::editor_classes())
         .value(Some(store::format::display(value.into())))
         .language(Some(store::pane_language(split)))
-        .font_size(px(store::pane_font_size(split)))
-        .line_height(px(20.))
+        .font_size(move || px(size()))
+        .line_height(move || px(row()))
         .w_full()
-        .h(px(20. * lines as f32 + 12.))
+        .h(move || px(row() * lines as f32 + 12.))
 }
 
 // Binding a write lazily keeps the normal decoration pass independent of
@@ -454,7 +463,11 @@ pub(super) fn layer(
                     .w(px(5.))
                     .rounded(px(2.))
                     .cursor_pointer()
-                    .bg(move || rgb(bar.get().color))
+                    .bg(move || match bar.get().color {
+                        Kind::Added => crate::theme::success(),
+                        Kind::Modified => crate::theme::link(),
+                        Kind::Removed => theme().destructive,
+                    })
                     .on_press(move |_: &PressEvent| pane.select(bar.get_untracked().index))
             },
         ))

@@ -4,6 +4,7 @@ use crate::{
     i18n::tr,
     icons::Lucide,
     services::app_services,
+    store,
 };
 use nsh_base::{editor, resizable_panel, resizable_panel_group, theme};
 use nsh_core::{geometry::Axis, prelude::*};
@@ -22,7 +23,7 @@ fn row() -> View {
         .gap_2()
 }
 
-pub(super) fn inspector(path: PathBuf) -> impl IntoElement {
+pub(super) fn inspector(path: PathBuf, split: bool) -> impl IntoElement {
     let state = signal(None::<Result<Arc<Report>, String>>);
     let service = app_services().build;
     spawn(async move {
@@ -38,7 +39,7 @@ pub(super) fn inspector(path: PathBuf) -> impl IntoElement {
         .child(dynamic(move || match state.get() {
             None => text(tr("analysis.loading")).into_element(),
             Some(Err(err)) => text(err).text_color(|| theme().destructive).into_element(),
-            Some(Ok(report)) => body(report).into_element(),
+            Some(Ok(report)) => body(report, split).into_element(),
         }))
 }
 
@@ -109,7 +110,34 @@ fn visible(
     }
 }
 
-fn body(report: Arc<Report>) -> impl IntoElement {
+const PAGE: usize = 300;
+
+fn clamp_page(page: Signal<usize>, count: impl Fn() -> usize + 'static) {
+    effect(move || {
+        let last = count().saturating_sub(1) / PAGE;
+        if page.get_untracked() > last {
+            page.set(last);
+        }
+    });
+}
+
+fn preview_language(name: &str) -> &'static str {
+    let path = std::path::Path::new(name);
+    let services = app_services();
+    let language = open_deveco_core::LanguageId::from_path(path, &services.plugins.catalog());
+    match crate::highlighter::editor_language_name(path, language) {
+        "plaintext"
+            if path.extension().is_some_and(|e| {
+                e.eq_ignore_ascii_case("xml") || e.eq_ignore_ascii_case("svg")
+            }) =>
+        {
+            "xml"
+        }
+        other => other,
+    }
+}
+
+fn body(report: Arc<Report>, split: bool) -> impl IntoElement {
     let data = signal(report);
     let expanded = signal(HashSet::<Vec<usize>>::new());
     let selection = signal(Vec::<usize>::new());
@@ -180,7 +208,8 @@ fn body(report: Arc<Report>) -> impl IntoElement {
         );
         paths
     });
-    const PAGE: usize = 300;
+    // A collapsed folder can remove the last page and the pager itself.
+    clamp_page(page, move || paths.with(Vec::len));
     let files = column()
         .flex_1()
         .child(header)
@@ -316,6 +345,7 @@ fn body(report: Arc<Report>) -> impl IntoElement {
                             .hover(|s| s.bg(|| theme().accent))
                             .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                             .accessibility_label(tr("panels.ohpm_prev_page"))
+                            .test_id("package-previous")
                             .disabled(move || page.get() == 0)
                             .on_press(move || page.update(|n| *n = n.saturating_sub(1)))
                             .child(lucide_icon(Lucide::ChevronLeft, 14., || {
@@ -339,6 +369,7 @@ fn body(report: Arc<Report>) -> impl IntoElement {
                             .hover(|s| s.bg(|| theme().accent))
                             .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                             .accessibility_label(tr("panels.ohpm_next_page"))
+                            .test_id("package-next")
                             .disabled(move || (page.get() + 1) * PAGE >= paths.with(Vec::len))
                             .on_press(move || page.update(|n| *n += 1))
                             .child(lucide_icon(Lucide::ChevronRight, 14., || {
@@ -372,24 +403,44 @@ fn body(report: Arc<Report>) -> impl IntoElement {
         let selected = selection.get();
         let item = entry(&report.root, &selected);
         if detail.get() == 0
+            && !selected.is_empty()
             && let Some(value) = &item.preview
         {
+            let name = item.name.clone();
+            let language = preview_language(&name);
             return editor()
+                .test_id("package-preview")
+                .accessibility_label(move || {
+                    SharedString::from(format!("{}: {name}", tr("analysis.preview")()))
+                })
+                .classes(crate::theme::editor_classes())
+                .bg(|| crate::theme::role("editor-background"))
+                .text_color(|| crate::theme::role("editor-foreground"))
                 .w_full()
                 .flex_1()
                 .min_h(px(0.))
                 .line_numbers(true)
                 .read_only(true)
-                .value(Some(SharedString::from(value.clone())))
-                .language(Some(SharedString::from("json")))
-                .font_size(px(12.5))
+                .value(Some(store::format::display(value.clone().into())))
+                .language(Some(SharedString::from(language)))
+                .font_family(|| {
+                    store::editor_pref(|p| {
+                        (!p.editor_font.is_empty())
+                            .then(|| SharedString::from(p.editor_font.clone()))
+                    })
+                })
+                .font_size(move || px(store::pane_font_size(split)))
+                .line_height(move || {
+                    px(store::pane_font_size(split)
+                        * store::editor_pref(|p| f32::from(p.line_height_percent))
+                        / 100.)
+                })
                 .into_element();
         }
         let mut lines = Vec::<String>::new();
         match detail.get() {
-            0 if !selected.is_empty() => {
-                lines.push(format!("{}    {}", item.name, bytes(item.size)))
-            }
+            0 if selected.is_empty() => lines.push(nsh_core::t!("analysis.select_entry")),
+            0 => lines.push(format!("{}    {}", item.name, bytes(item.size))),
             2 => {
                 for m in &report.modules {
                     lines.push(format!("{}   {}", m.name, m.bundle));
@@ -557,7 +608,14 @@ mod tests {
             name: "ets".into(),
             size: 1024,
             compressed: Some(900),
-            children: vec![file],
+            children: vec![
+                file,
+                PackageEntry {
+                    name: "layout.xml".into(),
+                    preview: Some("<Column />".into()),
+                    ..Default::default()
+                },
+            ],
             preview: None,
         };
         let report = Report {
@@ -571,7 +629,7 @@ mod tests {
             signatures: vec![("entry.hap".into(), PackageSignature::Unsigned)],
             ..Default::default()
         };
-        body(Arc::new(report))
+        body(Arc::new(report), false)
     }
 
     #[test]
@@ -580,11 +638,71 @@ mod tests {
         cfg.viewport = nsh_engine::Size::new(px(900.), px(500.));
         let mut ui = nsh_testing::Headless::start(cfg).unwrap();
         ui.wait_for("ets")?;
+        ui.wait_for("Select a file to preview")?;
+        ui.press("Overview")?;
+        ui.wait_for_gone(
+            "Select a file to preview",
+            std::time::Duration::from_secs(1),
+        )?;
+        ui.press("Preview")?;
+        ui.wait_for("Select a file to preview")?;
         ui.press("ets")?;
         ui.wait_for("modules.abc")?;
+        ui.press("layout.xml")?;
+        ui.wait_for("id:package-preview")?;
+        ui.wait_for("label:Preview: layout.xml")?;
+        assert_eq!(preview_language("layout.svg"), "xml");
+        assert_eq!(preview_language("readme.txt"), "plaintext");
         ui.press("Signatures")?;
         ui.wait_for("entry.hap    No signing block")?;
         Ok(())
+    }
+
+    #[component]
+    fn PackagePages() -> impl IntoElement {
+        let page = signal(0usize);
+        let root = PackageEntry {
+            children: vec![PackageEntry {
+                children: vec![PackageEntry::default(); PAGE + 1],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let expanded = signal(HashSet::from([vec![0usize]]));
+        let paths = computed(move || {
+            let mut rows = Vec::new();
+            visible(
+                &root,
+                &expanded.get(),
+                (Sort::Name, false),
+                &mut vec![],
+                &mut rows,
+            );
+            rows
+        });
+        clamp_page(page, move || paths.with(Vec::len));
+        column()
+            .child(button().on_press(move || page.set(1)).child(text("Next")))
+            .child(
+                button()
+                    .on_press(move || expanded.set(HashSet::new()))
+                    .child(text("Collapse")),
+            )
+            .child(text(move || {
+                let start = page.get() * PAGE;
+                format!("First row {:?}", paths.with(|p| p.get(start).cloned()))
+            }))
+    }
+
+    #[test]
+    fn collapsing_large_folders_drops_the_page_before_the_pager_disappears() -> Result<(), String> {
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PackagePages>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("First row Some([0])")?;
+        app.press("Next")?;
+        app.wait_for("First row Some([0, 299])")?;
+        app.press("Collapse")?;
+        app.wait_for("First row Some([0])")
     }
 
     #[test]

@@ -1253,6 +1253,11 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
     state().update(|s| {
         // 保留已打开文件的脏缓冲、固定状态与标签顺序
         let old_by_path: Vec<FileEntry> = s.files.clone();
+        let active_slot = s
+            .group_tabs(s.groups.split_focused)
+            .iter()
+            .position(|&i| Some(i) == s.active_file_index)
+            .unwrap_or(0);
         let old_tabs: Vec<PathBuf> = s
             .open_tabs
             .iter()
@@ -1282,19 +1287,20 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         for p in old_tabs {
             if let Some(pos) = new_files.iter().position(|f| f.full_path == p) {
                 next_tabs.push(pos);
-            } else if analysis::is_package(&p) || tree_view::supplemental(s, &p) {
+            } else if (analysis::is_package(&p) || tree_view::supplemental(s, &p))
+                && p.is_file()
+                && let Some(previous) = old_by_path.iter().find(|f| f.full_path == p)
+            {
                 // External and ignored build outputs are absent from the project tree.
-                if p.is_file()
-                    && let Some(previous) = old_by_path.iter().find(|f| f.full_path == p)
-                {
-                    next_tabs.push(new_files.len());
-                    new_files.push(previous.clone());
-                }
+                next_tabs.push(new_files.len());
+                new_files.push(previous.clone());
             } else if let Err(err) = services.lsp.close_document(&p) {
                 log::warn!("LSP removed document: {err}");
             }
         }
-        let next_active = old_active.and_then(|p| new_files.iter().position(|f| f.full_path == p));
+        let next_active = old_active
+            .as_ref()
+            .and_then(|p| new_files.iter().position(|f| &f.full_path == p));
         let next_split = old_split.and_then(|p| new_files.iter().position(|f| f.full_path == p));
 
         // A filesystem event can reorder rows while a field owns focus.
@@ -1344,19 +1350,10 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
             s.plugin_undo = None;
         }
         s.open_tabs = next_tabs;
-        s.active_file_index = next_active;
-        s.split_file_index = next_split;
-        if s.split_mode.is_some() {
-            s.active_file_index = s
-                .active_file_index
-                .or_else(|| s.group_tabs(s.groups.split_focused).first().copied());
-            s.split_file_index = s
-                .split_file_index
-                .or_else(|| s.group_tabs(!s.groups.split_focused).first().copied());
-            if s.split_file_index.is_none() || s.active_file_index.is_none() {
-                s.active_file_index = s.active_file_index.or(s.split_file_index);
-                s.unsplit();
-            }
+        restore_active_tabs(s, next_active, next_split, active_slot);
+        if old_active.is_some() && next_active.is_none() {
+            reveal_active_ancestors(s);
+            refresh_active_lsp_analysis(&services, s);
         }
         s.resources = resources;
         s.preview_revision = s.preview_revision.wrapping_add(1);
@@ -1369,6 +1366,39 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
     tree_view::refresh_libraries();
     native::prepare(false);
     super::lsp::update_plugin_inventory();
+}
+
+fn restore_active_tabs(
+    s: &mut IdeState,
+    active: Option<usize>,
+    companion: Option<usize>,
+    preferred_slot: usize,
+) {
+    s.active_file_index = active.or_else(|| {
+        let group = s.group_tabs(s.groups.split_focused);
+        group.get(preferred_slot).or_else(|| group.last()).copied()
+    });
+    if s.split_mode.is_some() {
+        if let Some(remapped) = companion {
+            s.split_file_index = Some(remapped);
+        } else {
+            s.set_companion(None);
+            s.set_companion(s.group_tabs(!s.groups.split_focused).first().copied());
+        }
+        if s.split_file_index.is_none() || s.active_file_index.is_none() {
+            s.active_file_index = s.active_file_index.or(s.split_file_index);
+            s.unsplit();
+        }
+    }
+    if active.is_none() {
+        s.pending_jump = None;
+        s.signature_help = None;
+        s.outline.clear();
+        s.diagnostics.clear();
+        s.folding_ranges.clear();
+        (s.cursor_line, s.cursor_column) = (0, 0);
+        (s.editor_cursor_line, s.editor_cursor_col) = (1, 1);
+    }
 }
 
 pub fn begin_new_entry(parent_rel: String, is_dir: bool) {
@@ -1601,6 +1631,73 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn deleting_the_active_file_picks_its_neighbor_and_retires_old_analysis() {
+        let mut s = IdeState {
+            open_tabs: vec![3, 1],
+            diagnostics: vec![Diagnostic {
+                file: "gone.ets".into(),
+                line: 2,
+                column: 1,
+                severity: DiagnosticSeverity::Warning,
+                code: None,
+                message: "old".into(),
+                range: None,
+            }],
+            outline: vec![OutlineSymbol {
+                name: "gone".into(),
+                kind: "class".into(),
+                line: 1,
+                depth: 0,
+            }],
+            folding_ranges: vec![FoldingRange {
+                start_line: 0,
+                end_line: 3,
+                kind: None,
+            }],
+            pending_jump: Some((1, 2)),
+            ..Default::default()
+        };
+        restore_active_tabs(&mut s, None, None, 1);
+        assert_eq!(s.active_file_index, Some(1));
+        assert!(s.diagnostics.is_empty());
+        assert!(s.outline.is_empty());
+        assert!(s.folding_ranges.is_empty());
+        assert!(s.pending_jump.is_none());
+        s.open_tabs.clear();
+        restore_active_tabs(&mut s, None, None, 0);
+        assert_eq!(s.active_file_index, None);
+    }
+
+    #[component]
+    fn ExternalDefinition() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        seed_plugin_editor();
+        // Use a real file outside the synthetic project so the watcher
+        // can distinguish a missing file from an unindexed SDK source.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        state().update(|s| s.project.root = path.with_file_name("workspace"));
+        open_diagnostic_location(path.clone(), 1, 1);
+        refresh_workspace_tree_inner("refresh");
+        state().with_untracked(|s| {
+            let i = s.active_file_index.unwrap();
+            assert_eq!(s.files[i].full_path, path);
+            assert!(s.open_tabs.contains(&i));
+            assert!(tree_view::readonly(s, &path));
+        });
+        text("External definition retained")
+    }
+
+    #[test]
+    fn external_definition_survives_a_project_tree_refresh_as_read_only() -> Result<(), String> {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<ExternalDefinition>());
+        Headless::start(config)
+            .unwrap()
+            .wait_for("External definition retained")
+    }
+
+    #[test]
     fn structure_file_includes_stage_and_fa_module_descriptors() {
         assert!(structure_file(Path::new("studio/src/main/module.json5")));
         assert!(structure_file(Path::new("legacy/src/main/config.json")));
@@ -1687,7 +1784,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_keyboard_reveals_children_and_tabs_keep_modified_buffers() -> Result<(), String> {
+    fn tree_keyboard_opens_files_and_dirty_tabs_wait_for_a_close_decision() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<OpenProject>());
         config.environment.os = Os::MacOs;
         config.viewport = Size::new(px(1400.), px(928.));
@@ -1714,11 +1811,15 @@ mod tests {
         ui.press_key("ctrl+shift+tab")?;
         assert!(ui.screen().selected("id:editor-tab-2")?);
         ui.press("id:close-tab-2")?;
-        ui.wait_for_gone("id:tab-unsaved", timeout)?;
-        ui.press("id:project-node:README.md")?;
+        ui.wait_for("id:close-cancel")?;
+        ui.press("id:close-cancel")?;
         ui.wait_for("xsample")?;
         ui.wait_for("id:tab-unsaved")?;
-        Ok(())
+        ui.press("id:close-tab-2")?;
+        ui.wait_for("id:close-discard")?;
+        ui.press("id:close-discard")?;
+        ui.wait_for_gone("id:editor-tab-2", timeout)?;
+        ui.wait_for_gone("id:tab-unsaved", timeout)
     }
 
     #[test]

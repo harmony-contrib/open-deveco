@@ -16,6 +16,11 @@ fn can_close_side(split: bool, index: usize, left: bool) -> bool {
     side.iter().any(|&i| !store::is_tab_pinned(i))
 }
 
+fn cannot_compare(index: usize) -> bool {
+    store::format::tab_read_only(index)
+        || store::tab_file_path(index).is_none_or(|p| !store::format::is_text(&p))
+}
+
 pub(super) fn tab_context_menu_items(idx: usize, split: bool) -> Vec<AnyElement> {
     let focus = move || store::focus_group(split);
     vec![
@@ -245,9 +250,11 @@ pub(super) fn tab_context_menu_items(idx: usize, split: bool) -> Vec<AnyElement>
                     None,
                     tr("compare.with_file"),
                     None,
-                    || false,
+                    move || cannot_compare(idx),
                     move || {
-                        if let Some(path) = store::tab_file_path(idx) {
+                        if let Some(path) =
+                            store::tab_file_path(idx).filter(|_| !cannot_compare(idx))
+                        {
                             super::compare::compare_with_picked_file(path);
                         }
                     },
@@ -257,9 +264,11 @@ pub(super) fn tab_context_menu_items(idx: usize, split: bool) -> Vec<AnyElement>
                     None,
                     tr("compare.with_clipboard"),
                     None,
-                    || false,
+                    move || cannot_compare(idx),
                     move || {
-                        if let Some(path) = store::tab_file_path(idx) {
+                        if let Some(path) =
+                            store::tab_file_path(idx).filter(|_| !cannot_compare(idx))
+                        {
                             super::compare::compare_with_clipboard(path);
                         }
                     },
@@ -273,7 +282,7 @@ pub(super) fn tab_context_menu_items(idx: usize, split: bool) -> Vec<AnyElement>
             Some(Lucide::Pencil),
             tr("tab_menu.rename_file"),
             None,
-            || false,
+            move || store::format::tab_read_only(idx),
             move || store::begin_rename_tab(idx),
         )
         .into_element(),

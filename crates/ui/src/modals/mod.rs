@@ -7,6 +7,7 @@ pub(crate) fn is_open() -> bool {
         || crate::welcome::recent::editing()
         || crate::store::dialog_open()
         || crate::editor::navigation::is_open()
+        || crate::editor::close::is_open()
         || crate::editor::compare::is_open()
         || crate::editor::pane::condition_open()
         || folders::is_open()

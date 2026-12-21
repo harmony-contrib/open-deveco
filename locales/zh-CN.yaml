@@ -466,6 +466,9 @@ editing:
   move_up: "向上移动行"
 
 editor:
+  close_changed: "文件已更改，请取消后重新关闭。"
+  discard_changes: "不保存"
+  save_changes: "关闭前保存更改吗？"
   color_red_short: "R"
   color_green_short: "G"
   color_blue_short: "B"
@@ -2434,6 +2437,7 @@ build_view:
   copy: "复制可见输出"
 
 analysis:
+  select_entry: "选择文件以预览"
   build: "构建分析器"
   package: "分析 HAP/APP…"
   output: "构建输出"
@@ -2795,6 +2799,8 @@ samples:
   community: "社区示例"
 
 media:
+  image_error: "图片加载失败"
+  repair_hint: "请尝试在外部编辑器中打开图片并修复文件格式。"
   table_title: "资源对照表"
   table_empty: "当前资源目录没有可显示的条目。"
   table_search: "筛选资源名或值…"
@@ -3244,6 +3250,9 @@ context:
   reveal_project: "打开工程目录"
 
 markdown:
+  image_error: "图片未加载"
+  code_block: "代码块"
+  blocked_path: "仅允许使用此项目文件夹内的本地文件。"
   front_matter: "前置元数据 (YAML)"
   preview: "Markdown 预览"
   mode_editor: "编辑"
@@ -3251,6 +3260,8 @@ markdown:
   mode_preview: "预览"
 
 compare:
+  binary: "无法将二进制内容作为文本比较。"
+  comparing: "正在比较…"
   title: "对比"
   select: "选为对比基准"
   selected: "已选为对比基准"

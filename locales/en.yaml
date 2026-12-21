@@ -466,6 +466,9 @@ editing:
   move_up: "Move Line Up"
 
 editor:
+  close_changed: "The files have changed. Cancel and try closing them again."
+  discard_changes: "Don't Save"
+  save_changes: "Save changes before closing?"
   color_red_short: "R"
   color_green_short: "G"
   color_blue_short: "B"
@@ -2434,6 +2437,7 @@ build_view:
   copy: "Copy Visible Output"
 
 analysis:
+  select_entry: "Select a file to preview"
   build: "Build Analyzer"
   package: "Analyze HAP/APP…"
   output: "Build Output"
@@ -2795,6 +2799,8 @@ samples:
   community: "Community"
 
 media:
+  image_error: "Image not loaded"
+  repair_hint: "Try opening the image in an external editor to fix the file format."
   table_title: "Resource Matrix"
   table_empty: "No entries available for this resource directory."
   table_search: "Filter resource name or value…"
@@ -3244,6 +3250,9 @@ context:
   reveal_project: "Open Project Folder"
 
 markdown:
+  image_error: "Image not loaded"
+  code_block: "Code block"
+  blocked_path: "Only local files within this project folder are allowed."
   front_matter: "Front Matter (YAML)"
   preview: "Markdown Preview"
   mode_editor: "Editor"
@@ -3251,6 +3260,8 @@ markdown:
   mode_preview: "Preview"
 
 compare:
+  binary: "Cannot compare binary content as text."
+  comparing: "Comparing…"
   title: "Compare"
   select: "Select for Compare"
   selected: "Selected for compare"

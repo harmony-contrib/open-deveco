@@ -70,11 +70,9 @@ fn tab_item(tab: Tab) -> impl IntoElement {
     let dirty = computed(move || store::is_tab_dirty(index));
     let dot = move || dirty.get() && !hovered.get();
     let title = computed(move || store::tab_title(index));
-    let file_icon = plugins::file_icon(
-        move || store::tab_label(index),
-        store::tab_language(index),
-        None,
-    );
+    let language = computed(move || store::tab_language(index));
+    let file_icon =
+        dynamic(move || plugins::file_icon(move || store::tab_label(index), language.get(), None));
     let item = view()
         .element_ref(&anchor)
         .on_mouse_enter(move |_: &nsh_core::MouseEvent| hovered.set(true))

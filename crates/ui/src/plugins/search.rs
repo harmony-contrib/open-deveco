@@ -86,7 +86,9 @@ impl Row {
 
     fn split_index(&self) -> Option<usize> {
         match &self.target {
-            Target::File(path) | Target::Location(path, ..) => store::search_file_index(path),
+            Target::File(path) | Target::Location(path, ..) => {
+                store::search_file_index(path).filter(|&index| store::can_split_tab(index))
+            }
             _ => None,
         }
     }
@@ -421,6 +423,8 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
         .flex_col()
         .gap_2();
     let field = element_ref();
+    let more_button = element_ref();
+    let split_button = element_ref();
     crate::controls::viewport::reveal_field(field);
     // The editor can still own native focus when a child window is built.
     // Transfer it after the query field is mounted, just as on tab changes.
@@ -441,26 +445,80 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
             reset();
             field.focus();
         };
-        for (key, back) in [("tab", false), ("shift+tab", true)] {
-            nsh_core::element::on_key_with(
-                key,
-                nsh_core::element::KeyOptions {
-                    when: When::Always,
-                    over_focused: OverFocused::Always,
-                    ..Default::default()
-                },
-                move |_| {
-                    let current = Scope::TABS
-                        .iter()
-                        .position(|(tab, _)| *tab == active_tab.get())
-                        .unwrap_or_default();
-                    let count = Scope::TABS.len();
-                    let next = (current + if back { count - 1 } else { 1 }) % count;
-                    switch(Scope::TABS[next].0);
-                },
-            );
+        // Scope traversal belongs to the query. At the boundaries include
+        // the available result actions, without claiming Tab in other inputs.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Focus {
+            Query,
+            More,
+            Split,
         }
-        let mut tabs = view().flex_row().items_center().gap_1();
+        let focus = signal(None::<Focus>);
+        for (element, part) in [
+            (field, Focus::Query),
+            (more_button, Focus::More),
+            (split_button, Focus::Split),
+        ] {
+            element.on_focus_in(move || {
+                focus.set(Some(part));
+                if part == Focus::More {
+                    element.reveal(Default::default());
+                }
+            });
+            element.on_focus_out(move || {
+                if focus.get_untracked() == Some(part) {
+                    focus.set(None);
+                }
+            });
+        }
+        effect(move || {
+            let Some(part) = focus.get() else { return };
+            for (key, back) in [("tab", false), ("shift+tab", true)] {
+                nsh_core::element::on_key_with(
+                    key,
+                    nsh_core::element::KeyOptions {
+                        when: When::Always,
+                        over_focused: OverFocused::Always,
+                        ..Default::default()
+                    },
+                    move |_| {
+                        let more = model.with_untracked(|(_, more)| *more);
+                        let split = current_row.with_untracked(|row| {
+                            row.as_ref().and_then(Row::split_index).is_some()
+                        });
+                        let current = Scope::TABS
+                            .iter()
+                            .position(|(tab, _)| *tab == active_tab.get_untracked())
+                            .unwrap_or_default();
+                        let count = Scope::TABS.len();
+                        match (part, back) {
+                            (Focus::Query, true) if current == 0 && split => split_button.focus(),
+                            (Focus::Query, true) if current == 0 && more => more_button.focus(),
+                            (Focus::Query, false) if current + 1 == count && more => {
+                                more_button.focus()
+                            }
+                            (Focus::Query, false) if current + 1 == count && split => {
+                                split_button.focus()
+                            }
+                            (Focus::Query, _) => {
+                                let next = (current + if back { count - 1 } else { 1 }) % count;
+                                switch(Scope::TABS[next].0);
+                            }
+                            (Focus::More, false) if split => split_button.focus(),
+                            (Focus::Split, true) if more => more_button.focus(),
+                            _ => field.focus(),
+                        }
+                    },
+                );
+            }
+        });
+        let mut tabs = view()
+            .w_full()
+            .flex_row()
+            .flex_wrap()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1();
         for (tab, label) in Scope::TABS {
             let active = move || active_tab.get() == tab;
             tabs = tabs.child(
@@ -547,7 +605,7 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                             if active_tab.get() == Scope::Text && !message.get().is_empty() {
                                 message.get()
                             } else {
-                                nsh_core::t!("plugins.no_matches")
+                                nsh_core::t!("maintenance.empty")
                             },
                         )
                         .text_color(|| theme().muted_foreground)
@@ -628,6 +686,8 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                             limit.update(|n| *n += PAGE);
                             field.focus()
                         })
+                        .test_id("workbench.more")
+                        .element_ref(&more_button)
                         .into_element(),
                     )
                 }
@@ -662,6 +722,8 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                     move || {
                         button()
                             .test_id("workbench.open_right")
+                            .element_ref(&split_button)
+                            .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
                             .h(px(26.))
                             .px_2()
                             .hover(|s| s.bg(|| theme().accent))
@@ -787,6 +849,28 @@ mod headless {
     }
 
     #[test]
+    fn narrow_palette_reaches_all_scopes_and_footer_actions() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Navigation>());
+        config.viewport = nsh_engine::Size::new(px(420.), px(650.));
+        let mut ui = nsh_testing::Headless::start(config).unwrap();
+        ui.wait_for("selected Some(0)")?;
+        ui.press_key("mod+p")?;
+        ui.wait_for("id:workbench.query")?;
+        for (_, id) in Scope::TABS {
+            assert!(
+                !ui.screen().layout(&format!("id:{id}"))?.unwrap().clipped,
+                "{id}"
+            );
+        }
+        ui.type_text("id:workbench.query", "inctrs")?;
+        ui.wait_for("id:workbench.open_right")?;
+        ui.press_key("shift+tab")?;
+        ui.press_key("enter")?;
+        ui.wait_for("split Some(1)")?;
+        ui.wait_for("selected Some(0)")
+    }
+
+    #[test]
     fn tabs_switch_with_the_keyboard_and_split_keeps_the_primary_editor() -> Result<(), String> {
         let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Navigation>());
         config.viewport = nsh_engine::Size::new(px(1100.), px(700.));
@@ -796,6 +880,9 @@ mod headless {
         ui.wait_for("id:workbench.query")?;
         ui.press_key("tab")?;
         assert!(ui.screen().selected("id:workbench.classes")?);
+        ui.type_text("id:workbench.query", "AbsentClassForSearchTest")?;
+        ui.wait_for("Nothing to show")?;
+        ui.clear("id:workbench.query")?;
         ui.press("id:workbench.text")?;
         ui.wait_for("Type text to find")?;
         ui.press("id:workbench.files")?;
