@@ -1,6 +1,6 @@
 //! Shared state for the template gallery and project configuration page.
 use super::*;
-use crate::controls::{config_menu, labeled_checkbox, menu_action, primary_button};
+use crate::controls::{config_menu, menu_action, primary_button};
 use open_deveco_core::{
     ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions, ProjectSdkVersion,
     ProjectTemplateMeta,
@@ -155,6 +155,30 @@ impl Draft {
         d
     }
 
+    fn refresh_sdk_choices(&mut self, fresh: Self) {
+        self.sdk = fresh.sdk;
+        self.missing = fresh.missing;
+        let options = &mut self.config.options;
+        let installed = self
+            .sdk
+            .iter()
+            .any(|v| v.installed && v.version == options.compile_sdk);
+        if !installed {
+            options.compile_sdk = fresh.config.options.compile_sdk;
+        }
+        let target = api_level(&self.sdk, &options.compile_sdk);
+        if options.model == ProjectModel::Fa {
+            let api = api_level(&self.sdk, &options.compatible_sdk);
+            options.compatible_sdk = api.min(target).min(9).to_string();
+        } else if !self.sdk.iter().any(|v| {
+            v.version == options.compatible_sdk
+                && v.api <= target
+                && (options.arkui_x.is_none() || v.api >= 10)
+        }) {
+            options.compatible_sdk = options.compile_sdk.clone();
+        }
+    }
+
     fn select(&mut self, preset: ProjectTemplateMeta) {
         cross::select(self, &preset);
         self.config.template = preset.template;
@@ -199,6 +223,22 @@ impl Draft {
 
 fn draft() -> Signal<Draft> {
     crate::projects::local::<Draft>()
+}
+
+fn api_level(versions: &[ProjectSdkVersion], version: &str) -> u32 {
+    versions
+        .iter()
+        .find(|v| v.version == version)
+        .map(|v| v.api)
+        .or_else(|| {
+            let raw = version.trim();
+            let api = raw
+                .strip_suffix(')')
+                .and_then(|s| s.rsplit_once('('))
+                .map_or(raw, |(_, n)| n);
+            api.trim().parse().ok()
+        })
+        .unwrap_or(12)
 }
 
 fn edit(f: impl FnOnce(&mut NewProjectConfig)) {
@@ -292,6 +332,14 @@ fn content() -> impl IntoElement {
     let cancel = initial.cancel.clone();
     cleanup(move || cancel.store(true, Ordering::Release));
     state.set(initial);
+    let settings_were_open = std::cell::Cell::new(false);
+    effect(move || {
+        let visible = store::show_settings_modal();
+        if settings_were_open.replace(visible) && !visible {
+            let fresh = untracked(Draft::initialize);
+            state.update(|s| s.refresh_sdk_choices(fresh));
+        }
+    });
     store::arkui_x::probe();
     let configure = signal(false);
     let help = signal(false);
@@ -419,4 +467,44 @@ pub fn new_project_modal() -> impl IntoElement {
         },
         content,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn RefreshSdk() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        assert_eq!(api_level(&[], "4.0.0(8)"), 8);
+        assert_eq!(api_level(&[], " 5.0.0(12) "), 12);
+        let mut editing = Draft::default();
+        editing.config.project_name = "LocalApp".into();
+        editing.config.options.model = ProjectModel::Fa;
+        editing.config.options.compatible_sdk = "4.0.0(8)".into();
+        editing.missing.push("SDK");
+        let mut installed = Draft::default();
+        installed.config.options.compile_sdk = "6.0.0(20)".into();
+        installed.sdk.push(ProjectSdkVersion {
+            api: 20,
+            version: installed.config.options.compile_sdk.clone(),
+            installed: true,
+        });
+        editing.refresh_sdk_choices(installed);
+        assert!(editing.missing.is_empty());
+        assert_eq!(editing.config.project_name, "LocalApp");
+        assert_eq!(editing.config.options.compile_sdk, "6.0.0(20)");
+        assert_eq!(editing.config.options.compatible_sdk, "8");
+        text("compatibility retained")
+    }
+
+    #[test]
+    fn refreshing_sdks_keeps_the_project_draft_and_legacy_compatibility() -> Result<(), String> {
+        let mut app =
+            nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<
+                RefreshSdk,
+            >()))
+            .unwrap();
+        app.wait_for("compatibility retained")
+    }
 }

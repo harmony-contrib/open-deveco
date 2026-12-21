@@ -84,6 +84,13 @@ fn reset() {
     editor().update(|s| s.draft = s.saved.clone());
     select(name, index)
 }
+fn selected_file(draft: &Obfuscation) -> Option<&str> {
+    draft
+        .files
+        .get(draft.selected)
+        .map(String::as_str)
+        .filter(|file| !file.trim().is_empty())
+}
 fn apply() {
     let (root, draft) = editor().with_untracked(|s| (s.root.clone(), s.draft.clone()));
     if root != store::current_project_root() || store::build_busy() {
@@ -95,9 +102,12 @@ fn apply() {
     else {
         return;
     };
+    let Some(selected) = selected_file(&draft) else {
+        return fail(nsh_core::t!("release.choose_rules"));
+    };
     let files = [
         module.root.join("build-profile.json5"),
-        module.root.join(&draft.files[draft.selected]),
+        module.root.join(selected),
     ];
     if store::has_dirty_path(|p| {
         files.iter().any(|f| f == p) || p.file_name() == files[1].file_name()
@@ -186,7 +196,11 @@ fn history(s: &Rules) -> impl Iterator<Item = &Obfuscation> {
     })
 }
 fn history_label(v: &Obfuscation) -> String {
-    format!("{} · {}", v.module, &v.revision[..8])
+    format!(
+        "{} · {}",
+        v.module,
+        v.revision.chars().take(8).collect::<String>()
+    )
 }
 
 pub(crate) fn rules_panel() -> impl IntoElement {
@@ -319,7 +333,9 @@ pub(crate) fn rules_panel() -> impl IntoElement {
                 .child(view().flex_1())
                 .child(secondary_button(tr("release.reset"), reset))
                 .child(primary_button(tr("release.apply"), apply).disabled(|| {
-                    !dirty() || store::build_busy() || editor().with(|s| s.draft.files.is_empty())
+                    !dirty()
+                        || store::build_busy()
+                        || editor().with(|s| selected_file(&s.draft).is_none())
                 })),
         )
 }
@@ -327,6 +343,24 @@ pub(crate) fn rules_panel() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_and_apply_handle_partial_rule_metadata() {
+        let mut draft = Obfuscation {
+            module: "entry".into(),
+            revision: "短".into(),
+            files: vec!["rules.txt".into(), "  ".into()],
+            ..Default::default()
+        };
+        assert_eq!(history_label(&draft), "entry · 短");
+        draft.revision = "编译历史一二三四五".into();
+        assert_eq!(history_label(&draft), "entry · 编译历史一二三四");
+        assert_eq!(selected_file(&draft), Some("rules.txt"));
+        draft.selected = 1;
+        assert!(selected_file(&draft).is_none());
+        draft.selected = usize::MAX;
+        assert!(selected_file(&draft).is_none());
+    }
+
     #[test]
     fn switches_preserve_comments_and_keep_lists() {
         let mut value = "# -compact\r\n-keep\r\n./src/**\r\n-compact # note\r\n".to_owned();

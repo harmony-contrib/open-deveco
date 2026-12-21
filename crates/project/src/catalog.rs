@@ -25,12 +25,21 @@ struct Preset {
     greeting: Option<String>,
 }
 
-fn read_catalog(reader: impl Read) -> CoreResult<Catalog> {
+fn read_catalog(reader: impl Read, task: &open_deveco_core::TaskContext) -> CoreResult<Catalog> {
     let mut bytes = Vec::new();
-    reader
-        .take(MAX_SIZE + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
+    let mut reader = reader.take(MAX_SIZE + 1);
+    let mut chunk = [0; 8192];
+    loop {
+        task.check()?;
+        let count = reader
+            .read(&mut chunk)
+            .map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
+        if count == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
+    task.check()?;
     if bytes.len() as u64 > MAX_SIZE {
         return Err(CoreError::InvalidInput(
             "Template catalog exceeds 1 MiB".into(),
@@ -39,7 +48,7 @@ fn read_catalog(reader: impl Read) -> CoreResult<Catalog> {
     serde_json::from_slice(&bytes).map_err(|e| CoreError::InvalidInput(e.to_string()))
 }
 
-fn fetch(source: &str) -> CoreResult<Catalog> {
+fn fetch(source: &str, task: &open_deveco_core::TaskContext) -> CoreResult<Catalog> {
     if source.starts_with("https://") {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(15)))
@@ -57,7 +66,7 @@ fn fetch(source: &str) -> CoreResult<Catalog> {
                 response.status()
             )));
         }
-        return read_catalog(response.body_mut().as_reader());
+        return read_catalog(response.body_mut().as_reader(), task);
     }
     let mut path = Path::new(source).to_owned();
     if !path.is_absolute() {
@@ -71,12 +80,23 @@ fn fetch(source: &str) -> CoreResult<Catalog> {
     if !path.is_file() {
         return Err(CoreError::InvalidInput("Missing template catalog".into()));
     }
-    read_catalog(fs::File::open(path).map_err(|e| CoreError::ProcessFailed(e.to_string()))?)
+    read_catalog(
+        fs::File::open(path).map_err(|e| CoreError::ProcessFailed(e.to_string()))?,
+        task,
+    )
 }
 
 pub(super) fn load(source: &str) -> CoreResult<Vec<ProjectTemplateMeta>> {
+    load_with_task(source, &Default::default())
+}
+
+pub(super) fn load_with_task(
+    source: &str,
+    task: &open_deveco_core::TaskContext,
+) -> CoreResult<Vec<ProjectTemplateMeta>> {
+    task.check()?;
     let source = source.trim();
-    let catalog = fetch(source)?;
+    let catalog = fetch(source, task)?;
     let invalid = || CoreError::InvalidInput("Invalid project template preset".into());
     if !(1..=100).contains(&catalog.templates.len()) {
         return Err(invalid());
@@ -86,6 +106,7 @@ pub(super) fn load(source: &str) -> CoreResult<Vec<ProjectTemplateMeta>> {
         .templates
         .into_iter()
         .map(|preset| {
+            task.check()?;
             let template = ProjectTemplateKind::ALL
                 .into_iter()
                 .find(|t| t.id() == preset.template)
@@ -146,6 +167,10 @@ mod tests {
         let write =
             |items| fs::write(&file, serde_json::json!({"templates":items}).to_string()).unwrap();
         write(vec![preset.clone()]);
+        let cancelled = open_deveco_core::TaskContext::default();
+        cancelled.cancel();
+        assert!(matches!(load_with_task(source, &cancelled),
+            Err(CoreError::ProcessFailed(reason)) if reason.contains("cancelled")));
         let item = load(source).unwrap().remove(0);
         assert_eq!(item.devices, [ProjectDevice::Wearable]);
         assert_eq!(item.greeting.as_deref(), Some("Hello"));

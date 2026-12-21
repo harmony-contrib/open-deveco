@@ -5,7 +5,8 @@ use crate::controls::button;
 use crate::controls::{config_menu, item_background, labeled_checkbox};
 use nsh_base::{h_resizable, resizable_panel};
 use open_deveco_core::{
-    ModuleTargetInfo, ProductInfo, ProjectStructureSnapshot as Snapshot, StructureModule,
+    ModuleTargetInfo, ProductInfo, ProductSigning, ProjectStructureSnapshot as Snapshot,
+    StructureModule,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +39,7 @@ impl Tab {
 
 #[derive(Default, Clone)]
 pub(super) struct Editor {
+    loaded: bool,
     tab: Tab,
     scope: usize,
     versions: Vec<String>,
@@ -55,6 +57,7 @@ fn edit(f: impl FnOnce(&mut Editor)) {
         if !s.busy {
             s.message.clear();
             f(&mut s.structure);
+            s.sync_products();
         }
     });
 }
@@ -73,6 +76,7 @@ fn select(next: Tab) {
 
 impl Editor {
     fn reset(&mut self, draft: Snapshot) {
+        self.loaded = true;
         self.module = self.module.min(draft.modules.len().saturating_sub(1));
         self.product = self.product.min(draft.products.len().saturating_sub(1));
         self.original = draft.clone();
@@ -81,11 +85,34 @@ impl Editor {
     fn product(&self) -> Option<&ProductInfo> {
         self.draft.products.get(self.product)
     }
+    pub(super) fn select_product(&mut self, name: &str) {
+        if let Some(index) = self.draft.products.iter().position(|p| p.name == name) {
+            self.product = index;
+        }
+    }
+    pub(super) fn bind(&mut self, product: &ProductSigning) {
+        if let Some(p) = self
+            .draft
+            .products
+            .iter_mut()
+            .find(|p| p.name == product.name)
+        {
+            p.signing_config.clone_from(&product.config);
+        }
+    }
+    fn set_signing(&mut self, config: Option<String>) {
+        if let Some(p) = self.draft.products.get_mut(self.product) {
+            p.signing_config = config;
+        }
+    }
     fn module(&self) -> Option<&StructureModule> {
         self.draft.modules.get(self.module)
     }
     fn rename_product(&mut self, name: String) {
-        let previous = std::mem::replace(&mut self.draft.products[self.product].name, name.clone());
+        let Some(product) = self.draft.products.get_mut(self.product) else {
+            return;
+        };
+        let previous = std::mem::replace(&mut product.name, name.clone());
         for t in self.draft.modules.iter_mut().flat_map(|m| &mut m.targets) {
             for p in &mut t.apply_to_products {
                 if *p == previous {
@@ -113,6 +140,106 @@ impl Editor {
     }
 }
 
+impl Session {
+    fn sync_products(&mut self) {
+        if !self.structure.loaded || !self.signing_loaded {
+            return;
+        }
+        let snapshot = &self.structure.draft;
+        let bundle = |p: &ProductInfo| {
+            p.bundle_name
+                .clone()
+                .unwrap_or_else(|| snapshot.bundle_name.clone())
+        };
+        let old = &self.draft.products;
+        // Renaming a product changes its name but not its position. Adding
+        // and deleting products shift positions but leave existing names intact.
+        let same_len = old.len() == snapshot.products.len();
+        let mut updated = Vec::with_capacity(snapshot.products.len());
+        for (i, product) in snapshot.products.iter().enumerate() {
+            let previous = if same_len {
+                old.get(i)
+            } else {
+                old.iter().find(|p| p.name == product.name)
+            };
+            updated.push(ProductSigning {
+                name: product.name.clone(),
+                bundle: bundle(product),
+                config: product.signing_config.clone(),
+                sign_on_build: product.signing_config.is_some()
+                    && previous.is_some_and(|p| p.sign_on_build),
+            });
+        }
+        let active = self.structure.product;
+        let changed =
+            old.iter().find(|p| p.name == self.draft.selected_product) != updated.get(active);
+        self.draft.products = updated;
+        if changed && let Some(p) = self.draft.products.get(active) {
+            self.draft.selected_product.clone_from(&p.name);
+            let index = self
+                .draft
+                .configs
+                .iter()
+                .position(|c| p.config.as_ref() == Some(&c.name))
+                .unwrap_or_default();
+            self.change_config(index);
+        }
+    }
+
+    // The project service accepts only signing names already present on disk.
+    // New material and its bindings must be written together by the signing provider.
+    fn structure_write(&self) -> Snapshot {
+        let mut write = self.structure.draft.clone();
+        if self.signing_loaded {
+            for product in &mut write.products {
+                if product
+                    .signing_config
+                    .as_ref()
+                    .is_some_and(|v| !write.signing_configs.contains(v))
+                {
+                    product.signing_config = self
+                        .structure
+                        .original
+                        .products
+                        .iter()
+                        .find(|p| p.name == product.name)
+                        .and_then(|p| p.signing_config.clone());
+                }
+            }
+        }
+        write
+    }
+
+    fn accept_structure(&mut self, saved: Snapshot) {
+        self.structure.reset(saved);
+        for product in &self.draft.products {
+            self.structure.bind(product);
+        }
+    }
+
+    fn rebase_signing(&mut self, current: SigningSettings) -> bool {
+        // The structure writer never changes signing material. Do not adopt
+        // another writer's revision as the base of our pending local edits.
+        if current.configs != self.original.configs
+            || !current
+                .products
+                .iter()
+                .map(|p| (&p.name, p.config.as_deref()))
+                .eq(self.structure.original.products.iter().map(|p| {
+                    (
+                        &p.name,
+                        p.signing_config.as_deref().filter(|v| !v.is_empty()),
+                    )
+                }))
+        {
+            return false;
+        }
+        self.draft.revision.clone_from(&current.revision);
+        self.original = current;
+        true
+    }
+}
+
 pub(super) fn load(root: &std::path::Path) {
     match app_services().project.project_structure(root) {
         Ok(d) => {
@@ -128,7 +255,8 @@ pub(super) fn load(root: &std::path::Path) {
                         .collect()
                 })
                 .unwrap_or_default();
-            edit(|s| {
+            state().update(|session| {
+                let s = &mut session.structure;
                 s.versions = versions;
                 s.product = d
                     .products
@@ -156,25 +284,46 @@ fn save(exit: bool) {
         error(nsh_core::t!("structure.dirty"));
         return;
     }
-    if !changed() && configs::changed() {
+    let save_signing_after = configs::changed();
+    let (id, root, draft, revision) = state().with_untracked(|s| {
+        (
+            s.id,
+            s.root.clone(),
+            s.structure_write(),
+            s.original.revision.clone(),
+        )
+    });
+    if save_signing_after && state().with_untracked(|s| draft == s.structure.original) {
         configs::save(exit);
         return;
     }
-    let save_signing_after = configs::changed();
-    let (id, root, draft) =
-        state().with_untracked(|s| (s.id, s.root.clone(), s.structure.draft.clone()));
-    let project = app_services().project;
+    let services = app_services();
+    let project = services.project;
+    let stale = nsh_core::t!("signing.settings_changed");
+    let unavailable = nsh_core::t!("signing.unavailable");
     state().update(|s| {
         s.busy = true;
         s.message.clear()
     });
     crate::plugins::background_task(
         move |_| {
+            let settings = || {
+                services
+                    .build
+                    .signing_provider()
+                    .ok_or_else(|| unavailable.clone())?
+                    .settings(&root)
+                    .map_err(|e| e.to_string())
+            };
+            if save_signing_after && settings()?.revision != revision {
+                return Err(stale);
+            }
             let saved = project
                 .save_project_structure(&root, &draft)
                 .map_err(|e| e.to_string())?;
             let detected = project.detect_project(&root).map_err(|e| e.to_string());
-            Ok((root, saved, detected))
+            let signing = save_signing_after.then(settings);
+            Ok((root, saved, detected, signing))
         },
         move |result| {
             let current = state().with_untracked(|s| s.id == id);
@@ -182,7 +331,7 @@ fn save(exit: bool) {
                 state().update(|s| s.busy = false);
             }
             match result {
-                Ok((root, saved, detected)) => {
+                Ok((root, saved, detected, signing)) => {
                     if root != store::current_project_root() {
                         return;
                     }
@@ -192,33 +341,25 @@ fn save(exit: bool) {
                     if !current {
                         return;
                     }
-                    edit(|s| s.reset(saved));
-                    if save_signing_after {
-                        let (prev_configs, prev_products, prev_selected) =
-                            state().with_untracked(|s| {
-                                (
-                                    s.draft.configs.clone(),
-                                    s.draft.products.clone(),
-                                    s.draft.selected_product.clone(),
-                                )
-                            });
-                        load_signing(&root);
-                        state().update(|s| {
-                            s.draft.configs = prev_configs;
-                            if s.draft.products.iter().any(|p| p.name == prev_selected) {
-                                s.draft.selected_product = prev_selected;
-                            }
-                            for p in &mut s.draft.products {
-                                if let Some(old) = prev_products.iter().find(|o| o.name == p.name) {
-                                    p.config = old.config.clone();
-                                    p.sign_on_build = old.sign_on_build;
+                    state().update(|s| s.accept_structure(saved));
+                    if let Some(fresh) = signing {
+                        match fresh {
+                            Ok(settings) => {
+                                let mut accepted = false;
+                                state().update(|s| accepted = s.rebase_signing(settings));
+                                if !accepted {
+                                    return error(nsh_core::t!("signing.settings_changed"));
                                 }
                             }
-                        });
-                        configs::save(exit);
+                            Err(e) => return error(e),
+                        }
+                        if configs::changed() {
+                            configs::save(exit);
+                            return;
+                        }
+                    } else if !load_signing(&root) {
                         return;
                     }
-                    load_signing(&root);
                     let settings = state().with_untracked(|s| s.original.clone());
                     store::apply_signing(&settings);
                     if let Err(e) = detected {
@@ -300,7 +441,9 @@ fn basic() -> View {
                 for v in options {
                     popup = popup.child(menu_action(v.clone(), move || {
                         edit(|s| {
-                            s.draft.products[s.product].compatible_sdk_version = Some(v.clone())
+                            if let Some(product) = s.draft.products.get_mut(s.product) {
+                                product.compatible_sdk_version = Some(v.clone());
+                            }
                         })
                     }));
                 }
@@ -316,6 +459,13 @@ fn product_picker() -> View {
             .map(|p| p.name.clone())
             .collect::<Vec<_>>()
     });
+    if names.is_empty() {
+        return form_row(
+            "structure.product",
+            160.,
+            empty_choice("structure.product", "structure.empty-product"),
+        );
+    }
     form_row(
         "structure.product",
         160.,
@@ -354,10 +504,9 @@ fn optional(
                     .unwrap_or_default()
             },
             move |s, v| {
-                set(
-                    &mut s.draft.products[s.product],
-                    (!v.is_empty()).then_some(v),
-                )
+                if let Some(product) = s.draft.products.get_mut(s.product) {
+                    set(product, (!v.is_empty()).then_some(v));
+                }
             },
         ),
     )
@@ -381,20 +530,6 @@ fn sdk_fields() -> View {
         ))
 }
 fn products() -> View {
-    let mut configs = vec![
-        menu_action(tr("structure.none"), || {
-            edit(|s| s.draft.products[s.product].signing_config = None)
-        })
-        .into_element(),
-    ];
-    for name in get(|s| s.draft.signing_configs.clone()) {
-        configs.push(
-            menu_action(name.clone(), move || {
-                edit(|s| s.draft.products[s.product].signing_config = Some(name.clone()))
-            })
-            .into_element(),
-        );
-    }
     column()
         .child(
             row()
@@ -409,6 +544,9 @@ fn products() -> View {
                 .child(
                     secondary_button(tr("structure.remove_product"), || {
                         edit(|s| {
+                            if s.draft.products.len() <= 1 || s.product().is_none() {
+                                return;
+                            }
                             let p = s.draft.products.remove(s.product);
                             s.product = s.product.saturating_sub(1);
                             for t in s.draft.modules.iter_mut().flat_map(|m| &mut m.targets) {
@@ -453,23 +591,47 @@ fn products() -> View {
                     .child(sdk_fields())
             },
         ))
-        .child(form_row(
-            "signing.configs",
-            160.,
-            config_menu(
-                Lucide::Settings,
-                || {
-                    get(|s| {
-                        s.product()
-                            .and_then(|p| p.signing_config.clone())
-                            .unwrap_or_else(|| nsh_core::t!("structure.none"))
-                            .into()
-                    })
-                },
-                || px(260.),
-                configs,
-            ),
+        .child(when(
+            || get(|s| s.product().is_some()),
+            || signing_picker().test_id("structure.signing-binding"),
         ))
+}
+
+fn signing_picker() -> View {
+    let mut configs =
+        vec![menu_action(tr("structure.none"), || edit(|s| s.set_signing(None))).into_element()];
+    let names = state().with_untracked(|s| {
+        if s.signing_loaded {
+            s.draft.configs.iter().map(|c| c.name.clone()).collect()
+        } else {
+            s.structure.draft.signing_configs.clone()
+        }
+    });
+    for name in names {
+        configs.push(
+            menu_action(name.clone(), move || {
+                edit(|s| s.set_signing(Some(name.clone())))
+            })
+            .into_element(),
+        );
+    }
+    form_row(
+        "signing.configs",
+        160.,
+        config_menu(
+            Lucide::Settings,
+            || {
+                get(|s| {
+                    s.product()
+                        .and_then(|p| p.signing_config.clone())
+                        .unwrap_or_else(|| nsh_core::t!("structure.none"))
+                        .into()
+                })
+            },
+            || px(260.),
+            configs,
+        ),
+    )
 }
 
 fn modes() -> View {
@@ -947,6 +1109,7 @@ fn tabs(pages: &[Tab]) -> View {
                 .selected(selected)
                 .hover(|s| s.bg(|| theme().accent))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .test_id(&format!("structure-tab-{}", t.label()))
                 .accessibility_label(tr(t.label()))
                 .on_press(move || select(t))
                 .border_b(px(2.))
@@ -1065,4 +1228,172 @@ pub(super) fn body() -> AnyElement {
 }
 pub(super) fn signing_tab() {
     select(Signing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn product_and_signing_edits_survive_rename_structure_save_and_rebase() {
+        let mut session = Session {
+            signing_loaded: true,
+            ..Default::default()
+        };
+        session.structure.reset(Snapshot {
+            bundle_name: "org.example.app".into(),
+            products: vec![ProductInfo {
+                name: "old".into(),
+                signing_config: Some("debug".into()),
+                ..Default::default()
+            }],
+            signing_configs: vec!["debug".into()],
+            ..Default::default()
+        });
+        session.sync_products();
+        session.draft.products[0].sign_on_build = true;
+        session.structure.rename_product("renamed".into());
+        session.sync_products();
+        assert_eq!(session.draft.selected_product, "renamed");
+        assert!(session.product().unwrap().sign_on_build);
+        session.draft.configs.push(SigningConfig {
+            name: "pending".into(),
+            ..Default::default()
+        });
+        session.bind(Some("pending".into()));
+        assert_eq!(
+            session
+                .structure
+                .product()
+                .unwrap()
+                .signing_config
+                .as_deref(),
+            Some("pending")
+        );
+        session.structure.draft.products.push(ProductInfo {
+            name: "second".into(),
+            ..Default::default()
+        });
+        session.structure.product = 1;
+        session.structure.set_signing(Some("debug".into()));
+        session.sync_products();
+        assert_eq!(session.draft.selected_product, "second");
+        assert_eq!(session.product().unwrap().config.as_deref(), Some("debug"));
+        assert_eq!(session.bundle(), "org.example.app");
+        let write = session.structure_write();
+        assert!(write.products[0].signing_config.is_none());
+        session.accept_structure(write);
+        assert!(session.rebase_signing(SigningSettings {
+            revision: "new".into(),
+            products: vec![
+                ProductSigning {
+                    name: "renamed".into(),
+                    ..Default::default()
+                },
+                ProductSigning {
+                    name: "second".into(),
+                    config: Some("debug".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }));
+        assert_eq!(session.draft.revision, "new");
+        let mut external = session.original.clone();
+        external.revision = "external".into();
+        external.configs.push(SigningConfig {
+            name: "unrelated".into(),
+            ..Default::default()
+        });
+        assert!(!session.rebase_signing(external));
+        assert_eq!(session.draft.revision, "new");
+        assert_eq!(session.draft.configs[0].name, "pending");
+        assert_eq!(session.draft.products[0].config.as_deref(), Some("pending"));
+        assert_eq!(
+            session.structure.draft.products[0]
+                .signing_config
+                .as_deref(),
+            Some("pending")
+        );
+        assert!(session.draft.products[0].sign_on_build);
+        session.structure.draft.products.remove(0);
+        session.structure.product = 0;
+        session.sync_products();
+        assert!(!session.product().unwrap().sign_on_build);
+        session.structure.draft.products.clear();
+        session.structure.set_signing(None);
+        session.structure.rename_product("stale".into());
+        assert!(session.structure.product().is_none());
+    }
+
+    #[component]
+    fn ProductsFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let mut s = Session {
+            page: Page::Structure,
+            signing_loaded: true,
+            ..Default::default()
+        };
+        s.structure.reset(Snapshot {
+            signing_configs: vec!["sample".into()],
+            ..Default::default()
+        });
+        s.structure.tab = Products;
+        s.draft.configs.push(SigningConfig {
+            name: "sample".into(),
+            sign_alg: Some("SHA384withECDSA".into()),
+            ..Default::default()
+        });
+        s.original = s.draft.clone();
+        state().set(s);
+        body()
+    }
+
+    #[test]
+    fn empty_products_hide_bindings_and_new_entries_share_the_updated_bundle() -> Result<(), String>
+    {
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1100.), px(715.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ProductsFixture>())
+        })
+        .unwrap();
+        ui.wait_for("Add product")?;
+        assert!(
+            ui.screen()
+                .accessibility(Some("id:structure.empty-product"))?
+                .unwrap()
+                .disabled
+        );
+        assert!(!ui.screen().matches("id:structure.signing-binding")?);
+        ui.press("Signing Configs")?;
+        ui.wait_for("SHA384withECDSA")?;
+        ui.press("Add Signing Config")?;
+        ui.wait_for("id:signing.add-error")?;
+        assert!(
+            ui.screen()
+                .accessibility(Some("id:signing.empty-bundle"))?
+                .unwrap()
+                .disabled
+        );
+        assert!(
+            ui.screen()
+                .accessibility(Some("id:confirm-signing-config"))?
+                .unwrap()
+                .disabled
+        );
+        ui.press_key("escape")?;
+        ui.press("id:structure-tab-structure.products")?;
+        ui.press("Add product")?;
+        ui.type_text("id:structure.product_name", "stage")?;
+        ui.type_text("id:structure.bundle", "org.example.stage")?;
+        ui.press("id:structure-tab-signing.configs")?;
+        ui.press("Add Signing Config")?;
+        ui.wait_for("org.example.stage")?;
+        ui.type_text("id:signing.name", "created")?;
+        ui.press("id:confirm-signing-config")?;
+        ui.press("id:structure-tab-structure.products")?;
+        ui.wait_for("id:structure.signing-binding")?;
+        ui.wait_for("created")
+    }
 }

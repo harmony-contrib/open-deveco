@@ -718,6 +718,8 @@ wizard:
   invalid_version: "请输入数字版本号，例如 22.1.0。"
 
 modals:
+  history_before_restore: "还原本地历史前"
+  history_not_editable: "无法在此还原只读文件或二进制文件。"
   projects_home: "项目目录"
   parent_folder: "上级目录"
   empty_folders: "没有子目录"
@@ -1979,6 +1981,8 @@ refactor:
   parameter: "输入名称或参数"
 
 release:
+  choose_rules: "应用更改前请选择有效的规则文件。"
+  select_product: "请至少选择一个要构建的产品。"
   helper: "ObfuscationHelper"
   title: "构建发布应用"
   modules: "模块"
@@ -2016,6 +2020,9 @@ release:
   fault: "用于 FaultLog 反解"
 
 signing:
+  bundle_required: "请先设置产品名称和包名，再添加签名配置。"
+  password_required: "请输入密钥库密码。"
+  settings_changed: "磁盘上的签名配置已更改，请重新打开项目结构。"
   structure: "项目结构"
   wizard: "生成密钥和 CSR"
   upload: "上传产品"
@@ -2805,6 +2812,11 @@ samples:
   community: "社区示例"
 
 media:
+  icon_invalid_name: "图标名称只能包含英文字母、数字、短横线或下划线。"
+  icon_outside: "请选择当前工程内的图片。"
+  table_delete: "删除 %{qualifier} 中的 %{name}？其他限定词下的值将保留。"
+  table_filtered: "没有匹配的资源。"
+  table_loading: "正在加载资源…"
   image_error: "图片加载失败"
   repair_hint: "请尝试在外部编辑器中打开图片并修复文件格式。"
   table_title: "资源对照表"
@@ -2817,7 +2829,7 @@ media:
   kind_svg: "SVG 矢量图"
   loading: "正在加载媒体预览…"
   icon_title: "分层图标向导"
-  icon_hint: "选择前景图与可选背景图，生成 HarmonyOS 桌面分层图标资源与 layered_image.json。"
+  icon_hint: "从当前工程选择图片，生成前景、背景和分层图标配置文件。"
   icon_name: "图标名称"
   icon_foreground: "前景图"
   icon_background: "背景图（可选）"
@@ -3148,6 +3160,8 @@ cpp:
   class: "C++ 类"
   source: "C/C++ 源文件"
   header: "C/C++ 头文件"
+  loading: "正在处理…"
+  no_matches: "没有匹配的源文件。"
   name: "名称"
   type: "类型"
   namespace: "命名空间"

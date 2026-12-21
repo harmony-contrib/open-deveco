@@ -1664,29 +1664,47 @@ pub fn file_info_at(idx: usize) -> Option<(PathBuf, String, LanguageId, String)>
     Some((existing.0, existing.1, existing.2, content))
 }
 
-pub fn apply_restored_file_content(idx: usize, new_content: String, status_msg: String) {
+pub fn apply_restored_file_content(
+    idx: usize,
+    new_content: String,
+    status_msg: String,
+) -> Result<(), String> {
     let services = app_services();
-    let mut written = None;
-    state().update(|s| {
-        if s.files
+    let (root, file) = state().with_untracked(|s| {
+        let file = s
+            .files
             .get(idx)
-            .is_some_and(|file| super::tree_view::readonly(s, &file.full_path))
+            .ok_or_else(|| nsh_core::t!("failures.file_info"))?;
+        if super::tree_view::readonly(s, &file.full_path)
+            || open_deveco_core::MediaKind::from_path(&file.full_path).is_some()
         {
-            return;
+            return Err(nsh_core::t!("modals.history_not_editable"));
         }
+        Ok((s.project.root.clone(), file.clone()))
+    })?;
+    if file.dirty {
+        let current = file
+            .content
+            .as_deref()
+            .ok_or_else(|| nsh_core::t!("failures.file_info"))?;
+        services
+            .project
+            .save_local_history(
+                &root,
+                &file.path,
+                current,
+                Some(&nsh_core::t!("modals.history_before_restore")),
+            )
+            .map_err(|err| err.to_string())?;
+    }
+    services
+        .project
+        .write_project_file(&file.full_path, &new_content)
+        .map_err(|err| err.to_string())?;
+    state().update(|s| {
         let Some(entry) = s.files.get_mut(idx) else {
             return;
         };
-        if open_deveco_core::MediaKind::from_path(&entry.full_path).is_some() {
-            return;
-        }
-        if let Err(err) = services
-            .project
-            .write_project_file(&entry.full_path, &new_content)
-        {
-            s.status_message = StatusText::Custom(format!("{err}").into());
-            return;
-        }
         if s.plugin_undo
             .as_ref()
             .is_some_and(|history| history.contains(&entry.full_path))
@@ -1694,7 +1712,6 @@ pub fn apply_restored_file_content(idx: usize, new_content: String, status_msg: 
             s.plugin_undo = None;
         }
         crate::plugins::saved(&entry.full_path);
-        written = Some(entry.full_path.clone());
         entry.content = Some(new_content.clone().into());
         entry.dirty = false;
         let full_path = entry.full_path.clone();
@@ -1709,9 +1726,8 @@ pub fn apply_restored_file_content(idx: usize, new_content: String, status_msg: 
         s.status_message = StatusText::Custom(status_msg.clone().into());
         push_log(s, status_msg);
     });
-    if let Some(path) = written {
-        super::todo::refresh_file(&path);
-    }
+    super::todo::refresh_file(&file.full_path);
+    Ok(())
 }
 
 pub fn editor_cursor_pos() -> (u32, u32) {

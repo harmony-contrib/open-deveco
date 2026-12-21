@@ -718,6 +718,8 @@ wizard:
   invalid_version: "Enter a numeric version such as 22.1.0."
 
 modals:
+  history_before_restore: "Before restoring local history"
+  history_not_editable: "Read-only and binary files cannot be restored here."
   projects_home: "Projects directory"
   parent_folder: "Parent directory"
   empty_folders: "No subdirectories"
@@ -1979,6 +1981,8 @@ refactor:
   parameter: "Enter a name or parameter"
 
 release:
+  choose_rules: "Select a valid rule file before applying changes."
+  select_product: "Select at least one product to build."
   helper: "ObfuscationHelper"
   title: "Build Release App"
   modules: "Modules"
@@ -2016,6 +2020,9 @@ release:
   fault: "Use in FaultLog"
 
 signing:
+  bundle_required: "Set a product name and bundle name before adding a signing config."
+  password_required: "Enter the keystore password."
+  settings_changed: "Signing settings changed on disk. Reopen Project Structure."
   structure: "Project Structure"
   wizard: "Generate Key and CSR"
   upload: "Upload Product"
@@ -2805,6 +2812,11 @@ samples:
   community: "Community"
 
 media:
+  icon_invalid_name: "Use letters A–Z, digits, hyphens or underscores for the icon name."
+  icon_outside: "Choose an image inside the current project."
+  table_delete: "Delete %{name} for %{qualifier}? Other qualifiers will keep their values."
+  table_filtered: "No matching resources."
+  table_loading: "Loading resources…"
   image_error: "Image not loaded"
   repair_hint: "Try opening the image in an external editor to fix the file format."
   table_title: "Resource Matrix"
@@ -2817,7 +2829,7 @@ media:
   kind_svg: "SVG"
   loading: "Loading media preview…"
   icon_title: "Layered Icon Wizard"
-  icon_hint: "Pick a foreground image and optional background to generate HarmonyOS layered icon assets and layered_image.json."
+  icon_hint: "Select images from this project to generate a foreground, a background and a layered icon manifest."
   icon_name: "Icon Name"
   icon_foreground: "Foreground"
   icon_background: "Background (optional)"
@@ -3148,6 +3160,8 @@ cpp:
   class: "C++ Class"
   source: "C/C++ Source File"
   header: "C/C++ Header File"
+  loading: "Working…"
+  no_matches: "No matching source files."
   name: "Name"
   type: "Type"
   namespace: "Namespace"

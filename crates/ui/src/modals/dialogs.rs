@@ -222,6 +222,7 @@ struct CloneRepoModalState {
     busy: bool,
     error: Option<SharedString>,
     job_id: u64,
+    task: Option<open_deveco_core::TaskContext>,
 }
 
 impl Default for CloneRepoModalState {
@@ -233,6 +234,7 @@ impl Default for CloneRepoModalState {
             busy: false,
             error: None,
             job_id: 0,
+            task: None,
         }
     }
 }
@@ -312,7 +314,12 @@ fn resolve_clone_target(
 fn close_clone_repo() {
     *clone_inbox().lock().unwrap_or_else(|e| e.into_inner()) = None;
     clone_state().update(|s| {
+        if let Some(task) = s.task.take() {
+            task.cancel();
+        }
         s.job_id = s.job_id.wrapping_add(1);
+        s.repo_url.clear();
+        s.dir_name.clear();
         s.busy = false;
         s.error = None;
     });
@@ -347,7 +354,9 @@ fn start_clone_repo() {
         }
     };
 
+    let task = open_deveco_core::TaskContext::default();
     clone_state().update(|s| {
+        s.task = Some(task.clone());
         s.busy = true;
         s.error = None;
         s.job_id = next_job;
@@ -359,7 +368,7 @@ fn start_clone_repo() {
     std::thread::spawn(move || {
         let result = services
             .project
-            .git_clone(&repo_url, &target_dir)
+            .git_clone_with_progress(&repo_url, &target_dir, &task)
             .map_err(|e| e.to_string());
         let _ = tx.send(CloneOutcome {
             job_id: next_job,
@@ -404,17 +413,16 @@ fn poll_clone_repo_result() {
 
     match outcome.result {
         Ok(()) => {
-            clone_state().update(|s| {
-                s.busy = false;
-                s.error = None;
-            });
-            if store::show_clone_repo_modal() {
-                store::close_clone_repo_modal();
+            let open = store::show_clone_repo_modal();
+            clone_state().update(|s| s.task = None);
+            close_clone_repo();
+            if open {
                 store::import_and_open_project(outcome.target_dir);
             }
         }
         Err(err) => {
             clone_state().update(|s| {
+                s.task = None;
                 s.busy = false;
                 s.error = Some(err.into());
             });
@@ -455,6 +463,7 @@ fn clone_content() -> impl IntoElement {
         |_| start_clone_repo(),
         "modals.clone_url_placeholder",
     )
+    .disabled(busy)
     .auto_focus(true);
     let parent = styled_modal_input(
         move || draft.with(|s| s.parent_dir.clone()),
@@ -462,6 +471,7 @@ fn clone_content() -> impl IntoElement {
         |_| start_clone_repo(),
         "modals.clone_parent",
     )
+    .disabled(busy)
     .flex_1();
     let browse = secondary_icon_button(Lucide::FolderOpen, tr("modals.browse"), move || {
         open_folder_picker(
@@ -469,7 +479,8 @@ fn clone_content() -> impl IntoElement {
             draft.with_untracked(|s| s.parent_dir.clone()),
             set_clone_parent_dir,
         );
-    });
+    })
+    .disabled(busy);
     let dir = styled_modal_input(
         move || draft.with(|s| s.dir_name.clone()),
         move |v| {
@@ -480,7 +491,8 @@ fn clone_content() -> impl IntoElement {
         },
         |_| start_clone_repo(),
         "modals.clone_dir_name",
-    );
+    )
+    .disabled(busy);
     let path = move || {
         draft.with(|s| {
             let dir = if s.dir_name.trim().is_empty() {
@@ -575,6 +587,7 @@ struct LocalHistoryModalState {
     entries: Vec<LocalHistoryEntry>,
     selected_id: Option<i64>,
     label_draft: String,
+    loaded: bool,
     diff_layout: DiffLayout,
     error: Option<SharedString>,
 }
@@ -590,6 +603,7 @@ impl Default for LocalHistoryModalState {
             entries: Vec::new(),
             selected_id: None,
             label_draft: String::new(),
+            loaded: false,
             diff_layout: DiffLayout::Split,
             error: None,
         }
@@ -603,6 +617,7 @@ fn local_history_state() -> Signal<LocalHistoryModalState> {
 fn load_local_history_for(idx: usize, action: String) {
     let services = app_services();
     let root = store::current_project_root();
+    local_history_state().update(|s| s.loaded = false);
     let Some((full_path, rel_path, language, current_content)) = store::file_info_at(idx) else {
         local_history_state().update(|s| {
             s.loaded_key = Some((idx, action));
@@ -626,6 +641,7 @@ fn load_local_history_for(idx: usize, action: String) {
                 s.rel_path = rel_path;
                 s.language =
                     Some(crate::highlighter::editor_language_name(&full_path, language).into());
+                s.loaded = true;
                 s.current_content = current_content;
                 s.entries = entries;
                 s.selected_id = selected_id;
@@ -658,7 +674,14 @@ fn close_local_history() {
     store::close_local_history_modal();
 }
 
+fn history_unavailable() -> bool {
+    local_history_state().with(|s| !s.loaded)
+}
+
 fn save_local_history_label() {
+    if history_unavailable() {
+        return;
+    }
     let (rel_path, current_content, label) = local_history_state().with_untracked(|s| {
         (
             s.rel_path.clone(),
@@ -724,8 +747,17 @@ fn restore_selected_history() {
         "{}: {rel_path} ({tag})",
         nsh_core::t!("modals.history_restore")
     );
-    store::apply_restored_file_content(idx, entry.content, status_msg);
-    close_local_history();
+    if history_unavailable() {
+        return;
+    }
+    if !store::file_info_at(idx).is_some_and(|(_, path, _, _)| path == rel_path) {
+        local_history_state().update(|s| s.error = Some(nsh_core::t!("failures.file_info").into()));
+        return;
+    }
+    match store::apply_restored_file_content(idx, entry.content, status_msg) {
+        Ok(()) => close_local_history(),
+        Err(error) => local_history_state().update(|s| s.error = Some(error.into())),
+    }
 }
 
 /// 本地历史记录时间轴与版本对比/恢复弹窗。
@@ -767,6 +799,7 @@ pub fn local_history_modal() -> impl IntoElement {
                 move |_: &str| save_local_history_label(),
                 "modals.history_label_placeholder",
             )
+            .disabled(history_unavailable)
             .flex_1()
             .when(is_put_label, |el| el.auto_focus(true));
 
@@ -858,11 +891,18 @@ pub fn local_history_modal() -> impl IntoElement {
                             .border_b_1()
                             .border_color(move || theme().border)
                             .child(label_input)
-                            .child(primary_icon_button(
-                                Lucide::Tag,
-                                tr("modals.history_save_label"),
-                                save_local_history_label,
-                            )),
+                            .child(
+                                primary_icon_button(
+                                    Lucide::Tag,
+                                    tr("modals.history_save_label"),
+                                    save_local_history_label,
+                                )
+                                .disabled(|| {
+                                    history_unavailable()
+                                        || local_history_state()
+                                            .with(|s| s.label_draft.trim().is_empty())
+                                }),
+                            ),
                     )
                     .child(
                         when(
@@ -1099,7 +1139,12 @@ pub fn local_history_modal() -> impl IntoElement {
                                             tr("modals.history_restore"),
                                             restore_selected_history,
                                         )
-                                        .disabled(move || selected_history_entry().is_none()),
+                                        .disabled(
+                                            move || {
+                                                history_unavailable()
+                                                    || selected_history_entry().is_none()
+                                            },
+                                        ),
                                     ),
                             ),
                     ),
@@ -1150,6 +1195,7 @@ mod tests {
         recent: Vec<RecentProjectRecord>,
         cloned: Vec<(String, PathBuf)>,
         clone_error: Option<String>,
+        fail_history_backup: bool,
         history_entries: Vec<LocalHistoryEntry>,
         disk_content: String,
     }
@@ -1313,6 +1359,9 @@ mod tests {
             label: Option<&str>,
         ) -> CoreResult<()> {
             let mut st = self.0.lock().unwrap();
+            if st.fail_history_backup {
+                return Err(CoreError::ProcessFailed("backup rejected".into()));
+            }
             let next_id = st.history_entries.len() as i64 + 1;
             st.history_entries.insert(
                 0,
@@ -1567,13 +1616,47 @@ mod tests {
                     )
                     .child(
                         button()
-                            .on_press(|| store::open_local_history_stub(0, "show_history"))
+                            .on_press(|| {
+                                store::seed_dirty_project_file("active.ets");
+                                store::open_local_history_stub(0, "show_history");
+                            })
                             .child(text("__open_local_history")),
                     ),
             )
             .child(new_project_modal())
             .child(clone_repo_modal())
             .child(local_history_modal())
+    }
+
+    #[component]
+    fn CloneCancellationHarness() -> impl IntoElement {
+        let task = open_deveco_core::TaskContext::default();
+        store::open_clone_repo_modal();
+        clone_state().update(|s| {
+            s.repo_url = "repo".into();
+            s.dir_name = "folder".into();
+            s.busy = true;
+            s.task = Some(task.clone());
+        });
+        let old = clone_state().get_untracked().job_id;
+        close_clone_repo();
+        assert!(task.cancelled());
+        assert!(!store::show_clone_repo_modal());
+        store::open_clone_repo_modal();
+        clone_state().with_untracked(|s| {
+            assert!(!s.busy && s.task.is_none());
+            assert!(s.repo_url.is_empty() && s.dir_name.is_empty());
+            assert_ne!(old, s.job_id);
+        });
+        text("clone cleared")
+    }
+
+    #[test]
+    fn closing_clone_cancels_the_job_and_discards_its_target() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let mut app =
+            Headless::start(EngineConfig::new(Root::of::<CloneCancellationHarness>())).unwrap();
+        app.wait_for("clone cleared")
     }
 
     #[test]
@@ -1683,7 +1766,10 @@ mod tests {
             );
         }
         app.press("iOS")?;
-        app.press("Android")?;
+        let android = app.screen().accessibility(Some("Android"))?.unwrap();
+        assert!(android.disabled);
+        assert_eq!(android.checked, Some(nsh_core::Checked::True));
+        assert!(!app.screen().accessibility(Some("iOS"))?.unwrap().disabled);
         app.press("id:wizard-arkui-x-sdk")?;
         app.wait_for("id:settings-ok")?;
         app.press_key("escape")?;
@@ -1861,18 +1947,20 @@ mod tests {
     }
 
     #[test]
-    fn local_history_modal_renders_in_headless() -> Result<(), String> {
+    fn history_restore_preserves_unsaved_text_and_stays_open_on_backup_error() -> Result<(), String>
+    {
         let _lock = MODAL_TEST_LOCK.lock().unwrap();
         let state = Arc::new(Mutex::new(MockProjectState {
             history_entries: vec![LocalHistoryEntry {
                 id: 1,
-                file_path: "entry/src/main/ets/pages/Index.ets".to_owned(),
+                file_path: "active.ets".to_owned(),
                 timestamp_ms: 1_700_000_000_000,
                 label: Some("v1".to_owned()),
                 byte_len: 12,
                 content: "old snapshot".to_owned(),
             }],
-            disk_content: "rolled back content".to_owned(),
+            fail_history_backup: true,
+            disk_content: "disk".to_owned(),
             ..Default::default()
         }));
         let _restore = install_mock_services(state.clone());
@@ -1883,11 +1971,23 @@ mod tests {
         })
         .expect("headless diff modals should start");
 
-        // Open Local History modal (gracefully displays empty or file info)
         app.wait_for("__open_local_history")?;
         app.press("__open_local_history")?;
-        app.wait_for("本地历史记录")?;
-        app.press("关闭")?;
+        app.wait_for("恢复此版本")?;
+        app.press("恢复此版本")?;
+        app.wait_for("process failed: backup rejected")?;
+        {
+            let mut project = state.lock().unwrap();
+            assert_eq!(project.disk_content, "disk");
+            assert_eq!(project.history_entries.len(), 1);
+            project.fail_history_backup = false;
+        }
+        app.press("恢复此版本")?;
+        app.wait_for_gone("恢复此版本", Duration::from_secs(1))?;
+        let project = state.lock().unwrap();
+        assert_eq!(project.history_entries[0].content, "abc");
+        assert_eq!(project.history_entries[0].file_path, "active.ets");
+        assert_eq!(project.disk_content, "old snapshot");
 
         Ok(())
     }
