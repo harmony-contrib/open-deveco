@@ -2912,6 +2912,7 @@ media:
   pick_image: "選擇圖示圖片"
 
 inline:
+  toggle_preview: "按 F1 切換預覽"
   language: "語言模式"
   auto: "依檔名識別"
   branches: "搜尋分支"

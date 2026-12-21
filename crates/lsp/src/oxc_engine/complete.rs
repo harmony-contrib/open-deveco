@@ -15,6 +15,8 @@ use super::text::extract_completion_prefix;
 fn push_snippet_items(items: &mut Vec<CompletionItem>) {
     for (label, insert_text, doc) in ARKUI_SNIPPETS {
         items.push(CompletionItem {
+            additional_text_edits: Vec::new(),
+            resolve_id: None,
             label: (*label).to_owned(),
             kind: CompletionKind::Snippet,
             detail: Some("ArkUI snippet".to_owned()),
@@ -48,6 +50,8 @@ pub fn complete_arkts(
     if trigger_char == Some('@') || prefix.starts_with('@') {
         for (label, doc) in ARKTS_DECORATORS {
             items.push(CompletionItem {
+                additional_text_edits: Vec::new(),
+                resolve_id: None,
                 label: (*label).to_owned(),
                 kind: CompletionKind::Keyword,
                 detail: Some("ArkUI Decorator".to_owned()),
@@ -62,6 +66,8 @@ pub fn complete_arkts(
     } else if trigger_char == Some('.') {
         for (label, snippet, doc) in ARKUI_CHAIN_METHODS {
             items.push(CompletionItem {
+                additional_text_edits: Vec::new(),
+                resolve_id: None,
                 label: (*label).to_owned(),
                 kind: CompletionKind::Method,
                 detail: Some("ArkUI CommonAttr".to_owned()),
@@ -74,6 +80,8 @@ pub fn complete_arkts(
         }
     } else if trigger_char == Some('$') {
         items.push(CompletionItem {
+            additional_text_edits: Vec::new(),
+            resolve_id: None,
             label: "$r('app.string.name')".to_owned(),
             kind: CompletionKind::Function,
             detail: Some("Resource Lookup".to_owned()),
@@ -86,6 +94,8 @@ pub fn complete_arkts(
     } else {
         for (label, detail, doc) in ARKUI_COMPONENTS {
             items.push(CompletionItem {
+                additional_text_edits: Vec::new(),
+                resolve_id: None,
                 label: (*label).to_owned(),
                 kind: CompletionKind::Struct,
                 detail: Some((*detail).to_owned()),
@@ -99,6 +109,8 @@ pub fn complete_arkts(
         push_snippet_items(&mut items);
         for (label, doc) in ARKTS_KEYWORDS {
             items.push(CompletionItem {
+                additional_text_edits: Vec::new(),
+                resolve_id: None,
                 label: (*label).to_owned(),
                 kind: CompletionKind::Keyword,
                 detail: Some("ArkTS Keyword".to_owned()),
@@ -111,6 +123,8 @@ pub fn complete_arkts(
         }
         for sym in collect_workspace_symbols(open_docs) {
             items.push(CompletionItem {
+                additional_text_edits: Vec::new(),
+                resolve_id: None,
                 label: sym.name.clone(),
                 kind: sym.kind,
                 detail: Some(format!(

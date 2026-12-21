@@ -2912,6 +2912,7 @@ media:
   pick_image: "Choose Icon Image"
 
 inline:
+  toggle_preview: "Press F1 to toggle preview"
   language: "Language mode"
   auto: "Detect from file name"
   branches: "Search branches"

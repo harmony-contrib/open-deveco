@@ -15,6 +15,8 @@ use open_deveco_lsp::{
 };
 use serde_json::{Value, json};
 
+#[path = "builtin_sidecar/protocol.rs"]
+mod protocol;
 #[path = "builtin_sidecar/vision.rs"]
 mod vision;
 
@@ -246,6 +248,7 @@ fn main() -> CoreResult<()> {
     assert_eq!(reloaded["text"], edited);
     manager.close_document(&tsx)?;
     vision::exercise(&manager, &root)?;
+    protocol::exercise(&manager, &root)?;
     settings.sdk_path = Some(sdk.to_string_lossy().into());
     manager.configure_workspace(&root, &settings);
     let reset = inspect(&manager, &ets, &edited)?;
@@ -312,11 +315,22 @@ fn server(arkts: bool) -> CoreResult<()> {
     let mut docs = HashMap::<String, Value>::new();
     let mut opens = 0;
     let mut modified = false;
+    let mut protocol = protocol::State::default();
     while let Some(message) = read_lsp_frame(&mut input)? {
         let params = &message["params"];
         let doc = &params["textDocument"];
         let uri = doc["uri"].as_str().unwrap_or_default();
-        let result = match message["method"].as_str().unwrap() {
+        let method = message["method"].as_str().unwrap();
+        if let Some(result) = protocol.respond(method, params, &docs, arkts) {
+            if let Some(id) = message.get("id") {
+                write_lsp_frame(
+                    &mut output,
+                    &json!({"jsonrpc":"2.0","id":id,"result":result}),
+                )?;
+            }
+            continue;
+        }
+        let result = match method {
             "initialize" => {
                 assert_eq!(
                     params["capabilities"]["general"]["positionEncodings"],
@@ -349,6 +363,7 @@ fn server(arkts: bool) -> CoreResult<()> {
                 }
                 capabilities["documentFormattingProvider"] = json!(true);
                 vision::advertise(params, &mut capabilities, arkts);
+                protocol::advertise(params, &mut capabilities, arkts, &mut input, &mut output)?;
                 json!({"capabilities":capabilities})
             }
             "textDocument/didOpen" => {

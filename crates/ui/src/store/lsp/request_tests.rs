@@ -365,6 +365,15 @@ fn return_applies_the_binding_before_other_preferred_quick_fixes() -> Result<(),
     >()))
     .expect("binding popup");
     ui.wait_for("Other fix")?;
+    ui.press_key("f1")?;
+    ui.wait_for("id:editor-action-preview")?;
+    ui.press_key("down")?;
+    ui.press_key("up")?;
+    ui.press_key("f1")?;
+    ui.wait_for_gone(
+        "id:editor-action-preview",
+        std::time::Duration::from_secs(1),
+    )?;
     ui.press_key("enter")?;
     ui.wait_for("Generated binding")
 }

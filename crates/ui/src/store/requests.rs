@@ -23,6 +23,9 @@ pub(super) enum Query {
     LightbulbSplit,
     InlayPrimary,
     InlaySplit,
+    SemanticPrimary,
+    SemanticSplit,
+    ResolveCompletion,
     GitPrimary,
     GitSplit,
     Lint,
@@ -60,6 +63,8 @@ impl Query {
     fn debounce(self) -> Option<Duration> {
         let ms = match self {
             Self::Structure
+            | Self::SemanticPrimary
+            | Self::SemanticSplit
             | Self::BreadcrumbPrimary
             | Self::BreadcrumbSplit
             | Self::VisionPrimary

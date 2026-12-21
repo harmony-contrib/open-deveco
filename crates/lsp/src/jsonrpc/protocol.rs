@@ -1,7 +1,9 @@
 //! URI conversion and server-initiated messages. Client and server JSON-RPC
 //! IDs occupy separate namespaces and may be equal during initialization.
+use super::events::Watchers;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub(super) fn absolute(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
@@ -15,7 +17,12 @@ pub fn uri_to_path(uri: &str) -> PathBuf {
     open_deveco_core::path::file_uri_to_path(uri).unwrap_or_else(|| PathBuf::from(uri))
 }
 
-pub(super) fn server_reply(request: &Value, options: &Value, folders: &Value) -> Value {
+pub(super) fn server_reply(
+    request: &Value,
+    options: &Value,
+    folders: &Value,
+    watchers: &Mutex<Watchers>,
+) -> Value {
     let mut reply = json!({"jsonrpc":"2.0","id":request["id"]});
     reply["result"] = match request["method"].as_str().unwrap_or_default() {
         "workspace/configuration" => {
@@ -31,17 +38,17 @@ pub(super) fn server_reply(request: &Value, options: &Value, folders: &Value) ->
             json!(sections)
         }
         "workspace/workspaceFolders" => folders.clone(),
-        // tsrs explicitly registers configuration changes after initialized.
-        // The host restarts the affected process on an SDK configuration change.
-        "client/registerCapability"
-            if request["params"]["registrations"]
-                .as_array()
-                .is_some_and(|items| {
-                    items
-                        .iter()
-                        .all(|item| item["method"] == "workspace/didChangeConfiguration")
-                }) =>
-        {
+        method @ ("client/registerCapability" | "client/unregisterCapability") => {
+            if watchers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .update(request, method == "client/registerCapability")
+                .is_none()
+            {
+                reply["error"] =
+                    json!({"code":-32602,"message":"Invalid or unsupported registration"});
+                return reply;
+            }
             Value::Null
         }
         "window/workDoneProgress/create"
@@ -83,6 +90,7 @@ mod tests {
             ]}}),
             &json!({"ets":{"sdkPath":"sdk"}}),
             &json!([]),
+            &Mutex::new(Watchers::new(Path::new("."))),
         );
         assert_eq!(response["id"], "cfg");
         assert_eq!(

@@ -2,9 +2,19 @@
 //! Tracks exported bindings, re-exports (`export * from` / `export { ... } from`),
 //! imports, and class/struct/interface inheritance so unopened files participate in
 //! references, rename, and type/call hierarchy without an external sidecar.
-use std::collections::{BTreeSet, HashMap, HashSet};
+mod catalog;
+mod imports;
+pub(super) mod layout;
+pub(super) mod owners;
+mod paths;
+#[cfg(test)]
+mod regressions;
+mod symbols;
+
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use open_deveco_core::LanguageId;
@@ -14,7 +24,10 @@ use oxc_ast::ast::{
 };
 use oxc_parser::Parser;
 
-use super::imports::resolve_import_file;
+pub(crate) use catalog::Snapshot;
+pub(super) use catalog::read;
+use open_deveco_core::TextRange;
+use oxc_span::GetSpan;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FileStamp {
@@ -34,6 +47,8 @@ impl FileStamp {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReexportEntry {
+    pub original: TextRange,
+    pub alias: TextRange,
     pub exported: String,
     pub local: String,
     pub specifier: String,
@@ -44,6 +59,8 @@ pub(crate) struct ImportEntry {
     pub local: String,
     pub imported: String,
     pub specifier: String,
+    pub original: TextRange,
+    pub alias: TextRange,
     pub is_default: bool,
     pub is_namespace: bool,
 }
@@ -57,6 +74,7 @@ pub(crate) struct TypeEdge {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FileSummary {
+    pub declarations: Vec<symbols::Definition>,
     /// Local declarations exported directly by this file (`exported_name -> local_name`).
     pub exports: HashMap<String, String>,
     /// Named re-exports (`export { a as b } from './x'`).
@@ -78,6 +96,8 @@ impl FileSummary {
         if parsed.fatal_error {
             return summary;
         }
+        let lines = symbols::Lines::new(text);
+        summary.declarations = lines.declarations(&parsed.program.body);
         let parents_from_slice = |start: u32, end: u32| -> Vec<String> {
             let s = start as usize;
             let e = (end as usize).min(text.len());
@@ -155,6 +175,10 @@ impl FileSummary {
                         summary.exports.insert(name.clone(), name);
                     }
                 }
+                Declaration::TSNamespaceDeclaration(ns) if exported => {
+                    let name = ns.id.name.to_string();
+                    summary.exports.insert(name.clone(), name);
+                }
                 Declaration::TSEnumDeclaration(en) if exported => {
                     let name = en.id.name.to_string();
                     summary.exports.insert(name.clone(), name);
@@ -176,6 +200,8 @@ impl FileSummary {
                             ImportDeclarationSpecifier::ImportSpecifier(named) => {
                                 summary.imports.push(ImportEntry {
                                     local: named.local.name.to_string(),
+                                    original: lines.range(named.imported.span()),
+                                    alias: lines.range(named.local.span),
                                     imported: named.imported.name().to_string(),
                                     specifier: spec.to_owned(),
                                     is_default: false,
@@ -185,6 +211,8 @@ impl FileSummary {
                             ImportDeclarationSpecifier::ImportDefaultSpecifier(def) => {
                                 summary.imports.push(ImportEntry {
                                     local: def.local.name.to_string(),
+                                    original: lines.range(def.local.span),
+                                    alias: lines.range(def.local.span),
                                     imported: "default".to_owned(),
                                     specifier: spec.to_owned(),
                                     is_default: true,
@@ -194,6 +222,8 @@ impl FileSummary {
                             ImportDeclarationSpecifier::ImportNamespaceSpecifier(ns) => {
                                 summary.imports.push(ImportEntry {
                                     local: ns.local.name.to_string(),
+                                    original: lines.range(ns.local.span),
+                                    alias: lines.range(ns.local.span),
                                     imported: "*".to_owned(),
                                     specifier: spec.to_owned(),
                                     is_default: false,
@@ -219,6 +249,8 @@ impl FileSummary {
                     };
                     for sp in &exp.specifiers {
                         summary.reexports.push(ReexportEntry {
+                            original: lines.range(sp.local.span()),
+                            alias: lines.range(sp.exported.span()),
                             exported: sp.exported.name().to_string(),
                             local: sp.local.name().to_string(),
                             specifier: spec.to_owned(),
@@ -278,188 +310,58 @@ impl FileSummary {
     }
 }
 
-#[derive(Default)]
 struct CachedFile {
-    stamp: Option<FileStamp>,
-    summary: FileSummary,
+    stamp: FileStamp,
+    summary: Arc<FileSummary>,
 }
 
 #[derive(Default)]
 pub(crate) struct WorkspaceIndex {
     root: Option<PathBuf>,
     files: HashMap<PathBuf, CachedFile>,
+    catalog: Option<Arc<catalog::Catalog>>,
 }
 
 impl WorkspaceIndex {
-    /// Incrementally refresh disk summaries for ArkTS/TS files under `root`.
-    /// Files unchanged on disk (same size + mtime) reuse their cached summary.
-    pub(crate) fn refresh(&mut self, root: &Path) -> Vec<PathBuf> {
+    fn bind(&mut self, root: &Path) {
         if self.root.as_deref() != Some(root) {
             self.root = Some(root.to_owned());
             self.files.clear();
+            self.catalog = None;
         }
-        let discovered = open_deveco_toolchain::discover(root, false, |name| {
+    }
+
+    fn summary(&mut self, path: &Path) -> Option<Arc<FileSummary>> {
+        let stamp = FileStamp::from_path(path)?;
+        if let Some(hit) = self.files.get(path)
+            && stamp.modified.is_some()
+            && hit.stamp == stamp
+        {
+            return Some(hit.summary.clone());
+        }
+        let text = catalog::read(path)?;
+        let summary = Arc::new(FileSummary::parse(path, &text));
+        self.files.insert(
+            path.to_owned(),
+            CachedFile {
+                stamp,
+                summary: summary.clone(),
+            },
+        );
+        Some(summary)
+    }
+
+    /// Call/type hierarchy requests intentionally exclude SDKs and dependencies.
+    pub(crate) fn refresh(&mut self, root: &Path) -> Vec<PathBuf> {
+        self.bind(root);
+        let files = open_deveco_toolchain::discover(root, false, |name| {
             name.ends_with(".ets") || name.ends_with(".ts")
         });
-        let active: HashSet<&Path> = discovered.iter().map(PathBuf::as_path).collect();
-        self.files.retain(|path, _| active.contains(path.as_path()));
-        for path in &discovered {
-            let stamp = FileStamp::from_path(path);
-            let unchanged = self
-                .files
-                .get(path)
-                .is_some_and(|entry| stamp.is_some() && entry.stamp == stamp);
-            if unchanged {
-                continue;
-            }
-            if let Ok(text) = fs::read_to_string(path) {
-                let summary = FileSummary::parse(path, &text);
-                self.files
-                    .insert(path.clone(), CachedFile { stamp, summary });
-            }
+        for file in &files {
+            self.summary(file);
         }
-        discovered
+        files
     }
-
-    /// Reuse disk summaries without cloning the workspace for every edit.
-    /// An open (possibly unsaved) buffer shadows the disk version.
-    pub(crate) fn unique_export(
-        &self,
-        root: &Path,
-        current: &Path,
-        name: &str,
-        docs: &[(PathBuf, String)],
-    ) -> Option<PathBuf> {
-        let present = |s: &FileSummary| {
-            s.exports.contains_key(name) || s.reexports.iter().any(|entry| entry.exported == name)
-        };
-        let eligible = |path: &Path| {
-            path != current
-                && path.starts_with(root)
-                && !path
-                    .components()
-                    .any(|c| c == std::path::Component::ParentDir)
-                && !path.to_string_lossy().ends_with(".d.ts")
-                && !path.to_string_lossy().ends_with(".d.ets")
-        };
-        let buffers: HashSet<&Path> = docs.iter().map(|(p, _)| p.as_path()).collect();
-        let mut candidates = self
-            .files
-            .iter()
-            .filter(|(path, file)| {
-                eligible(path) && !buffers.contains(path.as_path()) && present(&file.summary)
-            })
-            .map(|(path, _)| path)
-            .chain(
-                docs.iter()
-                    .filter(|(path, text)| {
-                        eligible(path) && present(&FileSummary::parse(path, text))
-                    })
-                    .map(|(path, _)| path),
-            );
-        let only = candidates.next()?;
-        candidates.next().is_none().then(|| only.clone())
-    }
-
-    pub(crate) fn snapshot_summaries(
-        &self,
-        open_docs: &[(PathBuf, String)],
-    ) -> HashMap<PathBuf, FileSummary> {
-        let mut out: HashMap<PathBuf, FileSummary> = self
-            .files
-            .iter()
-            .map(|(p, c)| (p.clone(), c.summary.clone()))
-            .collect();
-        for (path, text) in open_docs {
-            if matches!(
-                LanguageId::builtin(path),
-                Some(LanguageId::ArkTs | LanguageId::TypeScript)
-            ) {
-                out.insert(path.clone(), FileSummary::parse(path, text));
-            }
-        }
-        out
-    }
-}
-
-/// Follow `export { X as Y } from '...'` and `export * from '...'` chains to find
-/// the defining `(file, exported_name)` for a symbol imported/re-exported from `file`.
-pub(crate) fn resolve_export_owner(
-    file: &Path,
-    name: &str,
-    summaries: &HashMap<PathBuf, FileSummary>,
-    open_docs: &[(PathBuf, String)],
-) -> Option<(PathBuf, String)> {
-    let mut visited = HashSet::new();
-    resolve_export_owner_inner(file, name, summaries, open_docs, &mut visited)
-}
-
-fn resolve_export_owner_inner(
-    file: &Path,
-    name: &str,
-    summaries: &HashMap<PathBuf, FileSummary>,
-    open_docs: &[(PathBuf, String)],
-    visited: &mut HashSet<(PathBuf, String)>,
-) -> Option<(PathBuf, String)> {
-    if !visited.insert((file.to_path_buf(), name.to_owned())) {
-        return None;
-    }
-    let summary = summaries.get(file)?;
-    if let Some(local) = summary.exports.get(name) {
-        return Some((file.to_path_buf(), local.clone()));
-    }
-    for reexp in &summary.reexports {
-        if reexp.exported == name
-            && let Some(target) = resolve_import_file(file, &reexp.specifier, open_docs)
-            && let Some(owner) =
-                resolve_export_owner_inner(&target, &reexp.local, summaries, open_docs, visited)
-        {
-            return Some(owner);
-        }
-    }
-    for spec in &summary.star_reexports {
-        if let Some(target) = resolve_import_file(file, spec, open_docs)
-            && let Some(owner) =
-                resolve_export_owner_inner(&target, name, summaries, open_docs, visited)
-        {
-            return Some(owner);
-        }
-    }
-    None
-}
-
-/// Collect candidate files (opened or unopened) that participate in referencing `owner_file::owner_name`.
-pub(crate) fn related_files(
-    owner_file: &Path,
-    owner_name: &str,
-    summaries: &HashMap<PathBuf, FileSummary>,
-    open_docs: &[(PathBuf, String)],
-) -> BTreeSet<PathBuf> {
-    let mut out = BTreeSet::new();
-    out.insert(owner_file.to_path_buf());
-    let target = (owner_file.to_path_buf(), owner_name.to_owned());
-    for (file, summary) in summaries {
-        if file == owner_file {
-            continue;
-        }
-        let imports_owner = summary.imports.iter().any(|imp| {
-            !imp.is_namespace
-                && resolve_import_file(file, &imp.specifier, open_docs)
-                    .and_then(|src| resolve_export_owner(&src, &imp.imported, summaries, open_docs))
-                    .as_ref()
-                    == Some(&target)
-        });
-        let reexports_owner = summary.reexports.iter().any(|re| {
-            resolve_import_file(file, &re.specifier, open_docs)
-                .and_then(|src| resolve_export_owner(&src, &re.local, summaries, open_docs))
-                .as_ref()
-                == Some(&target)
-        });
-        if imports_owner || reexports_owner {
-            out.insert(file.clone());
-        }
-    }
-    out
 }
 
 #[cfg(test)]

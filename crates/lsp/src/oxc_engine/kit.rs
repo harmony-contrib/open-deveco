@@ -1,5 +1,5 @@
 //! Parse the active ArkTS buffer and build UTF-16 edits without mutating it.
-use super::actions::import_edit;
+use super::index::layout::Layout;
 use crate::migration::catalog::Catalog;
 use KitApplicability::*;
 use open_deveco_core::{
@@ -129,7 +129,12 @@ fn import(
             }
         }
     }
-    Ok(Some(append.unwrap_or_else(|| import_edit(symbol, &module))))
+    append
+        .or_else(|| {
+            Layout::new(std::path::Path::new("Index.ets"), text).plan(symbol, &module, false)
+        })
+        .map(Some)
+        .ok_or(ArkUi)
 }
 
 fn edits(

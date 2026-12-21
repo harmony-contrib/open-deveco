@@ -11,6 +11,9 @@ fn is_import_or_export_from_line(trimmed: &str) -> bool {
     trimmed.starts_with("import ")
         || trimmed.starts_with("import{")
         || trimmed.starts_with("import*")
+        || trimmed
+            .strip_prefix('}')
+            .is_some_and(|s| s.trim_start().starts_with("from"))
         || (trimmed.starts_with("export ") && trimmed.contains("from"))
 }
 
@@ -19,9 +22,7 @@ pub(super) fn extract_import_specifier_at(content: &str, pos: TextPosition) -> O
     if !is_import_or_export_from_line(line.trim_start()) {
         return None;
     }
-    let chars: Vec<(usize, char)> = line.char_indices().collect();
-    let target_col = pos.column as usize;
-    let target_byte = chars.get(target_col).map(|(b, _)| *b).unwrap_or(line.len());
+    let target_byte = utf16_col_to_byte(line, pos.column);
 
     let bytes = line.as_bytes();
     let mut i = 0;
@@ -60,11 +61,7 @@ pub(super) fn extract_import_specifier_prefix(content: &str, pos: TextPosition) 
     if !is_import_or_export_from_line(line.trim_start()) {
         return None;
     }
-    let chars: Vec<(usize, char)> = line.char_indices().collect();
-    let byte_end = chars
-        .get(pos.column as usize)
-        .map(|(b, _)| *b)
-        .unwrap_or(line.len());
+    let byte_end = utf16_col_to_byte(line, pos.column);
     let before = &line[..byte_end];
     let bytes = before.as_bytes();
 
@@ -151,7 +148,7 @@ pub(super) fn load_doc_text(path: &Path, open_docs: &[(PathBuf, String)]) -> Opt
     if let Some((_, text)) = open_docs.iter().find(|(p, _)| p == path) {
         return Some(text.clone());
     }
-    std::fs::read_to_string(path).ok()
+    super::index::read(path)
 }
 
 pub(super) fn resolve_import_file(
@@ -193,7 +190,18 @@ pub(super) fn resolve_import_file(
     None
 }
 
+fn valid_module_path(spec: &str) -> bool {
+    spec.split('/').all(|s| {
+        !matches!(s, "" | "." | "..")
+            && !s.contains(['\\', ':'])
+            && !s.chars().any(char::is_control)
+    })
+}
+
 fn find_ohpm_pkg_dir(ancestor: &Path, spec: &str) -> Option<PathBuf> {
+    if !valid_module_path(spec) {
+        return None;
+    }
     let direct = ancestor.join("oh_modules").join(spec);
     if direct.exists() {
         return Some(direct);
@@ -429,6 +437,8 @@ pub(super) fn complete_import_specifiers(current_path: &Path, prefix: &str) -> V
                         {
                             let label = format!("{rel_dir}/{name}");
                             items.push(CompletionItem {
+                                additional_text_edits: Vec::new(),
+                                resolve_id: None,
                                 label,
                                 kind: CompletionKind::Interface,
                                 detail: Some("Directory".to_owned()),
@@ -449,6 +459,8 @@ pub(super) fn complete_import_specifiers(current_path: &Path, prefix: &str) -> V
                     {
                         let label = format!("{rel_dir}/{stem}");
                         items.push(CompletionItem {
+                            additional_text_edits: Vec::new(),
+                            resolve_id: None,
                             label,
                             kind: CompletionKind::Interface,
                             detail: Some(format!("Module ({name})")),
@@ -469,6 +481,8 @@ pub(super) fn complete_import_specifiers(current_path: &Path, prefix: &str) -> V
     for (pkg, ver) in collect_ohpm_package_names(current_path) {
         if q.is_empty() || pkg.to_ascii_lowercase().contains(&q) {
             items.push(CompletionItem {
+                additional_text_edits: Vec::new(),
+                resolve_id: None,
                 label: pkg,
                 kind: CompletionKind::Interface,
                 detail: Some(format!("OHPM Package ({ver})")),
@@ -489,6 +503,8 @@ pub(super) fn complete_import_specifiers(current_path: &Path, prefix: &str) -> V
     {
         if q.is_empty() || name.to_ascii_lowercase().contains(&q) {
             items.push(CompletionItem {
+                additional_text_edits: Vec::new(),
+                resolve_id: None,
                 label: (*name).to_owned(),
                 kind: CompletionKind::Interface,
                 detail: Some((*detail).to_owned()),
@@ -594,7 +610,7 @@ pub(super) fn import_completion_context(
 ) -> Option<ImportCompletionContext> {
     let line = content.lines().nth(pos.line as usize)?;
     if !is_import_or_export_from_line(line.trim_start()) {
-        return None;
+        return continued_clause(content, pos);
     }
     let cursor = utf16_col_to_byte(line, pos.column);
     let spans = quoted_spans(line);
@@ -665,15 +681,49 @@ pub(super) fn import_completion_context(
     None
 }
 
+// The line containing the caret need not contain either the import
+// keyword or the module string. Keep edits confined to the current word.
+fn continued_clause(content: &str, pos: TextPosition) -> Option<ImportCompletionContext> {
+    let cursor = crate::text::offset_at(content, pos);
+    let open = content[..cursor].rfind([';', '{', '}'])?;
+    if !content[open..].starts_with('{') {
+        return None;
+    }
+    let header = content[..open].rsplit('\n').next()?.trim_start();
+    if !header.starts_with("import") && !header.starts_with("export") {
+        return None;
+    }
+    let (clause, after) = content[cursor..].split_once('}')?;
+    if clause.contains([';', '{']) {
+        return None;
+    }
+    let after = after.trim_start().strip_prefix("from")?.trim_start();
+    let quote = after.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let (spec, _) = after[1..].split_once(quote)?;
+    if spec.is_empty() || spec.contains(['\r', '\n']) {
+        return None;
+    }
+    let ident = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let prefix = content[open..cursor].rsplit(|c| !ident(c)).next()?;
+    let tail = clause.split(|c| !ident(c)).next()?;
+    Some(ImportCompletionContext::NamedSymbol {
+        prefix: prefix.into(),
+        specifier: spec.into(),
+        range: crate::text::range_of(content, &(cursor - prefix.len()..cursor + tail.len())),
+    })
+}
+
 fn resolve_sdk_module_file(
     spec: &str,
     sdk_ets_dirs: &[PathBuf],
     open_docs: &[(PathBuf, String)],
 ) -> Option<PathBuf> {
-    let clean = spec.trim_start_matches('/');
+    if !valid_module_path(spec) {
+        return None;
+    }
     for ets in sdk_ets_dirs {
         for sub in ["api", "kits", "arkts", "component"] {
-            let base = ets.join(sub).join(clean);
+            let base = ets.join(sub).join(spec);
             if let Some(found) = probe_arkts_entry_file(&base, open_docs) {
                 return Some(found);
             }
@@ -812,6 +862,8 @@ pub(super) fn complete_import_symbol_items(
             q.is_empty() || lower.starts_with(&q) || lower.contains(&q)
         })
         .map(|(name, kind)| CompletionItem {
+            additional_text_edits: Vec::new(),
+            resolve_id: None,
             label: name,
             kind,
             detail: Some(format!("import from '{spec}'")),

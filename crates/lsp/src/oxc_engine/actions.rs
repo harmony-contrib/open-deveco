@@ -5,7 +5,7 @@ use open_deveco_core::{
     TextEdit, TextPosition, TextRange, WorkspaceEdit,
 };
 
-use super::symbols::collect_workspace_symbols;
+use super::index::Snapshot;
 use super::text::take_ident;
 use super::{lint::inspect, policy::Policy};
 
@@ -94,48 +94,12 @@ fn single_file_action(
     }
 }
 
-fn word_at_position(content: &str, pos: TextPosition) -> Option<String> {
-    let line = content.lines().nth(pos.line as usize)?;
-    let chars: Vec<char> = line.chars().collect();
-    if chars.is_empty() {
-        return None;
-    }
-    let mut col = (pos.column as usize).min(chars.len().saturating_sub(1));
-    if !is_ident(chars[col]) && col > 0 && is_ident(chars[col - 1]) {
-        col -= 1;
-    }
-    if !is_ident(chars[col]) {
-        return None;
-    }
-    let mut start = col;
-    while start > 0 && is_ident(chars[start - 1]) {
-        start -= 1;
-    }
-    let mut end = col + 1;
-    while end < chars.len() && is_ident(chars[end]) {
-        end += 1;
-    }
-    Some(chars[start..end].iter().collect())
-}
-
-fn word_in_range(content: &str, range: TextRange) -> Option<String> {
-    let line = content.lines().nth(range.start.line as usize)?;
-    let chars: Vec<char> = line.chars().collect();
-    let start = (range.start.column as usize).min(chars.len());
-    let end = (range.end.column as usize).min(chars.len());
-    if end > start && range.end.line == range.start.line {
-        let slice: String = chars[start..end].iter().collect();
-        let trimmed = slice.trim();
-        if !trimmed.is_empty() && trimmed.chars().all(is_ident) {
-            return Some(trimmed.to_owned());
-        }
-    }
-    word_at_position(content, range.start)
-}
-
-fn relative_import_specifier(current_path: &Path, target: &Path) -> String {
+pub(super) fn relative_import_specifier(current_path: &Path, target: &Path) -> String {
     let from_dir = current_path.parent().unwrap_or_else(|| Path::new(""));
-    let target_no_ext = target.with_extension("");
+    let mut target_no_ext = target.with_extension("");
+    if target_no_ext.extension().is_some_and(|e| e == "d") {
+        target_no_ext.set_extension("");
+    }
     let from_comps: Vec<Component<'_>> = from_dir.components().collect();
     let to_comps: Vec<Component<'_>> = target_no_ext.components().collect();
     let mut common = 0;
@@ -173,55 +137,9 @@ pub fn code_actions_local(
         language,
         content,
         range,
-        open_docs,
+        &Snapshot::buffers(open_docs, Some((current_path, content))),
         &Policy::default(),
     )
-}
-
-pub(crate) fn local_import(path: &Path, target: &Path, word: &str, text: &str) -> Option<TextEdit> {
-    use oxc_span::GetSpan;
-    let spec = relative_import_specifier(path, target);
-    if !word.chars().all(is_ident)
-        || spec.contains(['\'', '"', '\r', '\n', '\u{2028}', '\u{2029}'])
-        || target.to_str().is_none()
-    {
-        return None;
-    }
-    // Keep directives such as 'use strict' and shebangs at the top.
-    let arena = oxc_allocator::Allocator::default();
-    let program = oxc_parser::Parser::new(
-        &arena,
-        text,
-        super::source_type(path, LanguageId::builtin(path)?),
-    )
-    .parse();
-    let mut edit = import_edit(word, &spec);
-    if let Some(last) = program
-        .program
-        .directives
-        .last()
-        .map(|d| d.span().end)
-        .or_else(|| program.program.hashbang.as_ref().map(|h| h.span.end))
-    {
-        let line = text[..last as usize].matches('\n').count() + 1;
-        text[last as usize..].find('\n')?;
-        let pos = TextPosition {
-            line: line as u32,
-            column: 0,
-        };
-        edit.range = TextRange {
-            start: pos,
-            end: pos,
-        };
-    }
-    Some(edit)
-}
-
-pub(super) fn import_edit(word: &str, spec: &str) -> TextEdit {
-    TextEdit {
-        range: TextRange::default(),
-        new_text: format!("import {{ {word} }} from '{spec}';\n"),
-    }
 }
 
 pub(crate) fn configured_actions(
@@ -229,7 +147,7 @@ pub(crate) fn configured_actions(
     language: LanguageId,
     content: &str,
     range: TextRange,
-    open_docs: &[(PathBuf, String)],
+    snapshot: &Snapshot,
     policy: &Policy,
 ) -> Vec<CodeAction> {
     let mut actions = Vec::new();
@@ -253,39 +171,7 @@ pub(crate) fn configured_actions(
         }
     }
 
-    if let Some(word) = word_in_range(content, range) {
-        let local_symbols =
-            collect_workspace_symbols(&[(current_path.to_path_buf(), content.to_owned())]);
-        let declared_here = local_symbols.iter().any(|sym| sym.name == word);
-        let already_imported = content
-            .lines()
-            .any(|line| line.trim_start().starts_with("import") && line.contains(&word));
-        if !declared_here
-            && !already_imported
-            && let Some(sym) = open_docs
-                .iter()
-                .filter(|(path, _)| path.as_path() != current_path)
-                .flat_map(|(path, text)| collect_workspace_symbols(&[(path.clone(), text.clone())]))
-                .find(|sym| sym.name == word)
-        {
-            let spec = relative_import_specifier(current_path, &sym.file);
-            if !spec.is_empty() && spec != "." {
-                actions.push(CodeAction {
-                    title: format!("Import '{{ {word} }}' from '{spec}'"),
-                    kind: Some("quickfix".to_owned()),
-                    edit: Some(WorkspaceEdit {
-                        snapshot: None,
-                        file_edits: vec![FileEdit {
-                            file: current_path.to_path_buf(),
-                            edits: vec![import_edit(&word, &spec)],
-                        }],
-                    }),
-                    is_preferred: false,
-                });
-            }
-        }
-    }
-
+    actions.extend(snapshot.actions(current_path, content, range));
     let mut seen = std::collections::HashSet::new();
     actions.retain(|action| seen.insert(action.title.clone()));
     actions

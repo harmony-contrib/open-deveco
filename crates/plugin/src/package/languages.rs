@@ -176,6 +176,7 @@ pub(super) fn validate_provider(language: &Language, builtin: bool) -> Result<()
                         | "documentHighlight"
                         | "codeLens"
                         | "linkedEditingRange"
+                        | "semanticTokens"
                         | "foldingRange"
                         | "documentSymbol"
                         | "workspaceSymbol"

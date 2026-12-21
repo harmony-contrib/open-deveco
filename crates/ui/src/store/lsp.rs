@@ -7,6 +7,8 @@ use crate::services::app_services;
 use super::*;
 
 use super::requests::{Query, Ticket};
+mod semantic;
+pub(crate) use semantic::{semantic_decorations, watch_semantics};
 mod auto_import;
 pub(crate) use auto_import::request_auto_import;
 
@@ -421,8 +423,42 @@ pub fn request_completions_async(
         Query::Completion,
         &path,
         &text,
-        move |lsp, path, text| lsp.complete(path, text, TextPosition { line, column }),
+        move |lsp, path, text| {
+            lsp.complete(
+                path,
+                &super::format::display(text.to_owned().into()),
+                TextPosition { line, column },
+            )
+        },
         move |result| present(result.unwrap_or_default()),
+    );
+}
+
+pub(crate) fn resolve_candidate(
+    item: CompletionItem,
+    finish: impl FnOnce(CompletionItem) + 'static,
+) {
+    Query::AutoImport.cancel();
+    Query::ResolveCompletion.cancel();
+    if item.resolve_id.is_none() {
+        finish(item);
+        return;
+    }
+    let Some((path, text)) = active_file_snapshot() else {
+        return;
+    };
+    query_document(
+        Query::ResolveCompletion,
+        &path,
+        &text,
+        move |lsp, path, raw| {
+            let content = super::format::display(raw.to_owned().into());
+            lsp.resolve_completion(path, &content, &item)
+        },
+        move |result| match result {
+            Ok(resolved) => finish(resolved),
+            Err(e) => set_status_custom(e.to_string()),
+        },
     );
 }
 
@@ -1347,6 +1383,48 @@ pub fn request_code_actions_at_cursor() {
 
 pub fn code_actions() -> Vec<CodeAction> {
     state().with(|s| s.code_actions.clone())
+}
+
+/// Display the edits the server resolved. Never run a command or read an
+/// unopened document just because the user moved to a different proposal.
+pub(crate) fn action_preview(index: usize) -> String {
+    state().with(|s| {
+        if index == 0
+            && let Some(binding) = &s.binding_edit
+        {
+            return format!(
+                "{}\n{}",
+                binding.file.display(),
+                binding.after.chars().take(1600).collect::<String>()
+            );
+        }
+        let Some(action) = s.code_actions.get(index) else {
+            return String::new();
+        };
+        let Some(workspace) = action.edit.as_ref().filter(|edit| !edit.is_empty()) else {
+            return action.title.clone();
+        };
+        let mut lines = Vec::new();
+        for file in &workspace.file_edits {
+            let name = file.file.file_name().unwrap_or_default().to_string_lossy();
+            for edit in &file.edits {
+                let p = edit.range.start;
+                let insert = edit.new_text.chars().take(200).collect::<String>();
+                lines.push(format!(
+                    "{}:{}:{} → {}",
+                    name,
+                    p.line.saturating_add(1),
+                    p.column.saturating_add(1),
+                    insert
+                ));
+                if lines.len() >= 8 {
+                    lines.push("…".into());
+                    return lines.join("\n");
+                }
+            }
+        }
+        lines.join("\n")
+    })
 }
 
 pub fn close_code_actions() {

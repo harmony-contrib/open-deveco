@@ -14,6 +14,7 @@ pub(super) struct OpenDoc {
 }
 
 mod backend;
+mod events;
 use crate::registry::{Adapter, Registry};
 use backend::Backend;
 
@@ -84,6 +85,7 @@ pub struct LspManager {
     pub(crate) in_process_only: bool,
     pub(super) api_index: Mutex<crate::source::ApiIndex>,
     pub(super) workspace_index: Mutex<crate::oxc_engine::index::WorkspaceIndex>,
+    pub(super) offline_revision: std::sync::atomic::AtomicU64,
     pub(super) i18n: crate::i18n::Cache,
     pub(super) lint_policy: crate::oxc_engine::policy::PolicyCache,
     pub(super) toolchains: HashMap<LanguageId, Arc<dyn open_deveco_core::LanguageToolchainService>>,
@@ -268,8 +270,9 @@ impl LspManager {
 
     pub(super) fn select_product(&self, root: &Path, product: &str) {
         let mut servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-        if servers.root.as_deref() == Some(root) {
+        if servers.root.as_deref() == Some(root) && servers.product != product {
             product.clone_into(&mut servers.product);
+            self.invalidate_offline_index();
         }
     }
 
@@ -383,6 +386,9 @@ impl LspManager {
             self.system_oxk || std::env::var_os("OXK_PATH").is_some_and(|path| !path.is_empty());
         servers.root = root.map(Path::to_owned);
         servers.settings = settings.clone();
+        if switch || sdk_changed {
+            self.invalidate_offline_index();
+        }
         if switch {
             servers.product.clear();
             *self
@@ -435,6 +441,7 @@ impl LspManager {
                 self.plugins.close_document(path);
                 None
             } else {
+                self.plugins.invalidate_document(path);
                 Some(old.content.as_str())
             }
         });

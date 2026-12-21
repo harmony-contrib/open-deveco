@@ -232,6 +232,8 @@ pub(super) fn complete_resources(
                 ));
             }
             CompletionItem {
+                additional_text_edits: Vec::new(),
+                resolve_id: None,
                 label: inner,
                 kind: CompletionKind::Property,
                 detail: Some(format!(

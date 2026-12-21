@@ -59,8 +59,9 @@ pub use lsp::{
     CompletionItem, CompletionKind, Diagnostic, DiagnosticSeverity, DocumentHighlight, FileEdit,
     FoldingRange, HighlightKind, HoverInfo, InlayHint, LanguageId, LensAction, LinkedEditingRanges,
     LintChange, LintFormat, LintRuleInfo, LocationLink, ParameterInfo, PluginHighlight,
-    SaveActions, SignatureHelp, SignatureInfo, StructureSymbol, SysCapDiagnostic, TextEdit,
-    TextPosition, TextRange, WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSymbol,
+    SaveActions, SemanticToken, SignatureHelp, SignatureInfo, StructureSymbol, SysCapDiagnostic,
+    TextEdit, TextPosition, TextRange, WatchedFileChange, WatchedFileKind, WorkspaceEdit,
+    WorkspaceEditSnapshot, WorkspaceSymbol,
 };
 pub use project::{
     AbilityKind, ArkUiXInfo, ExtensionAbilityTemplateKind, ExternalLibraryRoot, GitCommitEntry,
