@@ -99,7 +99,7 @@ enum Event {
     SignedOut,
     Files(Inventory, Vec<PathBuf>),
     Published(Inventory),
-    Response(String),
+    Response(String, Result<String, String>),
     Faults(Vec<Fault>),
     Metrics(Vec<Metric>),
     Note(String),
@@ -467,7 +467,14 @@ pub(super) fn poll() {
                 open = created.into_iter().next();
                 c.update_inventory(files, open.as_ref());
             }
-            Event::Response(value) => c.response = value,
+            Event::Response(function, result) => {
+                if c.function == function {
+                    match result {
+                        Ok(value) => c.response = value,
+                        Err(message) => c.status = message,
+                    }
+                }
+            }
             Event::Faults(faults) => {
                 c.faults = Report::Ready(faults);
                 c.select_first_fault();
@@ -530,12 +537,45 @@ fn scan(request: Option<Scaffold>) {
         Ok(Event::Files(project.inventory(&root)?, created))
     });
 }
-pub(crate) fn request(function: String) {
-    state().update(|s| {
+fn select_function(s: &mut IdeState, function: String) {
+    if s.cloud.function != function {
         s.cloud.function = function;
         s.cloud.response.clear();
-        s.open_tool(BottomTab::Requestor);
-    })
+    }
+    s.open_tool(BottomTab::Requestor);
+}
+pub(crate) fn request(function: String) {
+    state().update(|s| select_function(s, function))
+}
+
+pub(crate) fn open_resource(resource: Resource, preview: bool) {
+    let path = match resource.kind {
+        Kind::Program => None,
+        Kind::Function => Some(resource.path.join("index.js")),
+        _ => Some(resource.path.clone()),
+    };
+    // Selecting a resource rebuilds the row. Route the editor action
+    // through the project owner before that row leaves the tree.
+    if let Some(path) = path {
+        crate::projects::after_render(move || {
+            if let Some(index) = editor::indexed_file(&path) {
+                if preview {
+                    preview_file(index);
+                } else {
+                    keep_tab(split_focused(), index);
+                    crate::editor::activate_file(index);
+                }
+            } else {
+                open_diagnostic_location(path, 1, 1);
+            }
+        });
+    }
+    state().update(|s| {
+        if resource.kind == Kind::Function {
+            select_function(s, resource.name.clone());
+        }
+        s.cloud.selected = Some(resource);
+    });
 }
 pub(crate) fn invoke(debug: bool) {
     if busy() || (debug && (build_busy() || debug_active())) {
@@ -591,7 +631,10 @@ pub(crate) fn invoke(debug: bool) {
         {
             log::warn!("Cloud debug session ended: {err}")
         }
-        output.map(Event::Response)
+        Ok(Event::Response(
+            inv.function,
+            output.map_err(|e| e.to_string()),
+        ))
     })
 }
 
