@@ -79,20 +79,32 @@ fn reason(item: &KitApplicability) -> String {
     }
 }
 
-fn preview(p: &kit::Preview) -> AnyElement {
+fn preview(p: std::sync::Arc<kit::Preview>) -> AnyElement {
+    let locked = {
+        let p = p.clone();
+        computed(move || kit::locked_files(&p))
+    };
+    let has_issues = !p.plan.issues.is_empty();
     let mut view = view()
         .w_full()
         .flex_col()
         .gap_2()
         .p_2()
         .child(title(SharedString::from(p.name.clone())))
-        .child(note(tr(if p.plan.issues.is_empty() {
-            "kit.review"
-        } else {
-            "kit.unavailable"
-        })));
-    if p.plan.issues.is_empty() {
-        view = view.child(primary_button(tr("kit.insert"), kit::apply));
+        .child(note(move || -> SharedString {
+            nsh_core::t!(if has_issues || !locked.with(Vec::is_empty) {
+                "kit.unavailable"
+            } else {
+                "kit.review"
+            })
+            .into()
+        }));
+    if !has_issues {
+        view = view.child(
+            primary_button(tr("kit.insert"), kit::apply)
+                .test_id("kit-insert")
+                .disabled(move || !locked.with(Vec::is_empty)),
+        );
     }
     view = view.child(secondary_button(tr("kit.back"), kit::dismiss));
     for issue in &p.plan.issues {
@@ -102,6 +114,21 @@ fn preview(p: &kit::Preview) -> AnyElement {
                 .text_size(px(12.)),
         );
     }
+    view = view.child(dynamic(move || {
+        locked
+            .get()
+            .into_iter()
+            .map(|file| {
+                text(SharedString::from(format!(
+                    "{}: {file}",
+                    nsh_core::t!("kit.readonly")
+                )))
+                .text_color(|| theme().destructive)
+                .text_size(px(12.))
+                .into_element()
+            })
+            .collect::<Vec<_>>()
+    }));
     for (name, next) in &p.files {
         view = view
             .child(title(SharedString::from(name.clone())))
@@ -407,7 +434,7 @@ pub(crate) fn panel() -> impl IntoElement {
                 .size_full()
                 .child(dynamic(move || {
                     if let Some(p) = kit::preview() {
-                        return vec![preview(&p)];
+                        return vec![preview(p)];
                     }
                     let data = kit::catalog();
                     let choice = selected.get().or_else(|| {

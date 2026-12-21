@@ -1539,6 +1539,7 @@ kit:
   insert: "插入"
   review: "請確認所有變更。插入後可整組復原。"
   unavailable: "無法在目前位置插入此範本"
+  readonly: "檔案已鎖定為唯讀"
   back: "返回"
   changed: "檔案或專案已變更，請重新預覽。"
   applied: "已插入片段，請核對並儲存變更。"
