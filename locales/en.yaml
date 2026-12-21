@@ -3081,7 +3081,7 @@ cloud:
   freeze: "APP Freeze"
   leak: "Resource Leak"
   metrics: "Metrics"
-  today: "Last Day"
+  today: "Last 24 Hours"
   week: "Last Week"
   month: "Last Month"
   versions: "All App Versions"

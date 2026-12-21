@@ -3081,7 +3081,7 @@ cloud:
   freeze: "應用程式無回應"
   leak: "資源洩漏"
   metrics: "指標"
-  today: "最近一天"
+  today: "最近 24 小時"
   week: "最近一週"
   month: "最近一個月"
   versions: "所有應用程式版本"
