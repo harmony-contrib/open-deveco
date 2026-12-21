@@ -1282,13 +1282,22 @@ impl open_deveco_core::SdkService for ProjectManager {
         sdk_manager::scan_installed_versions(sdk_root)
     }
 
+    fn offline_sdk_package(
+        &self,
+        archive: &Path,
+        api_version: &str,
+        component: open_deveco_core::SdkComponentKind,
+    ) -> CoreResult<SdkPackageInfo> {
+        sdk_manager::offline_sdk_package(archive, api_version, component)
+    }
+
     fn list_sdk_packages(
         &self,
         sdk_root: &Path,
         mirror_url: Option<&str>,
         proxy_url: Option<&str>,
     ) -> CoreResult<Vec<SdkPackageInfo>> {
-        let installed = sdk_manager::scan_installed_versions(sdk_root).unwrap_or_default();
+        let installed = sdk_manager::scan_installed_versions(sdk_root)?;
         sdk_manager::fetch_packages(sdk_root, mirror_url, proxy_url, &installed)
     }
 
@@ -1808,6 +1817,8 @@ mod tests {
             sha256: "0".repeat(64),
             url: "http://127.0.0.1:1/ets.zip".into(),
             installed: false,
+            installed_version: None,
+            update_available: false,
             installed_path: None,
             disk_size_bytes: 0,
         };

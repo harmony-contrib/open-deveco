@@ -5,11 +5,11 @@
 //! `.sha256`），也兼容自研 JSON 清单 URL；HarmonyOS NEXT 闭源 SDK 仅允许通过本地
 //! `sdk_path` 指向/导入已有目录。
 
-use std::collections::BTreeSet;
+mod metadata;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::time::Duration;
 
 use open_deveco_core::{
@@ -45,124 +45,63 @@ pub fn scan_installed_versions(sdk_root: &Path) -> CoreResult<Vec<SdkInstalledVe
         )));
     }
     let mut versions = Vec::new();
-    collect_installed_versions(sdk_root, 0, &mut versions)?;
-    let mut seen = BTreeSet::new();
-    versions.retain(|v| seen.insert(v.root.clone()));
-    versions.sort_by(|a, b| {
-        a.api_version
-            .cmp(&b.api_version)
-            .then_with(|| a.root.cmp(&b.root))
-    });
+    metadata::scan(sdk_root, 0, None, &mut versions)?;
+    versions.sort_by_key(|v| metadata::api_number(&v.api_version));
     Ok(versions)
 }
 
-fn collect_installed_versions(
-    dir: &Path,
-    depth: usize,
-    out: &mut Vec<SdkInstalledVersion>,
-) -> CoreResult<()> {
-    let entries = fs::read_dir(dir).map_err(|err| {
-        CoreError::Internal(format!("failed to read SDK dir {}: {err}", dir.display()))
-    })?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        // 只把明显带 API 版本特征的目录当作版本身，避免把 base/ets 子目录误当作版本。
-        if name.starts_with("API") || name.starts_with("api") {
-            let api_version = normalize_api_version(name);
-            let components = detect_components(&path);
-            let disk_size_bytes = dir_size(&path);
-            out.push(SdkInstalledVersion {
-                api_version,
-                root: path,
-                components,
-                disk_size_bytes,
-            });
-            continue;
-        }
-        // 兼容 `<sdk>/default/openharmony/APIxx` 与 `<sdk>/openharmony/APIxx` 嵌套布局。
-        if depth < 4 && matches!(name, "default" | "openharmony" | "hms" | "sdk") {
-            collect_installed_versions(&path, depth + 1, out)?;
-        }
-    }
-    Ok(())
-}
-
 fn normalize_api_version(raw: &str) -> String {
-    let cleaned = raw
-        .trim()
-        .trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    cleaned.replace(['_', ' ', '-'], "")
+    metadata::api_number(raw)
+        .map(|n| format!("API{n}"))
+        .unwrap_or_default()
 }
 
-fn detect_components(root: &Path) -> Vec<SdkComponentKind> {
-    let mut out = Vec::new();
-    let mut push = |kind| {
-        if !out.contains(&kind) {
-            out.push(kind);
-        }
-    };
-    // 元数据根目录 `oh-uni-package.json` 常见位置：根目录或 `ets`/`toolchains`/`native` 子目录。
-    for rel in [
-        "ets",
-        "ets/build-tools",
-        "js",
-        "native",
-        "toolchains",
-        "previewer",
-        "arm64-v8a",
-        "x86_64",
-    ] {
-        let p = root.join(rel);
-        if p.exists() {
-            match rel {
-                "ets" | "ets/build-tools" => push(SdkComponentKind::Ets),
-                "js" => push(SdkComponentKind::Js),
-                "native" | "arm64-v8a" | "x86_64" => push(SdkComponentKind::Native),
-                "toolchains" => push(SdkComponentKind::Toolchains),
-                "previewer" => push(SdkComponentKind::Previewer),
-                _ => {}
-            }
-        }
-    }
-    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if name.contains("cangjie") || name.starts_with("cj") {
-            push(SdkComponentKind::Cangjie);
-        } else if name.contains("previewer") {
-            push(SdkComponentKind::Previewer);
-        } else if name.contains("native") || name.contains("ndk") {
-            push(SdkComponentKind::Native);
-        } else if name.contains("ets") || name.contains("arkts") {
-            push(SdkComponentKind::Ets);
-        }
-    }
-    let manifest = root.join("oh-uni-package.json");
-    if let Ok(raw) = fs::read_to_string(&manifest)
-        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+/// Resolve an explicitly selected local package. The installer rechecks the
+/// digest so an archive replaced after the user reviewed it is rejected.
+pub fn offline_sdk_package(
+    archive: &Path,
+    api: &str,
+    component: SdkComponentKind,
+) -> CoreResult<SdkPackageInfo> {
+    let api_version = normalize_api_version(api);
+    let name = archive
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let extension = name.to_ascii_lowercase();
+    if api_version.is_empty()
+        || !archive.is_absolute()
+        || !archive.is_file()
+        || ![".zip", ".tar.gz", ".tgz"]
+            .iter()
+            .any(|suffix| extension.ends_with(suffix))
     {
-        let api_version = val
-            .get("apiVersion")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if !api_version.is_empty() {
-            let has_ets = root.join("ets").is_dir() || root.join("ets").exists();
-            if has_ets {
-                push(SdkComponentKind::Ets);
-            }
-        }
+        return Err(CoreError::InvalidInput(
+            "Select a local ZIP or tar.gz archive and a valid SDK API level".into(),
+        ));
     }
-    out
+    let mut file = fs::File::open(archive).map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+    let mut sha = Sha256::new();
+    let size_bytes =
+        std::io::copy(&mut file, &mut sha).map_err(|e| CoreError::Internal(e.to_string()))?;
+    if size_bytes == 0 {
+        return Err(CoreError::InvalidInput("Empty SDK archive".into()));
+    }
+    Ok(SdkPackageInfo {
+        name: name.into(),
+        version: api_version.clone(),
+        component,
+        api_version,
+        platform: mirror_platform_label().into(),
+        size_bytes,
+        sha256: format!("{:x}", sha.finalize()),
+        url: open_deveco_core::path::path_to_file_uri(archive),
+        installed: false,
+        installed_path: None,
+        installed_version: None,
+        update_available: false,
+        disk_size_bytes: 0,
+    })
 }
 
 fn dir_size(path: &Path) -> u64 {
@@ -216,7 +155,7 @@ pub fn fetch_packages(
     {
         fetch_json_manifest(&agent, raw, sdk_root, installed)
     } else {
-        fetch_mirror_packages(&agent, raw, sdk_root)
+        fetch_mirror_packages(&agent, raw, sdk_root, installed)
     }
 }
 
@@ -276,6 +215,7 @@ fn fetch_mirror_packages(
     agent: &ureq::Agent,
     base: &str,
     sdk_root: &Path,
+    installed: &[SdkInstalledVersion],
 ) -> CoreResult<Vec<SdkPackageInfo>> {
     let base = base.trim_end_matches('/');
     let listing_url = format!("{base}/");
@@ -348,30 +288,39 @@ fn fetch_mirror_packages(
             continue;
         };
         let api_version = mirror_api_version(&version);
-        let version_root = sdk_root.join(normalize_api_version(&api_version));
-        let installed_components = if version_root.is_dir() {
-            detect_components(&version_root)
-        } else {
-            Vec::new()
-        };
-        let installed = !installed_components.is_empty();
-        out.push(SdkPackageInfo {
-            api_version,
-            component: SdkComponentKind::Bundle,
-            name: format!("OpenHarmony SDK {version}"),
-            version: version.clone(),
-            platform: platform.to_owned(),
-            size_bytes,
-            sha256,
-            url: format!("{base}/{version}/{archive}"),
-            installed,
-            installed_path: installed.then(|| version_root.clone()),
-            disk_size_bytes: if installed {
-                dir_size(&version_root)
-            } else {
-                0
-            },
-        });
+        if metadata::api_number(&api_version).is_none() {
+            continue;
+        }
+        for component in [
+            SdkComponentKind::Bundle,
+            SdkComponentKind::Ets,
+            SdkComponentKind::Js,
+            SdkComponentKind::Native,
+            SdkComponentKind::Previewer,
+            SdkComponentKind::Toolchains,
+        ] {
+            let mut package = SdkPackageInfo {
+                api_version: api_version.clone(),
+                component,
+                name: if component == SdkComponentKind::Bundle {
+                    format!("OpenHarmony SDK {version}")
+                } else {
+                    format!("OpenHarmony {} {version}", component.label())
+                },
+                version: version.clone(),
+                platform: platform.to_owned(),
+                size_bytes,
+                sha256: sha256.clone(),
+                url: format!("{base}/{version}/{archive}"),
+                installed: false,
+                installed_version: None,
+                update_available: false,
+                installed_path: None,
+                disk_size_bytes: 0,
+            };
+            metadata::annotate(&mut package, sdk_root, installed);
+            out.push(package);
+        }
     }
     if out.is_empty() {
         return Err(CoreError::ProcessFailed(format!(
@@ -485,36 +434,22 @@ fn parse_sha256(text: &str) -> Option<String> {
 }
 
 fn mirror_api_version(version: &str) -> String {
-    let v = version.trim();
-    let mapped = if v.starts_with("4.0") {
-        Some("API10")
-    } else if v.starts_with("4.1") {
-        Some("API11")
-    } else if v.starts_with("5.0.0") {
-        Some("API12")
-    } else if v.starts_with("5.0.1") {
-        Some("API13")
-    } else if v.starts_with("5.0.2") {
-        Some("API14")
-    } else if v.starts_with("5.0.3") {
-        Some("API15")
-    } else if v.starts_with("5.1.0") {
-        Some("API18")
-    } else if v.starts_with("6.0") {
-        Some("API20")
-    } else if v.starts_with("6.1.1") {
-        Some("API24")
-    } else if v.starts_with("6.1") {
-        Some("API23")
-    } else if v.starts_with("7.0") {
-        Some("API26")
-    } else {
-        None
+    let release = version.trim().split('-').next().unwrap_or_default();
+    let mut parts = release.split('.');
+    let major = parts.next().and_then(|v| v.parse::<u32>().ok());
+    let minor = parts.next().and_then(|v| v.parse::<u32>().ok());
+    let patch = parts.next().unwrap_or("0").parse::<u32>().ok();
+    let level = match (major, minor, patch) {
+        (Some(4), Some(0), _) => 10,
+        (Some(4), Some(1), _) => 11,
+        (Some(5), Some(0), Some(p @ 0..=5)) => 12 + p,
+        (Some(5), Some(1), Some(p @ 0..=1)) => 18 + p,
+        (Some(6), Some(0), Some(p @ 0..=2)) => 20 + p,
+        (Some(6), Some(1), Some(p @ 0..=2)) => 23 + p,
+        (Some(7), Some(0), _) | (Some(26), Some(0), _) => 26,
+        _ => return String::new(),
     };
-    mapped.map(str::to_owned).unwrap_or_else(|| {
-        let base = v.trim_end_matches("-Release").trim_end_matches("-LTS");
-        format!("API{base}")
-    })
+    format!("API{level}")
 }
 
 fn manifest_base_url(manifest_url: &str) -> String {
@@ -547,23 +482,16 @@ fn validate_http_url(url: &str) -> CoreResult<()> {
     }
 }
 
-fn build_agent(proxy_url: Option<&str>) -> CoreResult<ureq::Agent> {
-    let mut cfg = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .http_status_as_error(false);
-    if let Some(proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
-        let p = ureq::Proxy::new(proxy).map_err(|err| {
-            CoreError::InvalidInput(format!("invalid SDK HTTP proxy '{proxy}': {err}"))
-        })?;
-        cfg = cfg.proxy(Some(p));
-    }
-    Ok(cfg.build().into())
-}
+mod archives;
+use archives::build_agent;
+pub use archives::install_packages;
+#[cfg(test)]
+use archives::{safe_cache_filename, safe_extract_archive};
 
 fn parse_manifest(
     bytes: &[u8],
     sdk_root: &Path,
-    _installed: &[SdkInstalledVersion],
+    installed: &[SdkInstalledVersion],
 ) -> CoreResult<Vec<SdkPackageInfo>> {
     let val: Value = serde_json::from_slice(bytes)
         .map_err(|err| CoreError::InvalidInput(format!("invalid SDK manifest JSON: {err}")))?;
@@ -572,8 +500,22 @@ fn parse_manifest(
     })?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        let api_version =
-            first_str(item, &["api_version", "apiVersion", "api"]).unwrap_or_default();
+        let api = ["api_version", "apiVersion", "api"]
+            .iter()
+            .find_map(|name| {
+                let value = item.get(name)?;
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| value.as_u64().map(|n| n.to_string()))
+            })
+            .unwrap_or_default();
+        let api_version = normalize_api_version(&api);
+        if api_version.is_empty() {
+            return Err(CoreError::InvalidInput(format!(
+                "Invalid SDK API level: {api}"
+            )));
+        }
         let raw_component = first_str(item, &["component", "kind", "type"]).unwrap_or_default();
         let component = SdkComponentKind::from_id(&raw_component).ok_or_else(|| {
             CoreError::InvalidInput(format!(
@@ -596,10 +538,12 @@ fn parse_manifest(
                 "SDK manifest package missing name or url".into(),
             ));
         }
-        let target_root = sdk_install_target(sdk_root, &api_version, &component);
-        let installed_path = target_root.is_dir().then(|| target_root.clone());
-        let installed = installed_path.is_some();
-        out.push(SdkPackageInfo {
+        if url.trim_start().to_ascii_lowercase().starts_with("file:") || url.contains('\\') {
+            return Err(CoreError::InvalidInput(
+                "Remote SDK manifests cannot import local files".into(),
+            ));
+        }
+        let mut package = SdkPackageInfo {
             api_version,
             component,
             name,
@@ -608,10 +552,14 @@ fn parse_manifest(
             size_bytes,
             sha256,
             url,
-            installed,
-            installed_path,
-            disk_size_bytes: if installed { dir_size(&target_root) } else { 0 },
-        });
+            installed: false,
+            installed_path: None,
+            installed_version: None,
+            update_available: false,
+            disk_size_bytes: 0,
+        };
+        metadata::annotate(&mut package, sdk_root, installed);
+        out.push(package);
     }
     Ok(out)
 }
@@ -648,601 +596,6 @@ fn sdk_install_target(sdk_root: &Path, api_version: &str, component: &SdkCompone
     }
 }
 
-fn validate_archive_entry(name: &str) -> CoreResult<PathBuf> {
-    validate_archive_path(Path::new(name))?.ok_or_else(|| {
-        CoreError::InvalidInput(format!("empty archive entry path rejected: {name}"))
-    })
-}
-
-fn validate_archive_path(path: &Path) -> CoreResult<Option<PathBuf>> {
-    let mut clean = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Normal(part) => clean.push(part),
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(CoreError::InvalidInput(format!(
-                    "unsafe archive entry path rejected: {}",
-                    path.display()
-                )));
-            }
-        }
-    }
-    if clean.as_os_str().is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(clean))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn install_packages(
-    sdk_root: &Path,
-    packages: &[SdkPackageInfo],
-    _mirror_url: Option<&str>,
-    proxy_url: Option<&str>,
-    progress: &(dyn Fn(SdkDownloadProgress) + Send + Sync),
-    cancelled: &(dyn Fn() -> bool + Send + Sync),
-) -> CoreResult<Vec<SdkInstalledVersion>> {
-    if packages.is_empty() {
-        return scan_installed_versions(sdk_root);
-    }
-    fs::create_dir_all(sdk_root).map_err(|err| {
-        CoreError::Internal(format!(
-            "failed to create SDK root {}: {err}",
-            sdk_root.display()
-        ))
-    })?;
-    let staging = sdk_root.join(".sdk-downloads");
-    fs::create_dir_all(&staging).map_err(|err| {
-        CoreError::Internal(format!(
-            "failed to create SDK download cache {}: {err}",
-            staging.display()
-        ))
-    })?;
-    let agent = build_agent(proxy_url)?;
-    for pkg in packages {
-        progress(SdkDownloadProgress {
-            package_name: pkg.name.clone(),
-            downloaded_bytes: 0,
-            total_bytes: pkg.size_bytes,
-            stage: SdkDownloadStage::Queued,
-            message: None,
-        });
-    }
-    let next = AtomicUsize::new(0);
-    let abort = AtomicBool::new(false);
-    let workers = packages.len().clamp(1, 2);
-    let mut first_error: Option<CoreError> = None;
-    let staging_ref = &staging;
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                let agent = agent.clone();
-                let next = &next;
-                let abort = &abort;
-                scope.spawn(move || -> CoreResult<()> {
-                    loop {
-                        if cancelled() || abort.load(Ordering::Acquire) {
-                            return if cancelled() {
-                                Err(cancelled_err())
-                            } else {
-                                Ok(())
-                            };
-                        }
-                        let index = next.fetch_add(1, Ordering::AcqRel);
-                        let Some(pkg) = packages.get(index) else {
-                            break;
-                        };
-                        let result = install_one_package(
-                            &agent,
-                            sdk_root,
-                            staging_ref,
-                            pkg,
-                            progress,
-                            cancelled,
-                        );
-                        if let Err(error) = result {
-                            abort.store(true, Ordering::Release);
-                            return Err(error);
-                        }
-                    }
-                    Ok(())
-                })
-            })
-            .collect();
-        for handle in handles {
-            match handle.join() {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    if first_error.is_none() {
-                        first_error = Some(error);
-                    }
-                    abort.store(true, Ordering::Release);
-                }
-                Err(_) => {
-                    abort.store(true, Ordering::Release);
-                    if first_error.is_none() {
-                        first_error =
-                            Some(CoreError::Internal("SDK install worker panicked".into()));
-                    }
-                }
-            }
-        }
-    });
-    if let Some(error) = first_error {
-        return Err(error);
-    }
-    if cancelled() {
-        return Err(cancelled_err());
-    }
-    let _ = fs::remove_dir(&staging);
-    scan_installed_versions(sdk_root)
-}
-
-fn install_one_package(
-    agent: &ureq::Agent,
-    sdk_root: &Path,
-    staging: &Path,
-    pkg: &SdkPackageInfo,
-    progress: &(dyn Fn(SdkDownloadProgress) + Send + Sync),
-    cancelled: &(dyn Fn() -> bool + Send + Sync),
-) -> CoreResult<()> {
-    if cancelled() {
-        return Err(cancelled_err());
-    }
-    let cache_file = staging.join(safe_cache_filename(&pkg.name, &pkg.version));
-    download_to_cache(agent, pkg, &cache_file, progress, cancelled)?;
-    if cancelled() {
-        return Err(cancelled_err());
-    }
-    progress(SdkDownloadProgress {
-        package_name: pkg.name.clone(),
-        downloaded_bytes: cache_file.metadata().map(|m| m.len()).unwrap_or(0),
-        total_bytes: pkg.size_bytes,
-        stage: SdkDownloadStage::Verifying,
-        message: None,
-    });
-    verify_sha256(&cache_file, &pkg.sha256)?;
-    if cancelled() {
-        return Err(cancelled_err());
-    }
-    progress(SdkDownloadProgress {
-        package_name: pkg.name.clone(),
-        downloaded_bytes: cache_file.metadata().map(|m| m.len()).unwrap_or(0),
-        total_bytes: pkg.size_bytes,
-        stage: SdkDownloadStage::Extracting,
-        message: None,
-    });
-    let target = sdk_install_target(sdk_root, &pkg.api_version, &pkg.component);
-    safe_extract_archive(&cache_file, &target)?;
-    let _ = fs::remove_file(&cache_file);
-    progress(SdkDownloadProgress {
-        package_name: pkg.name.clone(),
-        downloaded_bytes: pkg.size_bytes,
-        total_bytes: pkg.size_bytes,
-        stage: SdkDownloadStage::Completed,
-        message: None,
-    });
-    Ok(())
-}
-
-fn safe_cache_filename(name: &str, version: &str) -> String {
-    let clean = |s: &str| {
-        s.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect::<String>()
-    };
-    let mut base = format!("{}-{}", clean(name), clean(version));
-    if base.trim_matches('_').is_empty() {
-        base = "sdk-package".into();
-    }
-    for suffix in [".zip", ".tar.gz", ".tgz"] {
-        if base.to_ascii_lowercase().ends_with(suffix) {
-            base.truncate(base.len() - suffix.len());
-        }
-    }
-    base.push_str(".part");
-    base
-}
-
-fn download_to_cache(
-    agent: &ureq::Agent,
-    pkg: &SdkPackageInfo,
-    cache_file: &Path,
-    progress: &(dyn Fn(SdkDownloadProgress) + Send + Sync),
-    cancelled: &(dyn Fn() -> bool + Send + Sync),
-) -> CoreResult<()> {
-    validate_http_url(&pkg.url)?;
-    let existing = cache_file.metadata().map(|m| m.len()).unwrap_or(0);
-    let mut offset = existing;
-    if let Some(total) = (pkg.size_bytes > 0).then_some(pkg.size_bytes)
-        && offset > total
-    {
-        let _ = fs::remove_file(cache_file);
-        offset = 0;
-    }
-    if pkg.size_bytes > 0 && offset == pkg.size_bytes && offset > 0 {
-        return Ok(());
-    }
-    let mut req = agent.get(&pkg.url).header("Accept-Encoding", "identity");
-    if offset > 0 {
-        req = req.header("Range", &format!("bytes={offset}-"));
-    }
-    let mut resp = req.call().map_err(|err| {
-        CoreError::ProcessFailed(format!("SDK download failed for {}: {err}", pkg.name))
-    })?;
-    let status = resp.status().as_u16();
-    if status == 416 && pkg.size_bytes > 0 && offset == pkg.size_bytes {
-        return Ok(());
-    }
-    if status != 200 && status != 206 {
-        return Err(CoreError::ProcessFailed(format!(
-            "SDK download for {} returned HTTP {status}",
-            pkg.name
-        )));
-    }
-    // 服务端不支持 Range 时重新从头下载。
-    if offset > 0 && status == 200 {
-        offset = 0;
-    }
-    let total = pkg
-        .size_bytes
-        .max(resp.body().content_length().unwrap_or(0));
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(cache_file)
-        .map_err(|err| CoreError::Internal(format!("failed to open SDK download file: {err}")))?;
-    if offset > 0 {
-        file.seek(SeekFrom::Start(offset)).map_err(|err| {
-            CoreError::Internal(format!("failed to seek SDK download file: {err}"))
-        })?;
-    } else {
-        file.set_len(0).map_err(|err| {
-            CoreError::Internal(format!("failed to truncate SDK download file: {err}"))
-        })?;
-    }
-    let mut downloaded = offset;
-    let mut reader = resp.body_mut().as_reader();
-    let mut buf = [0u8; DOWNLOAD_CHUNK];
-    let mut last_report = downloaded;
-    loop {
-        if cancelled() {
-            return Err(cancelled_err());
-        }
-        let n = reader.read(&mut buf).map_err(|err| {
-            CoreError::ProcessFailed(format!("SDK download read failed for {}: {err}", pkg.name))
-        })?;
-        if n == 0 {
-            break;
-        }
-        file.write_all(&buf[..n]).map_err(|err| {
-            CoreError::Internal(format!("failed to write SDK download cache: {err}"))
-        })?;
-        downloaded = downloaded.saturating_add(n as u64);
-        if downloaded.saturating_sub(last_report) >= (DOWNLOAD_CHUNK as u64 * 4)
-            || downloaded == total
-        {
-            last_report = downloaded;
-            progress(SdkDownloadProgress {
-                package_name: pkg.name.clone(),
-                downloaded_bytes: downloaded,
-                total_bytes: total,
-                stage: SdkDownloadStage::Downloading,
-                message: None,
-            });
-        }
-    }
-    file.flush()
-        .map_err(|err| CoreError::Internal(format!("failed to flush SDK download: {err}")))?;
-    progress(SdkDownloadProgress {
-        package_name: pkg.name.clone(),
-        downloaded_bytes: downloaded,
-        total_bytes: total.max(downloaded),
-        stage: SdkDownloadStage::Downloading,
-        message: None,
-    });
-    Ok(())
-}
-
-fn verify_sha256(file: &Path, expected: &str) -> CoreResult<()> {
-    let expected = expected.trim().to_ascii_lowercase();
-    if expected.is_empty() {
-        return Ok(());
-    }
-    let mut reader = fs::File::open(file)
-        .map_err(|err| CoreError::Internal(format!("failed to open SDK archive: {err}")))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; DOWNLOAD_CHUNK];
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|err| CoreError::Internal(format!("failed to hash SDK archive: {err}")))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let actual = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    if actual != expected {
-        return Err(CoreError::ProcessFailed(format!(
-            "SDK archive SHA-256 mismatch: expected {expected}, got {actual}"
-        )));
-    }
-    Ok(())
-}
-
-/// 跨平台安全解压（防 Zip Slip / 绝对路径 / 符号链接 / 压缩炸弹）。
-///
-/// 支持 `.zip` 以及 OpenHarmony 官方镜像的 `.tar.gz` 整包；整包内会查找当前平台
-/// 的组件 `.zip` 并解压到目标版本目录。
-pub fn safe_extract_archive(archive: &Path, target_dir: &Path) -> CoreResult<()> {
-    fs::create_dir_all(target_dir).map_err(|err| {
-        CoreError::Internal(format!(
-            "failed to create SDK target dir {}: {err}",
-            target_dir.display()
-        ))
-    })?;
-    let lower = archive
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
-        return extract_tar_gz(archive, target_dir);
-    }
-    if lower.ends_with(".zip") {
-        return extract_zip(archive, target_dir);
-    }
-    let mut magic = [0u8; 2];
-    if let Ok(mut file) = fs::File::open(archive)
-        && file.read_exact(&mut magic).is_ok()
-        && magic == [0x1f, 0x8b]
-    {
-        return extract_tar_gz(archive, target_dir);
-    }
-    extract_zip(archive, target_dir)
-}
-
-fn extract_tar_gz(archive: &Path, target_dir: &Path) -> CoreResult<()> {
-    let staging = target_dir.join(".sdk-tar-stage");
-    if staging.exists() {
-        fs::remove_dir_all(&staging).map_err(|err| {
-            CoreError::Internal(format!(
-                "failed to clean SDK staging dir {}: {err}",
-                staging.display()
-            ))
-        })?;
-    }
-    fs::create_dir_all(&staging).map_err(|err| {
-        CoreError::Internal(format!(
-            "failed to create SDK staging dir {}: {err}",
-            staging.display()
-        ))
-    })?;
-    let result = extract_tar_gz_inner(archive, &staging, target_dir);
-    let _ = fs::remove_dir_all(&staging);
-    result
-}
-
-fn extract_tar_gz_inner(archive: &Path, staging: &Path, target_dir: &Path) -> CoreResult<()> {
-    let file = fs::File::open(archive)
-        .map_err(|err| CoreError::Internal(format!("failed to open tar archive: {err}")))?;
-    let decoder = flate2::read::GzDecoder::new(file);
-    let mut tar = tar::Archive::new(decoder);
-    let entries = tar
-        .entries()
-        .map_err(|err| CoreError::InvalidInput(format!("invalid tar archive: {err}")))?;
-    let mut total_written: u64 = 0;
-    let mut count: usize = 0;
-    for entry in entries {
-        count += 1;
-        if count > MAX_ARCHIVE_ENTRIES {
-            return Err(CoreError::InvalidInput(format!(
-                "SDK archive exceeds {MAX_ARCHIVE_ENTRIES} entries"
-            )));
-        }
-        let mut entry = entry
-            .map_err(|err| CoreError::InvalidInput(format!("tar entry {count} invalid: {err}")))?;
-        let kind = entry.header().entry_type();
-        if kind.is_symlink()
-            || kind.is_hard_link()
-            || kind.is_character_special()
-            || kind.is_block_special()
-            || kind.is_fifo()
-        {
-            return Err(CoreError::InvalidInput(
-                "unsafe tar entry type rejected".into(),
-            ));
-        }
-        let raw_path = entry
-            .path()
-            .map_err(|err| CoreError::InvalidInput(format!("tar entry path invalid: {err}")))?
-            .into_owned();
-        let Some(rel) = validate_archive_path(&raw_path)? else {
-            continue;
-        };
-        let dest = staging.join(&rel);
-        if kind.is_dir() {
-            fs::create_dir_all(&dest).map_err(|err| {
-                CoreError::Internal(format!("failed to create dir {}: {err}", dest.display()))
-            })?;
-            continue;
-        }
-        if !kind.is_file() {
-            continue;
-        }
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|err| {
-                CoreError::Internal(format!("failed to create dir {}: {err}", parent.display()))
-            })?;
-        }
-        let mut out = fs::File::create(&dest).map_err(|err| {
-            CoreError::Internal(format!("failed to create file {}: {err}", dest.display()))
-        })?;
-        let mut buf = [0u8; DOWNLOAD_CHUNK];
-        loop {
-            let n = entry
-                .read(&mut buf)
-                .map_err(|err| CoreError::ProcessFailed(format!("tar read failed: {err}")))?;
-            if n == 0 {
-                break;
-            }
-            total_written = total_written.saturating_add(n as u64);
-            if total_written > MAX_EXTRACTED_BYTES {
-                return Err(CoreError::InvalidInput(
-                    "SDK archive extracted size exceeds limit".into(),
-                ));
-            }
-            out.write_all(&buf[..n]).map_err(|err| {
-                CoreError::Internal(format!("failed to write {}: {err}", dest.display()))
-            })?;
-        }
-        set_unix_mode(&dest, entry.header().mode().ok());
-    }
-
-    let mut zips = Vec::new();
-    collect_zip_files(staging, &mut zips)?;
-    if zips.is_empty() {
-        return Err(CoreError::InvalidInput(format!(
-            "SDK archive {} contains no component zips",
-            archive.display()
-        )));
-    }
-    let chosen = select_os_zips(&zips);
-    for zip in chosen {
-        extract_zip(zip, target_dir)?;
-    }
-    Ok(())
-}
-
-fn collect_zip_files(dir: &Path, out: &mut Vec<PathBuf>) -> CoreResult<()> {
-    let entries = fs::read_dir(dir).map_err(|err| {
-        CoreError::Internal(format!("failed to read dir {}: {err}", dir.display()))
-    })?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_zip_files(&path, out)?;
-        } else if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
-        {
-            out.push(path);
-        }
-    }
-    Ok(())
-}
-
-fn select_os_zips(zips: &[PathBuf]) -> Vec<&PathBuf> {
-    let tags: &[&str] = if cfg!(target_os = "macos") {
-        &["macos", "mac", "darwin", "osx"]
-    } else if cfg!(target_os = "windows") {
-        &["windows"]
-    } else {
-        &["linux"]
-    };
-    let matched: Vec<&PathBuf> = zips
-        .iter()
-        .filter(|path| {
-            let lower = path.to_string_lossy().to_ascii_lowercase();
-            lower
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|segment| tags.contains(&segment))
-        })
-        .collect();
-    if matched.is_empty() {
-        zips.iter().collect()
-    } else {
-        matched
-    }
-}
-
-fn set_unix_mode(path: &Path, mode: Option<u32>) {
-    #[cfg(unix)]
-    if let Some(mode) = mode {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o777));
-    }
-    #[cfg(not(unix))]
-    let _ = (path, mode);
-}
-
-fn extract_zip(archive: &Path, target_dir: &Path) -> CoreResult<()> {
-    let file = fs::File::open(archive)
-        .map_err(|err| CoreError::Internal(format!("failed to open zip archive: {err}")))?;
-    let mut zip = zip::ZipArchive::new(file)
-        .map_err(|err| CoreError::InvalidInput(format!("invalid zip archive: {err}")))?;
-    if zip.len() > MAX_ARCHIVE_ENTRIES {
-        return Err(CoreError::InvalidInput(format!(
-            "SDK archive exceeds {MAX_ARCHIVE_ENTRIES} entries"
-        )));
-    }
-    let mut total_written: u64 = 0;
-    for i in 0..zip.len() {
-        let mut entry = zip
-            .by_index(i)
-            .map_err(|err| CoreError::InvalidInput(format!("zip entry {i} invalid: {err}")))?;
-        let raw_name = entry.name().to_owned();
-        let rel = validate_archive_entry(&raw_name)?;
-        let dest = target_dir.join(&rel);
-        if entry.is_dir() {
-            fs::create_dir_all(&dest).map_err(|err| {
-                CoreError::Internal(format!("failed to create dir {}: {err}", dest.display()))
-            })?;
-            continue;
-        }
-        let mode = entry.unix_mode();
-        if mode.is_some_and(|m| (m & 0o170000) == 0o120000) {
-            return Err(CoreError::InvalidInput(format!(
-                "unsafe symlink zip entry rejected: {raw_name}"
-            )));
-        }
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|err| {
-                CoreError::Internal(format!("failed to create dir {}: {err}", parent.display()))
-            })?;
-        }
-        let mut out = fs::File::create(&dest).map_err(|err| {
-            CoreError::Internal(format!("failed to create file {}: {err}", dest.display()))
-        })?;
-        let mut buf = [0u8; DOWNLOAD_CHUNK];
-        loop {
-            let n = entry
-                .read(&mut buf)
-                .map_err(|err| CoreError::ProcessFailed(format!("zip read failed: {err}")))?;
-            if n == 0 {
-                break;
-            }
-            total_written = total_written.saturating_add(n as u64);
-            if total_written > MAX_EXTRACTED_BYTES {
-                let _ = fs::remove_file(&dest);
-                return Err(CoreError::InvalidInput(
-                    "SDK archive extracted size exceeds limit".into(),
-                ));
-            }
-            out.write_all(&buf[..n]).map_err(|err| {
-                CoreError::Internal(format!("failed to write {}: {err}", dest.display()))
-            })?;
-        }
-        drop(out);
-        set_unix_mode(&dest, mode);
-    }
-    Ok(())
-}
-
 /// 卸载指定 API 版本下的单个组件；`component` 为 `None` 时删除整个 API 版本目录。
 pub fn uninstall_sdk_package(
     sdk_root: &Path,
@@ -1250,36 +603,14 @@ pub fn uninstall_sdk_package(
     component: Option<&str>,
 ) -> CoreResult<()> {
     let version_dir = safe_child(sdk_root, &normalize_api_version(api_version))?;
-    if !version_dir.exists() {
-        // 兼容 `<sdk>/default/openharmony/<API>` 等嵌套布局
-        let mut alt = None;
-        for nested in ["default/openharmony", "default", "openharmony", "hms"] {
-            let candidate = sdk_root
-                .join(nested)
-                .join(normalize_api_version(api_version));
-            if candidate.is_dir() {
-                alt = Some(candidate);
-                break;
-            }
-        }
-        let Some(found) = alt else {
-            return Err(CoreError::InvalidInput(format!(
-                "SDK API version '{api_version}' is not installed under {}",
-                sdk_root.display()
-            )));
-        };
-        return uninstall_sdk_package_inner(&found, component, sdk_root);
+    if !version_dir.is_dir() || version_dir.is_symlink() {
+        return Err(CoreError::InvalidInput(format!(
+            "No managed SDK {api_version} under {}",
+            sdk_root.display()
+        )));
     }
-    uninstall_sdk_package_inner(&version_dir, component, sdk_root)
-}
-
-fn uninstall_sdk_package_inner(
-    version_dir: &Path,
-    component: Option<&str>,
-    sdk_root: &Path,
-) -> CoreResult<()> {
     let Some(component) = component else {
-        fs::remove_dir_all(version_dir).map_err(|err| {
+        fs::remove_dir_all(&version_dir).map_err(|err| {
             CoreError::Internal(format!(
                 "failed to uninstall SDK directory {}: {err}",
                 version_dir.display()
@@ -1291,56 +622,30 @@ fn uninstall_sdk_package_inner(
         CoreError::InvalidInput(format!("unknown SDK component kind '{component}'"))
     })?;
     let target = version_dir.join(kind.id());
-    let mut removed = false;
-    if target.exists() {
-        if target.is_dir() {
-            fs::remove_dir_all(&target).map_err(|err| {
-                CoreError::Internal(format!(
-                    "failed to remove SDK component dir {}: {err}",
-                    target.display()
-                ))
-            })?;
-        } else {
-            fs::remove_file(&target).map_err(|err| {
-                CoreError::Internal(format!(
-                    "failed to remove SDK component {}: {err}",
-                    target.display()
-                ))
-            })?;
-        }
-        removed = true;
-    }
-    // 兼容从 SDK 根/嵌套布局安装的组件：查找同版本目录下的常见组件子目录
-    let nested_roots = [
-        sdk_root.join("default").join("openharmony"),
-        sdk_root.join("openharmony"),
-    ];
-    for nested in nested_roots {
-        let nested_version = nested.join(
-            version_dir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default(),
-        );
-        let candidate = nested_version.join(kind.id());
-        if candidate.exists() {
-            if candidate.is_dir() {
-                let _ = fs::remove_dir_all(&candidate);
-            } else {
-                let _ = fs::remove_file(&candidate);
-            }
-            removed = true;
-        }
-    }
-    if !removed {
+    // Only the tree created by this manager is writable. A second installation
+    // of the same API in a bundled or nested SDK is independent.
+    if !target.is_dir() || target.is_symlink() {
         return Err(CoreError::InvalidInput(format!(
             "SDK component '{}' is not installed in {}",
             kind.id(),
             version_dir.display()
         )));
     }
+    fs::remove_dir_all(&target).map_err(|err| {
+        CoreError::Internal(format!(
+            "failed to remove SDK component {}: {err}",
+            target.display()
+        ))
+    })?;
     // 如果版本目录已空，则顺带清理空目录。
-    let _ = fs::remove_dir(version_dir);
+    if let Err(err) = fs::remove_dir(&version_dir)
+        && err.kind() != std::io::ErrorKind::DirectoryNotEmpty
+    {
+        return Err(CoreError::Internal(format!(
+            "failed to clean up SDK {}: {err}",
+            version_dir.display()
+        )));
+    }
     Ok(())
 }
 
@@ -1523,6 +828,119 @@ mod tests {
     }
 
     #[test]
+    fn scans_numeric_and_bundled_sdks_without_cross_channel_removal() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for path in [
+            "12/ets",
+            "openharmony/17/native",
+            "default/openharmony/API22/native",
+            "API22/native",
+        ] {
+            fs::create_dir_all(root.join(path)).unwrap();
+        }
+        for (dir, name, api) in [
+            ("default/hms/ets", "oh-uni-package.json", r#""26""#),
+            ("default/openharmony/native", "uni-package.json", "26"),
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(
+                root.join(dir).join(name),
+                format!(r#"{{"apiVersion":{api},"version":"26.0.0"}}"#),
+            )
+            .unwrap();
+        }
+        let found = scan_installed_versions(root).unwrap();
+        assert_eq!(
+            found
+                .iter()
+                .map(|v| v.api_version.as_str())
+                .collect::<Vec<_>>(),
+            ["API12", "API17", "API22", "API22", "API26", "API26"]
+        );
+        assert!(uninstall_sdk_package(root, "12", None).is_err());
+        assert!(uninstall_sdk_package(root, "../API22", None).is_err());
+        assert!(uninstall_sdk_package(root, "-22", None).is_err());
+        uninstall_sdk_package(root, "API22", Some("native")).unwrap();
+        assert!(root.join("default/openharmony/API22/native").exists());
+        assert!(!root.join("API22").exists());
+        let catalog = br#"{"packages":[{"api":26,"component":"ets","url":"ets.zip"}]}"#;
+        assert!(!parse_manifest(catalog, root, &found).unwrap()[0].installed);
+    }
+
+    #[test]
+    fn detects_numeric_patch_upgrades_and_rejects_remote_file_urls() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("openharmony/16/ets")).unwrap();
+        fs::write(
+            root.join("openharmony/16/ets/oh-uni-package.json"),
+            r#"{"version":"5.0.9"}"#,
+        )
+        .unwrap();
+        let installed = scan_installed_versions(root).unwrap();
+        for (revision, upgrade) in [
+            ("5.0.10-Release", true),
+            ("5.0.9.0", false),
+            ("5.0.8", false),
+        ] {
+            let manifest = serde_json::json!({"packages":[{"apiVersion":16,"component":"ets","version":revision,"url":"ets.zip"}]});
+            let package = parse_manifest(manifest.to_string().as_bytes(), root, &installed)
+                .unwrap()
+                .remove(0);
+            assert_eq!(package.installed_version.as_deref(), Some("5.0.9"));
+            assert!(package.installed);
+            assert_eq!(package.update_available, upgrade);
+        }
+        assert!(
+            parse_manifest(
+                br#"{"packages":[{"api":16,"component":"ets","url":"file:///local.zip"}]}"#,
+                root,
+                &installed
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn offline_archive_pins_contents_and_requires_an_explicit_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test #1.zip");
+        let bytes = make_zip(&[("native/tool", b"contents")]);
+        fs::write(&path, &bytes).unwrap();
+        let package = offline_sdk_package(&path, "API 22", SdkComponentKind::Native).unwrap();
+        assert_eq!(package.sha256, sha256_hex(&bytes));
+        assert_eq!(package.size_bytes, bytes.len() as u64);
+        assert_eq!(
+            open_deveco_core::path::file_uri_to_path(&package.url),
+            Some(path.clone())
+        );
+        assert!(offline_sdk_package(&path, "", SdkComponentKind::Native).is_err());
+    }
+
+    #[test]
+    fn recognizes_platform_release_api_levels() {
+        for (release, api) in [
+            ("5.0.4", 16),
+            ("5.0.5", 17),
+            ("5.1.0", 18),
+            ("5.1.1", 19),
+            ("6.0.0", 20),
+            ("6.0.1", 21),
+            ("6.0.2", 22),
+            ("6.1.0", 23),
+            ("6.1.1", 24),
+            ("26.0.0", 26),
+        ] {
+            assert_eq!(
+                mirror_api_version(&format!("{release}-Release")),
+                format!("API{api}")
+            );
+        }
+        assert_eq!(mirror_api_version("unknown"), "");
+    }
+
+    #[test]
     fn scans_multiple_installed_api_versions_and_components() {
         let root = temp_dir("scan");
         let api12 = root.join("API12");
@@ -1626,6 +1044,7 @@ mod tests {
         assert_eq!(packages.len(), 1);
         assert_eq!(packages[0].component, SdkComponentKind::Ets);
         assert!(!packages[0].installed);
+        assert!(!root.join("API14/ets").exists());
         let progress_log = Mutex::new(Vec::new());
         let progress = |p: SdkDownloadProgress| progress_log.lock().unwrap().push(p.stage);
         let installed =
@@ -1634,24 +1053,36 @@ mod tests {
         assert_eq!(installed[0].api_version, "API14");
         assert!(installed[0].components.contains(&SdkComponentKind::Ets));
         assert!(
-            root.join("API14/ets/ets/build-tools/ets-loader/loader.js")
+            root.join("API14/ets/build-tools/ets-loader/loader.js")
                 .is_file()
         );
+        assert!(!root.join("API14/ets/ets").exists());
         let stages = progress_log.lock().unwrap().clone();
         assert!(stages.contains(&SdkDownloadStage::Downloading));
         assert!(stages.contains(&SdkDownloadStage::Verifying));
         assert!(stages.contains(&SdkDownloadStage::Extracting));
         assert!(stages.contains(&SdkDownloadStage::Completed));
 
-        // Resume test: partial cache file should trigger Range request and succeed.
         let cache_dir = root.join(".sdk-downloads");
-        fs::create_dir_all(&cache_dir).unwrap();
+        let verified = cache_dir.join(format!("{hash}.verified"));
+        let part = cache_dir.join(safe_cache_filename(&packages[0]));
+        let mut other = packages[0].clone();
+        other.url = server.url("/another-mirror.zip");
+        assert_ne!(part, cache_dir.join(safe_cache_filename(&other)));
+        let hits = || server.hits.lock().unwrap().len();
+        let previous = hits();
+        install_packages(&root, &[other], Some(&mirror), None, &progress, &|| false).unwrap();
+        assert_eq!(hits(), previous, "verified bytes can be shared by mirrors");
+
+        // A damaged cache must never reach extraction, even with the correct size.
+        fs::write(&verified, vec![0; zip_bytes.len()]).unwrap();
+        install_packages(&root, &packages, Some(&mirror), None, &progress, &|| false).unwrap();
+        assert_eq!(hits(), previous + 1);
+        assert_eq!(fs::read(&verified).unwrap(), zip_bytes);
+
+        fs::remove_file(&verified).unwrap();
         let partial = &zip_bytes[..zip_bytes.len() / 2];
-        fs::write(
-            cache_dir.join(safe_cache_filename(&packages[0].name, &packages[0].version)),
-            partial,
-        )
-        .unwrap();
+        fs::write(&part, partial).unwrap();
         let installed2 =
             install_packages(&root, &packages, Some(&mirror), None, &progress, &|| false).unwrap();
         assert_eq!(installed2.len(), 1);
@@ -1663,6 +1094,14 @@ mod tests {
                 .iter()
                 .any(|h| h.to_ascii_lowercase().contains("range: bytes="))
         );
+
+        fs::remove_file(&verified).unwrap();
+        fs::write(&part, vec![0; partial.len()]).unwrap();
+        let before_repair = hits();
+        install_packages(&root, &packages, Some(&mirror), None, &progress, &|| false).unwrap();
+        assert_eq!(hits(), before_repair + 2, "discard a corrupt prefix");
+        assert_eq!(fs::read(&verified).unwrap(), zip_bytes);
+        assert!(!part.exists());
 
         uninstall_sdk_package(&root, "API14", Some("ets")).unwrap();
         assert!(!root.join("API14").exists());
@@ -1752,7 +1191,12 @@ mod tests {
         ]);
         let base = server.url("/").trim_end_matches('/').to_owned();
         let packages = fetch_packages(&root, Some(&base), None, &[]).unwrap();
-        assert_eq!(packages.len(), 1);
+        assert_eq!(packages.len(), 6);
+        assert!(
+            packages
+                .iter()
+                .any(|p| p.component == SdkComponentKind::Native)
+        );
         let pkg = &packages[0];
         assert_eq!(pkg.api_version, "API14");
         assert_eq!(pkg.component, SdkComponentKind::Bundle);
@@ -1761,7 +1205,7 @@ mod tests {
         assert!(pkg.url.ends_with(&format!("/5.0.2-Release/{archive}")));
 
         let installed =
-            install_packages(&root, &packages, Some(&base), None, &|_| {}, &|| false).unwrap();
+            install_packages(&root, &packages[..1], Some(&base), None, &|_| {}, &|| false).unwrap();
         assert_eq!(installed.len(), 1);
         assert_eq!(installed[0].api_version, "API14");
         assert!(installed[0].components.contains(&SdkComponentKind::Ets));

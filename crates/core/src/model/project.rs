@@ -543,6 +543,10 @@ pub struct SdkPackageInfo {
     pub sha256: String,
     pub url: String,
     pub installed: bool,
+    /// Component revision advertised by the installed package metadata.
+    pub installed_version: Option<String>,
+    /// True only when the candidate is newer than the installed revision.
+    pub update_available: bool,
     pub installed_path: Option<PathBuf>,
     pub disk_size_bytes: u64,
 }

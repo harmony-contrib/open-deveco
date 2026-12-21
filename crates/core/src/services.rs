@@ -2317,6 +2317,16 @@ pub trait SdkService: Send + Sync {
     /// 扫描本地 `sdk_path` 下已安装的 API 版本与组件状态。
     fn scan_installed_versions(&self, sdk_root: &Path) -> CoreResult<Vec<SdkInstalledVersion>>;
 
+    /// Describe a user-selected local archive before installation.
+    fn offline_sdk_package(
+        &self,
+        _archive: &Path,
+        _api_version: &str,
+        _component: crate::SdkComponentKind,
+    ) -> CoreResult<SdkPackageInfo> {
+        Err(crate::CoreError::NotImplemented("offline SDK import"))
+    }
+
     /// 拉取 OpenHarmony SDK 在线组件清单（支持自定义镜像源与 HTTP 代理）。
     fn list_sdk_packages(
         &self,

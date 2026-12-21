@@ -2,7 +2,7 @@
 //! 工程缺失 SDK 提示与安装后工具链联动。
 
 use open_deveco_core::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -28,8 +28,8 @@ enum SdkJobEvent {
 }
 
 enum SdkJobDone {
-    Fetched(Vec<SdkPackageInfo>),
-    Installed(PathBuf, Vec<SdkInstalledVersion>),
+    Fetched(Catalog, Vec<SdkPackageInfo>),
+    Installed(SdkPlan, Vec<SdkInstalledVersion>),
 }
 
 // Keep feedback in the project that started the task. The ordinary status bar
@@ -37,6 +37,11 @@ enum SdkJobDone {
 #[derive(Clone, Default)]
 struct Manager {
     install_dir: Option<String>,
+    // Distinguish an explicit clear from an unset toolchain inheriting
+    // the SDK Manager's saved install directory.
+    cleared: bool,
+    inventory_root: Option<PathBuf>,
+    catalog: Option<Catalog>,
     message: Option<(StatusText, bool)>,
 }
 
@@ -64,16 +69,98 @@ fn failed(key: &'static str, error: impl std::fmt::Display) {
     );
 }
 
+/// Package rows are valid only at the location and mirror used to fetch
+/// them. A changed HTTP proxy affects future connections, not row identities.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Catalog {
+    root: PathBuf,
+    mirror: Option<String>,
+}
+
+impl Catalog {
+    fn current() -> Self {
+        Self {
+            root: sdk_root(),
+            mirror: nonempty(sdk_mirror_url()),
+        }
+    }
+}
+
 pub fn sdk_packages() -> Vec<SdkPackageInfo> {
-    state().with(|s| s.sdk_packages.clone())
+    let current = Catalog::current();
+    if manager().with(|m| m.catalog.as_ref() == Some(&current)) {
+        state().with(|s| s.sdk_packages.clone())
+    } else {
+        Vec::new()
+    }
 }
 
 pub fn sdk_installed() -> Vec<SdkInstalledVersion> {
-    state().with(|s| s.sdk_installed.clone())
+    let root = sdk_root();
+    if manager().with(|m| m.inventory_root.as_ref() == Some(&root)) {
+        state().with(|s| s.sdk_installed.clone())
+    } else {
+        Vec::new()
+    }
 }
 
-pub fn sdk_is_selected(name: &str) -> bool {
-    state().with(|s| s.sdk_selected.iter().any(|n| n == name))
+fn selection_id(p: &SdkPackageInfo) -> String {
+    format!(
+        "{}:{}:{}:{}:{}",
+        p.api_version,
+        p.component.id(),
+        p.platform,
+        p.version,
+        p.name
+    )
+}
+
+pub fn sdk_is_selected(package: &SdkPackageInfo) -> bool {
+    let id = selection_id(package);
+    state().with(|s| s.sdk_selected.contains(&id))
+}
+
+pub(crate) fn sdk_harmony(version: &SdkInstalledVersion) -> bool {
+    for part in version.root.iter().rev().filter_map(|p| p.to_str()) {
+        if part.eq_ignore_ascii_case("openharmony") {
+            return false;
+        }
+        if part.eq_ignore_ascii_case("hms") || part.eq_ignore_ascii_case("harmonyos") {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn sdk_api(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let value = raw.strip_prefix("API").unwrap_or(raw);
+    if value.starts_with('0') || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let level = value.parse::<u32>().ok()?;
+    Some(format!("API{level}"))
+}
+
+pub(crate) fn sdk_root_ready() -> bool {
+    install_dir().is_some_and(|raw| {
+        let path = Path::new(&raw);
+        path.is_absolute()
+            && path.file_name().is_some()
+            && !path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+    })
+}
+
+fn is_managed(root: &Path, version: &SdkInstalledVersion) -> bool {
+    !sdk_harmony(version)
+        && sdk_api(&version.api_version).as_deref() == Some(version.api_version.as_str())
+        && version.root == root.join(&version.api_version)
+}
+
+pub(crate) fn sdk_managed(version: &SdkInstalledVersion) -> bool {
+    sdk_root_ready() && is_managed(&sdk_root(), version)
 }
 
 pub fn sdk_progress() -> Option<SdkDownloadProgress> {
@@ -107,8 +194,20 @@ pub fn set_sdk_proxy_url(url: String) {
     });
 }
 
+pub(super) fn sdk_location_changed() -> bool {
+    manager().with(|m| m.cleared)
+        || state().with(|s| s.toolchain_draft.sdk_path != s.toolchain.sdk_path)
+}
+
+pub(super) fn edit_location(value: String) {
+    let path = (!value.trim().is_empty()).then_some(value);
+    manager().update(|m| m.cleared = path.is_none() && m.install_dir.is_some());
+    state().update(|s| s.toolchain_draft.sdk_path = path);
+}
+
 pub fn sdk_config_changed() -> bool {
-    state().with(|s| s.sdk_config_loaded && s.sdk_mirror_url != s.sdk_mirror_saved)
+    sdk_location_changed()
+        || state().with(|s| s.sdk_config_loaded && s.sdk_mirror_url != s.sdk_mirror_saved)
 }
 
 fn read_config(force: bool) -> CoreResult<()> {
@@ -139,6 +238,7 @@ pub(super) fn prepare_sdk_config() -> CoreResult<()> {
 }
 
 pub(super) fn revert_sdk_config() {
+    manager().update(|m| m.cleared = false);
     if !sdk_busy() {
         manager().update(|m| m.message = None);
     }
@@ -159,12 +259,21 @@ pub(super) fn commit_sdk_config() -> CoreResult<()> {
         install_dir: install_dir(),
         mirror_url: nonempty(sdk_mirror_url()),
         proxy_url: nonempty(sdk_proxy_url()),
-        active_version: sdk_active_version(),
+        active_version: sdk_active_version().filter(|api| {
+            !sdk_location_changed()
+                || sdk_installed()
+                    .iter()
+                    .any(|item| !sdk_harmony(item) && item.api_version.eq_ignore_ascii_case(api))
+        }),
     };
     app_services().sdk.save_sdk_manager_config(&config)?;
-    manager().update(|m| m.install_dir = config.install_dir);
+    manager().update(|m| {
+        m.install_dir = config.install_dir;
+        m.cleared = false;
+    });
     state().update(|s| {
         s.sdk_mirror_saved.clone_from(&s.sdk_mirror_url);
+        s.sdk_active_version = config.active_version;
     });
     Ok(())
 }
@@ -174,6 +283,9 @@ pub fn sdk_active_version() -> Option<String> {
 }
 
 fn install_dir() -> Option<String> {
+    if manager().with(|m| m.cleared) {
+        return None;
+    }
     state().with(|s| {
         if s.toolchain_draft.sdk_path != s.toolchain.sdk_path {
             s.toolchain_draft.sdk_path.clone()
@@ -201,7 +313,10 @@ fn persist_activation(root: &std::path::Path, active: Option<String>) -> CoreRes
         active_version: active.clone(),
     });
     app_services().sdk.save_sdk_manager_config(&config)?;
-    manager().update(|m| m.install_dir = config.install_dir);
+    manager().update(|m| {
+        m.install_dir = config.install_dir;
+        m.cleared = false;
+    });
     state().update(|s| s.sdk_active_version = active);
     Ok(())
 }
@@ -210,18 +325,51 @@ pub fn open_sdk_manager() {
     super::settings::select_settings_page(SettingsPage::Sdk);
 }
 
-fn update_installed(s: &mut IdeState, versions: Vec<SdkInstalledVersion>) {
+fn same_api(a: &SdkPackageInfo, b: &SdkPackageInfo) -> bool {
+    a.api_version.eq_ignore_ascii_case(&b.api_version)
+}
+
+fn update_installed(
+    s: &mut IdeState,
+    versions: Vec<SdkInstalledVersion>,
+    installed: &[SdkPackageInfo],
+) {
     s.sdk_installed = versions;
     for package in &mut s.sdk_packages {
-        package.installed = s.sdk_installed.iter().any(|version| {
-            version
-                .api_version
-                .eq_ignore_ascii_case(&package.api_version)
+        let present = s.sdk_installed.iter().find(|version| {
+            !sdk_harmony(version)
+                && version
+                    .api_version
+                    .eq_ignore_ascii_case(&package.api_version)
                 && (version.components.contains(&package.component)
                     || (package.component == SdkComponentKind::Bundle
                         && !version.components.is_empty()))
         });
-        if !package.installed {
+        if let Some(version) = present {
+            let applied = installed.iter().find(|entry| {
+                same_api(entry, package)
+                    && (entry.component == package.component
+                        || entry.component == SdkComponentKind::Bundle)
+            });
+            if package.component != SdkComponentKind::Bundle
+                || package.installed
+                || applied.is_some()
+            {
+                package.installed = true;
+                if let Some(entry) = applied {
+                    if entry.component == package.component {
+                        package.installed_version = Some(entry.version.clone());
+                    }
+                    package.update_available = false;
+                }
+                package
+                    .installed_path
+                    .get_or_insert_with(|| version.root.clone());
+            }
+        } else {
+            package.installed = false;
+            package.installed_version = None;
+            package.update_available = false;
             package.installed_path = None;
             package.disk_size_bytes = 0;
         }
@@ -244,24 +392,32 @@ pub fn refresh_sdk_installed() {
     if sdk_busy() {
         return;
     }
+    if !sdk_root_ready() {
+        manager().update(|m| m.inventory_root = None);
+        check_current_project_sdk();
+        return;
+    }
     let services = app_services();
     let root = sdk_root();
     match services.sdk.scan_installed_versions(&root) {
         Ok(installed) => {
             let active = state().with(|s| s.sdk_active_version.clone());
             let active = active.filter(|version| {
-                installed
-                    .iter()
-                    .any(|item| item.api_version.eq_ignore_ascii_case(version))
+                installed.iter().any(|item| {
+                    !sdk_harmony(item) && item.api_version.eq_ignore_ascii_case(version)
+                })
             });
+            manager().update(|m| m.inventory_root = Some(root));
             state().update(|s| {
-                update_installed(s, installed);
-                s.sdk_active_version = active;
+                update_installed(s, installed, &[]);
+                if s.toolchain_draft.sdk_path == s.toolchain.sdk_path {
+                    s.sdk_active_version = active;
+                }
             });
             check_current_project_sdk();
         }
         Err(CoreError::NotImplemented(_)) => state().update(|s| {
-            update_installed(s, Vec::new());
+            update_installed(s, Vec::new(), &[]);
             s.sdk_notice = None;
         }),
         Err(err) => failed("modals.sdk_scan_failed", err),
@@ -327,69 +483,177 @@ pub fn fetch_sdk_packages() {
         services
             .sdk
             .list_sdk_packages(&root, mirror.as_deref(), proxy.as_deref())
-            .map(SdkJobDone::Fetched)
+            .map(|packages| SdkJobDone::Fetched(Catalog { root, mirror }, packages))
             .map_err(|err| err.to_string())
     });
 }
 
-pub fn toggle_sdk_selected(name: String) {
-    if sdk_busy() {
-        return;
-    }
-    state().update(|s| {
-        if let Some(pos) = s.sdk_selected.iter().position(|n| *n == name) {
-            s.sdk_selected.remove(pos);
-        } else {
-            s.sdk_selected.push(name);
-        }
-    });
+pub(crate) fn sdk_installable(p: &SdkPackageInfo) -> bool {
+    (!p.installed || p.update_available)
+        && sdk_api(&p.api_version).as_deref() == Some(p.api_version.as_str())
 }
 
-/// 安装当前勾选的组件包（未勾选时安装全部缺失组件）。
-pub fn install_sdk_selected() {
+fn conflicts(a: &SdkPackageInfo, b: &SdkPackageInfo) -> bool {
+    same_api(a, b)
+        && (a.component == b.component
+            || a.component == SdkComponentKind::Bundle
+            || b.component == SdkComponentKind::Bundle)
+}
+
+/// One install unit per destination. A full archive and a component
+/// archive for the same API must not replace each other's files.
+fn select_packages(
+    catalog: &[SdkPackageInfo],
+    selected: &mut Vec<String>,
+    packages: &[SdkPackageInfo],
+    on: bool,
+) {
+    for package in packages {
+        if !sdk_installable(package) || !catalog.contains(package) {
+            continue;
+        }
+        let id = selection_id(package);
+        selected.retain(|old| {
+            if *old == id {
+                return false;
+            }
+            !on || !catalog
+                .iter()
+                .any(|p| selection_id(p) == *old && conflicts(p, package))
+        });
+        if on {
+            selected.push(id);
+        }
+    }
+}
+
+pub(crate) fn select_sdk_packages(packages: &[SdkPackageInfo], on: bool) {
     if sdk_busy() {
         return;
     }
-    let packages = state().with(|s| {
-        let selected: Vec<SdkPackageInfo> = s
-            .sdk_packages
-            .iter()
-            .filter(|p| s.sdk_selected.iter().any(|n| n == &p.name))
-            .cloned()
-            .collect();
-        if !selected.is_empty() {
-            selected
-        } else {
-            s.sdk_packages
-                .iter()
-                .filter(|p| !p.installed)
-                .cloned()
-                .collect()
+    let catalog = sdk_packages();
+    state().update(|s| select_packages(&catalog, &mut s.sdk_selected, packages, on));
+}
+
+pub(crate) fn sdk_tools(package: &SdkPackageInfo) -> bool {
+    matches!(
+        package.component,
+        SdkComponentKind::Toolchains | SdkComponentKind::Previewer
+    )
+}
+
+pub(crate) fn sdk_defaults(packages: &[SdkPackageInfo]) -> Vec<SdkPackageInfo> {
+    let mut out = Vec::new();
+    for p in packages.iter().filter(|p| sdk_installable(p)) {
+        if p.component == SdkComponentKind::Bundle {
+            out.retain(|other| !same_api(other, p));
         }
-    });
-    if packages.is_empty() {
-        notify(StatusText::Key("modals.sdk_nothing_to_install"), false);
+        if !out.iter().any(|other| conflicts(other, p)) {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct SdkPlan {
+    pub root: PathBuf,
+    pub packages: Vec<SdkPackageInfo>,
+    pub archive: Option<PathBuf>,
+    mirror: Option<String>,
+}
+
+pub(crate) fn sdk_install_plan(tools: bool) -> Option<SdkPlan> {
+    if sdk_busy() || !sdk_root_ready() {
+        return None;
+    }
+    let mut packages = sdk_packages();
+    let selected: Vec<_> = packages
+        .iter()
+        .filter(|p| sdk_installable(p) && sdk_is_selected(p))
+        .cloned()
+        .collect();
+    let packages = if selected.is_empty() {
+        packages.retain(|p| sdk_tools(p) == tools);
+        sdk_defaults(&packages)
+    } else {
+        selected
+    };
+    (!packages.is_empty()).then(|| SdkPlan {
+        root: sdk_root(),
+        packages,
+        archive: None,
+        mirror: nonempty(sdk_mirror_url()),
+    })
+}
+
+/// Inspect and hash a local archive off the UI thread. Nothing is installed
+/// until this specific package has been reviewed and its license accepted.
+pub(crate) async fn sdk_offline_plan(
+    archive: PathBuf,
+    api: String,
+    component: SdkComponentKind,
+) -> Result<SdkPlan, String> {
+    if !sdk_root_ready() || sdk_busy() {
+        return Err(nsh_core::t!("settings.sdk_location_required"));
+    }
+    let api = sdk_api(&api).ok_or_else(|| nsh_core::t!("settings.sdk_invalid_api"))?;
+    let root = sdk_root();
+    let file = archive.clone();
+    let sdk = app_services().sdk;
+    let expected = api.clone();
+    let package = blocking(move || sdk.offline_sdk_package(&file, &api, component))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    if root != sdk_root() || package.api_version != expected || package.component != component {
+        return Err(nsh_core::t!("settings.sdk_plan_changed"));
+    }
+    Ok(SdkPlan {
+        root,
+        packages: vec![package],
+        archive: Some(archive),
+        mirror: None,
+    })
+}
+
+pub(crate) fn install_sdk_plan(plan: SdkPlan) {
+    if sdk_busy() {
         return;
     }
-    let Some((mirror, proxy)) = download_settings() else {
+    if !sdk_root_ready()
+        || plan.root != sdk_root()
+        || plan.packages.is_empty()
+        || (plan.archive.is_none()
+            && (plan.mirror != nonempty(sdk_mirror_url())
+                || !plan
+                    .packages
+                    .iter()
+                    .all(|p| sdk_installable(p) && sdk_packages().contains(p))))
+    {
+        notify(StatusText::Key("settings.sdk_plan_changed"), true);
         return;
+    }
+    let proxy = if plan.archive.is_some() {
+        None
+    } else {
+        nonempty(sdk_proxy_url())
     };
     let services = app_services();
-    let root = sdk_root();
     spawn_sdk_job(true, move |tx, cancel| {
         services
             .sdk
             .install_sdk_packages(
-                &root,
-                &packages,
-                mirror.as_deref(),
+                &plan.root,
+                &plan.packages,
+                plan.mirror.as_deref(),
                 proxy.as_deref(),
                 &|progress| {
                     let _ = tx.send(SdkJobEvent::Progress(progress));
                 },
                 &|| cancel.load(Ordering::Acquire),
             )
-            .map(|installed| SdkJobDone::Installed(root, installed))
+            .map(|installed| SdkJobDone::Installed(plan, installed))
             .map_err(|err| err.to_string())
     });
 }
@@ -415,10 +679,11 @@ pub fn cancel_sdk_task() {
 }
 
 /// 卸载指定已安装 API 版本（component 为空时卸载整个版本目录）。
-pub fn uninstall_sdk_version(api_version: String) {
-    if sdk_busy() {
+pub fn uninstall_sdk_version(version: SdkInstalledVersion) {
+    if sdk_busy() || !sdk_managed(&version) || !sdk_installed().contains(&version) {
         return;
     }
+    let api_version = version.api_version;
     let services = app_services();
     let root = sdk_root();
     match services
@@ -530,16 +795,10 @@ pub(super) fn extract_api_number(raw: &str) -> Option<String> {
 }
 
 /// 切换当前使用的已安装 API 版本，并回填 HDC / Previewer / NDK 路径到工具链。
-pub fn set_active_sdk_version(api_version: String) {
-    if sdk_busy() {
+pub fn set_active_sdk_version(version: SdkInstalledVersion) {
+    if sdk_busy() || sdk_harmony(&version) || !sdk_installed().contains(&version) {
         return;
     }
-    let Some(version) = sdk_installed()
-        .into_iter()
-        .find(|item| item.api_version.eq_ignore_ascii_case(&api_version))
-    else {
-        return;
-    };
     let root = sdk_root();
     let mut toolchain = state().with_untracked(|s| s.toolchain.clone());
     app_services()
@@ -623,6 +882,7 @@ fn apply_installed_toolchain(
     installed: &[SdkInstalledVersion],
 ) -> CoreResult<()> {
     let services = app_services();
+    let installed: Vec<_> = installed.iter().filter(|item| !sdk_harmony(item)).collect();
     let active = state()
         .with(|s| s.sdk_active_version.clone())
         .filter(|active| {
@@ -706,18 +966,41 @@ fn finish_sdk_job(result: Result<SdkJobDone, String>) {
         s.sdk_progress = None;
     });
     match result {
-        Ok(SdkJobDone::Fetched(packages)) => {
+        Ok(SdkJobDone::Fetched(catalog, packages)) => {
+            if catalog != Catalog::current() {
+                notify(StatusText::Key("settings.sdk_plan_changed"), true);
+                return;
+            }
+            let changed = manager().with_untracked(|m| m.catalog.as_ref() != Some(&catalog));
+            manager().update(|m| m.catalog = Some(catalog));
             state().update(|s| {
-                s.sdk_selected
-                    .retain(|name| packages.iter().any(|p| &p.name == name));
+                s.sdk_selected.retain(|id| {
+                    !changed
+                        && packages
+                            .iter()
+                            .any(|p| sdk_installable(p) && selection_id(p) == *id)
+                });
                 s.sdk_packages = packages;
             });
             notify(StatusText::Key("modals.sdk_manifest_updated"), false);
         }
-        Ok(SdkJobDone::Installed(root, installed)) => {
+        Ok(SdkJobDone::Installed(plan, installed)) => {
+            let root = plan.root;
+            if cancelling || root != sdk_root() {
+                refresh_sdk_installed();
+                if cancelling {
+                    notify(StatusText::Key("tasks.cancelled"), false);
+                } else {
+                    notify(StatusText::Key("settings.sdk_plan_changed"), true);
+                }
+                return;
+            }
+            manager().update(|m| m.inventory_root = Some(root.clone()));
             state().update(|s| {
-                update_installed(s, installed);
-                s.sdk_selected.clear();
+                update_installed(s, installed, &plan.packages);
+                if plan.archive.is_none() {
+                    s.sdk_selected.clear();
+                }
             });
             match apply_installed_toolchain(&root, &sdk_installed()) {
                 Ok(()) => notify(StatusText::Key("modals.sdk_install_done"), false),
@@ -738,6 +1021,94 @@ fn finish_sdk_job(result: Result<SdkJobDone, String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_direct_managed_api_directories_offer_removal() {
+        let root = Path::new("sdk");
+        let version = |path: &str| SdkInstalledVersion {
+            root: root.join(path),
+            api_version: "API14".into(),
+            components: vec![SdkComponentKind::Ets],
+            disk_size_bytes: 0,
+        };
+        assert!(is_managed(root, &version("API14")));
+        for path in [
+            "14",
+            "default/openharmony",
+            "openharmony/14",
+            "14/openharmony",
+            "API14/openharmony",
+        ] {
+            assert!(!sdk_harmony(&version(path)));
+            assert!(!is_managed(root, &version(path)));
+        }
+        for path in ["default/hms", "hms/14", "API14/hms", "HarmonyOS/API14"] {
+            assert!(sdk_harmony(&version(path)));
+            assert!(!is_managed(root, &version(path)));
+        }
+        for raw in [
+            "0",
+            "API00",
+            "API",
+            "API-2",
+            "1/2",
+            "../14",
+            "+14",
+            "999999999999999",
+        ] {
+            assert_eq!(sdk_api(raw), None);
+        }
+        assert_eq!(sdk_api("14").as_deref(), Some("API14"));
+        assert_eq!(sdk_api(" API14 ").as_deref(), Some("API14"));
+    }
+
+    #[test]
+    fn package_selection_is_exclusive_per_destination_and_supports_updates() {
+        let package = |api: &str, component: SdkComponentKind| SdkPackageInfo {
+            api_version: api.into(),
+            component,
+            name: format!("{}.zip", component.id()),
+            version: "5.0.2.1".into(),
+            platform: "linux".into(),
+            size_bytes: 100,
+            sha256: "0".repeat(64),
+            url: "https://example.invalid/file.zip".into(),
+            installed: false,
+            installed_version: None,
+            update_available: false,
+            installed_path: None,
+            disk_size_bytes: 0,
+        };
+        let ets = package("API14", SdkComponentKind::Ets);
+        let bundle = package("API14", SdkComponentKind::Bundle);
+        let mut tools = package("API14", SdkComponentKind::Toolchains);
+        tools.installed = true;
+        tools.installed_version = Some("5.0.2.0".into());
+        assert!(!sdk_installable(&tools));
+        tools.update_available = true;
+        assert!(sdk_installable(&tools));
+        assert!(sdk_tools(&tools));
+        let other = package("API15", SdkComponentKind::Ets);
+        let catalog = vec![ets.clone(), bundle.clone(), tools.clone(), other.clone()];
+        assert_eq!(sdk_defaults(&catalog), vec![bundle.clone(), other.clone()]);
+        let mut selected = Vec::new();
+        select_packages(&catalog, &mut selected, &catalog[2..], true);
+        select_packages(&catalog, &mut selected, &catalog[..1], true);
+        assert_eq!(
+            selected,
+            vec![
+                selection_id(&tools),
+                selection_id(&other),
+                selection_id(&ets)
+            ]
+        );
+        select_packages(&catalog, &mut selected, &catalog[1..2], true);
+        assert_eq!(selected, vec![selection_id(&other), selection_id(&bundle)]);
+        select_packages(&catalog, &mut selected, &catalog[2..3], true);
+        assert_eq!(selected, vec![selection_id(&other), selection_id(&tools)]);
+        select_packages(&catalog, &mut selected, &catalog[2..3], false);
+        assert_eq!(selected, vec![selection_id(&other)]);
+    }
 
     #[component]
     fn Disconnect() -> impl IntoElement {
