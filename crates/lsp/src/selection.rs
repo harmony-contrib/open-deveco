@@ -11,7 +11,7 @@ use tree_sitter::{Node, Parser, Point, Tree};
 
 use crate::{json5_validator::locate::scan_objects, text::range_of};
 
-fn parse(language: LanguageId, text: &str) -> CoreResult<Option<Tree>> {
+pub(crate) fn parse(language: LanguageId, text: &str) -> CoreResult<Option<Tree>> {
     let grammar = match language {
         LanguageId::ArkTs | LanguageId::TypeScript => tree_sitter_arkts::LANGUAGE,
         LanguageId::Cpp => tree_sitter_cpp::LANGUAGE,

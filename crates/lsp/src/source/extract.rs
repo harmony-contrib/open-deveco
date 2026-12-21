@@ -1,4 +1,10 @@
+mod inherit;
+mod method;
+#[cfg(test)]
+mod refactor_tests;
 mod selection;
+mod surround;
+mod transform;
 use super::*;
 use ArkAction::*;
 use open_deveco_core::ResourceEdit;
@@ -91,6 +97,7 @@ fn implement(file: &Path, text: &str, owner: &Type, model: &Model) -> CoreResult
     Ok(out.into_values().collect::<Vec<_>>().join("\n\n"))
 }
 fn generate(
+    manager: &LspManager,
     action: ArkAction,
     file: &Path,
     text: &str,
@@ -147,33 +154,8 @@ fn generate(
         ));
     }
     let body = match action {
-        Constructor => {
-            if owner.component
-                || !owner.parents.is_empty()
-                || methods
-                    .iter()
-                    .any(|m| &text[m.name.clone()] == "constructor")
-            {
-                return Err(invalid(
-                    "Select a class without a constructor or base class",
-                ));
-            }
-            let mut args = vec![];
-            let mut assignments = vec![];
-            for field in fields {
-                let id = &text[field.name.clone()];
-                if field.ty.is_empty() || text[field.full.clone()].contains("static ") {
-                    continue;
-                }
-                args.push(format!("{id}: {}", field.ty));
-                assignments.push(format!("    this.{id} = {id}"));
-            }
-            format!(
-                "  constructor({}) {{\n{}\n  }}",
-                args.join(", "),
-                assignments.join("\n")
-            )
-        }
+        Constructor => return inherit::constructor(manager, file, text, owner, model),
+        Override => return inherit::generate(manager, file, text, owner, model, name),
         Implement => implement(file, text, owner, model)?,
         _ => {
             let field = fields
@@ -286,7 +268,7 @@ fn export(file: &Path, text: &str, at: usize, model: &Model) -> CoreResult<Sourc
 fn infer_binding_type<'a>(
     text: &'a str,
     model: &'a Model,
-    owner: &Type,
+    owner: Option<&Type>,
     method: &super::Method,
     binding: &'a Binding,
 ) -> Option<&'a str> {
@@ -296,6 +278,7 @@ fn infer_binding_type<'a>(
     let init = text[binding.init.clone()?].trim();
     if let Some(field_name) = init.strip_prefix("this.") {
         let field_name = field_name.trim();
+        let owner = owner?;
         return model
             .fields
             .iter()
@@ -338,7 +321,6 @@ fn subtree(
     model: &Model,
     sel: Range<usize>,
     action: ArkAction,
-    target: Target,
     name: &str,
 ) -> CoreResult<String> {
     let owner = model
@@ -348,13 +330,12 @@ fn subtree(
         .method(sel.start)
         .filter(|m| m.body.as_ref().is_some_and(|b| sel.end < b.end))
         .ok_or_else(|| invalid("Select code in one method"))?;
-    if action != Method
-        && (!owner.component
-            || !model
-                .ui
-                .iter()
-                .chain(model.expressions.iter())
-                .any(|r| r.start == sel.start && r.end == sel.end))
+    if !owner.component
+        || !model
+            .ui
+            .iter()
+            .chain(model.expressions.iter())
+            .any(|r| r.start == sel.start && r.end == sel.end)
     {
         return Err(invalid("Select one complete ArkUI subtree"));
     }
@@ -369,7 +350,7 @@ fn subtree(
             continue;
         }
         if let Some(binding) = model.locals.iter().find(|v| v.name.start == decl.start) {
-            let inferred = infer_binding_type(text, model, owner, method, binding)
+            let inferred = infer_binding_type(text, model, Some(owner), method, binding)
                 .ok_or_else(|| invalid("Add an explicit type to the captured variable"))?;
             captured.insert(&text[usage.clone()], inferred);
             refs.push(usage.clone());
@@ -384,19 +365,13 @@ fn subtree(
         }
         let mut args = vec![];
         let mut fields = vec![];
+        let mut replacements = Vec::<(Range<usize>, String)>::new();
         let mut used = BTreeMap::<String, bool>::new();
         for (span, id) in &model.members {
             if span.start < sel.start || span.end > sel.end {
                 continue;
             }
-            let tail = text[span.end..sel.end].trim_start();
-            let head = text[sel.start..span.start].trim_end();
-            let write = ["++", "--", "+=", "-=", "*=", "/="]
-                .iter()
-                .any(|op| tail.starts_with(op))
-                || tail.starts_with('=') && !tail.starts_with("==")
-                || head.ends_with("++")
-                || head.ends_with("--");
+            let write = model.writes.iter().any(|w| w.field == *span);
             *used.entry(id.clone()).or_default() |= write;
         }
         for (id, modify) in used {
@@ -407,6 +382,58 @@ fn subtree(
                 .filter(|f| !f.ty.is_empty())
                 .ok_or_else(|| invalid(format!("Cannot safely capture this.{id}")))?;
             let annotation = &text[field.full.clone()];
+            if owner.v2 {
+                fields.push(format!("  @Require @Param {id}: {}", field.ty));
+                if modify {
+                    let prefix = &text[field.full.start..field.name.start];
+                    if !["@Local", "@Provider", "@Consumer", "@Once"]
+                        .iter()
+                        .any(|tag| prefix.contains(tag))
+                    {
+                        return Err(invalid(format!("Cannot write synchronized input {id}")));
+                    }
+                    fields.push(format!(
+                        "  @Event ${id}: (value: {}) => void = () => {{}}",
+                        field.ty
+                    ));
+                    args.push(format!("{id}: this.{id}!!"));
+                    for write in model.writes.iter().filter(|w| {
+                        w.full.start >= sel.start
+                            && w.full.end <= sel.end
+                            && text[w.field.clone()] == format!("this.{id}")
+                    }) {
+                        if !write.standalone {
+                            return Err(invalid(
+                                "A two-way binding cannot preserve an assignment result used by another expression",
+                            ));
+                        }
+                        let callback = format!("this.${id}");
+                        match &write.right {
+                            Some(rhs) => {
+                                let (start, end) = match write.op.as_str() {
+                                    "=" => (format!("{callback}("), ")"),
+                                    "+=" | "-=" | "*=" | "/=" | "%=" => {
+                                        (format!("{callback}(this.{id} {} (", &write.op[..1]), "))")
+                                    }
+                                    _ => return Err(invalid("Unsupported two-way assignment")),
+                                };
+                                replacements.push((write.full.start..rhs.start, start));
+                                replacements.push((rhs.end..rhs.end, end.into()));
+                            }
+                            None => {
+                                let op = if write.op == "++" { "+" } else { "-" };
+                                replacements.push((
+                                    write.full.clone(),
+                                    format!("{callback}(this.{id} {op} 1)"),
+                                ));
+                            }
+                        }
+                    }
+                } else {
+                    args.push(format!("{id}: this.{id}"));
+                }
+                continue;
+            }
             let reactive = ["@State", "@Prop", "@Link", "@Provide"]
                 .iter()
                 .any(|tag| annotation.contains(tag));
@@ -424,11 +451,17 @@ fn subtree(
             args.push(format!("{id}: {value}"));
         }
         for (id, ty) in &captured {
-            fields.push(format!("  @Prop {id}: {ty}"));
+            let input = if owner.v2 { "@Require @Param" } else { "@Prop" };
+            fields.push(format!("  {input} {id}: {ty}"));
             args.push(format!("{id}: {id}"));
         }
-        for span in refs.into_iter().rev() {
-            raw.insert_str(span.start - sel.start, "this.");
+        replacements.extend(
+            refs.into_iter()
+                .map(|span| (span.start..span.start, "this.".into())),
+        );
+        replacements.sort_by_key(|(range, _)| (range.start, range.end));
+        for (range, replacement) in replacements.into_iter().rev() {
+            raw.replace_range(range.start - sel.start..range.end - sel.start, &replacement);
         }
         let call = if args.is_empty() {
             format!("{name}()")
@@ -437,7 +470,8 @@ fn subtree(
         };
         next.replace_range(sel, &call);
         next.push_str(&format!(
-            "\n@Component\nstruct {name} {{\n{}\n  build() {{\n{}\n  }}\n}}\n",
+            "\n@{}\nstruct {name} {{\n{}\n  build() {{\n{}\n  }}\n}}\n",
+            if owner.v2 { "ComponentV2" } else { "Component" },
             fields.join("\n"),
             block(&raw, prefix)
         ));
@@ -459,35 +493,36 @@ fn subtree(
             .map(|(k, v)| format!("{k}: {v}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let builder = if action == Builder {
-            "  @Builder\n"
-        } else {
-            ""
-        };
-        let ret = if matches!(target, Target::Value) {
-            "return "
-        } else {
-            ""
-        };
-        let forward = if matches!(target, Target::Statements { returns: true }) {
-            "return "
-        } else {
-            ""
-        };
-        let end = if raw.ends_with(';') { ";" } else { "" };
         next.insert_str(
             owner.body.end - 1,
             &format!(
-                "\n{builder}  {name}({params}) {{\n{}\n  }}\n",
-                block(&format!("{ret}{raw}"), prefix)
+                "\n  @Builder\n  {name}({params}) {{\n{}\n  }}\n",
+                block(&raw, prefix)
             ),
         );
-        next.replace_range(sel, &format!("{forward}this.{name}({args}){end}"));
+        let end = if raw.ends_with(';') { ";" } else { "" };
+        next.replace_range(sel, &format!("this.{name}({args}){end}"));
     }
     Ok(next)
 }
 
 impl LspManager {
+    pub(crate) fn source_options(
+        &self,
+        file: &Path,
+        text: &str,
+        span: TextRange,
+        action: ArkAction,
+    ) -> CoreResult<Vec<RefactorOption>> {
+        let sel = selected(text, span)?;
+        match action {
+            Override => inherit::options(self, file, text, sel.start),
+            ChangeSignature | MoveSymbol => transform::defaults(file, text, sel, action),
+            Surround => surround::options(file, text, sel),
+            _ => Ok(vec![]),
+        }
+    }
+
     pub(crate) fn extract_source(
         &self,
         file: &Path,
@@ -545,13 +580,16 @@ impl LspManager {
                 });
                 after.replace_range(span.clone(), &format!("$r('app.{kind}.{name}')"));
             }
-            Constructor | Getter | Setter | Accessors | Implement | Interface => {
-                after = generate(action, file, text, sel.start, &model, name)?
+            Constructor | Override | Getter | Setter | Accessors | Implement | Interface => {
+                after = generate(self, action, file, text, sel.start, &model, name)?
             }
+            Inline | SafeDelete | ChangeSignature | MoveSymbol => {
+                return transform::plan(self, file, text, sel, action, name);
+            }
+            Surround => after = surround::apply(file, text, sel, name)?,
             _ if sel.is_empty() => return Err(invalid("Select an expression or component")),
-            Builder | Component | Method => {
-                after = subtree(text, &model, sel, action, target, name)?
-            }
+            Method => after = method::extract(text, &model, sel, target, name)?,
+            Builder | Component => after = subtree(text, &model, sel, action, name)?,
             Variable | Constant => {
                 let Target::Local(start) = target else {
                     return Err(invalid("Select a value in a statement"));
@@ -675,6 +713,40 @@ mod tests {
                 .is_err()
         );
     }
+    #[test]
+    fn v2_extraction_keeps_inputs_and_two_way_updates_in_the_same_model() {
+        let file = Path::new("App.ets");
+        let text = "@ComponentV2\nstruct App {\n  @Local count: number = 1\n  @Param label: string = 'Go'\n  build() {\n    Column() {\n      Button(this.label).onClick(() => { this.count++ })\n    }\n  }\n}\n";
+        let selected = sel(text, "Button(this.label).onClick(() => { this.count++ })");
+        let manager = LspManager::new();
+        let generate = |action| {
+            manager
+                .ark_refactor(file, text, selected, action, "ActionButton")
+                .unwrap()
+                .changes
+                .remove(0)
+                .after
+        };
+        let result = generate(Component);
+        for part in [
+            "@ComponentV2\nstruct ActionButton",
+            "@Require @Param label: string",
+            "@Event $count:",
+            "count: this.count!!",
+            "this.$count(this.count + 1)",
+        ] {
+            assert!(result.contains(part), "{part}: {result}");
+        }
+        assert!(!result.contains("@Prop") && !result.contains("@Link"));
+        let builder = generate(Builder);
+        assert!(
+            builder.contains("@Builder")
+                && builder.contains("this.count++")
+                && builder.contains("this.ActionButton()"),
+            "{builder}"
+        );
+    }
+
     #[test]
     fn extracts_literal_without_touching_its_neighbours() {
         let dir = tempfile::tempdir().unwrap();

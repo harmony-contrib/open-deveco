@@ -10,7 +10,13 @@ pub(super) enum Target {
     Other,
     Local(usize),
     Value,
-    Statements { returns: bool },
+    Method {
+        returns: bool,
+        value: bool,
+        awaited: bool,
+        static_: bool,
+        top: bool,
+    },
 }
 
 fn value(kind: AstKind<'_>) -> bool {
@@ -24,6 +30,7 @@ fn value(kind: AstKind<'_>) -> bool {
                 | AstKind::NewExpression(_)
                 | AstKind::BinaryExpression(_)
                 | AstKind::UnaryExpression(_)
+                | AstKind::AwaitExpression(_)
                 | AstKind::LogicalExpression(_)
                 | AstKind::ConditionalExpression(_)
                 | AstKind::ParenthesizedExpression(_)
@@ -33,7 +40,11 @@ fn value(kind: AstKind<'_>) -> bool {
         )
 }
 
-fn expression(semantic: &Semantic<'_>, sel: &Range<usize>, local: bool) -> CoreResult<Target> {
+pub(super) fn expression(
+    semantic: &Semantic<'_>,
+    sel: &Range<usize>,
+    local: bool,
+) -> CoreResult<Target> {
     let nodes = semantic.nodes();
     let node = nodes
         .iter()
@@ -91,7 +102,7 @@ fn expression(semantic: &Semantic<'_>, sel: &Range<usize>, local: bool) -> CoreR
     Err(invalid("Select a value in a statement inside a block"))
 }
 
-fn statements(body: &[Statement<'_>], sel: &Range<usize>) -> Option<Span> {
+pub(super) fn statements(body: &[Statement<'_>], sel: &Range<usize>) -> Option<Span> {
     let first = body
         .iter()
         .position(|s| s.span().start as usize == sel.start)?;
@@ -137,12 +148,23 @@ pub(super) fn target(
         })
         .ok_or_else(|| invalid("Select code in one method"))?;
     let nodes = semantic.nodes();
-    let instance = nodes.iter().any(|n| {
-        matches!(n.kind(), AstKind::MethodDefinition(m) if !m.r#static && range(m.span) == method.full)
-    });
-    if !instance {
-        return Err(invalid("Select code in an instance method"));
-    }
+    let (top, static_, asynchronous) = nodes
+        .iter()
+        .find_map(|n| match n.kind() {
+            AstKind::MethodDefinition(m) if range(m.span) == method.full => {
+                Some((false, m.r#static, m.value.r#async))
+            }
+            AstKind::Function(f)
+                if range(f.span) == method.full
+                    && f.is_function_declaration()
+                    && !nodes.ancestors(n.id()).any(|a| a.kind().is_function_like()) =>
+            {
+                Some((true, false, f.r#async))
+            }
+            _ => None,
+        })
+        .ok_or_else(|| invalid("Select code inside a method or top-level function"))?;
+    let mut awaited = false;
     let last = nodes.iter().find_map(|n| match n.kind() {
         AstKind::FunctionBody(b) => statements(&b.statements, sel),
         AstKind::BlockStatement(b) => statements(&b.body, sel),
@@ -156,11 +178,15 @@ pub(super) fn target(
             continue;
         }
         match k {
+            AstKind::AwaitExpression(_) if asynchronous => awaited = true,
             AstKind::ReturnStatement(_) if Some(span) == last => returns = true,
+            AstKind::ThisExpression(_) if top => {
+                return Err(invalid("Cannot move a dynamic receiver"));
+            }
+            AstKind::AwaitExpression(_) => return Err(invalid("Await requires an async function")),
             AstKind::ReturnStatement(_)
             | AstKind::BreakStatement(_)
             | AstKind::ContinueStatement(_)
-            | AstKind::AwaitExpression(_)
             | AstKind::YieldExpression(_)
             | AstKind::Super(_) => {
                 return Err(invalid("Cannot move control flow across a method boundary"));
@@ -196,9 +222,15 @@ pub(super) fn target(
             "A selected declaration is still used outside the selection",
         ));
     }
-    if last.is_some() {
-        Ok(Target::Statements { returns })
-    } else {
-        expression(semantic, sel, false)
+    let value = last.is_none();
+    if value {
+        expression(semantic, sel, false)?;
     }
+    Ok(Target::Method {
+        returns,
+        value,
+        awaited,
+        static_,
+        top,
+    })
 }

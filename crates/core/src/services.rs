@@ -24,6 +24,17 @@ pub trait LspService: Send + Sync {
     fn preview_move(&self, _from: &Path, _to: &Path) -> CoreResult<crate::source::SourcePlan> {
         Err(crate::CoreError::NotImplemented("move refactoring"))
     }
+    fn refactor_options(
+        &self,
+        _file: &Path,
+        _text: &str,
+        _range: TextRange,
+        _action: crate::source::ArkAction,
+    ) -> CoreResult<Vec<crate::source::RefactorOption>> {
+        Err(crate::CoreError::NotImplemented(
+            "ArkTS refactoring options",
+        ))
+    }
     fn ark_refactor(
         &self,
         _file: &Path,
@@ -325,6 +336,44 @@ pub trait LspService: Send + Sync {
     ) -> CoreResult<Vec<Diagnostic>> {
         task.check()?;
         self.lint_changes(root, changes)
+    }
+    /// A preflight selection. None means the entire root, empty groups means
+    /// all enabled rules, and Some(changes) always means saved Git ranges.
+    fn lint_selection(
+        &self,
+        root: &Path,
+        under: Option<&Path>,
+        groups: &[String],
+        changes: Option<&[crate::LintChange]>,
+        task: &crate::TaskContext,
+    ) -> CoreResult<Vec<Diagnostic>> {
+        let mut rows = match changes {
+            Some(changes) => self.lint_changes_with_progress(root, changes, task)?,
+            None => self.lint_workspace_with_progress(root, task)?,
+        };
+        if let Some(under) = under {
+            rows.retain(|row| row.file.starts_with(under));
+        }
+        if !groups.is_empty() {
+            let enabled = self
+                .load_lint_rules(root)?
+                .into_iter()
+                .filter(|rule| rule.enabled && groups.contains(&rule.group))
+                .map(|rule| rule.code)
+                .collect::<std::collections::HashSet<_>>();
+            rows.retain(|row| row.code.as_ref().is_some_and(|code| enabled.contains(code)));
+        }
+        Ok(rows)
+    }
+    /// Only return automatic edits belonging to the supplied report rows.
+    /// Third-party implementations must explicitly opt in to partial fixes.
+    fn fix_lint_findings(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _rows: &[Diagnostic],
+    ) -> CoreResult<Vec<crate::TextEdit>> {
+        Err(crate::CoreError::NotImplemented("selected lint fixes"))
     }
     fn generate_lint_config(&self, _root: &Path) -> CoreResult<PathBuf> {
         Err(crate::CoreError::NotImplemented(

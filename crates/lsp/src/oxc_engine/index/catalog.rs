@@ -40,7 +40,7 @@ pub(crate) struct Snapshot {
     buffers: BTreeMap<PathBuf, FileSummary>,
 }
 
-fn sdk_dirs(root: &Path, sdk: &Path, product: &str) -> Vec<PathBuf> {
+pub(in crate::oxc_engine) fn sdk_dirs(root: &Path, sdk: &Path, product: &str) -> Vec<PathBuf> {
     let profile = read(&root.join("build-profile.json5"))
         .and_then(|s| json5::from_str::<serde_json::Value>(&s).ok());
     let api = profile.and_then(|v| {

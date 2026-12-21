@@ -12,6 +12,7 @@ use crate::{
         reference::{self, form},
     },
 };
+mod refactor;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::source::{DocFormat, Hierarchy::*};
@@ -49,7 +50,11 @@ fn source_input(options: Signal<Option<bool>>) -> impl IntoElement {
     use crate::controls::{item_background, popup_key};
     use source::draft;
     let field = element_ref();
-    if draft().with_untracked(|d| d.to_directory) {
+    let edit_signature = draft()
+        .with_untracked(|d| d.action == Some(open_deveco_core::source::ArkAction::ChangeSignature));
+    let move_symbol = draft()
+        .with_untracked(|d| d.action == Some(open_deveco_core::source::ArkAction::MoveSymbol));
+    if edit_signature || move_symbol || draft().with_untracked(|d| d.to_directory) {
         let first = signal(true);
         field.on_focus_in(move || {
             if first.get_untracked() {
@@ -60,7 +65,18 @@ fn source_input(options: Signal<Option<bool>>) -> impl IntoElement {
                         .file_name()
                         .and_then(|p| p.to_str())
                         .map_or(0, |p| p.encode_utf16().count() as u32);
-                    field.set_selection(end.saturating_sub(last), end);
+                    if edit_signature {
+                        field.set_selection(0, end);
+                    } else if move_symbol {
+                        let start = end.saturating_sub(last);
+                        let stem = std::path::Path::new(&d.parameter)
+                            .file_stem()
+                            .and_then(|v| v.to_str())
+                            .map_or(last, |v| v.encode_utf16().count() as u32);
+                        field.set_selection(start, start + stem);
+                    } else {
+                        field.set_selection(end.saturating_sub(last), end);
+                    }
                 });
             }
         });
@@ -190,7 +206,18 @@ pub(crate) fn editor_popup() -> impl IntoElement {
         }
     });
     let empty = draft().with_untracked(|s| matches!(s.picker, Some(source::Picker::Empty(_))));
-    popup(if empty { 240. } else { 480. })
+    popup(480.)
+        .w(move || {
+            px(if empty {
+                240.
+            } else if draft()
+                .with(|d| d.action == Some(open_deveco_core::source::ArkAction::Override))
+            {
+                750.
+            } else {
+                480.
+            })
+        })
         .test_id("source.popup")
         .child(
             row()
@@ -253,13 +280,14 @@ pub(crate) fn editor_popup() -> impl IntoElement {
                     // Leave the source editor's key scope before the first
                     // Escape and keep keyboard selection inside this list.
                     if let Some(&first) = entries.first() {
-                        nsh_core::element::after_render(move || first.focus());
+                        crate::projects::after_render(move || first.focus());
                     }
                     crate::controls::popup_list_keys(entries);
-                    list.into_element()
+                    scroll().w_full().max_h(px(390.)).child(list).into_element()
                 })
             },
         ))
+        .child(when(refactor::choosing, refactor::chooser))
         .child(when(
             || draft().with(|d| d.to_directory),
             || {
@@ -332,7 +360,14 @@ pub(crate) fn editor_popup() -> impl IntoElement {
             },
         ))
         .child(when(
-            || draft().with(|d| d.picker.is_none()),
+            || {
+                draft().with(|d| {
+                    d.picker.is_none()
+                        && (d.action != Some(open_deveco_core::source::ArkAction::Surround)
+                            || d.preview.is_some()
+                            || d.error.is_some())
+                })
+            },
             || {
                 row()
                     .justify_end()
@@ -347,15 +382,16 @@ pub(crate) fn editor_popup() -> impl IntoElement {
                                         tr("modals.plugin_rename_apply")()
                                     }
                                 } else {
-                                    tr("modals.plugin_rename_preview")()
+                                    if refactor::choosing() {
+                                        tr("refactor_tools.ok")()
+                                    } else {
+                                        tr("modals.plugin_rename_preview")()
+                                    }
                                 }
                             },
                             source::submit,
                         )
-                        .disabled(|| {
-                            draft()
-                                .with(|d| d.busy || d.needs_input && d.parameter.trim().is_empty())
-                        }),
+                        .disabled(|| draft().with(source::submit_disabled)),
                     )
             },
         ))
@@ -713,6 +749,27 @@ mod tests {
                 crate::workspace::hover_tooltip_popup,
             ))
             .child(secondary_button("Refactor", || source::picker(false)))
+            .child(secondary_button("Fixture", || {
+                use open_deveco_core::source::{ArkAction, RefactorOption};
+                source::draft().update(|d| {
+                    d.action = Some(ArkAction::Override);
+                    d.title = "refactor_tools.members";
+                    d.parameter = "Base.name".into();
+                    d.choices = ["name", "create", "destroy"]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, id)| RefactorOption {
+                            key: format!("Base.{id}"),
+                            group: "Base".into(),
+                            label: id.to_string(),
+                            field: i == 0,
+                        })
+                        .collect();
+                });
+            }))
+            .child(text(|| {
+                source::draft().with(|d| format!("Members {}", d.parameter.replace('\n', ",")))
+            }))
             .child(secondary_button("Export docs", reference::open_export))
             .child(when(source::visible, editor_popup))
             .child(when(|| form().with(|s| s.visible), doc_popup))
@@ -759,6 +816,48 @@ mod tests {
         ui.wait_for_gone("id:source.docs", Duration::from_secs(2))?;
         crate::modals::tests::check_released(&mut ui)
     }
+    #[test]
+    fn override_selection_and_visibility_stay_in_sync() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Screen>());
+        config.viewport = nsh_engine::Size::new(px(1000.), px(820.));
+        let mut ui = Headless::start(config).unwrap();
+        ui.wait_for("Fixture")?;
+        ui.press("Fixture")?;
+        ui.wait_for("id:override.row.0")?;
+        let header = |ui: &Headless| -> Result<(), String> {
+            let row = ui
+                .screen()
+                .layout("id:override.group.Base")?
+                .unwrap()
+                .bounds;
+            let label = ui
+                .screen()
+                .layout("id:override.label.Base")?
+                .unwrap()
+                .bounds;
+            assert!(label.origin.y >= row.origin.y && label.bottom() <= row.bottom());
+            assert!(label.origin.x > row.origin.x && label.origin.x < row.origin.x + px(70.));
+            Ok(())
+        };
+        header(&ui)?;
+        ui.wait_for("Members Base.name")?;
+        ui.press_key("shift+down")?;
+        ui.wait_for("Members Base.name,Base.create")?;
+        ui.press("id:override.fields")?;
+        ui.wait_for_gone("id:override.row.0", Duration::from_secs(2))?;
+        ui.wait_for("Members Base.create")?;
+        ui.press("id:override.collapse")?;
+        ui.wait_for_gone("id:override.row.1", Duration::from_secs(2))?;
+        header(&ui)?;
+        ui.press("id:override.expand")?;
+        ui.wait_for("id:override.row.2")?;
+        ui.press_key("end")?;
+        ui.wait_for("Members Base.destroy")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:source.popup", Duration::from_secs(2))?;
+        crate::modals::tests::check_released(&mut ui)
+    }
+
     #[component]
     fn ReferencePanel() -> impl IntoElement {
         use open_deveco_core::{

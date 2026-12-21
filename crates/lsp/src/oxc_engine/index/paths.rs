@@ -308,7 +308,7 @@ impl Snapshot {
 
     /// Reverse rules are accepted only when resolution round-trips to the
     /// requested file (including shadowing by more local configurations).
-    pub(super) fn specifier(&self, file: &Path, target: &Path) -> Option<String> {
+    pub(crate) fn specifier(&self, file: &Path, target: &Path) -> Option<String> {
         if target == file {
             return None;
         }

@@ -7,7 +7,7 @@ use open_deveco_core::{
 
 use super::index::Snapshot;
 use super::text::take_ident;
-use super::{lint::inspect, policy::Policy};
+use super::{lint::inspect_with_rtl, policy::Policy};
 
 const BUILTIN_SIGNATURES: &[(&str, &str, &[&str])] = &[
     (
@@ -139,6 +139,7 @@ pub fn code_actions_local(
         range,
         &Snapshot::buffers(open_docs, Some((current_path, content))),
         &Policy::default(),
+        false,
     )
 }
 
@@ -149,9 +150,11 @@ pub(crate) fn configured_actions(
     range: TextRange,
     snapshot: &Snapshot,
     policy: &Policy,
+    rtl: bool,
 ) -> Vec<CodeAction> {
     let mut actions = Vec::new();
-    for fix in inspect(current_path, language, content, policy, false).fixes {
+    let report = inspect_with_rtl(current_path, language, content, policy, false, rtl);
+    for fix in report.fixes {
         let line = fix.edit.range.start.line;
         if (range.start.line..=range.end.line).contains(&line) {
             let title = format!(
@@ -171,6 +174,12 @@ pub(crate) fn configured_actions(
         }
     }
 
+    actions.extend(
+        report
+            .diagnostics
+            .iter()
+            .filter_map(|row| report.directives.action(current_path, content, row, range)),
+    );
     actions.extend(snapshot.actions(current_path, content, range));
     let mut seen = std::collections::HashSet::new();
     actions.retain(|action| seen.insert(action.title.clone()));

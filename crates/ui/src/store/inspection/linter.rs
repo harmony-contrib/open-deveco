@@ -1,8 +1,10 @@
-//! Read-only Code Linter snapshots live independently of Problems / Fix All.
+//! Code Linter reports and preflight choices live independently of Problems.
+mod preflight;
 use super::*;
 use crate::store::{self, git};
 use nsh_core::file_dialog::{FileFilter, OpenDialog};
 use open_deveco_core::LintFormat;
+pub(crate) use preflight::{Plan, cancel, setup, start};
 
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -14,6 +16,7 @@ pub(crate) enum Scope {
 #[derive(Default, Clone)]
 pub(crate) struct Results {
     pub scope: Scope,
+    pub plan: Plan,
     pub busy: bool,
     pub error: Option<String>,
     pub items: Option<Arc<Vec<Diagnostic>>>,
@@ -33,6 +36,7 @@ pub(crate) fn results() -> Signal<Results> {
 }
 pub(super) fn reset() {
     Query::CodeLinter.cancel();
+    cancel();
     selection().set(Selection::default());
     results().set(Results::default());
 }
@@ -44,16 +48,19 @@ pub(crate) fn git_available() -> bool {
     !git::roots().repos.is_empty()
 }
 pub(crate) fn full() {
-    run(Scope::Full)
+    preflight::prepare(Scope::Full)
 }
 pub(crate) fn incremental() {
     if git_available() {
-        run(Scope::Incremental)
+        preflight::prepare(Scope::Incremental)
     }
 }
 pub(crate) fn rerun() {
-    let scope = results().with_untracked(|r| r.scope.clone());
-    run(scope);
+    let (scope, plan) = results().with_untracked(|r| (r.scope.clone(), r.plan.clone()));
+    if scope == Scope::Incremental && !git_available() {
+        return;
+    }
+    run(scope, plan);
 }
 pub(crate) fn stop() {
     Query::CodeLinter.cancel();
@@ -63,7 +70,13 @@ pub(crate) fn stop() {
     });
 }
 
-fn run(scope: Scope) {
+fn run(scope: Scope, plan: Plan) {
+    // Dismissing the scope picker removes its button and its owner.
+    crate::plugins::app_owner().run(move || inspect(scope, plan));
+}
+
+fn inspect(scope: Scope, plan: Plan) {
+    cancel();
     let services = app_services();
     let project = store::current_project_root();
     let roots = if scope == Scope::Incremental {
@@ -75,6 +88,7 @@ fn run(scope: Scope) {
     selection().set(Selection::default());
     results().set(Results {
         scope: scope.clone(),
+        plan: plan.clone(),
         busy: true,
         ..Default::default()
     });
@@ -95,7 +109,10 @@ fn run(scope: Scope) {
                     if ticket.cancelled() {
                         break;
                     }
-                    let findings = if scope == Scope::Incremental {
+                    if plan.under.as_ref().is_some_and(|p| !p.starts_with(&root)) {
+                        continue;
+                    }
+                    let changes = if scope == Scope::Incremental {
                         let changes = services
                             .project
                             .git_lint_changes(&root)
@@ -103,12 +120,17 @@ fn run(scope: Scope) {
                         if ticket.cancelled() {
                             break;
                         }
-                        services
-                            .lsp
-                            .lint_changes_with_progress(&root, &changes, &ticket)
+                        Some(changes)
                     } else {
-                        services.lsp.lint_workspace_with_progress(&root, &ticket)
+                        None
                     };
+                    let findings = services.lsp.lint_selection(
+                        &root,
+                        plan.under.as_deref(),
+                        &plan.groups,
+                        changes.as_deref(),
+                        &ticket,
+                    );
                     rows.extend(findings.map_err(|e| e.to_string())?);
                 }
             }
@@ -168,7 +190,7 @@ pub(crate) fn import() {
             match pick_paths(dialog).await {
                 Ok(Some(paths)) if root == store::current_project_root() => {
                     if let Some(path) = paths.into_iter().next() {
-                        run(Scope::Sarif(path))
+                        run(Scope::Sarif(path), Plan::default())
                     }
                 }
                 Err(e) => set_status_custom(e),
@@ -183,5 +205,48 @@ pub(crate) fn export(format: Option<LintFormat>) {
         && !rows.is_empty()
     {
         super::export_rows(rows, format);
+    }
+}
+
+pub(crate) fn editable() -> bool {
+    results().with(|s| !s.busy && !matches!(s.scope, Scope::Sarif(_)) && s.items.is_some())
+}
+
+pub(crate) fn fix(rows: Vec<Diagnostic>) {
+    if !editable() {
+        return;
+    }
+    let mut by_file = std::collections::BTreeMap::<PathBuf, Vec<Diagnostic>>::new();
+    for d in rows.into_iter().filter(|d| super::fixable(&d.file)) {
+        by_file.entry(d.file.clone()).or_default().push(d);
+    }
+    if by_file.is_empty() {
+        return;
+    }
+    if results().with_untracked(|r| r.scope == Scope::Incremental)
+        && store::has_dirty_path(|p| by_file.contains_key(p))
+    {
+        set_status_custom(nsh_core::t!("inspection.save_first").to_string());
+        return;
+    }
+    super::fix_batch(by_file.keys().cloned().collect(), Some(by_file));
+}
+
+pub(crate) fn after_edit() {
+    if results().with_untracked(|r| r.scope == Scope::Incremental) {
+        selection().set(Selection::default());
+        results().update(|s| {
+            s.items = None;
+            s.error = Some(nsh_core::t!("code_linter.saved_ranges").to_string());
+        })
+    } else {
+        rerun();
+    }
+}
+
+pub(crate) fn undo() {
+    if !results().with_untracked(|s| s.busy) && store::undo_plugin_workspace_edit() {
+        set_status_custom(nsh_core::t!("inspection.undone").to_string());
+        after_edit();
     }
 }

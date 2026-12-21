@@ -31,6 +31,15 @@ impl LspService for LspManager {
     fn preview_move(&self, from: &Path, to: &Path) -> CoreResult<SourcePlan> {
         self.move_plan(from, to)
     }
+    fn refactor_options(
+        &self,
+        file: &Path,
+        text: &str,
+        range: TextRange,
+        action: ArkAction,
+    ) -> CoreResult<Vec<RefactorOption>> {
+        self.source_options(file, text, range, action)
+    }
     fn ark_refactor(
         &self,
         file: &Path,
@@ -403,7 +412,7 @@ impl LspService for LspManager {
     }
 
     fn lint_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>> {
-        self.inspect_workspace(root, &Default::default())
+        self.inspect_selection(root, None, &[], None, &Default::default())
     }
 
     fn lint_workspace_with_progress(
@@ -411,7 +420,7 @@ impl LspService for LspManager {
         root: &Path,
         task: &open_deveco_core::TaskContext,
     ) -> CoreResult<Vec<Diagnostic>> {
-        self.inspect_workspace(root, task)
+        self.inspect_selection(root, None, &[], None, task)
     }
 
     fn lint_changes(
@@ -419,7 +428,7 @@ impl LspService for LspManager {
         root: &Path,
         changes: &[open_deveco_core::LintChange],
     ) -> CoreResult<Vec<Diagnostic>> {
-        self.incremental(root, changes, &Default::default())
+        self.inspect_selection(root, None, &[], Some(changes), &Default::default())
     }
 
     fn lint_changes_with_progress(
@@ -428,8 +437,40 @@ impl LspService for LspManager {
         changes: &[open_deveco_core::LintChange],
         task: &open_deveco_core::TaskContext,
     ) -> CoreResult<Vec<Diagnostic>> {
-        self.incremental(root, changes, task)
+        self.inspect_selection(root, None, &[], Some(changes), task)
     }
+    fn lint_selection(
+        &self,
+        root: &Path,
+        under: Option<&Path>,
+        groups: &[String],
+        changes: Option<&[open_deveco_core::LintChange]>,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<Vec<Diagnostic>> {
+        self.inspect_selection(root, under, groups, changes, task)
+    }
+
+    fn fix_lint_findings(
+        &self,
+        path: &Path,
+        content: &str,
+        rows: &[Diagnostic],
+    ) -> CoreResult<Vec<open_deveco_core::TextEdit>> {
+        if rows.is_empty() || rows.iter().any(|d| d.file != path) {
+            return Ok(Vec::new());
+        }
+        if self.dispatch(path, content).script() {
+            return self.script_fixes(path, content, Some(rows));
+        }
+        // Resource repairs may replace an entire JSON5 object. Never smuggle
+        // a filtered-out diagnostic into an apparently partial repair.
+        let current = self.lint_document(path, content)?;
+        if current.is_empty() || current.iter().any(|row| !rows.contains(row)) {
+            return Ok(Vec::new());
+        }
+        self.fix_document(path, content)
+    }
+
     fn generate_lint_config(&self, root: &Path) -> CoreResult<std::path::PathBuf> {
         crate::inspection::generate(root)
     }
@@ -474,7 +515,7 @@ impl LspService for LspManager {
             .flat_map(|f| f.edits)
             .collect());
         }
-        self.script_fixes(path, content)
+        self.script_fixes(path, content, None)
     }
 
     fn lint_document(&self, path: &Path, content: &str) -> CoreResult<Vec<Diagnostic>> {
@@ -488,10 +529,17 @@ impl LspService for LspManager {
         let mut diagnostics = route.merge(
             Method::Diagnostics,
             |adapter, client| {
-                if adapter == Adapter::Linter && policy.as_ref().is_some_and(|p| p.configured) {
+                if adapter == Adapter::Linter && policy.as_ref().is_some_and(|p| !p.accepts(path)) {
                     return Ok(Vec::new());
                 }
-                let report = client.document_diagnostics(path);
+                let mut report = client.document_diagnostics(path);
+                if adapter == Adapter::Linter
+                    && let Some(p) = &policy
+                    && let Some(rows) = report.as_mut()
+                {
+                    use oxc_engine::lint::suppress::*;
+                    filter_external(rows, p, &Directives::for_oxk(path, route.kind, content));
+                }
                 // An empty report from the full typechecker is authoritative.
                 // Separate lint rules still run on top of that report.
                 if report.is_some() && adapter == Adapter::Arkts {
@@ -533,6 +581,9 @@ impl LspService for LspManager {
                             .diagnostics
                         })
                         .unwrap_or_default();
+                    if !authoritative.get() && kind == LanguageId::ArkTs {
+                        result.extend(self.annotate_calls(path, content, None).diagnostics);
+                    }
                     result.extend(self.compatibility(path, content, None).0);
                     result.extend(self.interop_diagnostics(path, content, None).0);
                     result
@@ -615,7 +666,7 @@ impl LspService for LspManager {
                             content,
                             pos,
                             &docs,
-                            &self.resources_snapshot(),
+                            &self.resource_candidates(path, content, pos),
                         );
                         index.augment(path, content, pos, &mut items);
                         items
@@ -644,7 +695,7 @@ impl LspService for LspManager {
                 path,
                 content,
                 pos,
-                &self.resources_snapshot(),
+                &self.resource_candidates(path, content, pos),
                 self.sdk_root_snapshot().as_deref(),
             ));
         }
@@ -656,7 +707,7 @@ impl LspService for LspManager {
                 content,
                 pos,
                 &docs,
-                &self.resources_snapshot(),
+                &self.resource_candidates(path, content, pos),
                 &index,
             ));
         }
@@ -696,7 +747,7 @@ impl LspService for LspManager {
                 content,
                 pos,
                 &docs,
-                &self.resources_snapshot(),
+                &self.resource_candidates(path, content, pos),
                 &index,
             ));
         }
@@ -730,6 +781,11 @@ impl LspService for LspManager {
         pos: TextPosition,
         include_declaration: bool,
     ) -> CoreResult<Vec<LocationLink>> {
+        // Resource keys are string literals, not TypeScript identifiers. A
+        // language server may only know about one of their locale variants.
+        if let Some(links) = self.resource_links(path, content, pos, include_declaration, None)? {
+            return Ok(links);
+        }
         let route = self.dispatch(path, content);
         let mut links = self.native_links(path, content, pos, Some(include_declaration));
         let local = route.merge(
@@ -780,6 +836,9 @@ impl LspService for LspManager {
         pos: TextPosition,
         new_name: &str,
     ) -> CoreResult<Option<WorkspaceEdit>> {
+        if let Some(links) = self.resource_links(path, content, pos, true, Some(new_name))? {
+            return Ok(crate::source::resource_edit(links, new_name));
+        }
         let route = self.dispatch(path, content);
         let result = route.first(
             Method::Rename,
@@ -828,8 +887,31 @@ impl LspService for LspManager {
         let mut actions = route.merge(
             Method::CodeAction,
             |adapter, c| {
-                if adapter == Adapter::Linter && policy.as_ref().is_some_and(|p| p.configured) {
-                    return Ok(Vec::new());
+                if adapter == Adapter::Linter
+                    && let Some(p) = &policy
+                {
+                    use oxc_engine::lint::suppress::*;
+                    if !p.accepts(path) {
+                        return Ok(Vec::new());
+                    }
+                    let directives = Directives::for_oxk(path, route.kind, content);
+                    let mut actions = c.filtered_actions(
+                        path,
+                        range,
+                        Some(&|row| {
+                            row.code.as_deref().is_none_or(|id| {
+                                directives.allows(row.line.saturating_sub(1), id)
+                                    && p.external_level(id, row.severity).is_some()
+                            })
+                        }),
+                    )?;
+                    let mut rows = c.diagnostics_for(path);
+                    filter_external(&mut rows, p, &directives);
+                    actions.extend(
+                        rows.iter()
+                            .filter_map(|row| directives.action(path, content, row, range)),
+                    );
+                    return Ok(actions);
                 }
                 c.code_actions(path, range)
             },
@@ -847,7 +929,13 @@ impl LspService for LspManager {
                         let docs = self.open_docs_snapshot();
                         let index = self.offline(&docs, Some((path, content)));
                         oxc_engine::configured_actions(
-                            path, route.kind, content, range, &index, policy,
+                            path,
+                            route.kind,
+                            content,
+                            range,
+                            &index,
+                            policy,
+                            self.rtl_project(path),
                         )
                     } else {
                         vec![]
@@ -902,7 +990,9 @@ impl LspService for LspManager {
             |d| d.inlay_hints(range),
             |native| {
                 if !native && route.script() {
-                    oxc_engine::inlay_hints_local(path, content, range)
+                    let mut hints = oxc_engine::inlay_hints_local(path, content, range);
+                    hints.extend(self.annotate_calls(path, content, Some(range)).hints);
+                    hints
                 } else {
                     vec![]
                 }

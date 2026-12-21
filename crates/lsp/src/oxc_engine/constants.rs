@@ -48,6 +48,62 @@ pub(super) const ARKTS_DECORATORS: &[(&str, &str)] = &[
     ),
     ("@Local", "V2 reactive local component state."),
     ("@Param", "V2 reactive input parameter for @ComponentV2."),
+    ("@Once", "Initialize a V2 @Param from its parent only once."),
+    (
+        "@Event",
+        "A callback supplied by the parent of a V2 component.",
+    ),
+    ("@Provider", "Expose a V2 value to descendants."),
+    (
+        "@Consumer",
+        "Read a value from an ancestor's matching @Provider.",
+    ),
+    (
+        "@Monitor",
+        "Observe changes to one or more paths in a V2 model or component.",
+    ),
+    (
+        "@Computed",
+        "Cache a getter until an observed dependency changes.",
+    ),
+    (
+        "@ObservedV2",
+        "Track individual @Trace properties of a class.",
+    ),
+    ("@Trace", "Track changes to this @ObservedV2 property."),
+    (
+        "@Require",
+        "Require the caller to initialize this property.",
+    ),
+    ("@BuilderParam", "Receive a UI builder from a caller."),
+    ("@LocalBuilder", "Define a builder bound to this component."),
+    (
+        "@AnimatableExtend",
+        "Define an animatable extension of an ArkUI component.",
+    ),
+    ("@Reusable", "Enable reuse of a V1 component."),
+    ("@ReusableV2", "Enable reuse of a V2 component."),
+    ("@CustomDialog", "Declare a custom dialog."),
+    ("@Preview", "Mark a component for preview."),
+    ("@Concurrent", "Allow a function to run in a task pool."),
+    (
+        "@Sendable",
+        "Mark an object as transferable across concurrent contexts.",
+    ),
+    ("@StorageLink", "Bind a V1 property to AppStorage."),
+    (
+        "@StorageProp",
+        "Observe an AppStorage key from a V1 component.",
+    ),
+    ("@LocalStorageLink", "Bind a V1 property to LocalStorage."),
+    (
+        "@LocalStorageProp",
+        "Observe a LocalStorage key in a V1 component.",
+    ),
+    (
+        "@Track",
+        "Observe a selected property of an @Observed class.",
+    ),
 ];
 
 pub(super) const ARKUI_COMPONENTS: &[(&str, &str, &str)] = &[
@@ -124,6 +180,74 @@ pub(super) const ARKUI_COMPONENTS: &[(&str, &str, &str)] = &[
         "Text font weight enum (Normal, Medium, Bold).",
     ),
     ("Color", "ArkUI Enum", "Built-in color palette constants."),
+    (
+        "Repeat",
+        "ArkUI Loop",
+        "Build and reuse a template for a collection.",
+    ),
+    (
+        "WaterFlow",
+        "ArkUI Container",
+        "Arrange FlowItems in a waterfall layout.",
+    ),
+    ("FlowItem", "ArkUI Container", "A child of WaterFlow."),
+    (
+        "RelativeContainer",
+        "ArkUI Container",
+        "Position children relative to anchors.",
+    ),
+    (
+        "GridRow",
+        "ArkUI Container",
+        "Lay out responsive columns using breakpoints.",
+    ),
+    (
+        "GridCol",
+        "ArkUI Container",
+        "A column of a responsive GridRow.",
+    ),
+    ("GridItem", "ArkUI Container", "A child of Grid."),
+    (
+        "Web",
+        "ArkUI Component",
+        "Embed a web view backed by a controller.",
+    ),
+    (
+        "XComponent",
+        "ArkUI Component",
+        "Embed a custom native rendering surface.",
+    ),
+    (
+        "SymbolGlyph",
+        "ArkUI Component",
+        "Display a symbol resource.",
+    ),
+    (
+        "SymbolSpan",
+        "ArkUI Component",
+        "Embed a symbol inside text.",
+    ),
+    (
+        "Swiper",
+        "ArkUI Container",
+        "Display a swipeable collection of pages.",
+    ),
+    (
+        "Refresh",
+        "ArkUI Container",
+        "Support pull-to-refresh interaction.",
+    ),
+    (
+        "ListItemGroup",
+        "ArkUI Container",
+        "Group entries in a list.",
+    ),
+    (
+        "Search",
+        "ArkUI Component",
+        "Collect search text and handle submission.",
+    ),
+    ("TextArea", "ArkUI Component", "A multiline input control."),
 ];
 
 pub(super) const ARKUI_CHAIN_METHODS: &[(&str, &str, &str)] = &[

@@ -20,6 +20,22 @@ pub enum ArkAction {
     Accessors,
     Implement,
     Export,
+    Override,
+    Surround,
+    Inline,
+    SafeDelete,
+    ChangeSignature,
+    MoveSymbol,
+}
+
+/// Host-supplied signature or inherited member. The key is round-tripped
+/// to ark_refactor, where the declaration is resolved and checked again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefactorOption {
+    pub key: String,
+    pub group: String,
+    pub label: String,
+    pub field: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

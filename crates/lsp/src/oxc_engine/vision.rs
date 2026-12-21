@@ -12,12 +12,12 @@ use oxc_parser::Parser;
 use oxc_semantic::{NodeId, Semantic, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, Span};
 
-struct Lines<'a> {
+pub(super) struct Lines<'a> {
     text: &'a str,
     starts: Vec<usize>,
 }
 impl<'a> Lines<'a> {
-    fn new(text: &'a str) -> Self {
+    pub(super) fn new(text: &'a str) -> Self {
         Self {
             text,
             starts: std::iter::once(0)
@@ -41,7 +41,7 @@ impl<'a> Lines<'a> {
         }
         (column == pos.column).then_some(end as u32)
     }
-    fn range(&self, span: Span) -> TextRange {
+    pub(super) fn range(&self, span: Span) -> TextRange {
         let pos = |byte: u32| {
             let offset = byte as usize;
             let line = self.starts.partition_point(|&i| i <= offset) - 1;

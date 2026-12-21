@@ -1,3 +1,5 @@
+mod hints;
+pub(crate) mod system;
 use open_deveco_core::{
     CompletionItem, CompletionKind, HoverInfo, LocationLink, ResourceEntry, TextPosition, TextRange,
 };
@@ -52,7 +54,15 @@ fn resource_completion_context(
 ) -> Option<ResourceCompletionContext> {
     let line = content.lines().nth(pos.line as usize)?;
     let chars: Vec<char> = line.chars().collect();
-    let caret = (pos.column as usize).min(chars.len());
+    let caret = line[..crate::text::offset_at(
+        line,
+        TextPosition {
+            line: 0,
+            column: pos.column,
+        },
+    )]
+        .chars()
+        .count();
     let before: String = chars[..caret].iter().collect();
     let candidates = [
         (
@@ -114,7 +124,15 @@ fn find_resource_call_at(
 ) -> Option<(ResourceKind, String, TextRange)> {
     let line = content.lines().nth(pos.line as usize)?;
     let chars: Vec<char> = line.chars().collect();
-    let col = (pos.column as usize).min(chars.len());
+    let col = line[..crate::text::offset_at(
+        line,
+        TextPosition {
+            line: 0,
+            column: pos.column,
+        },
+    )]
+        .chars()
+        .count();
     let mut i = 0;
     while i < chars.len() {
         let (kind, open_len) = if chars[i..].starts_with(&"$r(".chars().collect::<Vec<_>>()[..]) {
@@ -159,11 +177,11 @@ fn find_resource_call_at(
                 TextRange {
                     start: TextPosition {
                         line: pos.line,
-                        column: i as u32,
+                        column: chars[..i].iter().map(|c| c.len_utf16() as u32).sum(),
                     },
                     end: TextPosition {
                         line: pos.line,
-                        column: end as u32,
+                        column: chars[..end].iter().map(|c| c.len_utf16() as u32).sum(),
                     },
                 },
             ));
@@ -173,16 +191,6 @@ fn find_resource_call_at(
     None
 }
 
-fn trigger_base(typed: &str) -> usize {
-    let mut base = 0;
-    for (idx, ch) in typed.chars().enumerate() {
-        if matches!(ch, '.' | '/' | '-') {
-            base = idx + 1;
-        }
-    }
-    base
-}
-
 pub(super) fn complete_resources(
     content: &str,
     pos: TextPosition,
@@ -190,9 +198,38 @@ pub(super) fn complete_resources(
 ) -> Option<Vec<CompletionItem>> {
     let ctx = resource_completion_context(content, pos)?;
     let typed = ctx.typed_inner.as_str();
-    let base = trigger_base(typed);
+    let line = content.lines().nth(pos.line as usize)?;
+    let offset = crate::text::offset_at(
+        line,
+        TextPosition {
+            line: 0,
+            column: pos.column,
+        },
+    );
+    let before = &line[..offset];
+    let after = &line[offset..];
+    let quoted = before
+        .strip_suffix(typed)
+        .is_some_and(|s| s.ends_with(ctx.quote));
+    let closing = after
+        .find(ctx.quote)
+        .filter(|&i| !after[..i].contains(['(', ')', ',', ' ']));
+    let start = pos
+        .column
+        .saturating_sub(typed.encode_utf16().count() as u32);
+    let end = pos.column + closing.map_or(0, |at| after[..at].encode_utf16().count() as u32);
+    let range = TextRange {
+        start: TextPosition {
+            line: pos.line,
+            column: start,
+        },
+        end: TextPosition {
+            line: pos.line,
+            column: end,
+        },
+    };
 
-    let mut matched: Vec<(&str, String, Vec<&ResourceEntry>)> = Vec::new();
+    let mut matched = std::collections::BTreeMap::<String, Vec<&ResourceEntry>>::new();
     for entry in resources {
         if !ctx.kind.is_match(entry) {
             continue;
@@ -203,30 +240,22 @@ pub(super) fn complete_resources(
         if !typed.is_empty() && !inner.starts_with(typed) && !inner.contains(typed) {
             continue;
         }
-        if let Some(existing) = matched
-            .iter_mut()
-            .find(|(_, candidate, _)| *candidate == inner)
-        {
-            existing.2.push(entry);
-        } else {
-            matched.push((entry.resource_expr.as_str(), inner, vec![entry]));
-        }
+        matched.entry(inner).or_default().push(entry);
     }
-    matched.sort_by(|a, b| a.1.cmp(&b.1));
-
     let items = matched
         .into_iter()
-        .map(|(_, inner, entries)| {
-            let inner_chars: Vec<char> = inner.chars().collect();
-            let insert_text = if inner.starts_with(typed) {
-                let remainder: String = inner_chars
-                    .get(base..)
-                    .map(|s| s.iter().collect())
-                    .unwrap_or_else(|| inner.clone());
-                format!("{remainder}{quote})", quote = ctx.quote)
-            } else {
-                format!("{inner}{quote})", quote = ctx.quote)
-            };
+        .map(|(inner, entries)| {
+            let mut insert_text = String::new();
+            if !quoted {
+                insert_text.push(ctx.quote);
+            }
+            insert_text.push_str(&inner);
+            if closing.is_none() {
+                insert_text.push(ctx.quote);
+                if !after.trim_start().starts_with([')', ',']) {
+                    insert_text.push(')');
+                }
+            }
             let preferred = entries
                 .iter()
                 .find(|e| e.qualifier == "base")
@@ -254,7 +283,7 @@ pub(super) fn complete_resources(
                 )),
                 documentation: Some(doc_lines.join("\n")),
                 insert_text: Some(insert_text),
-                range: None,
+                range: Some(range),
                 filter_text: None,
                 sort_text: None,
             }
@@ -335,6 +364,29 @@ pub(super) fn goto_resource(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn existing_quotes_and_utf16_offsets_survive_resource_completion() {
+        let text = "Text('🌲中文' + $r('app.string.hel'))";
+        let pos = crate::text::position_at(text, text.find("hel").unwrap() + 3);
+        let row = ResourceEntry {
+            module_name: "entry".into(),
+            kind: "string".into(),
+            name: "hello".into(),
+            resource_expr: "$r('app.string.hello')".into(),
+            value: "Hello".into(),
+            qualifier: "base".into(),
+            file_path: "strings.json".into(),
+            line: 2,
+        };
+        let item = complete_resources(text, pos, &[row]).unwrap().remove(0);
+        let span = TextRange::byte_ranges(text, [item.range.unwrap()])
+            .unwrap()
+            .remove(0);
+        let mut accepted = text.to_string();
+        accepted.replace_range(span, &item.insert_text.unwrap());
+        assert_eq!(accepted, "Text('🌲中文' + $r('app.string.hello'))");
+    }
+
     #[test]
     fn qualified_resources_never_match_another_module() {
         let entries = ["entry", "features"].map(|m| ResourceEntry {

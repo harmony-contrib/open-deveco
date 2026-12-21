@@ -99,6 +99,7 @@ pub struct LspManager {
     pub(super) registry: RwLock<Option<Arc<Registry>>>,
     pub(super) plugins: crate::plugin::PluginLanguages,
     pub(super) resources: RwLock<Vec<ResourceEntry>>,
+    pub(crate) system_resources: crate::oxc_engine::resources::system::SystemResources,
 }
 
 impl std::fmt::Debug for LspManager {

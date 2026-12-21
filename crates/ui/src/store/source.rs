@@ -6,12 +6,17 @@ use super::*;
 use ArkAction::*;
 use open_deveco_core::{
     TextPosition, TextRange,
-    source::{ArkAction, SourcePlan},
+    source::{ArkAction, RefactorOption, SourcePlan},
 };
 use requests::Query;
 use std::{fmt::Write, path::Path, sync::Arc};
 
 pub(crate) const REFACTOR: &[(ArkAction, &str, &str)] = &[
+    (Inline, "refactor_tools.inline", ""),
+    (SafeDelete, "refactor_tools.delete", ""),
+    (ChangeSignature, "refactor_tools.signature", ""),
+    (MoveSymbol, "refactor_tools.move_symbol", ""),
+    (Surround, "refactor_tools.surround", ""),
     (Variable, "source.variable", "value"),
     (Constant, "source.constant", "constant"),
     (Method, "source.method", "extracted"),
@@ -26,6 +31,7 @@ pub(crate) const GENERATE: &[(ArkAction, &str, &str)] = &[
     (Getter, "source.getter", ""),
     (Setter, "source.setter", ""),
     (Accessors, "source.accessors", ""),
+    (Override, "refactor_tools.override", ""),
     (Implement, "source.implement", ""),
     (Export, "source.export", ""),
 ];
@@ -53,7 +59,8 @@ pub(crate) struct Draft {
     path: PathBuf,
     source: SharedString,
     range: TextRange,
-    action: Option<ArkAction>,
+    pub action: Option<ArkAction>,
+    pub choices: Vec<RefactorOption>,
     plan: Option<Arc<SourcePlan>>,
 }
 pub(crate) fn draft() -> Signal<Draft> {
@@ -157,6 +164,12 @@ fn selection() -> TextRange {
     })
 }
 pub(crate) fn start(action: ArkAction) {
+    start_with(action, false)
+}
+pub(crate) fn override_or_open() {
+    start_with(Override, true)
+}
+fn start_with(action: ArkAction, open_fallback: bool) {
     let Some((path, source)) = active_file_snapshot().filter(|(p, _)| editable_script(p)) else {
         return;
     };
@@ -174,10 +187,56 @@ pub(crate) fn start(action: ArkAction) {
         action: Some(action),
         ..Default::default()
     });
-    if param.is_empty() {
+    if matches!(action, Override | Surround | ChangeSignature | MoveSymbol) {
+        load_choices(action, open_fallback);
+    } else if param.is_empty() {
         submit();
     }
 }
+
+fn load_choices(action: ArkAction, open_fallback: bool) {
+    let services = app_services();
+    let d = draft().get_untracked();
+    draft().update(|d| {
+        d.busy = true;
+        if action == Override {
+            d.title = "refactor_tools.members";
+        }
+    });
+    Query::Transform.schedule(
+        move |_, _| {
+            services
+                .lsp
+                .refactor_options(&d.path, &d.source, d.range, action)
+                .map_err(|e| e.to_string())
+        },
+        move |result| match result {
+            Ok(items) if open_fallback && items.is_empty() => {
+                close();
+                open_project_dialog();
+            }
+            Ok(items) if items.is_empty() => error(nsh_core::t!("source.nothing_here")),
+            Ok(items) => draft().update(|d| {
+                d.busy = false;
+                d.parameter = items[0].key.clone();
+                d.needs_input = matches!(action, ChangeSignature | MoveSymbol);
+                d.choices = items;
+            }),
+            Err(err) => error(err),
+        },
+    );
+}
+
+pub(crate) fn submit_disabled(d: &Draft) -> bool {
+    d.busy
+        || (d.needs_input
+            || matches!(
+                d.action,
+                Some(Override | Surround | ChangeSignature | MoveSymbol)
+            ))
+            && d.parameter.trim().is_empty()
+}
+
 pub(crate) fn move_active() {
     if let Some((path, _)) = active_file_snapshot() {
         move_to_directory(path, None);
@@ -381,7 +440,7 @@ fn error(err: impl Into<SharedString>) {
 }
 pub(crate) fn submit() {
     let d = draft().get_untracked();
-    if d.busy {
+    if submit_disabled(&d) {
         return;
     }
     let root = current_project_root();

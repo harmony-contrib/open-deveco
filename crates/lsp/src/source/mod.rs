@@ -4,6 +4,7 @@ mod docs;
 mod extract;
 mod graph;
 mod moves;
+mod resources;
 
 use crate::{LspManager, oxc_engine};
 use open_deveco_core::{
@@ -22,6 +23,7 @@ use std::{
 
 pub(super) use docs::{ApiIndex, export};
 pub(super) use graph::Target;
+pub(super) use resources::resource_edit;
 
 fn invalid(msg: impl ToString) -> CoreError {
     CoreError::InvalidInput(msg.to_string())
@@ -73,6 +75,7 @@ struct Model {
     literals: Vec<(Range<usize>, String)>,
     imports: Vec<(Range<usize>, String)>,
     members: Vec<(Range<usize>, String)>,
+    writes: Vec<MemberWrite>,
     fields: Vec<Binding>,
     locals: Vec<Binding>,
     references: Vec<(Range<usize>, Range<usize>)>,
@@ -80,11 +83,21 @@ struct Model {
     expressions: Vec<Range<usize>>,
 }
 #[derive(Debug)]
+struct MemberWrite {
+    field: Range<usize>,
+    full: Range<usize>,
+    right: Option<Range<usize>>,
+    op: String,
+    standalone: bool,
+}
+
+#[derive(Debug)]
 struct Type {
     name: Range<usize>,
     body: Range<usize>,
     parents: Vec<String>,
     component: bool,
+    v2: bool,
 }
 #[derive(Debug)]
 struct Method {
@@ -209,6 +222,7 @@ impl Model {
                             body: range(x.body.span),
                             parents: parents(id.span, x.body.span),
                             component: false,
+                    v2:false,
                         })
                     }
                 }
@@ -217,12 +231,14 @@ impl Model {
                     body: range(x.body.span),
                     parents: parents(x.id.span, x.body.span),
                     component: true,
+                    v2:x.decorators.iter().any(|d| d.expression.is_specific_id("ComponentV2") || matches!(&d.expression,Expression::CallExpression(c) if c.callee.is_specific_id("ComponentV2"))),
                 }),
                 AstKind::TSInterfaceDeclaration(x) => out.types.push(Type {
                     name: range(x.id.span),
                     body: range(x.body.span),
                     parents: parents(x.id.span, x.body.span),
                     component: false,
+                    v2:false,
                 }),
                 AstKind::MethodDefinition(x) => out.methods.push(Method {
                     name: range(x.key.span()),
@@ -299,6 +315,12 @@ impl Model {
                     {
                         out.imports.push((range(s.span), value.into()));
                     }
+                }
+                AstKind::AssignmentExpression(x)=>{
+                    out.writes.push(MemberWrite{field: range(x.left.span()),full:range(span),right:Some(range(x.right.span())),op:x.operator.as_str().into(),standalone:matches!(semantic.nodes().parent_kind(x.node_id.get()),AstKind::ExpressionStatement(_))});
+                }
+                AstKind::UpdateExpression(x)=>{
+                    out.writes.push(MemberWrite{field:range(x.argument.span()),full:range(span),right:None,op:x.operator.as_str().into(),standalone:matches!(semantic.nodes().parent_kind(x.node_id.get()),AstKind::ExpressionStatement(_))});
                 }
                 AstKind::StaticMemberExpression(x) => {
                     // OXC models a chained ArkUI modifier such as .onClick()

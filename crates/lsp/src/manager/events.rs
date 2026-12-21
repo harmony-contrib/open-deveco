@@ -12,6 +12,33 @@ impl LspManager {
             .filter(|doc| doc.content == content)
             .map(|doc| doc.version)
     }
+    /// Use published oxk results only for the same open snapshot. A project
+    /// scan never starts a new process or mutates a sidecar's open documents.
+    pub(crate) fn cached_linter_report(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> Vec<open_deveco_core::Diagnostic> {
+        let Some(version) = self.document_revision(path, content) else {
+            return vec![];
+        };
+        let backend = self
+            .sidecars
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .backends
+            .get(&Adapter::Linter)
+            .cloned();
+        let Some(client) = backend.and_then(|backend| backend.active()) else {
+            return vec![];
+        };
+        let rows = client.diagnostics_for(path);
+        if self.document_revision(path, content) == Some(version) {
+            rows
+        } else {
+            vec![]
+        }
+    }
     fn document_servers(&self, path: &Path) -> Vec<Arc<Backend>> {
         let servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
         let docs = self.docs.read().unwrap_or_else(|e| e.into_inner());

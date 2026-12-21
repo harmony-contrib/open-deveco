@@ -71,23 +71,8 @@ const COMPAT_GUARDED_CALLS: &[(&str, &str)] = &[
     ("ble", "startBLEScan"),
 ];
 
-pub(super) struct ComplianceFlags {
-    pub has_permission_check: bool,
-    pub has_capability_guard: bool,
-}
-
-impl ComplianceFlags {
-    pub(super) fn scan(text: &str) -> Self {
-        Self {
-            has_permission_check: text.contains("checkAccessToken")
-                || text.contains("requestPermissionsFromUser")
-                || text.contains("verifyAccessToken"),
-            has_capability_guard: text.contains("canIUse(")
-                || text.contains("sdkApiVersion")
-                || text.contains("apiVersion"),
-        }
-    }
-}
+pub(super) mod guards;
+use guards::Guard;
 
 fn is_top_level(sem: &Semantic<'_>, node_id: oxc_semantic::NodeId) -> bool {
     !sem.nodes().ancestor_kinds(node_id).any(|kind| {
@@ -114,22 +99,18 @@ fn in_preview_struct(sem: &Semantic<'_>, node_id: oxc_semantic::NodeId) -> bool 
 }
 
 impl Checker<'_> {
-    pub(super) fn check_compliance_call(
-        &mut self,
-        sem: &Semantic<'_>,
-        call: &CallExpression<'_>,
-        flags: &ComplianceFlags,
-    ) {
+    pub(super) fn check_compliance_call(&mut self, sem: &Semantic<'_>, call: &CallExpression<'_>) {
         let callee = &call.callee;
 
         // @security/validate-want-parameters: JSON.parse(want.parameters[...]) / eval / Object.assign
         if callee.is_specific_member_access("JSON", "parse")
             || callee.is_specific_member_access("Object", "assign")
         {
-            let reads_want_params = call.arguments.iter().any(|arg| {
-                let raw = arg.span().source_text(self.text);
-                raw.contains("want.parameters") || raw.contains("want?.parameters")
-            });
+            let reads_want_params = call
+                .arguments
+                .iter()
+                .filter_map(Argument::as_expression)
+                .any(guards::reads_want);
             if reads_want_params {
                 self.emit(
                     Rule::WantDeserialization,
@@ -179,10 +160,37 @@ impl Checker<'_> {
             self.check_js_proxy_args(call.callee.span(), &call.arguments);
         }
 
+        if prop == "postMessage"
+            && matches!(obj_name, Some("window" | "parent" | "opener"))
+            && let Some(Argument::StringLiteral(origin)) = call.arguments.get(1)
+            && origin.value.as_str() == Some("*")
+        {
+            self.emit(
+                Rule::WildcardMessage,
+                origin.span,
+                "Specify an explicit target origin for postMessage.",
+                None,
+            );
+        }
+        if prop == "setWebDebuggingAccess"
+            && (obj_name == Some("WebviewController")
+                || member
+                    .object
+                    .is_specific_member_access("webview", "WebviewController"))
+            && let Some(Argument::BooleanLiteral(enabled)) = call.arguments.first()
+            && enabled.value
+        {
+            self.emit(
+                Rule::WebDebugging,
+                enabled.span,
+                "Disable WebView debugging in distributed builds.",
+                Some(("Disable WebView debugging", "false", true)),
+            );
+        }
         // @security/check-privacy-permission
         if let Some(obj) = obj_name
-            && !flags.has_permission_check
             && PRIVACY_CALLS.iter().any(|&(m, f)| m == obj && f == prop)
+            && !Guard::Permission(obj).covers(sem, call)
         {
             self.emit(
                 Rule::PrivacyApi,
@@ -225,10 +233,10 @@ impl Checker<'_> {
                 );
             }
             // @compatibility/check-device-api
-            if !flags.has_capability_guard
-                && COMPAT_GUARDED_CALLS
-                    .iter()
-                    .any(|&(m, f)| m == obj && f == prop)
+            if COMPAT_GUARDED_CALLS
+                .iter()
+                .any(|&(m, f)| m == obj && f == prop)
+                && !Guard::Capability(obj).covers(sem, call)
             {
                 self.emit(
                     Rule::CompatApiGuard,

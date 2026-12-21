@@ -311,3 +311,6 @@ fn indexed_sarif_artifacts_stay_within_the_open_project() {
         assert!(lsp.import_sarif(&root, &report("outside.ets")).is_err());
     }
 }
+
+#[path = "code_linter/selection.rs"]
+mod selection;

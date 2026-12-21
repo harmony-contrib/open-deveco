@@ -1,5 +1,6 @@
 //! ArkUI checks use the enclosing struct and OXC's component modifier lists.
 //! A modifier on another component or a delayed event handler is not part of build().
+pub(super) mod v2;
 use super::*;
 use std::collections::BTreeSet;
 
@@ -19,6 +20,7 @@ pub(super) fn random_key(name: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Components {
     ordinary: BTreeSet<String>,
+    bindings: std::collections::BTreeMap<String, BTreeSet<String>>,
     observed: BTreeSet<String>,
 }
 
@@ -26,6 +28,28 @@ impl Components {
     pub(super) fn collect(sem: &Semantic<'_>) -> Self {
         let mut result = Self::default();
         for node in sem.nodes().iter() {
+            if let AstKind::StructStatement(s) = node.kind()
+                && decorated(&s.decorators, "ComponentV2")
+            {
+                let mut params = BTreeSet::new();
+                let mut events = BTreeSet::new();
+                for field in &s.body.body {
+                    if let StructElement::PropertyDefinition(p) = field
+                        && let Some(name) = p.key.static_name().and_then(|v| v.into_cow_str())
+                    {
+                        if decorated(&p.decorators, "Param") {
+                            params.insert(name.to_string());
+                        }
+                        if decorated(&p.decorators, "Event")
+                            && let Some(key) = name.strip_prefix('$')
+                        {
+                            events.insert(key.to_owned());
+                        }
+                    }
+                }
+                params.retain(|v| events.contains(v));
+                result.bindings.insert(s.id.name.to_string(), params);
+            }
             match node.kind() {
                 AstKind::StructStatement(s)
                     if !decorated(&s.decorators, "Reusable")
@@ -72,6 +96,7 @@ impl Checker<'_> {
         kind: AstKind<'_>,
         components: &Components,
     ) {
+        self.check_state_model(sem, kind, components);
         match kind {
             AstKind::StructStatement(s) => {
                 if decorated(&s.decorators, "Reusable")
@@ -122,7 +147,10 @@ impl Checker<'_> {
                     StructElement::PropertyDefinition(p)
                         if p.key.is_specific_static_name(root.property.name.as_str())
                             && (decorated(&p.decorators, "State")
-                                || decorated(&p.decorators, "Local")) =>
+                                || decorated(&p.decorators, "Local")
+                                || decorated(&p.decorators, "Param")
+                                || decorated(&p.decorators, "Provider")
+                                || decorated(&p.decorators, "Consumer")) =>
                     {
                         Some(p)
                     }
@@ -130,7 +158,17 @@ impl Checker<'_> {
                 }) else {
                     return;
                 };
-                if in_build(sem, id) {
+                if depth == 0
+                    && decorated(&field.decorators, "Param")
+                    && !decorated(&field.decorators, "Once")
+                {
+                    self.emit(
+                        Rule::StateParam,
+                        m.span,
+                        "A synchronized @Param is read-only. Notify the parent through an @Event.",
+                        None,
+                    );
+                } else if in_build(sem, id) {
                     self.emit(
                         Rule::StateWrite,
                         m.span,
@@ -247,18 +285,23 @@ impl Checker<'_> {
                     && components.ordinary.contains(name.name.as_str()) =>
             {
                 let mut loop_body = false;
+                let mut repeat = false;
                 for parent in sem.nodes().ancestor_kinds(c.node_id.get()) {
                     match parent {
                         AstKind::CallExpression(p)
                             if p.callee.is_specific_id("ForEach")
-                                || p.callee.is_specific_id("LazyForEach") =>
+                                || p.callee.is_specific_id("LazyForEach")
+                                || p.callee.is_specific_id("Repeat") =>
                         {
+                            repeat |= p.callee.is_specific_id("Repeat");
                             loop_body = true
                         }
                         AstKind::ArkUIComponentExpression(p)
                             if p.callee.is_specific_id("ForEach")
-                                || p.callee.is_specific_id("LazyForEach") =>
+                                || p.callee.is_specific_id("LazyForEach")
+                                || p.callee.is_specific_id("Repeat") =>
                         {
+                            repeat |= p.callee.is_specific_id("Repeat");
                             loop_body = true
                         }
                         AstKind::ArkUIComponentExpression(p)
@@ -269,7 +312,11 @@ impl Checker<'_> {
                             self.emit(
                                 Rule::ReuseItem,
                                 name.span,
-                                "Consider @Reusable and aboutToReuse() for list items.",
+                                if repeat {
+                                    "Consider @ReusableV2 for a V2 template in a repeated list."
+                                } else {
+                                    "Consider @Reusable and aboutToReuse() for list items."
+                                },
                                 None,
                             );
                             break;
