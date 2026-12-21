@@ -805,6 +805,22 @@ modals:
   sdk_install_failed: "SDK component install failed"
   sdk_missing_for_project: "Project SDK version is not installed; click to open SDK Manager:"
 
+layouts:
+  title: "Layouts"
+  default: "Default"
+  custom: "Custom"
+  restore: "Restore"
+  apply: "Apply"
+  save_as: "Save Current Layout as New…"
+  new: "New Layout"
+  name: "Layout name:"
+  save: "Save"
+  empty: "Enter a layout name"
+  duplicate: "A layout with this name already exists"
+  load_failed: "Could not load layouts"
+  save_failed: "Could not save layouts"
+  conflict: "Layouts changed elsewhere. List refreshed. Try again."
+
 workbench:
   lite_companion: "Next Lite component file"
   everywhere: "Search Everywhere"

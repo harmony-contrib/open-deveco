@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use open_deveco_core::{
-    CoreError, CoreResult, KeymapSettings, LocalHistoryEntry, ProjectInfo, RecentProjectRecord,
-    RunConfigurations, ToolchainSettings, WorkspaceSession,
+    CoreError, CoreResult, KeymapSettings, LayoutSettings, LocalHistoryEntry, ProjectInfo,
+    RecentProjectRecord, RunConfigurations, ToolchainSettings, WorkspaceSession,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -327,7 +327,10 @@ impl ProjectDb {
     }
 
     fn load_setting(&self, key: &str) -> CoreResult<Option<String>> {
-        let conn = self.open_conn()?;
+        Self::read_setting(&self.open_conn()?, key)
+    }
+
+    fn read_setting(conn: &Connection, key: &str) -> CoreResult<Option<String>> {
         let mut stmt = conn
             .prepare("SELECT value FROM settings WHERE key = ?1")
             .map_err(|err| CoreError::Internal(format!("failed to prepare {key} query: {err}")))?;
@@ -348,7 +351,10 @@ impl ProjectDb {
     }
 
     fn save_setting(&self, key: &str, value: Option<&str>) -> CoreResult<()> {
-        let conn = self.open_conn()?;
+        Self::write_setting(&self.open_conn()?, key, value)
+    }
+
+    fn write_setting(conn: &Connection, key: &str, value: Option<&str>) -> CoreResult<()> {
         match value.map(str::trim).filter(|v| !v.is_empty()) {
             Some(v) => {
                 conn.execute(
@@ -454,6 +460,46 @@ impl ProjectDb {
         let json =
             serde_json::to_string(settings).map_err(|e| CoreError::Internal(e.to_string()))?;
         self.save_setting("workbench.keymap", Some(&json))
+    }
+
+    pub(crate) fn load_layouts(&self) -> CoreResult<Option<LayoutSettings>> {
+        Self::read_layouts(&self.open_conn()?)
+    }
+
+    fn read_layouts(conn: &Connection) -> CoreResult<Option<LayoutSettings>> {
+        let Some(json) = Self::read_setting(conn, "workbench.layouts")? else {
+            return Ok(None);
+        };
+        let settings: LayoutSettings = serde_json::from_str(&json)
+            .map_err(|e| CoreError::InvalidInput(format!("invalid layouts: {e}")))?;
+        settings.validate()?;
+        Ok(Some(settings))
+    }
+
+    pub(crate) fn save_layouts(
+        &self,
+        settings: &LayoutSettings,
+    ) -> CoreResult<Option<LayoutSettings>> {
+        settings.validate()?;
+        let mut conn = self.open_conn()?;
+        // Acquire the write lock before comparing revisions so a second IDE
+        // process cannot publish a different layout between the read and write.
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| CoreError::Internal(format!("begin layout update: {e}")))?;
+        let revision = Self::read_layouts(&tx)?.map_or(0, |current| current.revision);
+        if revision != settings.revision {
+            return Ok(None);
+        }
+        let mut saved = settings.clone();
+        saved.revision = revision
+            .checked_add(1)
+            .ok_or_else(|| CoreError::InvalidInput("layout revision exhausted".into()))?;
+        let json = serde_json::to_string(&saved).map_err(|e| CoreError::Internal(e.to_string()))?;
+        Self::write_setting(&tx, "workbench.layouts", Some(&json))?;
+        tx.commit()
+            .map_err(|e| CoreError::Internal(format!("commit layout update: {e}")))?;
+        Ok(Some(saved))
     }
 
     pub(crate) fn load_workspace_session(

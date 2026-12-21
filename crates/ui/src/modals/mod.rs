@@ -24,6 +24,7 @@ pub(crate) fn is_open() -> bool {
         || crate::windows::signing::is_open()
         || crate::plugins::dialog_open()
         || crate::windows::launch::is_open()
+        || crate::windows::layouts::is_open()
         || crate::windows::device::dialog_open()
         || crate::windows::inline_tool_open()
         || crate::windows::resources::is_open()

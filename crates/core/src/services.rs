@@ -802,6 +802,18 @@ pub trait ProjectService: Send + Sync {
     fn save_keymap(&self, _settings: &crate::KeymapSettings) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("save_keymap"))
     }
+    /// Application-wide tool window layouts, absent until the first save.
+    fn load_layouts(&self) -> CoreResult<Option<crate::LayoutSettings>> {
+        Ok(None)
+    }
+    /// Returns the committed snapshot with its new revision. A stale draft
+    /// returns `Ok(None)` so the caller can reload without overwriting changes.
+    fn save_layouts(
+        &self,
+        _settings: &crate::LayoutSettings,
+    ) -> CoreResult<Option<crate::LayoutSettings>> {
+        Err(crate::CoreError::NotImplemented("save_layouts"))
+    }
     fn load_workspace_session(&self, _root: &Path) -> CoreResult<Option<crate::WorkspaceSession>> {
         Ok(None)
     }
