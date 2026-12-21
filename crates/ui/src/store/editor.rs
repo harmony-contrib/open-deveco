@@ -1592,7 +1592,6 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
                 profile = full_path == s.project.root.join("build-profile.json5");
                 log::info!("Saved file {}", rel_path);
                 crate::plugins::saved(&full_path);
-                written = Some(full_path.clone());
                 if changed {
                     super::build::saved(s, &full_path)
                 }
@@ -1606,6 +1605,7 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
                     format!("{}{rel_path}", nsh_core::t!("status.saved_file")).into(),
                 );
                 push_log(s, format!("[fs] {}", s.status_message.resolve()));
+                written = Some((full_path, snapshot));
             }
             Err(err) => {
                 log::error!("Failed to save active file {rel_path}: {err}");
@@ -1622,7 +1622,13 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
             }
         }
     });
-    if let Some(path) = written {
+    if let Some((path, snapshot)) = written {
+        if let Err(e) = services
+            .lsp
+            .did_save(&path, &super::format::display(snapshot))
+        {
+            log::warn!("LSP didSave: {e}");
+        }
         super::todo::refresh_file(&path);
     }
     super::testing::saved();

@@ -72,17 +72,46 @@ fn main() -> CoreResult<()> {
     );
     let first = manager.complete(&path, "first", pos)?;
     assert_eq!(first[0].label, "mock.first");
+    assert!(first[0].resolve_id.is_some());
+    let resolved = manager.resolve_completion(&path, "first", &first[0])?;
+    assert_eq!(resolved.documentation.as_deref(), Some("mock.first"));
     assert_eq!(manager.format_document(&path, "first")?, "First");
     assert_eq!(manager.document_symbols(&path, "first")?[0].name, "first");
     assert_eq!(manager.workspace_symbols("fir")?[0].file, path);
     manager.change_document(&path, LanguageId::Plugin, "next")?;
+    // Save without another query. The lazy sidecar must receive didChange
+    // before didSave and must never see ungranted workspace inventories.
+    manager.did_save(&path, "next")?;
+    manager.did_change_watched_files(&[open_deveco_core::WatchedFileChange {
+        path: root.join("private.ets"),
+        kind: open_deveco_core::WatchedFileKind::Created,
+    }])?;
     assert!(manager.workspace_symbols("fir")?.is_empty());
     let second = manager.complete(&path, "next", pos)?;
     assert_eq!(second[0].label, "mock.next");
+    assert_eq!(second[0].documentation.as_deref(), Some("saved"));
     assert_eq!(first[0].detail, second[0].detail);
+    manager.change_document(&path, LanguageId::Plugin, "temporary")?;
+    manager.change_document(&path, LanguageId::Plugin, "next")?;
+    assert!(
+        manager
+            .resolve_completion(&path, "next", &second[0])
+            .is_err()
+    );
+    let before_refresh = manager.complete(&path, "next", pos)?;
     manager.refresh_plugins();
     let restarted = manager.complete(&path, "next", pos)?;
     assert_ne!(second[0].detail, restarted[0].detail);
+    assert!(
+        manager
+            .resolve_completion(&path, "next", &before_refresh[0])
+            .is_err()
+    );
+    assert!(
+        manager
+            .resolve_completion(&path, "next", &restarted[0])
+            .is_ok()
+    );
     manager.close_document(&path)?;
     let script = root.join("sample.ets");
     manager.register_language_server(
@@ -115,12 +144,13 @@ fn server() -> CoreResult<()> {
     let mut language = String::new();
     let mut text = String::new();
     let mut uri = Value::Null;
+    let mut saved = false;
     while let Some(message) = read_lsp_frame(&mut input)? {
         let method = message["method"].as_str().unwrap();
         let params = &message["params"];
         let result = match method {
             "initialize" => {
-                json!({"capabilities":{"completionProvider":{}, "documentFormattingProvider":true, "documentSymbolProvider":{}, "textDocumentSync":1}})
+                json!({"capabilities":{"completionProvider":{"resolveProvider":true}, "documentFormattingProvider":true, "documentSymbolProvider":{}, "textDocumentSync":1}})
             }
             "textDocument/didOpen" => {
                 let document = &params["textDocument"];
@@ -146,8 +176,18 @@ fn server() -> CoreResult<()> {
                     .to_owned();
                 continue;
             }
+            "textDocument/didSave" => {
+                assert_eq!(text, "next");
+                saved = true;
+                continue;
+            }
+            "workspace/didChangeWatchedFiles" => panic!("plugin saw workspace inventory"),
             "textDocument/completion" => {
-                json!([{"label":format!("{language}.{text}"),"detail":std::process::id().to_string()}])
+                json!([{"label":format!("{language}.{text}"),"detail":std::process::id().to_string(),"documentation":saved.then_some("saved")}])
+            }
+            "completionItem/resolve" => {
+                assert_eq!(params["label"], format!("{language}.{text}"));
+                json!({"documentation":params["label"]})
             }
             "workspace/symbol" => {
                 let range =

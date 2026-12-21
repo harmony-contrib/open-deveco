@@ -277,7 +277,9 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 [`source`](../crates/core/src/source.rs) 定义 `ArkAction`、`SourcePlan` 和 `SymbolSite`。语言服务生成计划时保留每个文档的原文和目标文本，`before = None` 表示只能新建文件。移动计划使用移动前的路径，`workspace_edit()` 返回文本替换，路径变化在 `rename` 字段单独表示。含 `ResourceEdit` 的计划需先交给 `ProjectService::prepare_resource` 补全，再展示预览。
 
-`LspService` 用 UTF-16 坐标定位实现、类型、父方法与调用关系。API 检索返回 `ApiEntry`，文档导出通过 `DocExport` 指定范围、排除路径、输出目录和格式，沿用 `LanguageBuildRequest` 的取消和输出回调。
+`LspService` 用 UTF-16 坐标定位实现、类型、父方法与调用关系。文档导出通过 `DocExport` 指定范围、排除路径、输出目录和格式，沿用 `LanguageBuildRequest` 的取消和输出回调。
+
+`LspService::api_reference_for(query, sdk, api)` 按已保存的 SDK 路径和可选 API 等级查询，返回 `CoreResult<Option<Vec<ApiEntry>>>`。没有可用的 SDK 声明时返回 `Ok(None)`，可查询但无匹配项时返回 `Ok(Some(vec![]))`，文件读取失败时返回错误。原有的 `api_reference(query)` 继续使用语言服务的工作区配置。
 
 ## Stage 组件与 Lite 语言
 

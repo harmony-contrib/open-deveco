@@ -318,6 +318,7 @@ fn view_menu() -> Item {
         }));
     }
     items.push(action("migration.title", store::migration::open));
+    items.push(registered_action("source.api"));
     items.push(action("tabs.terminal", || {
         store::select_bottom_stripe_tab(BottomTab::Terminal)
     }));
@@ -530,7 +531,7 @@ pub(crate) fn navigation_floating_actions(
     items.push(source_floating_item(
         document,
         "source.show_api",
-        store::source::reference::open,
+        store::source::reference::open_selection,
     ));
     items
 }
@@ -558,7 +559,7 @@ fn navigation_actions(document: bool) -> Vec<Item> {
     items.push(action_if(
         document,
         "source.show_api",
-        store::source::reference::open,
+        store::source::reference::open_selection,
     ));
     items
 }
@@ -1072,7 +1073,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     ),
                     action("migration.title", store::migration::open),
                     action("source.docs", store::source::reference::open_export),
-                    action("source.api", store::source::reference::open),
+                    registered_action("source.api"),
                     action("device_tools.files", crate::windows::device::open_files),
                     action("device_tools.mirror", crate::windows::device::open_mirror),
                     action("menu.open_ohpm", store::open_ohpm_window),
@@ -1159,6 +1160,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     "menu.help",
                     [
                         registered_action("learn.start"),
+                        registered_action("source.api"),
                         Item::separator(),
                         registered_action("learn.user_guide"),
                         action("welcome.learn", crate::welcome::show_learn),

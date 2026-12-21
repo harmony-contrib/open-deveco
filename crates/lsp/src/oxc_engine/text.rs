@@ -30,7 +30,16 @@ pub(super) fn extract_word_at(content: &str, pos: TextPosition) -> Option<String
     if chars.is_empty() {
         return None;
     }
-    let idx = (pos.column as usize).min(chars.len().saturating_sub(1));
+    let idx = line[..crate::text::offset_at(
+        line,
+        TextPosition {
+            line: 0,
+            column: pos.column,
+        },
+    )]
+        .chars()
+        .count()
+        .min(chars.len().saturating_sub(1));
     let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '@';
     if !is_word(chars[idx]) && idx > 0 && is_word(chars[idx - 1]) {
         return extract_word_range(&chars, idx - 1, is_word);
@@ -66,7 +75,15 @@ pub(super) fn extract_completion_prefix(
         return (String::new(), None);
     };
     let chars: Vec<char> = line.chars().collect();
-    let end = (pos.column as usize).min(chars.len());
+    let end = line[..crate::text::offset_at(
+        line,
+        TextPosition {
+            line: 0,
+            column: pos.column,
+        },
+    )]
+        .chars()
+        .count();
     let mut start = end;
     while start > 0 {
         let ch = chars[start - 1];

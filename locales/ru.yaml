@@ -2074,6 +2074,10 @@ source:
   expand: "Развернуть или свернуть"
   empty: "Нет результатов"
   api: "Справочник API"
+  api_search: "Поиск"
+  description: "Описание"
+  parameters: "Параметры"
+  sdk_version_missing: "Не найдены объявления для API %{api}. Установите соответствующую версию SDK в менеджере SDK."
   show_api: "Показать в справочнике API"
   search: "Поиск API и наборов SDK"
   example: "Пример"
@@ -2991,6 +2995,7 @@ media:
   pick_image: "Выбрать изображение"
 
 inline:
+  toggle_preview: "Нажмите F1, чтобы переключить предпросмотр"
   language: "Язык файла"
   auto: "Определить по имени файла"
   branches: "Поиск веток"

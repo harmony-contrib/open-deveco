@@ -9,7 +9,7 @@ use crate::{
     store::source::{
         self,
         navigation::{self, tree},
-        reference::{self, browser, form},
+        reference::{self, form},
     },
 };
 use nsh_base::theme;
@@ -532,143 +532,9 @@ pub(crate) fn hierarchy() -> impl IntoElement {
             list.into_element()
         }))
 }
-pub(crate) fn api() -> impl IntoElement {
-    // Row identity and the list viewport survive changes to the detail pane.
-    let items = computed(|| browser().with(|s| s.items.clone()));
-    let selected = computed(|| browser().with(|s| s.selection));
-    view()
-        .test_id("source.api")
-        .p_3()
-        .flex_1()
-        .min_h(px(0.))
-        .flex_col()
-        .gap_2()
-        .w_full()
-        .child(
-            text_field()
-                .w_full()
-                .h(px(29.))
-                .test_id("source.query")
-                .placeholder(tr_string("source.search"))
-                .value(|| browser().with(|s| s.query.clone()))
-                .on_change(|v: &str| reference::search(v.to_owned()))
-                .on_submit(|s: &str| reference::search(s.to_owned())),
-        )
-        .child(when(|| browser().with(|s| s.busy), working))
-        .child(when(
-            move || !items.get().is_empty() && browser().with(|s| !s.busy),
-            move || {
-                scroll()
-                    .w_full()
-                    .max_h(px(182.))
-                    .min_h(px(0.))
-                    .test_id("source.api.results")
-                    .child(dynamic(move || {
-                        let mut rows = view().w_full().flex_col();
-                        for (i, item) in items.get().iter().enumerate() {
-                            rows = rows.child(
-                                row()
-                                    .test_id(&format!("source.api.item.{i}"))
-                                    .flex_shrink_0()
-                                    .role(AccessibilityRole::Button)
-                                    .focusable(true)
-                                    .focus_visible(|s| {
-                                        s.outline(px(2.)).outline_color(|| theme().ring)
-                                    })
-                                    .px_1()
-                                    .h(px(25.))
-                                    .hover(|s| s.bg(|| theme().accent))
-                                    .style_when(
-                                        move || i == selected.get(),
-                                        |s| s.bg(|| theme().sidebar_accent),
-                                    )
-                                    .on_press(move |_: &PressEvent| {
-                                        browser().update(|s| s.selection = i)
-                                    })
-                                    .child(
-                                        text(item.site.label.clone())
-                                            .text_size(px(13.))
-                                            .min_w(px(0.))
-                                            .truncate(),
-                                    )
-                                    .child(
-                                        text(item.module.clone())
-                                            .flex_1()
-                                            .truncate()
-                                            .text_size(px(11.))
-                                            .text_color(|| theme().muted_foreground),
-                                    ),
-                            );
-                        }
-                        rows
-                    }))
-            },
-        ))
-        .child(
-            scroll()
-                .test_id("source.api.detail")
-                .w_full()
-                .flex_1()
-                .min_h(px(0.))
-                .child(dynamic(|| {
-                    let state = browser().get();
-                    if state.busy {
-                        return view().into_element();
-                    }
-                    if let Some(error) = state.error {
-                        return text(error)
-                            .text_size(px(12.))
-                            .text_color(|| theme().destructive)
-                            .into_element();
-                    }
-                    let Some(active) = state.items.get(state.selection) else {
-                        return text(tr("source.empty")).text_size(px(12.)).into_element();
-                    };
-                    let mut details = view()
-                        .flex_col()
-                        .gap_2()
-                        .w_full()
-                        .child(
-                            text(active.module.clone())
-                                .text_size(px(12.))
-                                .text_color(|| theme().muted_foreground),
-                        )
-                        .child(
-                            text(active.signature.clone())
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(text(active.summary.clone()).text_size(px(12.5)));
-                    for (tag, value) in [
-                        ("@since", &active.since),
-                        ("@syscap", &active.syscap),
-                        ("@permission", &active.permission),
-                    ] {
-                        if !value.is_empty() {
-                            details =
-                                details.child(text(format!("{tag} {value}")).text_size(px(12.)));
-                        }
-                    }
-                    for (name, description) in &active.parameters {
-                        details = details.child(
-                            row()
-                                .child(
-                                    text(name.clone())
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                )
-                                .child(text(description.clone()).flex_1().text_size(px(12.))),
-                        );
-                    }
-                    if !active.example.is_empty() {
-                        details = details
-                            .child(section("source.example"))
-                            .child(text(active.example.clone()).text_size(px(12.)));
-                    }
-                    details.into_element()
-                })),
-        )
-}
+mod api;
+pub(crate) use api::{api, api_window};
+
 pub(crate) fn doc_popup() -> impl IntoElement {
     crate::modals::dismiss_on_escape(reference::close);
     let output = element_ref();
@@ -818,6 +684,7 @@ fn doc_options(output: ElementRef) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::source::reference::browser;
     use nsh_testing::Headless;
     use std::time::Duration;
     #[component]
@@ -919,7 +786,15 @@ mod tests {
                 example: String::new(),
             })
             .collect::<Vec<_>>();
-        browser().update(|s| s.items = entries.into());
+        let entries: std::sync::Arc<Vec<_>> = entries.into();
+        browser().update(|s| s.items = entries.clone());
+        // Deliver results separately from Enter without changing keyboard focus.
+        nsh_core::element::on_key_with("f8", Default::default(), move |_| {
+            browser().update(|s| {
+                s.items = entries.clone();
+                s.busy = false;
+            })
+        });
         view()
             .size_full()
             .flex_col()
@@ -929,7 +804,32 @@ mod tests {
                     s.busy = true
                 })
             }))
-            .child(api())
+            .child(api::body(false))
+    }
+
+    #[test]
+    fn api_submit_waits_for_results_and_does_not_steal_focus_after_editing() -> Result<(), String> {
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ReferencePanel>());
+        let mut ui = Headless::start(config).unwrap();
+        ui.wait_for("Declaration 0")?;
+        ui.press("Loading")?;
+        ui.type_text("id:source.query", "It")?;
+        ui.press_key("enter")?;
+        ui.press_key("f8")?;
+        ui.wait_for("id:source.api.item.0")?;
+        ui.press_key("down")?;
+        ui.press_key("enter")?;
+        ui.wait_for("Declaration 1")?;
+
+        ui.press("Loading")?;
+        ui.type_text("id:source.query", "e")?;
+        ui.press_key("enter")?;
+        ui.press_key("m")?;
+        ui.press_key("f8")?;
+        ui.wait_for("id:source.api.item.0")?;
+        ui.press_key("s")?;
+        assert_eq!(ui.screen().input_text("id:source.query")?, Some("Items"));
+        Ok(())
     }
 
     #[test]
@@ -945,6 +845,10 @@ mod tests {
         ui.press(item)?;
         ui.wait_for("Declaration 18")?;
         assert_eq!(before, ui.screen().layout(item)?.unwrap().bounds.origin.y);
+        ui.press("id:source.api.navigation.back")?;
+        ui.wait_for("Declaration 0")?;
+        ui.press("id:source.api.navigation.forward")?;
+        ui.wait_for("Declaration 18")?;
         ui.press("Loading")?;
         ui.wait_for_gone("Declaration 18", Duration::from_secs(1))?;
         assert!(!ui.screen().matches("No results")?);

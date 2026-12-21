@@ -2074,6 +2074,10 @@ source:
   expand: "Expand or Collapse"
   empty: "No results"
   api: "API Reference"
+  api_search: "Search"
+  description: "Description"
+  parameters: "Parameters"
+  sdk_version_missing: "No API declarations for API %{api} were found. Install the corresponding SDK in SDK Manager."
   show_api: "Show in API Reference"
   search: "Search SDK APIs and kits"
   example: "Example"
@@ -2991,6 +2995,7 @@ media:
   pick_image: "Choose Icon Image"
 
 inline:
+  toggle_preview: "Press F1 to toggle preview"
   language: "Language mode"
   auto: "Detect from file name"
   branches: "Search branches"

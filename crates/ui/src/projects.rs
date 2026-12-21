@@ -707,6 +707,38 @@ mod tests {
     }
 
     #[component]
+    fn ReferenceWindow() -> impl IntoElement {
+        new_window(Vec::new());
+        let done = signal(false);
+        effect(move || {
+            if global::<Mounted>().with(|m| m.0.len()) == 2 && !done.get_untracked() {
+                done.set(true);
+                untracked(|| {
+                    visit(|id, _| {
+                        if id.0 == 0 {
+                            store::seed_plugin_editor();
+                            store::source::reference::open();
+                        }
+                    })
+                });
+            }
+        });
+        desktop()
+    }
+
+    #[test]
+    fn closing_the_project_disposes_its_open_api_reference_window() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<ReferenceWindow>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:source.api")?;
+        app.press_window_close("main")?;
+        app.wait_for_gone("id:source.api", Duration::from_secs(2))?;
+        assert_eq!(app.window_ids()?, ["workspace-1"]);
+        Ok(())
+    }
+
+    #[component]
     fn TwoWindows() -> impl IntoElement {
         new_window(Vec::new());
         let done = signal(false);

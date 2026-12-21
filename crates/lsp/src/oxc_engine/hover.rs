@@ -20,13 +20,44 @@ pub fn hover_arkts(
     open_docs: &[(PathBuf, String)],
     resources: &[ResourceEntry],
 ) -> Option<HoverInfo> {
+    let snapshot = super::index::Snapshot::buffers(open_docs, Some((current_path, content)));
+    hover_indexed(current_path, content, pos, open_docs, resources, &snapshot)
+}
+
+pub(crate) fn hover_indexed(
+    current_path: &Path,
+    content: &str,
+    pos: TextPosition,
+    open_docs: &[(PathBuf, String)],
+    resources: &[ResourceEntry],
+    index: &super::index::Snapshot,
+) -> Option<HoverInfo> {
     if let Some(info) = hover_resource(content, pos, resources) {
         return Some(info);
     }
     if let Some(spec) = extract_import_specifier_at(content, pos) {
-        return Some(describe_import_specifier(current_path, &spec, open_docs));
+        let mut info = describe_import_specifier(current_path, &spec, open_docs);
+        if let Some(file) = index.resolve(current_path, &spec) {
+            let resolved = file.display().to_string();
+            if !info.contents.contains(&resolved) {
+                info.contents.push_str(&format!("\n{resolved}"));
+            }
+        }
+        return Some(info);
     }
 
+    if let Some(owner) = index.at(current_path, content, pos)
+        && let Some(decl) = index.declaration(&owner)
+    {
+        let contents = if owner.file == current_path {
+            decl.signature.clone()
+        } else {
+            format!("{}\n{}", decl.signature, owner.file.display())
+        };
+        let range = super::index::owners::word_at(content, pos)
+            .map(|(word, start)| crate::text::range_of(content, &(start..start + word.len())));
+        return Some(HoverInfo { contents, range });
+    }
     let word = extract_word_at(content, pos)?;
     for (label, doc) in ARKTS_DECORATORS {
         if label.trim_start_matches('@') == word || *label == word {

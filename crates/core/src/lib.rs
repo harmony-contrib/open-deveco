@@ -141,14 +141,15 @@ pub use model::{
     ResourceDelete, ResourceEdit, ResourceEntry, ResourceTable, ResourceTableCell,
     ResourceTableRow, ResourceThumbnail, RunConfiguration, RunConfigurationKind, RunConfigurations,
     Sanitizer, SaveActions, ScaffoldResult, SdkComponentKind, SdkDownloadProgress,
-    SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SignatureHelp,
-    SignatureInfo, SignatureVerification, SigningConfig, SigningSettings, SourceBreakpoint,
-    StepTarget, SysCapDiagnostic, TestCase, TestEvent, TestId, TestKind, TestReportFormat,
-    TestResult, TestRunReport, TestRunRequest, TestStatus, TestSuite, TextEdit, TextPosition,
-    TextRange, ToolchainSettings, UiInspectorNode, UiInspectorSnapshot, UiRect, UnusedResource,
-    VariableDisplayOptions, WatchAccess, WorkspaceEdit, WorkspaceEditSnapshot,
-    WorkspaceFilePreview, WorkspaceReplacePreview, WorkspaceReplaceReport, WorkspaceReplaceRequest,
-    WorkspaceSearchMatch, WorkspaceSearchOptions, WorkspaceSymbol, hit_test_ui_nodes,
+    SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SemanticToken,
+    SignatureHelp, SignatureInfo, SignatureVerification, SigningConfig, SigningSettings,
+    SourceBreakpoint, StepTarget, SysCapDiagnostic, TestCase, TestEvent, TestId, TestKind,
+    TestReportFormat, TestResult, TestRunReport, TestRunRequest, TestStatus, TestSuite, TextEdit,
+    TextPosition, TextRange, ToolchainSettings, UiInspectorNode, UiInspectorSnapshot, UiRect,
+    UnusedResource, VariableDisplayOptions, WatchAccess, WatchedFileChange, WatchedFileKind,
+    WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceFilePreview, WorkspaceReplacePreview,
+    WorkspaceReplaceReport, WorkspaceReplaceRequest, WorkspaceSearchMatch, WorkspaceSearchOptions,
+    WorkspaceSymbol, hit_test_ui_nodes,
 };
 #[cfg(feature = "ide")]
 pub use model::{InspectorEvent, InspectorOptions, InspectorSource, StateBindingEntry};

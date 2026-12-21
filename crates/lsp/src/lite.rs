@@ -289,6 +289,8 @@ impl LspManager {
         candidates
             .into_iter()
             .map(|label| CompletionItem {
+                additional_text_edits: Vec::new(),
+                resolve_id: None,
                 label,
                 kind,
                 range,

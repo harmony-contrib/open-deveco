@@ -100,6 +100,14 @@ impl LspService for LspManager {
     fn api_reference(&self, query: &str) -> CoreResult<Vec<ApiEntry>> {
         self.sdk_reference(query)
     }
+    fn api_reference_for(
+        &self,
+        query: &str,
+        sdk: Option<&Path>,
+        api: Option<u32>,
+    ) -> CoreResult<Option<Vec<ApiEntry>>> {
+        self.sdk_reference_for(query, sdk, api)
+    }
     fn export_docs(
         &self,
         req: &DocExport,
@@ -120,6 +128,10 @@ impl LspService for LspManager {
     }
 
     fn configure_workspace(&self, workspace_root: &Path, toolchain: &ToolchainSettings) {
+        // The SDK manager may replace components at the same location. Do
+        // not wait for an in-flight index build on the UI thread.
+        self.api_index_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
         self.configure_backends(Some(workspace_root), toolchain);
     }
 
@@ -147,7 +159,62 @@ impl LspService for LspManager {
 
     fn close_document(&self, path: &Path) -> CoreResult<()> {
         self.remove_document(path);
+        self.invalidate_offline_index();
         Ok(())
+    }
+
+    fn did_save(&self, path: &Path, content: &str) -> CoreResult<()> {
+        self.invalidate_offline_index();
+        self.notify_saved(path, content)
+    }
+
+    fn did_change_watched_files(
+        &self,
+        changes: &[open_deveco_core::WatchedFileChange],
+    ) -> CoreResult<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.invalidate_offline_index();
+        self.notify_changed(changes)
+    }
+
+    fn resolve_completion(
+        &self,
+        path: &Path,
+        content: &str,
+        item: &CompletionItem,
+    ) -> CoreResult<CompletionItem> {
+        self.resolve_in_session(path, content, item)
+    }
+
+    fn semantic_tokens(
+        &self,
+        path: &Path,
+        content: &str,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<Vec<open_deveco_core::SemanticToken>> {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(Vec::new());
+        }
+        let Some(revision) = self.document_revision(path, content) else {
+            return Ok(Vec::new());
+        };
+        let native = |client: &crate::jsonrpc::LspClient| {
+            let tokens = client.semantic_tokens(path, content, cancel)?;
+            Ok((!tokens.is_empty()).then_some(tokens))
+        };
+        let result = self
+            .dispatch(path, content)
+            .first(Method::SemanticTokens, native, |doc| {
+                doc.sidecar("semanticTokens", native)
+            })?;
+        if self.document_revision(path, content) != Some(revision)
+            || cancel.load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(Vec::new());
+        }
+        Ok(result.unwrap_or_default())
     }
 
     fn format_document(&self, path: &Path, content: &str) -> CoreResult<String> {
@@ -527,8 +594,9 @@ impl LspService for LspManager {
                 _ if route.script() => {
                     let docs = self.open_docs_snapshot();
                     let sdk_ets_dirs = self.sdk_ets_dirs();
+                    let index = self.offline(&docs, Some((path, content)));
                     let sidecar = sidecar_items.borrow();
-                    if let Some(items) = oxc_engine::refine_import_completions(
+                    if let Some(mut items) = oxc_engine::refine_import_completions(
                         path,
                         content,
                         pos,
@@ -536,18 +604,21 @@ impl LspService for LspManager {
                         Some(&sidecar),
                         &sdk_ets_dirs,
                     ) {
+                        index.augment(path, content, pos, &mut items);
                         import_refined = Some(items);
                         vec![]
                     } else if !sidecar.is_empty() {
                         sidecar.clone()
                     } else {
-                        oxc_engine::complete_arkts(
+                        let mut items = oxc_engine::complete_arkts(
                             path,
                             content,
                             pos,
                             &docs,
                             &self.resources_snapshot(),
-                        )
+                        );
+                        index.augment(path, content, pos, &mut items);
+                        items
                     }
                 }
                 _ => vec![],
@@ -578,12 +649,15 @@ impl LspService for LspManager {
             ));
         }
         if result.is_none() && route.script() {
-            return Ok(oxc_engine::hover_arkts(
+            let docs = self.open_docs_snapshot();
+            let index = self.offline(&docs, Some((path, content)));
+            return Ok(oxc_engine::hover_indexed(
                 path,
                 content,
                 pos,
-                &self.open_docs_snapshot(),
+                &docs,
                 &self.resources_snapshot(),
+                &index,
             ));
         }
         Ok(result)
@@ -615,12 +689,15 @@ impl LspService for LspManager {
             return Ok(self.lite_definition(path, route.kind, content, pos));
         }
         if result.is_none() && route.script() {
-            return Ok(oxc_engine::goto_definition_local(
+            let docs = self.open_docs_snapshot();
+            let index = self.offline(&docs, Some((path, content)));
+            return Ok(oxc_engine::goto_indexed(
                 path,
                 content,
                 pos,
-                &self.open_docs_snapshot(),
+                &docs,
                 &self.resources_snapshot(),
+                &index,
             ));
         }
         Ok(result)
@@ -662,29 +739,15 @@ impl LspService for LspManager {
             |native| {
                 if !native && route.script() {
                     let docs = self.open_docs_snapshot();
-                    let summaries = self
-                        .workspace_root_snapshot()
-                        .filter(|r| path.starts_with(r))
-                        .map(|root| {
-                            let mut idx = self
-                                .workspace_index
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner());
-                            idx.refresh(&root);
-                            idx.snapshot_summaries(&docs)
-                        });
-                    if let Some(summaries) = summaries {
-                        oxc_engine::references_in_workspace(
-                            path,
-                            content,
-                            pos,
-                            include_declaration,
-                            &docs,
-                            &summaries,
-                        )
-                    } else {
-                        oxc_engine::references_local(path, content, pos, include_declaration, &docs)
-                    }
+                    let index = self.offline(&docs, Some((path, content)));
+                    oxc_engine::references_in_workspace(
+                        path,
+                        content,
+                        pos,
+                        include_declaration,
+                        &docs,
+                        &index,
+                    )
                 } else {
                     vec![]
                 }
@@ -725,22 +788,8 @@ impl LspService for LspManager {
         )?;
         if result.is_none() && route.script() {
             let docs = self.open_docs_snapshot();
-            let summaries = self
-                .workspace_root_snapshot()
-                .filter(|r| path.starts_with(r))
-                .map(|root| {
-                    let mut idx = self
-                        .workspace_index
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    idx.refresh(&root);
-                    idx.snapshot_summaries(&docs)
-                });
-            return if let Some(summaries) = summaries {
-                oxc_engine::rename_in_workspace(path, content, pos, new_name, &docs, &summaries)
-            } else {
-                oxc_engine::rename_local(path, content, pos, new_name, &docs)
-            };
+            let index = self.offline(&docs, Some((path, content)));
+            return oxc_engine::rename_in_workspace(path, content, pos, new_name, &docs, &index);
         }
         Ok(result)
     }
@@ -751,12 +800,12 @@ impl LspService for LspManager {
         content: &str,
         position: TextPosition,
     ) -> CoreResult<Option<open_deveco_core::TextEdit>> {
-        let Some(root) = self
+        if self
             .workspace_root_snapshot()
-            .filter(|r| !r.as_os_str().is_empty() && path.starts_with(r))
-        else {
+            .is_none_or(|r| r.as_os_str().is_empty() || !path.starts_with(r))
+        {
             return Ok(None);
-        };
+        }
         let Some(language) = LanguageId::builtin(path) else {
             return Ok(None);
         };
@@ -764,15 +813,8 @@ impl LspService for LspManager {
             return Ok(None);
         };
         let docs = self.open_docs_snapshot();
-        let target = {
-            let mut index = self
-                .workspace_index
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            index.refresh(&root);
-            index.unique_export(&root, path, &name, &docs)
-        };
-        Ok(target.and_then(|target| oxc_engine::local_import(path, &target, &name, content)))
+        let index = self.offline(&docs, Some((path, content)));
+        Ok(index.automatic(path, content, &name))
     }
 
     fn code_actions(
@@ -802,13 +844,10 @@ impl LspService for LspManager {
                     )
                 } else {
                     let mut actions = if let Some(policy) = policy.as_deref() {
+                        let docs = self.open_docs_snapshot();
+                        let index = self.offline(&docs, Some((path, content)));
                         oxc_engine::configured_actions(
-                            path,
-                            route.kind,
-                            content,
-                            range,
-                            &self.open_docs_snapshot(),
-                            policy,
+                            path, route.kind, content, range, &index, policy,
                         )
                     } else {
                         vec![]
@@ -891,6 +930,7 @@ impl LspService for LspManager {
 
     fn set_workspace_files(&self, root: &Path, paths: Vec<std::path::PathBuf>) {
         self.replace_workspace_files(root, paths);
+        self.invalidate_offline_index();
     }
 
     fn index_workspace(&self) -> CoreResult<usize> {
@@ -1006,9 +1046,13 @@ impl LspService for LspManager {
                 .filter(|item| !claimed.contains(&item.file)),
         );
         if fallback {
+            let docs = self.open_docs_snapshot();
+            let index = self.offline(&docs, None);
             symbols.extend(
-                oxc_engine::workspace_symbols_local(query, &self.open_docs_snapshot())
+                index
+                    .symbols(query)
                     .into_iter()
+                    .chain(oxc_engine::workspace_symbols_local(query, &docs))
                     .filter(|item| !claimed.contains(&item.file)),
             );
         }

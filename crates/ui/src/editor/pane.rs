@@ -1,5 +1,6 @@
 //! 多标签主/分屏代码编辑器及 LSP 诊断、补全、Hover 与断点装饰适配。
 
+mod completion;
 mod expression;
 
 use std::time::Duration;
@@ -757,7 +758,7 @@ fn code_editor_pane(
             }
         }
     });
-    let comp_ref = editor_ref;
+    let completions = stored(completion::Menu::default());
     let def_ref = editor_ref;
     let cond_popover = signal(None::<ConditionDraft>);
 
@@ -949,6 +950,7 @@ fn code_editor_pane(
                             decorations.extend(hypium.get());
                             decorations.extend(to_editor_decorations(breakpoints, paused_line));
                             decorations.extend(syntax.get());
+                            decorations.extend(store::semantic_decorations(split));
                             decorations.extend(todo.get());
                             if active() {
                                 decorations.extend(plugins::annotations::decorations());
@@ -1050,6 +1052,7 @@ fn code_editor_pane(
                                 target.changed(None);
                                 store::update_file_content(index, store::vision::edit(split, next));
                                 if grew && focused.get_untracked() {
+                                    completion::refresh(completions, target);
                                     store::request_auto_import(target, focused);
                                 }
                             }
@@ -1088,44 +1091,13 @@ fn code_editor_pane(
                             });
                         })
                         .on_completion_request(move |req: &EditorCompletionRequest| {
-                            let id = req.id;
-                            store::request_completions_async(
-                                req.position.line,
-                                req.position.column,
-                                move |results| {
-                                    let items = results
-                                        .into_iter()
-                                        .map(|item| {
-                                            let mut ed_item = EditorCompletionItem::new(item.label);
-                                            ed_item.kind =
-                                                Some(to_editor_completion_kind(item.kind));
-                                            ed_item.detail = item.detail.map(Into::into);
-                                            ed_item.documentation =
-                                                item.documentation.map(Into::into);
-                                            ed_item.insert_text = item.insert_text.map(Into::into);
-                                            ed_item.filter_text = item.filter_text.map(Into::into);
-                                            ed_item.sort_text = item.sort_text.map(Into::into);
-                                            ed_item.range = item.range.map(|range| {
-                                                EditorRange::new(
-                                                    EditorPosition::new(
-                                                        range.start.line,
-                                                        range.start.column,
-                                                    ),
-                                                    EditorPosition::new(
-                                                        range.end.line,
-                                                        range.end.column,
-                                                    ),
-                                                )
-                                            });
-                                            ed_item
-                                        })
-                                        .collect();
-                                    if let Some(api) = comp_ref.api::<EditorApi>() {
-                                        api.present_completions(id, items, Some(false));
-                                    }
-                                },
-                            );
+                            completion::request(completions, target, req)
                         })
+                        .on_completion_accept(
+                            move |event: &nsh_base::editor::EditorCompletionAcceptEvent| {
+                                completion::accept(completions, target, event)
+                            },
+                        )
                         .on_definition_request(move |req: &EditorDefinitionRequest| {
                             let hover = req.trigger == EditorDefinitionTrigger::Hover;
                             let (id, range) = (req.id, req.range);

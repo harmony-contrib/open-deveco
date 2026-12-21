@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -63,8 +63,12 @@ pub fn read_lsp_frame(reader: &mut impl BufRead) -> CoreResult<Option<Value>> {
     Ok(Some(val))
 }
 
+mod actions;
+mod completion;
 mod discovery;
+mod events;
 mod protocol;
+mod semantic;
 mod sync;
 mod vision;
 mod writer;
@@ -73,7 +77,10 @@ type Pending = Arc<Mutex<HashMap<i64, mpsc::Sender<Value>>>>;
 
 struct Diagnostics {
     version: i64,
-    published: Option<Vec<Diagnostic>>,
+    // Some servers reuse a version after close/reopen.
+    stamp: u64,
+    // CodeAction requires the server's own codes, tags and opaque data.
+    published: Option<Arc<Vec<Value>>>,
 }
 
 pub use discovery::{find_arkts_sidecar_binary, find_clangd_binary};
@@ -89,6 +96,11 @@ pub struct LspClient {
     incremental: bool,
     pull_diagnostics: bool,
     vision: vision::Features,
+    resolve_completion_supported: bool,
+    completions: Mutex<completion::Cache>,
+    semantic: Option<semantic::Legend>,
+    save: Option<bool>,
+    watchers: Arc<Mutex<events::Watchers>>,
     supports_formatting: bool,
     supports_document_symbols: bool,
     pub(crate) supports_workspace_symbols: bool,
@@ -169,8 +181,10 @@ impl LspClient {
         let writer = writer::Writer::new(stdin, pending.clone());
         let diagnostics = Arc::new(Mutex::new(HashMap::<PathBuf, Diagnostics>::new()));
 
+        let watchers = Arc::new(Mutex::new(events::Watchers::new(workspace_root)));
         let diagnostic_publication = Arc::new(Condvar::new());
         if let Some(out) = stdout {
+            let watches = watchers.clone();
             let publication = diagnostic_publication.clone();
             let pending_map = Arc::clone(&pending);
             let diag_map = Arc::clone(&diagnostics);
@@ -180,9 +194,9 @@ impl LspClient {
             let folders = folders.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(out);
-                while let Ok(Some(msg)) = read_lsp_frame(&mut reader) {
+                while let Ok(Some(mut msg)) = read_lsp_frame(&mut reader) {
                     if msg.get("id").is_some() && msg.get("method").is_some() {
-                        let reply = protocol::server_reply(&msg, &options, &folders);
+                        let reply = protocol::server_reply(&msg, &options, &folders, &watches);
                         if let Err(error) = output.send(reply) {
                             log::warn!("LSP server reply failed: {error}");
                             break;
@@ -198,17 +212,24 @@ impl LspClient {
                     } else if msg.get("method").and_then(Value::as_str)
                         == Some("textDocument/publishDiagnostics")
                     {
-                        let params = &msg["params"];
-                        if let Some((path, diags)) = parse_publish_diagnostics(params)
+                        let Some(params) = msg.get_mut("params") else {
+                            continue;
+                        };
+                        let Some(Value::Array(diags)) =
+                            params.get_mut("diagnostics").map(Value::take)
+                        else {
+                            continue;
+                        };
+                        if let Some(uri) = params["uri"].as_str()
                             && let Some(snapshot) = diag_map
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .get_mut(&path)
+                                .get_mut(&uri_to_path(uri))
                             && params["version"]
                                 .as_i64()
                                 .is_none_or(|v| v == snapshot.version)
                         {
-                            snapshot.published = Some(diags);
+                            snapshot.published = Some(Arc::new(diags));
                             publication.notify_all();
                         }
                     }
@@ -230,6 +251,11 @@ impl LspClient {
             incremental: false,
             pull_diagnostics: false,
             vision: vision::Features::default(),
+            semantic: None,
+            resolve_completion_supported: false,
+            completions: Mutex::default(),
+            save: None,
+            watchers,
             supports_formatting: false,
             supports_document_symbols: false,
             supports_workspace_symbols: false,
@@ -251,8 +277,10 @@ impl LspClient {
                 "general": { "positionEncodings": ["utf-16"] },
                 "textDocument": {
                     "diagnostic": {},
-                    "publishDiagnostics": { "versionSupport": true },
-                    "completion": { "completionItem": { "snippetSupport": true } },
+                    "publishDiagnostics": { "versionSupport": true, "dataSupport":true,"tagSupport":{"valueSet":[1,2]} },
+                    "synchronization":{"didSave":true},
+                    "completion": completion::capabilities(),
+                    "semanticTokens":semantic::capabilities(),
                     "hover": { "contentFormat": ["plaintext", "markdown"] },
                     "definition": { "linkSupport": false },
                     "implementation": { "linkSupport": true },
@@ -267,6 +295,8 @@ impl LspClient {
                     "codeAction": {
                         "resolveSupport": { "properties": ["edit"] },
                         "dataSupport": true,
+                        "isPreferredSupport":true,
+                        "disabledSupport":true,
                         "codeActionLiteralSupport": {
                             "codeActionKind": { "valueSet": ["quickfix", "refactor", "source", "source.organizeImports"] }
                         }
@@ -280,7 +310,9 @@ impl LspClient {
                     "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                     "foldingRange": {}
                 },
-                "workspace": { "configuration": configuration, "workspaceFolders": true, "symbol": {} }
+                "workspace": { "configuration": configuration, "workspaceFolders": true, "symbol": {},
+                    "didChangeWatchedFiles":{"dynamicRegistration":true,"relativePatternSupport":true}
+                }
             }
         });
         // The native ArkTS server loads SDK declarations and system resources
@@ -306,6 +338,10 @@ impl LspClient {
         client.supports_document_symbols = symbols == true || symbols.is_object();
         let symbols = &capabilities["workspaceSymbolProvider"];
         client.vision = vision::Features::new(capabilities);
+        client.resolve_completion_supported =
+            capabilities["completionProvider"]["resolveProvider"] == true;
+        client.semantic = semantic::Legend::parse(&capabilities["semanticTokensProvider"]);
+        client.save = events::save_support(sync);
         client.supports_workspace_symbols = symbols == true || symbols.is_object();
         client.notify("initialized", json!({}))?;
         log::info!("Initialized LSP sidecar '{}'", client.name);
@@ -533,78 +569,57 @@ impl LspClient {
         )
     }
 
-    /// An empty successful report is authoritative. Absence means the server
-    /// could not provide a report and the local engine may supply diagnostics.
-    pub(super) fn document_diagnostics(&self, path: &Path) -> Option<Vec<Diagnostic>> {
-        if self.pull_diagnostics {
-            match self.request(
-                "textDocument/diagnostic",
-                json!({"textDocument":{"uri": path_to_uri(path)}}),
-                Duration::from_secs(3),
-            ) {
-                Ok(report) => {
-                    if let Some(items) = report["items"].as_array() {
-                        return Some(parse_diagnostics(path, items));
-                    }
-                }
-                Err(err) => log::debug!("LSP diagnostics failed: {err}"),
-            }
-        }
-        // Push-only servers (clangd and oxk lint) publish asynchronously.
-        // Wait only on the analysis worker, with a short bounded deadline.
-        self.wait_for_diagnostics(path)
+    fn stamp(&self, path: &Path) -> Option<u64> {
+        self.published_diagnostics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&protocol::absolute(path))
+            .map(|slot| slot.stamp)
     }
 
-    fn track_document(&self, path: &Path, version: i64) {
-        self.published_diagnostics
+    fn require_stamp(&self, path: &Path, stamp: Option<u64>) -> CoreResult<()> {
+        if self.stamp(path) != stamp {
+            return Err(CoreError::InvalidInput(
+                "LSP document changed during request".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn track_document(&self, path: &Path, version: i64) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let previous = self
+            .published_diagnostics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(
                 protocol::absolute(path),
                 Diagnostics {
                     version,
+                    stamp: NEXT.fetch_add(1, Ordering::Relaxed),
                     published: None,
                 },
             );
+        self.expire(previous);
     }
 
-    pub fn diagnostics_for(&self, path: &Path) -> Vec<Diagnostic> {
-        let canon = protocol::absolute(path);
-        self.published_diagnostics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&canon)
-            .and_then(|slot| slot.published.clone())
-            .unwrap_or_default()
+    fn expire(&self, previous: Option<Diagnostics>) {
+        if let Some(old) = previous {
+            self.completions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .expire(old.stamp);
+            self.diagnostic_publication.notify_all();
+        }
     }
 
     pub(super) fn clear_diagnostics(&self, path: &Path) {
-        let canonical = protocol::absolute(path);
-        self.published_diagnostics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&canonical);
-    }
-
-    /// Servers may publish after didOpen/didChange. Bound the wait on
-    /// the worker thread so a silent server cannot stall the editor.
-    fn wait_for_diagnostics(&self, path: &Path) -> Option<Vec<Diagnostic>> {
-        let canonical = protocol::absolute(path);
-        let diagnostics = self
+        let previous = self
             .published_diagnostics
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let (diagnostics, _) = self
-            .diagnostic_publication
-            .wait_timeout_while(diagnostics, Duration::from_millis(250), |entries| {
-                entries
-                    .get(&canonical)
-                    .is_some_and(|slot| slot.published.is_none())
-            })
-            .unwrap_or_else(|e| e.into_inner());
-        diagnostics
-            .get(&canonical)
-            .and_then(|slot| slot.published.clone())
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&protocol::absolute(path));
+        self.expire(previous);
     }
 
     pub(super) fn format(
@@ -637,18 +652,6 @@ impl LspClient {
             })
             .ok_or_else(|| CoreError::InvalidInput("invalid formatting edits".into()))?;
         TextEdit::apply_all(text, &edits).map(Some)
-    }
-
-    pub fn complete(&self, path: &Path, pos: TextPosition) -> CoreResult<Vec<CompletionItem>> {
-        let res = self.request(
-            "textDocument/completion",
-            json!({
-                "textDocument": { "uri": path_to_uri(path) },
-                "position": { "line": pos.line, "character": pos.column }
-            }),
-            Duration::from_millis(800),
-        )?;
-        Ok(parse_completion_response(&res))
     }
 
     pub fn hover(&self, path: &Path, pos: TextPosition) -> CoreResult<Option<HoverInfo>> {
@@ -713,19 +716,6 @@ impl LspClient {
             Duration::from_millis(1200),
         )?;
         Ok(parse_workspace_edit(&res))
-    }
-
-    pub fn code_actions(&self, path: &Path, range: TextRange) -> CoreResult<Vec<CodeAction>> {
-        let res = self.request(
-            "textDocument/codeAction",
-            json!({
-                "textDocument": { "uri": path_to_uri(path) },
-                "range": range_to_json(range),
-                "context": { "diagnostics": [] }
-            }),
-            Duration::from_millis(1200),
-        )?;
-        Ok(parse_code_actions_response(&res))
     }
 
     pub fn signature_help(
@@ -860,91 +850,7 @@ fn parse_diagnostics(path: &Path, arr: &[Value]) -> Vec<Diagnostic> {
 }
 
 pub(super) fn parse_completion_response(res: &Value) -> Vec<CompletionItem> {
-    let items_arr = res
-        .get("items")
-        .and_then(Value::as_array)
-        .or_else(|| res.as_array());
-    let Some(arr) = items_arr else {
-        return Vec::new();
-    };
-    arr.iter()
-        .filter_map(|item| {
-            let label = item.get("label")?.as_str()?.to_owned();
-            let kind = match item.get("kind").and_then(Value::as_u64).unwrap_or(1) {
-                2 => CompletionKind::Method,
-                3 => CompletionKind::Function,
-                5 | 10 => CompletionKind::Property,
-                6 => CompletionKind::Variable,
-                7 => CompletionKind::Class,
-                8 => CompletionKind::Interface,
-                14 => CompletionKind::Keyword,
-                15 => CompletionKind::Snippet,
-                22 => CompletionKind::Struct,
-                _ => CompletionKind::Text,
-            };
-            let detail = item
-                .get("detail")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-                .or_else(|| {
-                    item.pointer("/labelDetails/description")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned)
-                });
-            let mut range = None;
-            let mut text_edit_new_text = None;
-            if let Some(edit) = item.get("textEdit") {
-                let range_val = edit
-                    .get("range")
-                    .or_else(|| edit.get("replace"))
-                    .or_else(|| edit.get("insert"));
-                if let Some(val) = range_val {
-                    range = parse_range_value(val);
-                }
-                text_edit_new_text = edit
-                    .get("newText")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-            }
-            let insert_text = text_edit_new_text
-                .or_else(|| {
-                    item.get("textEditText")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned)
-                })
-                .or_else(|| {
-                    item.get("insertText")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned)
-                });
-            let filter_text = item
-                .get("filterText")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            let sort_text = item
-                .get("sortText")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            let documentation = item.get("documentation").and_then(|d| match d {
-                Value::String(s) => Some(s.clone()),
-                Value::Object(obj) => obj
-                    .get("value")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned),
-                _ => None,
-            });
-            Some(CompletionItem {
-                label,
-                kind,
-                detail,
-                documentation,
-                insert_text,
-                range,
-                filter_text,
-                sort_text,
-            })
-        })
-        .collect()
+    completion::parse(res)
 }
 
 pub(super) fn parse_hover_response(res: &Value) -> Option<HoverInfo> {
@@ -1102,7 +1008,10 @@ pub(super) fn parse_code_actions_response(res: &Value) -> Vec<CodeAction> {
                 .get("kind")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
-            let edit = item.get("edit").and_then(parse_workspace_edit);
+            let edit = item
+                .get("edit")
+                .and_then(parse_workspace_edit)
+                .filter(|e| !e.is_empty())?;
             let is_preferred = item
                 .get("isPreferred")
                 .and_then(Value::as_bool)
@@ -1110,7 +1019,7 @@ pub(super) fn parse_code_actions_response(res: &Value) -> Vec<CodeAction> {
             Some(CodeAction {
                 title,
                 kind,
-                edit,
+                edit: Some(edit),
                 is_preferred,
             })
         })
