@@ -12,6 +12,13 @@ pub enum BuildBackend {
     Hvigor,
 }
 
+/// Management commands are separate from user-provided task names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HvigorDaemon {
+    Status,
+    Stop,
+}
+
 /// No module denotes a project task. Target names are relative to the module.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HvigorTask {

@@ -1,10 +1,13 @@
-//! Arkdown's initial symbol table and subsequent ArkTS quick-fix build.
+//! Module-scoped symbols and confirmed hot-reload watermarks for Arkdown and Hvigor.
+mod sources;
+mod tasks;
 use crate::{
     BuildRunner,
     runner::{push_stream_line, toolchain_env_and_paths},
 };
 use open_deveco_core::{
-    BuildReport, BuildRequest, BuildService, BuildTarget, CoreError, CoreResult, SigningProvider,
+    BuildBackend, BuildReport, BuildRequest, BuildService, BuildTarget, CoreError, CoreResult,
+    HotReloadPatch, SigningProvider,
 };
 use serde_json::{Value, json};
 use std::{
@@ -19,8 +22,12 @@ fn failure(e: impl ToString) -> CoreError {
     CoreError::ProcessFailed(e.to_string())
 }
 
-struct Layout {
-    config: PathBuf,
+pub(super) struct Layout {
+    workspace: PathBuf,
+    module: PathBuf,
+    target: String,
+    state: PathBuf,
+    pub(super) config: PathBuf,
     symbols: PathBuf,
     changes: PathBuf,
     output: PathBuf,
@@ -28,7 +35,7 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(req: &BuildRequest) -> CoreResult<Self> {
+    pub(super) fn new(req: &BuildRequest) -> CoreResult<Self> {
         let root = req.workspace_root.canonicalize().map_err(failure)?;
         let product = &req.product_name;
         let module = &req.module_name;
@@ -59,7 +66,8 @@ impl Layout {
         let symbols = intermediates.join("loader_out").join(&target).join("ets");
         let patch = intermediates.join("patch").join(&target);
         let config = build.join("config");
-        for path in [&patch, &config, &symbols] {
+        let state = base.join("open-deveco").join(&target);
+        for path in [&patch.join("ets"), &config, &symbols, &state] {
             for p in path.ancestors().take_while(|p| *p != root) {
                 if p.is_symlink() {
                     return Err(failure(format!("Linked build directory: {}", p.display())));
@@ -68,6 +76,10 @@ impl Layout {
             fs::create_dir_all(path).map_err(failure)?;
         }
         Ok(Self {
+            workspace: root,
+            module: dir.clone(),
+            state,
+            target,
             config: config.join("buildConfig.json"),
             changes: patch.join("changedFileList.json"),
             symbols,
@@ -76,9 +88,36 @@ impl Layout {
         })
     }
 
+    pub(super) fn patch_config(&self, mode: &str) -> Value {
+        json!({"mode":mode,"enableMap":"true","oldMapFilePath":self.symbols,
+            "changedFileList":self.changes,"patchAbcPath":self.changes.with_file_name("ets")})
+    }
+
+    fn read(&self, file: &str) -> CoreResult<Option<Value>> {
+        let path = self.state.join(file);
+        if path.is_symlink() {
+            return Err(failure("Linked reload metadata"));
+        }
+        match fs::read(path) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).map_err(failure)?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(failure(e)),
+        }
+    }
+
+    fn save(&self, file: &str, document: &Value) -> CoreResult<()> {
+        replace(
+            &self.state.join(file),
+            &serde_json::to_vec(document).map_err(failure)?,
+        )
+    }
+
     // The config is also used by DevEco. Restore its original bytes on both
     // success and failure, and never overwrite a concurrent external edit.
-    fn configured<T>(&self, reload: bool, run: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
+    fn configured<T>(&self, mode: &str, run: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
+        if self.config.is_symlink() {
+            return Err(failure("Linked reload configuration"));
+        }
         let original = match fs::read(&self.config) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -91,9 +130,7 @@ impl Layout {
         if !config.is_object() {
             return Err(failure("Invalid buildConfig.json"));
         }
-        let mode = if reload { "coldReload" } else { "hotReload" };
-        config["patchConfig"] = json!({"mode":mode,"enableMap":"true","oldMapFilePath":self.symbols,
-            "changedFileList":self.changes,"patchAbcPath":self.changes.with_file_name("ets")});
+        config["patchConfig"] = self.patch_config(mode);
         let data = serde_json::to_vec(&config).map_err(failure)?;
         replace(&self.config, &data)?;
         let result = run();
@@ -119,107 +156,86 @@ fn replace(path: &Path, data: &[u8]) -> CoreResult<()> {
     Ok(())
 }
 
-fn action(
-    runner: &BuildRunner,
-    req: &BuildRequest,
-    layout: &Layout,
-    reload: bool,
-) -> CoreResult<BuildReport> {
-    let program =
-        BuildRunner::resolve_arkdown(&req.toolchain, &toolchain_env_and_paths(&req.toolchain).1)?;
-    let mut patch = req.clone();
-    if req.toolchain.build_backend == open_deveco_core::BuildBackend::Hvigor {
-        // Only the compatibility build understands Hvigor-specific options.
-        patch.extra_args.clear();
-    }
-    let mut args = crate::arkdown::build_args(&patch)?;
-    let task = if reload {
-        "package-quickfix"
-    } else {
-        "hot-reload-compile"
-    };
-    args.extend(["--action".into(), task.into()]);
-    layout.configured(reload, || {
-        runner.execute(
-            &req.workspace_root,
-            &req.toolchain,
-            vec![(program, args)],
-            &req.environment,
-        )
-    })
+const BASE: &str = "deployment.json";
+const PENDING: &str = "pending.json";
+
+fn symbol_file(layout: &Layout) -> PathBuf {
+    layout.symbols.join("symbolMap.map")
 }
 
+fn fresh_file(file: &Path, since: SystemTime) -> bool {
+    file.symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() > 0 && m.modified().is_ok_and(|t| t >= since))
+}
+
+/// Keep the regular build cache. An unchanged package can reuse its verified
+/// symbol table, and some toolchains emit one during the regular assembly.
 pub(super) fn baseline(runner: &BuildRunner, req: &BuildRequest) -> CoreResult<BuildReport> {
-    if req.target != Some(BuildTarget::Hap) || req.build_mode != open_deveco_core::BuildMode::Debug
-    {
+    if !crate::hot_reload::supported(req) {
         return runner.run_build(req);
     }
-    // A cached package can predate this launch. The HAP timestamp and symbol
-    // table must both describe the current source before we can produce a delta.
-    let mut fresh = req.clone();
-    fresh.toolchain.disable_build_cache = true;
-    let mut report = runner.run_build(&fresh)?;
+    runner.cancel_flag.store(false, Ordering::SeqCst);
+    let layout = Layout::new(req)?;
+    let before = sources::scan(&layout, req, &runner.cancel_flag)?;
+    let started = SystemTime::now();
+    let mut report = runner.run_build(req)?;
     if !report.success || report.artifact.is_none() {
         return Ok(report);
     }
+    // Clean/rebuild can remove all the working directories.
     let layout = Layout::new(req)?;
-    let started = SystemTime::now();
-    if req.toolchain.build_backend == open_deveco_core::BuildBackend::Hvigor
-        && BuildRunner::resolve_arkdown(&req.toolchain, &toolchain_env_and_paths(&req.toolchain).1)
-            .is_err()
-    {
-        let warning = "[quickfix] Configure Arkdown to compile incremental ArkTS patches.";
-        push_stream_line(&runner.stream_output, warning);
-        report.logs.push(warning.into());
-        return Ok(report);
+    let artifact = report.artifact.as_ref().unwrap().output_path.clone();
+    let package = sources::digest(&artifact, &runner.cancel_flag)?;
+    let backend = format!("{:?}", req.toolchain.build_backend);
+    let file = symbol_file(&layout);
+    let prior = layout.read(BASE)?;
+    let reused = !req.toolchain.disable_build_cache
+        && prior.as_ref().is_some_and(|old| {
+            old["backend"] == backend
+                && old["package"] == package
+                && old["baseline"] == before
+                && sources::digest(&file, &runner.cancel_flag)
+                    .is_ok_and(|hash| old["symbols"] == hash)
+        });
+    let mut tasks = tasks::Tasks::default();
+    let mut ready = fresh_file(&file, started);
+    if reused {
+        tasks = tasks::Tasks::load(&prior.unwrap());
+        ready = true;
+    } else if !ready {
+        tasks = tasks::Tasks::discover(runner, req, &layout)?;
+        let start = SystemTime::now();
+        let symbols = tasks.compile(runner, req, &layout)?;
+        report.append_timings(symbols.task_timings, symbols.elapsed_ms);
+        report.logs.extend(symbols.logs);
+        ready = symbols.success && fresh_file(&file, start);
     }
-    let symbols = action(runner, &fresh, &layout, false)?;
-    report.append_timings(symbols.task_timings, symbols.elapsed_ms);
-    report.logs.extend(symbols.logs);
-    report.reload_ready = symbols.success
-        && layout
-            .symbols
-            .join("symbolMap.map")
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_file() && m.len() > 0 && m.modified().is_ok_and(|t| t >= started));
-    if !report.reload_ready {
-        let warning = "[quickfix] No new ArkTS symbol table. Apply Changes is unavailable.";
+    if ready && sources::scan(&layout, req, &runner.cancel_flag)? == before {
+        let hash = sources::digest(&file, &runner.cancel_flag)?;
+        layout.save(
+            BASE,
+            &json!({
+                "backend":backend, "package":package,"symbols":hash,
+                "baseline":before,"current":before,
+                "hotTask":tasks.hot,"packageTask":tasks.package,
+                "generation":uuid::Uuid::new_v4().to_string()
+            }),
+        )?;
+        report.reload_ready = true;
+    } else {
+        let warning = "[quickfix] Sources changed during launch or no current ArkTS symbol table was produced. Run again to enable Apply Changes.";
         push_stream_line(&runner.stream_output, warning);
         report.logs.push(warning.into());
     }
     Ok(report)
 }
 
-fn changed(root: &Path, dir: &Path, since: SystemTime, files: &mut Vec<String>) -> CoreResult<()> {
-    for entry in fs::read_dir(dir).map_err(failure)? {
-        let entry = entry.map_err(failure)?;
-        let path = entry.path();
-        let kind = entry.file_type().map_err(failure)?;
-        if kind.is_dir() {
-            changed(root, &path, since, files)?
-        } else if kind.is_file()
-            && matches!(
-                path.extension().and_then(|e| e.to_str()),
-                Some("ets" | "ts" | "js")
-            )
-            && entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .map_err(failure)?
-                > since
-        {
-            files.push(
-                path.strip_prefix(root)
-                    .map_err(failure)?
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-            );
-        }
-    }
-    Ok(())
-}
-
-fn validate(path: &Path) -> CoreResult<(u64, Option<Vec<u8>>)> {
+fn validate(
+    path: &Path,
+    module: &str,
+    scripts: bool,
+    resources: bool,
+) -> CoreResult<(u64, Option<Vec<u8>>)> {
     let mut zip = zip::ZipArchive::new(fs::File::open(path).map_err(failure)?).map_err(failure)?;
     use std::io::Read;
     let manifest: Value = serde_json::from_reader(
@@ -231,11 +247,30 @@ fn validate(path: &Path) -> CoreResult<(u64, Option<Vec<u8>>)> {
     let version = manifest["app"]["patchVersionCode"]
         .as_u64()
         .ok_or_else(|| failure("Missing HQF patch version"))?;
-    if !zip
-        .by_name("ets/modules.abc")
-        .is_ok_and(|entry| entry.size() > 0)
+    if manifest["module"]["name"]
+        .as_str()
+        .is_some_and(|name| name != module)
     {
-        return Err(failure("Arkdown produced an HQF without ArkTS bytecode"));
+        return Err(failure("HQF belongs to a different module"));
+    }
+    let missing_abc = scripts
+        && !zip
+            .by_name("ets/modules.abc")
+            .is_ok_and(|entry| entry.size() > 0);
+    let missing_resources = resources
+        && !(0..zip.len()).any(|i| {
+            zip.by_index(i).is_ok_and(|item| {
+                item.is_file()
+                    && item.name().is_ok_and(|name| {
+                        name.starts_with("resources/")
+                            || (name == "resources.index" && item.size() > 0)
+                    })
+            })
+        });
+    if missing_abc || missing_resources {
+        return Err(failure(
+            "HQF contains no applicable payload. Rebuild and deploy the application.",
+        ));
     }
     match zip.by_name("ets/sourceMaps.map") {
         Ok(entry) => {
@@ -259,76 +294,129 @@ pub(super) fn patch(
     runner: &BuildRunner,
     req: &BuildRequest,
     installed: &Path,
-) -> CoreResult<open_deveco_core::HotReloadPatch> {
+) -> CoreResult<HotReloadPatch> {
+    update(runner, req, installed)?.ok_or_else(|| failure("No changes since the last deployment"))
+}
+
+pub(super) fn update(
+    runner: &BuildRunner,
+    req: &BuildRequest,
+    installed: &Path,
+) -> CoreResult<Option<HotReloadPatch>> {
     runner.cancel_flag.store(false, Ordering::SeqCst);
+    if !crate::hot_reload::supported(req) {
+        return Err(failure("Expected a debug HAP or HSP"));
+    }
     let layout = Layout::new(req)?;
     let output = layout.output.canonicalize().map_err(failure)?;
-    let hap = installed.canonicalize().map_err(failure)?;
-    if hap.parent() != Some(output.as_path())
-        || !output.starts_with(req.workspace_root.canonicalize().map_err(failure)?)
-        || hap.extension().is_none_or(|e| e != "hap")
-        || !layout.symbols.join("symbolMap.map").is_file()
+    let base_package = installed.canonicalize().map_err(failure)?;
+    if base_package.parent() != Some(output.as_path())
+        || output != layout.output
+        || base_package
+            .extension()
+            .is_none_or(|e| e != req.target.unwrap_or_default().as_str())
     {
-        return Err(failure("Run the selected HAP with reload support first"));
+        return Err(failure("Run the selected module with reload support first"));
     }
-    let since = fs::metadata(&hap)
-        .and_then(|m| m.modified())
-        .map_err(failure)?;
-    let mut files = Vec::new();
-    changed(&layout.source, &layout.source, since, &mut files)?;
-    if files.is_empty() {
-        return Err(failure("No changed ArkTS files since launch"));
+    let base = layout
+        .read(BASE)?
+        .ok_or_else(|| failure("Run the selected module with reload support first"))?;
+    if base["backend"] != format!("{:?}", req.toolchain.build_backend)
+        || base["package"] != sources::digest(&base_package, &runner.cancel_flag)?
+        || base["symbols"] != sources::digest(&symbol_file(&layout), &runner.cancel_flag)?
+    {
+        return Err(failure(
+            "The installed package or symbol table changed. Deploy again",
+        ));
     }
-    files.sort();
+    let current = sources::scan(&layout, req, &runner.cancel_flag)?;
+    let Some(changes) = sources::compare(&layout, &base["current"], &current)? else {
+        return Ok(None);
+    };
     let config = runner.product_config(&req.workspace_root, &req.product_name)?;
     let certificate = config
         .certpath
         .as_deref()
         .ok_or_else(|| failure("Missing certpath"))?;
-    if runner.verify(&hap)?.certificate.sha256 != runner.certificate(certificate)?.sha256 {
+    let identity = runner.certificate(certificate)?.sha256;
+    if runner.verify(&base_package)?.certificate.sha256 != identity {
         return Err(failure("Product signer changed since launch. Deploy again"));
     }
     replace(
         &layout.changes,
-        json!({"modifiedFiles":files,"removedFiles":[]})
-            .to_string()
-            .as_bytes(),
+        &serde_json::to_vec(&changes.list).map_err(failure)?,
     )?;
-    let started = SystemTime::now();
-    if !action(runner, req, &layout, true)?.success {
-        return Err(failure("Arkdown package-quickfix failed. See Build output"));
+    let tasks = tasks::Tasks::load(&base);
+    let (file, signed) = tasks.package(runner, req, &layout, &changes, &config, &base_package)?;
+    let (version, source_map) =
+        validate(&file, &req.module_name, changes.scripts, changes.resources)?;
+    if current != sources::scan(&layout, req, &runner.cancel_flag)? {
+        return Err(failure(
+            "Sources changed during reload. Apply changes again",
+        ));
     }
-    let mut candidates = Vec::new();
-    for entry in fs::read_dir(output).map_err(failure)? {
-        let entry = entry.map_err(failure)?;
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .ends_with("-unsigned.hqf")
-            && entry.file_type().map_err(failure)?.is_file()
-            && entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .map_err(failure)?
-                >= started
-        {
-            candidates.push(entry.path());
-        }
-    }
-    let [file] = candidates.as_slice() else {
-        return Err(failure("Expected one freshly packaged HQF"));
+    let package = if signed {
+        file
+    } else {
+        runner
+            .sign_artifact(config, &file, BuildTarget::Hap)?
+            .output_path
     };
-    let (version, source_map) = validate(file)?;
-    let package = runner
-        .sign_artifact(config, file, BuildTarget::Hap)?
-        .output_path;
-    // package-quickfix leaves version advancement to the signer. Mirror
-    // assemble-quickfix only after the local product signer has succeeded.
-    advance_version(&req.workspace_root, version)?;
-    Ok(open_deveco_core::HotReloadPatch {
+    if runner.verify(&package)?.certificate.sha256 != identity {
+        return Err(failure("HQF signer differs from the installed package"));
+    }
+    if !signed {
+        advance_version(&layout.workspace, version)?;
+    }
+    layout.save(
+        PENDING,
+        &json!({"generation":base["generation"], "snapshot":current,
+        "digest":sources::digest(&package,&runner.cancel_flag)?}),
+    )?;
+    Ok(Some(HotReloadPatch {
         package,
         source_map,
-    })
+    }))
+}
+
+pub(super) fn applied(req: &BuildRequest, patch: &HotReloadPatch) -> CoreResult<()> {
+    let layout = Layout::new(req)?;
+    let mut base = layout
+        .read(BASE)?
+        .ok_or_else(|| failure("No active deployment"))?;
+    let mut pending = layout
+        .read(PENDING)?
+        .ok_or_else(|| failure("Missing pending update"))?;
+    if pending["generation"] != base["generation"]
+        || patch.package.parent() != Some(layout.output.as_path())
+        || pending["digest"]
+            != sources::digest(&patch.package, &std::sync::atomic::AtomicBool::new(false))?
+    {
+        return Err(failure("The update belongs to a different deployment"));
+    }
+    base["current"] = pending["snapshot"].take();
+    base["generation"] = json!(uuid::Uuid::new_v4().to_string());
+    layout.save(BASE, &base)
+}
+
+fn patch_version(root: &Path) -> CoreResult<u64> {
+    let path = root.join(".hvigor/outputs/patch/patch.json");
+    if path
+        .ancestors()
+        .take_while(|p| *p != root)
+        .any(|p| p.is_symlink())
+    {
+        return Err(failure("Linked patch version path"));
+    }
+    let data = match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(failure)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(3_000_000),
+        Err(e) => return Err(failure(e)),
+    };
+    let code = &data["patchVersionCode"];
+    code.as_u64()
+        .or_else(|| code.as_str()?.parse().ok())
+        .ok_or_else(|| failure("Invalid patch version"))
 }
 
 fn advance_version(root: &Path, version: u64) -> CoreResult<()> {
@@ -380,15 +468,12 @@ mod tests {
         let layout = Layout::new(&req).unwrap();
         let original = br#"{"compileConfig":{"other":true}}"#;
         fs::write(&layout.config, original).unwrap();
-        for reload in [false, true] {
-            let result = layout.configured(reload, || {
+        for mode in ["hotReload", "coldReload"] {
+            let result = layout.configured(mode, || {
                 let data: Value =
                     serde_json::from_slice(&fs::read(&layout.config).unwrap()).unwrap();
                 assert_eq!(data["compileConfig"]["other"], true);
-                assert_eq!(
-                    data["patchConfig"]["mode"],
-                    if reload { "coldReload" } else { "hotReload" }
-                );
+                assert_eq!(data["patchConfig"]["mode"], mode);
                 Err::<(), _>(failure("compile error"))
             });
             assert!(result.is_err());
@@ -434,7 +519,12 @@ mod tests {
                 zip.write_all(b"abc").unwrap();
             }
             zip.finish().unwrap();
-            assert_eq!(validate(&file).is_ok(), abc);
+            assert_eq!(validate(&file, "entry", true, false).is_ok(), abc);
+            assert!(validate(&file, "entry", false, true).is_err());
+            assert!(validate(&file, "entry", true, true).is_err());
         }
     }
 }
+
+#[cfg(test)]
+mod workflow;

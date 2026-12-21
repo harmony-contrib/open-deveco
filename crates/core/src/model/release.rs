@@ -1,11 +1,16 @@
-use std::path::PathBuf;
+use super::ModuleKind;
+use std::{collections::BTreeMap, path::PathBuf};
 
 /// An editable release rule file and the module options that reference it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Obfuscation {
     pub module: String,
+    pub build_mode: String,
     pub enabled: bool,
     pub files: Vec<String>,
+    /// Library rules applied by consumers, separate from this module's rules.
+    pub consumer_files: Vec<String>,
+    /// Index in files followed by consumer_files.
     pub selected: usize,
     pub rules: String,
     pub revision: String,
@@ -15,6 +20,8 @@ pub struct Obfuscation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseModule {
     pub name: String,
+    pub kind: ModuleKind,
+    pub obfuscated: bool,
     pub directory: PathBuf,
     pub target: String,
 }
@@ -22,6 +29,7 @@ pub struct ReleaseModule {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleasePlan {
     pub product: String,
+    pub build_mode: String,
     pub modules: Vec<ReleaseModule>,
 }
 
@@ -32,4 +40,6 @@ pub struct ReleaseArchive {
     pub bundle: String,
     pub permissions: Vec<String>,
     pub modules: Vec<String>,
+    /// Only mapping files actually emitted by the selected build variant.
+    pub mappings: BTreeMap<String, Vec<String>>,
 }

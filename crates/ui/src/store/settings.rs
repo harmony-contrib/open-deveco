@@ -178,6 +178,7 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
         state().with(|s| {
             s.toolchain_draft.build_backend != s.toolchain.build_backend
                 || s.toolchain_draft.build_jobs != s.toolchain.build_jobs
+                || s.toolchain_draft.disable_hvigor_daemon != s.toolchain.disable_hvigor_daemon
                 || s.toolchain_draft.disable_build_cache != s.toolchain.disable_build_cache
         })
     };
@@ -522,6 +523,12 @@ pub fn set_draft_java_home(v: String) {
     state().update(|s| s.toolchain_draft.java_home = (!v.trim().is_empty()).then_some(v));
 }
 
+pub(crate) fn hvigor_daemon_enabled() -> bool {
+    state().with(|s| !s.toolchain_draft.disable_hvigor_daemon)
+}
+pub(crate) fn set_hvigor_daemon_enabled(value: bool) {
+    state().update(|s| s.toolchain_draft.disable_hvigor_daemon = !value);
+}
 pub(crate) fn build_cache() -> bool {
     state().with(|s| !s.toolchain_draft.disable_build_cache)
 }
@@ -557,6 +564,7 @@ pub fn detect_toolchain_draft() {
                 clangd: s.toolchain_draft.clangd.clone(),
                 build_backend: s.toolchain_draft.build_backend,
                 build_jobs: s.toolchain_draft.build_jobs,
+                disable_hvigor_daemon: s.toolchain_draft.disable_hvigor_daemon,
                 disable_build_cache: s.toolchain_draft.disable_build_cache,
                 ..detected
             };

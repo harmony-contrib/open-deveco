@@ -56,6 +56,12 @@ pub(super) fn verify(path: &Path) -> CoreResult<SignatureVerification> {
 }
 
 pub(crate) fn verify_profile(path: &Path) -> CoreResult<(SignatureVerification, Value)> {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("har"))
+    {
+        return super::har::verify(path);
+    }
     let bytes = fs::read(path).map_err(io_error)?;
     let verified = ApplicationVerifier::new(&bytes)
         .verify(InputFormat::Zip)
@@ -64,12 +70,7 @@ pub(crate) fn verify_profile(path: &Path) -> CoreResult<(SignatureVerification, 
     let profile = verified
         .profile
         .ok_or_else(|| invalid("Missing provisioning profile"))?;
-    let (content, signed) = match ProfileVerifier::verify(&profile) {
-        Ok(verified) => (verified.content, true),
-        Err(_) => (profile, false),
-    };
-    let doc: Value = serde_json::from_slice(&content).map_err(|_| invalid("Invalid profile"))?;
-    check_profile(&doc, &certificate, signed)?;
+    let doc = checked_document(profile, &certificate)?;
     Ok((
         SignatureVerification {
             package_sha256: Sha256::digest(&bytes).into(),
@@ -86,6 +87,19 @@ pub(crate) fn verify_profile(path: &Path) -> CoreResult<(SignatureVerification, 
         },
         doc,
     ))
+}
+
+pub(super) fn checked_document(
+    profile: Vec<u8>,
+    certificate: &CertificateInfo,
+) -> CoreResult<Value> {
+    let (content, signed) = match ProfileVerifier::verify(&profile) {
+        Ok(verified) => (verified.content, true),
+        Err(_) => (profile, false),
+    };
+    let doc: Value = serde_json::from_slice(&content).map_err(|_| invalid("Invalid profile"))?;
+    check_profile(&doc, certificate, signed)?;
+    Ok(doc)
 }
 
 pub(crate) fn release_profile(

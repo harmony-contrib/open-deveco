@@ -329,6 +329,7 @@ pub(super) fn deploy(debug: bool) {
     std::thread::spawn(move || {
         services.device.configure_toolchain(&req.toolchain);
         let mut packages = Vec::new();
+        let mut additional = Vec::new();
         let report = (|| -> CoreResult<BuildReport> {
             let mut combined = BuildReport {
                 success: true,
@@ -345,13 +346,15 @@ pub(super) fn deploy(debug: bool) {
                 cancel.check()?;
                 services.project.validate_syscap(&request, cancel.flag())?;
                 cancel.check()?;
-                let result = if index == 0 && reloadable {
+                let result = if reloadable {
                     services.build.run_reloadable(&request)?
                 } else {
                     services.build.run_build(&request)?
                 };
                 if index == 0 {
                     combined.reload_ready = result.reload_ready;
+                } else {
+                    combined.reload_ready &= result.reload_ready;
                 }
                 combined.append_timings(result.task_timings, result.elapsed_ms);
                 combined.logs.extend(result.logs);
@@ -364,6 +367,9 @@ pub(super) fn deploy(debug: bool) {
                 let artifact = result.artifact.ok_or_else(|| {
                     CoreError::ProcessFailed(format!("{output}: {}", request.module_name))
                 })?;
+                if index != 0 && result.reload_ready {
+                    additional.push((request, artifact.output_path.clone()));
+                }
                 packages.push(artifact.output_path.clone());
                 combined.artifact.get_or_insert(artifact);
             }
@@ -552,6 +558,7 @@ pub(super) fn deploy(debug: bool) {
                 bundle_name,
                 ability_name,
                 request: req,
+                additional,
                 launch_pid,
                 profile: config.name,
             }
@@ -561,6 +568,7 @@ pub(super) fn deploy(debug: bool) {
                 bundle_name,
                 ability_name,
                 request: req,
+                additional,
                 launch_pid,
                 profile: config.name,
             }

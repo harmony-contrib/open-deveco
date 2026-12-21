@@ -371,7 +371,7 @@ fn sidebar() -> impl IntoElement {
                             let unavailable = || {
                                 let c = profiles::draft().config;
                                 store::build_busy()
-                                    || c.target != BuildTarget::Hap
+                                    || !matches!(c.target, BuildTarget::Hap | BuildTarget::Hsp)
                                     || c.build_mode != open_deveco_core::BuildMode::Debug
                             };
                             button()
@@ -786,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_the_backend_keeps_shared_fields_and_arkdown_diagnostics() -> Result<(), String> {
+    fn switching_the_backend_keeps_shared_fields_and_diagnostics() -> Result<(), String> {
         let mut app = start_backend_editor();
         let gone = Duration::from_secs(1);
         let sign = "Installation requires a signed package. If unchecked, the product and build tool determine whether to sign.";
@@ -803,14 +803,15 @@ mod tests {
         app.wait_for_gone("Arkdown Build", gone)?;
         app.wait_for("Value")?;
         app.wait_for(sign)?;
-        app.wait_for(saved)?;
+        app.wait_for_gone(saved, gone)?;
+        app.wait_for("Select HWASan to use BinXO with Hvigor.")?;
         app.wait_for("Multi Thread Check")?;
         for label in ["Runtime Sanitization", "Black Coverage", "BinXO Check"] {
-            app.wait_for_gone(label, gone)?;
+            app.wait_for(label)?;
         }
         app.press("HAR")?;
-        app.wait_for_gone(sign, gone)?;
-        app.wait_for_gone("Require signed output", gone)?;
+        app.wait_for(sign)?;
+        app.wait_for("Require signed output")?;
         app.press("HAP")?;
         app.press("Use default")?;
         app.wait_for("Arkdown Build")?;

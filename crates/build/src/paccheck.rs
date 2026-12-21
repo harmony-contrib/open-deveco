@@ -33,6 +33,10 @@ struct Manifests {
     app: BTreeMap<&'static str, Value>,
     entries: BTreeSet<String>,
     modules: BTreeSet<String>,
+    bundle_type: Option<String>,
+    install_required: Option<String>,
+    largest_module: u64,
+    total_bytes: u64,
 }
 
 impl Manifests {
@@ -43,6 +47,12 @@ impl Manifests {
             return Err(error(format!(
                 "{name}: release requires debug=false and a release build"
             )));
+        }
+        if let Some(kind) = app["bundleType"].as_str() {
+            if self.bundle_type.as_deref().is_some_and(|v| v != kind) {
+                return Err(error(format!("{name}: conflicting bundleType")));
+            }
+            self.bundle_type = Some(kind.to_owned());
         }
         for key in KEYS {
             let Some(value) = app.get(key) else {
@@ -64,6 +74,24 @@ impl Manifests {
         }
         Ok(())
     }
+    fn check_atomic_service(&self) -> CoreResult<()> {
+        if self.bundle_type.as_deref() != Some("atomicService") {
+            return Ok(());
+        }
+        if let Some(module) = &self.install_required {
+            return Err(error(format!(
+                "{module}: atomic service modules require installationFree=true"
+            )));
+        }
+        if self.largest_module > 2 * 1024 * 1024 {
+            return Err(error("Atomic service package exceeds 2 MiB"));
+        }
+        if self.total_bytes > 10 * 1024 * 1024 {
+            return Err(error("Atomic service packages exceed 10 MiB in total"));
+        }
+        Ok(())
+    }
+
     fn module(&mut self, doc: &Value, path: &str, packed: bool) -> CoreResult<()> {
         let m = &doc["module"];
         let name = m["name"]
@@ -74,6 +102,9 @@ impl Manifests {
             return Err(error(format!("{name}: duplicate module")));
         }
         self.application(&doc["app"], name, packed)?;
+        if m["installationFree"] != true && self.install_required.is_none() {
+            self.install_required = Some(name.to_owned());
+        }
         match m["type"].as_str() {
             Some("entry") if !packed || path.ends_with(".hap") => {
                 let devices = m["deviceTypes"]
@@ -148,7 +179,7 @@ pub(super) fn project(req: &BuildRequest) -> CoreResult<()> {
             check.module(&doc, dir, false)?
         }
     }
-    Ok(())
+    check.check_atomic_service()
 }
 
 fn json<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> CoreResult<Value> {
@@ -163,7 +194,10 @@ pub(super) fn archive(path: &Path, config: Option<&SigningConfig>) -> CoreResult
     let mut zip = ZipArchive::new(fs::File::open(path).map_err(error)?).map_err(error)?;
     let pack = json(&mut zip, "pack.info")?;
     let app = &pack["summary"]["app"];
-    let mut check = Manifests::default();
+    let mut check = Manifests {
+        bundle_type: app["bundleType"].as_str().map(str::to_owned),
+        ..Default::default()
+    };
     check.application(&serde_json::json!({"bundleName":app["bundleName"],"versionCode":app["version"]["code"],"versionName":app["version"]["name"]}),"pack.info",false)?;
     let mut packages = BTreeSet::new();
     for item in pack["packages"]
@@ -198,6 +232,8 @@ pub(super) fn archive(path: &Path, config: Option<&SigningConfig>) -> CoreResult
             .checked_sub(file.size())
             .ok_or_else(|| error("Oversized nested packages"))?;
         let size = file.size();
+        check.largest_module = check.largest_module.max(size);
+        check.total_bytes += size;
         let data = crate::analyzer::read(file, size).map_err(error)?;
         let mut inner = ZipArchive::new(Cursor::new(&data)).map_err(error)?;
         let manifest = json(&mut inner, "module.json")?;
@@ -226,7 +262,7 @@ pub(super) fn archive(path: &Path, config: Option<&SigningConfig>) -> CoreResult
     if check.entries.is_empty() || !packages.is_empty() {
         return Err(error("Missing entry HAP or incomplete package list"));
     }
-    Ok(())
+    check.check_atomic_service()
 }
 
 #[cfg(test)]
@@ -252,6 +288,136 @@ mod tests {
         json!({"app":{"bundleName":"org.example.app","versionCode":1,"versionName":"1.0","debug":false,"minAPIVersion":12,"targetAPIVersion":15},
         "module":{"name":"entry","type":"entry","deviceTypes":["phone"]}})
     }
+    #[test]
+    fn atomic_service_checks_flags_and_packed_size_limits() {
+        const MIB: u64 = 1024 * 1024;
+        let mut entry = manifest();
+        entry["app"]["bundleType"] = json!("atomicService");
+        let mut missing = Manifests::default();
+        missing.module(&entry, "entry.hap", true).unwrap();
+        assert!(
+            missing
+                .check_atomic_service()
+                .unwrap_err()
+                .to_string()
+                .contains("installationFree")
+        );
+        entry["module"]["installationFree"] = json!(true);
+        let mut check = Manifests {
+            largest_module: 2 * MIB,
+            total_bytes: 10 * MIB,
+            ..Default::default()
+        };
+        check.module(&entry, "entry.hap", true).unwrap();
+        check.check_atomic_service().unwrap();
+        check.largest_module += 1;
+        assert!(check.check_atomic_service().is_err());
+        check.largest_module -= 1;
+        check.total_bytes += 1;
+        assert!(check.check_atomic_service().is_err());
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("demo.app");
+        let pack = json!({"summary":{"app":{"bundleName":"org.example.app","version":{"code":1,"name":"1.0"}}},"packages":[{"name":"entry"}]});
+        let hap = package(&[
+            ("module.json", entry.to_string().into_bytes()),
+            ("payload", vec![0; 2 * MIB as usize]),
+        ]);
+        fs::write(
+            &path,
+            package(&[
+                ("pack.info", pack.to_string().into_bytes()),
+                ("entry.hap", hap),
+            ]),
+        )
+        .unwrap();
+        assert!(
+            archive(&path, None)
+                .unwrap_err()
+                .to_string()
+                .contains("2 MiB")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hvigor_assembles_app_in_isolation_and_publishes_verified_output() {
+        use open_deveco_core::{
+            BuildBackend, BuildService, BuildTarget, BuildTask, SigningProvider,
+        };
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let runner = crate::BuildRunner {
+            signing_dir: Some(root.join("private")),
+            ..Default::default()
+        };
+        let profile = root.join("build-profile.json5");
+        fs::write(&profile,r#"{app:{products:[{name:"demo",signingConfig:"test"}]},modules:[{name:"entry",srcPath:"entry"}]}"#).unwrap();
+        let mut settings = runner.settings(&root).unwrap();
+        let key = runner.generate_debug("test", "org.example.app").unwrap();
+        let expected = runner
+            .certificate(key.certpath.as_deref().unwrap())
+            .unwrap();
+        settings.configs.push(key);
+        runner.save(&root, &settings).unwrap();
+        let saved = fs::read(&profile).unwrap();
+        let pack = json!({"summary":{"app":{"bundleName":"org.example.app","version":{"code":1,"name":"1.0"}}},"packages":[{"name":"entry"}]});
+        let hap = package(&[("module.json", manifest().to_string().into_bytes())]);
+        fs::write(
+            root.join("input.app"),
+            package(&[
+                ("pack.info", pack.to_string().into_bytes()),
+                ("entry.hap", hap),
+            ]),
+        )
+        .unwrap();
+        let wrapper = root.join("hvigorw");
+        fs::write(
+            &wrapper,
+            r#"#!/bin/sh
+set -eu
+case "$*" in *assembleApp) ;; *) exit 13 ;; esac
+if grep -q signingConfig build-profile.json5;then exit 14;fi
+mkdir -p build/outputs/demo
+cp input.app build/outputs/demo/demo-unsigned.app
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut req = BuildRequest {
+            workspace_root: root.clone(),
+            product_name: "demo".into(),
+            target: Some(BuildTarget::App),
+            task: BuildTask::Build,
+            build_mode: BuildMode::Release,
+            sign: true,
+            ..Default::default()
+        };
+        req.toolchain.build_backend = BuildBackend::Hvigor;
+        let report = runner.run_build(&req).unwrap();
+        assert!(report.success, "{:?}", report.logs);
+        let result = report.artifact.unwrap();
+        assert!(result.signed);
+        assert_eq!(
+            result.output_path,
+            root.join("build/outputs/demo/demo-signed.app")
+        );
+        assert_eq!(
+            runner
+                .verify(&result.output_path)
+                .unwrap()
+                .certificate
+                .sha256,
+            expected.sha256
+        );
+        let good = fs::read(&result.output_path).unwrap();
+        fs::write(root.join("input.app"), b"broken").unwrap();
+        assert!(runner.run_build(&req).is_err());
+        assert_eq!(fs::read(result.output_path).unwrap(), good);
+        assert_eq!(fs::read(profile).unwrap(), saved);
+    }
+
     #[cfg(unix)]
     #[test]
     fn cloud_distribution_rejects_bad_manifests_before_contacting_the_adapter() {

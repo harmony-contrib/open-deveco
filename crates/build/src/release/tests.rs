@@ -1,5 +1,5 @@
 use super::*;
-use open_deveco_core::ReleaseModule;
+
 use serde_json::json;
 
 #[test]
@@ -47,7 +47,12 @@ fn only_builds_release_and_rejects_extra_cli_arguments() {
         assert!(identifier(bad).is_err())
     }
     assert!(identifier("app-store.01").is_ok());
-    let args = arguments("trial");
+    let plan = ReleasePlan {
+        product: "trial".into(),
+        build_mode: "release".into(),
+        modules: vec![module(ModuleKind::Entry, "entry")],
+    };
+    let args = arguments(&plan).unwrap().remove(0);
     assert!(args.ends_with(&[
         "--no-incremental".into(),
         "--no-daemon".into(),
@@ -96,6 +101,8 @@ fn maps_must_belong_to_the_selected_product_target_and_variant() {
     let src = root.join("entry");
     let module = ReleaseModule {
         name: "app".into(),
+        kind: ModuleKind::Entry,
+        obfuscated: true,
         directory: src.clone(),
         target: "mobile".into(),
     };
@@ -108,11 +115,11 @@ fn maps_must_belong_to_the_selected_product_target_and_variant() {
     )
     .unwrap();
     let archive = tempfile::tempdir().unwrap();
-    staging::maps(&src, archive.path(), "store", &module).unwrap();
+    staging::maps(&src, archive.path(), "store", "release", &module).unwrap();
     assert!(archive.path().join("app/sourceMaps.map").exists());
     assert!(archive.path().join("app/nameCache.json").exists());
     let other = tempfile::tempdir().unwrap();
-    assert!(staging::maps(&src, other.path(), "other", &module).is_err());
+    assert!(staging::maps(&src, other.path(), "other", "release", &module).is_err());
 }
 
 #[cfg(unix)]
@@ -129,4 +136,98 @@ fn refuses_symlinks_outside_the_project_or_into_another_output() {
     std::os::unix::fs::symlink(&other, root.join("build")).unwrap();
     assert!(staging::archive_root(&root).is_err());
     assert!(!other.join("releases").exists());
+}
+
+fn module(kind: ModuleKind, name: &str) -> ReleaseModule {
+    ReleaseModule {
+        name: name.to_owned(),
+        kind,
+        directory: PathBuf::from(name),
+        target: "mobile".into(),
+        obfuscated: false,
+    }
+}
+
+#[test]
+fn library_only_projects_build_the_selected_mode_without_an_app() {
+    let mut plan = ReleasePlan {
+        product: "store".into(),
+        build_mode: "production".into(),
+        modules: vec![
+            module(ModuleKind::Har, "ui"),
+            module(ModuleKind::Hsp, "shared"),
+        ],
+    };
+    let tasks = arguments(&plan).unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0].last().unwrap(), "assembleHar");
+    assert_eq!(tasks[1].last().unwrap(), "assembleHsp");
+    assert!(tasks[0].contains(&"module=ui@mobile".to_string()));
+    assert!(tasks[1].contains(&"buildMode=production".to_string()));
+    plan.modules.push(module(ModuleKind::Entry, "entry"));
+    let tasks = arguments(&plan).unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0].last().unwrap(), "assembleApp");
+    assert_eq!(tasks[1].last().unwrap(), "assembleHar");
+    for mode in ["debug", "--release", "x -p debug=true"] {
+        plan.build_mode = mode.into();
+        assert!(arguments(&plan).is_err());
+    }
+}
+
+#[test]
+fn plain_release_archives_only_existing_well_formed_maps() {
+    let src = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let pkg = module(ModuleKind::Har, "m");
+    let collect = || staging::maps(src.path(), dest.path(), "demo", "production", &pkg);
+    assert!(collect().unwrap().is_empty());
+    let dir = src
+        .path()
+        .join("build/demo/cache/mobile/mobile@CompileArkTS/esmodule/production");
+    fs::create_dir_all(dir.join("obfuscation")).unwrap();
+    fs::write(dir.join("obfuscation/nameCache.json"), "{}").unwrap();
+    fs::write(dir.join("sourceMaps.map"), "bad").unwrap();
+    assert!(collect().is_err());
+    fs::write(dir.join("sourceMaps.map"), r#"{"file":1}"#).unwrap();
+    assert_eq!(collect().unwrap(), ["sourceMaps.map"]);
+    assert!(!dest.path().join("m/nameCache.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_dependencies_are_copied_privately_and_aliases_cannot_expose_keys() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let stage = temp.path().join("work");
+    let dep = temp.path().join("cache/lib");
+    fs::create_dir_all(root.join("oh_modules")).unwrap();
+    fs::create_dir_all(dep.join("bin")).unwrap();
+    fs::write(root.join("build-profile.json5"), "{app:{products:[]}}").unwrap();
+    fs::write(dep.join("oh-package.json5"), "{}").unwrap();
+    fs::write(dep.join("bin/lib"), "original").unwrap();
+    let shared = temp.path().join("cache/node_modules");
+    fs::create_dir_all(shared.join(".bin")).unwrap();
+    fs::write(shared.join(".npmrc"), "test").unwrap();
+    symlink(&shared, root.join("node_modules")).unwrap();
+    symlink(dep.join("bin/lib"), shared.join(".bin/tool")).unwrap();
+    symlink("lib", dep.join("bin/alias")).unwrap();
+    symlink(&dep, root.join("oh_modules/lib")).unwrap();
+    staging::project(&BuildRunner::new(), &root, &stage).unwrap();
+    assert!(!stage.join("node_modules/.npmrc").exists());
+    assert_eq!(
+        fs::read(stage.join("node_modules/.bin/tool")).unwrap(),
+        b"original"
+    );
+    let alias = stage.join("oh_modules/lib/bin/alias");
+    fs::write(&alias, "updated").unwrap();
+    assert_eq!(fs::read_to_string(dep.join("bin/lib")).unwrap(), "original");
+    assert_eq!(
+        fs::read_to_string(stage.join("oh_modules/lib/bin/lib")).unwrap(),
+        "updated"
+    );
+    fs::write(dep.join("secret.key"), "test").unwrap();
+    symlink("secret.key", dep.join("alias")).unwrap();
+    assert!(staging::project(&BuildRunner::new(), &root, &temp.path().join("other")).is_err());
 }

@@ -437,6 +437,7 @@ pub(super) fn run(
         });
         let _ = tx.send(BuildJobOutcome {
             kind: BuildJobKind::Run {
+                additional: Vec::new(),
                 request: req,
                 profile: config.name,
                 device_id,
@@ -612,6 +613,7 @@ mod tests {
         let apk = BuildTarget::ArkUiX(ArkUiXTarget::AndroidApk);
         let mut outcome = BuildJobOutcome {
             kind: BuildJobKind::Run {
+                additional: Vec::new(),
                 request: BuildRequest {
                     target: Some(apk),
                     ..Default::default()

@@ -1,9 +1,14 @@
 //! The docked ObfuscationHelper edits one release rule file at a time.
 use super::*;
+use crate::controls::rows::Rows;
 use open_deveco_core::Obfuscation;
 
-const FLAGS: [(&str, &str); 5] = [
-    ("release.property", "-enable-property-obfuscation"),
+const PROPERTY: &str = "-enable-property-obfuscation";
+const STRING_PROPERTY: &str = "-enable-string-property-obfuscation";
+const FLAGS: [(&str, &str); 7] = [
+    ("release.property", PROPERTY),
+    ("release.string_access", STRING_PROPERTY),
+    ("release.bytecode", "-enable-bytecode-obfuscation"),
     ("release.top", "-enable-toplevel-obfuscation"),
     ("release.filename", "-enable-filename-obfuscation"),
     ("release.export", "-enable-export-obfuscation"),
@@ -62,13 +67,51 @@ fn fail(msg: String) {
         s.failed = true
     })
 }
+pub(super) fn selected_mode() -> String {
+    let mode = editor().with(|s| s.draft.build_mode.clone());
+    if release::modes().contains(&mode) {
+        mode
+    } else {
+        release::initial_mode()
+    }
+}
+
+pub(super) fn open_mode(mode: String) {
+    crate::plugins::app_owner().run(move || {
+        let module = editor().with_untracked(|s| s.draft.module.clone());
+        reveal();
+        if let Some(name) = modules()
+            .into_iter()
+            .find(|name| name == &module)
+            .or_else(|| modules().into_iter().next())
+        {
+            select_mode(name, 0, &mode);
+        }
+    })
+}
+
 fn select(module: String, index: usize) {
+    select_mode(module, index, &selected_mode())
+}
+
+fn select_mode(module: String, index: usize, mode: &str) {
     if dirty() {
         fail(nsh_core::t!("release.pending"));
         return;
     }
     let root = store::current_project_root();
-    match app_services().project.obfuscation(&root, &module, index) {
+    if module.is_empty() {
+        editor().update(|s| {
+            s.root = root;
+            s.saved.build_mode = mode.to_owned();
+            s.draft.build_mode = mode.to_owned();
+        });
+        return;
+    }
+    match app_services()
+        .project
+        .obfuscation_for_mode(&root, &module, index, mode)
+    {
         Ok(draft) => editor().update(|s| {
             s.root = root;
             s.saved = draft.clone();
@@ -87,7 +130,9 @@ fn reset() {
 fn selected_file(draft: &Obfuscation) -> Option<&str> {
     draft
         .files
-        .get(draft.selected)
+        .iter()
+        .chain(&draft.consumer_files)
+        .nth(draft.selected)
         .map(String::as_str)
         .filter(|file| !file.trim().is_empty())
 }
@@ -147,16 +192,124 @@ fn reveal() {
 fn all() -> bool {
     editor().with(|s| FLAGS.iter().all(|(_, f)| has(&s.draft.rules, f)))
 }
+fn no_module() -> bool {
+    editor().with(|s| s.draft.module.is_empty())
+}
+fn scenario(rows: Rows, index: usize, expanded: Signal<bool>) -> View {
+    let (key, flag) = FLAGS[index];
+    let property = flag == PROPERTY;
+    let child = flag == STRING_PROPERTY;
+    let checked = move || editor().with(|s| has(&s.draft.rules, flag));
+    let toggle = move || expanded.update(|v| *v = !*v);
+    let mut line = row().gap_1();
+    if property {
+        line = line.child(
+            button()
+                .test_id("rules.property.expand")
+                .accessibility_label(crate::controls::disclosure_label(tr(key)))
+                .expanded(move || Some(expanded.get()))
+                .w(px(18.))
+                .h(px(24.))
+                .items_center()
+                .justify_center()
+                .on_press(toggle)
+                .child(lucide_icon(
+                    move || {
+                        if expanded.get() {
+                            Lucide::ChevronDown
+                        } else {
+                            Lucide::ChevronRight
+                        }
+                    },
+                    13.,
+                    || color(theme().muted_foreground),
+                )),
+        );
+    } else {
+        line = line.pl(px(if child { 36. } else { 22. }));
+    }
+    if child {
+        line = line.child(
+            view()
+                .tooltip(crate::controls::hint_tooltip(tr("release.string_help")))
+                .child(lucide_icon(Lucide::CircleQuestionMark, 14., || {
+                    color(theme().muted_foreground)
+                })),
+        );
+    }
+    line.child(
+        rows.node(
+            move || index,
+            usize::from(child),
+            element_ref(),
+            move || property.then(|| expanded.get()),
+            toggle,
+        )
+        .test_id(key)
+        .accessibility_label(tr(key))
+        .h(px(24.))
+        .flex_row()
+        .items_center()
+        .flex_1()
+        .min_w(px(0.))
+        .gap_1p5()
+        .hover(|s| s.bg(|| theme().accent))
+        .focus(|s| s.bg(|| theme().accent))
+        .selected(checked)
+        .tooltip(crate::controls::hint_tooltip(flag))
+        .on_press(move || {
+            if no_module() {
+                return;
+            }
+            let on = !checked();
+            editor().update(|s| {
+                if child && on {
+                    set(&mut s.draft.rules, PROPERTY, true);
+                }
+                set(&mut s.draft.rules, flag, on);
+                if property && !on {
+                    set(&mut s.draft.rules, STRING_PROPERTY, false);
+                }
+            })
+        })
+        .child(lucide_icon(
+            move || {
+                if checked() {
+                    Lucide::SquareCheck
+                } else {
+                    Lucide::Square
+                }
+            },
+            15.,
+            move || {
+                color(if checked() {
+                    theme().ring
+                } else {
+                    theme().muted_foreground
+                })
+            },
+        ))
+        .child(
+            text(tr(key))
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(13.))
+                .text_color(|| theme().foreground),
+        ),
+    )
+}
+
 fn scenarios() -> View {
+    let rows = Rows::new();
+    let expanded = signal(true);
     let mut content = view()
         .w_full()
         .flex_col()
-        .gap_2()
-        .p_2()
-        .bg(|| theme().background)
-        .border_1()
-        .border_color(|| theme().border)
+        .gap_0p5()
         .child(check("release.all", all, || {
+            if no_module() {
+                return;
+            }
             let on = !all();
             editor().update(|s| {
                 for (_, f) in FLAGS {
@@ -164,24 +317,24 @@ fn scenarios() -> View {
                 }
             })
         }));
-    for (label, f) in FLAGS {
-        content = content.child(
-            view()
-                .pl_3()
-                .tooltip(crate::controls::hint_tooltip(f))
-                .child(check(
-                    label,
-                    move || editor().with(|s| has(&s.draft.rules, f)),
-                    move || {
-                        editor().update(|s| {
-                            let on = !has(&s.draft.rules, f);
-                            set(&mut s.draft.rules, f, on);
-                        });
-                    },
-                )),
-        );
+    for (i, (_, flag)) in FLAGS.into_iter().enumerate() {
+        content = if flag == STRING_PROPERTY {
+            content.child(when(
+                move || expanded.get(),
+                move || scenario(rows, i, expanded),
+            ))
+        } else {
+            content.child(scenario(rows, i, expanded))
+        };
     }
-    content
+    view()
+        .w_full()
+        .h(px(220.))
+        .p_1()
+        .bg(|| theme().background)
+        .border_1()
+        .border_color(|| theme().border)
+        .child(scroll().size_full().child(content))
 }
 
 fn modules() -> Vec<String> {
@@ -192,7 +345,11 @@ fn modules() -> Vec<String> {
 }
 fn history(s: &Rules) -> impl Iterator<Item = &Obfuscation> {
     s.history.iter().filter(|v| {
-        v.module == s.draft.module && v.files == s.draft.files && v.selected == s.draft.selected
+        v.module == s.draft.module
+            && v.build_mode == s.draft.build_mode
+            && v.files == s.draft.files
+            && v.consumer_files == s.draft.consumer_files
+            && v.selected == s.draft.selected
     })
 }
 fn history_label(v: &Obfuscation) -> String {
@@ -203,6 +360,20 @@ fn history_label(v: &Obfuscation) -> String {
     )
 }
 
+fn rule_names(draft: &Obfuscation) -> Vec<String> {
+    draft
+        .files
+        .iter()
+        .cloned()
+        .chain(
+            draft
+                .consumer_files
+                .iter()
+                .map(|path| format!("{} · {path}", nsh_core::t!("release.consumer"))),
+        )
+        .collect()
+}
+
 pub(crate) fn rules_panel() -> impl IntoElement {
     effect(|| {
         let root = store::current_project_root();
@@ -211,9 +382,6 @@ pub(crate) fn rules_panel() -> impl IntoElement {
                 root,
                 ..Default::default()
             });
-            if let Some(module) = modules().first() {
-                select(module.clone(), 0)
-            }
         }
     });
     let content = view()
@@ -227,9 +395,26 @@ pub(crate) fn rules_panel() -> impl IntoElement {
             values(
                 "release.modules",
                 modules,
-                || editor().with(|s| s.draft.module.clone()),
+                || {
+                    if no_module() {
+                        nsh_core::t!("release.choose")
+                    } else {
+                        editor().with(|s| s.draft.module.clone())
+                    }
+                },
                 |m| select(m, 0),
             ),
+        ))
+        .child(form_row(
+            "release.mode",
+            74.,
+            values("release.mode", release::modes, selected_mode, |mode| {
+                select_mode(
+                    editor().with_untracked(|s| s.draft.module.clone()),
+                    0,
+                    &mode,
+                )
+            }),
         ))
         .child(form_row(
             "release.history",
@@ -252,25 +437,28 @@ pub(crate) fn rules_panel() -> impl IntoElement {
         .child(check(
             "release.enabled",
             || editor().with(|s| s.draft.enabled),
-            || editor().update(|s| s.draft.enabled = !s.draft.enabled),
+            || {
+                if !no_module() {
+                    editor().update(|s| s.draft.enabled = !s.draft.enabled)
+                }
+            },
         ))
         .child(label("release.scenarios"))
         .child(scenarios())
         .child(values(
             "release.rules",
-            || editor().with(|s| s.draft.files.clone()),
+            || editor().with(|s| rule_names(&s.draft)),
             || {
                 editor().with(|s| {
-                    s.draft
-                        .files
+                    rule_names(&s.draft)
                         .get(s.draft.selected)
                         .cloned()
-                        .unwrap_or_default()
+                        .unwrap_or_else(|| nsh_core::t!("release.choose"))
                 })
             },
             |name| {
                 let draft = editor().with_untracked(|s| s.draft.clone());
-                if let Some(i) = draft.files.iter().position(|f| *f == name) {
+                if let Some(i) = rule_names(&draft).iter().position(|f| *f == name) {
                     select(draft.module, i)
                 }
             },
@@ -278,6 +466,7 @@ pub(crate) fn rules_panel() -> impl IntoElement {
         .child(
             crate::controls::text_field()
                 .multiline(true)
+                .readonly(no_module)
                 .max_length(4 * 1024 * 1024)
                 .w_full()
                 .h(px(154.))
@@ -331,7 +520,7 @@ pub(crate) fn rules_panel() -> impl IntoElement {
                     }
                 }))
                 .child(view().flex_1())
-                .child(secondary_button(tr("release.reset"), reset))
+                .child(secondary_button(tr("release.reset"), reset).disabled(no_module))
                 .child(primary_button(tr("release.apply"), apply).disabled(|| {
                     !dirty()
                         || store::build_busy()
@@ -343,6 +532,143 @@ pub(crate) fn rules_panel() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[component]
+    fn EmptyRules() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        view().size_full().flex_col().child(rules_panel())
+    }
+
+    #[test]
+    fn scenarios_expand_before_selection_but_cannot_create_an_unowned_draft() -> Result<(), String>
+    {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EmptyRules>());
+        cfg.viewport = nsh_engine::Size::new(px(550.), px(850.));
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+        app.wait_for("id:release.property")?;
+        for id in ["id:release.property", "id:release.string_access"] {
+            app.press(id)?;
+            assert!(!app.screen().accessibility(Some(id))?.unwrap().selected);
+        }
+        app.press("id:rules.property.expand")?;
+        app.wait_for_gone(
+            "id:release.string_access",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press("id:rules.property.expand")?;
+        app.wait_for("id:release.string_access")
+    }
+
+    #[component]
+    fn RuleHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let draft = Obfuscation {
+            module: "library".into(),
+            build_mode: "release".into(),
+            files: vec!["local.txt".into()],
+            consumer_files: vec!["api.txt".into()],
+            revision: "0123456789".into(),
+            ..Default::default()
+        };
+        editor().set(Rules {
+            root: store::current_project_root(),
+            saved: draft.clone(),
+            draft,
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(rules_panel())
+            .child(text(|| editor().with(|s| s.draft.rules.trim().to_owned())))
+    }
+
+    #[test]
+    fn collapsing_properties_keeps_both_directives_until_the_parent_is_cleared()
+    -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RuleHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(640.), px(880.));
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+        app.wait_for("id:release.string_access")?;
+        app.press("id:release.string_access")?;
+        app.press("id:rules.property.expand")?;
+        app.wait_for_gone(
+            "id:release.string_access",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert!(
+            app.screen()
+                .accessibility(Some("id:release.property"))?
+                .unwrap()
+                .selected
+        );
+        app.press("id:rules.property.expand")?;
+        app.wait_for("id:release.string_access")?;
+        assert!(
+            app.screen()
+                .accessibility(Some("id:release.string_access"))?
+                .unwrap()
+                .selected
+        );
+        app.press("id:release.property")?;
+        assert!(
+            !app.screen()
+                .accessibility(Some("id:release.string_access"))?
+                .unwrap()
+                .selected
+        );
+        app.press_key("left")?;
+        app.wait_for_gone(
+            "id:release.string_access",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press_key("right")?;
+        app.wait_for("id:release.string_access")
+    }
+    #[test]
+    fn bytecode_switch_preserves_the_draft_on_consumer_file_selection() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RuleHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(720.), px(870.));
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+        app.wait_for("Bytecode obfuscation")?;
+        app.press("Bytecode obfuscation")?;
+        app.wait_for("-enable-bytecode-obfuscation")?;
+        app.press("local.txt")?;
+        app.wait_for("Consumer rules · api.txt")?;
+        app.press("Consumer rules · api.txt")?;
+        app.wait_for("Apply or reset your rule edits first.")?;
+        app.wait_for("-enable-bytecode-obfuscation")?;
+        app.press("Bytecode obfuscation")?;
+        app.wait_for_gone(
+            "-enable-bytecode-obfuscation",
+            std::time::Duration::from_secs(1),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn history_is_scoped_to_the_mode_and_file_kind() {
+        let draft = Obfuscation {
+            module: "widgets".into(),
+            build_mode: "staging".into(),
+            files: vec!["local.txt".into()],
+            consumer_files: vec!["consumer.txt".into()],
+            selected: 1,
+            ..Default::default()
+        };
+        let mut other = draft.clone();
+        other.build_mode = "release".into();
+        let mut local = draft.clone();
+        local.selected = 0;
+        let state = Rules {
+            draft: draft.clone(),
+            history: vec![other, draft.clone(), local],
+            ..Default::default()
+        };
+        assert_eq!(history(&state).collect::<Vec<_>>(), vec![&draft]);
+    }
     #[test]
     fn history_and_apply_handle_partial_rule_metadata() {
         let mut draft = Obfuscation {
@@ -357,6 +683,9 @@ mod tests {
         assert_eq!(selected_file(&draft), Some("rules.txt"));
         draft.selected = 1;
         assert!(selected_file(&draft).is_none());
+        draft.consumer_files = vec!["api.txt".into()];
+        draft.selected = 2;
+        assert_eq!(selected_file(&draft), Some("api.txt"));
         draft.selected = usize::MAX;
         assert!(selected_file(&draft).is_none());
     }

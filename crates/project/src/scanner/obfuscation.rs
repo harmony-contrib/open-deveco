@@ -1,4 +1,4 @@
-//! ArkGuard is invoked by Hvigor. Only the release variant is edited here.
+//! ArkGuard is invoked by Hvigor. Edit the selected non-debug variant only.
 use super::changes::{Change, commit, invalid, io};
 use open_deveco_core::{
     CoreResult, ModuleInfo, ModuleKind, Obfuscation, ProjectService, ReleaseModule, ReleasePlan,
@@ -36,7 +36,13 @@ struct Snapshot {
     draft: Obfuscation,
 }
 
-fn options(doc: &Value) -> CoreResult<&Value> {
+struct Options {
+    enabled: bool,
+    files: Vec<String>,
+    consumers: Vec<String>,
+}
+
+fn options(doc: &Value, mode: &str, kind: ModuleKind) -> CoreResult<Options> {
     if !doc.is_object() || (!doc["buildOptionSet"].is_null() && !doc["buildOptionSet"].is_array()) {
         return Err(invalid("Invalid buildOptionSet"));
     }
@@ -44,56 +50,74 @@ fn options(doc: &Value) -> CoreResult<&Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|item| item["name"] == "release");
-    let release = variants.next().unwrap_or(&Value::Null);
+        .filter(|item| item["name"] == mode);
+    let variant = variants.next().unwrap_or(&Value::Null);
     if variants.next().is_some() {
-        return Err(invalid("Duplicate release variant"));
+        return Err(invalid(format!("Duplicate build variant: {mode}")));
     }
-    let local = &release["arkOptions"]["obfuscation"]["ruleOptions"];
-    let base = &doc["buildOption"]["arkOptions"]["obfuscation"]["ruleOptions"];
-    let result = if local.is_null() { base } else { local };
-    if !result.is_null() && !result.is_object()
-        || !result["enable"].is_null() && !result["enable"].is_boolean()
-    {
-        return Err(invalid("Invalid ArkGuard ruleOptions"));
+    for mut node in [variant, &doc["buildOption"]] {
+        for key in ["arkOptions", "obfuscation", "ruleOptions"] {
+            node = &node[key];
+            if !node.is_null() && !node.is_object() {
+                return Err(invalid(format!("Invalid {key}")));
+            }
+        }
     }
-    Ok(result)
+    let local = &variant["arkOptions"]["obfuscation"];
+    let base = &doc["buildOption"]["arkOptions"]["obfuscation"];
+    let resolve = |key: &str| {
+        if local["ruleOptions"][key].is_null() {
+            &base["ruleOptions"][key]
+        } else {
+            &local["ruleOptions"][key]
+        }
+    };
+    let enabled = match resolve("enable") {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        _ => return Err(invalid("Invalid ArkGuard ruleOptions.enable")),
+    };
+    let paths = |v: &Value| -> CoreResult<Vec<String>> {
+        if v.is_null() {
+            return Ok(vec![]);
+        }
+        v.as_array()
+            .ok_or_else(|| invalid("Invalid ArkGuard rule files"))?
+            .iter()
+            .map(|file| {
+                file.as_str()
+                    .filter(|name| !name.trim().is_empty())
+                    .map(str::to_string)
+                    .ok_or_else(|| invalid("Expected an ArkGuard rule path"))
+            })
+            .collect()
+    };
+    let consumers = if matches!(kind, ModuleKind::Har | ModuleKind::Hsp) {
+        paths(local.get("consumerFiles").unwrap_or(&base["consumerFiles"]))?
+    } else {
+        Vec::new()
+    };
+    Ok(Options {
+        enabled,
+        files: paths(resolve("files"))?,
+        consumers,
+    })
 }
 
-fn snapshot(root: &Path, module: &ModuleInfo, selected: usize) -> CoreResult<Snapshot> {
-    // Compare native canonical paths on both sides of the containment check.
-    let root = root.canonicalize().map_err(io)?;
+fn profile(root: &Path, module: &ModuleInfo) -> CoreResult<(PathBuf, Option<String>, Value)> {
     let dir = module.root.canonicalize().map_err(io)?;
-    if !dir.starts_with(&root) || dir == root {
+    if !dir.starts_with(root) || dir == root {
         return Err(invalid("Invalid module path"));
     }
     let profile = dir.join(PROFILE);
     let original = document(&profile)?;
     let doc: Value = json5::from_str(original.as_deref().unwrap_or("{}"))
         .map_err(|_| invalid("Invalid module build-profile.json5"))?;
-    let options = options(&doc)?;
-    let enabled = options["enable"].as_bool().unwrap_or(false);
-    let mut files = Vec::new();
-    if !options["files"].is_null() {
-        for file in options["files"]
-            .as_array()
-            .ok_or_else(|| invalid("Invalid ruleOptions.files"))?
-        {
-            let name = file
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| invalid("Expected an ArkGuard rule path"))?;
-            files.push(name.to_string())
-        }
-    }
-    if files.is_empty() {
-        files.push(RULES.into())
-    }
-    let name = Path::new(
-        files
-            .get(selected)
-            .ok_or_else(|| invalid("Missing ArkGuard rule file"))?,
-    );
+    Ok((profile, original, doc))
+}
+
+fn rule_path(root: &Path, dir: &Path, file: &str) -> CoreResult<PathBuf> {
+    let name = Path::new(file);
     if name.is_absolute() || name.extension().and_then(|s| s.to_str()) != Some("txt") {
         return Err(invalid("Expected a relative .txt file"));
     }
@@ -103,15 +127,35 @@ fn snapshot(root: &Path, module: &ModuleInfo, selected: usize) -> CoreResult<Sna
         .ok_or_else(|| invalid("Invalid rules path"))?
         .canonicalize()
         .map_err(io)?;
-    if !parent.starts_with(&root) {
+    if !parent.starts_with(root) {
         return Err(invalid("Rules outside the project"));
     }
-    let rule = parent.join(
+    Ok(parent.join(
         name.file_name()
             .ok_or_else(|| invalid("Invalid rules filename"))?,
-    );
+    ))
+}
+
+fn snapshot(root: &Path, module: &ModuleInfo, selected: usize, mode: &str) -> CoreResult<Snapshot> {
+    let root = root.canonicalize().map_err(io)?;
+    let (profile, original, doc) = profile(&root, module)?;
+    let Options {
+        enabled,
+        mut files,
+        consumers,
+    } = options(&doc, mode, module.kind)?;
+    if files.is_empty() {
+        files.push(RULES.into());
+    }
+    let name = files
+        .iter()
+        .chain(&consumers)
+        .nth(selected)
+        .ok_or_else(|| invalid("Missing ArkGuard rule file"))?;
+    let rule = rule_path(&root, profile.parent().unwrap(), name)?;
     let text = document(&rule)?;
     let mut hash = Sha256::new();
+    hash.update(mode.as_bytes());
     for (p, body) in [(&profile, &original), (&rule, &text)] {
         hash.update(p.as_os_str().as_encoded_bytes());
         hash.update([body.is_some() as u8]);
@@ -122,6 +166,8 @@ fn snapshot(root: &Path, module: &ModuleInfo, selected: usize) -> CoreResult<Sna
     let revision = format!("{:x}", hash.finalize());
     let draft = Obfuscation {
         module: module.name.clone(),
+        build_mode: mode.into(),
+        consumer_files: consumers,
         enabled,
         files,
         selected,
@@ -138,18 +184,35 @@ fn snapshot(root: &Path, module: &ModuleInfo, selected: usize) -> CoreResult<Sna
     })
 }
 
-fn load(root: &Path, module: &str, selected: usize) -> CoreResult<Snapshot> {
+fn check_mode(modes: &[String], mode: &str) -> CoreResult<()> {
+    if mode.is_empty() || mode.eq_ignore_ascii_case("debug") || !modes.iter().any(|m| m == mode) {
+        return Err(invalid("Unknown or debug release mode"));
+    }
+    Ok(())
+}
+
+fn load(root: &Path, module: &str, selected: usize, mode: &str) -> CoreResult<Snapshot> {
     let info = super::detect_project(root)?;
+    check_mode(&info.build_modes, mode)?;
     let module = info
         .modules
         .iter()
         .find(|m| m.name == module)
         .ok_or_else(|| invalid("Unknown module"))?;
-    snapshot(&info.root, module, selected)
+    snapshot(&info.root, module, selected, mode)
 }
 
 pub(crate) fn read(root: &Path, module: &str, file: usize) -> CoreResult<Obfuscation> {
-    Ok(load(root, module, file)?.draft)
+    read_mode(root, module, file, "release")
+}
+
+pub(crate) fn read_mode(
+    root: &Path,
+    module: &str,
+    file: usize,
+    mode: &str,
+) -> CoreResult<Obfuscation> {
+    Ok(load(root, module, file, mode)?.draft)
 }
 
 // Validate directives before staging either file. ArkGuard also accepts a list
@@ -185,6 +248,9 @@ fn validate(text: &str, release: bool) -> CoreResult<()> {
             | "-keep-file-name"
             | "-keep-dts"
             | "-keep-comments"
+            | "-keep-uncompact"
+            | "-remove-nosideeffects-calls"
+            | "-extra-options"
             | "-keep-source-of-decorator"
             | "-apply-namecache"
             | "-print-namecache" => true,
@@ -192,6 +258,14 @@ fn validate(text: &str, release: bool) -> CoreResult<()> {
                 return Err(invalid(format!("ArkGuard {number}: {flag}")));
             }
             "-disable-obfuscation"
+            | "-enable-bytecode-obfuscation"
+            | "-enable-bytecode-obfuscation-arkui"
+            | "-enable-bytecode-obfuscation-debugging"
+            | "-enable-bytecode-obfuscation-enhanced"
+            | "-enable-lib-obfuscation-options"
+            | "-use-keep-in-source"
+            | "-keep-parameter-names"
+            | "-keep-object-props"
             | "-enable-property-obfuscation"
             | "-enable-toplevel-obfuscation"
             | "-enable-filename-obfuscation"
@@ -210,8 +284,13 @@ fn validate(text: &str, release: bool) -> CoreResult<()> {
         if !list && arg {
             return Err(invalid(format!("ArkGuard {number}: unexpected value")));
         }
-        pending = (list && !arg && !matches!(flag, "-print-kept-names" | "-print-namecache"))
-            .then_some(number);
+        pending = (list
+            && !arg
+            && !matches!(
+                flag,
+                "-print-kept-names" | "-print-namecache" | "-extra-options"
+            ))
+        .then_some(number);
     }
     if let Some(n) = pending {
         return Err(invalid(format!("ArkGuard {n}: expected a path or name")));
@@ -219,7 +298,7 @@ fn validate(text: &str, release: bool) -> CoreResult<()> {
     Ok(())
 }
 
-fn release_options(doc: &mut Value) -> CoreResult<&mut Value> {
+fn release_options<'a>(doc: &'a mut Value, mode: &str) -> CoreResult<&'a mut Value> {
     if doc["buildOptionSet"].is_null() {
         doc["buildOptionSet"] = json!([])
     }
@@ -228,9 +307,9 @@ fn release_options(doc: &mut Value) -> CoreResult<&mut Value> {
         .ok_or_else(|| invalid("Invalid buildOptionSet"))?;
     let i = set
         .iter()
-        .position(|v| v["name"] == "release")
+        .position(|v| v["name"] == mode)
         .unwrap_or_else(|| {
-            set.push(json!({"name":"release"}));
+            set.push(json!({"name":mode}));
             set.len() - 1
         });
     let mut node = &mut set[i];
@@ -251,15 +330,23 @@ pub(crate) fn save(
     root: &Path,
     draft: &Obfuscation,
 ) -> CoreResult<Obfuscation> {
-    validate(&draft.rules, draft.enabled)?;
-    let s = load(root, &draft.module, draft.selected)?;
-    if s.draft.revision != draft.revision || s.draft.files != draft.files {
+    let consumer = draft.selected >= draft.files.len();
+    validate(&draft.rules, draft.enabled && !consumer)?;
+    let s = load(root, &draft.module, draft.selected, &draft.build_mode)?;
+    if s.draft.revision != draft.revision
+        || s.draft.files != draft.files
+        || s.draft.consumer_files != draft.consumer_files
+    {
         return Err(invalid("ArkGuard files changed. Reload the module."));
     }
     let mut next = s.doc.clone();
-    let opts = release_options(&mut next)?;
-    opts["enable"] = draft.enabled.into();
-    opts["files"] = json!(draft.files);
+    if s.draft.enabled != draft.enabled || !consumer && s.text.is_none() {
+        let opts = release_options(&mut next, &draft.build_mode)?;
+        opts["enable"] = draft.enabled.into();
+        if !consumer {
+            opts["files"] = json!(draft.files);
+        }
+    }
     let mut changes = vec![];
     if s.text.as_deref() != Some(&draft.rules) {
         changes.push(Change {
@@ -284,19 +371,22 @@ pub(crate) fn save(
         &changes,
         "ArkGuard",
     )?;
-    read(root, &draft.module, draft.selected)
+    read_mode(root, &draft.module, draft.selected, &draft.build_mode)
 }
 
 pub(crate) fn plan(root: &Path, product: &str) -> CoreResult<ReleasePlan> {
+    plan_mode(root, product, "release")
+}
+
+pub(crate) fn plan_mode(root: &Path, product: &str, mode: &str) -> CoreResult<ReleasePlan> {
     let info = super::detect_project(root)?;
     if !info.products.iter().any(|p| p.name == product) {
         return Err(invalid("Unknown release product"));
     }
+    check_mode(&info.build_modes, mode)?;
+    let root = info.root.canonicalize().map_err(io)?;
     let mut modules = vec![];
     for module in &info.modules {
-        if module.kind == ModuleKind::Har {
-            continue;
-        }
         let mut targets = module.targets.iter().filter(|t| t.applies_to(product));
         let Some(target) = targets.next() else {
             continue;
@@ -307,32 +397,26 @@ pub(crate) fn plan(root: &Path, product: &str) -> CoreResult<ReleasePlan> {
                 module.name
             )));
         }
-        let first = snapshot(&info.root, module, 0)?;
-        if !first.draft.enabled
-            || options(&first.doc)?["files"]
-                .as_array()
-                .is_none_or(Vec::is_empty)
-        {
-            return Err(invalid(format!(
-                "{}: enable ArkGuard in ObfuscationHelper",
-                module.name
-            )));
-        }
-        for i in 0..first.draft.files.len() {
-            let file = if i == 0 {
-                &first
-            } else {
-                &snapshot(&info.root, module, i)?
-            };
-            let text = file
-                .text
-                .as_deref()
-                .ok_or_else(|| invalid(format!("Missing {}", file.draft.files[i])))?;
-            validate(text, true)?;
+        let (path, _, doc) = profile(&root, module)?;
+        let directory = path.parent().unwrap();
+        let options = options(&doc, mode, module.kind)?;
+        // Library consumers are independent of the library's own setting.
+        // Unconfigured and disabled local rules have no required rule file.
+        for (files, enabled) in [(&options.files, true), (&options.consumers, false)] {
+            if enabled && !options.enabled {
+                continue;
+            }
+            for file in files {
+                let text = document(&rule_path(&root, directory, file)?)?
+                    .ok_or_else(|| invalid(format!("{}: missing {file}", module.name)))?;
+                validate(&text, enabled)?;
+            }
         }
         modules.push(ReleaseModule {
             name: module.name.clone(),
-            directory: module.root.canonicalize().map_err(io)?,
+            kind: module.kind,
+            obfuscated: options.enabled,
+            directory: directory.to_path_buf(),
             target: target.name.clone(),
         });
     }
@@ -341,6 +425,7 @@ pub(crate) fn plan(root: &Path, product: &str) -> CoreResult<ReleasePlan> {
     }
     Ok(ReleasePlan {
         product: product.into(),
+        build_mode: mode.into(),
         modules,
     })
 }
@@ -367,7 +452,7 @@ mod tests {
         let (dir, svc) = fixture();
         let root = dir.path();
         let mut draft = read(root, "entry", 0).unwrap();
-        assert!(plan(root, "store").is_err());
+        assert!(!plan(root, "store").unwrap().modules[0].obfuscated);
         draft.enabled = true;
         draft.rules =
             "# protected\n-enable-property-obfuscation\n-compact\n-keep\n./src/**/Api.ets\n".into();
@@ -410,6 +495,86 @@ mod tests {
         .unwrap();
         assert!(read(root, "entry", 0).is_err());
     }
+    #[test]
+    fn custom_modes_keep_library_consumer_files_separate_and_validate_every_rule() {
+        let (dir, svc) = fixture();
+        let root = dir.path();
+        fs::write(
+            root.join(PROFILE),
+            r#"{
+            app: {products:[{name:"store"}], buildModeSet:[{name:"production"}]},
+            modules:[{name:"api"},{name:"widgets"}]
+        }"#,
+        )
+        .unwrap();
+        for (name, kind) in [("api", "har"), ("widgets", "shared")] {
+            let module = root.join(name);
+            fs::create_dir_all(module.join("src/main")).unwrap();
+            fs::write(
+                module.join("src/main/module.json5"),
+                format!("{{module:{{type:'{kind}'}}}}"),
+            )
+            .unwrap();
+            fs::write(
+                module.join(PROFILE),
+                r#"{
+                buildOption:{arkOptions:{obfuscation:{
+                    consumerFiles:["api.txt"],
+                    ruleOptions:{enable:false, files:["missing.txt"]}
+                }}},
+                buildOptionSet:[{name:"production", arkOptions:{obfuscation:{
+                    ruleOptions:{enable:true,files:["publish.txt"]}
+                }}}]
+            }"#,
+            )
+            .unwrap();
+            fs::write(module.join("api.txt"), "-keep-global-name Library\n").unwrap();
+            fs::write(module.join("publish.txt"), "-enable-bytecode-obfuscation\n").unwrap();
+        }
+        let plain = svc.release_plan(root, "store").unwrap();
+        assert!(plain.modules.iter().all(|m| !m.obfuscated));
+        let selected = svc
+            .release_plan_for_mode(root, "store", "production")
+            .unwrap();
+        assert_eq!(selected.build_mode, "production");
+        assert_eq!(selected.modules.len(), 2);
+        assert_eq!(selected.modules[0].kind, ModuleKind::Har);
+        assert_eq!(selected.modules[1].kind, ModuleKind::Hsp);
+        assert!(selected.modules.iter().all(|m| m.obfuscated));
+        assert!(plan_mode(root, "store", "missing").is_err());
+        assert!(plan_mode(root, "store", "debug").is_err());
+        let mut draft = svc
+            .obfuscation_for_mode(root, "api", 1, "production")
+            .unwrap();
+        assert_eq!(draft.consumer_files, ["api.txt"]);
+        assert_eq!(draft.files, ["publish.txt"]);
+        draft.rules = "-keep-global-name Consumer\n".into();
+        let original = fs::read(root.join("api").join(PROFILE)).unwrap();
+        svc.save_obfuscation(root, &draft).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("api/api.txt")).unwrap(),
+            draft.rules
+        );
+        assert_eq!(fs::read(root.join("api").join(PROFILE)).unwrap(), original);
+        let mut custom = read_mode(root, "api", 0, "production").unwrap();
+        custom.enabled = false;
+        svc.save_obfuscation(root, &custom).unwrap();
+        assert!(!plan_mode(root, "store", "production").unwrap().modules[0].obfuscated);
+        assert_eq!(read(root, "api", 0).unwrap().files, ["missing.txt"]);
+        fs::write(root.join("widgets/api.txt"), "-keep").unwrap();
+        assert!(plan_mode(root, "store", "production").is_err());
+        assert!(plan(root, "store").is_err());
+    }
+
+    #[test]
+    fn bytecode_and_source_options_keep_their_argument_contracts() {
+        let rules = "-enable-bytecode-obfuscation\n-enable-bytecode-obfuscation-arkui\n-enable-bytecode-obfuscation-debugging\n-enable-bytecode-obfuscation-enhanced\n-enable-lib-obfuscation-options\n-use-keep-in-source\n-keep-parameter-names\n-keep-object-props\n-keep-uncompact\n./src/index.ets\n-remove-nosideeffects-calls console.info\n";
+        validate(rules, true).unwrap();
+        assert!(validate("-enable-bytecode-obfuscation xyz", true).is_err());
+        assert!(validate("-enable-bytecode-obfuscation-unknown", true).is_err());
+        assert!(validate("-keep-uncompact", true).is_err());
+    }
+
     #[test]
     fn reports_malformed_rules_with_the_line() {
         for bad in [

@@ -18,7 +18,7 @@ pub(super) fn archive_root(root: &Path) -> CoreResult<PathBuf> {
 
 // Build each channel in a fresh tree. Hvigor cannot consume passwords stored
 // in our local vault. Exclude configured credentials and common key stores.
-pub(super) fn project(runner: &BuildRunner, root: &Path, dest: &Path) -> CoreResult<()> {
+pub(crate) fn project(runner: &BuildRunner, root: &Path, dest: &Path) -> CoreResult<()> {
     let resolved = root.canonicalize().map_err(io)?;
     let root = resolved.as_path();
     let profile = "build-profile.json5";
@@ -33,7 +33,7 @@ pub(super) fn project(runner: &BuildRunner, root: &Path, dest: &Path) -> CoreRes
         .into_iter()
         .flatten()
         .flat_map(|item| {
-            ["storeFile", "profile"]
+            ["storeFile", "profile", "certpath"]
                 .into_iter()
                 .filter_map(move |key| item["material"][key].as_str())
         })
@@ -49,9 +49,17 @@ pub(super) fn project(runner: &BuildRunner, root: &Path, dest: &Path) -> CoreRes
             .ok_or_else(|| invalid("Invalid product"))?
             .remove("signingConfig");
     }
-    if dest.starts_with(root) {
+    let target_parent = dest
+        .parent()
+        .ok_or_else(|| invalid("Missing staging parent"))?
+        .canonicalize()
+        .map_err(io)?;
+    if target_parent.starts_with(root) {
         return Err(invalid("Staging directory must be outside the project"));
     }
+    // Link aliases into the staged copy, never back to the source or a
+    // mutable external package. Materialize each linked dependency once.
+    let mut copies = std::collections::BTreeMap::from([(root.to_owned(), dest.to_owned())]);
     let mut stack = vec![(root.to_owned(), dest.to_owned())];
     while let Some((from, to)) = stack.pop() {
         fs::create_dir(&to).map_err(io)?;
@@ -62,7 +70,13 @@ pub(super) fn project(runner: &BuildRunner, root: &Path, dest: &Path) -> CoreRes
             let path = item.path();
             let output = to.join(&name);
             let kind = item.file_type().map_err(io)?;
+            let dependency = output
+                .strip_prefix(dest)
+                .map_err(invalid)?
+                .components()
+                .any(|p| matches!(p.as_os_str().to_str(), Some("oh_modules" | "node_modules")));
             if from == root && name == profile
+                || !dependency && name == "build"
                 || credentials.contains(&path)
                 || matches!(
                     name.to_str(),
@@ -73,18 +87,11 @@ pub(super) fn project(runner: &BuildRunner, root: &Path, dest: &Path) -> CoreRes
                             | ".preview"
                             | ".cxx"
                             | "target"
-                            | "build"
                             | ".cache"
                             | ".DS_Store"
                     )
                 )
-                || matches!(
-                    path.extension()
-                        .and_then(|e| e.to_str())
-                        .map(str::to_ascii_lowercase)
-                        .as_deref(),
-                    Some("p12" | "p7b" | "jks" | "keystore" | "key")
-                )
+                || secret(&path)
             {
                 continue;
             }
@@ -94,10 +101,49 @@ pub(super) fn project(runner: &BuildRunner, root: &Path, dest: &Path) -> CoreRes
                 fs::copy(&path, &output).map_err(io)?;
             } else if kind.is_symlink() {
                 let target = path.canonicalize().map_err(io)?;
-                let relative = target
-                    .strip_prefix(root)
-                    .map_err(|_| invalid("External links cannot be staged for release"))?;
-                let staged = dest.join(relative);
+                if credentials.contains(&target) || secret(&target) {
+                    return Err(invalid("Link to sensitive signing material"));
+                }
+                let staged = target.ancestors().find_map(|p| {
+                    copies
+                        .get(p)
+                        .map(|mapped| mapped.join(target.strip_prefix(p).unwrap()))
+                });
+                let Some(staged) = staged else {
+                    // A whole dependency directory can be shared by workspace
+                    // packages. A .bin shim can also precede the corresponding
+                    // directory link in read_dir order.
+                    let container = matches!(name.to_str(), Some("node_modules" | "oh_modules"))
+                        && target.file_name() == Some(name.as_os_str())
+                        && target.is_dir();
+                    if dependency
+                        && output
+                            .parent()
+                            .and_then(Path::file_name)
+                            .is_some_and(|n| n == ".bin")
+                        && target.is_file()
+                        && target.ancestors().skip(1).take(4).any(package_root)
+                    {
+                        fs::copy(&target, &output).map_err(io)?;
+                        continue;
+                    }
+                    if !dependency
+                        || target_parent.starts_with(&target)
+                        || root.starts_with(&target)
+                        || (!container && !package_root(&target))
+                    {
+                        return Err(invalid(format!(
+                            "Not a linked release dependency: {}",
+                            path.display()
+                        )));
+                    }
+                    copies.insert(target.clone(), output.clone());
+                    stack.push((target, output));
+                    continue;
+                };
+                if output.starts_with(&staged) {
+                    return Err(invalid("Circular dependency link"));
+                }
                 #[cfg(unix)]
                 std::os::unix::fs::symlink(staged, output).map_err(io)?;
                 #[cfg(windows)]
@@ -110,6 +156,27 @@ pub(super) fn project(runner: &BuildRunner, root: &Path, dest: &Path) -> CoreRes
         }
     }
     fs::write(dest.join(profile), data.to_string()).map_err(io)
+}
+
+fn package_root(path: &Path) -> bool {
+    ["oh-package.json5", "package.json"].iter().any(|manifest| {
+        path.join(manifest)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+    })
+}
+
+fn secret(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|s| s.to_str()),
+        Some(".npmrc" | ".ohpmrc" | ".netrc")
+    ) || matches!(
+        path.extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("p12" | "p7b" | "jks" | "keystore" | "key")
+    )
 }
 
 pub(super) fn checked(root: &Path, path: &Path) -> CoreResult<PathBuf> {
@@ -126,16 +193,17 @@ pub(super) fn maps(
     source: &Path,
     dir: &Path,
     product: &str,
+    mode: &str,
     module: &ReleaseModule,
-) -> CoreResult<()> {
+) -> CoreResult<Vec<String>> {
     let path = source.join("build").join(product);
     let cache = path
         .join("cache")
         .join(&module.target)
-        .join(format!("{}@CompileArkTS/esmodule/release", module.target));
+        .join(format!("{}@CompileArkTS/esmodule/{mode}", module.target));
     let output = path.join("outputs").join(&module.target).join("mapping");
     let dest = dir.join(&module.name);
-    fs::create_dir(&dest).map_err(io)?;
+    let mut copied = vec![];
     for (name, candidates) in [
         (
             "sourceMaps.map",
@@ -149,18 +217,41 @@ pub(super) fn maps(
             ],
         ),
     ] {
-        let file = candidates
-            .iter()
-            .find(|p| p.is_file())
-            .ok_or_else(|| invalid(format!("{}: missing {name}", module.name)))?;
-        let file = checked(source, file)?;
+        let mut file = None;
+        for path in candidates {
+            match path.symlink_metadata() {
+                Ok(_) => {
+                    file = Some(checked(source, &path)?);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(io(e)),
+            }
+        }
+        let Some(file) = file else {
+            if module.obfuscated {
+                return Err(invalid(format!("{}: missing {name}", module.name)));
+            }
+            continue;
+        };
         let value: Value =
             serde_json::from_reader(std::io::BufReader::new(fs::File::open(&file).map_err(io)?))
                 .map_err(|_| invalid(format!("Invalid {name}")))?;
-        if value.as_object().is_none_or(|v| v.is_empty()) {
-            return Err(invalid(format!("Empty {name}")));
+        if value
+            .as_object()
+            .ok_or_else(|| invalid(format!("Invalid {name}")))?
+            .is_empty()
+        {
+            if module.obfuscated {
+                return Err(invalid(format!("Empty {name}")));
+            }
+            continue;
+        }
+        if copied.is_empty() {
+            fs::create_dir(&dest).map_err(io)?;
         }
         fs::copy(&file, dest.join(name)).map_err(io)?;
+        copied.push(name.into());
     }
-    Ok(())
+    Ok(copied)
 }

@@ -8,7 +8,10 @@ use crate::{
 };
 use nsh_base::{editor, resizable_panel, resizable_panel_group, theme};
 use nsh_core::{geometry::Axis, prelude::*};
-use open_deveco_core::{PackageAnalysisReport as Report, PackageEntry, PackageSignature};
+use open_deveco_core::{
+    PackageAnalysisReport as Report, PackageBinary, PackageEntry, PackageSectionKind,
+    PackageSignature,
+};
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
 fn column() -> View {
@@ -75,7 +78,7 @@ fn share(root: &PackageEntry, path: &[usize]) -> f64 {
     let mut item = root;
     for &index in path {
         if !std::ptr::eq(item, root)
-            && matches!(item.name.rsplit('.').next(),Some(ext) if ext.eq_ignore_ascii_case("hap") || ext.eq_ignore_ascii_case("hsp"))
+            && matches!(item.name.rsplit('.').next(),Some(ext) if ext.eq_ignore_ascii_case("hap") || ext.eq_ignore_ascii_case("hsp") || ext.eq_ignore_ascii_case("hqf"))
         {
             total = item.children.iter().map(|child| child.size as f64).sum();
         }
@@ -137,6 +140,245 @@ fn preview_language(name: &str) -> &'static str {
     }
 }
 
+fn section_label(part: PackageSectionKind) -> &'static str {
+    use PackageSectionKind::*;
+    match part {
+        Header => "analysis.binary_header",
+        ClassIndex => "analysis.class_index",
+        LineNumberIndex => "analysis.line_index",
+        LiteralIndex => "analysis.literal_index",
+        RegionHeaders => "analysis.regions",
+        SymbolIndexes => "analysis.symbols",
+        Foreign => "analysis.foreign",
+        BytecodeAndData => "analysis.bytecode_data",
+        Qualifiers => "analysis.qualifiers",
+        ResourceIds => "analysis.resource_ids",
+        ResourceOffsets => "analysis.resource_offsets",
+        ResourceValues => "analysis.resource_values",
+    }
+}
+
+// When both tool windows are open, place the three metrics below each
+// name. Keep the same column widths for the sortable header and its rows.
+#[derive(Clone, Copy)]
+struct Columns(Signal<f32>);
+
+impl Columns {
+    fn new() -> Self {
+        Self(signal(568.))
+    }
+    fn narrow(self) -> bool {
+        self.0.get() < 512.
+    }
+    fn width(self, standard: f32) -> Points {
+        let available = (self.0.get() - 18.).max(0.);
+        px(match (standard == 0., self.narrow()) {
+            (true, true) => available,
+            (true, false) => available - 308.,
+            (false, true) => (available * standard / 308.).floor(),
+            (false, false) => standard,
+        })
+    }
+    fn table(self, id: &'static str, content: impl IntoElement) -> impl IntoElement {
+        column()
+            .test_id(id)
+            .flex_1()
+            .on_layout(move |b: &Bounds<Points>| self.0.set(b.size.width.0))
+            .child(content)
+    }
+    fn metric(self, s: String, width: f32) -> View {
+        number(s, width).w(move || self.width(width))
+    }
+}
+
+fn binary_view(item: &PackageEntry, binary: &PackageBinary) -> AnyElement {
+    let cols = Columns::new();
+    let mut list = column()
+        .test_id("package-binary")
+        .p_2()
+        .gap_1()
+        .text_size(px(12.5))
+        .text_color(|| theme().foreground);
+    let title = row()
+        .child(
+            text(item.name.clone())
+                .min_w(px(0.))
+                .flex_1()
+                .font_weight(FontWeight::MEDIUM)
+                .truncate(),
+        )
+        .child(text(bytes(item.size)));
+    match binary {
+        PackageBinary::UnsupportedOrMalformed | PackageBinary::InspectionLimit => {
+            let key = if matches!(binary, PackageBinary::InspectionLimit) {
+                "analysis.binary_limit"
+            } else {
+                "analysis.binary_invalid"
+            };
+            list = list
+                .child(title)
+                .child(text(tr(key)).text_color(|| theme().muted_foreground));
+        }
+        PackageBinary::Layout { version, sections } => {
+            list = list
+                .child(title.child(text(version.clone()).text_color(|| theme().muted_foreground)))
+                .child(
+                    row()
+                        .gap_0()
+                        .flex_wrap()
+                        .text_color(|| theme().muted_foreground)
+                        .child(
+                            text(tr("analysis.section"))
+                                .w(move || cols.width(0.))
+                                .truncate(),
+                        )
+                        .child(cols.metric(nsh_core::t!("analysis.records"), 84.))
+                        .child(cols.metric(nsh_core::t!("analysis.size"), 100.))
+                        .child(cols.metric(nsh_core::t!("analysis.percent"), 124.)),
+                );
+            for section in sections {
+                let ratio = section.bytes as f64 / item.size.max(1) as f64;
+                list = list.child(
+                    row()
+                        .gap_0()
+                        .flex_wrap()
+                        .min_h(px(21.))
+                        .child(
+                            text(tr(section_label(section.kind)))
+                                .w(move || cols.width(0.))
+                                .truncate(),
+                        )
+                        .child(
+                            cols.metric(
+                                section
+                                    .records
+                                    .map(|n| n.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                                84.,
+                            ),
+                        )
+                        .child(cols.metric(format!("{} B", section.bytes), 100.))
+                        .child(
+                            view()
+                                .w(move || cols.width(124.))
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    view().flex_1().h(px(5.)).bg(|| theme().border).child(
+                                        view()
+                                            .h_full()
+                                            .w(relative(ratio.min(1.) as f32))
+                                            .bg(|| theme().ring),
+                                    ),
+                                )
+                                .child(number(format!("{:.1}%", ratio * 100.), 56.)),
+                        ),
+                );
+            }
+        }
+    }
+    cols.table(
+        "package-sections",
+        scroll().flex_1().w_full().min_h(px(0.)).child(list),
+    )
+    .into_element()
+}
+
+#[derive(Clone, Copy)]
+struct ArchiveNavigation {
+    paths: Memo<Vec<Vec<usize>>>,
+    expanded: Signal<HashSet<Vec<usize>>>,
+    selection: Signal<Vec<usize>>,
+    page: Signal<usize>,
+    detail: Signal<usize>,
+    focus: Signal<Option<Vec<usize>>>,
+}
+
+impl ArchiveNavigation {
+    fn navigate(self, path: &[usize], folder: bool, key: &str) {
+        if folder {
+            let opened = self
+                .expanded
+                .with_untracked(|folders| folders.contains(path));
+            if key == "right" && !opened {
+                self.expanded.update(|folders| {
+                    folders.insert(path.to_vec());
+                });
+                return;
+            }
+            if key == "left" && opened {
+                self.expanded.update(|folders| {
+                    folders.remove(path);
+                });
+                return;
+            }
+        }
+        let target = self.paths.with_untracked(|rows| {
+            let current = rows.iter().position(|row| row == path)?;
+            let next = match key {
+                "home" => 0,
+                "end" => rows.len() - 1,
+                "up" => current.checked_sub(1)?,
+                "down" => current + 1,
+                "right" if folder => current + 1,
+                "left" if path.len() > 1 => rows[..current]
+                    .iter()
+                    .rposition(|row| row.len() < path.len())?,
+                _ => return None,
+            };
+            Some((next, rows.get(next)?.clone()))
+        });
+        if let Some((index, path)) = target {
+            self.page.set(index / PAGE);
+            self.selection.set(path.clone());
+            self.detail.set(0);
+            self.focus.set(Some(path));
+        }
+    }
+
+    fn bind(self, path: Vec<usize>, folder: bool) -> ElementRef {
+        let row = element_ref();
+        let focused = signal(false);
+        row.on_focus_in(move || focused.set(true));
+        row.on_focus_out(move || focused.set(false));
+        let path = stored(path);
+        effect(move || {
+            if self
+                .focus
+                .with(|next| path.with(|p| next.as_ref() == Some(p)))
+            {
+                // A page change mounts the destination row on the next frame.
+                nsh_core::element::after_render(move || {
+                    if path.try_with(|p| self.focus.with_untracked(|next| next.as_ref() == Some(p)))
+                        == Some(true)
+                    {
+                        self.focus.set(None);
+                        row.focus();
+                        row.reveal(Default::default());
+                    }
+                });
+            }
+        });
+        effect(move || {
+            if focused.get() {
+                for key in ["up", "down", "left", "right", "home", "end"] {
+                    nsh_core::element::on_key_with(
+                        key,
+                        nsh_core::element::KeyOptions {
+                            for_focus: true,
+                            repeat: matches!(key, "up" | "down"),
+                            ..Default::default()
+                        },
+                        move |_| self.navigate(&path.with(|p| p.clone()), folder, key),
+                    );
+                }
+            }
+        });
+        row
+    }
+}
+
 fn body(report: Arc<Report>, split: bool) -> impl IntoElement {
     let data = signal(report);
     let expanded = signal(HashSet::<Vec<usize>>::new());
@@ -144,8 +386,11 @@ fn body(report: Arc<Report>, split: bool) -> impl IntoElement {
     let sort = signal((Sort::Size, true));
     let page = signal(0usize);
     let detail = signal(0usize);
+    let cols = Columns::new();
     let mut header = row()
-        .h(px(25.))
+        .gap_0()
+        .flex_wrap()
+        .h(move || px(if cols.narrow() { 47. } else { 25. }))
         .px_2()
         .border_b_1()
         .border_color(|| theme().border);
@@ -170,6 +415,8 @@ fn body(report: Arc<Report>, split: bool) -> impl IntoElement {
             })
             .child(
                 text(tr(key))
+                    .min_w(px(0.))
+                    .truncate()
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(|| theme().foreground),
@@ -191,9 +438,13 @@ fn body(report: Arc<Report>, split: bool) -> impl IntoElement {
                 },
             ));
         item = if width == 0. {
-            item.flex_1().justify_start()
+            item.w(move || cols.width(0.))
+                .justify_start()
+                .test_id("package-file-name")
         } else {
-            item.w(px(width)).justify_end()
+            item.w(move || cols.width(width))
+                .justify_end()
+                .test_id(&format!("package-metric-{}", width as u32))
         };
         header = header.child(item);
     }
@@ -210,6 +461,14 @@ fn body(report: Arc<Report>, split: bool) -> impl IntoElement {
     });
     // A collapsed folder can remove the last page and the pager itself.
     clamp_page(page, move || paths.with(Vec::len));
+    let navigation = ArchiveNavigation {
+        paths,
+        expanded,
+        selection,
+        page,
+        detail,
+        focus: signal(None),
+    };
     let files = column()
         .flex_1()
         .child(header)
@@ -239,15 +498,19 @@ fn body(report: Arc<Report>, split: bool) -> impl IntoElement {
                             move || selection.with(|selected| p.with(|path| path == selected));
                         let opened =
                             move || expanded.with(|open| p.with(|path| open.contains(path)));
+                        let anchor = navigation.bind(path.clone(), folder);
                         button()
+                            .element_ref(&anchor)
                             .w_full()
-                            .h(px(21.))
+                            .h(move || px(if cols.narrow() { 42. } else { 21. }))
                             .px_2()
                             .flex_row()
+                            .flex_wrap()
                             .items_center()
-                            .gap_2()
+                            .gap_0()
                             .selected(active)
                             .on_press(move || {
+                                anchor.focus();
                                 let path = p.get_untracked();
                                 if folder {
                                     expanded.update(|open| {
@@ -269,7 +532,7 @@ fn body(report: Arc<Report>, split: bool) -> impl IntoElement {
                             .hover(|s| s.bg(|| theme().accent))
                             .child(
                                 view()
-                                    .flex_1()
+                                    .w(move || cols.width(0.))
                                     .min_w(px(0.))
                                     .pl(px((path.len() - 1) as f32 * 16.))
                                     .flex_row()
@@ -307,14 +570,14 @@ fn body(report: Arc<Report>, split: bool) -> impl IntoElement {
                                             .text_color(|| theme().foreground),
                                     ),
                             )
-                            .child(number(bytes(item.size), 90.))
-                            .child(number(
+                            .child(cols.metric(bytes(item.size), 90.))
+                            .child(cols.metric(
                                 item.compressed.map(bytes).unwrap_or_else(|| "—".into()),
                                 94.,
                             ))
                             .child(
                                 view()
-                                    .w(px(124.))
+                                    .w(move || cols.width(124.))
                                     .flex_row()
                                     .items_center()
                                     .gap_1()
@@ -398,10 +661,20 @@ fn body(report: Arc<Report>, split: bool) -> impl IntoElement {
             move || detail.set(i),
         ));
     }
+    let tabs = scroll()
+        .horizontal()
+        .h(px(29.))
+        .w_full()
+        .child(tabs.min_w(px(440.)));
     let info = column().flex_1().child(tabs).child(dynamic(move || {
         let report = data.get();
         let selected = selection.get();
         let item = entry(&report.root, &selected);
+        if detail.get() == 0
+            && let Some(binary) = item.binary.as_deref()
+        {
+            return binary_view(item, binary);
+        }
         if detail.get() == 0
             && !selected.is_empty()
             && let Some(value) = &item.preview
@@ -444,6 +717,12 @@ fn body(report: Arc<Report>, split: bool) -> impl IntoElement {
             2 => {
                 for m in &report.modules {
                     lines.push(format!("{}   {}", m.name, m.bundle));
+                    if let Some(version) = m.patch_version {
+                        lines.push(format!(
+                            "{}    {version}",
+                            nsh_core::t!("analysis.patch_version")
+                        ));
+                    }
                     for (k, s) in [
                         ("analysis.devices", m.devices.join(", ")),
                         (
@@ -550,7 +829,14 @@ fn body(report: Arc<Report>, split: bool) -> impl IntoElement {
     resizable_panel_group()
         .axis(Axis::Vertical)
         .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-        .child(resizable_panel().min_size(px(90.)).child(files))
+        .child(
+            resizable_panel().min_size(px(90.)).child(
+                view()
+                    .size_full()
+                    .flex_col()
+                    .child(cols.table("package-files", files)),
+            ),
+        )
         .child(
             resizable_panel()
                 .size(Some(px(190.)))
@@ -563,7 +849,14 @@ fn number(s: String, width: f32) -> View {
         .w(px(width))
         .flex_row()
         .justify_end()
-        .child(text(s).text_size(px(12.)).text_color(|| theme().foreground))
+        .min_w(px(0.))
+        .child(
+            text(s)
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(12.))
+                .text_color(|| theme().foreground),
+        )
 }
 
 #[cfg(test)]
@@ -602,6 +895,21 @@ mod tests {
             name: "modules.abc".into(),
             size: 1024,
             compressed: Some(900),
+            binary: Some(Box::new(PackageBinary::Layout {
+                version: "24.0.0.0".into(),
+                sections: vec![
+                    open_deveco_core::PackageSection {
+                        kind: PackageSectionKind::ClassIndex,
+                        bytes: 20,
+                        records: Some(5),
+                    },
+                    open_deveco_core::PackageSection {
+                        kind: PackageSectionKind::BytecodeAndData,
+                        bytes: 1004,
+                        records: None,
+                    },
+                ],
+            })),
             ..Default::default()
         };
         let dir = PackageEntry {
@@ -617,6 +925,7 @@ mod tests {
                 },
             ],
             preview: None,
+            binary: None,
         };
         let report = Report {
             root: PackageEntry {
@@ -625,11 +934,32 @@ mod tests {
                 compressed: Some(900),
                 children: vec![dir],
                 preview: None,
+                binary: None,
             },
             signatures: vec![("entry.hap".into(), PackageSignature::Unsigned)],
             ..Default::default()
         };
         body(Arc::new(report), false)
+    }
+
+    #[test]
+    fn narrow_archive_stacks_metrics_under_the_name() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PackageHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(322.), px(510.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("ets")?;
+        ui.press("ets")?;
+        ui.wait_for("modules.abc")?;
+        ui.press("modules.abc")?;
+        ui.wait_for("Class index")?;
+        for id in ["id:package-files", "id:package-sections"] {
+            assert!(ui.screen().layout(id)?.unwrap().bounds.size.width.0 <= 322.);
+        }
+        let name = ui.screen().layout("id:package-file-name")?.unwrap().bounds;
+        let percent = ui.screen().layout("id:package-metric-124")?.unwrap().bounds;
+        assert!(percent.top() >= name.bottom());
+        assert!(percent.right().0 <= 322.);
+        Ok(())
     }
 
     #[test]
@@ -648,6 +978,26 @@ mod tests {
         ui.wait_for("Select a file to preview")?;
         ui.press("ets")?;
         ui.wait_for("modules.abc")?;
+        ui.press_key("down")?;
+        ui.wait_for("id:package-binary")?;
+        ui.press_key("down")?;
+        ui.wait_for("id:package-preview")?;
+        ui.press_key("up")?;
+        ui.wait_for("id:package-binary")?;
+        ui.press_key("left")?;
+        ui.wait_for_gone("id:package-binary", std::time::Duration::from_secs(1))?;
+        ui.press_key("left")?;
+        ui.wait_for_gone("modules.abc", std::time::Duration::from_secs(1))?;
+        ui.press_key("right")?;
+        ui.wait_for("modules.abc")?;
+        ui.press_key("right")?;
+        ui.wait_for("id:package-binary")?;
+        ui.wait_for("Class index")?;
+        ui.wait_for("20 B")?;
+        ui.press("Overview")?;
+        ui.wait_for_gone("id:package-binary", std::time::Duration::from_secs(1))?;
+        ui.press("Preview")?;
+        ui.wait_for("24.0.0.0")?;
         ui.press("layout.xml")?;
         ui.wait_for("id:package-preview")?;
         ui.wait_for("label:Preview: layout.xml")?;

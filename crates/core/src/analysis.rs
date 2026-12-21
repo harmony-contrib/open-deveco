@@ -37,6 +37,42 @@ pub struct PackageEntry {
     pub compressed: Option<u64>,
     pub children: Vec<PackageEntry>,
     pub preview: Option<String>,
+    /// Non-overlapping ranges of an ABC or resources.index leaf. These are
+    /// parts of this file, not child entries in the enclosing archive.
+    pub binary: Option<Box<PackageBinary>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackageBinary {
+    Layout {
+        version: String,
+        sections: Vec<PackageSection>,
+    },
+    UnsupportedOrMalformed,
+    InspectionLimit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageSection {
+    pub kind: PackageSectionKind,
+    pub bytes: u64,
+    pub records: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PackageSectionKind {
+    Header,
+    ClassIndex,
+    LineNumberIndex,
+    LiteralIndex,
+    RegionHeaders,
+    SymbolIndexes,
+    Foreign,
+    BytecodeAndData,
+    Qualifiers,
+    ResourceIds,
+    ResourceOffsets,
+    ResourceValues,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -47,6 +83,7 @@ pub struct ModuleSummary {
     pub abilities: Vec<String>,
     pub permissions: Vec<String>,
     pub min_api: Option<u64>,
+    pub patch_version: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

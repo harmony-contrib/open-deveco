@@ -489,6 +489,15 @@ fn sdk_toolchain_group(query: Signal<String>) -> impl IntoElement {
                 ))
                 .child(options::highlight(
                     query,
+                    "hvigor.daemon",
+                    crate::controls::option_checkbox(
+                        "hvigor.daemon",
+                        store::hvigor_daemon_enabled,
+                        store::set_hvigor_daemon_enabled,
+                    ),
+                ))
+                .child(options::highlight(
+                    query,
                     "run_config.cache",
                     crate::controls::option_checkbox(
                         "run_config.cache",
