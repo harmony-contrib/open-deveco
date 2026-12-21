@@ -10,6 +10,7 @@ pub(crate) mod debug_targets;
 pub mod device;
 pub(crate) mod evaluate;
 pub(crate) mod launch;
+pub(crate) mod layouts;
 pub mod ohpm;
 pub(crate) mod resources;
 pub(crate) mod scaffold;

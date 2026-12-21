@@ -673,6 +673,15 @@ impl ProjectService for ProjectManager {
     fn save_keymap(&self, settings: &open_deveco_core::KeymapSettings) -> CoreResult<()> {
         self.db.save_keymap(settings)
     }
+    fn load_layouts(&self) -> CoreResult<Option<open_deveco_core::LayoutSettings>> {
+        self.db.load_layouts()
+    }
+    fn save_layouts(
+        &self,
+        settings: &open_deveco_core::LayoutSettings,
+    ) -> CoreResult<Option<open_deveco_core::LayoutSettings>> {
+        self.db.save_layouts(settings)
+    }
     fn load_workspace_session(
         &self,
         root: &Path,
@@ -1559,6 +1568,152 @@ mod tests {
         assert!(reopened.preview_presets(&first).unwrap().is_empty());
         drop(reopened);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn named_layouts_survive_restart_independently_of_project_sessions() {
+        use open_deveco_core::{
+            DockMode, DockSlot, LayoutSettings, ToolPlacement, WorkspaceDock, WorkspaceSession,
+            WorkspaceTab,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("workbench.db");
+        let project = ProjectManager::with_db_path(db.clone());
+        assert_eq!(project.load_layouts().unwrap(), None);
+        let session = WorkspaceSession {
+            tabs: vec![WorkspaceTab {
+                path: "private.ets".into(),
+                pinned: true,
+            }],
+            cursor: Some((8, 17)),
+            ..Default::default()
+        };
+        project
+            .save_workspace_session(dir.path(), &session)
+            .unwrap();
+        let mut layouts = LayoutSettings::new("Custom".into(), WorkspaceDock::default());
+        let debug = WorkspaceDock {
+            open: vec!["tabs.debug".into()],
+            pins: Some(["tabs.debug".into()].into()),
+            tools: [(
+                "tabs.debug".into(),
+                ToolPlacement {
+                    slot: Some(DockSlot::RightBottom),
+                    mode: DockMode::Float,
+                    width: Some(350.),
+                    height: Some(240.),
+                },
+            )]
+            .into(),
+            bottom_split: Some(0.6),
+            ..Default::default()
+        };
+        layouts.add("调试", debug.clone()).unwrap();
+        let layouts = project.save_layouts(&layouts).unwrap().unwrap();
+        let json = project
+            .db
+            .load_setting_pub("workbench.layouts")
+            .unwrap()
+            .unwrap();
+        assert!(!json.contains("private.ets"));
+        drop(project);
+
+        let reopened = ProjectManager::with_db_path(db);
+        let mut saved = reopened.load_layouts().unwrap().unwrap();
+        assert_eq!(saved, layouts);
+        assert_eq!(saved.active_layout().unwrap().dock, debug);
+        saved.active = saved.layouts[0].id;
+        let switched = reopened.save_layouts(&saved).unwrap().unwrap();
+        assert_eq!(reopened.load_layouts().unwrap().as_ref(), Some(&switched));
+        assert_eq!(switched.active_layout().unwrap().name, "Custom");
+        assert_eq!(switched.layouts, layouts.layouts);
+        assert_eq!(
+            reopened.load_workspace_session(dir.path()).unwrap(),
+            Some(session)
+        );
+    }
+
+    #[test]
+    fn default_layout_survives_restart_without_any_named_layouts() {
+        use open_deveco_core::{LayoutSettings, WorkspaceDock};
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("workbench.db");
+        let project = ProjectManager::with_db_path(db.clone());
+        let mut settings = LayoutSettings::new("Custom".into(), WorkspaceDock::default());
+        settings.active = 0;
+        let mut settings = project.save_layouts(&settings).unwrap().unwrap();
+        assert_eq!(project.load_layouts().unwrap().as_ref(), Some(&settings));
+        settings.layouts.clear();
+        let settings = project.save_layouts(&settings).unwrap().unwrap();
+        drop(project);
+
+        let reopened = ProjectManager::with_db_path(db);
+        let mut saved = reopened.load_layouts().unwrap().unwrap();
+        assert_eq!(saved, settings);
+        saved.add("Debug", WorkspaceDock::default()).unwrap();
+        assert_eq!(saved.active, 2);
+        let saved = reopened.save_layouts(&saved).unwrap().unwrap();
+        assert_eq!(reopened.load_layouts().unwrap(), Some(saved));
+    }
+
+    #[test]
+    fn stale_layout_submissions_cannot_overwrite_another_managers_changes() {
+        use open_deveco_core::{LayoutSettings, WorkspaceDock};
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("workbench.db");
+        let first = ProjectManager::with_db_path(db.clone());
+        let second = ProjectManager::with_db_path(db);
+        assert_eq!(first.load_layouts().unwrap(), None);
+        assert_eq!(second.load_layouts().unwrap(), None);
+        let initial = LayoutSettings::new("Custom".into(), WorkspaceDock::default());
+        let mut first_draft = first.save_layouts(&initial).unwrap().unwrap();
+        assert_eq!(first_draft.revision, 1);
+        assert_eq!(second.save_layouts(&initial).unwrap(), None);
+        let mut second_draft = second.load_layouts().unwrap().unwrap();
+        first_draft.add("Debug", WorkspaceDock::default()).unwrap();
+        second_draft
+            .add("Review", WorkspaceDock::default())
+            .unwrap();
+        let committed = first.save_layouts(&first_draft).unwrap().unwrap();
+        assert_eq!(committed.revision, 2);
+        assert_eq!(second.save_layouts(&second_draft).unwrap(), None);
+        assert_eq!(second.load_layouts().unwrap(), Some(committed));
+    }
+
+    #[test]
+    fn invalid_layouts_and_failed_writes_preserve_the_last_saved_selection() {
+        use open_deveco_core::{LayoutSettings, WorkspaceDock};
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("workbench.db");
+        let project = ProjectManager::with_db_path(db.clone());
+        let original = LayoutSettings::new("Custom".into(), WorkspaceDock::default());
+        let original = project.save_layouts(&original).unwrap().unwrap();
+        let mut candidate = original.clone();
+        candidate.add("Debug", WorkspaceDock::default()).unwrap();
+        let mut invalid = candidate.clone();
+        invalid.active = 99;
+        assert!(project.save_layouts(&invalid).is_err());
+        invalid.active = original.active;
+        invalid.layouts[1].id = original.active;
+        assert!(project.save_layouts(&invalid).is_err());
+        invalid = candidate.clone();
+        for name in [" ", " Custom "] {
+            invalid.layouts[1].name = name.into();
+            assert!(project.save_layouts(&invalid).is_err());
+        }
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER reject_layout BEFORE UPDATE ON settings
+             WHEN OLD.key = 'workbench.layouts'
+             BEGIN SELECT RAISE(ABORT, 'cannot update layouts'); END;",
+            )
+            .unwrap();
+        assert!(matches!(
+            project.save_layouts(&candidate),
+            Err(CoreError::Internal(_))
+        ));
+        assert_eq!(project.load_layouts().unwrap(), Some(original));
     }
 
     #[test]

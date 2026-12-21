@@ -112,6 +112,9 @@ fn protected(stroke: Keystroke) -> bool {
 
 fn change(action: &Action, key: Option<String>) -> Result<KeymapSettings, String> {
     let mut prefs = settings();
+    // Check existing bindings before the proposed override can hide a
+    // conflicting default during resolution.
+    let existing = bindings_for(&prefs);
     let overrides = prefs.overrides.entry(prefs.preset).or_default();
     match key {
         Some(key) => {
@@ -137,8 +140,8 @@ fn change(action: &Action, key: Option<String>) -> Result<KeymapSettings, String
     for key in action.keys(&prefs, apple_keys()) {
         let stroke = Keystroke::parse_with(key, apple_keys())
             .map_err(|_| nsh_core::t!("workbench.invalid"))?;
-        let conflict = bindings_for(&prefs)
-            .into_iter()
+        let conflict = existing
+            .iter()
             .find(|(other, _, k)| other.id != action.id && *k == stroke)
             .map(|(other, _, _)| nsh_core::t!(other.id))
             .or_else(|| {
@@ -558,6 +561,11 @@ mod tests {
             change(action, Some("mod+s".into()))
                 .unwrap_err()
                 .contains("Save File")
+        );
+        assert!(
+            change(action, Some("shift+f12".into()))
+                .unwrap_err()
+                .contains("Restore")
         );
         assert!(change(action, Some("mod+x".into())).is_err());
         assert!(change(action, Some("z".into())).is_err());
