@@ -407,6 +407,7 @@ pub fn toolchain_changed() -> bool {
 }
 
 pub fn close_settings_modal() {
+    let sdk_changed = super::sdk::sdk_location_changed();
     quality_settings::cancel();
     crate::theme::restore();
     pending().set(Pending::default());
@@ -418,6 +419,9 @@ pub fn close_settings_modal() {
         s.pref_draft = s.preferences.clone();
         s.toolchain_draft = s.toolchain.clone();
     });
+    if sdk_changed {
+        super::sdk::refresh_sdk_installed();
+    }
 }
 
 pub fn show_settings_modal() -> bool {
@@ -440,7 +444,7 @@ pub fn draft_sdk_path() -> String {
     state().with(|s| s.toolchain_draft.sdk_path.clone().unwrap_or_default())
 }
 pub fn set_draft_sdk_path(v: String) {
-    state().update(|s| s.toolchain_draft.sdk_path = (!v.trim().is_empty()).then_some(v));
+    super::sdk::edit_location(v);
 }
 
 pub fn draft_arkdown_path() -> String {
@@ -585,7 +589,7 @@ fn persist_toolchain(close: bool) {
     let changes = pending().get_untracked();
     let tools_changed = toolchain_changed();
     let cross_changed = state().with_untracked(|s| s.toolchain.arkui_x != draft.arkui_x);
-    let sdk_changed = state().with_untracked(|s| s.toolchain.sdk_path != draft.sdk_path);
+    let sdk_changed = super::sdk::sdk_location_changed();
     let sdk_cfg_changed =
         super::sdk::sdk_config_changed() || sdk_changed || prefs.http_proxy != previous.http_proxy;
     let persist = || -> open_deveco_core::CoreResult<()> {
@@ -666,6 +670,7 @@ fn persist_toolchain(close: bool) {
                 super::arkui_x::probe();
             }
             if sdk_changed {
+                super::sdk::refresh_sdk_installed();
                 super::migration::inputs_changed();
             }
             if tools_changed {

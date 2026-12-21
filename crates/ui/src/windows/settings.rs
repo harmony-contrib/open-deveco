@@ -3,8 +3,10 @@ mod arkui_x;
 pub(crate) mod mcp;
 mod navigation;
 mod options;
+mod sdk;
 use crate::services::app_services;
 use open_deveco_core::path::{PathKind as PathPickerKind, PathValidation};
+use sdk::sdk_manager;
 
 use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::LineHeight;
@@ -611,585 +613,6 @@ fn runtime_toolchain_group(query: Signal<String>) -> impl IntoElement {
                         store::set_draft_hvigorw_path,
                     ),
                 )),
-        )
-}
-
-fn sdk_manager(query: Signal<String>) -> impl IntoElement {
-    if crate::companion::supported() {
-        return view().w_full().flex_col().p_3().child(
-            text(tr("companion.desktop"))
-                .text_size(px(13.))
-                .text_color(|| theme().muted_foreground),
-        );
-    }
-    view()
-        .w_full()
-        .flex_col()
-        .gap_4()
-        .child(
-            text(tr("settings.sdk_manager_desc"))
-                .text_size(px(12.5))
-                .text_color(|| theme().muted_foreground),
-        )
-        .child(sdk_source_group(query))
-        .child(when(
-            || store::sdk_busy() || store::sdk_message().is_some(),
-            sdk_progress_banner,
-        ))
-        .child(sdk_installed_group())
-        .child(sdk_packages_group())
-}
-
-fn sdk_source_group(query: Signal<String>) -> impl IntoElement {
-    view()
-        .w_full()
-        .min_w(px(0.0))
-        .p_3p5()
-        .flex_col()
-        .gap_3()
-        .rounded(move || theme().radius)
-        .bg(move || theme().card)
-        .border_1()
-        .border_color(move || theme().border)
-        .child(section_header(
-            tr("settings.sdk_source_title"),
-            Some(version_badge(move || store::sdk_root().display().to_string()).into_element()),
-        ))
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(
-                    text(tr("settings.sdk_moved_hint"))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(11.5))
-                        .text_color(|| theme().muted_foreground),
-                )
-                .child(secondary_button(tr("welcome.toolchain_title"), || {
-                    store::select_settings_page(SettingsPage::Toolchains)
-                })),
-        )
-        .child(options::highlight(
-            query,
-            "settings.sdk_mirror",
-            view()
-                .w_full()
-                .min_w(px(0.0))
-                .flex_col()
-                .gap_1p5()
-                .child(
-                    text(tr("settings.sdk_mirror"))
-                        .text_size(px(12.0))
-                        .line_height(LineHeight::Normal)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || theme().popover_foreground),
-                )
-                .child(
-                    text_field()
-                        .test_id("sdk-mirror-input")
-                        .disabled(store::sdk_busy)
-                        .w_full()
-                        .value(store::sdk_mirror_url)
-                        .on_change(move |val: &str| store::set_sdk_mirror_url(val.to_owned()))
-                        .placeholder(tr_string("settings.sdk_mirror_placeholder")),
-                ),
-        ))
-        .child(options::highlight(
-            query,
-            "settings.sdk_proxy",
-            view()
-                .w_full()
-                .min_w(px(0.0))
-                .flex_col()
-                .gap_1p5()
-                .child(
-                    text(tr("settings.sdk_proxy"))
-                        .text_size(px(12.0))
-                        .line_height(LineHeight::Normal)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || theme().popover_foreground),
-                )
-                .child(
-                    text_field()
-                        .test_id("sdk-proxy-input")
-                        .disabled(store::sdk_busy)
-                        .w_full()
-                        .value(store::sdk_proxy_url)
-                        .on_change(move |val: &str| store::set_sdk_proxy_url(val.to_owned()))
-                        .placeholder(tr_string("settings.sdk_proxy_placeholder")),
-                ),
-        ))
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    text(tr("settings.sdk_import_hint"))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(|| theme().muted_foreground),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            secondary_icon_button(
-                                Lucide::RefreshCw,
-                                tr("settings.sdk_refresh_installed"),
-                                store::rescan_sdk_installed,
-                            )
-                            .disabled(store::sdk_busy),
-                        )
-                        .child(
-                            secondary_icon_button(
-                                Lucide::CloudDownload,
-                                tr("settings.sdk_fetch"),
-                                store::fetch_sdk_packages,
-                            )
-                            .disabled(store::sdk_busy),
-                        ),
-                ),
-        )
-}
-
-fn sdk_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64 / 1024.;
-    for unit in ["KiB", "MiB", "GiB"] {
-        if value < 1024. {
-            return format!("{value:.1} {unit}");
-        }
-        value /= 1024.;
-    }
-    format!("{value:.1} TiB")
-}
-
-fn sdk_progress_label() -> SharedString {
-    use open_deveco_core::SdkDownloadStage as Stage;
-    if store::sdk_cancelling() {
-        return tr("modals.sdk_cancelling")();
-    }
-    let Some(progress) = store::sdk_progress() else {
-        return if store::sdk_installing() {
-            tr("modals.sdk_busy")()
-        } else {
-            tr("settings.sdk_fetching")()
-        };
-    };
-    let stage = tr(match progress.stage {
-        Stage::Queued => "settings.sdk_stage_queued",
-        Stage::Downloading => "settings.sdk_stage_downloading",
-        Stage::Verifying => "settings.sdk_stage_verifying",
-        Stage::Extracting => "settings.sdk_stage_extracting",
-        Stage::Completed => "settings.sdk_stage_completed",
-        Stage::Failed => "settings.sdk_stage_failed",
-        Stage::Cancelled => "settings.sdk_stage_cancelled",
-    })();
-    let mut size = sdk_size(progress.downloaded_bytes);
-    if progress.total_bytes > 0 {
-        size.push_str(" / ");
-        size.push_str(&sdk_size(progress.total_bytes));
-    }
-    format!("{} · {stage} · {size}", progress.package_name).into()
-}
-
-fn sdk_progress_banner() -> impl IntoElement {
-    view()
-        .w_full()
-        .flex_col()
-        .gap_2()
-        .child(when(
-            || store::sdk_message().is_some(),
-            || {
-                text(|| {
-                    store::sdk_message()
-                        .map(|(message, _)| message)
-                        .unwrap_or_default()
-                })
-                .test_id("sdk-message")
-                .w_full()
-                .text_size(px(12.))
-                .text_color(|| {
-                    if store::sdk_message().is_some_and(|(_, error)| error) {
-                        theme().destructive
-                    } else {
-                        theme().foreground
-                    }
-                })
-            },
-        ))
-        .child(when(store::sdk_busy, || {
-            view()
-                .test_id("sdk-progress-banner")
-                .w_full()
-                .min_w(px(0.))
-                .p_3()
-                .flex_col()
-                .gap_2()
-                .rounded(move || theme().radius)
-                .bg(move || theme().card)
-                .border_1()
-                .border_color(move || theme().border)
-                .child(
-                    view()
-                        .w_full()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            text(sdk_progress_label)
-                                .flex_1()
-                                .min_w(px(0.))
-                                .text_size(px(12.)),
-                        )
-                        .child(when(store::sdk_installing, || {
-                            secondary_button(tr("settings.sdk_cancel"), store::cancel_sdk_task)
-                                .disabled(store::sdk_cancelling)
-                        })),
-                )
-                .child(when(
-                    || store::sdk_progress().is_some_and(|p| p.total_bytes > 0),
-                    || {
-                        view()
-                            .w_full()
-                            .h(px(6.))
-                            .rounded_full()
-                            .bg(|| theme().muted)
-                            .child(
-                                view()
-                                    .test_id("sdk-progress-fill")
-                                    .h_full()
-                                    .w(|| {
-                                        let ratio = store::sdk_progress()
-                                            .filter(|p| p.total_bytes > 0)
-                                            .map(|p| {
-                                                (p.downloaded_bytes as f32 / p.total_bytes as f32)
-                                                    .clamp(0., 1.)
-                                            })
-                                            .unwrap_or_default();
-                                        relative(ratio)
-                                    })
-                                    .rounded_full()
-                                    .bg(|| theme().primary),
-                            )
-                    },
-                ))
-        }))
-}
-
-fn sdk_installed_group() -> impl IntoElement {
-    view()
-        .w_full()
-        .min_w(px(0.0))
-        .flex_col()
-        .gap_2()
-        .child(section_header(
-            tr("settings.sdk_installed_title"),
-            Some(version_badge(move || store::sdk_installed().len().to_string()).into_element()),
-        ))
-        .child(when(
-            move || store::sdk_installed().is_empty(),
-            || {
-                text(tr("settings.sdk_installed_empty"))
-                    .text_size(px(12.0))
-                    .text_color(|| theme().muted_foreground)
-            },
-        ))
-        .child(dynamic(|| {
-            let mut list = view()
-                .test_id("sdk-installed-list")
-                .w_full()
-                .flex_col()
-                .gap_1p5();
-            for version in store::sdk_installed() {
-                let api = version.api_version.clone();
-                let components: Vec<String> = version
-                    .components
-                    .iter()
-                    .map(|c| c.label().to_owned())
-                    .collect();
-                list = list.child(
-                    view()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .p_2p5()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .rounded(move || theme().radius)
-                        .bg(move || theme().card)
-                        .border_1()
-                        .border_color(move || theme().border)
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .flex_col()
-                                .gap_0p5()
-                                .child(
-                                    text(SharedString::from(api.clone()))
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(move || theme().foreground),
-                                )
-                                .child(
-                                    text(SharedString::from(format!(
-                                        "{} · {}",
-                                        components.join(", "),
-                                        sdk_size(version.disk_size_bytes)
-                                    )))
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .text_color(move || theme().muted_foreground),
-                                ),
-                        )
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_1p5()
-                                .child(when(
-                                    {
-                                        let api = api.clone();
-                                        move || {
-                                            store::sdk_active_version().is_some_and(|active| {
-                                                active.eq_ignore_ascii_case(&api)
-                                            })
-                                        }
-                                    },
-                                    || {
-                                        text(tr("settings.sdk_active"))
-                                            .text_size(px(11.5))
-                                            .text_color(crate::theme::success)
-                                    },
-                                ))
-                                .child(when(
-                                    {
-                                        let api = api.clone();
-                                        move || {
-                                            !store::sdk_active_version().is_some_and(|active| {
-                                                active.eq_ignore_ascii_case(&api)
-                                            })
-                                        }
-                                    },
-                                    {
-                                        let api = api.clone();
-                                        move || {
-                                            secondary_icon_button(
-                                                Lucide::Check,
-                                                tr("settings.sdk_set_active"),
-                                                {
-                                                    let api = api.clone();
-                                                    move || {
-                                                        store::set_active_sdk_version(api.clone())
-                                                    }
-                                                },
-                                            )
-                                            .disabled(store::sdk_busy)
-                                        }
-                                    },
-                                ))
-                                .child(
-                                    secondary_icon_button(
-                                        Lucide::Trash,
-                                        tr("settings.sdk_uninstall"),
-                                        move || store::uninstall_sdk_version(api.clone()),
-                                    )
-                                    .disabled(store::sdk_busy),
-                                ),
-                        ),
-                );
-            }
-            list
-        }))
-}
-
-fn sdk_packages_group() -> impl IntoElement {
-    view()
-        .w_full()
-        .min_w(px(0.0))
-        .flex_col()
-        .gap_2()
-        .child(section_header(
-            tr("settings.sdk_packages_title"),
-            Some(
-                version_badge(move || {
-                    let pkgs = store::sdk_packages();
-                    format!(
-                        "{}/{}",
-                        pkgs.iter().filter(|p| p.installed).count(),
-                        pkgs.len()
-                    )
-                })
-                .into_element(),
-            ),
-        ))
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    text(tr("settings.sdk_packages_hint"))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(11.5))
-                        .text_color(|| theme().muted_foreground),
-                )
-                .child(
-                    primary_icon_button(
-                        Lucide::CloudDownload,
-                        tr("settings.sdk_install_selected"),
-                        store::install_sdk_selected,
-                    )
-                    .disabled(store::sdk_busy),
-                ),
-        )
-        .child(when(
-            move || store::sdk_packages().is_empty(),
-            || {
-                text(tr("settings.sdk_packages_empty"))
-                    .text_size(px(12.0))
-                    .text_color(|| theme().muted_foreground)
-            },
-        ))
-        .child(dynamic(|| {
-            let mut groups = view()
-                .test_id("sdk-packages-list")
-                .w_full()
-                .flex_col()
-                .gap_2p5();
-            for (api, packages) in sdk_package_groups() {
-                let mut section = view().w_full().min_w(px(0.0)).flex_col().gap_1p5().child(
-                    text(SharedString::from(api))
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().muted_foreground),
-                );
-                for pkg in packages {
-                    section = section.child(sdk_package_row(pkg));
-                }
-                groups = groups.child(section);
-            }
-            groups
-        }))
-}
-
-fn sdk_package_groups() -> Vec<(String, Vec<open_deveco_core::SdkPackageInfo>)> {
-    let mut groups: std::collections::BTreeMap<String, Vec<open_deveco_core::SdkPackageInfo>> =
-        std::collections::BTreeMap::new();
-    for pkg in store::sdk_packages() {
-        groups.entry(pkg.api_version.clone()).or_default().push(pkg);
-    }
-    let mut out: Vec<_> = groups.into_iter().collect();
-    out.reverse();
-    out
-}
-
-fn sdk_package_row(pkg: open_deveco_core::SdkPackageInfo) -> impl IntoElement {
-    let name = pkg.name.clone();
-    let check_name = name.clone();
-    let selected = computed(move || store::sdk_is_selected(&check_name));
-    let component_label = if pkg.component == open_deveco_core::SdkComponentKind::Bundle {
-        open_deveco_core::SdkComponentKind::ALL
-            .iter()
-            .map(|component| component.label())
-            .collect::<Vec<_>>()
-            .join(" · ")
-    } else {
-        pkg.component.label().to_owned()
-    };
-    let label = format!(
-        "{} · {} · {} · {}",
-        component_label,
-        pkg.version,
-        pkg.platform,
-        sdk_size(pkg.size_bytes)
-    );
-    let status = if pkg.installed {
-        nsh_core::t!("settings.sdk_installed").to_owned()
-    } else {
-        nsh_core::t!("settings.sdk_not_installed").to_owned()
-    };
-    nsh_base::button()
-        .test_id(&format!("sdk-pkg:{}", pkg.name))
-        .disabled(store::sdk_busy)
-        .selected(move || selected.get())
-        .on_press(move || store::toggle_sdk_selected(name.clone()))
-        .w_full()
-        .min_w(px(0.0))
-        .px_2p5()
-        .py_2()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .rounded(move || theme().radius)
-        .bg(move || {
-            if selected.get() {
-                theme().accent
-            } else {
-                theme().card
-            }
-        })
-        .border_1()
-        .border_color(move || {
-            if selected.get() {
-                theme().ring
-            } else {
-                theme().border
-            }
-        })
-        .hover(|s| {
-            s.bg(move || theme().accent)
-                .border_color(move || theme().ring.opacity(0.6))
-        })
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_col()
-                .gap_0p5()
-                .child(
-                    text(SharedString::from(pkg.name.clone()))
-                        .truncate()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || theme().foreground),
-                )
-                .child(
-                    text(SharedString::from(label))
-                        .truncate()
-                        .text_size(px(11.5))
-                        .text_color(move || theme().muted_foreground),
-                ),
-        )
-        .child(
-            text(SharedString::from(status))
-                .text_size(px(11.5))
-                .text_color(move || {
-                    if pkg.installed {
-                        crate::theme::success()
-                    } else {
-                        theme().muted_foreground
-                    }
-                }),
         )
 }
 
@@ -1822,6 +1245,14 @@ mod tests {
             atomic::{AtomicBool, Ordering},
         };
 
+        fn mock_sdk_root() -> PathBuf {
+            PathBuf::from(if cfg!(windows) {
+                "C:/mock-sdk"
+            } else {
+                "/tmp/mock-sdk"
+            })
+        }
+
         struct MockSdk {
             config: Mutex<open_deveco_core::SdkManagerConfig>,
             first_manifest: AtomicBool,
@@ -1870,15 +1301,34 @@ mod tests {
                 }
                 Ok(self.packages.clone())
             }
+            fn offline_sdk_package(
+                &self,
+                archive: &Path,
+                api_version: &str,
+                component: SdkComponentKind,
+            ) -> CoreResult<SdkPackageInfo> {
+                assert_eq!(archive, mock_sdk_root().join("offline.tar.gz"));
+                assert_eq!(api_version, "API14");
+                assert_eq!(component, SdkComponentKind::Ets);
+                Ok(SdkPackageInfo {
+                    name: "offline.tar.gz".into(),
+                    size_bytes: 1_250_000_000,
+                    ..self.packages[0].clone()
+                })
+            }
+
             fn install_sdk_packages(
                 &self,
-                _sdk_root: &Path,
+                sdk_root: &Path,
                 packages: &[SdkPackageInfo],
                 _mirror_url: Option<&str>,
-                _proxy_url: Option<&str>,
+                proxy_url: Option<&str>,
                 progress: &(dyn Fn(SdkDownloadProgress) + Send + Sync),
                 cancelled: &(dyn Fn() -> bool + Send + Sync),
             ) -> CoreResult<Vec<SdkInstalledVersion>> {
+                assert_eq!(sdk_root, mock_sdk_root());
+                assert_eq!(packages, &self.packages[..1]);
+                assert!(proxy_url.is_none());
                 progress(SdkDownloadProgress {
                     package_name: packages[0].name.clone(),
                     downloaded_bytes: 1024,
@@ -1899,7 +1349,7 @@ mod tests {
                 let mut installed = self.installed.lock().unwrap();
                 installed.push(SdkInstalledVersion {
                     api_version: "API14".into(),
-                    root: PathBuf::from("/tmp/mock-sdk/API14"),
+                    root: sdk_root.join("API14"),
                     components: vec![SdkComponentKind::Ets],
                     disk_size_bytes: 100,
                 });
@@ -1940,6 +1390,8 @@ mod tests {
             sha256: "0".repeat(64),
             url: "https://example.invalid/ets.zip".into(),
             installed: false,
+            installed_version: None,
+            update_available: false,
             installed_path: None,
             disk_size_bytes: 0,
         };
@@ -1950,6 +1402,7 @@ mod tests {
         };
         let mock = Arc::new(MockSdk {
             config: Mutex::new(open_deveco_core::SdkManagerConfig {
+                install_dir: Some(mock_sdk_root().display().to_string()),
                 mirror_url: Some("https://mirror.invalid".into()),
                 proxy_url: Some("http://legacy.invalid".into()),
                 ..Default::default()
@@ -2029,6 +1482,58 @@ mod tests {
         app.wait_for("native-linux-x64-14.zip")?;
         app.wait_for("API14")?;
 
+        // This SDK directory comes from SDK Manager, not the Toolchains draft.
+        app.press("id:sdk-location-edit")?;
+        app.clear("id:sdk-location-input")?;
+        assert_eq!(app.screen().input_text("id:sdk-location-input")?, Some(""));
+        assert!(!app.screen().enabled("id:sdk-offline")?);
+        assert_eq!(app.screen().count("id:sdk-pkg:ets-linux-x64-14.zip")?, 0);
+        app.type_text(
+            "id:sdk-location-input",
+            &mock_sdk_root().display().to_string(),
+        )?;
+        app.press("id:sdk-location-done")?;
+        app.wait_for("id:sdk-pkg:ets-linux-x64-14.zip")?;
+
+        // Switching channels and folding a group do not mutate the install set.
+        app.press("HarmonyOS SDK")?;
+        app.wait_for("No HarmonyOS SDK found at this location.")?;
+        assert_eq!(app.screen().count("id:sdk-review")?, 0);
+        app.press("OpenHarmony SDK")?;
+        app.press("SDK Tools")?;
+        app.wait_for("No components on this tab.")?;
+        app.press("SDK Platforms")?;
+        app.press("id:sdk-toggle-API14")?;
+        assert_eq!(app.screen().count("id:sdk-pkg:ets-linux-x64-14.zip")?, 0);
+        app.press("id:sdk-toggle-API14")?;
+        app.wait_for("id:sdk-pkg:ets-linux-x64-14.zip")?;
+        app.press("Show Package Details")?;
+        assert_eq!(app.screen().count("id:sdk-toggle-API14")?, 0);
+        app.press("Show Package Details")?;
+
+        // Import only inspects the selected file. The review can be abandoned
+        // without starting a download, changing the selection or accepting terms.
+        app.press("id:sdk-offline")?;
+        app.type_text(
+            "id:sdk-archive",
+            &mock_sdk_root().join("offline.tar.gz").display().to_string(),
+        )?;
+        app.type_text("id:sdk-api", "../bad")?;
+        assert!(!app.screen().enabled("id:sdk-import-next")?);
+        app.clear("id:sdk-api")?;
+        app.type_text("id:sdk-api", "14")?;
+        app.press("id:sdk-component")?;
+        app.press("ArkTS (ets)")?;
+        app.press("id:sdk-import-next")?;
+        app.wait_for("id:sdk-setup")?;
+        app.wait_for("offline.tar.gz")?;
+        app.press("id:sdk-cancel-setup")?;
+        app.press("id:sdk-cancel-no")?;
+        app.wait_for("id:sdk-setup")?;
+        app.press("id:sdk-cancel-setup")?;
+        app.press("id:sdk-cancel-yes")?;
+        assert_eq!(app.screen().count("id:sdk-setup")?, 0);
+
         // 2. Clicking a package row toggles selection reactively.
         assert!(!app.screen().selected("id:sdk-pkg:ets-linux-x64-14.zip")?);
         app.press("id:sdk-pkg:ets-linux-x64-14.zip")?;
@@ -2037,7 +1542,18 @@ mod tests {
 
         // 3. Install updates progress bar width > 0 and calls backend cancel.
         app.press("Install Selected / Missing")?;
-        app.wait_for("ets-linux-x64-14.zip · Downloading · 1.0 KiB / 2.0 KiB")?;
+        app.wait_for("id:sdk-setup")?;
+        assert!(!app.screen().enabled("id:sdk-finish")?);
+        app.press("id:sdk-next")?;
+        assert!(!app.screen().enabled("id:sdk-finish")?);
+        app.press("id:sdk-accept")?;
+        assert!(app.screen().enabled("id:sdk-finish")?);
+        app.press("id:sdk-previous")?;
+        app.press("id:sdk-next")?;
+        assert!(!app.screen().enabled("id:sdk-finish")?);
+        app.press("id:sdk-accept")?;
+        app.press("id:sdk-finish")?;
+        app.wait_for("ets-linux-x64-14.zip · Downloading · 1.0 KB / 2.0 KB")?;
         assert!(!app.screen().enabled("Install Selected / Missing")?);
         assert!(!app.screen().enabled("id:sdk-pkg:ets-linux-x64-14.zip")?);
         let fill_w = app
@@ -2065,6 +1581,9 @@ mod tests {
         }
         app.wait_for("Task cancelled")?;
         app.press("Install Selected / Missing")?;
+        app.press("id:sdk-next")?;
+        app.press("id:sdk-accept")?;
+        app.press("id:sdk-finish")?;
         app.wait_for("Uninstall Version")?;
         app.wait_for("1/2")?;
         app.wait_for("Node: unapplied/node")?;
@@ -2072,6 +1591,9 @@ mod tests {
 
         // 5. Uninstall refreshes installed list back to empty state in place.
         app.press("Uninstall Version")?;
+        app.wait_for("id:sdk-remove-confirm")?;
+        assert_eq!(mock.installed.lock().unwrap().len(), 1);
+        app.press("id:sdk-remove-confirm")?;
         app.wait_for("No installed OpenHarmony API versions found. Click Refresh Installed to scan the SDK root again.")?;
         app.wait_for("0/2")?;
         assert_eq!(app.screen().count("text:Not installed")?, 2);

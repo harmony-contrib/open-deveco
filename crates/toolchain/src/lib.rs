@@ -126,37 +126,96 @@ impl CompilerMessages {
     }
 }
 
-/// SDK preferences may point to the SDK container, an API version or the NDK.
+fn native_at(base: &Path) -> Option<PathBuf> {
+    [
+        "",
+        "native",
+        "openharmony/native",
+        "default/openharmony/native",
+        "default/hms/native",
+    ]
+    .into_iter()
+    .map(|suffix| base.join(suffix))
+    .find(|dir| dir.join("llvm").is_dir() || dir.join("build/cmake/ohos.toolchain.cmake").is_file())
+}
+
+fn ndk_in_sdk(sdk: &Path) -> Option<PathBuf> {
+    if let Some(dir) = native_at(sdk) {
+        return Some(dir);
+    }
+    [
+        sdk.to_owned(),
+        sdk.join("openharmony"),
+        sdk.join("default/openharmony"),
+    ]
+    .into_iter()
+    .filter_map(|base| std::fs::read_dir(base).ok())
+    .flatten()
+    .flatten()
+    .filter_map(|entry| {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        let api = name
+            .strip_prefix("api")
+            .unwrap_or(&name)
+            .parse::<u32>()
+            .ok()?;
+        Some((api, native_at(&entry.path())?))
+    })
+    .max()
+    .map(|(_, path)| path)
+}
+
+/// An explicit NDK overrides SDK discovery. Prefer a bundled NDK over
+/// versioned installations and select the newest usable API numerically.
 pub fn ndk(settings: &open_deveco_core::ToolchainSettings) -> Option<PathBuf> {
+    let configured = |raw: &str| {
+        let value = raw.trim();
+        (!value.is_empty())
+            .then(|| ndk_in_sdk(Path::new(value)))
+            .flatten()
+    };
     settings
-        .sdk_path
+        .ndk_path
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|sdk| {
-            [
-                "",
-                "native",
-                "openharmony/native",
-                "default/openharmony/native",
-                "default/hms/native",
-            ]
-            .iter()
-            .map(|p| Path::new(sdk).join(p))
-            .find(|p| {
-                p.join("llvm").is_dir() || p.join("build/cmake/ohos.toolchain.cmake").is_file()
-            })
-        })
+        .and_then(configured)
+        .or_else(|| settings.sdk_path.as_deref().and_then(configured))
         .or_else(|| {
-            std::env::var_os("OHOS_NDK_HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_dir())
-                .map(|p| {
-                    if p.join("native").is_dir() {
-                        p.join("native")
-                    } else {
-                        p
-                    }
-                })
+            let root = PathBuf::from(std::env::var_os("OHOS_NDK_HOME")?);
+            ndk_in_sdk(&root).or_else(|| root.is_dir().then_some(root))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_ndk_wins_and_sdk_search_skips_incomplete_newer_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = open_deveco_core::ToolchainSettings {
+            sdk_path: Some(dir.path().display().to_string()),
+            ..Default::default()
+        };
+        for path in [
+            "API9/native/llvm",
+            "API20/native/llvm",
+            "API21/native",
+            "custom/llvm",
+        ] {
+            std::fs::create_dir_all(dir.path().join(path)).unwrap();
+        }
+        assert_eq!(ndk(&settings), Some(dir.path().join("API20/native")));
+        std::fs::create_dir_all(dir.path().join("openharmony/22/native/llvm")).unwrap();
+        assert_eq!(
+            ndk(&settings),
+            Some(dir.path().join("openharmony/22/native"))
+        );
+        std::fs::create_dir_all(dir.path().join("default/openharmony/native/llvm")).unwrap();
+        assert_eq!(
+            ndk(&settings),
+            Some(dir.path().join("default/openharmony/native"))
+        );
+        settings.ndk_path = Some(dir.path().join("custom").display().to_string());
+        assert_eq!(ndk(&settings), Some(dir.path().join("custom")));
+    }
 }
