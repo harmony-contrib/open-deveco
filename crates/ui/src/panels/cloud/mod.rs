@@ -15,7 +15,7 @@ use crate::{
 };
 use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::prelude::*;
-use open_deveco_core::cloud::*;
+use open_deveco_core::cloud::{Resource, *};
 pub(crate) use operation::analyzer;
 use std::path::Path;
 
@@ -73,24 +73,49 @@ fn trigger(value: impl IntoReactive<SharedString>) -> View {
             color(theme().muted_foreground)
         }))
 }
-fn entry(
-    value: impl IntoReactive<SharedString>,
-    selected: bool,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
+fn entry(resource: Resource, selected: bool) -> impl IntoElement {
+    let folder = matches!(resource.kind, Kind::Program | Kind::Function);
+    let name = if folder {
+        resource.name.clone()
+    } else {
+        resource
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| resource.name.clone())
+    };
+    let icon_name = SharedString::from(name.clone());
+    let expanded = folder.then(|| computed(move || resource.kind == Kind::Program));
+    let icon = crate::plugins::file_icon(move || icon_name.clone(), None, expanded);
+    view()
+        .role(AccessibilityRole::TreeItem)
+        .focusable(true)
+        .accessibility_state(move || AccessibilityState {
+            selected,
+            ..Default::default()
+        })
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .test_id(&format!(
+            "{}.{}",
+            resource_key(resource.kind),
+            resource.name
+        ))
         .w_full()
-        .h(px(26.))
+        .h(px(24.))
         .flex_shrink_0()
         .px_2()
+        .gap_1()
         .flex_row()
         .items_center()
         .rounded(px(4.))
         .bg(move || item_background(selected, false))
         .hover(move |s| s.bg(move || item_background(selected, true)))
-        .on_press(on_press)
+        .on_press(move |event: &PressEvent| {
+            cloud::open_resource(resource.clone(), event.clicks == 1)
+        })
+        .child(icon)
         .child(
-            text(value)
+            text(name)
                 .truncate()
                 .text_size(px(13.))
                 .text_color(|| theme().foreground),
@@ -297,7 +322,7 @@ fn form() -> View {
 }
 fn list() -> View {
     let (resources, selected) = get(|s| (s.files.resources.clone(), s.selected.clone()));
-    let mut tree = col().gap_1();
+    let mut tree = col();
     if resources.is_empty() {
         return tree.child(secondary_button(tr("cloud.program"), || {
             draft(Kind::Program)
@@ -309,25 +334,8 @@ fn list() -> View {
             group = Some(r.kind);
             tree = tree.child(caption(resource_key(r.kind)))
         }
-        let name = r.name.clone();
-        tree = tree.child(entry(name, selected.as_ref() == Some(&r), move || {
-            if busy() {
-                return;
-            }
-            edit(|s| {
-                s.selected = Some(r.clone());
-                s.pending = None;
-            });
-            let path = match r.kind {
-                Kind::Program => return,
-                Kind::Function => {
-                    cloud::request(r.name.clone());
-                    r.path.join("index.js")
-                }
-                _ => r.path.clone(),
-            };
-            store::open_diagnostic_location(path, 1, 1);
-        }))
+        let active = selected.as_ref() == Some(&r);
+        tree = tree.child(entry(r, active));
     }
     tree
 }
