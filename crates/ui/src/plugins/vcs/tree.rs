@@ -517,12 +517,12 @@ fn checkbox(tree: Tree, node: &Node, provider: &Provider) -> Option<AnyElement> 
                 } else {
                     nsh_core::Checked::False
                 }),
-                disabled: index_busy(),
+                disabled: writing(),
                 ..Default::default()
             })
             .on_press(move |_: &PressEvent| {
                 tree.select(&row);
-                if !index_busy() {
+                if !writing() {
                     tree.check(&row);
                 }
             })
@@ -533,7 +533,7 @@ fn checkbox(tree: Tree, node: &Node, provider: &Provider) -> Option<AnyElement> 
             .justify_center()
             .rounded(px(3.))
             .hover(|s| s.bg(|| theme().sidebar_accent))
-            .style_when(index_busy, |s| s.opacity(0.45))
+            .style_when(writing, |s| s.opacity(0.45))
             .child(lucide_icon(icon, 15., move || {
                 color(if staged {
                     theme().ring
@@ -726,7 +726,16 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
                 .h(px(20.))
                 .items_center()
                 .justify_center()
-                .on_press(move |_: &PressEvent| run(Operation::Discard { path: file.clone() }))
+                .accessibility_state(|| AccessibilityState {
+                    disabled: writing(),
+                    ..Default::default()
+                })
+                .style_when(writing, |s| s.opacity(0.45))
+                .on_press(move |_: &PressEvent| {
+                    if !writing() {
+                        run(Operation::Discard { path: file.clone() });
+                    }
+                })
                 .child(lucide_icon(Lucide::RotateCcw, 14., || {
                     color(theme().muted_foreground)
                 })),
@@ -755,19 +764,16 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
     ] {
         if provider.supports(op.name()) {
             items.push(
-                context_menu_action(
-                    None,
-                    tr(label),
-                    None,
-                    || false,
-                    move || {
-                        if native && let Operation::History { path } = &op {
-                            graph::open(path.clone())
-                        } else {
-                            run(op.clone())
-                        }
-                    },
-                )
+                context_menu_action(None, tr(label), None, writing, move || {
+                    if writing() {
+                        return;
+                    }
+                    if native && let Operation::History { path } = &op {
+                        graph::open(path.clone())
+                    } else {
+                        run(op.clone())
+                    }
+                })
                 .into_element(),
             );
         }
@@ -777,6 +783,17 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
     } else {
         with_context_menu(row, items).into_element()
     }
+}
+
+pub(super) fn commit_options() -> impl IntoElement {
+    icon_button(
+        Lucide::Settings,
+        tr("vcs.options"),
+        || false,
+        || workflows::show(workflows::Dialog::Checks),
+    )
+    .test_id("git.commit.options")
+    .disabled(writing)
 }
 
 fn tree_view(w: &Window, provider: &Provider, cursor: Cursor, list_mode: bool) -> AnyElement {
@@ -918,7 +935,12 @@ pub(super) fn changes(
             .gap_2()
             .border_t_1()
             .border_color(|| theme().sidebar_border);
-        let mut options = view().flex_row().items_center().gap_1().w_full();
+        let mut options = view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .w_full();
         if amend {
             options = options.child(
                 nsh_base::button()
@@ -949,7 +971,20 @@ pub(super) fn changes(
                     ),
             );
         }
-        if amend {
+        let native = provider.id.is_empty();
+        if native {
+            options = options.child(view().flex_1()).child(
+                icon_button(
+                    Lucide::Clock,
+                    tr("vcs.messages"),
+                    || false,
+                    || workflows::show(workflows::Dialog::Messages),
+                )
+                .test_id("git.commit.history")
+                .disabled(writing),
+            );
+        }
+        if amend || native {
             form = form.child(options);
         }
         let field = element_ref();
@@ -1006,38 +1041,50 @@ pub(super) fn changes(
             || (provider.id.is_empty() && repositories::has_staged());
         let conflicts = changes.iter().any(|c| c.status == ChangeKind::Conflicted);
         let single = only.is_some();
+        let file_changed = only
+            .as_ref()
+            .is_some_and(|path| changes.iter().any(|c| &c.path == path));
         let busy = w.busy;
         let disabled = move || {
             busy || index_busy()
                 || conflicts
                 || draft.with(|d| {
                     d.message.trim().is_empty()
-                        || !(single || staged || merging || (amend && d.amend))
+                        || if single {
+                            !file_changed
+                        } else {
+                            !(staged || merging || (amend && d.amend))
+                        }
                 })
         };
-        let native = provider.id.is_empty();
         commit_keys(cursor, native, disabled, move |push| {
             workflows::submit_commit(push, amend)
         });
-        let mut buttons = view().w_full().flex_row().items_center().gap_1().child(
-            primary_button(
-                move || {
-                    tr(if single {
-                        "vcs.commit_only"
-                    } else if merging {
-                        "vcs.finish_merge"
-                    } else if amend && draft.with(|d| d.amend) {
-                        "vcs.amend"
-                    } else if native {
-                        "vcs.commit_tab"
-                    } else {
-                        "vcs.commit"
-                    })()
-                },
-                move || workflows::submit_commit(false, amend),
-            )
-            .disabled(disabled),
-        );
+        let mut buttons = view()
+            .w_full()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(
+                primary_button(
+                    move || {
+                        tr(if single {
+                            "vcs.commit_only"
+                        } else if merging {
+                            "vcs.finish_merge"
+                        } else if amend && draft.with(|d| d.amend) {
+                            "vcs.amend"
+                        } else if native {
+                            "vcs.commit_tab"
+                        } else {
+                            "vcs.commit"
+                        })()
+                    },
+                    move || workflows::submit_commit(false, amend),
+                )
+                .disabled(disabled),
+            );
         if native {
             buttons = buttons
                 .child(
@@ -1047,18 +1094,7 @@ pub(super) fn changes(
                     .disabled(disabled),
                 )
                 .child(view().flex_1())
-                .child(icon_button(
-                    Lucide::Clock,
-                    tr("vcs.messages"),
-                    || false,
-                    || workflows::show(workflows::Dialog::Messages),
-                ))
-                .child(icon_button(
-                    Lucide::Settings,
-                    tr("vcs.options"),
-                    || false,
-                    || workflows::show(workflows::Dialog::Checks),
-                ));
+                .child(commit_options());
         }
         form = form.child(buttons);
         area = area.child(form);

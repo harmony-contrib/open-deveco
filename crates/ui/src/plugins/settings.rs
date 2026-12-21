@@ -140,6 +140,77 @@ fn preferences(
         ))
 }
 
+fn uninstall_action(id: String, name: SharedString, generation: u64) -> impl IntoElement {
+    let confirming = signal(false);
+    view()
+        .flex_row()
+        .child(
+            secondary_icon_button(Lucide::Trash, tr("plugins.uninstall"), move || {
+                confirming.set(true)
+            })
+            .test_id("plugin-uninstall")
+            .disabled(busy),
+        )
+        .child(when(
+            move || confirming.get(),
+            move || {
+                let dismiss = move || confirming.set(false);
+                crate::modals::dismiss_on_escape(dismiss);
+                let id = id.clone();
+                let cancel = element_ref();
+                nsh_core::element::after_render(move || cancel.focus());
+                crate::controls::modal_backdrop(
+                    tr("plugins.uninstall"),
+                    crate::controls::modal_shell(398.)
+                        .test_id("plugin-uninstall-dialog")
+                        .child(heading(tr("plugins.confirm_uninstall")))
+                        .child(
+                            text(name.clone())
+                                .w_full()
+                                .text_size(px(13.))
+                                .text_color(|| theme().foreground),
+                        )
+                        .child(note(SharedString::from(id.clone())))
+                        .child(
+                            view()
+                                .w_full()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap_2()
+                                .justify_end()
+                                .child(
+                                    secondary_button(tr("modals.cancel"), dismiss)
+                                        .element_ref(&cancel)
+                                        .test_id("plugin-uninstall-cancel"),
+                                )
+                                .child(
+                                    primary_icon_button(
+                                        Lucide::Trash,
+                                        tr("plugins.uninstall"),
+                                        move || {
+                                            if busy() {
+                                                return;
+                                            }
+                                            let id = id.clone();
+                                            let stale = nsh_core::t!("plugins.stale");
+                                            dismiss();
+                                            mutate(move |host| {
+                                                if host.catalog().generation != generation {
+                                                    return Err(stale);
+                                                }
+                                                host.uninstall(&id)
+                                            })
+                                        },
+                                    )
+                                    .test_id("plugin-uninstall-confirm")
+                                    .disabled(busy),
+                                ),
+                        ),
+                )
+            },
+        ))
+}
+
 fn plugin_card(
     plugin: &PluginInfo,
     snapshot: &Catalog,
@@ -157,6 +228,11 @@ fn plugin_card(
     let id = plugin.id.clone();
     let reload = id.clone();
     let uninstall = id.clone();
+    let display = SharedString::from(format!(
+        "{} · {}",
+        plugin.localized_name(locale),
+        plugin.version
+    ));
     let mut card = view()
         .w_full()
         .min_w(px(0.0))
@@ -351,13 +427,7 @@ fn plugin_card(
                             .disabled(busy),
                         );
                     }
-                    actions.child(
-                        secondary_icon_button(Lucide::Trash, tr("plugins.uninstall"), move || {
-                            let id = uninstall.clone();
-                            mutate(move |host| host.uninstall(&id));
-                        })
-                        .disabled(busy),
-                    )
+                    actions.child(uninstall_action(uninstall, display.clone(), generation))
                 },
             )),
     );

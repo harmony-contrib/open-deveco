@@ -62,6 +62,22 @@ fn summary(b: &vcs::BinaryConflict) -> View {
     row
 }
 
+fn note(value: SharedString, error: bool) -> AnyElement {
+    text(value)
+        .w_full()
+        .px_2()
+        .py_1()
+        .text_size(px(12.))
+        .text_color(move || {
+            if error {
+                theme().destructive
+            } else {
+                theme().muted_foreground
+            }
+        })
+        .into_element()
+}
+
 type Preview = Signal<Option<Result<Arc<MergeDocument>, String>>>;
 
 fn preview(
@@ -105,13 +121,13 @@ fn preview(
     });
     dynamic(move || {
         preview.with(|result| match result {
-            Some(Err(e)) => panel::hint(SharedString::from(e.clone())),
+            Some(Err(e)) => note(SharedString::from(e.clone()), true),
             Some(Ok(doc)) => doc
                 .binary
                 .as_ref()
                 .map(|b| summary(b).into_element())
                 .unwrap_or_else(|| view().into_element()),
-            None => panel::hint(tr("vcs.busy")()),
+            None => note(tr("vcs.busy")(), false),
         })
     })
     .into_element()
@@ -133,6 +149,19 @@ pub(crate) fn conflicts() -> AnyElement {
     let visible = crate::projects::local::<List>();
     let close = move || visible.set(List(false));
     crate::modals::dismiss_on_escape(close);
+    // Status updates may reorder the paths while the dialog is open.
+    let path = signal(None::<String>);
+    let grouped = signal(false);
+    let closed = signal(std::collections::BTreeSet::<String>::new());
+    dynamic(move || table(path, grouped, closed, close)).into_element()
+}
+
+fn table(
+    path: Signal<Option<String>>,
+    grouped: Signal<bool>,
+    closed: Signal<std::collections::BTreeSet<String>>,
+    close: impl Fn() + Copy + 'static,
+) -> AnyElement {
     let window = crate::projects::local::<Window>().get();
     let files = Arc::new(
         window
@@ -142,19 +171,62 @@ pub(crate) fn conflicts() -> AnyElement {
             .cloned()
             .collect::<Vec<_>>(),
     );
-    let selected = signal(0usize);
-    let grouped = signal(false);
+    let initial = path
+        .with_untracked(|p| files.iter().position(|f| Some(&f.path) == p.as_ref()))
+        .unwrap_or(0);
+    let selected = signal(initial);
+    let source = stored(files.clone());
+    if let Some(file) = files.get(initial) {
+        path.set(Some(file.path.clone()));
+    }
+    let order = computed(move || {
+        source.with(|files| {
+            let mut indices: Vec<_> = (0..files.len()).collect();
+            if grouped.get() {
+                indices.sort_by_key(|&i| path_parts(&files[i].path));
+            }
+            indices
+        })
+    });
+    let shown = computed(move || {
+        order.with(|order| {
+            source.with(|files| {
+                order
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        !grouped.get()
+                            || !closed.with(|set| set.contains(path_parts(&files[i].path).0))
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+    });
+    let anchor = element_ref();
     let result: Preview = signal(None);
     let disabled = window.busy || files.is_empty();
     let pick = move |i: usize| {
         if selected.get_untracked() != i {
             result.set(None);
+            path.set(source.with(|files| files.get(i).map(|f| f.path.clone())));
             selected.set(i);
         }
     };
+    let unavailable = move || disabled || writing() || shown.with(Vec::is_empty);
+    effect(move || {
+        let indices = shown.get();
+        if !indices.contains(&selected.get_untracked())
+            && let Some(&first) = indices.first()
+        {
+            pick(first);
+        }
+    });
     let open = {
         let files = files.clone();
         move || {
+            if unavailable() {
+                return;
+            }
             let Some(c) = files.get(selected.get_untracked()) else {
                 return;
             };
@@ -166,11 +238,11 @@ pub(crate) fn conflicts() -> AnyElement {
     };
     let mut table = view().w_full().flex_col();
     if window.busy {
-        table = table.child(panel::hint(tr("vcs.busy")()));
+        table = table.child(note(tr("vcs.busy")(), false));
     } else if let Some(error) = window.error {
-        table = table.child(panel::hint(SharedString::from(error)));
+        table = table.child(note(SharedString::from(error), true));
     } else if files.is_empty() {
-        table = table.child(panel::hint(tr("vcs.no_conflicts")()));
+        table = table.child(note(tr("vcs.no_conflicts")(), false));
     }
     if !disabled {
         let files = files.clone();
@@ -179,28 +251,69 @@ pub(crate) fn conflicts() -> AnyElement {
             let mut rows = view().w_full().flex_col();
             let group = grouped.get();
             let mut last = None;
-            let mut order: Vec<_> = files.iter().enumerate().collect();
-            if group {
-                order.sort_by_key(|(_, c)| path_parts(&c.path));
-            }
-            for (i, c) in order {
+            for i in order.get() {
+                let c = &files[i];
                 let (dir, file) = path_parts(&c.path);
                 if group && last != Some(dir) && !dir.is_empty() {
+                    let folder = dir.to_owned();
+                    let expanded = !closed.with(|set| set.contains(dir));
                     rows = rows.child(
-                        text(dir.to_owned())
+                        crate::controls::button()
                             .h(px(24.))
                             .px_2()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD),
+                            .w_full()
+                            .flex_row()
+                            .gap_1()
+                            .items_center()
+                            .test_id(&format!("merge-folder-{dir}"))
+                            .expanded(Some(expanded))
+                            .hover(|s| s.bg(|| theme().accent))
+                            .on_press(move || {
+                                closed.update(|set| {
+                                    if !set.remove(&folder) {
+                                        set.insert(folder.clone());
+                                    }
+                                })
+                            })
+                            .child(lucide_icon(
+                                if expanded {
+                                    Lucide::ChevronDown
+                                } else {
+                                    Lucide::ChevronRight
+                                },
+                                12.,
+                                || color(theme().muted_foreground),
+                            ))
+                            .child(
+                                text(dir.to_owned())
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            ),
                     );
                     last = Some(dir);
                 }
+                if group && closed.with(|set| set.contains(dir)) {
+                    continue;
+                }
                 let active = move || selected.get() == i;
+                let row = element_ref();
+                effect(move || {
+                    if active() {
+                        row.reveal(Default::default());
+                    }
+                });
                 let icon = crate::icons::file_icon_for_path(file, None);
                 let show = open.clone();
                 rows = rows.child(
                     view()
                         .test_id(&format!("merge-file-{i}"))
+                        .element_ref(&row)
+                        .focusable(false)
+                        .role(AccessibilityRole::TreeItem)
+                        .accessibility_state(move || AccessibilityState {
+                            selected: active(),
+                            ..Default::default()
+                        })
                         .w_full()
                         .h(px(24.))
                         .flex_shrink_0()
@@ -216,6 +329,7 @@ pub(crate) fn conflicts() -> AnyElement {
                             }
                         })
                         .on_press(move |event: &PressEvent| {
+                            anchor.focus();
                             pick(i);
                             if event.clicks > 1 {
                                 show();
@@ -249,27 +363,33 @@ pub(crate) fn conflicts() -> AnyElement {
     }
     let accept = |label, side: FileSide| {
         let files = files.clone();
+        let owner = crate::plugins::app_owner();
         secondary_button(tr(label), move || {
-            let Some(c) = files.get(selected.get_untracked()) else {
-                return;
-            };
-            // Bind to the displayed versions. SaveResolution rechecks both
-            // the index stages and the working file before applying.
-            if let Some(Ok(doc)) = result.get_untracked() {
-                load(&doc);
-                run(side.resolution(c.path.clone(), doc));
-            } else {
-                submit(
-                    Operation::MergeEditor {
-                        path: c.path.clone(),
-                    },
-                    Intent::Accept(side),
-                );
-            }
-            close();
+            owner.run(|| {
+                if unavailable() {
+                    return;
+                }
+                let Some(c) = files.get(selected.get_untracked()) else {
+                    return;
+                };
+                // Bind to the displayed versions. SaveResolution rechecks both
+                // the index stages and the working file before applying.
+                if let Some(Ok(doc)) = result.get_untracked() {
+                    load(&doc);
+                    review_resolution(side.resolution(c.path.clone(), doc));
+                } else {
+                    submit(
+                        Operation::MergeEditor {
+                            path: c.path.clone(),
+                        },
+                        Intent::Accept(side),
+                    );
+                }
+                close();
+            })
         })
         .w_full()
-        .disabled(disabled)
+        .disabled(unavailable)
     };
     let branch = match window.sidebar.as_deref() {
         Some(Response::Status { branch, .. }) => branch.clone(),
@@ -301,7 +421,9 @@ pub(crate) fn conflicts() -> AnyElement {
             .border_1()
             .border_color(|| theme().border)
             .child(head)
-            .child(scroll().flex_1().min_h(px(0.)).w_full().child(table)),
+            .child(scroll().flex_1().min_h(px(0.)).w_full().child(table))
+            .element_ref(&anchor)
+            .focusable(true),
     );
     if !disabled
         && let Some(root) = window.root
@@ -319,7 +441,23 @@ pub(crate) fn conflicts() -> AnyElement {
         }));
     }
     let open_key = open.clone();
-    let count = files.len();
+    panel::list_keys(anchor, move |key| {
+        if unavailable() {
+            return;
+        }
+        if key == "enter" {
+            open_key();
+            return;
+        }
+        let indices = shown.get_untracked();
+        let current = indices
+            .iter()
+            .position(|&i| i == selected.get_untracked())
+            .unwrap_or(0);
+        if let Some(next) = panel::destination(key, current, indices.len()) {
+            pick(indices[next]);
+        }
+    });
     left = left.child(option_checkbox(
         "merge_view.group",
         move || grouped.get(),
@@ -328,6 +466,7 @@ pub(crate) fn conflicts() -> AnyElement {
     crate::controls::modal_backdrop(
         tr("merge_view.conflicts"),
         crate::controls::modal_shell(785.)
+            .text_color(|| theme().foreground)
             .child(
                 text(tr("merge_view.conflicts"))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -339,17 +478,7 @@ pub(crate) fn conflicts() -> AnyElement {
                     .w_full()
                     .gap_3()
                     .min_h(px(0.))
-                    .child(
-                        left.focusable(true)
-                            .on_key_down(move |e: &nsh_core::KeyEvent| match e.key.as_ref() {
-                                "ArrowDown" if count > 0 => {
-                                    pick((selected.get_untracked() + 1).min(count - 1))
-                                }
-                                "ArrowUp" => pick(selected.get_untracked().saturating_sub(1)),
-                                "Enter" if !disabled => open_key(),
-                                _ => {}
-                            }),
-                    )
+                    .child(left)
                     .child(
                         view()
                             .w(px(137.))
@@ -360,7 +489,7 @@ pub(crate) fn conflicts() -> AnyElement {
                             .child(
                                 primary_button(tr("vcs.manual"), open)
                                     .w_full()
-                                    .disabled(disabled),
+                                    .disabled(unavailable),
                             ),
                     ),
             )
@@ -382,4 +511,66 @@ fn porcelain_pairs_label_each_side_independently() {
     assert_eq!(status("AU", 0), "merge_view.added");
     assert_eq!(status("AU", 1), "vcs.absent");
     assert_eq!(status("AA", 1), "merge_view.added");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn ConflictListHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::theme::apply_ide_theme();
+            crate::plugins::initialize();
+        });
+        let changes = ["z/c.ets", "a/b.ets", "a/a.ets"].map(|path| VcsChange {
+            path: path.into(),
+            status: ChangeKind::Conflicted,
+            previous: None,
+            staged: false,
+            message: "UU".into(),
+        });
+        let window = crate::projects::local::<Window>();
+        nsh_core::element::on_key_with("f5", Default::default(), move |_| {
+            window.update(|w| Arc::make_mut(&mut w.changes).reverse());
+        });
+        // As in the workspace, status arrives after the root has mounted.
+        // Never write the Window from the same root render that reads it.
+        view()
+            .size_full()
+            .child(secondary_button("Show conflicts", move || {
+                window.update(|w| w.changes = Arc::new(changes.clone().into()));
+                show_conflicts();
+            }))
+            .child(when(listing, super::conflicts))
+    }
+
+    #[test]
+    fn grouped_navigation_follows_visible_paths_across_status_refresh() -> Result<(), String> {
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ConflictListHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = nsh_engine::Size::new(px(1100.), px(760.));
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+        app.wait_for("Show conflicts")?;
+        app.press("Show conflicts")?;
+        app.wait_for("id:merge-file-0")?;
+        app.press("Group files by directory")?;
+        app.press("id:merge-file-2")?;
+        app.press_key("down")?;
+        assert!(app.screen().selected("id:merge-file-1")?);
+        app.press_key("down")?;
+        assert!(app.screen().selected("id:merge-file-0")?);
+        app.press("id:merge-folder-a")?;
+        assert!(!app.screen().matches("id:merge-file-2")?);
+        app.press_key("f5")?;
+        app.wait_for("id:merge-file-2")?;
+        assert!(app.screen().selected("id:merge-file-2")?);
+        assert!(!app.screen().matches("id:merge-file-0")?);
+        app.press("id:merge-folder-a")?;
+        app.wait_for("id:merge-file-0")
+    }
 }

@@ -153,6 +153,7 @@ fn picture(img: &MergeImage) -> View {
 fn column(i: usize, label: &'static str, version: Option<&BinaryVersion>) -> AnyElement {
     let mut pane = view()
         .test_id(&format!("merge-binary-{i}"))
+        .text_color(|| theme().foreground)
         .size_full()
         .min_w(px(0.))
         .flex_col()

@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
     controls::{
-        lucide_icon, option_checkbox, secondary_icon_button, text_field, top_menu, version_badge,
+        lucide_icon, option_checkbox, scope_chip, secondary_icon_button, text_field, top_menu,
+        version_badge,
     },
     i18n::tr_string,
 };
@@ -25,15 +26,28 @@ fn filters(query: Signal<MarketplaceQuery>, data: &[String], category: bool) -> 
             } else {
                 value.clone()
             };
-            menu_action(SharedString::from(label), move || {
-                query.update(|q| {
-                    if category {
-                        q.category = value.clone();
-                    } else {
-                        q.source = value.clone();
-                    }
-                })
-            })
+            let selected = value.clone();
+            icon_menu_check_action(
+                move || {
+                    query.with(|q| {
+                        if category {
+                            q.category == selected
+                        } else {
+                            q.source == selected
+                        }
+                    })
+                },
+                SharedString::from(label),
+                move || {
+                    query.update(|q| {
+                        if category {
+                            q.category = value.clone();
+                        } else {
+                            q.source = value.clone();
+                        }
+                    })
+                },
+            )
             .into_element()
         })
         .collect();
@@ -72,7 +86,12 @@ fn sort(query: Signal<MarketplaceQuery>) -> impl IntoElement {
         items
             .into_iter()
             .map(move |(sort, key)| {
-                menu_action(tr(key), move || query.update(|q| q.sort = sort)).into_element()
+                icon_menu_check_action(
+                    move || query.with(|q| q.sort == sort),
+                    tr(key),
+                    move || query.update(|q| q.sort = sort),
+                )
+                .into_element()
             })
             .collect(),
     )
@@ -110,6 +129,7 @@ fn row(entry: &MarketplaceEntry, current: Signal<Option<Selection>>) -> AnyEleme
         .flex_row()
         .items_center()
         .gap_2()
+        .selected(active.clone())
         .bg(move || {
             if active() {
                 theme().sidebar_primary
@@ -146,7 +166,9 @@ fn row(entry: &MarketplaceEntry, current: Signal<Option<Selection>>) -> AnyEleme
 
 fn screenshot(entry: Arc<MarketplaceEntry>) -> impl IntoElement {
     let uri = signal(None::<ImageSrc>);
-    let loading = signal(false);
+    let selected = signal(None::<usize>);
+    let loading = signal(None::<usize>);
+    let error = signal(None::<String>);
     let mut actions = view()
         .w_full()
         .flex_row()
@@ -157,31 +179,44 @@ fn screenshot(entry: Arc<MarketplaceEntry>) -> impl IntoElement {
     for i in 0..entry.release.screenshots.len() {
         let preview = entry.clone();
         actions = actions.child(
-            secondary_button(SharedString::from((i + 1).to_string()), move || {
-                let item = preview.clone();
-                let proxy = proxy();
-                let host = service();
-                loading.set(true);
-                // Bound the image response to the preview that requested it.
-                spawn(async move {
-                    let result = blocking(move || {
-                        let png = host.marketplace_image(&item, i, Some(&proxy))?;
-                        Ok::<String, String>(format!(
-                            "data:image/png;base64,{}",
-                            STANDARD.encode(png)
-                        ))
-                    })
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r);
-                    loading.set(false);
-                    match result {
-                        Ok(data) => uri.set(Some(ImageSrc::from(data))),
-                        Err(e) => crate::plugins::controller::management_error(e),
+            scope_chip(
+                SharedString::from((i + 1).to_string()),
+                move || loading.get().or(selected.get()) == Some(i),
+                move || {
+                    if selected.get_untracked() == Some(i) {
+                        error.set(None);
+                        return;
                     }
-                });
-            })
-            .disabled(move || busy() || loading.get()),
+                    let item = preview.clone();
+                    let proxy = proxy();
+                    let host = service();
+                    error.set(None);
+                    loading.set(Some(i));
+                    // Bound the image response to the preview that requested it.
+                    spawn(async move {
+                        let result = blocking(move || {
+                            let png = host.marketplace_image(&item, i, Some(&proxy))?;
+                            Ok::<String, String>(format!(
+                                "data:image/png;base64,{}",
+                                STANDARD.encode(png)
+                            ))
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r);
+                        loading.set(None);
+                        match result {
+                            Ok(data) => {
+                                selected.set(Some(i));
+                                uri.set(Some(ImageSrc::from(data)));
+                            }
+                            Err(e) => error.set(Some(e)),
+                        }
+                    });
+                },
+            )
+            .test_id(&format!("market-screenshot-{i}"))
+            .disabled(move || busy() || loading.get().is_some()),
         );
     }
     view()
@@ -189,10 +224,32 @@ fn screenshot(entry: Arc<MarketplaceEntry>) -> impl IntoElement {
         .flex_col()
         .gap_2()
         .child(actions)
+        .child(when(
+            move || loading.get().is_some(),
+            || {
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .items_center()
+                    .child(crate::controls::spinner_icon(14., || color(theme().ring)))
+                    .child(note(tr("marketplace.loading_screenshot")))
+            },
+        ))
+        .child(when(
+            move || error.with(Option::is_some),
+            move || {
+                text(move || error.get().unwrap_or_default())
+                    .w_full()
+                    .text_size(px(12.))
+                    .text_color(|| theme().destructive)
+            },
+        ))
         .child(dynamic(move || {
             uri.get()
+                .filter(|_| loading.get().is_none())
                 .map(|src| {
                     image(src)
+                        .test_id("market-screenshot-preview")
                         .w_full()
                         .h(px(210.))
                         .object_fit(ResizeMode::Contain)

@@ -123,6 +123,8 @@ impl Field {
                     text_field()
                         .w_full()
                         .test_id(&format!("plugin-field-{namespace}-{}", self.key))
+                        .label(SharedString::from(self.title.clone()))
+                        .disabled(busy)
                         .max_length(MAX_BYTES as u32)
                         .value(move || value.get())
                         .on_change(move |input: &str| {
