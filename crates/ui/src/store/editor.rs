@@ -530,30 +530,230 @@ fn remove_tab(s: &mut IdeState, index: usize, split: bool, record: bool) {
     }
 }
 
-pub fn close_tab(index: usize) {
-    close_one(index, true)
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Closing {
+    One,
+    Others,
+    Left,
+    Right,
+    All,
+    Unmodified,
 }
-pub(super) fn discard_preview(index: usize) {
-    close_one(index, false)
+
+struct ClosingTab {
+    path: PathBuf,
+    // Saving and discarding are both decisions about the displayed revision.
+    dirty: Option<SharedString>,
 }
-fn close_one(index: usize, record: bool) {
-    if active_file_index() == Some(index) && !crate::editor::manifest::apply_if_open() {
+
+#[derive(Clone)]
+pub(crate) struct ClosePlan {
+    root: PathBuf,
+    split: bool,
+    mode: Closing,
+    keep: Option<PathBuf>,
+    tabs: std::rc::Rc<[ClosingTab]>,
+}
+
+fn final_view(s: &IdeState, split: bool, index: usize) -> bool {
+    if split {
+        s.groups.secondary_only.contains(&index)
+    } else {
+        !s.groups.secondary.contains(&index)
+    }
+}
+
+impl ClosePlan {
+    fn capture(s: &IdeState, mode: Closing, index: Option<usize>) -> Option<Self> {
+        let split = s.groups.split_focused;
+        let group = s.group_tabs(split);
+        let at = match index {
+            Some(index) => group.iter().position(|&i| i == index)?,
+            None => 0,
+        };
+        let tabs = group
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, &i)| {
+                let file = s.files.get(i)?;
+                if mode != Closing::One && file.pinned {
+                    return None;
+                }
+                let close = match mode {
+                    Closing::One => pos == at,
+                    Closing::Others => pos != at,
+                    Closing::Left => pos < at,
+                    Closing::Right => pos > at,
+                    Closing::All => true,
+                    Closing::Unmodified => !file.dirty,
+                };
+                close.then(|| ClosingTab {
+                    path: file.full_path.clone(),
+                    dirty: file
+                        .content
+                        .clone()
+                        .filter(|_| file.dirty && final_view(s, split, i)),
+                })
+            })
+            .collect();
+        Some(Self {
+            root: s.project.root.clone(),
+            split,
+            mode,
+            keep: index
+                .and_then(|i| s.files.get(i))
+                .filter(|_| mode == Closing::Others)
+                .map(|f| f.full_path.clone()),
+            tabs,
+        })
+    }
+
+    pub(crate) fn labels(&self) -> Vec<String> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.dirty.is_some())
+            .map(|tab| {
+                tab.path
+                    .strip_prefix(&self.root)
+                    .unwrap_or(&tab.path)
+                    .display()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    pub(crate) fn complete(&self, save: bool) -> Result<(), String> {
+        // Resolve paths again. A file watcher may have reordered the index
+        // or retired a document while the user was reading the dialog.
+        let (indices, dirty) = state()
+            .with_untracked(|s| {
+                if s.project.root != self.root || s.groups.split_focused != self.split {
+                    return None;
+                }
+                let group: std::collections::HashMap<_, _> = s
+                    .group_tabs(self.split)
+                    .into_iter()
+                    .map(|i| (&s.files[i].full_path, i))
+                    .collect();
+                let mut indices = HashSet::new();
+                let mut dirty = Vec::new();
+                for tab in self.tabs.iter() {
+                    let &i = group.get(&tab.path)?;
+                    let file = &s.files[i];
+                    if file.dirty && final_view(s, self.split, i) {
+                        if file.content.is_none() || file.content != tab.dirty {
+                            return None;
+                        }
+                        dirty.push(i);
+                    }
+                    indices.insert(i);
+                }
+                Some((indices, dirty))
+            })
+            .ok_or_else(|| nsh_core::t!("editor.close_changed"))?;
+        for &index in &dirty {
+            super::requests::cancel_save(index);
+            if save {
+                write_file(index, None);
+                if is_tab_dirty(index) {
+                    return Err(status_message().to_string());
+                }
+            }
+        }
+        if self.mode == Closing::All {
+            crate::plugins::vcs::diff_tabs::close_group(self.split);
+        }
+        state().update(|s| {
+            if !save {
+                for index in dirty {
+                    let file = &mut s.files[index];
+                    // Force the next open through ProjectService instead of
+                    // resurrecting the discarded contents from the cache.
+                    file.content = None;
+                    file.dirty = false;
+                    super::format::discard_encoding(&mut s.formats, &file.full_path);
+                }
+            }
+            let previous = s.active_file_index;
+            let preferred = if self.mode == Closing::One {
+                let tabs = s.group_tabs(self.split);
+                let Some(pos) = tabs.iter().position(|i| indices.contains(i)) else {
+                    return;
+                };
+                remove_tab(s, tabs[pos], self.split, true);
+                Some(pos)
+            } else {
+                let closed = retain_tabs(s, |idx, _| !indices.contains(&idx));
+                match self.mode {
+                    Closing::All => s.status_message = StatusText::Key("status.closed_all_tabs"),
+                    Closing::Others => {
+                        if let Some(keep) = &self.keep {
+                            s.active_file_index = s
+                                .open_tabs
+                                .iter()
+                                .copied()
+                                .find(|&i| &s.files[i].full_path == keep);
+                        }
+                        s.status_message = StatusText::Key("status.closed_other_tabs");
+                    }
+                    Closing::Unmodified => {
+                        s.status_message = StatusText::Custom(
+                            format!("{}{closed}", nsh_core::t!("status.closed_unmodified_tabs"))
+                                .into(),
+                        )
+                    }
+                    _ => {}
+                }
+                None
+            };
+            reconcile_open_tabs(s, preferred, previous);
+        });
+        crate::projects::after_render(|| crate::plugins::EditorTarget::active().focus_source());
+        Ok(())
+    }
+}
+
+fn close(mode: Closing, index: Option<usize>) {
+    if crate::editor::close::is_open() {
         return;
     }
+    let capture = || state().with_untracked(|s| ClosePlan::capture(s, mode, index));
+    let Some(mut plan) = capture() else { return };
+    if !plan.split
+        && crate::editor::manifest::opened()
+        && active_file_index()
+            .and_then(tab_file_path)
+            .is_some_and(|path| plan.tabs.iter().any(|tab| tab.path == path))
+    {
+        if !crate::editor::manifest::apply_if_open() {
+            return;
+        }
+        let Some(after_apply) = capture() else { return };
+        plan = after_apply;
+    }
+    if plan.tabs.iter().any(|tab| tab.dirty.is_some()) {
+        crate::editor::close::present(plan);
+    } else if let Err(e) = plan.complete(true) {
+        set_status_custom(e);
+    }
+}
+
+pub fn close_tab(index: usize) {
+    close(Closing::One, Some(index))
+}
+
+pub(super) fn discard_preview(index: usize) {
     state().update(|s| {
         let split = s.groups.split_focused;
-        let Some(pos) = s.group_tabs(split).iter().position(|&i| i == index) else {
+        if s.groups.preview[split as usize] != Some(index)
+            || s.files.get(index).is_none_or(|f| f.pinned || f.dirty)
+        {
             return;
-        };
+        }
         let previous = s.active_file_index;
-        remove_tab(s, index, split, record);
-        reconcile_open_tabs(s, Some(pos), previous);
+        remove_tab(s, index, split, false);
+        reconcile_open_tabs(s, None, previous);
     });
-    if record && active_file_index().is_some() {
-        crate::projects::after_render(|| {
-            crate::plugins::EditorTarget::active().focus_source();
-        });
-    }
 }
 
 pub fn close_active_tab() {
@@ -582,16 +782,10 @@ fn retain_tabs(s: &mut IdeState, keep: impl Fn(usize, &FileEntry) -> bool) -> us
 }
 
 pub(crate) fn close_side_tabs(index: usize, left: bool) {
-    state().update(|s| {
-        let tabs = s.group_tabs(s.groups.split_focused);
-        let Some(pos) = tabs.iter().position(|&i| i == index) else {
-            return;
-        };
-        let closing = if left { &tabs[..pos] } else { &tabs[pos + 1..] };
-        let previous = s.active_file_index;
-        retain_tabs(s, |i, _| !closing.contains(&i));
-        reconcile_open_tabs(s, None, previous);
-    });
+    close(
+        if left { Closing::Left } else { Closing::Right },
+        Some(index),
+    )
 }
 
 pub(crate) fn copy_path_line(index: usize) {
@@ -656,36 +850,15 @@ pub(crate) fn move_tab(index: usize, from: bool, to: bool, before: Option<usize>
 }
 
 pub fn close_other_tabs(keep_index: usize) {
-    state().update(|s| {
-        let previous = s.active_file_index;
-        retain_tabs(s, |idx, _| idx == keep_index);
-        if s.open_tabs.contains(&keep_index) {
-            s.active_file_index = Some(keep_index);
-        }
-        reconcile_open_tabs(s, None, previous);
-        s.status_message = StatusText::Key("status.closed_other_tabs");
-    });
+    close(Closing::Others, Some(keep_index))
 }
 
 pub fn close_all_tabs() {
-    crate::plugins::vcs::diff_tabs::close_group(super::split_focused());
-    state().update(|s| {
-        let previous = s.active_file_index;
-        retain_tabs(s, |_, _| false);
-        reconcile_open_tabs(s, None, previous);
-        s.status_message = StatusText::Key("status.closed_all_tabs");
-    });
+    close(Closing::All, None)
 }
 
 pub fn close_unmodified_tabs() {
-    state().update(|s| {
-        let previous = s.active_file_index;
-        let closed = retain_tabs(s, |_, file| file.dirty);
-        reconcile_open_tabs(s, None, previous);
-        s.status_message = StatusText::Custom(
-            format!("{}{closed}", nsh_core::t!("status.closed_unmodified_tabs")).into(),
-        );
-    });
+    close(Closing::Unmodified, None)
 }
 
 pub fn toggle_pin_tab(index: usize) {
@@ -999,7 +1172,7 @@ pub fn begin_rename_tab(index: usize) {
         let Some(file) = s.files.get(index) else {
             return;
         };
-        if super::tree_view::readonly(s, &file.full_path) {
+        if super::format::read_only(s, file) {
             return;
         }
         s.rename_target = Some(index);
@@ -1035,6 +1208,14 @@ pub fn commit_rename_tab() {
     if super::tree_ops::submit() {
         return;
     }
+    if state().with_untracked(|s| {
+        s.rename_target
+            .and_then(|i| s.files.get(i))
+            .is_some_and(|file| super::format::read_only(s, file))
+    }) {
+        state().update(|s| s.rename_error = Some(nsh_core::t!("plugins.editor_readonly").into()));
+        return;
+    }
     let script_move = state().with_untracked(|s| {
         let file = s.files.get(s.rename_target?)?;
         let name = s.rename_draft.trim();
@@ -1053,6 +1234,7 @@ pub fn commit_rename_tab() {
         return;
     }
     let services = app_services();
+    let mut points = None;
     state().update(|s| {
         let Some(idx) = s.rename_target else {
             return;
@@ -1098,6 +1280,23 @@ pub fn commit_rename_tab() {
             .unwrap_or_else(|| LanguageId::from_path(&new_full_path, &services.plugins.catalog()));
         let new_media = open_deveco_core::MediaKind::from_path(&new_full_path).is_some();
 
+        super::tree_view::renamed_file(s, &file.full_path, &new_full_path);
+        if let Some(view) = s.groups.presentation.remove(&file.full_path) {
+            s.groups.presentation.insert(new_full_path.clone(), view);
+        }
+        if s.breakpoints
+            .iter()
+            .any(|point| point.file == file.full_path)
+        {
+            let mut moved = s.breakpoints.clone();
+            for point in &mut moved {
+                if point.file == file.full_path {
+                    point.file = new_full_path.clone();
+                    point.verified = false;
+                }
+            }
+            points = Some(moved);
+        }
         if let Some(entry) = s.files.get_mut(idx) {
             s.navigation.rename(&entry.full_path, &new_full_path);
             if let Some(format) = s.formats.remove(&entry.full_path) {
@@ -1148,6 +1347,9 @@ pub fn commit_rename_tab() {
         );
         push_log(s, format!("[fs] {}", s.status_message.resolve()));
     });
+    if let Some(points) = points {
+        super::debug::update_breakpoints(points, None);
+    }
 }
 
 pub fn update_active_content(next: SharedString) {
@@ -1362,6 +1564,7 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
                 .unwrap_or("file")
                 .to_owned();
             let language = LanguageId::from_path(&file, &services.plugins.catalog());
+            super::tree_view::register_extra_file(s, &file);
             let idx = s.files.len();
             s.files.push(FileEntry {
                 full_path: file.clone(),
@@ -1524,6 +1727,54 @@ pub fn close_local_history_modal() {
 #[cfg(test)]
 mod tab_tests {
     use super::*;
+
+    #[component]
+    fn Rename() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        seed_plugin_editor();
+        state().update(|s| {
+            let path = s.files[1].full_path.clone();
+            s.breakpoints.push(SourceBreakpoint {
+                file: path.clone(),
+                verified: true,
+                line: 17,
+                ..Default::default()
+            });
+            s.groups.presentation.insert(
+                path,
+                Presentation {
+                    wrap: Some(false),
+                    zoom: 3,
+                },
+            );
+        });
+        begin_rename_tab(1);
+        set_rename_draft("moved.rs".into());
+        commit_rename_tab();
+        state().with_untracked(|s| {
+            let path = PathBuf::from("moved.rs");
+            assert_eq!(s.files[1].full_path, path);
+            assert_eq!(s.breakpoints[0].file, path);
+            assert_eq!(s.breakpoints[0].line, 17);
+            assert!(!s.breakpoints[0].verified);
+            assert_eq!(s.groups.presentation[&path].zoom, 3);
+            assert_eq!(s.groups.presentation[&path].wrap, Some(false));
+        });
+        crate::store::format::toggle_lock();
+        begin_rename_tab(0);
+        assert!(state().with_untracked(|s| s.rename_target.is_none()));
+        text("Rename complete")
+    }
+
+    #[test]
+    fn rename_moves_breakpoints_and_presentation_and_respects_the_lock() -> Result<(), String> {
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Rename>());
+        nsh_testing::Headless::start(config)
+            .unwrap()
+            .wait_for("Rename complete")
+    }
 
     #[test]
     fn closing_the_last_split_tab_restores_the_remaining_caret() {

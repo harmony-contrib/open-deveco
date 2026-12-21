@@ -1,8 +1,8 @@
 //! Editor controls along the bottom edge of the workspace.
 use crate::{
     controls::{
-        icon_button, icon_menu_action, icon_menu_check_action, lucide_icon, menu_divider,
-        popup_menu,
+        hint_tooltip, icon_button, icon_menu_action, icon_menu_check_action, lucide_icon,
+        menu_divider, popup_menu,
     },
     i18n::tr,
     icons::Lucide,
@@ -11,7 +11,7 @@ use crate::{
         format::{self, Ending},
     },
 };
-use nsh_base::{theme, tooltip};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 
 fn trigger(label: impl Fn() -> SharedString + 'static, id: &'static str) -> View {
@@ -19,6 +19,7 @@ fn trigger(label: impl Fn() -> SharedString + 'static, id: &'static str) -> View
         .test_id(id)
         .accessible(true)
         .focusable(true)
+        .cursor_pointer()
         .h(px(24.))
         .px_1p5()
         .rounded(px(3.))
@@ -40,7 +41,7 @@ fn dropdown_trigger(
         .flex_row()
         .items_center()
         .gap_1()
-        .tooltip(tooltip().child(text(tr(tip_key))))
+        .tooltip(hint_tooltip(tr(tip_key)))
         .child(lucide_icon(Lucide::ChevronDown, 11., || {
             color(theme().muted_foreground)
         }))
@@ -101,7 +102,7 @@ pub(crate) fn controls() -> impl IntoElement {
                         "status-position",
                     )
                     .role(AccessibilityRole::Button)
-                    .tooltip(tooltip().child(text(tr("navigation.goto")))),
+                    .tooltip(hint_tooltip(tr("navigation.goto"))),
                 ))
                 .child(
                     popup_menu()
@@ -162,14 +163,18 @@ pub(crate) fn controls() -> impl IntoElement {
                 .child(
                     popup_menu()
                         .placement(Placement::Top)
-                        .trigger(dropdown_trigger(
-                            || {
-                                let (n, spaces) = format::indent(false);
-                                indentation(n, spaces)
-                            },
-                            "status-indent",
-                            "navigation.indent",
-                        ))
+                        .trigger(
+                            dropdown_trigger(
+                                || {
+                                    let (n, spaces) = format::indent(false);
+                                    indentation(n, spaces)
+                                },
+                                "status-indent",
+                                "navigation.indent",
+                            )
+                            .disabled(|| format::locked(false))
+                            .disabled_style(|s| s.opacity(0.45)),
+                        )
                         .child(heading("navigation.indent"))
                         .children(
                             [(2, true), (4, true), (2, false), (4, false)]
@@ -180,15 +185,19 @@ pub(crate) fn controls() -> impl IntoElement {
                                         move || indentation(n, spaces),
                                         move || format::set_indent(Some((n, spaces))),
                                     )
+                                    .disabled(|| format::locked(false))
                                 }),
                         )
                         .child(menu_divider())
-                        .child(icon_menu_action(
-                            Some(Lucide::SlidersHorizontal),
-                            tr("navigation.default"),
-                            None,
-                            || format::set_indent(None),
-                        )),
+                        .child(
+                            icon_menu_action(
+                                Some(Lucide::SlidersHorizontal),
+                                tr("navigation.default"),
+                                None,
+                                || format::set_indent(None),
+                            )
+                            .disabled(|| format::locked(false)),
+                        ),
                 )
                 .child(when(
                     || format::locked(false),

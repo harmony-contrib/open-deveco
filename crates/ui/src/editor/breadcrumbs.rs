@@ -53,6 +53,7 @@ struct Picker {
     anchor: Signal<ElementRef>,
     field: ElementRef,
     open: Signal<bool>,
+    returning: Signal<bool>,
     folder: Signal<Option<SharedString>>,
     entries: Signal<Vec<Entry>>,
     search: Signal<String>,
@@ -145,6 +146,9 @@ impl Picker {
     }
 
     fn back_to_bar(self) {
+        // Removing the focused search field emits a focus-out before the
+        // platform acknowledges focus on the bar. This is an internal move.
+        self.returning.set(true);
         self.open.set(false);
         after_render(move || self.bar.focus());
     }
@@ -324,8 +328,17 @@ fn options(picker: Picker, placement: Placement) -> impl IntoElement {
         )
 }
 
-fn segment(picker: Picker, entry: Entry, root: bool) -> impl IntoElement {
-    let anchor = element_ref();
+fn activate(picker: Picker, anchor: ElementRef, target: &Target) {
+    store::focus_group(picker.split);
+    picker.anchor.set(anchor);
+    if matches!(target, Target::File(_)) {
+        picker.siblings(true);
+    } else {
+        picker.choose(target);
+    }
+}
+
+fn segment(picker: Picker, entry: Entry, root: bool, anchor: ElementRef) -> impl IntoElement {
     let prefix = if picker.split { "split-" } else { "" };
     let id = match &entry.target {
         Target::Collapsed(_) => "collapsed".to_owned(),
@@ -371,15 +384,7 @@ fn segment(picker: Picker, entry: Entry, root: bool) -> impl IntoElement {
                     .text_color(|| theme().foreground),
             )
         })
-        .on_press(move || {
-            store::focus_group(picker.split);
-            picker.anchor.set(anchor);
-            if matches!(entry.target, Target::File(_)) {
-                picker.siblings(true);
-            } else {
-                picker.choose(&entry.target);
-            }
-        })
+        .on_press(move || activate(picker, anchor, &entry.target))
 }
 
 #[derive(Clone, Copy)]
@@ -434,6 +439,7 @@ fn navigation(bar: Bar, at: Position) -> impl IntoElement {
         anchor: signal(bar),
         field: element_ref(),
         open: signal(false),
+        returning: signal(false),
         folder: signal(None),
         entries: signal(Vec::new()),
         search: signal(String::new()),
@@ -441,7 +447,17 @@ fn navigation(bar: Bar, at: Position) -> impl IntoElement {
     };
     let focused = signal(false);
     bar.on_focus_in(move || focused.set(true));
-    bar.on_focus_out(move || focused.set(false));
+    let selected = signal(None::<usize>);
+    bar.on_focus_out(move || {
+        focused.set(false);
+        if !picker.open.get_untracked()
+            && !picker.returning.get_untracked()
+            && crumbs::position() == Position::Hidden
+            && crumbs::requested(split)
+        {
+            picker.dismiss();
+        }
+    });
     effect(move || {
         if crumbs::requested(split) {
             untracked(move || {
@@ -457,7 +473,6 @@ fn navigation(bar: Bar, at: Position) -> impl IntoElement {
                 store::focus_group(split);
                 crate::projects::after_render(|| super::editing::target().focus_source());
             });
-            popup_key("down", move || picker.siblings(false));
         }
     });
     let placement = if at == Position::Top {
@@ -475,6 +490,7 @@ fn navigation(bar: Bar, at: Position) -> impl IntoElement {
         .label(tr("navigation.bar"))
         .focusable(true)
         .element_ref(&bar)
+        .on_focus(move || picker.returning.set(false))
         .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width.0))
         .w_full()
         .h(px(27.))
@@ -497,7 +513,43 @@ fn navigation(bar: Bar, at: Position) -> impl IntoElement {
                 .items_center()
                 .child(dynamic(move || {
                     let mut children = Vec::new();
-                    for (index, entry) in trail.get().into_iter().enumerate() {
+                    let entries = trail.get();
+                    let anchors: Vec<_> = entries.iter().map(|_| element_ref()).collect();
+                    let controls = anchors.clone();
+                    effect(move || {
+                        if !focused.get() || picker.open.get() || controls.is_empty() {
+                            return;
+                        }
+                        let last = controls.len() - 1;
+                        for (key, back) in [("left", true), ("right", false)] {
+                            let refs = controls.clone();
+                            popup_key(key, move || {
+                                let i = selected.get_untracked().unwrap_or(last).min(last);
+                                let next = if back {
+                                    i.saturating_sub(1)
+                                } else {
+                                    (i + 1).min(last)
+                                };
+                                refs[next].focus();
+                            });
+                        }
+                        let refs = controls.clone();
+                        popup_key("down", move || {
+                            if let Some(i) = selected.get_untracked().filter(|&i| i < refs.len()) {
+                                let entries = trail.get_untracked();
+                                if let Some(entry) = entries.get(i) {
+                                    activate(picker, refs[i], &entry.target);
+                                }
+                            } else {
+                                picker.siblings(false);
+                            }
+                        });
+                    });
+                    for (index, entry) in entries.into_iter().enumerate() {
+                        let anchor = anchors[index];
+                        // The bar tracks focus across its entire subtree.
+                        // Leaving a segment for its neighbor is not a blur.
+                        anchor.on_focus_in(move || selected.set(Some(index)));
                         if index > 0 {
                             children.push(
                                 lucide_icon(Lucide::ChevronRight, 12., || {
@@ -506,7 +558,7 @@ fn navigation(bar: Bar, at: Position) -> impl IntoElement {
                                 .into_element(),
                             );
                         }
-                        children.push(segment(picker, entry, index == 0).into_element());
+                        children.push(segment(picker, entry, index == 0, anchor).into_element());
                     }
                     children
                 })),
@@ -592,6 +644,31 @@ mod tests {
         app.press_key("escape")?;
         app.press_key("x")?;
         app.wait_for("Buffer xsample")
+    }
+
+    #[test]
+    fn temporary_path_navigates_segments_and_dismisses_on_blur() -> Result<(), String> {
+        let mut app = start(920.);
+        app.wait_for("id:workspace-path")?;
+        app.press("Hidden")?;
+        app.wait_for_gone("id:workspace-path", TIMEOUT)?;
+        app.press("id:editor-tab-0")?;
+        app.press_key("cmd+up")?;
+        app.wait_for("id:crumb-search")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:crumb-search", TIMEOUT)?;
+        app.wait_for("id:workspace-path")?;
+        app.press_key("left")?;
+        app.wait_for("id:crumb-src")?;
+        app.press_key("left")?;
+        app.wait_for("id:crumb-entry")?;
+        app.press_key("right")?;
+        app.press_key("down")?;
+        app.wait_for("id:crumb-option-Index.ets")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:crumb-search", TIMEOUT)?;
+        app.press("id:editor-tab-0")?;
+        app.wait_for_gone("id:workspace-path", TIMEOUT)
     }
 
     #[test]

@@ -106,6 +106,10 @@ pub fn workspace_shell() -> impl IntoElement {
         .child(local_history_modal())
         .child(crate::companion::layer())
         .child(crate::editor::compare::compare_modal())
+        .child(when(
+            crate::editor::close::is_open,
+            crate::editor::close::dialog,
+        ))
         .child(crate::windows::evaluate::dialog())
         .child(when(crate::plugins::vcs::workflows::visible, || {
             crate::modals::dismiss_on_escape(crate::plugins::vcs::workflows::close);

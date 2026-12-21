@@ -22,9 +22,17 @@ fn label(text_value: impl IntoReactive<SharedString>) -> impl IntoElement {
         .text_color(|| theme().muted_foreground)
 }
 fn change(path: &str, value: Value, structure: bool) {
+    if EditorTarget::Primary.locked() {
+        return;
+    }
+    let mut invalid = false;
     edit(structure, |f| {
         let (parent, key) = path.rsplit_once('/').unwrap();
+        if parent == "/devices" && f.data.is_object() && f.data["devices"].is_null() {
+            f.data["devices"] = json!({});
+        }
         let Some(obj) = f.data.pointer_mut(parent).and_then(Value::as_object_mut) else {
+            invalid = true;
             return;
         };
         if value.is_null() {
@@ -33,6 +41,9 @@ fn change(path: &str, value: Value, structure: bool) {
             obj.insert(key.to_owned(), value);
         }
     });
+    if invalid {
+        error(nsh_core::t!("manifest.type_error"));
+    }
 }
 fn value_at(path: &str) -> Value {
     state().with(|s| {
@@ -45,21 +56,30 @@ fn value_at(path: &str) -> Value {
 }
 fn entry(path: String, numeric: bool, list: bool) -> impl IntoElement {
     let read = path.clone();
+    // Preserve the exact list spelling during editing. Rejoining after each
+    // key would immediately put back a space the user just deleted.
+    let typed = signal(None::<String>);
     text_field()
         .w_full()
         .h(px(27.))
         .test_id(&format!("manifest{path}"))
-        .value(move || match value_at(&read) {
-            Value::String(v) => v,
-            Value::Number(n) => n.to_string(),
-            Value::Array(a) => a
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(", "),
-            _ => String::new(),
+        .value(move || {
+            typed.get().unwrap_or_else(|| match value_at(&read) {
+                Value::String(v) => v,
+                Value::Number(n) => n.to_string(),
+                Value::Array(a) => a
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                _ => String::new(),
+            })
         })
+        .on_blur(move || typed.set(None))
         .on_change(move |v: &str| {
+            if list {
+                typed.set(Some(v.to_owned()));
+            }
             let result = if v.is_empty() {
                 Value::Null
             } else if numeric {
@@ -69,7 +89,9 @@ fn entry(path: String, numeric: bool, list: bool) -> impl IntoElement {
             } else if list {
                 Value::Array(
                     v.split(',')
-                        .map(|s| Value::String(s.trim().into()))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| Value::String(s.into()))
                         .collect(),
                 )
             } else {
@@ -183,11 +205,15 @@ fn rows(
     for (index, item) in list.iter().enumerate() {
         let key = format!("{path}/{index}");
         let dest = path.to_string();
-        let name = item["name"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| format!("{title} {}", index + 1));
+        let name_path = format!("{key}/name");
+        let name = move || -> SharedString {
+            value_at(&name_path)
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| format!("{title} {}", index + 1))
+                .into()
+        };
         body = body.child(
             group()
                 .px_3()
@@ -309,10 +335,15 @@ fn permissions(f: &Form) -> View {
     const PATH: &str = "/module/requestPermissions";
     let data = f.catalog.clone();
     let query = signal(f.search.clone());
-    let selected = items(&f.data, PATH)
-        .iter()
-        .filter_map(|row| row["name"].as_str().map(String::from))
-        .collect::<Vec<_>>();
+    // A row can be renamed without rebuilding this list. Re-evaluate its
+    // current array index on every click, including unnamed rows.
+    let selected = |name: &str| {
+        state().with(|s| {
+            items(&s.form.as_ref()?.data, PATH)
+                .iter()
+                .position(|row| row["name"].as_str() == Some(name))
+        })
+    };
     let mut body = group()
         .child(header(tr("manifest.grants")))
         .child(label(tr("manifest.grant_hint")));
@@ -331,18 +362,16 @@ fn permissions(f: &Form) -> View {
                             .iter()
                             .filter(|(n, _)| n.to_lowercase().contains(&q))
                             .map(|(name, mode)| {
-                                let existing = selected.iter().position(|s| s == name);
+                                let current = name.clone();
                                 let label = format!("{name} · {mode}");
                                 let name = name.clone();
                                 labeled_checkbox(
                                     move || label.clone().into(),
-                                    move || existing.is_some(),
-                                    move |checked| {
-                                        if checked {
-                                            add(PATH, json!({"name":name}));
-                                        } else if let Some(index) = existing {
-                                            delete(PATH, index);
-                                        }
+                                    move || selected(&current).is_some(),
+                                    move |checked| match (checked, selected(&name)) {
+                                        (true, None) => add(PATH, json!({"name":name})),
+                                        (false, Some(index)) => delete(PATH, index),
+                                        _ => {}
                                     },
                                 )
                                 .into_element()
@@ -358,12 +387,14 @@ fn permissions(f: &Form) -> View {
         json!({"name":""}),
         |path, item| {
             let mut group = fields(group(), path, &["name"]);
-            if let Some(grant) = item["name"]
-                .as_str()
-                .and_then(|n| f.catalog.permissions.get(n))
-            {
-                group = group.child(view_row("grantMode", label(grant.clone())));
-            }
+            let name = format!("{path}/name");
+            let catalog = f.catalog.clone();
+            group = group.child(dynamic(move || {
+                value_at(&name)
+                    .as_str()
+                    .and_then(|n| catalog.permissions.get(n))
+                    .map(|grant| view_row("grantMode", label(grant.clone())))
+            }));
             let reason = format!("{path}/reason");
             group = group.child(view_row(
                 "reason",
@@ -421,6 +452,13 @@ fn search(query: Signal<String>) -> impl IntoElement {
         })
 }
 
+fn list_contains(path: &str, key: &str) -> bool {
+    state().with(|s| {
+        s.form
+            .as_ref()
+            .is_some_and(|f| items(&f.data, path).iter().any(|v| v == key))
+    })
+}
 fn toggle_list(path: &str, key: &str, checked: bool) {
     let mut list = value_at(path);
     if list.is_null() {
@@ -448,10 +486,10 @@ fn syscap(f: &Form) -> View {
             f.catalog.devices.iter().map(|device| {
                 let name = device.clone();
                 let id = name.clone();
-                let active = items(&f.data, path).iter().any(|v| v == device);
+                let current = device.clone();
                 labeled_checkbox(
                     move || name.clone().into(),
-                    move || active,
+                    move || list_contains(path, &current),
                     move |b| toggle_list(path, &id, b),
                 )
             }),
@@ -478,7 +516,6 @@ fn syscap(f: &Form) -> View {
     }
     let catalog = f.catalog.clone();
     if !catalog.capabilities.is_empty() {
-        let data = f.data.clone();
         body = body
             .child(search(query))
             .child(
@@ -499,11 +536,11 @@ fn syscap(f: &Form) -> View {
                                     ("manifest.exclude", "/production/removedSysCaps"),
                                 ] {
                                     let base = path.rsplit_once('/').unwrap().0;
-                                    let active = items(&data, path).iter().any(|v| v == name);
+                                    let current = name.clone();
                                     let cap = name.clone();
                                     line = line.child(labeled_checkbox(
                                         tr(key),
-                                        move || active,
+                                        move || list_contains(path, &current),
                                         move |b| {
                                             if value_at(base).is_null() {
                                                 change(base, json!({}), false);
@@ -614,9 +651,9 @@ pub(super) fn body(f: Form) -> impl IntoElement {
         ),
         Kind::SysCap => syscap(&f),
     };
-    scroll()
-        .flex_1()
-        .w_full()
-        .min_h(px(0.))
-        .child(contents.child(section))
+    scroll().flex_1().w_full().min_h(px(0.)).child(
+        contents
+            .child(section)
+            .disabled(|| EditorTarget::Primary.locked()),
+    )
 }

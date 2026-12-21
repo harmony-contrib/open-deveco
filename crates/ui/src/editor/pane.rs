@@ -158,7 +158,7 @@ fn source_editor(split: bool) -> View {
     let markdown =
         move || store::pane_path(split).is_some_and(|p| super::markdown::is_markdown_path(&p));
     let mode = signal(super::markdown::PreviewMode::Split);
-    let scroll = signal(0f32);
+    let scroll = super::markdown::ScrollSync::new(split, mode);
     let breadcrumbs = super::breadcrumbs::Bar::new(split);
     view()
         .flex_col()
@@ -173,8 +173,10 @@ fn source_editor(split: bool) -> View {
                     store::pane_path(split).is_some_and(|path| store::analysis::is_package(&path))
                 },
                 move || {
-                    dynamic(move || match store::pane_path(split) {
-                        Some(path) => super::package::inspector(path).into_element(),
+                    // Keep the analysis and its selection across unrelated store updates.
+                    let package = computed(move || store::pane_path(split));
+                    dynamic(move || match package.get() {
+                        Some(path) => super::package::inspector(path, split).into_element(),
                         None => view().into_element(),
                     })
                 },
@@ -222,7 +224,10 @@ fn source_editor(split: bool) -> View {
                                         let source = each(
                                             move || store::pane_document(split),
                                             Clone::clone,
-                                            move |_, _| code_editor_pane(split, breadcrumbs.cursor),
+                                            move |_, _| {
+                                                let sync = untracked(markdown).then_some(scroll);
+                                                code_editor_pane(split, breadcrumbs.cursor, sync)
+                                            },
                                         );
                                         let content = if split {
                                             source.into_element()
@@ -246,6 +251,7 @@ fn source_editor(split: bool) -> View {
                                             && mode.get() != super::markdown::PreviewMode::Editor
                                     },
                                     move || {
+                                        let path = computed(move || store::pane_path(split));
                                         view()
                                             .flex_1()
                                             .min_w(px(0.))
@@ -253,15 +259,11 @@ fn source_editor(split: bool) -> View {
                                             .border_l_1()
                                             .border_color(|| theme().border)
                                             .child(dynamic(move || {
-                                                let Some(path) = store::pane_path(split) else {
+                                                let Some(path) = path.get() else {
                                                     return view().into_element();
                                                 };
                                                 super::markdown::markdown_preview_view(
-                                                    path,
-                                                    std::sync::Arc::from(
-                                                        store::pane_content(split).as_str(),
-                                                    ),
-                                                    scroll,
+                                                    path, split, scroll,
                                                 )
                                                 .into_element()
                                             }))
@@ -440,7 +442,13 @@ fn condition_popover(
         slot.set(None);
         crate::projects::after_render(move || target.focus_source());
     };
+    let expanded = signal(None::<expression::Expression>);
     overlay()
+        .on_press_outside(move |_: &Point<Points>| {
+            if expanded.get_untracked().is_none() {
+                close();
+            }
+        })
         .anchor_point(move || {
             slot.with(|d| {
                 d.as_ref()
@@ -460,7 +468,6 @@ fn condition_popover(
             let hits = signal(draft.point.hit_condition.clone().unwrap_or_default());
             let log = signal(draft.point.log_message.clone().unwrap_or_default());
             let point = draft.point.clone();
-            let expanded = signal(None::<expression::Expression>);
             let editing = move || expanded.get().is_some();
             crate::modals::dismiss_on_escape(move || {
                 if expanded.get_untracked().is_some() {
@@ -469,13 +476,19 @@ fn condition_popover(
                     close();
                 }
             });
+            let invalid_hits = computed(move || {
+                hits.with(|raw| {
+                    let n = raw.trim();
+                    !n.is_empty() && !n.parse::<u64>().is_ok_and(|v| v > 0)
+                })
+            });
             let save = move || {
                 if expanded.get_untracked().is_some() {
                     return;
                 }
                 let hit_raw = hits.get_untracked();
                 let hit_trimmed = hit_raw.trim();
-                if !hit_trimmed.is_empty() && !hit_trimmed.parse::<u64>().is_ok_and(|n| n > 0) {
+                if invalid_hits.get_untracked() {
                     return;
                 }
                 let mut updated = point.clone();
@@ -546,11 +559,24 @@ fn condition_popover(
                     text_field()
                         .w_full()
                         .test_id("bp-popover-hits")
+                        .style_when(
+                            move || invalid_hits.get(),
+                            |s| s.border_color(|| theme().destructive),
+                        )
                         .placeholder(tr_string("debugger.hits"))
                         .value(move || hits.get())
                         .on_change(move |v: &str| hits.set(v.to_owned()))
                         .on_submit(move |_: &str| submit_hits()),
                 )
+                .child(when(
+                    move || invalid_hits.get(),
+                    || {
+                        text(tr("debugger.invalid"))
+                            .test_id("bp-hits-invalid")
+                            .text_size(px(12.))
+                            .text_color(|| theme().destructive)
+                    },
+                ))
                 .child(expression::field(log, expanded, false, submit_log))
                 .child(
                     view()
@@ -558,11 +584,10 @@ fn condition_popover(
                         .justify_end()
                         .gap_1p5()
                         .child(secondary_button(tr("debugger.cancel"), close))
-                        .child(primary_button(tr("debugger.done"), save).disabled(move || {
-                            let raw = hits.get();
-                            let t = raw.trim();
-                            !t.is_empty() && !t.parse::<u64>().is_ok_and(|n| n > 0)
-                        })),
+                        .child(
+                            primary_button(tr("debugger.done"), save)
+                                .disabled(move || invalid_hits.get()),
+                        ),
                 );
             view()
                 .child(panel)
@@ -576,7 +601,11 @@ pub(crate) fn font_features(on: bool) -> nsh_core::FontFeatureSettings {
         .expect("valid OpenType features")
 }
 
-fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoElement {
+fn code_editor_pane(
+    split: bool,
+    cursor: Signal<TextPosition>,
+    markdown: Option<super::markdown::ScrollSync>,
+) -> impl IntoElement {
     cursor.set(TextPosition::default());
     let target = if split {
         EditorTarget::Split
@@ -797,6 +826,11 @@ fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoEleme
                         .read_only(move || store::format::locked(companion()))
                         .soft_wrap(move || store::pane_wrap(split))
                         .component_ref(&editor_ref)
+                        .on_scroll(move |event: &nsh_base::editor::EditorEvent| {
+                            if let Some(sync) = markdown {
+                                sync.source_scrolled(event);
+                            }
+                        })
                         .search(move || super::find::query(target))
                         .on_search_change(move |r: &nsh_base::editor::EditorSearchResult| {
                             super::find::result(target, r)
@@ -1224,7 +1258,13 @@ mod debug_gutter_tests {
         app.wait_for("Guard false hits 0")?;
         app.press("Edit condition")?;
         app.wait_for("id:bp-popover-hits")?;
+        app.type_text("id:bp-popover-hits", "0")?;
+        app.submit("id:bp-popover-hits")?;
+        app.wait_for("Enter a positive hit count.")?;
+        assert!(!app.screen().enabled("Done")?);
+        app.clear("id:bp-popover-hits")?;
         app.type_text("id:bp-popover-hits", "2")?;
+        app.wait_for_gone("Enter a positive hit count.", Duration::from_secs(1))?;
         check_blocked(&mut app)?;
         app.submit("id:bp-popover-hits")?;
         app.wait_for("Hit count Some(\"2\")")?;

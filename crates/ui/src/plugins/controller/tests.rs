@@ -464,6 +464,56 @@ fn PluginEditor() -> impl IntoElement {
         .child(plugins::plugin_window())
 }
 
+#[component]
+fn EncodedSelection() -> impl IntoElement {
+    setup(true, true);
+    store::seed_plugin_editor_arkts("\u{feff}a\r\nb😀c\r\n");
+    let target = Target::Editor(EditorTarget::Primary);
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            button()
+                .on_press(move || {
+                    let (_, api) = EditorTarget::Primary.api().unwrap();
+                    api.set_selections(vec![EditorSelection::new(
+                        EditorPosition::new(1, 1),
+                        EditorPosition::new(1, 3),
+                    )]);
+                    let mut request = Request::default();
+                    let guard = target.capture(&mut request, true).unwrap();
+                    assert_eq!(request.text, "a\nb😀c\n");
+                    assert_eq!(request.selection, "😀");
+                    store::format::toggle_lock();
+                    assert!(target.context().read_only);
+                    assert!(guard.apply("bad".into()).is_none());
+                    store::format::toggle_lock();
+                    assert!(!target.context().read_only);
+                    let guard = target.capture(&mut request, true).unwrap();
+                    guard.apply("ok".into()).unwrap();
+                })
+                .child(text("Replace emoji")),
+        )
+        .child(text(|| {
+            format!(
+                "Encoded {}",
+                store::active_content().as_str() == "\u{feff}a\r\nbokc\r\n"
+            )
+        }))
+        .child(crate::editor::editor_pane())
+}
+
+#[test]
+fn plugin_edits_use_display_utf16_positions_and_preserve_the_raw_encoding() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
+        EncodedSelection,
+    >()))
+    .unwrap();
+    ui.wait_for("id:workspace-editor")?;
+    ui.press("Replace emoji")?;
+    ui.wait_for("Encoded true")
+}
+
 #[test]
 fn command_result_is_a_single_undoable_selection_edit() -> Result<(), String> {
     let mut config = EngineConfig::new(nsh_testing::windowed_root::<PluginEditor>());
@@ -782,6 +832,23 @@ fn CustomEditor() -> impl IntoElement {
                 .on_press(|| store::split_tab(1, store::SplitDirection::Right))
                 .child(text("Split other file")),
         )
+        .child(
+            button()
+                .on_press(store::format::toggle_bom)
+                .child(text("Toggle BOM")),
+        )
+        .child(
+            button()
+                .on_press(store::format::toggle_lock)
+                .child(text("Toggle lock")),
+        )
+        .child(text(|| {
+            format!(
+                "BOM {} display {}",
+                store::format::bom(),
+                store::format::display(store::active_content())
+            )
+        }))
         .child(text(|| {
             format!(
                 "Group {:?} source {}",
@@ -790,6 +857,29 @@ fn CustomEditor() -> impl IntoElement {
             )
         }))
         .child(crate::editor::editor_pane())
+}
+
+#[test]
+fn plugin_editor_keeps_bom_on_apply_and_undo_and_tracks_the_lock() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(1240.), px(850.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<CustomEditor>())
+    })
+    .unwrap();
+    ui.wait_for("Preview abc")?;
+    ui.press("Toggle BOM")?;
+    ui.wait_for("BOM true display abc")?;
+    ui.wait_for("Preview abc")?;
+    ui.press("Toggle lock")?;
+    ui.wait_for("Read-only preview")?;
+    ui.wait_for_gone("Undo edit", Duration::from_secs(1))?;
+    ui.press("Toggle lock")?;
+    ui.wait_for("Undo edit")?;
+    ui.press("Uppercase")?;
+    ui.wait_for("Preview ABC")?;
+    ui.wait_for("BOM true display ABC")?;
+    ui.press("Undo edit")?;
+    ui.wait_for("BOM true display abc")
 }
 
 #[test]

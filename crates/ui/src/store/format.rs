@@ -158,17 +158,29 @@ pub(crate) fn indent(split: bool) -> (u32, bool) {
         editorconfig_for(s, f).indentation(s.preferences.tab_width.into(), s.preferences.spaces)
     })
 }
-pub(crate) fn set_indent(value: Option<(u32, bool)>) {
-    edit(|o| o.indent = value)
+pub(super) fn discard_encoding(formats: &mut Formats, path: &std::path::Path) {
+    if let Some(options) = formats.get_mut(path) {
+        options.bom = None;
+        options.ending = None;
+    }
 }
+
+pub(crate) fn set_indent(value: Option<(u32, bool)>) {
+    if !locked(false) {
+        edit(|o| o.indent = value)
+    }
+}
+
+pub(super) fn read_only(s: &IdeState, file: &FileEntry) -> bool {
+    super::tree_view::readonly(s, &file.full_path) || options(s, file).locked
+}
+
+pub(crate) fn tab_read_only(index: usize) -> bool {
+    state().with(|s| s.files.get(index).is_none_or(|file| read_only(s, file)))
+}
+
 pub(crate) fn locked(split: bool) -> bool {
-    state().with(|s| {
-        file(s, split).is_some_and(|f| {
-            !is_text(&f.full_path)
-                || super::tree_view::readonly(s, &f.full_path)
-                || options(s, f).locked
-        })
-    })
+    state().with(|s| file(s, split).is_some_and(|f| !is_text(&f.full_path) || read_only(s, f)))
 }
 pub(crate) fn immutable() -> bool {
     state().with(|s| {

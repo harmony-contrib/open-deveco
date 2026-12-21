@@ -197,7 +197,8 @@ fn marker(path: &std::path::Path, line: u32, text: &str) -> Option<Mark> {
 }
 
 fn media(path: PathBuf) -> impl IntoElement {
-    let root = store::current_project_root();
+    let root = super::media::media_root(store::workspace_folders(), &path)
+        .unwrap_or_else(store::current_project_root);
     let service = app_services().project;
     let source = signal(None::<ImageSrc>);
     let vector = MediaKind::from_path(&path) == Some(MediaKind::Svg);

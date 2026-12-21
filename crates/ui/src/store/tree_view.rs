@@ -174,6 +174,24 @@ pub(super) fn readonly(s: &IdeState, path: &Path) -> bool {
             .any(|lib| path.starts_with(&lib.root))
 }
 
+// Go to Definition can open an SDK declaration before the corresponding
+// external library node has ever been expanded. Keep it through rescans.
+pub(super) fn register_extra_file(s: &mut IdeState, path: &Path) {
+    let external = if s.folders.is_empty() {
+        !path.starts_with(&s.project.root)
+    } else {
+        !s.folders.iter().any(|root| path.starts_with(root))
+    };
+    let locked = external || readonly(s, path);
+    s.tree_view.extra_files.insert(path.to_owned(), locked);
+}
+
+pub(super) fn renamed_file(s: &mut IdeState, old: &Path, new: &Path) {
+    if let Some(locked) = s.tree_view.extra_files.remove(old) {
+        s.tree_view.extra_files.insert(new.to_owned(), locked);
+    }
+}
+
 pub(super) fn supplemental(s: &IdeState, path: &Path) -> bool {
     s.tree_view.extra_files.contains_key(path)
 }
