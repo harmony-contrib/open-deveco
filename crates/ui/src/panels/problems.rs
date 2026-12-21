@@ -31,7 +31,22 @@ struct Filter {
     severity: Option<Severity>,
     collapsed: BTreeSet<PathBuf>,
 }
+fn matches_text(d: &Diagnostic, mut matches: impl FnMut(&str) -> bool) -> bool {
+    d.code.as_deref().is_some_and(&mut matches)
+        || matches(&d.message)
+        || (d
+            .code
+            .as_deref()
+            .is_some_and(|code| code.starts_with("@i18n/"))
+            && matches(&crate::i18n::diagnostic_message(d)))
+}
+
 impl Filter {
+    fn clear(&mut self) {
+        self.rule.clear();
+        self.severity = None;
+    }
+
     fn accepts(&self, d: &Diagnostic) -> bool {
         let level = match self.severity {
             Some(Severity::Information) => {
@@ -41,12 +56,7 @@ impl Filter {
             None => true,
         };
         let query = self.rule.trim().to_lowercase();
-        level
-            && (query.is_empty()
-                || d.message.to_lowercase().contains(&query)
-                || d.code
-                    .as_ref()
-                    .is_some_and(|code| code.to_lowercase().contains(&query)))
+        level && (query.is_empty() || matches_text(d, |s| s.to_lowercase().contains(&query)))
     }
 }
 
@@ -57,6 +67,7 @@ fn scope(project: bool, key: &'static str) -> impl IntoElement {
         .px_2()
         .items_center()
         .justify_center()
+        .selected(selected)
         .style_when(selected, |s| {
             s.border_b_1().border_color(|| theme().primary)
         })
@@ -90,6 +101,7 @@ fn severity_filter(level: Severity, filter: Signal<Filter>) -> impl IntoElement 
         .cursor_pointer()
         .tooltip(crate::controls::hint_tooltip(tr(key)))
         .hover(|s| s.bg(|| theme().accent))
+        .selected(selected)
         .style_when(selected, |s| s.bg(|| theme().accent))
         .on_press(move || {
             filter.update(|f| {
@@ -181,21 +193,23 @@ fn toolbar(filter: Signal<Filter>) -> View {
                 .child(when(
                     || report().with(|s| s.workspace && !s.unused.is_empty()),
                     move || {
+                        let targets = computed(move || {
+                            let active = filter.get();
+                            inspection::rows()
+                                .iter()
+                                .filter(|d| active.accepts(d))
+                                .filter_map(inspection::unused_entry)
+                                .collect::<Vec<_>>()
+                        });
                         icon_button(
                             Lucide::Eraser,
                             tr("inspection.remove_all"),
                             || false,
-                            move || {
-                                let active = filter.get_untracked();
-                                let rows = inspection::rows()
-                                    .iter()
-                                    .filter(|d| active.accepts(d))
-                                    .filter_map(inspection::unused_entry)
-                                    .collect();
-                                inspection::prepare_cleanup(rows);
-                            },
+                            move || inspection::prepare_cleanup(targets.get_untracked()),
                         )
-                        .disabled(|| report().with(|s| s.busy || s.cleaning))
+                        .disabled(move || {
+                            report().with(|s| s.busy || s.cleaning) || targets.with(Vec::is_empty)
+                        })
                         .test_id("inspection.remove_all")
                     },
                 ))
@@ -246,7 +260,7 @@ fn toolbar(filter: Signal<Filter>) -> View {
                             Lucide::X,
                             tr("inspection.clear"),
                             || false,
-                            move || filter.set(Filter::default()),
+                            move || filter.update(Filter::clear),
                         )
                         .test_id("inspection.clear")
                     },
@@ -289,7 +303,7 @@ fn issue(
             .disabled(|| report().with(|s| s.busy || s.cleaning))
             .test_id("inspection.remove_unused"),
         );
-    } else if let Some(range) = quick_range {
+    } else if !inspect && let Some(range) = quick_range {
         let path = file.clone();
         line_view = line_view.child(
             icon_button(
@@ -331,6 +345,15 @@ fn issue(
         line_view = line_view.child(view().w(px(30.)));
     }
     let menu_diagnostic = diagnostic.clone();
+    let selected = inspect.then(|| stored(diagnostic.clone()));
+    let item = if let Some(row) = selected {
+        let active =
+            move || inspection::linter::selection().with(|s| row.with(|d| s.0.as_ref() == Some(d)));
+        item.selected(active)
+            .style_when(active, |s| s.bg(|| theme().sidebar_accent))
+    } else {
+        item
+    };
     let row_el = line_view
         .child(
             item.flex_1()
@@ -343,14 +366,12 @@ fn issue(
                 .gap_2()
                 .test_id("inspection.problem")
                 .hover(|s| s.bg(|| theme().accent))
-                .on_press({
-                    let selected = inspect.then(|| diagnostic.clone());
-                    move || {
-                        if let Some(d) = &selected {
-                            inspection::linter::results().update(|s| s.selected = Some(d.clone()));
-                        }
-                        store::open_diagnostic_location(file.clone(), line, col)
+                .on_press(move || {
+                    if let Some(row) = selected {
+                        inspection::linter::selection()
+                            .set(inspection::linter::Selection(Some(row.with(|d| d.clone()))));
                     }
+                    store::open_diagnostic_location(file.clone(), line, col)
                 })
                 .child(
                     view()
@@ -459,7 +480,9 @@ fn file_header(
     rank: usize,
     editable: bool,
 ) -> View {
-    let root = store::current_project_root();
+    // The report already invalidates this header on project changes. Opening
+    // a result in the editor must not invalidate every linter row.
+    let root = untracked(store::current_project_root);
     let name = path
         .file_name()
         .unwrap_or_default()
@@ -542,22 +565,24 @@ fn list(filter: Signal<Filter>, rows: crate::controls::rows::Rows) -> View {
     }
     let selection = Selection::new();
     let mut content = selection.area(view().w_full().flex_col().py_1());
-    if let Some(message) = report().with(|s| {
+    if let Some((message, failed)) = report().with(|s| {
         if !s.workspace {
             None
         } else if s.busy {
-            Some(nsh_core::t!("inspection.running").to_string())
+            Some((nsh_core::t!("inspection.running").to_string(), false))
         } else {
-            s.error.clone()
+            s.error.clone().map(|message| (message, true))
         }
     }) {
-        content = content.child(
-            text(message)
-                .px_3()
-                .py_1()
-                .text_size(px(12.))
-                .text_color(|| theme().muted_foreground),
-        );
+        content = content.child(text(message).px_3().py_1().text_size(px(12.)).text_color(
+            move || {
+                if failed {
+                    theme().destructive
+                } else {
+                    theme().muted_foreground
+                }
+            },
+        ));
         if groups.is_empty() {
             return content;
         }
@@ -670,4 +695,69 @@ pub fn problems_panel() -> impl IntoElement {
                 .min_h(px(0.))
                 .child(dynamic(move || list(filter, rows))),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_testing::Headless;
+    use open_deveco_core::UnusedResource;
+    use std::sync::Arc;
+
+    #[component]
+    fn FilteredProblems() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::ZhCn);
+        let unused = UnusedResource {
+            file: "string.json".into(),
+            line: 1,
+            kind: "string".into(),
+            name: "label".into(),
+            revision: [0; 32],
+        };
+        let diagnostic = Diagnostic {
+            file: unused.file.clone(),
+            line: 1,
+            column: 1,
+            severity: Severity::Warning,
+            code: Some("ohos-unused-resource".into()),
+            message: "Unused resource · string.label".into(),
+            range: None,
+        };
+        let missing = Diagnostic {
+            severity: Severity::Error,
+            code: Some("@i18n/translation-not-provided".into()),
+            message: "Translation not provided · en_US".into(),
+            ..diagnostic.clone()
+        };
+        report().set(inspection::Report {
+            workspace: true,
+            unused: Arc::new(vec![unused]),
+            items: Some(Arc::new(vec![diagnostic, missing])),
+            ..Default::default()
+        });
+        problems_panel()
+    }
+
+    #[test]
+    fn localized_filters_disable_empty_cleanup_and_clear_preserves_collapsed_files()
+    -> Result<(), String> {
+        let config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FilteredProblems>());
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("缺少翻译 · en_US")?;
+        app.wait_for("id:inspection.remove_unused")?;
+        assert!(app.screen().enabled("id:inspection.remove_all")?);
+        app.press("id:panels.sev_err")?;
+        assert!(!app.screen().enabled("id:inspection.remove_all")?);
+        app.type_text("id:inspection.filter", "缺少翻译")?;
+        app.wait_for("缺少翻译 · en_US")?;
+        app.press("id:inspection.group")?;
+        app.press("id:inspection.clear")?;
+        assert_eq!(app.screen().count("id:inspection.problem")?, 0);
+        assert!(app.screen().enabled("id:inspection.remove_all")?);
+        app.press("id:inspection.group")?;
+        assert_eq!(app.screen().count("id:inspection.problem")?, 2);
+        Ok(())
+    }
 }

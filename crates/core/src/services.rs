@@ -812,6 +812,11 @@ pub trait ProjectService: Send + Sync {
         Err(crate::CoreError::NotImplemented("git init"))
     }
     fn take_workspace_changed(&self) -> bool;
+    /// Consume the same notifications as `take_workspace_changed`. None means
+    /// no event, and an empty batch means the affected files are unknown.
+    fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
+        self.take_workspace_changed().then(Vec::new)
+    }
     /// Consume coalesced source and resource writes, excluding build output.
     fn take_preview_changed(&self) -> bool {
         false

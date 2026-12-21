@@ -381,6 +381,11 @@ terminal:
   select_all: "Select All"
 
 explorer:
+  configuration: "configuration"
+  destination_placeholder: "Enter a path relative to the project root"
+  empty_open_files: "No open files"
+  empty_problems: "No problems found"
+  name_placeholder: "Enter a new name"
   project_files: "Project Files"
   open_files: "Open Files"
   problems: "Problems"
@@ -728,6 +733,8 @@ modals:
   plugin_rename_preview: "Preview changes"
   plugin_rename_apply: "Apply changes"
   new_folder_placeholder: "e.g. components"
+  parent_dir_prefix: "Directory: "
+  rename_placeholder: "Enter new file name"
   new_file_placeholder: "e.g. Helper.ets"
   delete_title: "Delete"
   delete_confirm_prefix: "Permanently delete "
@@ -935,6 +942,7 @@ resource_checks:
   fill: "Add missing plural categories"
 
 inspection:
+  start_full: "Start a full-scale code inspection."
   hide: "Hide Problems"
   unused: "Unused resource"
   permission: "Complete reason and usedScene"
@@ -2826,6 +2834,9 @@ interaction:
   success: "Success"
 
 migration:
+  no_modules: "No modules"
+  no_version: "No SDK available"
+  select_modules: "Select modules"
   title: "API Change Assistant"
   all: "All"
   differences: "Scan the differences from"
@@ -3219,6 +3230,17 @@ compare:
   unified: "Unified"
 
 todo:
+  edit_filters: "Edit Filters"
+  filter_items: "Filter TODO Items"
+  found: "Found {items} TODO items in {files} files"
+  show_all: "Show All"
+  changed: "Patterns changed on disk. Review the updated list and try again."
+  duplicate: "This pattern already exists."
+  invalid_regex: "Invalid regular expression"
+  patterns: "Show TODO patterns"
+  remove: "Remove pattern"
+  save_failed: "Could not save TODO patterns"
+  scan_failed: "Could not scan for TODO items"
   title: "TODO"
   filter: "Filter TODO items…"
   pattern: "Add pattern…"

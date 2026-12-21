@@ -262,14 +262,21 @@ fn finding(resource: &UnusedResource, label: &str) -> Diagnostic {
 }
 
 pub(crate) fn unused_entry(d: &Diagnostic) -> Option<UnusedResource> {
-    if d.code.as_deref() != Some("ohos-unused-resource") {
+    if d.code.as_deref() != Some("ohos-unused-resource")
+        || d.column != 1
+        || d.range.is_some()
+        || d.severity != DiagnosticSeverity::Warning
+    {
         return None;
     }
-    let label = nsh_core::t!("inspection.unused");
+    // The report may have started in a different locale. Match its stable
+    // resource key and source location, never the translated display prefix.
+    let (_, key) = d.message.rsplit_once(" · ")?;
+    let (kind, name) = key.split_once('.')?;
     report().with_untracked(|s| {
         s.unused
             .iter()
-            .find(|r| r.file == d.file && finding(r, &label) == *d)
+            .find(|r| r.file == d.file && r.line == d.line && r.kind == kind && r.name == name)
             .cloned()
     })
 }

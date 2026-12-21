@@ -71,6 +71,19 @@ pub(crate) fn selected(id: &SharedString, idx: Option<usize>) -> bool {
         }
     })
 }
+
+pub(crate) fn selected_node(rows: &[ProjectTreeNode]) -> Option<&ProjectTreeNode> {
+    model().with_untracked(|selection| {
+        if selection.anchor.is_none() {
+            let active = active_file_index()?;
+            return rows.iter().find(|node| node.file_index == Some(active));
+        }
+        let [id] = selection.chosen.as_slice() else {
+            return None;
+        };
+        rows.iter().find(|node| &node.id == id)
+    })
+}
 pub(crate) fn select(id: &SharedString, range: bool, toggle: bool) {
     let order = range.then(visible_tree_nodes);
     model().update(|s| {
@@ -232,6 +245,7 @@ fn transfer(root: &Path, entries: &[(PathBuf, PathBuf)], copy: bool) -> CoreResu
                     to.join(suffix)
                 };
                 let old = std::mem::replace(&mut file.full_path, next.clone());
+                s.navigation.rename(&old, &next);
                 file.path = next
                     .strip_prefix(&s.project.root)
                     .unwrap_or(&next)
@@ -356,6 +370,7 @@ pub(crate) fn submit() -> bool {
 pub(crate) fn begin_delete(id: &SharedString) {
     let chosen = ids(id);
     if targets(&chosen, false).is_none() {
+        set_status_custom(nsh_core::t!("tree_menu.same_root"));
         return;
     }
     model().update(|s| s.deletion = chosen);
@@ -522,6 +537,13 @@ mod tests {
         begin_delete(&entry);
         assert!(matches!(delete(&entry), Err(CoreError::InvalidInput(_))));
         cancel_delete_entry();
+        state().update(|s| s.folders = vec![root, PathBuf::from("/samples/Other")]);
+        let first = SharedString::from("0/entry");
+        select(&first, false, false);
+        select(&SharedString::from("1/other"), false, true);
+        begin_delete(&first);
+        assert!(!deleting_entry(&first));
+        assert_eq!(status_message(), "Choose files in the same project root");
         text("checked")
     }
     #[test]

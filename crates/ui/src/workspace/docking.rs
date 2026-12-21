@@ -52,24 +52,26 @@ fn auxiliary_tools() -> View {
                 crate::windows::signing::rules_panel,
             )
             .otherwise(|| {
-                scroll().flex_1().w_full().min_h(px(0.0)).child(
-                    view()
-                        .w_full()
-                        .p_3()
-                        .flex_col()
-                        .child(when(
-                            || store::active_right_tab() == RightPanelTab::AppAnalyzer,
-                            crate::panels::quality::body,
-                        ))
-                        .child(when(
-                            || store::active_right_tab() == RightPanelTab::Hierarchy,
-                            crate::panels::source::hierarchy,
-                        ))
-                        .child(when(
-                            || store::active_right_tab() == RightPanelTab::ApiReference,
-                            crate::panels::source::api,
-                        )),
+                when(
+                    || store::active_right_tab() == RightPanelTab::ApiReference,
+                    crate::panels::source::api,
                 )
+                .otherwise(|| {
+                    scroll().flex_1().w_full().min_h(px(0.0)).child(
+                        view()
+                            .w_full()
+                            .p_3()
+                            .flex_col()
+                            .child(when(
+                                || store::active_right_tab() == RightPanelTab::AppAnalyzer,
+                                crate::panels::quality::body,
+                            ))
+                            .child(when(
+                                || store::active_right_tab() == RightPanelTab::Hierarchy,
+                                crate::panels::source::hierarchy,
+                            )),
+                    )
+                })
             }),
         )
 }

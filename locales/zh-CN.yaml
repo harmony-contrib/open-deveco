@@ -381,6 +381,11 @@ terminal:
   select_all: "全选"
 
 explorer:
+  configuration: "配置"
+  destination_placeholder: "输入相对于项目根目录的路径"
+  empty_open_files: "没有打开的文件"
+  empty_problems: "未发现问题"
+  name_placeholder: "输入新名称"
   project_files: "项目文件"
   open_files: "已打开的文件"
   problems: "问题文件"
@@ -728,6 +733,8 @@ modals:
   plugin_rename_preview: "预览更改"
   plugin_rename_apply: "应用更改"
   new_folder_placeholder: "例如 components"
+  parent_dir_prefix: "父目录: "
+  rename_placeholder: "输入新文件名"
   new_file_placeholder: "例如 Helper.ets"
   delete_title: "确认删除"
   delete_confirm_prefix: "确定从磁盘永久删除 "
@@ -935,6 +942,7 @@ resource_checks:
   fill: "补齐缺失的复数类别"
 
 inspection:
+  start_full: "开始全量代码检查。"
   hide: "隐藏问题窗口"
   unused: "未使用的资源"
   permission: "补全权限用途和使用场景"
@@ -2826,6 +2834,9 @@ interaction:
   success: "成功"
 
 migration:
+  no_modules: "无可用模块"
+  no_version: "无可用 SDK"
+  select_modules: "选择模块"
   title: "API 变更助手"
   all: "全部"
   differences: "扫描版本差异，从"
@@ -3219,6 +3230,17 @@ compare:
   unified: "统一"
 
 todo:
+  edit_filters: "编辑筛选器"
+  filter_items: "筛选 TODO 项"
+  found: "在 {files} 个文件中找到 {items} 个 TODO 项"
+  show_all: "显示全部"
+  changed: "磁盘上的模式已更改，请核对最新列表后重试。"
+  duplicate: "此模式已存在。"
+  invalid_regex: "正则表达式无效"
+  patterns: "显示 TODO 模式"
+  remove: "删除模式"
+  save_failed: "无法保存 TODO 模式"
+  scan_failed: "无法扫描 TODO 条目"
   title: "TODO"
   filter: "筛选 TODO 项…"
   pattern: "新增模式…"

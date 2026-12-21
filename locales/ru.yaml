@@ -381,6 +381,11 @@ terminal:
   select_all: "Выделить всё"
 
 explorer:
+  configuration: "конфигурация"
+  destination_placeholder: "Введите путь относительно корня проекта"
+  empty_open_files: "Нет открытых файлов"
+  empty_problems: "Проблем не обнаружено"
+  name_placeholder: "Введите новое имя"
   project_files: "Файлы проекта"
   open_files: "Открытые файлы"
   problems: "Проблемы"
@@ -728,6 +733,8 @@ modals:
   plugin_rename_preview: "Предпросмотр изменений"
   plugin_rename_apply: "Применить изменения"
   new_folder_placeholder: "например, components"
+  parent_dir_prefix: "Каталог: "
+  rename_placeholder: "Введите новое имя файла"
   new_file_placeholder: "например, Helper.ets"
   delete_title: "Подтверждение удаления"
   delete_confirm_prefix: "Удалить с диска безвозвратно: "
@@ -935,6 +942,7 @@ resource_checks:
   fill: "Добавить недостающие формы множественного числа"
 
 inspection:
+  start_full: "Запустить полную проверку кода."
   hide: "Скрыть окно проблем"
   unused: "Неиспользуемый ресурс"
   permission: "Добавить reason и usedScene"
@@ -2826,6 +2834,9 @@ interaction:
   success: "Выполнено"
 
 migration:
+  no_modules: "Нет модулей"
+  no_version: "Нет доступных SDK"
+  select_modules: "Выберите модули"
   title: "Помощник по изменениям API"
   all: "Все"
   differences: "Сравнить версии с"
@@ -3219,6 +3230,17 @@ compare:
   unified: "Объединённо"
 
 todo:
+  edit_filters: "Изменить фильтры"
+  filter_items: "Фильтр TODO"
+  found: "Найдено TODO: {items} · Файлов: {files}"
+  show_all: "Показать все"
+  changed: "Шаблоны изменились на диске. Проверьте список и повторите попытку."
+  duplicate: "Такой шаблон уже существует."
+  invalid_regex: "Неверное регулярное выражение"
+  patterns: "Показать шаблоны TODO"
+  remove: "Удалить шаблон"
+  save_failed: "Не удалось сохранить шаблоны TODO"
+  scan_failed: "Не удалось найти записи TODO"
   title: "TODO"
   filter: "Фильтр TODO…"
   pattern: "Новый шаблон…"

@@ -112,8 +112,8 @@ fn row(
                                 deg(0.)
                             }
                         })
-                        .child(lucide_icon(Lucide::ChevronRight, 12., || {
-                            color(theme().muted_foreground)
+                        .child(lucide_icon(Lucide::ChevronRight, 12., move || {
+                            color(crate::controls::item_color(active()))
                         })),
                 )
         },
@@ -184,7 +184,13 @@ fn row(
                 .min_w(px(0.))
                 .truncate()
                 .text_size(px(12.5))
-                .text_color(|| theme().sidebar_foreground),
+                .text_color(move || {
+                    if active() {
+                        theme().sidebar_primary_foreground
+                    } else {
+                        theme().sidebar_foreground
+                    }
+                }),
         )
         .children(badges);
     view()

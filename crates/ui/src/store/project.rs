@@ -300,6 +300,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         .plugins
         .set_project(&project.root, Some((&project).into()));
     super::inspection::reset();
+    super::todo::reset();
     crate::panels::quality::reset();
     super::migration::reset();
     crate::plugins::workspace_changed();
@@ -921,6 +922,7 @@ fn release_workspace_documents(services: &AppServices) {
 
 pub fn back_to_welcome() {
     super::inspection::reset();
+    super::todo::reset();
     crate::panels::quality::reset();
     super::migration::reset();
     super::testing::reset();
@@ -1033,7 +1035,8 @@ pub fn poll_workspace_fs_changes() {
     if services.project.take_preview_changed() {
         bump_preview_revision();
     }
-    if services.project.take_workspace_changed() {
+    if let Some(paths) = services.project.take_workspace_changes() {
+        super::todo::refresh_files(&paths);
         super::migration::profile_changed();
         refresh_workspace_tree_inner(&format!("[watch] {}", nsh_core::t!("activity.tree_change")));
         state().with_untracked(|s| super::lsp::schedule_active_analysis(&services, s));
@@ -1067,6 +1070,9 @@ pub(crate) fn has_dirty_path(matches: impl Fn(&Path) -> bool) -> bool {
 /// Bring clean editor buffers and the LSP up to date after an explicit disk edit.
 /// A new unsaved edit made during the background job always wins.
 pub(crate) fn files_written(paths: &[PathBuf]) {
+    if !paths.is_empty() {
+        super::todo::refresh_files(paths);
+    }
     let services = app_services();
     let wanted = state().with_untracked(|s| {
         s.files
@@ -1402,6 +1408,10 @@ fn restore_active_tabs(
 }
 
 pub fn begin_new_entry(parent_rel: String, is_dir: bool) {
+    if tree_view::external(&parent_rel) {
+        return;
+    }
+    super::tree_ops::cancel();
     state().update(|s| {
         s.rename_target = None;
         s.open_tool(LeftToolTab::Project);
@@ -1425,6 +1435,13 @@ pub fn begin_new_entry(parent_rel: String, is_dir: bool) {
 
 pub fn creating_in(parent: &str) -> bool {
     state().with(|s| s.creating_entry && s.new_entry_parent_dir == parent)
+}
+
+pub(crate) fn creation_parent() -> Option<SharedString> {
+    state().with(|s| {
+        s.creating_entry
+            .then(|| s.new_entry_parent_dir.clone().into())
+    })
 }
 
 pub(super) fn name_error(name: &str) -> Option<SharedString> {

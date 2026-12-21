@@ -487,6 +487,7 @@ fn changing_apps_loads_only_the_visible_report_and_resets_search() -> Result<(),
     ui.wait_for("Unexpected error")?;
     ui.press("id:cloud.days")?;
     ui.press("Last Month")?;
+    ui.wait_for_gone("Last Week", Duration::from_secs(1))?;
     ui.wait_for("Unexpected error")?;
     ui.type_text("id:cloud.fingerprint", "CRASH-1")?;
     ui.press("id:cloud.apps >> nth=1")?;
@@ -498,6 +499,7 @@ fn changing_apps_loads_only_the_visible_report_and_resets_search() -> Result<(),
     ui.wait_for("30 fps")?;
     ui.press("id:cloud.days")?;
     ui.press("Last Month")?;
+    ui.wait_for_gone("Last Week", Duration::from_secs(1))?;
     ui.wait_for("30 fps")?;
     ui.press("id:cloud.apps >> nth=0")?;
     ui.press("Demo · org.demo")?;
@@ -546,10 +548,12 @@ fn only_a_successful_empty_report_shows_no_data() -> Result<(), String> {
     assert_eq!(ui.screen().count("Maps crash")?, 0);
     ui.press("id:cloud.days")?;
     ui.press("Last Month")?;
+    ui.wait_for_gone("Last Week", Duration::from_secs(1))?;
     ui.wait_for("process failed: Access denied")?;
     assert_eq!(ui.screen().count("No Data")?, 0);
     ui.press("id:cloud.days")?;
     ui.press("Last 24 Hours")?;
+    ui.wait_for_gone("Last Week", Duration::from_secs(1))?;
     ui.wait_for("No Data >> nth=1")?;
     ui.press("id:cloud.metrics")?;
     ui.wait_for("30 fps")?;

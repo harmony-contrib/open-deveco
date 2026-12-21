@@ -802,7 +802,7 @@ pub fn diagnostics_counts() -> (usize, usize) {
     state().with(|s| {
         let mut errs = 0usize;
         let mut warns = 0usize;
-        for d in &s.diagnostics {
+        for d in s.native_diagnostics.iter().chain(&s.diagnostics) {
             match d.severity {
                 DiagnosticSeverity::Error => errs += 1,
                 DiagnosticSeverity::Warning => warns += 1,
@@ -1116,6 +1116,41 @@ pub(crate) fn release_products(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[component]
+    fn DiagnosticCounts() -> impl IntoElement {
+        let diagnostic = |severity, file: &str| Diagnostic {
+            file: file.into(),
+            line: 1,
+            column: 1,
+            severity,
+            message: String::new(),
+            code: None,
+            range: None,
+        };
+        state().update(|s| {
+            use DiagnosticSeverity::*;
+            s.diagnostics = vec![diagnostic(Error, "Index.ets"), diagnostic(Hint, "App.ets")];
+            s.native_diagnostics = vec![
+                diagnostic(Error, "app.cpp"),
+                diagnostic(Error, "main.rs"),
+                diagnostic(Warning, "lib.cj"),
+                diagnostic(Information, "main.cpp"),
+            ];
+        });
+        text(|| {
+            let (errors, warnings) = diagnostics_counts();
+            format!("errors={errors} warnings={warnings}")
+        })
+    }
+
+    #[test]
+    fn status_counts_include_native_and_source_errors_and_warnings() -> Result<(), String> {
+        let config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<DiagnosticCounts>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("errors=3 warnings=1")
+    }
 
     #[test]
     fn release_preflight_checks_each_product_and_stops_on_invalid_module() {

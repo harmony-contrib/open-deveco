@@ -1,8 +1,8 @@
 //! Tools → API Change Assistant.
 use crate::{
     controls::{
-        button, icon_button, icon_menu, lucide_icon, menu_action, modal_backdrop, modal_shell,
-        popup_menu, primary_button, secondary_button, text_field,
+        button, icon_button, icon_menu, icon_menu_check_action, lucide_icon, menu_action,
+        modal_backdrop, modal_shell, popup_menu, primary_button, secondary_button, text_field,
     },
     i18n::tr,
     icons::Lucide,
@@ -23,10 +23,17 @@ fn label(value: impl IntoReactive<SharedString>) -> impl IntoElement {
         .text_size(px(12.5))
         .text_color(|| theme().foreground)
 }
-fn trigger(id: &'static str, width: f32, value: impl Fn() -> SharedString + 'static) -> View {
+fn trigger(
+    id: &'static str,
+    width: f32,
+    value: impl Fn() -> SharedString + Copy + 'static,
+) -> View {
     row()
         .accessible(true)
+        .label(value)
         .focusable(true)
+        .cursor_pointer()
+        .disabled_style(|s| s.opacity(0.65))
         .w(px(width))
         .h(px(29.))
         .px_2()
@@ -58,20 +65,23 @@ fn versions(source: bool) -> impl IntoElement {
         "migration.to"
     };
     popup_menu()
-        .trigger(trigger(id, 146., move || {
-            assistant().with(|s| {
-                s.levels
-                    .get(&if source { s.from } else { s.to })
-                    .cloned()
-                    .unwrap_or_default()
-                    .into()
+        .trigger(
+            trigger(id, 146., move || {
+                assistant().with(|s| {
+                    s.levels
+                        .get(&if source { s.from } else { s.to })
+                        .cloned()
+                        .unwrap_or_else(|| nsh_core::t!("migration.no_version"))
+                        .into()
+                })
             })
-        }))
+            .disabled(|| assistant().with(|a| a.busy || !a.has_version_pair())),
+        )
         .child(dynamic(move || {
-            let a = assistant().get();
-            a.levels
+            let (levels, from, to) = assistant().with(|a| (a.levels.clone(), a.from, a.to));
+            levels
                 .into_iter()
-                .filter(|(n, _)| if source { *n < a.to } else { *n > a.from })
+                .filter(|(n, _)| if source { *n < to } else { *n > from })
                 .map(|(n, name)| {
                     menu_action(name, move || {
                         assistant().update(|s| {
@@ -92,44 +102,51 @@ fn versions(source: bool) -> impl IntoElement {
         }))
 }
 fn modules() -> impl IntoElement {
+    // Toggling several modules in one pass must not replace the focused menu item.
+    let modules = computed(|| assistant().with(|s| s.modules.clone()));
     popup_menu()
-        .trigger(trigger("migration.modules", 131., || {
-            assistant().with(|s| {
-                if s.excluded.is_empty() {
-                    return tr("migration.all")();
-                }
-                s.modules
-                    .iter()
-                    .filter(|name| !s.excluded.contains(*name))
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-                    .into()
+        .trigger(
+            trigger("migration.modules", 131., || {
+                assistant().with(|s| {
+                    if s.modules.is_empty() {
+                        return tr("migration.no_modules")();
+                    }
+                    if s.excluded.is_empty() {
+                        return tr("migration.all")();
+                    }
+                    if s.modules.len() == s.excluded.len() {
+                        return tr("migration.select_modules")();
+                    }
+                    s.modules
+                        .iter()
+                        .filter(|name| !s.excluded.contains(*name))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                        .into()
+                })
             })
-        }))
-        .child(dynamic(|| {
+            .disabled(|| assistant().with(|a| a.busy || a.modules.is_empty())),
+        )
+        .child(dynamic(move || {
             std::iter::once(None)
-                .chain(
-                    assistant()
-                        .with(|a| a.modules.clone())
-                        .into_iter()
-                        .map(Some),
-                )
+                .chain(modules.get().into_iter().map(Some))
                 .enumerate()
                 .map(|(i, module)| {
                     let name = module.clone();
-                    menu_action(
-                        move || {
-                            assistant().with(|s| -> SharedString {
-                                let checked = name
-                                    .as_ref()
-                                    .map_or(s.excluded.is_empty(), |m| !s.excluded.contains(m));
-                                let title = name
-                                    .clone()
-                                    .unwrap_or_else(|| tr("migration.all")().to_string());
-                                format!("{}  {title}", if checked { "☑" } else { "☐" }).into()
-                            })
-                        },
+                    let title = name
+                        .clone()
+                        .map(SharedString::from)
+                        .unwrap_or_else(tr("migration.all"));
+                    let checked = computed(move || {
+                        assistant().with(|s| {
+                            name.as_ref()
+                                .map_or(s.excluded.is_empty(), |m| !s.excluded.contains(m))
+                        })
+                    });
+                    icon_menu_check_action(
+                        move || checked.get(),
+                        title.clone(),
                         move || {
                             assistant().update(|s| {
                                 if let Some(name) = &module {
@@ -146,6 +163,9 @@ fn modules() -> impl IntoElement {
                             })
                         },
                     )
+                    .role(AccessibilityRole::MenuItemCheckbox)
+                    .accessibility_label(title)
+                    .checked(move || Some(checked.get()))
                     .close_on_select(false)
                     .disabled(|| assistant().with(|s| s.busy))
                     .test_id(&format!("migration.module.{i}"))
@@ -202,7 +222,7 @@ fn results(collapsed: Signal<BTreeSet<String>>) -> View {
         return body.child(label(tr("migration.busy")));
     }
     let Some(report) = a.report else {
-        if a.levels.len() < 2 {
+        if !a.has_version_pair() {
             return body.child(label(tr("migration.sdk")));
         }
         return body;
