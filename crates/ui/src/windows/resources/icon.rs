@@ -458,6 +458,11 @@ fn layered_preview() -> impl IntoElement {
 }
 
 fn content() -> AnyElement {
+    crate::modals::dismiss_on_escape(|| {
+        if !busy() {
+            reset_workspace();
+        }
+    });
     view()
         .w_full()
         .h_full()

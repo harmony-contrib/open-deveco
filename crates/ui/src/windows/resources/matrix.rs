@@ -404,7 +404,7 @@ fn empty_table(loading: bool, filtered: bool) -> AnyElement {
 }
 
 fn content() -> AnyElement {
-    crate::windows::dismiss_inline_on_escape(|| {
+    crate::modals::dismiss_on_escape(|| {
         if pending_delete().with_untracked(Option::is_some) {
             cancel_delete();
         } else if !busy() {
@@ -638,12 +638,7 @@ fn content() -> AnyElement {
                                                     }
                                                 })
                                             })
-                                            .on_submit(|_: &str| save_edit())
-                                            .on_key_down(|ev: &nsh_core::KeyEvent| {
-                                                if !busy() && ev.key.as_ref().eq_ignore_ascii_case("escape") {
-                                                    editing_signal().set(None);
-                                                }
-                                            }),
+                                            .on_submit(|_: &str| save_edit()),
                                     )
                                     .child(
                                         icon_button(Lucide::Check, tr("lookup.save"), || false, save_edit)
@@ -1246,6 +1241,12 @@ mod headless_tests {
         app.wait_for(input)?;
         assert!(app.screen().layout(input)?.unwrap().bounds.size.width >= px(112.));
         assert!(!app.screen().enabled("id:resource-table.refresh")?);
+        app.type_text(input, "discard")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(input, std::time::Duration::from_secs(1))?;
+        assert!(writes.lock().unwrap().is_empty());
+        app.press("缺少翻译")?;
+        app.wait_for(input)?;
         app.type_text(input, "US title")?;
         app.press("id:resource-table.save:title:en_US")?;
         // The base-language Title is visible even before a write completes.
@@ -1282,8 +1283,11 @@ mod headless_tests {
         assert_eq!(removed[0].qualifier, "en_US");
         assert_eq!(removed[0].name, "title");
         app.wait_for("标题")?;
-        // Close the window so the shared open state does not leak to later tests.
-        app.press_window_close("open-deveco-resource-table-8")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:resource-table.filter",
+            std::time::Duration::from_secs(1),
+        )?;
         Ok(())
     }
 }
