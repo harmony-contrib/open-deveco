@@ -321,6 +321,46 @@ impl WorkspaceIndex {
         discovered
     }
 
+    /// Reuse disk summaries without cloning the workspace for every edit.
+    /// An open (possibly unsaved) buffer shadows the disk version.
+    pub(crate) fn unique_export(
+        &self,
+        root: &Path,
+        current: &Path,
+        name: &str,
+        docs: &[(PathBuf, String)],
+    ) -> Option<PathBuf> {
+        let present = |s: &FileSummary| {
+            s.exports.contains_key(name) || s.reexports.iter().any(|entry| entry.exported == name)
+        };
+        let eligible = |path: &Path| {
+            path != current
+                && path.starts_with(root)
+                && !path
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+                && !path.to_string_lossy().ends_with(".d.ts")
+                && !path.to_string_lossy().ends_with(".d.ets")
+        };
+        let buffers: HashSet<&Path> = docs.iter().map(|(p, _)| p.as_path()).collect();
+        let mut candidates = self
+            .files
+            .iter()
+            .filter(|(path, file)| {
+                eligible(path) && !buffers.contains(path.as_path()) && present(&file.summary)
+            })
+            .map(|(path, _)| path)
+            .chain(
+                docs.iter()
+                    .filter(|(path, text)| {
+                        eligible(path) && present(&FileSummary::parse(path, text))
+                    })
+                    .map(|(path, _)| path),
+            );
+        let only = candidates.next()?;
+        candidates.next().is_none().then(|| only.clone())
+    }
+
     pub(crate) fn snapshot_summaries(
         &self,
         open_docs: &[(PathBuf, String)],

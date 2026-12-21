@@ -85,7 +85,7 @@ pub(crate) fn show() {
 
 pub(crate) fn is_package(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-        ["hap", "hsp", "har", "app"]
+        ["hap", "hsp", "har", "app", "hqf"]
             .iter()
             .any(|x| e.eq_ignore_ascii_case(x))
     })
@@ -98,8 +98,8 @@ pub(crate) fn choose_package() {
             let dialog = OpenDialog::files()
                 .title(nsh_core::t!("analysis.package"))
                 .filter(FileFilter::new(
-                    "HAP / HSP / HAR / APP",
-                    ["hap", "hsp", "har", "app"],
+                    "HAP / HSP / HAR / APP / HQF",
+                    ["hap", "hsp", "har", "app", "hqf"],
                 ));
             let result = pick_paths(dialog).await;
             if root != current_project_root() {
@@ -152,4 +152,14 @@ pub(crate) fn open_package(path: PathBuf) {
             idx
         });
     select_file(idx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hqf_routes_to_the_package_editor_only_for_a_complete_extension() {
+        assert!(is_package(Path::new("feature.HQF")));
+        assert!(!is_package(Path::new("feature.hqf.json")));
+    }
 }

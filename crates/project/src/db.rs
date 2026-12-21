@@ -229,6 +229,9 @@ impl ProjectDb {
                 "toolchain.build_backend" if clean.as_deref() == Some("hvigor") => {
                     settings.build_backend = open_deveco_core::BuildBackend::Hvigor
                 }
+                "toolchain.disable_hvigor_daemon" => {
+                    settings.disable_hvigor_daemon = clean.as_deref() == Some("true")
+                }
                 "toolchain.disable_build_cache" => {
                     settings.disable_build_cache = clean.as_deref() == Some("true")
                 }
@@ -260,9 +263,11 @@ impl ProjectDb {
         let jobs = settings.build_jobs.map(|n| n.to_string());
         let backend = (settings.build_backend == open_deveco_core::BuildBackend::Hvigor)
             .then(|| "hvigor".to_owned());
+        let disable_daemon = settings.disable_hvigor_daemon.then(|| "true".to_owned());
         let disable_cache = settings.disable_build_cache.then(|| "true".to_owned());
         let pairs = [
             ("toolchain.build_backend", &backend),
+            ("toolchain.disable_hvigor_daemon", &disable_daemon),
             ("toolchain.disable_build_cache", &disable_cache),
             ("toolchain.build_jobs", &jobs),
             ("toolchain.arkui_x.sdk_path", &settings.arkui_x.sdk_path),
@@ -707,7 +712,10 @@ fn validate_preferences(p: &open_deveco_core::IdePreferences) -> CoreResult<()> 
             "Expected an absolute Git executable path".into(),
         ));
     }
-    if !p.http_proxy.is_empty() && ureq::Proxy::new(&p.http_proxy).is_err() {
+    if [&p.http_proxy, &p.developer_tools.ohpm.proxy]
+        .into_iter()
+        .any(|value| !value.is_empty() && ureq::Proxy::new(value).is_err())
+    {
         return Err(CoreError::InvalidInput("Invalid proxy URL".into()));
     }
     Ok(())

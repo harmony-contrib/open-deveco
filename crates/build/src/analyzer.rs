@@ -1,4 +1,5 @@
 //! Inspect packages in memory. Archive paths are labels and are never extracted.
+mod binary;
 use hapsigner::{ApplicationVerifier, InputFormat, SignError};
 use open_deveco_core::{
     CoreError, CoreResult, ModuleSummary, PackageAnalysisReport, PackageEntry, PackageSignature,
@@ -38,8 +39,8 @@ pub(crate) fn analyze(path: &Path) -> CoreResult<PackageAnalysisReport> {
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
-    if !matches!(ext.as_str(), "hap" | "app" | "har" | "hsp") {
-        return Err(invalid("Expected a HAP, APP, HSP or HAR file"));
+    if !matches!(ext.as_str(), "hap" | "app" | "har" | "hsp" | "hqf") {
+        return Err(invalid("Expected a HAP, APP, HSP, HAR or HQF file"));
     }
     let file = fs::File::open(path).map_err(invalid)?;
     if !file.metadata().map_err(invalid)?.is_file() {
@@ -95,6 +96,7 @@ struct Inspector {
     report: PackageAnalysisReport,
     count: usize,
     preview_bytes: u64,
+    binary_bytes: u64,
     nested_bytes: u64,
 }
 
@@ -112,7 +114,9 @@ impl Inspector {
             let size = file.size();
             let packed = file.compressed_size();
             let lower = path.to_ascii_lowercase();
-            if app && (lower.ends_with(".hap") || lower.ends_with(".hsp")) {
+            if app
+                && (lower.ends_with(".hap") || lower.ends_with(".hsp") || lower.ends_with(".hqf"))
+            {
                 self.nested_bytes = self.nested_bytes.saturating_add(size);
                 if self.nested_bytes > MAX_PACKAGE {
                     return Err(invalid("Nested packages exceed 512 MiB"));
@@ -164,11 +168,14 @@ impl Inspector {
             return Err(invalid("Too many package entries"));
         }
         let lower = path.to_lowercase();
+        let base = lower.rsplit('/').next().unwrap_or_default();
         let category = if lower.ends_with(".abc") {
             "ArkTS (.abc)"
         } else if lower.ends_with(".so") {
             "Native (.so)"
-        } else if lower.split('/').any(|s| s == "resources") || lower.ends_with("resources.index") {
+        } else if base == "resources.index" {
+            "resources.index"
+        } else if lower.split('/').any(|s| s == "resources") {
             "Resources"
         } else {
             "Other"
@@ -177,10 +184,20 @@ impl Inspector {
         *total = total
             .checked_add(size)
             .ok_or_else(|| invalid("Package size overflow"))?;
-        let base = lower.rsplit('/').next().unwrap_or_default();
-        let metadata = matches!(base, "module.json" | "module.json5" | "pack.info");
+        let metadata = matches!(
+            base,
+            "module.json" | "module.json5" | "pack.info" | "patch.json"
+        );
         let mut preview = None;
-        if metadata && (size > MAX_METADATA || self.preview_bytes + size > 16 * MIB) {
+        let mut binary = None;
+        if base.ends_with(".abc") || base == "resources.index" {
+            binary = Some(Box::new(binary::inspect(
+                file,
+                size,
+                base.ends_with(".abc"),
+                &mut self.binary_bytes,
+            )?));
+        } else if metadata && (size > MAX_METADATA || self.preview_bytes + size > 16 * MIB) {
             self.report
                 .warnings
                 .push(format!("{path}: metadata limit exceeded"));
@@ -229,6 +246,7 @@ impl Inspector {
                 size,
                 compressed,
                 preview,
+                binary,
                 ..Default::default()
             },
         )
@@ -276,6 +294,7 @@ impl Tree {
             size,
             compressed,
             preview: None,
+            binary: None,
         })
     }
 }
@@ -319,6 +338,7 @@ fn summary(doc: &Value, out: &mut Vec<ModuleSummary>) {
             .as_u64()
             .or(module.min_api)
             .or_else(|| app["minAPIVersion"].as_u64().map(|api| api % 1000));
+        module.patch_version = app["patchVersionCode"].as_u64().or(module.patch_version);
         for k in ["deviceTypes", "deviceType"] {
             add_names(&m[k], &mut module.devices);
         }
@@ -413,6 +433,55 @@ mod tests {
         assert_eq!(r.root.compressed, None);
         assert_eq!(r.modules[0].devices, ["phone"]);
         assert_eq!(r.root.size, data.len() as u64);
+    }
+
+    #[test]
+    fn hqf_patch_manifest_and_binary_layouts_survive_nested_analysis() {
+        use open_deveco_core::{PackageBinary, PackageSectionKind};
+        let dir = tempfile::tempdir().unwrap();
+        let mut abc = vec![0; 128];
+        abc[..8].copy_from_slice(b"PANDA\0\0\0");
+        abc[12] = 24;
+        abc[16] = 128;
+        let patch=zip_bytes(&[
+            ("patch.json",br#"{"app":{"bundleName":"org.example.demo","patchVersionCode":7},"module":{"name":"entry"}}"#),
+            ("ets/modules.abc",&abc),
+            ("resources.index", b"truncated"),
+        ]);
+        for nested in [false, true] {
+            let file = dir
+                .path()
+                .join(if nested { "demo.app" } else { "entry.HQF" });
+            let bytes = if nested {
+                zip_bytes(&[("entry.hqf", &patch)])
+            } else {
+                patch.clone()
+            };
+            fs::write(&file, bytes).unwrap();
+            let report = analyze(&file).unwrap();
+            assert_eq!(report.modules[0].patch_version, Some(7));
+            assert_eq!(report.categories["ArkTS (.abc)"], 128);
+            assert_eq!(report.categories["resources.index"], 9);
+            let root = if nested {
+                &report.root.children[0]
+            } else {
+                &report.root
+            };
+            let find = |name: &str| root.children.iter().find(|e| e.name == name).unwrap();
+            let binary = &find("ets").children[0];
+            let Some(PackageBinary::Layout { version, sections }) = binary.binary.as_deref() else {
+                panic!("missing ABC")
+            };
+            assert_eq!(version, "24.0.0.0");
+            assert_eq!(sections[0].kind, PackageSectionKind::Header);
+            assert_eq!(sections[1].bytes, 68);
+            assert_eq!(
+                find("resources.index").binary.as_deref(),
+                Some(&PackageBinary::UnsupportedOrMalformed)
+            );
+            assert!(find("patch.json").preview.is_some());
+            assert_eq!(report.signatures.len(), if nested { 2 } else { 1 });
+        }
     }
 
     #[test]

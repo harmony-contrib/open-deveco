@@ -53,6 +53,27 @@ impl BuildService for Fixture {
             source_map: Some(b"map".to_vec()),
         })
     }
+    fn build_update(
+        &self,
+        req: &BuildRequest,
+        installed: &Path,
+    ) -> CoreResult<Option<HotReloadPatch>> {
+        if req.target == Some(BuildTarget::Hsp) {
+            assert_eq!(req.module_name, "shared");
+            assert_eq!(installed, Path::new("shared-signed.hsp"));
+            self.record("package shared");
+            Ok(Some(HotReloadPatch {
+                package: "shared-signed.hqf".into(),
+                source_map: None,
+            }))
+        } else {
+            self.build_patch(req, installed).map(Some)
+        }
+    }
+    fn patch_applied(&self, req: &BuildRequest, _: &HotReloadPatch) -> CoreResult<()> {
+        self.record(&format!("confirmed {}", req.module_name));
+        Ok(())
+    }
     fn hvigor_tasks(
         &self,
         _: &BuildRequest,
@@ -89,6 +110,10 @@ impl DeviceService for Fixture {
     }
     fn apply_patch(&self, device: &str, path: &Path) -> CoreResult<()> {
         assert_eq!(device, "emulator");
+        if path == Path::new("shared-signed.hqf") {
+            self.record("apply shared");
+            return Err(CoreError::ProcessFailed("device rejected shared".into()));
+        }
         assert_eq!(path, Path::new("entry-signed.hqf"));
         self.record("apply");
         Ok(())
@@ -198,6 +223,7 @@ fn Harness() -> impl IntoElement {
             profile: "entry".into(),
             bundle: "org.example".into(),
             installed: "entry-signed.hap".into(),
+            additional: Vec::new(),
             session: Some("session".into()),
             launch_pid: Some(42),
             pending: None,
@@ -218,6 +244,40 @@ fn Harness() -> impl IntoElement {
                     })
                 })
                 .child(text("Save")),
+        )
+        .child(
+            nsh_base::button()
+                .test_id("save-shared")
+                .on_press(|| {
+                    state().update(|s| {
+                        let module = |name: &str, kind| ModuleInfo {
+                            name: name.into(),
+                            kind,
+                            root: Path::new("demo").join(name),
+                            targets: vec![ModuleTargetInfo {
+                                name: "default".into(),
+                                apply_to_products: Vec::new(),
+                            }],
+                            abilities: vec![],
+                            device_types: vec![],
+                        };
+                        s.project.modules = vec![
+                            module("entry", ModuleKind::Entry),
+                            module("shared", ModuleKind::Hsp),
+                        ];
+                        let profile = &mut s.profiles.items[0];
+                        profile.multi_deploy = true;
+                        profile.deploy_modules = vec!["shared".into()];
+                        let modules = configurations::deployment_requests(s).unwrap();
+                        let reload = s.reload.as_mut().unwrap();
+                        reload.additional = vec![(modules[1].clone(), "shared-signed.hsp".into())];
+                        saved(
+                            s,
+                            Path::new("demo/shared/src/default/resources/rawfile/page.txt"),
+                        );
+                    })
+                })
+                .child(text("Save shared")),
         )
         .child(
             nsh_base::button()
@@ -292,7 +352,50 @@ fn auto_apply_coalesces_saves_and_hvigor_discovers_custom_tasks() -> Result<(), 
     ui.wait_for("Build finished (0 ms)")?;
     assert_eq!(
         *fixture.events.lock().unwrap(),
-        ["package", "apply", "map", "tasks", "greetAtlas"]
+        [
+            "package",
+            "apply",
+            "confirmed entry",
+            "map",
+            "tasks",
+            "greetAtlas"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn multi_module_reload_only_confirms_patches_accepted_by_the_device() -> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    let fixture = Arc::new(Fixture::default());
+    set_app_services(AppServices {
+        build: fixture.clone(),
+        device: fixture.clone(),
+        dap: fixture.clone(),
+        ..original
+    });
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    cfg.viewport = nsh_engine::Size::new(px(460.), px(700.));
+    let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("id:save-shared")?;
+    ui.press("id:save-shared")?;
+    ui.wait_until("Shared module rejected", Duration::from_secs(5), |screen| {
+        screen
+            .texts()
+            .into_iter()
+            .any(|text| text.contains("device rejected shared"))
+    })?;
+    assert_eq!(
+        *fixture.events.lock().unwrap(),
+        [
+            "package",
+            "package shared",
+            "apply",
+            "confirmed entry",
+            "map",
+            "apply shared"
+        ]
     );
     Ok(())
 }

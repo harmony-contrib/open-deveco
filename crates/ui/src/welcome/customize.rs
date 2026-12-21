@@ -59,6 +59,27 @@ fn form() -> impl IntoElement {
         .child(row("customize.font_size", Form::Welcome.font_size()))
         .child(Form::Welcome.red_green())
         .child(recent::customize())
+        .child(heading("ide_maintenance.manage"))
+        .child(
+            view()
+                .w_full()
+                .min_w(px(0.))
+                .flex_row()
+                .flex_wrap()
+                .gap_3()
+                .child(link(
+                    "ide_maintenance.import",
+                    crate::maintenance::import_settings,
+                ))
+                .child(link(
+                    "ide_maintenance.export",
+                    crate::maintenance::export_settings,
+                ))
+                .child(link(
+                    "ide_maintenance.restore",
+                    crate::maintenance::restore_settings,
+                )),
+        )
         .child(heading("welcome.log_level_title"))
         .child(log_choices())
 }

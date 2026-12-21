@@ -1,7 +1,8 @@
-//! Assemble with SDK ArkGuard, verify the distribution identity and publish
+//! Assemble the selected variant, verify the distribution identity and publish
 //! the entire batch only after all products have passed inspection.
 mod package;
 mod staging;
+pub(crate) use staging::project as unsigned_project;
 
 use crate::{
     BuildRunner,
@@ -9,12 +10,12 @@ use crate::{
     signing::release_profile,
 };
 use open_deveco_core::{
-    CoreError, CoreResult, ReleaseArchive, ReleasePlan, SigningConfig, SigningProvider,
-    ToolchainSettings,
+    CoreError, CoreResult, ModuleKind, ReleaseArchive, ReleaseModule, ReleasePlan, SigningConfig,
+    SigningProvider, ToolchainSettings,
 };
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::atomic::Ordering,
@@ -68,18 +69,60 @@ fn hvigor(tools: &ToolchainSettings) -> CoreResult<PathBuf> {
     .ok_or_else(|| invalid("Configure Hvigor in Settings"))
 }
 
-fn arguments(product: &str) -> Vec<String> {
-    vec![
-        "--mode".into(),
-        "project".into(),
-        "-p".into(),
-        format!("product={product}"),
-        "-p".into(),
-        "buildMode=release".into(),
-        "--no-incremental".into(),
-        "--no-daemon".into(),
-        "assembleApp".into(),
-    ]
+fn libraries(plan: &ReleasePlan) -> impl Iterator<Item = &ReleaseModule> {
+    let app = plan.modules.iter().any(|m| m.kind == ModuleKind::Entry);
+    plan.modules
+        .iter()
+        .filter(move |m| m.kind == ModuleKind::Har || (!app && m.kind == ModuleKind::Hsp))
+}
+
+fn arguments(plan: &ReleasePlan) -> CoreResult<Vec<Vec<String>>> {
+    identifier(&plan.build_mode)?;
+    if plan.build_mode.eq_ignore_ascii_case("debug") {
+        return Err(invalid("Debug builds cannot be published"));
+    }
+    let mut tasks = vec![];
+    let app = plan.modules.iter().any(|m| m.kind == ModuleKind::Entry);
+    if app {
+        tasks.push((None, "assembleApp"));
+    } else if plan.modules.iter().any(|m| m.kind == ModuleKind::Feature) {
+        return Err(invalid("Feature module requires an entry module"));
+    }
+    for module in libraries(plan) {
+        tasks.push((
+            Some(module),
+            if module.kind == ModuleKind::Har {
+                "assembleHar"
+            } else {
+                "assembleHsp"
+            },
+        ));
+    }
+    Ok(tasks
+        .into_iter()
+        .map(|(module, task)| {
+            let mut args = vec!["--mode".into()];
+            if let Some(m) = module {
+                args.extend([
+                    "module".into(),
+                    "-p".into(),
+                    format!("module={}@{}", m.name, m.target),
+                ]);
+            } else {
+                args.push("project".into());
+            }
+            args.extend([
+                "-p".into(),
+                format!("product={}", plan.product),
+                "-p".into(),
+                format!("buildMode={}", plan.build_mode),
+                "--no-incremental".into(),
+                "--no-daemon".into(),
+                task.into(),
+            ]);
+            args
+        })
+        .collect())
 }
 
 impl BuildRunner {
@@ -96,7 +139,8 @@ impl BuildRunner {
         for module in &plan.modules {
             identifier(&module.name)?;
             identifier(&module.target)?;
-            if !module.directory.starts_with(root)
+            if module.directory == root
+                || !module.directory.starts_with(root)
                 || module.directory.canonicalize().map_err(io)? != module.directory
                 || !names.insert(&module.name)
             {
@@ -195,33 +239,65 @@ impl BuildRunner {
                 root.file_name()
                     .ok_or_else(|| invalid("Missing project name"))?,
             );
-            staging::project(self, &root, &source)?;
+            unsigned_project(self, &root, &source)?;
             let result = self.execute(
                 &source,
                 &tools,
-                vec![(program.clone(), arguments(&plan.product))],
+                arguments(plan)?
+                    .into_iter()
+                    .map(|args| (program.clone(), args))
+                    .collect(),
                 &[],
             )?;
             self.release_active()?;
             if !result.success {
                 return Err(io(format!(
-                    "{}: Hvigor assembleApp failed. See Build output",
+                    "{}: Hvigor release failed. See Build output",
                     plan.product
                 )));
             }
             let dir = batch.path().join(&plan.product);
             fs::create_dir(&dir).map_err(io)?;
-            let permissions = package::collect(self, &source, &dir, plan, &identity, &tools)?;
+            let mut permissions = BTreeSet::new();
+            if plan.modules.iter().any(|m| m.kind == ModuleKind::Entry) {
+                permissions.extend(package::collect(
+                    self, &source, &dir, plan, &identity, &tools,
+                )?);
+            }
+            for module in libraries(plan) {
+                self.release_active()?;
+                let relative = module.directory.strip_prefix(&root).map_err(invalid)?;
+                permissions.extend(package::library(
+                    self,
+                    &source.join(relative),
+                    &dir,
+                    plan,
+                    module,
+                    &identity,
+                    &tools,
+                )?);
+            }
+            let mut mappings = BTreeMap::new();
             for module in &plan.modules {
                 self.release_active()?;
                 let relative = module.directory.strip_prefix(&root).map_err(invalid)?;
-                staging::maps(&source.join(relative), &dir, &plan.product, module)?;
+                let files = staging::maps(
+                    &source.join(relative),
+                    &dir,
+                    &plan.product,
+                    &plan.build_mode,
+                    module,
+                )?;
+                if !files.is_empty() {
+                    mappings.insert(module.name.clone(), files);
+                }
             }
             reports.push(ReleaseArchive {
                 directory: destination.join(&plan.product),
                 product: plan.product.clone(),
                 bundle: identity.bundle,
-                permissions,
+                permissions: permissions.into_iter().collect(),
+                mappings,
                 modules: plan.modules.iter().map(|m| m.name.clone()).collect(),
             });
         }

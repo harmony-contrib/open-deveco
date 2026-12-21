@@ -130,7 +130,7 @@ pub fn rebuild() {
     start_task(BuildTask::Rebuild, None);
 }
 pub(crate) fn hot_reload() {
-    start_task(BuildTask::HotReload, Some(BuildTarget::Hap));
+    start_task(BuildTask::HotReload, None);
 }
 
 pub fn build_as(target: BuildTarget) {
@@ -633,6 +633,7 @@ pub fn poll_runtime_streams() {
                             bundle_name,
                             ability_name,
                             request,
+                            additional,
                             launch_pid,
                             profile,
                         } => match outcome.deploy_note {
@@ -643,6 +644,7 @@ pub fn poll_runtime_streams() {
                                     .map(|a| ReloadTarget {
                                         device_id: device_id.clone(),
                                         request,
+                                        additional,
                                         bundle: bundle_name.clone(),
                                         session: None,
                                         launch_pid,
@@ -674,6 +676,7 @@ pub fn poll_runtime_streams() {
                             bundle_name,
                             ability_name,
                             request,
+                            additional,
                             launch_pid,
                             profile,
                         } => match outcome.debug_session {
@@ -684,6 +687,7 @@ pub fn poll_runtime_streams() {
                                     .map(|a| ReloadTarget {
                                         device_id,
                                         request,
+                                        additional,
                                         bundle: bundle_name.clone(),
                                         session: Some(snap.session_id.clone()),
                                         launch_pid,
@@ -823,6 +827,7 @@ pub(super) struct ReloadTarget {
     request: BuildRequest,
     bundle: String,
     installed: PathBuf,
+    additional: Vec<(BuildRequest, PathBuf)>,
     session: Option<String>,
     launch_pid: Option<u32>,
     profile: String,
@@ -842,28 +847,48 @@ impl ReloadTarget {
             && profile.target == BuildTarget::Hap
             && profile.build_backend.unwrap_or(s.toolchain.build_backend)
                 == self.request.toolchain.build_backend
+            && (self.additional.is_empty() && !profile.multi_deploy
+                || configurations::deployment_requests(s).is_ok_and(|requests| {
+                    requests
+                        .iter()
+                        .skip(1)
+                        .eq(self.additional.iter().map(|(req, _)| req))
+                }))
             && configurations::active_bundle(s) == self.bundle
             && self.session.as_deref() == s.live_session_id()
     }
     fn source(&self, path: &std::path::Path) -> bool {
-        let module = self
-            .request
-            .module_root
-            .clone()
-            .unwrap_or_else(|| self.request.workspace_root.join(&self.request.module_name));
-        path.starts_with(module.join("src/main/ets"))
-            && !path
-                .components()
-                .any(|part| matches!(part, std::path::Component::ParentDir))
-            && matches!(
-                path.extension().and_then(|ext| ext.to_str()),
-                Some("ets" | "ts" | "js")
-            )
+        // The backend resolves the selected sourceRoots. Coalesce saves in
+        // deployed modules only, including overlays and non-code resources.
+        self.modules().any(|(req, _)| {
+            let module = req
+                .module_root
+                .clone()
+                .unwrap_or_else(|| req.workspace_root.join(&req.module_name));
+            let Ok(name) = path.strip_prefix(module) else {
+                return false;
+            };
+            !name.components().any(|part| {
+                matches!(part, std::path::Component::ParentDir)
+                    || matches!(
+                        part.as_os_str().to_str(),
+                        Some("build" | ".hvigor" | "oh_modules" | "node_modules")
+                    )
+            }) && (matches!(
+                name.extension().and_then(|ext| ext.to_str()),
+                Some("ets" | "ts" | "js" | "mjs" | "cjs")
+            ) || name.iter().any(|part| part == "resources"))
+        })
+    }
+
+    fn modules(&self) -> impl Iterator<Item = (&BuildRequest, &PathBuf)> {
+        std::iter::once((&self.request, &self.installed))
+            .chain(self.additional.iter().map(|(req, path)| (req, path)))
     }
 }
 
 pub(super) fn saved(s: &mut IdeState, path: &std::path::Path) {
-    if configurations::active(s).auto_apply
+    if automatic_updates(s)
         && s.reload
             .as_ref()
             .is_some_and(|d| d.launch_pid.is_some() && d.active(s) && d.source(path))
@@ -875,11 +900,20 @@ pub(super) fn saved(s: &mut IdeState, path: &std::path::Path) {
 
 // Coalesce saves during a build. Only one signed HQF may be in flight. The
 // existing runtime pump drives the queue, so closing a window drops its work.
+pub(super) fn automatic_updates(s: &IdeState) -> bool {
+    use open_deveco_core::model::developer_tools::HotSwap;
+    match s.preferences.developer_tools.debugger.hot_swap {
+        HotSwap::Configuration => configurations::active(s).auto_apply,
+        HotSwap::Manual => false,
+        HotSwap::OnSave => true,
+    }
+}
+
 fn poll_reload() {
     let due = state().with_untracked(|s| {
         let d = s.reload.as_ref()?;
         let saved = d.pending?;
-        if !d.active(s) || !configurations::active(s).auto_apply {
+        if !d.active(s) || !automatic_updates(s) {
             return Some(false);
         }
         (s.activity().is_none()
@@ -964,12 +998,17 @@ fn apply(automatic: bool) {
                 if build.launch_pid.is_some_and(|launch| launch != pid) {
                     return Err(CoreError::ProcessFailed(restarted));
                 }
+                let mut patches = Vec::new();
+                for (request, path) in build.modules() {
+                    cancel.check()?;
+                    services.project.validate_syscap(request, cancel.flag())?;
+                    cancel.check()?;
+                    if let Some(patch) = services.build.build_update(request, path)? {
+                        patches.push((request.clone(), patch));
+                    }
+                }
                 cancel.check()?;
-                services.project.validate_syscap(req, cancel.flag())?;
-                cancel.check()?;
-                let patch = services.build.build_patch(req, &build.installed)?;
-                cancel.check()?;
-                Ok((pid, patch, cancel))
+                Ok((pid, patches, cancel))
             })
             .await
             .map_err(|e| e.to_string())
@@ -983,30 +1022,36 @@ fn apply(automatic: bool) {
                     if !state().with_untracked(|s| {
                         s.reload.is_some()
                             && deploy.active(s)
-                            && (!automatic || configurations::active(s).auto_apply)
+                            && (!automatic || automatic_updates(s))
                     }) =>
                 {
                     Err(nsh_core::t!("hvigor.changed"))
                 }
-                Ok((pid, patch, cancel)) => {
+                Ok((pid, patches, cancel)) => {
                     let services = app_services();
                     let changed = nsh_core::t!("failures.changed");
                     blocking(move || {
-                        if services
-                            .device
-                            .resolve_pid(&deploy.device_id, &deploy.bundle)?
-                            != Some(pid)
-                        {
-                            return Err(CoreError::ProcessFailed(changed));
+                        let applied = !patches.is_empty();
+                        for (request, patch) in patches {
+                            if services
+                                .device
+                                .resolve_pid(&deploy.device_id, &deploy.bundle)?
+                                != Some(pid)
+                            {
+                                return Err(CoreError::ProcessFailed(changed));
+                            }
+                            cancel.check()?;
+                            services
+                                .device
+                                .apply_patch(&deploy.device_id, &patch.package)?;
+                            // Once accepted, the device has this module's code even
+                            // if another module or the debugger subsequently fails.
+                            services.build.patch_applied(&request, &patch)?;
+                            if let (Some(id), Some(map)) = (&deploy.session, patch.source_map) {
+                                services.dap.update_source_map(id, &map)?;
+                            }
                         }
-                        cancel.check()?;
-                        services
-                            .device
-                            .apply_patch(&deploy.device_id, &patch.package)?;
-                        if let (Some(id), Some(map)) = (deploy.session, patch.source_map) {
-                            services.dap.update_source_map(&id, &map)?;
-                        }
-                        Ok::<(), CoreError>(())
+                        Ok::<bool, CoreError>(applied)
                     })
                     .await
                     .map_err(|e| e.to_string())
@@ -1019,7 +1064,13 @@ fn apply(automatic: bool) {
             state().update(|s| {
                 s.job = None;
                 let message = outcome
-                    .map(|()| nsh_core::t!("debugger.applied"))
+                    .map(|applied| {
+                        if applied {
+                            nsh_core::t!("debugger.applied")
+                        } else {
+                            nsh_core::t!("debugger.unchanged")
+                        }
+                    })
                     .unwrap_or_else(|error| error);
                 let text = format!("{message} ({} ms)", started.elapsed().as_millis());
                 push_log(s, format!("[quickfix] {text}"));
@@ -1050,8 +1101,12 @@ fn validate_release_modules(
                 module_name: module.name.clone(),
                 product_name: plan.product.clone(),
                 target_name: module.target.clone(),
-                target: Some(BuildTarget::App),
-                build_mode: BuildMode::Release,
+                target: Some(match module.kind {
+                    ModuleKind::Har => BuildTarget::Har,
+                    ModuleKind::Hsp => BuildTarget::Hsp,
+                    _ => BuildTarget::App,
+                }),
+                build_mode: BuildMode::from(plan.build_mode.as_str()),
                 toolchain: tools.clone(),
                 ..Default::default()
             })?;
@@ -1063,6 +1118,7 @@ fn validate_release_modules(
 /// Share Build output, activity tracking and cancellation with normal tasks.
 pub(crate) fn release_products(
     products: Vec<String>,
+    mode: String,
     done: impl FnOnce(Result<Vec<ReleaseArchive>, String>) + 'static,
 ) {
     if build_busy() || has_dirty_path(|_| true) {
@@ -1087,7 +1143,7 @@ pub(crate) fn release_products(
             let result = blocking(move || {
                 let plans = products
                     .iter()
-                    .map(|p| services.project.release_plan(&root, p))
+                    .map(|p| services.project.release_plan_for_mode(&root, p, &mode))
                     .collect::<CoreResult<Vec<_>>>()?;
                 validate_release_modules(&root, &tools, &plans, |request| {
                     cancel.check()?;
@@ -1177,9 +1233,16 @@ mod tests {
         };
         let plans = ["default", "watch", "other"].map(|product| ReleasePlan {
             product: product.into(),
+            build_mode: "release".into(),
             modules: ["entry", "shared"]
                 .map(|name| ReleaseModule {
                     name: name.into(),
+                    kind: if name == "shared" {
+                        ModuleKind::Hsp
+                    } else {
+                        ModuleKind::Entry
+                    },
+                    obfuscated: false,
                     directory: root.join("modules").join(name),
                     target: format!("{name}-{product}"),
                 })
@@ -1190,7 +1253,14 @@ mod tests {
             assert_eq!(req.workspace_root, root);
             assert_eq!(req.toolchain, tools);
             assert_eq!(req.build_mode, BuildMode::Release);
-            assert_eq!(req.target, Some(BuildTarget::App));
+            assert_eq!(
+                req.target,
+                Some(if req.module_name == "shared" {
+                    BuildTarget::Hsp
+                } else {
+                    BuildTarget::App
+                })
+            );
             assert_eq!(
                 req.module_root,
                 Some(root.join("modules").join(&req.module_name))
@@ -1230,6 +1300,7 @@ mod reload_tests {
             bundle: "org.demo".into(),
             device_id: "test".into(),
             installed: "demo.hap".into(),
+            additional: Vec::new(),
             session: None,
             launch_pid: Some(1),
             pending: None,

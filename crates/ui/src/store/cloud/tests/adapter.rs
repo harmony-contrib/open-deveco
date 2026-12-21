@@ -226,6 +226,7 @@ fn switching_adapters_only_invalidates_account_bound_work() {
         (Job::Debug, true),
         (Job::Local, true),
         (Job::Account, false),
+        (Job::Report, false),
         (Job::AutomaticMapping, false),
     ] {
         let cancel = Arc::new(AtomicBool::new(false));

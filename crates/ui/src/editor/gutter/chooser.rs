@@ -11,7 +11,7 @@ use crate::{
     i18n::tr,
 };
 
-const THUMB: &str =
+pub(super) const THUMB: &str =
     "border-2 border-white shadow-sm focus-visible:outline-2 focus-visible:outline-ring";
 
 fn slider(channel: ColorChannel, label: &'static str) -> impl IntoElement {
@@ -42,13 +42,23 @@ fn channel(
     name: &'static str,
     channel: ColorChannel,
 ) -> impl IntoElement {
+    channel_field(id, tr(label), name, ColorSpace::Rgb, channel)
+}
+
+pub(super) fn channel_field(
+    id: &'static str,
+    label: impl IntoReactive<SharedString>,
+    name: &'static str,
+    space: ColorSpace,
+    channel: ColorChannel,
+) -> impl IntoElement {
     view()
         .flex_col()
         .gap_1()
-        .child(text(tr(label)).text_size(px(12.)))
+        .child(text(label).text_size(px(12.)))
         .child(
             color_field()
-                .color_space(ColorSpace::Rgb)
+                .color_space(space)
                 .channel(channel)
                 .test_id(id)
                 .accessibility_label(tr(name))

@@ -36,6 +36,7 @@ pub(super) enum Query {
     Format,
     // Supersede a pending save only with another save of that same tab.
     Save(usize),
+    AutoImport,
     Completion,
     Hover,
     Definition,
@@ -72,6 +73,7 @@ impl Query {
             Self::GitStatus | Self::GitRoots => 100,
             Self::Hover | Self::DefinitionHover => 45,
             Self::Signature | Self::Completion => 20,
+            Self::AutoImport => 350,
             _ => return None,
         };
         Some(Duration::from_millis(ms))

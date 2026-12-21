@@ -139,14 +139,11 @@ pub(super) fn general() -> impl IntoElement {
                         .value(|| profiles::draft().build_flags)
                         .on_change(|v: &str| profiles::update(|d| d.build_flags = v.into())),
                 ))
-                .child(when(
-                    || profiles::draft().config.target != BuildTarget::Har,
-                    || {
-                        form()
-                            .child(indented(check!("sign", sign)))
-                            .child(hint("run_config.sign_hint"))
-                    },
-                ))
+                .child(
+                    form()
+                        .child(indented(check!("sign", sign)))
+                        .child(hint("run_config.sign_hint")),
+                )
         }))
         .child(when(
             || {
@@ -665,45 +662,73 @@ pub(super) fn multi() -> impl IntoElement {
         ))
 }
 
+fn diagnostic(option: impl IntoElement, help: Option<&'static str>) -> View {
+    let mut row = view().flex_row().items_center().gap_1().child(option);
+    if let Some(key) = help {
+        row = row.child(
+            view()
+                .tooltip(crate::controls::hint_tooltip(tr(key)))
+                .child(lucide_icon(Lucide::CircleQuestionMark, 14., || {
+                    color(theme().muted_foreground)
+                })),
+        );
+    }
+    indented(row)
+}
+
 fn sanitizers() -> View {
     use Sanitizer::*;
-    form().child(section("run_config.runtime")).children(
-        [
-            (Address, "run_config.asan"),
-            (Thread, "run_config.tsan"),
-            (Undefined, "run_config.ubsan"),
-            (HardwareAddress, "run_config.hwasan"),
-        ]
-        .map(|(value, key)| {
-            indented(option_checkbox(
-                key,
-                move || profiles::draft().config.sanitizer == Some(value),
-                move |on| profiles::update(|d| d.config.sanitizer = on.then_some(value)),
-            ))
-            .into_element()
-        }),
-    )
+    form()
+        .child(section("run_config.runtime"))
+        .children(
+            [
+                (Address, "run_config.asan", Some("run_config.asan_help")),
+                (Thread, "run_config.tsan", None),
+                (Undefined, "run_config.ubsan", None),
+                (
+                    HardwareAddress,
+                    "run_config.hwasan",
+                    Some("run_config.hwasan_help"),
+                ),
+            ]
+            .map(|(value, key, help)| {
+                diagnostic(
+                    option_checkbox(
+                        key,
+                        move || profiles::draft().config.sanitizer == Some(value),
+                        move |on| profiles::update(|d| d.config.sanitizer = on.then_some(value)),
+                    ),
+                    help,
+                )
+                .into_element()
+            }),
+        )
+        .child(indented(indented(check!("binxo", binxo))))
+        .child(when(
+            || {
+                let config = profiles::draft().config;
+                config.binxo
+                    && !arkdown_build()
+                    && config.sanitizer != Some(Sanitizer::HardwareAddress)
+            },
+            || indented(hint("run_config.hvigor_binxo")),
+        ))
 }
 
 pub(super) fn diagnostics() -> impl IntoElement {
     form()
-        .child(when(arkdown_build, sanitizers).otherwise(|| {
-            when(
-                || {
-                    let config = profiles::draft().config;
-                    config.sanitizer.is_some() || config.black_coverage || config.binxo
-                },
-                || hint("run_config.saved_diagnostics"),
-            )
-        }))
+        .child(when(native_build, sanitizers))
         .child(section("run_config.ark_runtime"))
         .child(indented(check!("thread_check", multi_thread_check)))
-        .child(indented(check!("enhanced", enhanced_error)))
-        .child(when(arkdown_build, || {
-            form()
-                .child(section("run_config.test"))
-                .child(indented(check!("black", black_coverage)))
-                .child(indented(check!("binxo", binxo)))
+        .child(diagnostic(
+            check!("enhanced", enhanced_error),
+            Some("run_config.enhanced_help"),
+        ))
+        .child(when(native_build, || {
+            form().child(section("run_config.test")).child(diagnostic(
+                check!("black", black_coverage),
+                Some("run_config.black_help"),
+            ))
         }))
 }
 

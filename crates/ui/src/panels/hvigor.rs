@@ -490,12 +490,37 @@ pub(crate) fn panel() -> View {
                     )
                     .test_id("hvigor.collapse"),
                 )
-                .child(icon_button(
-                    Lucide::Settings,
-                    tr("hvigor.settings"),
-                    || false,
-                    store::open_toolchain_settings,
-                )),
+                .child(
+                    icon_button(
+                        Lucide::Activity,
+                        tr("hvigor.daemon_status"),
+                        || false,
+                        || hvigor::daemon(open_deveco_core::HvigorDaemon::Status),
+                    )
+                    .disabled(store::build_busy)
+                    .test_id("hvigor.daemon-status"),
+                )
+                .child(
+                    icon_button(
+                        Lucide::Square,
+                        tr("hvigor.daemon_stop"),
+                        || false,
+                        || hvigor::daemon(open_deveco_core::HvigorDaemon::Stop),
+                    )
+                    .disabled(store::build_busy)
+                    .test_id("hvigor.daemon-stop"),
+                )
+                .child(
+                    crate::controls::icon_menu(Lucide::Settings, "hvigor.settings", 15.)
+                        .child(crate::controls::menu_action(
+                            tr("developer.sync_settings"),
+                            || store::select_settings_page(store::SettingsPage::AutoSync),
+                        ))
+                        .child(crate::controls::menu_action(
+                            tr("developer.hvigor_settings"),
+                            || store::select_settings_page(store::SettingsPage::Hvigor),
+                        )),
+                ),
         )
         .child(when(
             move || command.get(),

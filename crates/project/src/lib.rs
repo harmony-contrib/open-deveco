@@ -12,6 +12,7 @@ mod manifest;
 
 pub use git::vcs::edit_rebase_sequence;
 mod ohpm;
+mod portable_settings;
 mod project_terminal;
 mod samples;
 mod scaffold;
@@ -252,6 +253,24 @@ impl ProjectService for ProjectManager {
         scanner::project_template_hint(root)
     }
 
+    fn project_model(&self, project: &ProjectInfo) -> Option<open_deveco_core::ProjectModel> {
+        use open_deveco_core::{ModuleKind, ProjectModel};
+        let module = project
+            .modules
+            .iter()
+            .find(|m| m.kind == ModuleKind::Entry)
+            .or_else(|| project.modules.first())?;
+        let dir = module.root.join("src/main");
+        match (
+            dir.join("module.json5").is_file(),
+            dir.join("config.json").is_file(),
+        ) {
+            (true, false) => Some(ProjectModel::Stage),
+            (false, true) => Some(ProjectModel::Fa),
+            _ => None,
+        }
+    }
+
     fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
         self.db.list_recent().inspect_err(|err| {
             log::error!("Failed to list recent projects from SQLite: {err}");
@@ -357,6 +376,14 @@ impl ProjectService for ProjectManager {
                 new_path.display()
             );
         })
+    }
+
+    fn validate_template_targets(&self, root: &Path, files: &[PathBuf]) -> CoreResult<()> {
+        scanner::entries::template_targets(root, files).map(|_| ())
+    }
+
+    fn create_template_files(&self, root: &Path, files: &[(PathBuf, String)]) -> CoreResult<()> {
+        scanner::entries::create_template_files(root, files)
     }
 
     fn create_project_entry(
@@ -509,6 +536,18 @@ impl ProjectService for ProjectManager {
     fn load_preferences(&self) -> CoreResult<open_deveco_core::IdePreferences> {
         self.db.load_preferences()
     }
+    /// Read a bounded JSON document or single-entry ZIP into a reviewable selection.
+    fn read_ide_settings(&self, path: &Path) -> CoreResult<open_deveco_core::PortableIdeSettings> {
+        portable_settings::read(path)
+    }
+    /// Export only the supplied groups to a new file, refusing replacement.
+    fn write_ide_settings(
+        &self,
+        path: &Path,
+        settings: &open_deveco_core::PortableIdeSettings,
+    ) -> CoreResult<()> {
+        portable_settings::write(path, settings)
+    }
     fn save_preferences(&self, prefs: &open_deveco_core::IdePreferences) -> CoreResult<()> {
         self.db.save_preferences(prefs)?;
         PREFERENCES_REVISION.fetch_add(1, Ordering::Release);
@@ -521,6 +560,15 @@ impl ProjectService for ProjectManager {
         file: usize,
     ) -> CoreResult<open_deveco_core::Obfuscation> {
         scanner::obfuscation::read(root, module, file)
+    }
+    fn obfuscation_for_mode(
+        &self,
+        root: &Path,
+        module: &str,
+        file: usize,
+        mode: &str,
+    ) -> CoreResult<open_deveco_core::Obfuscation> {
+        scanner::obfuscation::read_mode(root, module, file, mode)
     }
     fn save_obfuscation(
         &self,
@@ -535,6 +583,14 @@ impl ProjectService for ProjectManager {
         product: &str,
     ) -> CoreResult<open_deveco_core::ReleasePlan> {
         scanner::obfuscation::plan(root, product)
+    }
+    fn release_plan_for_mode(
+        &self,
+        root: &Path,
+        product: &str,
+        mode: &str,
+    ) -> CoreResult<open_deveco_core::ReleasePlan> {
+        scanner::obfuscation::plan_mode(root, product, mode)
     }
 
     fn project_structure(
@@ -788,7 +844,13 @@ impl ProjectService for ProjectManager {
         keywords: &str,
         page: u32,
     ) -> CoreResult<OhpmSearchResult> {
-        ohpm::search_ohpm_registry(custom_host, keywords, page)
+        let prefs = self.db.load_preferences()?;
+        ohpm::search_ohpm_registry(
+            custom_host,
+            keywords,
+            page,
+            &prefs.developer_tools.ohpm.proxy,
+        )
     }
 
     fn update_ohpm_dependency_scoped(
@@ -908,6 +970,10 @@ impl ProjectService for ProjectManager {
         let info = scanner::with_entry(config, Some(source))?;
         self.db.upsert_project(&info)?;
         Ok(info)
+    }
+
+    fn project_sdk_health(&self, root: &Path) -> Vec<(u32, open_deveco_core::HealthStatus)> {
+        diagnostics::project_sdk_health(root)
     }
 
     fn project_sdk_versions(&self, root: &Path) -> Vec<open_deveco_core::ProjectSdkVersion> {
@@ -1132,6 +1198,15 @@ impl ProjectService for ProjectManager {
         patterns: &[open_deveco_core::TodoPattern],
     ) -> CoreResult<Vec<open_deveco_core::TodoMatch>> {
         editor_support::scan_todos_in_file(path, patterns)
+    }
+    fn scan_todo_patterns(
+        &self,
+        path: &Path,
+        is_file: bool,
+        patterns: &[open_deveco_core::TodoPattern],
+        multiline: bool,
+    ) -> CoreResult<Vec<open_deveco_core::TodoMatch>> {
+        editor_support::scan_todo_patterns(path, is_file, patterns, multiline)
     }
     fn load_spell_dictionary(&self, root: &Path) -> CoreResult<Vec<String>> {
         editor_support::load_spell_dictionary(root)

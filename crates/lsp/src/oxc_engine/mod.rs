@@ -2,9 +2,12 @@
 //! ArkTS Code Linter 静态规则检查、代码格式化与本地补全/悬浮/跳转符号解析。
 
 mod actions;
+pub(crate) use actions::local_import;
 pub(crate) mod kit;
 pub(crate) use actions::configured_actions;
 pub(crate) use format::format_with_options;
+mod styled;
+pub(crate) use styled::format_styled;
 mod complete;
 mod constants;
 mod folding;

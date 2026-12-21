@@ -1,3 +1,4 @@
+mod profiles;
 use super::*;
 use crate::controls::{config_menu, menu_action, option_checkbox};
 use crate::modals::dialogs::form_row;
@@ -53,13 +54,19 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "prefs.height",
             "prefs.ligatures",
         ],
-        CodeStyle => &[
-            "prefs.tab",
-            "prefs.spaces",
-            "prefs.wrap",
-            "settings.code_style",
+        EditorGeneral | AutoImport | Folding | SmartKeys | EditorTabs | CodeStyle => {
+            super::editor_options::labels(page)
+        }
+        ColorScheme | LiveTemplates | FileTemplates | Todo => super::customization::labels(page),
+        Debugger | Ohpm | ExternalTools | Hvigor | AutoSync => super::developer_tools::labels(page),
+        Inspections => &[
+            "settings.inspections",
+            "editor_options.profile",
+            "editor_options.manage_profiles",
+            "editor_options.copy_profile",
+            "editor_options.rename_profile",
+            "editor_options.delete_profile",
         ],
-        Inspections => &["settings.inspections"],
         Mcp => &["mcp.enable", "mcp.exposed", "mcp.port", "mcp.audit"],
         ArkUiX => &[
             "cross.location",
@@ -1262,6 +1269,15 @@ fn build_page(query: Signal<String>) -> View {
         ))
         .child(highlight(
             query,
+            "hvigor.daemon",
+            crate::controls::option_checkbox(
+                "hvigor.daemon",
+                store::hvigor_daemon_enabled,
+                store::set_hvigor_daemon_enabled,
+            ),
+        ))
+        .child(highlight(
+            query,
             "run_config.cache",
             option_checkbox(
                 "run_config.cache",
@@ -1320,86 +1336,6 @@ fn build_page(query: Signal<String>) -> View {
         )
 }
 
-fn code_style(query: Signal<String>) -> View {
-    let preview_code = move || {
-        let (tab_width, spaces, wrap) =
-            store::draft_pref(|p| (p.tab_width as usize, p.spaces, p.wrap));
-        let indent = if spaces {
-            " ".repeat(tab_width.max(1))
-        } else {
-            "\t".to_owned()
-        };
-        let long_line = if wrap {
-            format!("{indent}const note = \"Long lines wrap\";\n{indent}// wrap=true")
-        } else {
-            format!(
-                "{indent}const note = \"Long lines stay on one horizontal row in the editor viewport\";"
-            )
-        };
-        format!(
-            "@Entry\n@Component\nstruct Index {{\n{indent}@State count: number = 0;\n\n{indent}build() {{\n{indent}{indent}Column() {{\n{indent}{indent}{indent}Text(`Count: ${{this.count}}`)\n{indent}{indent}{indent}{long_line}\n{indent}{indent}}}\n{indent}}}\n}}"
-        )
-    };
-    view()
-        .w_full()
-        .flex_col()
-        .gap_4()
-        .child(number(
-            query,
-            "prefs.tab",
-            &[1, 2, 3, 4, 6, 8, 12, 16],
-            |p| p.tab_width.into(),
-            |p, v| p.tab_width = v as u8,
-        ))
-        .child(check(
-            query,
-            "prefs.spaces",
-            |p| p.spaces,
-            |p, v| p.spaces = v,
-        ))
-        .child(check(query, "prefs.wrap", |p| p.wrap, |p, v| p.wrap = v))
-        .child(
-            view()
-                .w_full()
-                .flex_col()
-                .gap_2()
-                .child(
-                    text(tr("settings.code_style_preview"))
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(|| theme().foreground),
-                )
-                .child(
-                    view()
-                        .w_full()
-                        .p_3()
-                        .rounded(move || theme().radius)
-                        .bg(move || theme().card)
-                        .border_1()
-                        .border_color(move || theme().border)
-                        .child(
-                            text(preview_code)
-                                .test_id("code-style-preview")
-                                .font_family("monospace")
-                                .text_size(px(12.5))
-                                .text_color(move || theme().foreground),
-                        ),
-                ),
-        )
-        .child(
-            view()
-                .flex_row()
-                .child(secondary_button(tr("prefs.restore"), || {
-                    let defaults = IdePreferences::default();
-                    store::edit_pref(|p| {
-                        p.tab_width = defaults.tab_width;
-                        p.spaces = defaults.spaces;
-                        p.wrap = defaults.wrap;
-                    });
-                })),
-        )
-}
-
 fn inspections() -> View {
     if store::current_screen() != store::AppScreen::Workspace {
         return view().w_full().child(project_required());
@@ -1427,6 +1363,7 @@ fn inspections() -> View {
             .collect::<Vec<_>>()
     });
     panel
+        .child(profiles::bar(rules))
         .child(
             text_field()
                 .w_full()
@@ -1568,7 +1505,6 @@ pub(super) fn controls(p: SettingsPage, query: Signal<String>) -> View {
         Editor => editor(query),
         ActionsOnSave => actions_on_save(query),
         Font => font(query),
-        CodeStyle => code_style(query),
         Inspections => inspections(),
         Git => git(query),
         Terminal => terminal(query),
@@ -1735,6 +1671,44 @@ mod tests {
     }
 
     #[test]
+    fn inspection_profile_picker_retains_edits_per_profile_and_escape_discards_the_child()
+    -> Result<(), String> {
+        let mut ui = fixture();
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        ui.wait_for("Project Default")?;
+        ui.press("Warning")?;
+        ui.press("Information")?;
+        ui.press("Project Default")?;
+        ui.press("Default")?;
+        ui.wait_for("Warning")?;
+        ui.press("Manage Inspection Profiles")?;
+        ui.press("Duplicate…")?;
+        ui.wait_for("id:inspection.profile.name")?;
+        ui.type_text("id:inspection.profile.name", "Default")?;
+        ui.wait_for("Use a unique name of up to 100 characters.")?;
+        ui.press_key("enter")?;
+        ui.wait_for("id:inspection.profile.name")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone(
+            "id:inspection.profile.name",
+            std::time::Duration::from_secs(1),
+        )?;
+        ui.press("Manage Inspection Profiles")?;
+        ui.press("Duplicate…")?;
+        ui.wait_for("id:inspection.profile.name")?;
+        ui.type_text("id:inspection.profile.name", "Mobile\n")?;
+        ui.wait_for("Mobile")?;
+        ui.press("Mobile")?;
+        ui.press("Project Default")?;
+        ui.wait_for("Information")?;
+        ui.press("Discard edits")?;
+        ui.press("View inspections")?;
+        ui.wait_for("Project Default")?;
+        ui.wait_for("Warning")
+    }
+
+    #[test]
     fn inspections_search_uses_local_filter_and_keeps_both_extra_levels() -> Result<(), String> {
         let mut ui = fixture();
         ui.wait_for("View inspections")?;
@@ -1743,12 +1717,15 @@ mod tests {
         ui.type_text("id:inspections-filter", "missing")?;
         ui.wait_for("No matching inspection rules")?;
         ui.clear("id:inspections-filter")?;
+        ui.wait_for("Warning")?;
         ui.press("Warning")?;
         ui.press("Information")?;
+        ui.wait_for_gone("Hint", std::time::Duration::from_secs(2))?;
         ui.press("View terminal")?;
         ui.press("View inspections")?;
         ui.press("Information")?;
         ui.press("Hint")?;
+        ui.wait_for_gone("Information", std::time::Duration::from_secs(2))?;
         ui.press("View editor")?;
         ui.press("View inspections")?;
         ui.wait_for("Hint")
@@ -1797,6 +1774,7 @@ mod tests {
         assert!(ui.screen().enabled(scope)?);
         ui.press("Whole file")?;
         ui.press("Changed lines")?;
+        ui.wait_for_gone("Whole file", std::time::Duration::from_secs(2))?;
         ui.press("Reformat code")?;
         assert!(!ui.screen().enabled(scope)?);
         Ok(())

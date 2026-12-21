@@ -97,7 +97,12 @@ pub(crate) fn field(depth: usize, rename: bool) -> impl IntoElement {
                 .submit_behavior(SubmitBehavior::Submit)
                 .h(px(23.))
                 .w_full()
-                .placeholder(crate::i18n::tr_string(placeholder))
+                .placeholder(move || {
+                    if !rename && let Some(ext) = store::template_extension() {
+                        return format!("{}.{}", nsh_core::t!("customization.name"), ext);
+                    }
+                    nsh_core::t!(placeholder)
+                })
                 .label(crate::i18n::tr(placeholder))
                 .on_change(move |value: &str| edit(value.to_owned()))
                 .on_submit(move |_: &str| {

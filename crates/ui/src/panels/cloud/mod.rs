@@ -198,16 +198,14 @@ fn apps() -> impl IntoElement {
                         .unwrap_or_else(tr("cloud.select_app"))
                 })
             })
-            .test_id("cloud.apps"),
+            .test_id("cloud.apps")
+            .disabled(|| get(|s| !s.can_choose_app()))
+            .disabled_style(|s| s.opacity(0.45)),
         );
         for app in get(|s| s.apps.clone()) {
             menu = menu.child(menu_action(
                 format!("{} · {}", app.name, app.bundle),
-                move || {
-                    if !busy() && get(|s| s.app.as_ref() != Some(&app)) {
-                        edit(|s| s.select_app(Some(app.clone())))
-                    }
-                },
+                move || edit(|s| s.choose_app(&app)),
             ));
         }
         menu
@@ -227,6 +225,7 @@ fn draft(kind: Kind) {
     edit(|s| {
         s.pending = None;
         s.draft = Some(kind);
+        s.draft_error.clear();
         s.name = s
             .selected
             .as_ref()
@@ -253,72 +252,94 @@ fn new_menu() -> impl IntoElement {
         (Kind::Program, Lucide::Folder),
         (Kind::Function, Lucide::Zap),
         (Kind::InvokeInterface, Lucide::Link),
-        (Kind::ObjectType, Lucide::Database),
-        (Kind::DataEntry, Lucide::Table2),
+        (Kind::ObjectType, Lucide::Table2),
+        (Kind::DataEntry, Lucide::Database),
         (Kind::ArkDataUtd, Lucide::FileBraces),
     ] {
         menu = menu.child(icon_menu_action(
             Some(icon),
             tr(resource_key(kind)),
             None,
-            move || {
-                if !busy() {
-                    draft(kind)
-                }
-            },
+            move || draft(kind),
         ))
     }
     menu
 }
 fn form() -> View {
-    col()
-        .gap_2()
-        .p_2()
-        .bg(|| theme().background)
-        .child(label(|| {
-            get(|s| tr(resource_key(s.draft.unwrap_or(Kind::Program)))())
-        }))
-        .child(when(
-            || get(|s| s.draft != Some(Kind::Program)),
-            || {
+    crate::modals::dismiss_on_escape(cloud::cancel_draft);
+    let kind = get(|s| s.draft.expect("the resource dialog requires a draft"));
+    let (title, prompt, width) = match kind {
+        Kind::Function => ("cloud.new_function", "cloud.function_name", 424.),
+        Kind::ObjectType => ("cloud.new_object", "cloud.object_name", 360.),
+        _ => (resource_key(kind), "cloud.name", 424.),
+    };
+    let mut content = crate::controls::modal_shell(width)
+        .p_3()
+        .test_id("cloud.draft")
+        .child(
+            row().w_full().justify_center().child(
+                text(tr(title))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(|| theme().foreground),
+            ),
+        );
+    if kind != Kind::Program {
+        content = content.child(
+            col().gap_2().child(label(tr(prompt))).child(
                 text_field()
                     .test_id("cloud.name")
-                    .placeholder(tr_string("cloud.name"))
+                    .w_full()
+                    .auto_focus(true)
+                    .readonly(cloud::creating)
+                    .submit_behavior(SubmitBehavior::Submit)
                     .value(|| get(|s| s.name.clone()))
                     .on_change(|v: &str| edit(|s| s.name = v.into()))
-            },
-        ))
+                    .on_submit(|_: &str| cloud::create()),
+            ),
+        );
+    }
+    if matches!(kind, Kind::DataEntry | Kind::ObjectType | Kind::ArkDataUtd) {
+        content = content.child(
+            text_field()
+                .test_id("cloud.json")
+                .multiline(true)
+                .w_full()
+                .h(px(80.))
+                .readonly(cloud::creating)
+                .value(|| get(|s| s.definition.clone()))
+                .on_change(|v: &str| edit(|s| s.definition = v.into())),
+        );
+    }
+    let content = content
         .child(when(
+            || get(|s| !s.draft_error.is_empty()),
             || {
-                get(|s| {
-                    matches!(
-                        s.draft,
-                        Some(Kind::DataEntry | Kind::ObjectType | Kind::ArkDataUtd)
-                    )
-                })
-            },
-            || {
-                text_field()
-                    .test_id("cloud.json")
-                    .multiline(true)
-                    .h(px(80.))
-                    .value(|| get(|s| s.definition.clone()))
-                    .on_change(|v: &str| edit(|s| s.definition = v.into()))
+                text(|| get(|s| SharedString::from(s.draft_error.clone())))
+                    .text_size(px(12.))
+                    .text_color(|| theme().destructive)
             },
         ))
         .child(
             row()
-                .flex_wrap()
+                .w_full()
+                .justify_end()
+                .gap_2()
+                .child(when(busy, || caption("signing.working")))
                 .child(
-                    primary_button(tr("modals.create"), cloud::create)
-                        .test_id("cloud.create")
-                        .disabled(|| !cloud::can_create()),
+                    secondary_button(tr("modals.cancel"), cloud::cancel_draft)
+                        .min_w(px(72.))
+                        .test_id("cloud.dismiss")
+                        .disabled(cloud::creating),
                 )
                 .child(
-                    secondary_button(tr("modals.cancel"), || edit(|s| s.draft = None))
-                        .disabled(busy),
+                    primary_button(tr("modals.ok"), cloud::create)
+                        .min_w(px(72.))
+                        .test_id("cloud.create")
+                        .disabled(|| !cloud::can_create()),
                 ),
-        )
+        );
+    crate::controls::modal_backdrop(tr(title), content)
 }
 fn list() -> View {
     let (resources, selected) = get(|s| (s.files.resources.clone(), s.selected.clone()));
@@ -352,32 +373,27 @@ fn mapping_name(path: &Path) -> String {
 }
 fn mappings() -> impl IntoElement {
     dynamic(|| {
-        let mut menu = popup_menu().trigger(trigger(|| {
-            get(|s| {
-                s.mapping
-                    .as_ref()
-                    .map(|p| SharedString::from(mapping_name(p)))
-                    .unwrap_or_else(tr("cloud.mapping"))
+        let mut menu = popup_menu().trigger(
+            trigger(|| {
+                get(|s| {
+                    s.mapping
+                        .as_ref()
+                        .map(|p| SharedString::from(mapping_name(p)))
+                        .unwrap_or_else(tr("cloud.raw"))
+                })
             })
+            .test_id("cloud.mapping-menu"),
+        );
+        menu = menu.child(menu_action(tr("cloud.raw"), || {
+            edit(|s| s.select_mapping(None))
         }));
-        menu = menu.child(menu_action(tr("cloud.raw"), || set_mapping(None)));
         for path in get(|s| s.files.archives.clone()) {
             menu = menu.child(menu_action(mapping_name(&path), move || {
-                set_mapping(Some(path.clone()))
+                edit(|s| s.select_mapping(Some(path.clone())))
             }));
         }
         menu
     })
-}
-fn set_mapping(path: Option<std::path::PathBuf>) {
-    if busy() {
-        return;
-    }
-    let selected = get(|s| s.selected_fault);
-    edit(|s| s.mapping = path);
-    if let Some(i) = selected {
-        cloud::inspect(i)
-    }
 }
 fn confirm() -> View {
     col()
@@ -425,6 +441,7 @@ pub(crate) fn sidebar() -> View {
         .flex_1()
         .w_full()
         .test_id("cloud.explorer")
+        .child(when(|| get(|s| s.draft.is_some()), form))
         .child(
             row()
                 .px_2()
@@ -438,6 +455,7 @@ pub(crate) fn sidebar() -> View {
                         || false,
                         cloud::refresh,
                     )
+                    .test_id("cloud.refresh-files")
                     .disabled(busy),
                 ),
         )
@@ -447,7 +465,6 @@ pub(crate) fn sidebar() -> View {
                     .w_full()
                     .p_2()
                     .gap_2()
-                    .child(when(|| get(|s| s.draft.is_some()), form))
                     .child(dynamic(list))
                     .child(
                         when(cloud::configured, || {

@@ -46,6 +46,8 @@ mod health;
 #[cfg(feature = "ide")]
 pub mod model;
 #[cfg(feature = "ide")]
+pub use model::{CustomizationPreferences, DeveloperToolPreferences, EditorOptions};
+#[cfg(feature = "ide")]
 pub mod transfer;
 #[cfg(feature = "ide")]
 pub use model::{
@@ -118,8 +120,8 @@ pub use model::{
     EmulatorSnapshot, EmulatorSpec, EmulatorStatus, ExceptionBreakpoints,
     ExtensionAbilityTemplateKind, ExternalLibraryRoot, FaultLogSummary, FileCoverage, FileEdit,
     FoldingRange, FrameOrigin, GitCommitEntry, GpxPlayback, HiLogEntry, HiLogLevel, HighlightKind,
-    HotReloadPatch, HoverInfo, HvigorTask, IdeEvent, InlayHint, InsightIntentMode, KeyRequest,
-    LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
+    HotReloadPatch, HoverInfo, HvigorDaemon, HvigorTask, IdeEvent, InlayHint, InsightIntentMode,
+    KeyRequest, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
     LanguageToolchainReport, LaunchConfig, LaunchJsonImport, LayeredIconRequest, LayeredIconResult,
     LensAction, LinkedEditingRanges, LintChange, LintFormat, LintRuleInfo, LocalHistoryEntry,
     LocationLink, LogRecordLevel, MediaKind, MediaPreview, ModuleInfo, ModuleKind,

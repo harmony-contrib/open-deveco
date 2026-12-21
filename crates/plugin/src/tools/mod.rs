@@ -147,7 +147,37 @@ impl crate::PluginHost {
     }
 }
 
+/// A finished task. Both bounded streams survive unsuccessful exits.
+pub struct TaskOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub status: std::process::ExitStatus,
+}
+
 impl Profile {
+    /// Keep external tools on the same cancellable, bounded direct-child runner.
+    pub fn run_task(&self, cancelled: impl Fn() -> bool) -> Result<TaskOutput, String> {
+        if self.point != "run.task"
+            || self.format != Format::Text
+            || self.test_cases
+            || self.test_coverage
+            || !self.workspace.is_absolute()
+            || !self.executable.is_absolute()
+            || !(1..=600).contains(&self.timeout_secs)
+        {
+            return Err("Expected an absolute, bounded external task".into());
+        }
+        match runner::run(
+            self,
+            &TestRequest::Run,
+            Duration::from_secs(self.timeout_secs),
+            cancelled,
+        )? {
+            runner::Completion::Process(result) => Ok(result),
+            runner::Completion::Mcp(_) => unreachable!("run.task never starts MCP"),
+        }
+    }
+
     /// Run an explicitly selected task or a single MCP transaction. DAP sessions
     /// must be handed to the embedding application's debugger service instead.
     pub fn run(&self, cancelled: impl Fn() -> bool) -> Result<Output, String> {
@@ -172,12 +202,21 @@ impl Profile {
             self.test_coverage || self.format == Format::Lcov,
             operation,
         )?;
-        let output = runner::run(
+        let output = match runner::run(
             self,
             operation,
             Duration::from_secs(self.timeout_secs),
             cancelled,
-        )?;
+        )? {
+            runner::Completion::Mcp(response) => Output::Text(response),
+            runner::Completion::Process(task) => self.format.decode(
+                &self.point,
+                &self.workspace,
+                task.stdout,
+                task.stderr,
+                task.status,
+            )?,
+        };
         if let Output::Report(report) = &output {
             validate_result(self.test_cases, operation, report)?;
         }

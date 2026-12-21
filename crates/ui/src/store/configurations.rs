@@ -223,8 +223,7 @@ pub(crate) fn apply_signing(settings: &open_deveco_core::SigningSettings) {
 pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
     let c = active(s);
     let backend = c.build_backend.unwrap_or(s.toolchain.build_backend);
-    let arkdown = !matches!(c.target, BuildTarget::ArkUiX(_))
-        && backend == open_deveco_core::BuildBackend::Arkdown;
+    let native = !matches!(c.target, BuildTarget::ArkUiX(_));
     BuildRequest {
         workspace_root: s.project.root.clone(),
         module_root: s
@@ -241,7 +240,23 @@ pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
         sign: c.sign
             || (!matches!(c.target, BuildTarget::ArkUiX(_))
                 && product(s).is_some_and(|p| p.sign_on_build)),
-        extra_args: c.extra_args.clone(),
+        extra_args: {
+            let mut args = c.extra_args.clone();
+            if native && backend == open_deveco_core::BuildBackend::Hvigor {
+                let prefs = &s.preferences.developer_tools.hvigor;
+                if prefs.offline && !args.iter().any(|a| a == "--offline") {
+                    args.push("--offline".into());
+                }
+                if let Some(level) = prefs.log_level
+                    && !args
+                        .iter()
+                        .any(|a| matches!(a.as_str(), "--debug" | "--info" | "--warn" | "--error"))
+                {
+                    args.push(level.flag().into());
+                }
+            }
+            args
+        },
         toolchain: open_deveco_core::ToolchainSettings {
             build_backend: backend,
             ..s.toolchain.clone()
@@ -249,10 +264,10 @@ pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
         package_registry: super::ohpm::registry(s),
         task,
         environment: c.environment.clone(),
-        sanitizer: if arkdown { c.sanitizer } else { None },
-        binxo: arkdown && c.binxo,
+        sanitizer: if native { c.sanitizer } else { None },
+        binxo: native && c.binxo,
         debug_line: c.debug_line && c.supports_debug_line(s.toolchain.build_backend),
-        black_coverage: arkdown && c.black_coverage,
+        black_coverage: native && c.black_coverage,
     }
 }
 
@@ -653,7 +668,21 @@ pub(crate) fn changed() -> bool {
 }
 
 pub(crate) fn apply(finish: bool) -> bool {
-    let result = state().with(|s| s.profile_editor.as_ref().map(|e| collect(e, &s.project)));
+    let result = state().with(|s| {
+        s.profile_editor.as_ref().map(|e| {
+            let profiles = collect(e, &s.project)?;
+            if let Some(index) = profiles.items.iter().position(|cfg| {
+                cfg.binxo
+                    && !matches!(cfg.target, BuildTarget::ArkUiX(_))
+                    && cfg.build_backend.unwrap_or(s.toolchain.build_backend)
+                        == open_deveco_core::BuildBackend::Hvigor
+                    && cfg.sanitizer != Some(open_deveco_core::Sanitizer::HardwareAddress)
+            }) {
+                return Err((index, "run_config.hvigor_binxo"));
+            }
+            Ok(profiles)
+        })
+    });
     match result {
         Some(Ok(profiles)) => {
             if !persist(profiles) {
@@ -886,7 +915,9 @@ mod tests {
         profile.black_coverage = true;
         let hvigor = request(&s, BuildTask::Build);
         assert!(hvigor.debug_line);
-        assert!(!hvigor.binxo && !hvigor.black_coverage && hvigor.sanitizer.is_none());
+        assert!(
+            hvigor.binxo && hvigor.black_coverage && hvigor.sanitizer == Some(Sanitizer::Address)
+        );
         s.profiles.items[0].build_backend = Some(BuildBackend::Arkdown);
         let arkdown = request(&s, BuildTask::Build);
         assert!(!arkdown.debug_line);

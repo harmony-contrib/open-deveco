@@ -16,9 +16,13 @@ mod device;
 mod emulator;
 pub use emulator::*;
 mod creation;
+mod customization;
+pub mod developer_tools;
 mod event;
 mod lsp;
 mod preferences;
+pub use customization::*;
+pub use developer_tools::*;
 mod preview;
 pub use preferences::*;
 mod project;
@@ -30,8 +34,8 @@ pub use preview::{
 
 pub use build::{
     BuildArtifact, BuildBackend, BuildMode, BuildReport, BuildRequest, BuildTarget, BuildTask,
-    DebuggerType, Deployment, HotReloadPatch, HvigorTask, RunConfiguration, RunConfigurations,
-    Sanitizer, SigningConfig,
+    DebuggerType, Deployment, HotReloadPatch, HvigorDaemon, HvigorTask, RunConfiguration,
+    RunConfigurations, Sanitizer, SigningConfig,
 };
 pub use debug::{
     DataBreakpoint, DebugBackendKind, DebugCapabilities, DebugCommand, DebugExecutionControl,

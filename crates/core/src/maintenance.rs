@@ -67,3 +67,115 @@ pub trait AppMaintenanceService: Send + Sync {
         None
     }
 }
+
+/// Versioned, opt-in sections. Never serialize IdePreferences to a shareable file:
+/// it also contains shell commands, credentials and project-specific paths.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableIdeSettings {
+    pub version: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<PortableAppearanceSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor: Option<PortableEditorSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<PortableWorkspaceSettings>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableAppearanceSettings {
+    pub zoom_percent: u16,
+    pub font_size: u16,
+    pub font_family: String,
+    pub red_green: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableEditorSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_options: Option<crate::model::EditorOptions>,
+    pub font: String,
+    pub font_size: u16,
+    pub line_height_percent: u16,
+    pub tab_width: u8,
+    pub spaces: bool,
+    pub wrap: bool,
+    pub ligatures: bool,
+    pub spell_enabled: bool,
+    pub inlay_hints: bool,
+    pub inline_debug_values: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableWorkspaceSettings {
+    pub breadcrumbs: crate::BreadcrumbPosition,
+    pub breadcrumb_members: bool,
+}
+
+impl From<&crate::IdePreferences> for PortableIdeSettings {
+    fn from(p: &crate::IdePreferences) -> Self {
+        Self {
+            version: 1,
+            appearance: Some(PortableAppearanceSettings {
+                zoom_percent: p.interface.zoom_percent,
+                font_size: p.interface.font_size,
+                font_family: p.interface.font_family.clone(),
+                red_green: p.interface.red_green,
+            }),
+            editor: Some(PortableEditorSettings {
+                editor_options: Some(p.editor_options.clone()),
+                font: p.editor_font.clone(),
+                font_size: p.font_size,
+                line_height_percent: p.line_height_percent,
+                tab_width: p.tab_width,
+                spaces: p.spaces,
+                wrap: p.wrap,
+                ligatures: p.ligatures,
+                spell_enabled: p.spell_enabled,
+                inlay_hints: p.inlay_hints,
+                inline_debug_values: p.inline_debug_values,
+            }),
+            workspace: Some(PortableWorkspaceSettings {
+                breadcrumbs: p.breadcrumbs,
+                breadcrumb_members: p.breadcrumb_members,
+            }),
+        }
+    }
+}
+
+impl PortableIdeSettings {
+    /// Apply only included sections, preserving host-local and private properties.
+    pub fn apply_to(&self, prefs: &mut crate::IdePreferences) {
+        if let Some(interface) = &self.appearance {
+            prefs.interface.zoom_percent = interface.zoom_percent;
+            prefs.interface.font_size = interface.font_size;
+            prefs
+                .interface
+                .font_family
+                .clone_from(&interface.font_family);
+            prefs.interface.red_green = interface.red_green;
+        }
+        if let Some(editor) = &self.editor {
+            if let Some(options) = &editor.editor_options {
+                prefs.editor_options.clone_from(options);
+            }
+            prefs.editor_font.clone_from(&editor.font);
+            prefs.font_size = editor.font_size;
+            prefs.line_height_percent = editor.line_height_percent;
+            prefs.tab_width = editor.tab_width;
+            prefs.spaces = editor.spaces;
+            prefs.wrap = editor.wrap;
+            prefs.ligatures = editor.ligatures;
+            prefs.spell_enabled = editor.spell_enabled;
+            prefs.inlay_hints = editor.inlay_hints;
+            prefs.inline_debug_values = editor.inline_debug_values;
+        }
+        if let Some(workspace) = &self.workspace {
+            prefs.breadcrumbs = workspace.breadcrumbs;
+            prefs.breadcrumb_members = workspace.breadcrumb_members;
+        }
+    }
+}

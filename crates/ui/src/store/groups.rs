@@ -39,7 +39,7 @@ impl IdeState {
         }
     }
     pub(super) fn group_tabs(&self, split: bool) -> Vec<usize> {
-        if split {
+        let mut tabs: Vec<_> = if split {
             self.groups
                 .secondary
                 .iter()
@@ -52,7 +52,15 @@ impl IdeState {
                 .copied()
                 .filter(|i| !self.groups.secondary_only.contains(i))
                 .collect()
+        };
+        if self.preferences.editor_options.editor_tabs.alphabetical {
+            tabs.sort_by_cached_key(|&i| {
+                self.files
+                    .get(i)
+                    .map(|f| (!f.pinned, f.display_name.to_lowercase()))
+            });
         }
+        tabs
     }
     pub(super) fn join_group(&mut self, index: usize, split: bool) {
         if split {
@@ -168,7 +176,8 @@ pub(crate) fn pane_folds(split: bool) -> Vec<FoldingRange> {
 
 pub(crate) fn preview_tab(split: bool, index: usize) -> bool {
     state().with(|s| {
-        s.groups.preview[split as usize] == Some(index)
+        s.preferences.editor_options.editor_tabs.preview
+            && s.groups.preview[split as usize] == Some(index)
             && s.files.get(index).is_some_and(|f| !f.pinned && !f.dirty)
     })
 }
@@ -182,6 +191,10 @@ pub(crate) fn keep_tab(split: bool, index: usize) {
 }
 
 pub(crate) fn preview_file(index: usize) {
+    if !editor_pref(|p| p.editor_options.editor_tabs.preview) {
+        select_file(index);
+        return;
+    }
     let split = split_focused();
     let old = state().with_untracked(|s| s.groups.preview[split as usize]);
     if group_tabs(split).contains(&index) {
@@ -228,12 +241,13 @@ pub(crate) fn tab_title(index: usize) -> SharedString {
         let Some(file) = s.files.get(index) else {
             return SharedString::default();
         };
+        let options = s.preferences.editor_options.editor_tabs;
         let peers = s
             .open_tabs
             .iter()
             .filter(|&&i| i != index)
             .filter_map(|&i| s.files.get(i))
-            .filter(|f| f.display_name == file.display_name);
+            .filter(|f| options.parent_on_duplicate && f.display_name == file.display_name);
         let path = file.path.as_str();
         let mut start = path.rfind(['/', '\\']).map_or(0, |i| i + 1);
         for other in peers {
@@ -247,7 +261,14 @@ pub(crate) fn tab_title(index: usize) -> SharedString {
                 start = path[..start - 1].rfind(['/', '\\']).map_or(0, |i| i + 1);
             }
         }
-        path[start..].to_owned().into()
+        let mut title = path[start..].to_owned();
+        if !options.extensions
+            && let Some(ext) = file.full_path.extension().and_then(|v| v.to_str())
+            && let Some(stem) = title.strip_suffix(&format!(".{ext}"))
+        {
+            title.truncate(stem.len());
+        }
+        title.into()
     })
 }
 

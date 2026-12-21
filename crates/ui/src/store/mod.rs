@@ -52,6 +52,7 @@ pub(crate) mod format;
 pub(crate) mod git;
 pub(crate) mod hilog;
 pub(crate) mod hvigor;
+pub(crate) mod ide_maintenance;
 pub(crate) mod inspection;
 mod lsp;
 pub(crate) mod mcp;
@@ -545,6 +546,7 @@ pub(super) enum BuildJobKind {
     Build,
     Run {
         request: open_deveco_core::BuildRequest,
+        additional: Vec<(open_deveco_core::BuildRequest, PathBuf)>,
         launch_pid: Option<u32>,
         profile: String,
         device_id: String,
@@ -553,6 +555,7 @@ pub(super) enum BuildJobKind {
     },
     Debug {
         request: open_deveco_core::BuildRequest,
+        additional: Vec<(open_deveco_core::BuildRequest, PathBuf)>,
         launch_pid: Option<u32>,
         profile: String,
         device_id: String,
@@ -871,6 +874,7 @@ pub(crate) fn dialog_open() -> bool {
             || s.show_new_project_modal
             || s.show_clone_repo_modal
             || s.creating_entry
+            || s.cloud.draft.is_some()
             || s.cpp.dialog.is_some()
             || s.rename_target.is_some()
             || s.delete_target_rel.is_some()

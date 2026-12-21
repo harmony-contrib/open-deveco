@@ -163,6 +163,22 @@ pub trait LspService: Send + Sync {
     }
     /// Apply project formatting rules to an intermediate buffer. Providers
     /// without EditorConfig support retain their snapshot formatter.
+    /// Apply language-specific editor preferences to the current revision or
+    /// an immutable snapshot. Existing providers retain their standard formatter.
+    fn format_with_style(
+        &self,
+        path: &Path,
+        content: &str,
+        options: &crate::EditorConfigOptions,
+        _style: Option<crate::model::LanguageStyle>,
+        synchronized: bool,
+    ) -> CoreResult<String> {
+        if synchronized {
+            self.format_document_with_options(path, content, options)
+        } else {
+            self.format_snapshot_with_options(path, content, options)
+        }
+    }
     fn format_snapshot_with_options(
         &self,
         path: &Path,
@@ -347,6 +363,16 @@ pub trait LspService: Send + Sync {
     ) -> CoreResult<Option<WorkspaceEdit>> {
         Ok(None)
     }
+    /// A single safe insertion for a currently unresolved identifier. None for
+    /// bound symbols, ambiguous exports or providers without this capability.
+    fn unambiguous_import(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _position: crate::TextPosition,
+    ) -> CoreResult<Option<crate::TextEdit>> {
+        Ok(None)
+    }
     fn code_actions(
         &self,
         _path: &Path,
@@ -494,6 +520,10 @@ pub trait ProjectService: Send + Sync {
     fn project_template_hint(&self, _root: &Path) -> Option<ProjectTemplateKind> {
         None
     }
+    /// Detect Stage or FA from an entry module without guessing for unknown layouts.
+    fn project_model(&self, _project: &ProjectInfo) -> Option<crate::ProjectModel> {
+        None
+    }
     fn save_recent_project(&self, project: &ProjectInfo) -> CoreResult<()>;
     fn list_project_files(&self, workspace_root: &Path) -> CoreResult<Vec<ProjectTreeItem>>;
     /// Direct children, with the same root-relative paths as the full inventory.
@@ -569,6 +599,16 @@ pub trait ProjectService: Send + Sync {
         relative_path: &Path,
         is_dir: bool,
     ) -> CoreResult<()>;
+    /// Check the complete relative output set before looking up formatting configuration.
+    fn validate_template_targets(&self, _root: &Path, _files: &[PathBuf]) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented(
+            "validate_template_targets",
+        ))
+    }
+    /// Revalidate and publish the template and optional siblings without replacing existing files.
+    fn create_template_files(&self, _root: &Path, _files: &[(PathBuf, String)]) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("create_template_files"))
+    }
     fn delete_project_entry(&self, workspace_root: &Path, relative_path: &Path) -> CoreResult<()>;
     fn index_resources(&self, workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>>;
     /// Inspect static resource usage in saved project files.
@@ -662,6 +702,18 @@ pub trait ProjectService: Send + Sync {
     fn load_preferences(&self) -> CoreResult<crate::IdePreferences> {
         Ok(Default::default())
     }
+    /// Read a bounded JSON document or single-entry ZIP into a reviewable selection.
+    fn read_ide_settings(&self, _path: &Path) -> CoreResult<crate::PortableIdeSettings> {
+        Err(crate::CoreError::NotImplemented("read_ide_settings"))
+    }
+    /// Export only the supplied groups to a new file, refusing replacement.
+    fn write_ide_settings(
+        &self,
+        _path: &Path,
+        _settings: &crate::PortableIdeSettings,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("write_ide_settings"))
+    }
     fn save_preferences(&self, _prefs: &crate::IdePreferences) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("IDE preferences"))
     }
@@ -673,6 +725,19 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::Obfuscation> {
         Err(crate::CoreError::NotImplemented("ArkGuard"))
     }
+    fn obfuscation_for_mode(
+        &self,
+        root: &Path,
+        module: &str,
+        file: usize,
+        mode: &str,
+    ) -> CoreResult<crate::Obfuscation> {
+        if mode == "release" {
+            self.obfuscation(root, module, file)
+        } else {
+            Err(crate::CoreError::NotImplemented("Custom ArkGuard mode"))
+        }
+    }
     fn save_obfuscation(
         &self,
         _root: &Path,
@@ -682,6 +747,18 @@ pub trait ProjectService: Send + Sync {
     }
     fn release_plan(&self, _root: &Path, _product: &str) -> CoreResult<crate::ReleasePlan> {
         Err(crate::CoreError::NotImplemented("Release"))
+    }
+    fn release_plan_for_mode(
+        &self,
+        root: &Path,
+        product: &str,
+        mode: &str,
+    ) -> CoreResult<crate::ReleasePlan> {
+        if mode == "release" {
+            self.release_plan(root, product)
+        } else {
+            Err(crate::CoreError::NotImplemented("Custom release mode"))
+        }
     }
     fn project_structure(&self, _root: &Path) -> CoreResult<crate::ProjectStructureSnapshot> {
         Err(crate::CoreError::NotImplemented("project structure"))
@@ -969,6 +1046,11 @@ pub trait ProjectService: Send + Sync {
     }
 
     /// Include read-only SDKs bundled with an IDE, without exposing them as uninstallable packages.
+    /// API levels and installation health using the same checks as Diagnose.
+    fn project_sdk_health(&self, _root: &Path) -> Vec<(u32, crate::HealthStatus)> {
+        Vec::new()
+    }
+
     fn project_sdk_versions(&self, _root: &Path) -> Vec<crate::ProjectSdkVersion> {
         Vec::new()
     }
@@ -1155,6 +1237,19 @@ pub trait ProjectService: Send + Sync {
         _patterns: &[crate::TodoPattern],
     ) -> CoreResult<Vec<crate::TodoMatch>> {
         Ok(Vec::new())
+    }
+    fn scan_todo_patterns(
+        &self,
+        path: &Path,
+        is_file: bool,
+        patterns: &[crate::TodoPattern],
+        _multiline: bool,
+    ) -> CoreResult<Vec<crate::TodoMatch>> {
+        if is_file {
+            self.scan_todos_in_file(path, patterns)
+        } else {
+            self.scan_todos(path, patterns)
+        }
     }
     fn load_spell_dictionary(&self, _root: &Path) -> CoreResult<Vec<String>> {
         Ok(Vec::new())
@@ -1356,6 +1451,13 @@ pub trait BuildService: Send + Sync {
     ) -> CoreResult<Vec<crate::HvigorTask>> {
         Err(crate::CoreError::NotImplemented("Hvigor tasks"))
     }
+    fn hvigor_daemon(
+        &self,
+        _req: &BuildRequest,
+        _command: crate::HvigorDaemon,
+    ) -> CoreResult<BuildReport> {
+        Err(crate::CoreError::NotImplemented("Hvigor daemon"))
+    }
     fn run_hvigor_task(
         &self,
         _req: &BuildRequest,
@@ -1433,6 +1535,18 @@ pub trait BuildService: Send + Sync {
         _installed: &Path,
     ) -> CoreResult<crate::HotReloadPatch> {
         Err(crate::CoreError::NotImplemented("build HQF"))
+    }
+    /// Build an update for a deployed module. An unchanged module has no HQF.
+    fn build_update(
+        &self,
+        req: &BuildRequest,
+        installed: &Path,
+    ) -> CoreResult<Option<crate::HotReloadPatch>> {
+        self.build_patch(req, installed).map(Some)
+    }
+    /// Acknowledge only after the device has accepted the signed update.
+    fn patch_applied(&self, _req: &BuildRequest, _patch: &crate::HotReloadPatch) -> CoreResult<()> {
+        Ok(())
     }
     fn run_build(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         if req.task != crate::BuildTask::Build {
@@ -2323,6 +2437,16 @@ pub trait LanguageToolchainService: Send + Sync {
     /// Format the unsaved buffer. Never rewrite the source file.
     /// Return `CoreError::MissingFormatter` if the executable is unavailable
     /// so the caller can try a language server before prompting for setup.
+    fn format_file_with_style(
+        &self,
+        path: &Path,
+        content: &str,
+        settings: &ToolchainSettings,
+        _style: crate::model::LanguageStyle,
+    ) -> CoreResult<String> {
+        self.format_file(path, content, settings)
+    }
+
     fn format_file(
         &self,
         _path: &Path,
