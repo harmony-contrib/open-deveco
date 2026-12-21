@@ -235,6 +235,7 @@ hvigor:
   changed: "所選目標已變更，請重試。"
 
 run_config:
+  invalid_port: "請輸入介於 1 和 65535 之間的連接埠號碼。"
   auto_apply: "儲存時自動套用熱重載"
   quick_actions: "執行與偵錯動作"
   manage: "管理組態"
@@ -565,6 +566,8 @@ manifest:
   hint: "套用後更新編輯器，儲存後寫入檔案。清單項目用英文逗號分隔。"
 
 transfer:
+  hint_select_modules: "請至少選取一個模組再繼續。"
+  no_modules: "目前專案沒有可選模組。"
   import: "匯入…"
   import_module: "匯入模組"
   import_scope: "匯入 AppScope"
@@ -1051,6 +1054,8 @@ wireless:
   port: "連接埠號碼範圍為 1025 到 65535。"
 
 device_tools:
+  item_count: "{count} 項"
+  no_matches: "沒有相符的檔案或目錄"
   actions: "裝置動作"
   troubleshoot: "排解裝置連線問題"
   address: "IP:連接埠，如 192.168.1.2:5555"
@@ -1142,6 +1147,8 @@ profiles:
   regex: "正規表示式"
 
 panels:
+  ohpm_remove_confirm: "要從模組 %{module} 的 %{scope} 移除 %{package} 嗎？"
+  ohpm_task_busy: "請等待目前工作完成後再變更相依套件。"
   device_name: "裝置名稱"
   device_status: "狀態"
   start_preview: "啟動預覽"
@@ -1327,6 +1334,8 @@ tasks:
   done: "所有背景工作已完成"
 
 status:
+  clipboard_requested: "已要求複製到剪貼簿"
+  path_action_failed: "無法開啟所選路徑"
   indexing: "正在建立索引…"
   host_error: "無法初始化工作區"
   ready: "就緒"
@@ -2229,6 +2238,8 @@ debugger:
   debugger: "偵錯工具"
 
 extended:
+  light_range: "請輸入 0 至 100000 之間的光照值。"
+  steps_range: "請輸入 0 至 100000 之間的整數步數。"
   title: "擴充控制"
   wearable: "穿戴式裝置"
   device: "裝置"

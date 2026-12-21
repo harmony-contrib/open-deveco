@@ -18,7 +18,7 @@ fn address_validation_distinguishes_the_host_and_port() {
     ] {
         assert!(address::parse(addr).is_err());
     }
-    for addr in ["0.0.2.0:1234", "999.0.2.1:5555"] {
+    for addr in ["0.0.2.0:1234", "999.0.2.1:5555", "999.999.999.999"] {
         assert_eq!(address::parse(addr), Err("wireless.first_octet"));
     }
     for addr in ["192.0.2.1:1024", "192.0.2.1:65536"] {
@@ -109,6 +109,13 @@ fn connecting_only_remembers_successful_targets_and_can_reconnect() -> Result<()
     app.press("Open IP")?;
     app.wait_for("id:wireless.address")?;
     app.wait_for("id:wireless.empty")?;
+    assert!(!app.screen().matches("id:wireless.history")?);
+    app.type_text("id:wireless.address", "")?;
+    app.wait_for("No history records")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:wireless.address", std::time::Duration::from_secs(1))?;
+    app.press("Open IP")?;
+    app.wait_for("id:wireless.address")?;
     assert!(
         app.screen()
             .accessibility(Some("id:wireless.connect"))?
@@ -116,6 +123,7 @@ fn connecting_only_remembers_successful_targets_and_can_reconnect() -> Result<()
             .disabled
     );
     app.type_text("id:wireless.address", "192.0.2.1:99999")?;
+    app.wait_for("id:wireless.error")?;
     app.press_key("enter")?;
     app.wait_for("The valid port number is in the range from 1025 to 65535.")?;
     assert!(devices.calls.lock().unwrap().is_empty());
@@ -136,7 +144,15 @@ fn connecting_only_remembers_successful_targets_and_can_reconnect() -> Result<()
     app.type_text("id:wireless.address", "192.0.")?;
     app.wait_for("id:wireless.history-0")?;
     assert!(app.screen().layout("id:wireless.history-1")?.is_none());
-    app.press("id:wireless.history-0")?;
+    app.wait_for("id:wireless.error")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:wireless.history", std::time::Duration::from_secs(1))?;
+    app.wait_for("id:wireless.address")?;
+    app.press_key("down")?;
+    app.wait_for("id:wireless.history-0")?;
+    app.press_key("enter")?;
+    app.wait_for_gone("id:wireless.history", std::time::Duration::from_secs(1))?;
+    assert!(!app.screen().matches("id:wireless.error")?);
     app.press("id:wireless.connect")?;
     app.wait_for("Wireless sample")?;
     assert_eq!(
@@ -148,5 +164,7 @@ fn connecting_only_remembers_successful_targets_and_can_reconnect() -> Result<()
             "192.0.2.2:5555"
         ]
     );
+    app.press_key("escape")?;
+    app.wait_for_gone("id:wireless.address", std::time::Duration::from_secs(1))?;
     Ok(())
 }

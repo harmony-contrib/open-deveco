@@ -487,6 +487,7 @@ pub(super) struct IdeState {
     kit: kit::State,
     ohpm_confirmation: Option<ohpm::Confirmation>,
     ohpm_result_source: Option<String>,
+    ohpm_result_query: String,
     ohpm_results: Vec<OhpmRegistryPackage>,
     ohpm_busy: bool,
     ohpm_notice: Option<SharedString>,
@@ -580,11 +581,13 @@ struct Inboxes {
 
 pub(super) struct OhpmSearchOutcome {
     source: Option<String>,
-    append: bool,
+    root: PathBuf,
+    query: String,
     result: Result<OhpmSearchResult, String>,
 }
 
 pub(super) struct OhpmOpOutcome {
+    root: PathBuf,
     manifest: PathBuf,
     pkg_name: String,
     report: Result<BuildReport, String>,
@@ -799,6 +802,7 @@ impl Default for IdeState {
             kit: Default::default(),
             ohpm_confirmation: None,
             ohpm_result_source: None,
+            ohpm_result_query: String::new(),
             ohpm_results: Vec::new(),
             ohpm_busy: false,
             ohpm_notice: None,

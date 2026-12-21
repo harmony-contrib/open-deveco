@@ -314,9 +314,14 @@ pub(super) fn list() -> impl IntoElement {
                                                 .text_size(px(12.))
                                                 .truncate(),
                                         )
-                                        .tooltip(crate::controls::hint_tooltip_with_max_width(
-                                            detail, 360.,
-                                        )),
+                                        .tooltip(
+                                            crate::controls::hint_tooltip_with_max_width(
+                                                detail, 360.,
+                                            )
+                                            .disabled(
+                                                move || item.with(|d| d.detail.trim().is_empty()),
+                                            ),
+                                        ),
                                 )
                                 .child(
                                     row()
@@ -438,7 +443,7 @@ pub(super) fn dialog() -> impl IntoElement {
         wizard_open,
         |open| {
             if !open {
-                model::dismiss()
+                cancel_dialog()
             }
         },
         dialog_content,

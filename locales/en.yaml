@@ -235,6 +235,7 @@ hvigor:
   changed: "The selected target changed. Try again."
 
 run_config:
+  invalid_port: "Enter a port number between 1 and 65535."
   auto_apply: "Apply Hot Reload on save"
   quick_actions: "Run & Debug Actions"
   manage: "Manage Configurations"
@@ -565,6 +566,8 @@ manifest:
   hint: "Apply to update the editor. Save to write the file. Separate list entries with commas."
 
 transfer:
+  hint_select_modules: "Select at least one module to continue."
+  no_modules: "This project has no modules to select."
   import: "Import..."
   import_module: "Import Module"
   import_scope: "Import AppScope"
@@ -1051,6 +1054,8 @@ wireless:
   port: "The valid port number is in the range from 1025 to 65535."
 
 device_tools:
+  item_count: "{count} items"
+  no_matches: "No matching files or directories"
   actions: "Device Actions"
   troubleshoot: "Troubleshoot Device Connections"
   address: "IP:port (e.g. 192.168.1.2:5555)"
@@ -1142,6 +1147,8 @@ profiles:
   regex: "Regex"
 
 panels:
+  ohpm_remove_confirm: "Remove %{package} from %{module} (%{scope})?"
+  ohpm_task_busy: "Wait for the current task to finish before changing dependencies."
   device_name: "Device"
   device_status: "Status"
   start_preview: "Start Preview"
@@ -1327,6 +1334,8 @@ tasks:
   done: "All background tasks completed"
 
 status:
+  clipboard_requested: "Copy requested"
+  path_action_failed: "Cannot open the selected path"
   indexing: "Indexing…"
   host_error: "Could not initialize the workspace"
   ready: "Ready"
@@ -2229,6 +2238,8 @@ debugger:
   debugger: "Debugger"
 
 extended:
+  light_range: "Enter a light level from 0 to 100000."
+  steps_range: "Enter a whole number of steps from 0 to 100000."
   title: "Extended Controls"
   wearable: "Wearable"
   device: "Device"

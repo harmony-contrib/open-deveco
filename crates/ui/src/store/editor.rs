@@ -897,11 +897,9 @@ pub fn toggle_pin_tab(index: usize) {
 }
 
 pub fn copy_tab_path(index: usize, kind: CopyPathKind) {
-    state().update(|s| {
-        let Some(file) = s.files.get(index) else {
-            return;
-        };
-        let (value, label) = match kind {
+    let Some((value, label)) = state().with_untracked(|s| {
+        let file = s.files.get(index)?;
+        Some(match kind {
             CopyPathKind::Absolute => (
                 file.full_path.display().to_string(),
                 nsh_core::t!("status.copy_abs"),
@@ -911,13 +909,11 @@ pub fn copy_tab_path(index: usize, kind: CopyPathKind) {
                 file.display_name.to_string(),
                 nsh_core::t!("status.copy_name"),
             ),
-        };
-        drop(set_clipboard_text(value.clone()));
-        s.status_message = StatusText::Custom(
-            format!("{}{label}: {value}", nsh_core::t!("status.copied_prefix")).into(),
-        );
-        push_log(s, format!("[clipboard] {}", s.status_message.resolve()));
-    });
+        })
+    }) else {
+        return;
+    };
+    copy_text_to_clipboard(&label, value);
 }
 
 fn can_split_index(s: &IdeState, index: usize) -> bool {
@@ -1030,55 +1026,84 @@ pub fn close_split() {
     });
 }
 
-pub fn copy_text_to_clipboard(label: &str, value: String) {
+fn report_os_result(root: &std::path::Path, message: String) {
     state().update(|s| {
-        drop(set_clipboard_text(value.clone()));
-        s.status_message = StatusText::Custom(
-            format!("{}{label}: {value}", nsh_core::t!("status.copied_prefix")).into(),
-        );
-        push_log(s, format!("[clipboard] {}", s.status_message.resolve()));
+        if s.project.root == root {
+            s.status_message = StatusText::Custom(message.clone().into());
+            push_log(s, format!("[os] {message}"));
+        }
     });
 }
 
+pub(super) fn write_clipboard(value: String, label: Option<String>) {
+    use nsh_core::element::ClipboardWrite;
+    let root = current_project_root();
+    let result = set_clipboard_text(value);
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let message = match result.await {
+                ClipboardWrite::Failed => nsh_core::t!("maintenance.copy_failed"),
+                ClipboardWrite::Requested => nsh_core::t!("status.clipboard_requested"),
+                ClipboardWrite::Written => {
+                    let Some(label) = label else { return };
+                    format!("{}{label}", nsh_core::t!("status.copied_prefix"))
+                }
+            };
+            report_os_result(&root, message);
+        });
+    });
+}
+
+pub fn copy_text_to_clipboard(label: &str, value: String) {
+    write_clipboard(value, Some(label.to_string()));
+}
+
 pub fn copy_path(path: &std::path::Path, kind: CopyPathKind) {
-    state().update(|s| {
-        let rel = open_deveco_core::path::to_posix_rel_path(&s.project.root, path)
-            .unwrap_or_else(|| path.display().to_string());
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(str::to_owned)
-            .unwrap_or_else(|| path.display().to_string());
-        let (value, label) = match kind {
-            CopyPathKind::Absolute => (path.display().to_string(), nsh_core::t!("status.copy_abs")),
-            CopyPathKind::Relative => (rel, nsh_core::t!("status.copy_rel")),
-            CopyPathKind::FileName => (name, nsh_core::t!("status.copy_name")),
-        };
-        drop(set_clipboard_text(value.clone()));
-        s.status_message = StatusText::Custom(
-            format!("{}{label}: {value}", nsh_core::t!("status.copied_prefix")).into(),
-        );
-        push_log(s, format!("[clipboard] {}", s.status_message.resolve()));
+    let (value, label) = match kind {
+        CopyPathKind::Absolute => (path.display().to_string(), nsh_core::t!("status.copy_abs")),
+        CopyPathKind::Relative => (
+            open_deveco_core::path::to_posix_rel_path(&current_project_root(), path)
+                .unwrap_or_else(|| path.display().to_string()),
+            nsh_core::t!("status.copy_rel"),
+        ),
+        CopyPathKind::FileName => (
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| path.display().to_string()),
+            nsh_core::t!("status.copy_name"),
+        ),
+    };
+    copy_text_to_clipboard(&label, value);
+}
+
+fn open_path_in_os(target: &std::path::Path, reveal: bool) {
+    let root = current_project_root();
+    let display = open_deveco_core::path::display_path(target);
+    let (answer, key) = if reveal {
+        (
+            nsh_core::element::reveal_path(target),
+            "status.revealed_in_fm",
+        )
+    } else {
+        (nsh_core::element::open_path(target), "status.opened_in_app")
+    };
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let message = match answer.await {
+                Ok(()) => format!("{}{display}", nsh_core::t!(key)),
+                Err(error) => format!(
+                    "{} · {display} · {error}",
+                    nsh_core::t!("status.path_action_failed")
+                ),
+            };
+            report_os_result(&root, message);
+        });
     });
 }
 
 pub fn open_path_in_file_manager(path: &std::path::Path) {
-    let target = path.to_path_buf();
-    let display = open_deveco_core::path::display_path(&target);
-    state().update(|s| {
-        drop(nsh_core::element::reveal_path(&target));
-        s.status_message = StatusText::Custom(
-            format!("{}{display}", nsh_core::t!("status.revealed_in_fm")).into(),
-        );
-        push_log(
-            s,
-            format!(
-                "[os] {}{}",
-                nsh_core::t!("status.revealed_in_fm"),
-                target.display()
-            ),
-        );
-    });
+    open_path_in_os(path, true);
 }
 
 pub fn open_path_in_terminal(path: &std::path::Path) {
@@ -1097,48 +1122,17 @@ pub fn open_path_in_terminal(path: &std::path::Path) {
 }
 
 pub fn open_in_file_manager(index: usize) {
-    state().update(|s| {
-        let Some(file) = s.files.get(index) else {
-            return;
-        };
-        drop(nsh_core::element::reveal_path(&file.full_path));
-        s.status_message = StatusText::Custom(
-            format!("{}{}", nsh_core::t!("status.revealed_in_fm"), file.path).into(),
-        );
-        push_log(
-            s,
-            format!(
-                "[os] {}{}",
-                nsh_core::t!("status.revealed_in_fm"),
-                file.full_path.display()
-            ),
-        );
-    });
+    if let Some(path) = state().with_untracked(|s| s.files.get(index).map(|f| f.full_path.clone()))
+    {
+        open_path_in_file_manager(&path);
+    }
 }
 
 pub fn open_in_system_app(index: usize) {
-    state().update(|s| {
-        let Some(file) = s.files.get(index) else {
-            return;
-        };
-        drop(nsh_core::element::open_path(&file.full_path));
-        s.status_message = StatusText::Custom(
-            format!(
-                "{}{}",
-                nsh_core::t!("status.opened_in_app"),
-                file.display_name
-            )
-            .into(),
-        );
-        push_log(
-            s,
-            format!(
-                "[os] {}{}",
-                nsh_core::t!("status.opened_in_app"),
-                file.full_path.display()
-            ),
-        );
-    });
+    if let Some(path) = state().with_untracked(|s| s.files.get(index).map(|f| f.full_path.clone()))
+    {
+        open_path_in_os(&path, false);
+    }
 }
 
 pub fn open_in_terminal(index: usize) {
