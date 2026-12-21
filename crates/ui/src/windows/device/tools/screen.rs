@@ -164,6 +164,9 @@ fn screenshot() {
 fn close_screenshot() {
     Screen::state().update(|s| s.page.screenshot = None);
 }
+pub(super) fn screenshot_open() -> bool {
+    Screen::state().with(|s| s.page.screenshot.is_some())
+}
 fn copy_screenshot() {
     let Some(uri) =
         Screen::state().with_untracked(|s| s.page.screenshot.as_ref().map(|p| p.frame.uri.clone()))

@@ -253,6 +253,7 @@ fn screenshot_preview_copies_retakes_saves_and_opens_hilog() -> Result<(), Strin
     })?;
     app.wait_for("1080 × 2400")?;
 
+    app.on_pick_save_path(None)?;
     app.press("id:mirror.screenshot-save")?;
     app.wait_until("Save requested", Duration::from_secs(3), |screen| {
         screen.file_requests().len() == 1
