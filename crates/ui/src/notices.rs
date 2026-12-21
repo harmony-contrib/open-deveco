@@ -349,7 +349,7 @@ mod tests {
     use nsh_testing::Headless;
     use std::time::Duration;
 
-    #[allow(non_snake_case)]
+    #[component]
     fn TimelineHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
