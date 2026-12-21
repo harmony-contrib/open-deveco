@@ -11,6 +11,8 @@ use open_deveco_core::LintFormat;
 struct Options {
     hidden: [bool; 3],
     scene: Option<String>,
+    rule_id: String,
+    description: String,
     case_sensitive: bool,
     whole_word: bool,
 }
@@ -38,29 +40,62 @@ fn index(row: &Diagnostic) -> usize {
 }
 
 impl Options {
+    fn contains(&self, value: &str, query: &str) -> bool {
+        if !self.whole_word {
+            return value.contains(query);
+        }
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        value.match_indices(query).any(|(i, _)| {
+            !value[..i].ends_with(word) && !value[i + query.len()..].starts_with(word)
+        })
+    }
+
+    fn matches_value(&self, value: &str, raw_query: &str) -> bool {
+        if self.case_sensitive {
+            self.contains(value, raw_query)
+        } else {
+            self.contains(&value.to_lowercase(), &raw_query.to_lowercase())
+        }
+    }
+
+    fn is_filtered(&self, query: &str) -> bool {
+        !query.trim().is_empty()
+            || !self.rule_id.trim().is_empty()
+            || !self.description.trim().is_empty()
+            || self.scene.is_some()
+            || self.hidden.iter().any(|&h| h)
+    }
+
     fn matches(&self, d: &Diagnostic, query: &str) -> bool {
         if self.hidden[index(d)] || self.scene.as_ref().is_some_and(|s| s != scene(d)) {
             return false;
         }
         let query = query.trim();
-        if query.is_empty() {
-            return true;
+        if !query.is_empty() && !matches_text(d, |s| self.matches_value(s, query)) {
+            return false;
         }
-        let contains = |value: &str, query: &str| {
-            if !self.whole_word {
-                return value.contains(query);
+        let rule_id = self.rule_id.trim();
+        if !rule_id.is_empty()
+            && !d
+                .code
+                .as_deref()
+                .is_some_and(|code| self.matches_value(code, rule_id))
+        {
+            return false;
+        }
+        let desc = self.description.trim();
+        if !desc.is_empty() {
+            let matches_raw = self.matches_value(&d.message, desc);
+            let matches_localized = d
+                .code
+                .as_deref()
+                .is_some_and(|code| code.starts_with("@i18n/"))
+                && self.matches_value(&crate::i18n::diagnostic_message(d), desc);
+            if !matches_raw && !matches_localized {
+                return false;
             }
-            let word = |c: char| c.is_alphanumeric() || c == '_';
-            value.match_indices(query).any(|(i, _)| {
-                !value[..i].ends_with(word) && !value[i + query.len()..].starts_with(word)
-            })
-        };
-        if self.case_sensitive {
-            matches_text(d, |s| contains(s, query))
-        } else {
-            let query = query.to_lowercase();
-            matches_text(d, |s| contains(&s.to_lowercase(), &query))
         }
+        true
     }
 }
 
@@ -135,7 +170,42 @@ fn scene_menu(options: Signal<Options>) -> impl IntoElement {
     })
 }
 
-fn filters(filter: Signal<Filter>, options: Signal<Options>) -> View {
+fn bind_escape(field: ElementRef, on_escape: impl Fn() + 'static) {
+    let focused = signal(false);
+    let on_escape = std::rc::Rc::new(on_escape);
+    field.on_focus_in(move || focused.set(true));
+    field.on_focus_out(move || focused.set(false));
+    effect(move || {
+        if focused.get() {
+            let on_escape = on_escape.clone();
+            nsh_core::element::on_key_with(
+                "escape",
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| on_escape(),
+            );
+        }
+    });
+}
+
+fn filters(
+    filter: Signal<Filter>,
+    options: Signal<Options>,
+    search_ref: ElementRef,
+    panel_ref: ElementRef,
+) -> View {
+    let rule_ref = element_ref();
+    let desc_ref = element_ref();
+    for field_ref in [search_ref, rule_ref, desc_ref] {
+        bind_escape(field_ref, move || {
+            filter.update(Filter::clear);
+            options.set(Options::default());
+            panel_ref.focus();
+        });
+    }
     let mut bar = row()
         .w_full()
         .flex_wrap()
@@ -145,12 +215,20 @@ fn filters(filter: Signal<Filter>, options: Signal<Options>) -> View {
         .border_b_1()
         .border_color(|| theme().border)
         .child(
-            text(|| {
-                format!(
-                    "{}({}):",
-                    nsh_core::t!("inspection.defects"),
-                    results().with(|s| s.items.as_ref().map_or(0, |r| r.len()))
-                )
+            text(move || {
+                let total = results().with(|s| s.items.as_ref().map_or(0, |r| r.len()));
+                let q = filter.with(|f| f.rule.clone());
+                let opts = options.get();
+                if opts.is_filtered(&q) {
+                    let matched = results().with(|s| {
+                        s.items
+                            .as_ref()
+                            .map_or(0, |r| r.iter().filter(|d| opts.matches(d, &q)).count())
+                    });
+                    format!("{}({matched}/{total}):", nsh_core::t!("inspection.defects"))
+                } else {
+                    format!("{}({total}):", nsh_core::t!("inspection.defects"))
+                }
             })
             .text_size(px(12.))
             .text_color(|| theme().foreground),
@@ -183,7 +261,28 @@ fn filters(filter: Signal<Filter>, options: Signal<Options>) -> View {
         .child(view().flex_1())
         .child(
             text_field()
-                .w(px(204.))
+                .element_ref(&rule_ref)
+                .w(px(140.))
+                .h(px(26.))
+                .placeholder(tr_string("inspection.rule_id"))
+                .value(move || options.with(|o| o.rule_id.clone()))
+                .on_change(move |s: &str| options.update(|o| o.rule_id = s.to_owned()))
+                .test_id("linter.rule_id"),
+        )
+        .child(
+            text_field()
+                .element_ref(&desc_ref)
+                .w(px(148.))
+                .h(px(26.))
+                .placeholder(tr_string("inspection.description_filter"))
+                .value(move || options.with(|o| o.description.clone()))
+                .on_change(move |s: &str| options.update(|o| o.description = s.to_owned()))
+                .test_id("linter.description_filter"),
+        )
+        .child(
+            text_field()
+                .element_ref(&search_ref)
+                .w(px(184.))
                 .h(px(26.))
                 .placeholder(tr_string("inspection.search"))
                 .value(move || filter.with(|f| f.rule.clone()))
@@ -296,17 +395,42 @@ fn findings(
             "inspection.empty"
         };
         let failed = r.error.is_some();
-        return body.items_center().pt_4().child(
-            text(r.error.unwrap_or_else(|| nsh_core::t!(key).to_string()))
-                .text_size(px(13.))
-                .text_color(move || {
-                    if failed {
-                        theme().destructive
-                    } else {
-                        theme().muted_foreground
-                    }
-                }),
-        );
+        let filtered = !r.busy && !failed && opts.is_filtered(&f.rule);
+        return body
+            .items_center()
+            .pt_4()
+            .gap_1()
+            .child(
+                text(r.error.unwrap_or_else(|| nsh_core::t!(key).to_string()))
+                    .text_size(px(13.))
+                    .text_color(move || {
+                        if failed {
+                            theme().destructive
+                        } else {
+                            theme().muted_foreground
+                        }
+                    }),
+            )
+            .child(when(
+                move || filtered,
+                move || {
+                    button()
+                        .test_id("linter.clear_empty")
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                        .on_press(move || {
+                            filter.update(Filter::clear);
+                            options.set(Options::default());
+                        })
+                        .child(
+                            text(tr("inspection.clear"))
+                                .text_size(px(12.))
+                                .text_color(crate::theme::link),
+                        )
+                },
+            ));
     }
     let mut rank = 0;
     for (file, group) in groups {
@@ -380,6 +504,24 @@ pub(crate) fn panel() -> impl IntoElement {
     let rows = crate::controls::rows::Rows::new();
     let filter = signal(Filter::default());
     let opts = signal(Options::default());
+    let panel_ref = element_ref();
+    let search_ref = element_ref();
+    let panel_focused = signal(false);
+    panel_ref.on_focus_in(move || panel_focused.set(true));
+    panel_ref.on_focus_out(move || panel_focused.set(false));
+    effect(move || {
+        if panel_focused.get() {
+            nsh_core::element::on_key_with(
+                "mod+f",
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| search_ref.focus(),
+            );
+        }
+    });
     effect(move || {
         let rows = results().with(|r| r.items.clone());
         if let Some(rows) = rows
@@ -394,6 +536,8 @@ pub(crate) fn panel() -> impl IntoElement {
     });
     let busy = || results().with(|s| s.busy);
     view()
+        .element_ref(&panel_ref)
+        .focusable(true)
         .size_full()
         .min_h(px(0.))
         .flex_col()
@@ -444,7 +588,7 @@ pub(crate) fn panel() -> impl IntoElement {
                         .child(crate::panels::hide_tool()),
                 ),
         )
-        .child(filters(filter, opts))
+        .child(filters(filter, opts, search_ref, panel_ref))
         .child(
             view()
                 .flex_row()
@@ -684,6 +828,74 @@ mod tests {
             app.screen().layout("id:linter.search")?.unwrap().bounds,
             search
         );
+        Ok(())
+    }
+
+    #[component]
+    fn JointFilterHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let make = |file: &str, line: u32, code: &str, message: &str| Diagnostic {
+            file: file.into(),
+            line,
+            column: 1,
+            severity: Severity::Warning,
+            code: Some(code.into()),
+            message: message.into(),
+            range: None,
+        };
+        results().set(linter::Results {
+            items: Some(std::sync::Arc::new(vec![
+                make("a.ets", 1, "@security/no-eval", "Avoid dynamic execution"),
+                make(
+                    "b.ets",
+                    2,
+                    "@security/no-new-func",
+                    "Avoid dynamic execution",
+                ),
+                make("c.ets", 3, "@security/no-eval", "Legacy eval call"),
+            ])),
+            ..Default::default()
+        });
+        panel()
+    }
+
+    #[test]
+    fn joint_rule_id_and_description_filters_empty_feedback_and_escape() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<JointFilterHarness>());
+        config.viewport = nsh_engine::Size::new(px(1200.), px(340.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Defects(3):")?;
+
+        // Same description, different rules: joint filter isolates exact rule.
+        app.type_text("id:linter.description_filter", "dynamic execution")?;
+        app.wait_for("Defects(2/3):")?;
+        app.type_text("id:linter.rule_id", "no-new-func")?;
+        app.wait_for("Defects(1/3):")?;
+        app.wait_for("b.ets")?;
+
+        // Escape clears filters and restores all 3 defects (and jump targets).
+        app.press_key("escape")?;
+        app.wait_for("Defects(3):")?;
+
+        // Same rule across multiple files.
+        app.type_text("id:linter.rule_id", "no-eval")?;
+        app.wait_for("Defects(2/3):")?;
+        app.wait_for("a.ets")?;
+        app.wait_for("c.ets")?;
+
+        // Empty match displays feedback + Clear Filters action.
+        app.type_text("id:linter.description_filter", "nonexistent phrase")?;
+        app.wait_for("No problems match the filters")?;
+        app.wait_for("id:linter.clear_empty")?;
+        app.press("id:linter.clear_empty")?;
+        app.wait_for("Defects(3):")?;
+        app.wait_for("a.ets")?;
+        app.wait_for("b.ets")?;
+        app.wait_for("c.ets")?;
         Ok(())
     }
 }
