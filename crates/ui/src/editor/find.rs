@@ -151,8 +151,8 @@ fn replace(all: bool) {
     });
 }
 fn clear() {
-    state().update(|s| s.target = None);
     crate::projects::local::<EditorSearchResult>().set(Default::default());
+    state().update(|s| s.target = None);
 }
 pub(super) fn clear_split() {
     if state().with_untracked(|s| s.target == Some(EditorTarget::Split)) {
@@ -161,10 +161,17 @@ pub(super) fn clear_split() {
 }
 fn close() {
     let target = state().with_untracked(|s| s.target);
-    clear();
-    if let Some(t) = target {
-        t.focus_source();
+    if let Some(target) = target.filter(|t| t.visible()) {
+        target.focused();
+        // Clearing the search unmounts the Close button synchronously.
+        // Capture its project scope while the handler still has an owner.
+        crate::projects::after_render(move || {
+            if state().with_untracked(|s| s.target.is_none()) && target == EditorTarget::active() {
+                target.focus_source();
+            }
+        });
     }
+    clear();
 }
 fn row() -> View {
     view()
@@ -236,6 +243,18 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
             let empty = || crate::projects::local::<EditorSearchResult>().with(|s| s.count == 0);
             let show = || state().with(|s| s.replace);
             let locked = move || target.locked();
+            let replace_from_button = move |all| {
+                replace(all);
+                // The last match disables the pressed button. Wait for that
+                // change before handing the keyboard back to this pane.
+                crate::projects::after_render(move || {
+                    if state().with_untracked(|s| s.target == Some(target))
+                        && target == EditorTarget::active()
+                    {
+                        target.focus_source();
+                    }
+                });
+            };
             view()
                 .element_ref(&section)
                 .flex_col()
@@ -345,21 +364,15 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                         )
                         .child(
                             secondary_button(tr("lookup.replace"), move || {
-                                replace(false);
-                                value.focus();
+                                replace_from_button(false)
                             })
                             .disabled(move || empty() || locked())
                             .test_id("find.one"),
                         )
                         .child(
-                            secondary_button(tr("lookup.all"), move || {
-                                // The last match can disable this button immediately.
-                                // Keep Escape in the originating pane's Find bar.
-                                replace(true);
-                                value.focus();
-                            })
-                            .disabled(move || empty() || locked())
-                            .test_id("find.all"),
+                            secondary_button(tr("lookup.all"), move || replace_from_button(true))
+                                .disabled(move || empty() || locked())
+                                .test_id("find.all"),
                         )
                 }))
                 .child(when(
@@ -383,6 +396,7 @@ mod tests {
     use super::*;
     #[component]
     fn Harness() -> impl IntoElement {
+        crate::projects::test_scope();
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         crate::plugins::initialize();
@@ -421,6 +435,14 @@ mod tests {
         let mut app = nsh_testing::Headless::start(config).unwrap();
         app.wait_for("id:workspace-editor")?;
         app.press("Split files")?;
+        app.wait_for("Panes fox fox fox | abc Split")?;
+        app.press_key("ctrl+f")?;
+        app.wait_for("id:find.close")?;
+        app.press("id:editor-tab-0")?;
+        app.press("id:find.close")?;
+        app.press_key("x")?;
+        app.wait_for("Panes fox fox fox | xabc Split")?;
+        app.press_key("ctrl+z")?;
         app.wait_for("Panes fox fox fox | abc Split")?;
         app.press_key("ctrl+r")?;
         app.wait_for("id:find.query")?;
