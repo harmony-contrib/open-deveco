@@ -2,6 +2,9 @@ use super::*;
 use crate::controls::icon_button;
 
 fn update_selection(update: impl FnOnce(&mut Vec<String>)) {
+    if busy() {
+        return;
+    }
     change(|d| update(&mut d.modules));
     if draft().with_untracked(|d| !d.paths.is_empty()) {
         review();
@@ -18,10 +21,11 @@ fn selector() -> impl IntoElement {
     let count = names.len();
     let all = names.clone();
     let checked = move || draft().with(|d| count > 0 && d.modules.len() == count);
-    popup_menu()
+    let menu = popup_menu()
         .trigger(
             select_trigger()
                 .w_full()
+                .disabled(move || busy() || count == 0)
                 .test_id("transfer-pcid-modules")
                 .child(
                     text(move || {
@@ -45,34 +49,24 @@ fn selector() -> impl IntoElement {
                         }
                     }),
                 )
-                .child(when(
-                    || draft().with(|d| !d.modules.is_empty()),
-                    || {
-                        icon_button(
-                            Lucide::X,
-                            tr("transfer.clear"),
-                            || false,
-                            || update_selection(Vec::clear),
-                        )
-                    },
-                ))
                 .child(lucide_icon(Lucide::ChevronDown, 14., || {
                     color(theme().muted_foreground)
                 })),
         )
-        .child(view().px_2().py_1().child(labeled_checkbox(
-            tr("transfer.all"),
-            checked,
-            move |on| {
-                update_selection(|set| {
-                    if on {
-                        set.clone_from(&all)
-                    } else {
-                        set.clear()
-                    }
-                })
-            },
-        )))
+        .child(
+            view()
+                .px_2()
+                .py_1()
+                .child(option(tr("transfer.all"), checked, move |on| {
+                    update_selection(|set| {
+                        if on {
+                            set.clone_from(&all)
+                        } else {
+                            set.clear()
+                        }
+                    })
+                })),
+        )
         .child(
             scroll().max_h(px(240.)).child(
                 view()
@@ -84,7 +78,7 @@ fn selector() -> impl IntoElement {
                     .children(names.into_iter().map(|name| {
                         let caption = name.clone();
                         let value = name.clone();
-                        labeled_checkbox(
+                        option(
                             move || caption.clone().into(),
                             move || draft().with(|d| d.modules.contains(&value)),
                             move |on| {
@@ -99,11 +93,32 @@ fn selector() -> impl IntoElement {
                         .into_element()
                     })),
             ),
-        )
+        );
+    view()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .gap_1()
+        .child(view().flex_1().min_w(px(0.)).child(menu))
+        .child(when(
+            || draft().with(|d| !d.modules.is_empty()),
+            || {
+                icon_button(
+                    Lucide::X,
+                    tr("transfer.clear"),
+                    || false,
+                    || update_selection(Vec::clear),
+                )
+                .test_id("transfer-pcid-clear")
+                .disabled(busy)
+            },
+        ))
 }
 
 fn upload() -> impl IntoElement {
-    secondary_button(tr("transfer.upload"), || pick(false)).disabled(|| draft().with(|d| d.busy))
+    secondary_button(tr("transfer.upload"), || pick(false))
+        .test_id("transfer-pcid-upload")
+        .disabled(busy)
 }
 
 fn list() -> impl IntoElement {
@@ -150,6 +165,7 @@ fn list() -> impl IntoElement {
                                     .style_when(selected, |s| s.bg(|| theme().accent))
                                     .child(
                                         button()
+                                            .disabled(busy)
                                             .flex_row()
                                             .flex_1()
                                             .min_w(px(0.))
@@ -180,7 +196,8 @@ fn list() -> impl IntoElement {
                                                 }
                                             },
                                         )
-                                        .disabled(|| draft().with(|d| d.busy)),
+                                        .test_id(&format!("transfer-pcid-remove-{i}"))
+                                        .disabled(busy),
                                     )
                                     .into_element()
                             })),

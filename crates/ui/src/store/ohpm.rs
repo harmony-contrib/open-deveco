@@ -137,15 +137,35 @@ pub fn ohpm_ensure_initial_search() {
     }
 }
 
+fn current_search(s: &IdeState) -> bool {
+    !s.ohpm_busy
+        && s.ohpm_search_query.trim() == s.ohpm_result_query
+        && registry(s) == s.ohpm_result_source
+}
+
+fn adjacent_page(next: bool) -> Option<u32> {
+    state().with(|s| {
+        if !current_search(s) {
+            return None;
+        }
+        if next && (s.ohpm_page as usize) < s.ohpm_pages {
+            s.ohpm_page.checked_add(1)
+        } else if !next && s.ohpm_page > 1 {
+            Some(s.ohpm_page - 1)
+        } else {
+            None
+        }
+    })
+}
+
+pub(crate) fn ohpm_can_prev_page() -> bool {
+    adjacent_page(false).is_some()
+}
+
 pub fn ohpm_prev_page() {
-    let (busy, page) = state().with(|s| (s.ohpm_busy, s.ohpm_page));
-    if busy || page <= 1 {
-        return;
+    if let Some(page) = adjacent_page(false) {
+        request_search(page);
     }
-    state().update(|s| {
-        s.ohpm_page = page.saturating_sub(2);
-    });
-    ohpm_search(true);
 }
 
 pub fn ohpm_install_or_update_scoped(scope: OhpmDepScope, pkg_name: String, version_input: String) {
@@ -222,7 +242,7 @@ pub fn ohpm_page_summary() -> SharedString {
 }
 
 pub fn ohpm_can_next_page() -> bool {
-    state().with(|s| !s.ohpm_busy && (s.ohpm_page as usize) < s.ohpm_pages)
+    adjacent_page(true).is_some()
 }
 
 pub fn ohpm_busy() -> bool {
@@ -234,30 +254,27 @@ pub fn ohpm_notice() -> Option<SharedString> {
 }
 
 pub fn ohpm_search(next_page: bool) {
-    let services = app_services();
-    let (busy, query, use_custom, custom_host, current_page) = state().with(|s| {
-        (
-            s.ohpm_busy,
-            s.ohpm_search_query.clone(),
-            s.ohpm_use_custom_host,
-            s.ohpm_custom_host.clone(),
-            s.ohpm_page,
-        )
-    });
-    if busy {
+    if !next_page {
+        request_search(1);
+    } else if let Some(page) = adjacent_page(true) {
+        request_search(page);
+    }
+}
+
+// Keep the currently displayed page and registry intact until the new
+// response arrives. Both directions replace one complete page of results.
+fn request_search(page: u32) {
+    if ohpm_busy() {
         return;
     }
-    let page = if next_page {
-        current_page.saturating_add(1)
-    } else {
-        1
-    };
-    let host = if use_custom && !custom_host.trim().is_empty() {
-        Some(custom_host)
-    } else {
-        None
-    };
-
+    let services = app_services();
+    let (root, query, host) = state().with(|s| {
+        (
+            s.project.root.clone(),
+            s.ohpm_search_query.trim().to_owned(),
+            registry(s),
+        )
+    });
     let (tx, rx) = mpsc::channel();
     state().update(|s| {
         *s.inboxes.search.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
@@ -272,8 +289,9 @@ pub fn ohpm_search(next_page: bool) {
             .search_ohpm_registry(host.as_deref(), &query, page)
             .map_err(|e| e.to_string());
         let _ = tx.send(OhpmSearchOutcome {
+            root,
+            query,
             source: host,
-            append: next_page,
             result,
         });
     });
@@ -379,6 +397,9 @@ fn run_package(
     pin: Option<(open_deveco_core::OhpmVersionConflict, String)>,
 ) {
     if ohpm_busy() || build_busy() {
+        state().update(|s| {
+            s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_task_busy").into());
+        });
         return;
     }
     let (dir, manifest, label) = if let Some((conflict, _)) = &pin {
@@ -450,25 +471,36 @@ fn run_package(
             }
         }
     }
+    let root = current_project_root();
+    let job = execution::Job::new(Activity::Packages);
+    let cancel = job.token();
     let (tx, rx) = mpsc::channel();
     state().update(|s| {
         *s.inboxes.packages.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
         s.ohpm_confirmation = None;
         s.ohpm_busy = true;
-        s.job = Some(execution::Job::new(Activity::Packages));
+        s.job = Some(job);
         let msg = format!("{}{}", nsh_core::t!("status.ohpm_installing"), pkg_name);
         s.ohpm_notice = Some(msg.clone().into());
         s.status_message = StatusText::Custom(msg.into());
     });
     let services = app_services();
     std::thread::spawn(move || {
-        let report = pin
-            .map_or(Ok(()), |(conflict, version)| {
-                services.project.pin_ohpm_version(&dir, &conflict, &version)
-            })
-            .and_then(|()| services.build.run_ohpm_rs(&dir, &op, host.as_deref()))
-            .map_err(|e| e.to_string());
+        let report = (|| {
+            cancel.check()?;
+            if let Some((conflict, version)) = pin {
+                services
+                    .project
+                    .pin_ohpm_version(&dir, &conflict, &version)?;
+                cancel.check()?;
+            }
+            let result = services.build.run_ohpm_rs(&dir, &op, host.as_deref());
+            cancel.check()?;
+            result
+        })()
+        .map_err(|e| e.to_string());
         let _ = tx.send(OhpmOpOutcome {
+            root,
             pkg_name,
             manifest,
             report,
@@ -504,10 +536,120 @@ pub fn ohpm_open_detail_url(pkg_name: String, pkg_id: Option<String>) {
 }
 
 #[cfg(test)]
+pub(crate) fn seed_ohpm_window(busy: bool) {
+    state().update(|s| {
+        let dir = s.project.root.join("entry");
+        let dependency = ("demo".to_owned(), "1.0.0".to_owned());
+        // Duplicate scope must require review in the manifest, not a write.
+        s.ohpm_modules = vec![OhpmModuleDeps {
+            module_name: "entry".into(),
+            oh_package_path: dir.join("oh-package.json5"),
+            package_dir: dir,
+            dependencies: vec![dependency.clone()],
+            dev_dependencies: vec![dependency],
+            ..Default::default()
+        }];
+        s.ohpm_auto_loaded_root = Some(s.project.root.clone());
+        s.ohpm_busy = busy;
+        s.ohpm_search_query = "demo".into();
+        s.ohpm_result_query = "demo".into();
+        s.ohpm_page = 2;
+        s.ohpm_pages = 3;
+        s.ohpm_total = 25;
+        s.ohpm_results = vec![tests::package("demo")];
+    });
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::controls::primary_button;
     use nsh_testing::Headless;
+
+    pub(super) fn package(name: &str) -> OhpmRegistryPackage {
+        OhpmRegistryPackage {
+            id: None,
+            name: name.into(),
+            description: String::new(),
+            org: None,
+            author_name: String::new(),
+            latest_version: "1.0.0".into(),
+            license: "MIT".into(),
+            keywords: vec![],
+            likes: 0,
+            popularity: 0,
+        }
+    }
+
+    fn finish_page(result: Result<OhpmSearchResult, String>) {
+        let (tx, rx) = mpsc::channel();
+        state().update(|s| {
+            s.ohpm_busy = true;
+            *s.inboxes.search.lock().unwrap() = Some(rx);
+        });
+        tx.send(OhpmSearchOutcome {
+            root: current_project_root(),
+            query: "demo".into(),
+            source: None,
+            result,
+        })
+        .unwrap();
+        poll_runtime_streams();
+    }
+
+    #[component]
+    fn Pages() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        state().update(|s| {
+            s.ohpm_search_query = "demo".into();
+            s.ohpm_result_query = "demo".into();
+            s.ohpm_page = 2;
+            s.ohpm_pages = 3;
+            s.ohpm_total = 25;
+            s.ohpm_results = vec![package("second")];
+        });
+        view()
+            .flex_col()
+            .child(text(ohpm_page_summary))
+            .child(text(|| ohpm_results()[0].name.clone()))
+            .child(primary_button("Fail", || {
+                assert_eq!(adjacent_page(false), Some(1));
+                assert_eq!(adjacent_page(true), Some(3));
+                finish_page(Err("unavailable".into()));
+            }))
+            .child(primary_button("Back", || {
+                let page = adjacent_page(false).unwrap();
+                finish_page(Ok(OhpmSearchResult {
+                    page,
+                    total: 25,
+                    pages: 3,
+                    rows: vec![package("first")],
+                }));
+                assert!(!ohpm_can_prev_page());
+                assert_eq!(adjacent_page(true), Some(2));
+                set_ohpm_search_query("unsubmitted".into());
+                assert!(!ohpm_can_next_page());
+                assert!(!ohpm_can_prev_page());
+            }))
+    }
+
+    #[test]
+    fn previous_failure_keeps_the_page_and_retry_replaces_rows() -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            Pages,
+        >()))
+        .unwrap();
+        app.wait_for("25 · 2/3")?;
+        app.press("Fail")?;
+        app.wait_for("25 · 2/3")?;
+        app.wait_for("second")?;
+        app.press("Back")?;
+        app.wait_for("25 · 1/3")?;
+        app.wait_for("first")?;
+        assert!(!app.screen().matches("second")?);
+        Ok(())
+    }
 
     #[component]
     fn RegistryPrompt() -> impl IntoElement {

@@ -94,6 +94,7 @@ fn attach(cfg: DebugSessionConfig, target: Option<(String, DeviceProcessInfo)>) 
 
     let missing = nsh_core::t!("failures.snapshot");
     let job = execution::Job::new(Activity::Debug);
+    let owner = job.token();
     let cancel = job.token();
     state().update(|s| {
         s.job = Some(job);
@@ -123,15 +124,19 @@ fn attach(cfg: DebugSessionConfig, target: Option<(String, DeviceProcessInfo)>) 
             start(&services, cfg, &missing).map_err(|e| e.to_string())
         },
         move |result| {
-            let cancelled = cancelling()
+            if !owner.owns_job() {
+                if let Ok(snap) = result {
+                    release(snap.session_id);
+                }
+                return;
+            }
+            let cancelled = owner.requested()
                 || root != current_project_root()
                 || current_screen() != AppScreen::Workspace;
-            if activity() == Some(Activity::Debug) {
-                state().update(|s| s.job = None)
-            }
+            state().update(|s| s.job = None);
             if cancelled {
                 if let Ok(snap) = result {
-                    release(snap.session_id)
+                    release(snap.session_id);
                 }
                 set_status_custom(nsh_core::t!("status.task_stopped"));
                 return;
@@ -520,7 +525,7 @@ pub(super) fn deploy(debug: bool) {
                         cancel.check().map_err(|e| e.to_string())?;
                         let session =
                             start(&services, settings, &missing).map_err(|e| e.to_string());
-                        if session.is_ok() {
+                        if session.is_ok() && !cancel.requested() {
                             started_hilog = services.device.start_hilog(&device_id, None).is_ok();
                         }
                         debug_session = Some(session);
@@ -552,13 +557,19 @@ pub(super) fn deploy(debug: bool) {
                 profile: config.name,
             }
         };
-        let _ = tx.send(BuildJobOutcome {
+        if let Err(orphan) = tx.send(BuildJobOutcome {
             kind,
             report,
             deploy_note,
             started_hilog,
             debug_session,
-        });
+        }) && let Some(Ok(snapshot)) = orphan.0.debug_session
+            && let Err(error) = services.dap.stop_session(&DebugSessionHandle {
+                session_id: snapshot.session_id,
+            })
+        {
+            log::warn!("Stopping a detached debug session: {error}");
+        }
     });
 }
 

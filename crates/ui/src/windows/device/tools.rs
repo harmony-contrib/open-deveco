@@ -162,22 +162,28 @@ impl<Page: Clone + Default + 'static> Tool<Page> {
     fn save_as(name: String, finish: impl FnOnce(PathBuf) + 'static) {
         let epoch = Self::state().with_untracked(|s| s.epoch);
         let target = id();
-        spawn(async move {
-            match pick_save_path(
-                SaveDialog::new()
-                    .file_name(name)
-                    .title(nsh_core::t!("device_tools.save")),
-            )
-            .await
-            {
-                Ok(Some(file))
-                    if id() == target && Self::state().with_untracked(|s| s.epoch) == epoch =>
+        crate::plugins::app_owner().run(|| {
+            spawn(async move {
+                match pick_save_path(
+                    SaveDialog::new()
+                        .file_name(name)
+                        .title(nsh_core::t!("device_tools.save")),
+                )
+                .await
                 {
-                    finish(file)
+                    Ok(Some(file))
+                        if id() == target && Self::state().with_untracked(|s| s.epoch) == epoch =>
+                    {
+                        finish(file)
+                    }
+                    Err(e)
+                        if id() == target && Self::state().with_untracked(|s| s.epoch) == epoch =>
+                    {
+                        Self::message(e)
+                    }
+                    _ => {}
                 }
-                Err(e) => Self::message(e),
-                _ => {}
-            }
+            });
         });
     }
 
@@ -242,15 +248,15 @@ impl<Page: Clone + Default + 'static> Tool<Page> {
         crate::modals::dismiss_on_escape(Self::dismiss);
         let pending = Self::state().with_untracked(|s| s.pending.clone());
         let folder = matches!(pending, Some(Confirm::NewFolder(_)));
+        let count = match &pending {
+            Some(Confirm::Delete(paths)) if paths.len() > 1 => Some(paths.len()),
+            _ => None,
+        };
         let (key, target) = match pending {
-            Some(Confirm::Delete(paths)) => {
-                let summary = if paths.len() == 1 {
-                    paths[0].clone()
-                } else {
-                    format!("{} items", paths.len())
-                };
-                ("device_tools.delete", summary)
-            }
+            Some(Confirm::Delete(paths)) => (
+                "device_tools.delete",
+                paths.into_iter().next().unwrap_or_default(),
+            ),
             Some(Confirm::NewFolder(p)) => ("device_tools.mkdir", p),
             Some(Confirm::App(a, b)) => (a.key(), b),
             Some(Confirm::Wireless(port)) => ("device_tools.enable_warning", port.to_string()),
@@ -265,7 +271,16 @@ impl<Page: Clone + Default + 'static> Tool<Page> {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(15.)),
                 )
-                .child(text(format!("{}  {target}", id())).text_size(px(13.)))
+                .child(
+                    text(move || {
+                        let summary = count.map(|n| {
+                            nsh_core::t!("device_tools.item_count")
+                                .replace("{count}", &n.to_string())
+                        });
+                        format!("{}  {}", id(), summary.as_deref().unwrap_or(&target))
+                    })
+                    .text_size(px(13.)),
+                )
                 .child(when(
                     move || folder,
                     move || {
@@ -533,8 +548,9 @@ pub(super) fn content() -> impl IntoElement {
                             .w(px(224.))
                             .test_id("apps.search")
                             .placeholder(tr_string("device_tools.search"))
+                            .value(|| Main::state().with(|s| s.page.search.clone()))
                             .on_change(|v: &str| {
-                                Main::state().update(|s| s.page.search = v.to_lowercase())
+                                Main::state().update(|s| s.page.search = v.to_owned())
                             }),
                     )
                     .child(
@@ -550,6 +566,9 @@ pub(super) fn content() -> impl IntoElement {
 }
 fn connect() {
     let addr = Main::state().with_untracked(|s| s.page.address.trim().to_string());
+    if addr.is_empty() {
+        return;
+    }
     Main::run(
         move |d, _| d.connect_remote_device(&addr).map(|_| addr),
         |addr| {
@@ -624,10 +643,11 @@ fn apps() {
 fn app_list() -> impl IntoElement {
     let visible = computed(|| {
         Main::state().with(|s| {
+            let query = s.page.search.trim().to_lowercase();
             s.page
                 .apps
                 .iter()
-                .filter(|a| a.to_lowercase().contains(&s.page.search))
+                .filter(|a| a.to_lowercase().contains(&query))
                 .cloned()
                 .collect::<Vec<_>>()
         })

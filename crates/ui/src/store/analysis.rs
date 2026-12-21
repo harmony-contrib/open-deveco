@@ -93,28 +93,30 @@ pub(crate) fn is_package(path: &Path) -> bool {
 
 pub(crate) fn choose_package() {
     let root = current_project_root();
-    spawn(async move {
-        let dialog = OpenDialog::files()
-            .title(nsh_core::t!("analysis.package"))
-            .filter(FileFilter::new(
-                "HAP / HSP / HAR / APP",
-                ["hap", "hsp", "har", "app"],
-            ));
-        let result = pick_paths(dialog).await;
-        if root != current_project_root() {
-            return;
-        }
-        match result {
-            Ok(Some(paths)) => {
-                if let Some(path) = paths.into_iter().next() {
-                    open_package(path)
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let dialog = OpenDialog::files()
+                .title(nsh_core::t!("analysis.package"))
+                .filter(FileFilter::new(
+                    "HAP / HSP / HAR / APP",
+                    ["hap", "hsp", "har", "app"],
+                ));
+            let result = pick_paths(dialog).await;
+            if root != current_project_root() {
+                return;
+            }
+            match result {
+                Ok(Some(paths)) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        open_package(path)
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    state().update(|s| s.status_message = StatusText::Custom(e.to_string().into()))
                 }
             }
-            Ok(None) => {}
-            Err(e) => {
-                state().update(|s| s.status_message = StatusText::Custom(e.to_string().into()))
-            }
-        }
+        });
     });
 }
 

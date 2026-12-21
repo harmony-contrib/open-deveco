@@ -378,41 +378,43 @@ fn export_rows(rows: Arc<Vec<Diagnostic>>, format: Option<open_deveco_core::Lint
     let root = super::current_project_root();
     let services = app_services();
     let project = services.project;
-    spawn(async move {
-        let dialog = SaveDialog::new()
-            .file_name(name)
-            .directory(root.clone())
-            .title(nsh_core::t!("inspection.export"));
-        match pick_save_path(dialog).await {
-            Ok(Some(file)) => crate::plugins::background_task(
-                move |_| {
-                    let text = match format {
-                        Some(format) => services
-                            .lsp
-                            .export_lint(&root, &rows, format)
-                            .map_err(|e| e.to_string())?,
-                        None => serialize(&root, &rows)?,
-                    };
-                    project
-                        .write_project_file(&file, &text)
-                        .map_err(|e| e.to_string())?;
-                    Ok(file)
-                },
-                |result| match result {
-                    Ok(path) => set_status_custom(format!(
-                        "{} · {}",
-                        nsh_core::t!("inspection.exported"),
-                        path.display()
-                    )),
-                    Err(e) => set_status_custom(format!(
-                        "{} · {e}",
-                        nsh_core::t!("status.save_file_failed")
-                    )),
-                },
-            ),
-            Ok(None) => {}
-            Err(e) => set_status_custom(e),
-        }
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let dialog = SaveDialog::new()
+                .file_name(name)
+                .directory(root.clone())
+                .title(nsh_core::t!("inspection.export"));
+            match pick_save_path(dialog).await {
+                Ok(Some(file)) => crate::plugins::background_task(
+                    move |_| {
+                        let text = match format {
+                            Some(format) => services
+                                .lsp
+                                .export_lint(&root, &rows, format)
+                                .map_err(|e| e.to_string())?,
+                            None => serialize(&root, &rows)?,
+                        };
+                        project
+                            .write_project_file(&file, &text)
+                            .map_err(|e| e.to_string())?;
+                        Ok(file)
+                    },
+                    |result| match result {
+                        Ok(path) => set_status_custom(format!(
+                            "{} · {}",
+                            nsh_core::t!("inspection.exported"),
+                            path.display()
+                        )),
+                        Err(e) => set_status_custom(format!(
+                            "{} · {e}",
+                            nsh_core::t!("status.save_file_failed")
+                        )),
+                    },
+                ),
+                Ok(None) => {}
+                Err(e) => set_status_custom(e),
+            }
+        });
     });
 }
 

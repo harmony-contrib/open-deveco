@@ -7,7 +7,7 @@
 //! - 右侧：手动添加依赖表单、已安装依赖实时过滤与按 `OhpmDepScope` 分组管理。
 
 mod graph;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::LineHeight;
@@ -40,6 +40,113 @@ struct OhpmWindowLocalState {
 
 fn local_state() -> Signal<OhpmWindowLocalState> {
     crate::projects::local::<OhpmWindowLocalState>()
+}
+
+pub(crate) fn reset_workspace() {
+    local_state().set(Default::default());
+    pending_removal().set(None);
+    graph::reset_workspace();
+}
+
+#[derive(Clone)]
+struct Removal {
+    anchor: ElementRef,
+    root: PathBuf,
+    manifest: PathBuf,
+    module: String,
+    scope: OhpmDepScope,
+    name: String,
+    version: String,
+}
+
+fn pending_removal() -> Signal<Option<Removal>> {
+    crate::projects::local::<Option<Removal>>()
+}
+
+fn cancel_removal() {
+    let pending = pending_removal().get_untracked();
+    pending_removal().set(None);
+    if let Some(p) = pending {
+        crate::projects::after_render(move || p.anchor.focus());
+    }
+}
+
+fn confirm_removal() {
+    let Some(pending) = pending_removal().get_untracked() else {
+        return;
+    };
+    pending_removal().set(None);
+    if !package_actions_disabled()
+        && pending.root == store::current_project_root()
+        && store::ohpm_active_module().is_some_and(|module| {
+            module.oh_package_path == pending.manifest
+                && module_deps_for_scope(&module, pending.scope)
+                    .iter()
+                    .any(|(name, version)| name == &pending.name && version == &pending.version)
+        })
+    {
+        store::ohpm_remove_dependency_scoped(pending.scope, pending.name);
+    }
+}
+
+fn removal_button(name: String, scope: OhpmDepScope, source: &str) -> impl IntoElement {
+    let anchor = element_ref();
+    let id = format!("ohpm.remove.{source}.{}.{name}", scope.short_label());
+    secondary_icon_button(Lucide::Trash, tr("panels.ohpm_remove"), move || {
+        if !package_actions_disabled()
+            && let Some(module) = store::ohpm_active_module()
+            && let Some(version) = installed_version_in_scope(&name, scope)
+        {
+            pending_removal().set(Some(Removal {
+                anchor,
+                root: store::current_project_root(),
+                manifest: module.oh_package_path,
+                module: module.module_name,
+                scope,
+                name: name.clone(),
+                version,
+            }));
+        }
+    })
+    .element_ref(&anchor)
+    .test_id(&id)
+    .disabled(package_actions_disabled)
+}
+
+fn confirmation(pending: Removal) -> impl IntoElement {
+    let owner = crate::plugins::app_owner();
+    let prompt = nsh_core::t!(
+        "panels.ohpm_remove_confirm",
+        package = pending.name,
+        module = pending.module,
+        scope = tr(scope_i18n_key(pending.scope))()
+    );
+    crate::controls::modal_backdrop(
+        tr("modals.delete_title"),
+        crate::controls::modal_shell(420.)
+            .child(text(tr("modals.delete_title")).font_weight(FontWeight::SEMIBOLD))
+            .child(text(prompt).w_full().text_size(px(13.)))
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        crate::controls::secondary_button(tr("modals.cancel"), move || {
+                            owner.run(cancel_removal)
+                        })
+                        .test_id("ohpm.cancel-remove"),
+                    )
+                    .child(
+                        primary_button(tr("panels.ohpm_remove"), move || {
+                            owner.run(confirm_removal)
+                        })
+                        .test_id("ohpm.confirm-remove")
+                        .disabled(|| store::build_busy() || store::ohpm_busy()),
+                    ),
+            ),
+    )
 }
 
 fn selected_scope() -> OhpmDepScope {
@@ -98,18 +205,18 @@ fn installed_version_other_scope(
 }
 
 fn is_version_updatable(installed: &str, latest: &str) -> bool {
-    let inst_trim = installed.trim();
-    if inst_trim.is_empty()
-        || inst_trim == "latest"
-        || inst_trim.starts_with("file:")
-        || inst_trim.starts_with("http:")
-        || inst_trim.starts_with("https:")
-    {
-        return false;
+    // Only a single full version has a meaningful lower bound here.
+    // Composite ranges, aliases, local paths and dist-tags have no unambiguous upgrade.
+    fn parse(raw: &str) -> Option<semver::Version> {
+        let raw = raw.trim();
+        semver::Version::parse(raw.strip_prefix('v').unwrap_or(raw)).ok()
     }
-    let clean_inst = inst_trim.trim_start_matches(['^', '~', '=', '>', '<', 'v', ' ']);
-    let clean_latest = latest.trim().trim_start_matches(['^', '~', '=', 'v', ' ']);
-    !clean_latest.is_empty() && clean_inst != clean_latest
+    let installed = installed.trim();
+    let installed = installed.strip_prefix(['^', '~', '=']).unwrap_or(installed);
+    match (parse(installed), parse(latest)) {
+        (Some(installed), Some(latest)) => latest.cmp_precedence(&installed).is_gt(),
+        _ => false,
+    }
 }
 
 fn format_metric(value: i64) -> String {
@@ -134,19 +241,6 @@ fn display_manifest_path(path: &Path) -> String {
     }
 }
 
-fn parse_page_from_summary(summary: &str) -> u32 {
-    summary
-        .split('·')
-        .nth(1)
-        .and_then(|part| part.trim().split('/').next())
-        .and_then(|p| p.trim().parse::<u32>().ok())
-        .unwrap_or(1)
-}
-
-fn can_prev_page() -> bool {
-    !store::ohpm_busy() && parse_page_from_summary(store::ohpm_page_summary().as_str()) > 1
-}
-
 fn open_active_manifest() {
     if let Some(module) = store::ohpm_active_module() {
         store::open_tab_by_path(&module.oh_package_path);
@@ -154,7 +248,11 @@ fn open_active_manifest() {
 }
 
 fn package_actions_disabled() -> bool {
-    store::ohpm_busy() || store::build_busy() || store::ohpm_active_module().is_none()
+    store::ohpm_busy()
+        || store::build_busy()
+        || store::ohpm_active_module().is_none()
+        || pending_removal().with(Option::is_some)
+        || store::pending_registry().is_some()
 }
 
 fn submit_manual_add() {
@@ -215,16 +313,22 @@ pub fn ohpm_window() -> impl IntoElement {
 
 fn ohpm_window_content() -> impl IntoElement {
     super::track_tool_focus("tabs.ohpm");
-    super::dismiss_inline_on_escape(|| {
-        if store::pending_registry().is_some() {
-            store::confirm_registry(false);
+    let pending = pending_removal();
+    cleanup(move || pending.set(None));
+    effect(move || {
+        if pending.with(Option::is_some) {
+            crate::modals::dismiss_on_escape(cancel_removal);
         } else {
-            store::set_ohpm_window_open(false);
+            super::dismiss_inline_on_escape(|| {
+                if store::pending_registry().is_some() {
+                    store::confirm_registry(false);
+                } else {
+                    store::set_ohpm_window_open(false);
+                }
+            });
         }
     });
-    if store::ohpm_results().is_empty() {
-        store::ohpm_ensure_initial_search();
-    }
+    untracked(store::ohpm_ensure_initial_search);
 
     view()
         .flex_1()
@@ -287,6 +391,7 @@ fn ohpm_window_content() -> impl IntoElement {
             660.,
             when(graph::visible, graph::body).otherwise(package_columns),
         ))
+        .child(dynamic(move || pending.get().map(confirmation)))
 }
 
 fn package_columns() -> impl IntoElement {
@@ -620,14 +725,18 @@ fn ohpm_online_column() -> impl IntoElement {
         .items_center()
         .gap_1();
     for pkg in QUICK_SEARCH_PACKAGES {
-        quick_tags = quick_tags.child(scope_chip(
-            pkg,
-            move || store::ohpm_search_query().trim() == pkg,
-            move || {
-                store::set_ohpm_search_query(pkg.to_owned());
-                store::ohpm_search(false);
-            },
-        ));
+        quick_tags = quick_tags.child(
+            scope_chip(
+                pkg,
+                move || store::ohpm_search_query().trim() == pkg,
+                move || {
+                    store::set_ohpm_search_query(pkg.to_owned());
+                    store::ohpm_search(false);
+                },
+            )
+            .test_id(&format!("ohpm.quick.{pkg}"))
+            .disabled(store::ohpm_busy),
+        );
     }
 
     view()
@@ -673,6 +782,8 @@ fn ohpm_online_column() -> impl IntoElement {
                                     inline_input()
                                         .flex_1()
                                         .h(px(24.0))
+                                        .test_id("ohpm.query")
+                                        .disabled(store::ohpm_busy)
                                         .value(store::ohpm_search_query)
                                         .on_change(move |val: &str| {
                                             store::set_ohpm_search_query(val.to_owned())
@@ -689,6 +800,9 @@ fn ohpm_online_column() -> impl IntoElement {
                                     || {
                                         button()
                                             .accessibility_label(tr("panels.ohpm_clear_search"))
+                                            .test_id("ohpm.clear-query")
+                                            .disabled(store::ohpm_busy)
+                                            .disabled_style(|s| s.opacity(0.45))
                                             .on_press(|| {
                                                 store::set_ohpm_search_query(String::new());
                                                 store::ohpm_search(false);
@@ -707,9 +821,13 @@ fn ohpm_online_column() -> impl IntoElement {
                                     },
                                 )),
                         )
-                        .child(primary_button(tr("panels.ohpm_search_btn"), move || {
-                            store::ohpm_search(false);
-                        })),
+                        .child(
+                            primary_button(tr("panels.ohpm_search_btn"), move || {
+                                store::ohpm_search(false);
+                            })
+                            .test_id("ohpm.search")
+                            .disabled(store::ohpm_busy),
+                        ),
                 )
                 .child(quick_tags)
                 .child(custom_host_section()),
@@ -773,6 +891,8 @@ fn custom_host_section() -> impl IntoElement {
         .child(
             button()
                 .selected(store::ohpm_use_custom_host)
+                .disabled(store::ohpm_busy)
+                .disabled_style(|s| s.opacity(0.45))
                 .on_press(store::toggle_ohpm_custom_host)
                 .w_full()
                 .h(px(26.0))
@@ -840,6 +960,7 @@ fn custom_host_section() -> impl IntoElement {
                 .w_full()
                 .h(px(28.0))
                 .value(store::ohpm_custom_host)
+                .disabled(store::ohpm_busy)
                 .on_change(move |val: &str| store::set_ohpm_custom_host(val.to_owned()))
                 .on_submit(move |val: &str| {
                     store::set_ohpm_custom_host(val.to_owned());
@@ -1201,33 +1322,16 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                         }
                     },
                 ))
-                .child(when(
-                    move || {
-                        installed_version_in_scope(&check_is_installed, selected_scope()).is_some()
-                    },
-                    {
-                        let n = name_for_remove.clone();
-                        move || {
-                            let n2 = n.clone();
-                            secondary_icon_button(
-                                Lucide::Trash,
-                                tr("panels.ohpm_remove"),
-                                move || {
-                                    store::ohpm_remove_dependency_scoped(
-                                        selected_scope(),
-                                        n2.clone(),
-                                    );
-                                },
-                            )
-                            .disabled(package_actions_disabled)
-                        }
-                    },
-                )),
+                .child(dynamic(move || {
+                    let scope = selected_scope();
+                    installed_version_in_scope(&check_is_installed, scope)
+                        .map(|_| removal_button(name_for_remove.clone(), scope, "online"))
+                })),
         )
 }
 
 fn ohpm_pagination_bar() -> impl IntoElement {
-    let prev_disabled = || !can_prev_page();
+    let prev_disabled = || !store::ohpm_can_prev_page();
     let next_disabled = || !store::ohpm_can_next_page();
 
     view()
@@ -1241,6 +1345,7 @@ fn ohpm_pagination_bar() -> impl IntoElement {
         .child(
             button()
                 .accessibility_label(tr("panels.ohpm_prev_page"))
+                .test_id("ohpm.previous")
                 .disabled(prev_disabled)
                 .on_press(store::ohpm_prev_page)
                 .h(px(26.0))
@@ -1288,6 +1393,7 @@ fn ohpm_pagination_bar() -> impl IntoElement {
         .child(
             button()
                 .accessibility_label(tr("panels.ohpm_next_page"))
+                .test_id("ohpm.next")
                 .disabled(next_disabled)
                 .on_press(|| store::ohpm_search(true))
                 .h(px(26.0))
@@ -1451,6 +1557,8 @@ fn manual_add_form() -> impl IntoElement {
                     text_field()
                         .flex_1()
                         .h(px(28.0))
+                        .test_id("ohpm.manual-name")
+                        .disabled(store::ohpm_busy)
                         .value(move || local_state().with(|st| st.manual_pkg.clone()))
                         .on_change(move |val: &str| {
                             if local_state().with_untracked(|st| st.manual_pkg != val) {
@@ -1470,6 +1578,8 @@ fn manual_add_form() -> impl IntoElement {
                         .w(px(76.0))
                         .flex_shrink_0()
                         .h(px(28.0))
+                        .test_id("ohpm.manual-version")
+                        .disabled(store::ohpm_busy)
                         .value(move || local_state().with(|st| st.manual_ver.clone()))
                         .on_change(move |val: &str| {
                             if local_state().with_untracked(|st| st.manual_ver != val) {
@@ -1486,7 +1596,11 @@ fn manual_add_form() -> impl IntoElement {
                 )
                 .child(
                     primary_icon_button(Lucide::Plus, tr("panels.ohpm_add_btn"), submit_manual_add)
-                        .disabled(package_actions_disabled),
+                        .test_id("ohpm.manual-add")
+                        .disabled(|| {
+                            package_actions_disabled()
+                                || local_state().with(|s| s.manual_pkg.trim().is_empty())
+                        }),
                 ),
         )
 }
@@ -1515,6 +1629,9 @@ fn installed_filter_bar() -> impl IntoElement {
             || {
                 button()
                     .accessibility_label(tr("panels.ohpm_clear_search"))
+                    .test_id("ohpm.clear-installed")
+                    .disabled(store::ohpm_busy)
+                    .disabled_style(|s| s.opacity(0.45))
                     .on_press(|| {
                         local_state().update(|st| st.installed_filter.clear());
                     })
@@ -1655,12 +1772,7 @@ fn scope_deps_card(scope: OhpmDepScope) -> impl IntoElement {
                                     .child(version_badge(scope.short_label())),
                             ),
                     )
-                    .child(
-                        secondary_icon_button(Lucide::Trash, tr("panels.ohpm_remove"), move || {
-                            store::ohpm_remove_dependency_scoped(scope, name_for_remove.clone());
-                        })
-                        .disabled(package_actions_disabled),
-                    )
+                    .child(removal_button(name_for_remove, scope, "installed"))
             },
         ))
 }
@@ -1687,9 +1799,25 @@ mod tests {
         assert_eq!(format_metric(9999), "9999");
         assert_eq!(format_metric(12_500), "12.5k");
 
-        assert_eq!(parse_page_from_summary(""), 1);
-        assert_eq!(parse_page_from_summary("25 · 1/3"), 1);
-        assert_eq!(parse_page_from_summary("25 · 2/3"), 2);
+        for (installed, latest) in [
+            ("3.0.0", "2.9.9"),
+            ("^2.11.0", "2.2.0"),
+            ("~2.3.0", "2.2.4"),
+            ("1.2.0", "1.2.0-rc.1"),
+            ("v1.2.0+old", "1.2.0+new"),
+            ("1.x", "2.0.0"),
+            (">=1.0.0 <3.0.0", "2.0.0"),
+            ("workspace:*", "2.0.0"),
+            ("1.0.0", "latest"),
+            ("1.0.0 || 2.0.0", "3.0.0"),
+        ] {
+            assert!(
+                !is_version_updatable(installed, latest),
+                "{installed} -> {latest}"
+            );
+        }
+        assert!(is_version_updatable("~2.2.1", "2.10.0"));
+        assert!(is_version_updatable("1.0.0-beta.4", "1.0.0-beta.10"));
         let sample_pkg = OhpmRegistryPackage {
             id: Some("101".to_owned()),
             name: "@ohos/axios".to_owned(),
@@ -1718,6 +1846,92 @@ mod tests {
             module_deps_for_scope(&sample_mod, OhpmDepScope::DevDependencies).len(),
             1
         );
+    }
+
+    #[component]
+    fn PackageActions() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            store::seed_ohpm_window(true);
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(primary_button("Finish search", || {
+                store::seed_ohpm_window(false)
+            }))
+            .child(ohpm_window_content())
+    }
+
+    #[test]
+    fn busy_search_disables_mutation_and_both_remove_actions_require_confirmation()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PackageActions>());
+        config.viewport = Size::new(px(1160.), px(900.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        let installed = "id:ohpm.remove.installed.dependencies.demo";
+        let online = "id:ohpm.remove.online.dependencies.demo";
+        let add = "id:ohpm.manual-add";
+        let confirm = "id:ohpm.confirm-remove";
+        app.wait_for(installed)?;
+        app.wait_for(online)?;
+        for id in [
+            "id:ohpm.quick.dayjs",
+            "id:ohpm.clear-query",
+            "id:ohpm.search",
+            "id:ohpm.previous",
+            "id:ohpm.next",
+            add,
+            installed,
+            online,
+        ] {
+            assert!(!app.screen().enabled(id)?, "{id}");
+        }
+        app.press("Finish search")?;
+        for id in [
+            "id:ohpm.quick.dayjs",
+            "id:ohpm.clear-query",
+            "id:ohpm.search",
+            "id:ohpm.previous",
+            "id:ohpm.next",
+            installed,
+            online,
+        ] {
+            assert!(app.screen().enabled(id)?, "{id}");
+        }
+        assert!(!app.screen().enabled(add)?);
+        app.type_text("id:ohpm.manual-name", "   ")?;
+        assert!(!app.screen().enabled(add)?);
+        app.type_text("id:ohpm.manual-name", "demo")?;
+        assert!(app.screen().enabled(add)?);
+        for id in [installed, online] {
+            app.press(id)?;
+            app.wait_for(confirm)?;
+            app.wait_for("Remove demo from entry (dependencies)?")?;
+            app.press_key("escape")?;
+            assert!(!app.screen().matches(confirm)?);
+            assert!(app.screen().enabled(id)?);
+        }
+        app.press(installed)?;
+        app.wait_for(confirm)?;
+        app.press(confirm)?;
+        app.wait_for(
+            "This package occurs in multiple scopes. Remove the intended entry in the manifest.",
+        )?;
+        assert!(!app.screen().matches(confirm)?);
+        // This fixture controls inbox polling. Dispatching Previous must
+        // lock navigation but leave the successful page and its cards intact.
+        app.press("id:ohpm.previous")?;
+        assert!(!app.screen().enabled("id:ohpm.previous")?);
+        assert!(!app.screen().enabled("id:ohpm.next")?);
+        app.wait_for("25 · 2/3")?;
+        app.wait_for(online)?;
+        Ok(())
     }
 
     #[component]

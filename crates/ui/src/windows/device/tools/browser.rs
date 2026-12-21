@@ -1,14 +1,16 @@
 //! Lazy, per-device tree and preview. The address bar can jump into a
 //! sandbox even on systems that disallow listing one of its ancestors.
 use super::*;
-use crate::controls::{context_menu_action, hint_tooltip, lucide_icon, with_context_menu};
+use crate::controls::{
+    context_menu_action, hint_tooltip, lucide_icon, rows::Rows, with_context_menu,
+};
 use nsh_core::{
     PressEvent,
     element::{FileDragEvent, FileDropEvent, ImageSrc},
     file_dialog::OpenDialog,
 };
 use open_deveco_core::{DeviceFileEntry as Entry, DeviceFilePreview as Preview};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Default)]
 pub(super) struct Browser {
@@ -89,6 +91,15 @@ impl Browser {
         } else {
             self.selected.iter().cloned().collect()
         }
+    }
+    fn target_context(&mut self, entry: Entry) {
+        // Preserve the set for batch actions, but use the clicked row as
+        // the primary entry for Open, Copy Path and directory operations.
+        if !self.selection.contains_key(&entry.path) {
+            self.selection.clear();
+            self.selection.insert(entry.path.clone(), entry.clone());
+        }
+        self.selected = Some(entry);
     }
 }
 
@@ -271,19 +282,23 @@ fn upload_paths(paths: Vec<PathBuf>) {
 fn upload() {
     let epoch = Files::state().with_untracked(|s| s.epoch);
     let target = id();
-    spawn(async move {
-        let dialog = OpenDialog::files()
-            .multiple(true)
-            .title(nsh_core::t!("device_tools.upload"));
-        match pick_paths(dialog).await {
-            Ok(Some(paths))
-                if id() == target && Files::state().with_untracked(|s| s.epoch) == epoch =>
-            {
-                upload_paths(paths);
+    crate::plugins::app_owner().run(|| {
+        spawn(async move {
+            let dialog = OpenDialog::files()
+                .multiple(true)
+                .title(nsh_core::t!("device_tools.upload"));
+            match pick_paths(dialog).await {
+                Ok(Some(paths))
+                    if id() == target && Files::state().with_untracked(|s| s.epoch) == epoch =>
+                {
+                    upload_paths(paths);
+                }
+                Err(e) if id() == target && Files::state().with_untracked(|s| s.epoch) == epoch => {
+                    Files::message(e)
+                }
+                _ => {}
             }
-            Err(e) => Files::message(e),
-            _ => {}
-        }
+        });
     });
 }
 fn download() {
@@ -303,37 +318,41 @@ fn download() {
     }
     let epoch = Files::state().with_untracked(|s| s.epoch);
     let target = id();
-    spawn(async move {
-        let dialog = OpenDialog::folders().title(nsh_core::t!("device_tools.save"));
-        match pick_paths(dialog).await {
-            Ok(Some(paths))
-                if id() == target && Files::state().with_untracked(|s| s.epoch) == epoch =>
-            {
-                let Some(dest_root) = paths.into_iter().next() else {
-                    return;
-                };
-                let invalid = nsh_core::t!("device_tools.invalid");
-                Files::run(
-                    move |d, id| {
-                        for entry in entries {
-                            if !valid_name(&entry.name) {
-                                return Err(open_deveco_core::CoreError::InvalidInput(invalid));
+    crate::plugins::app_owner().run(|| {
+        spawn(async move {
+            let dialog = OpenDialog::folders().title(nsh_core::t!("device_tools.save"));
+            match pick_paths(dialog).await {
+                Ok(Some(paths))
+                    if id() == target && Files::state().with_untracked(|s| s.epoch) == epoch =>
+                {
+                    let Some(dest_root) = paths.into_iter().next() else {
+                        return;
+                    };
+                    let invalid = nsh_core::t!("device_tools.invalid");
+                    Files::run(
+                        move |d, id| {
+                            for entry in entries {
+                                if !valid_name(&entry.name) {
+                                    return Err(open_deveco_core::CoreError::InvalidInput(invalid));
+                                }
+                                let target_path = dest_root.join(&entry.name);
+                                if entry.is_dir {
+                                    d.pull_device_directory(id, &entry.path, &target_path)?;
+                                } else {
+                                    d.pull_device_file(id, &entry.path, &target_path)?;
+                                }
                             }
-                            let target_path = dest_root.join(&entry.name);
-                            if entry.is_dir {
-                                d.pull_device_directory(id, &entry.path, &target_path)?;
-                            } else {
-                                d.pull_device_file(id, &entry.path, &target_path)?;
-                            }
-                        }
-                        Ok(dest_root)
-                    },
-                    Files::saved,
-                );
+                            Ok(dest_root)
+                        },
+                        Files::saved,
+                    );
+                }
+                Err(e) if id() == target && Files::state().with_untracked(|s| s.epoch) == epoch => {
+                    Files::message(e)
+                }
+                _ => {}
             }
-            Err(e) => Files::message(e),
-            _ => {}
-        }
+        });
     });
 }
 
@@ -348,19 +367,67 @@ pub(super) fn mkdir(dir: String, name: String) {
         move |_| load(dir),
     );
 }
+#[derive(Default)]
+struct Deleted {
+    removed: BTreeSet<String>,
+    listings: BTreeMap<String, Vec<Entry>>,
+    errors: Vec<String>,
+}
+impl Deleted {
+    fn apply(self, tree: &mut Browser) -> Vec<String> {
+        // Even a failed re-list must not leave an already deleted file on
+        // screen. Preserve open sibling directories and failed selections.
+        for path in self.removed {
+            tree.collapse(&path);
+            if let Some(rows) = tree.expanded.get_mut(&parent(&path)) {
+                rows.retain(|e| e.path != path);
+            }
+            tree.selection.remove(&path);
+            if tree.selected.as_ref().is_some_and(|e| e.path == path) {
+                tree.selected = None;
+            }
+        }
+        if tree.selected.is_none() {
+            tree.selected = tree.selection.values().next_back().cloned();
+        }
+        tree.expanded.extend(self.listings);
+        self.errors
+    }
+}
+fn delete_batch(service: &dyn DeviceService, id: &str, mut paths: Vec<String>) -> Deleted {
+    let mut report = Deleted::default();
+    let mut parents = BTreeSet::new();
+    // Device directories can only be deleted once empty.
+    paths.sort_by_key(|p| std::cmp::Reverse(p.matches('/').count()));
+    for path in paths {
+        parents.insert(parent(&path));
+        if let Err(e) = service.delete_device_file(id, &path) {
+            report.errors.push(e.to_string());
+            break;
+        }
+        report.removed.insert(path);
+    }
+    for dir in parents.difference(&report.removed) {
+        match service.list_device_files(id, dir) {
+            Ok(rows) => {
+                report.listings.insert(dir.clone(), rows);
+            }
+            Err(e) => report.errors.push(e.to_string()),
+        }
+    }
+    report
+}
 pub(super) fn delete_many(paths: Vec<String>) {
     if paths.is_empty() {
         return;
     }
-    let refresh_dir = parent(&paths[0]);
     Files::run(
-        move |d, id| {
-            for path in paths {
-                d.delete_device_file(id, &path)?;
-            }
-            Ok(())
+        move |d, id| Ok(delete_batch(d, id, paths)),
+        |report| {
+            Files::state().update(|s| {
+                s.message = report.apply(&mut s.page).join(" · ");
+            });
         },
-        move |_| load(refresh_dir),
     );
 }
 fn remove() {
@@ -386,7 +453,7 @@ fn open() {
 }
 fn copy() {
     if let Some(entry) = selected() {
-        drop(set_clipboard_text(entry.path));
+        store::copy_text_to_clipboard(&entry.name, entry.path);
     }
 }
 fn new_dir() {
@@ -474,7 +541,12 @@ pub(super) fn toolbar() -> impl IntoElement {
         )
         .child(tools)
 }
-fn details(name: impl IntoElement, permissions: String, date: String, size: String) -> View {
+fn details(
+    name: impl IntoElement,
+    permissions: impl IntoReactive<SharedString>,
+    date: impl IntoReactive<SharedString>,
+    size: impl IntoReactive<SharedString>,
+) -> View {
     row()
         .w_full()
         .px_2()
@@ -490,16 +562,53 @@ fn details(name: impl IntoElement, permissions: String, date: String, size: Stri
         .child(text(date).text_size(px(12.)).w(px(123.)).truncate())
         .child(text(size).text_size(px(12.)).w(px(68.)).truncate())
 }
-fn file_row(item: Entry, depth: usize) -> impl IntoElement {
+fn file_row(item: Entry, depth: usize, rows: Rows, rank: ReadSignal<usize>) -> impl IntoElement {
     let dir = item.is_dir;
     let path = item.path.clone();
+    let path = stored(path);
     let selected = move || {
-        Files::state().with(|s| {
-            s.page.selection.contains_key(&path)
-                || s.page.selected.as_ref().is_some_and(|e| e.path == path)
+        path.with(|path| {
+            Files::state().with(|s| {
+                s.page.selection.contains_key(path)
+                    || s.page.selected.as_ref().is_some_and(|e| e.path == *path)
+            })
         })
     };
+    let anchor = element_ref();
+    let expanded = move || {
+        dir.then(|| path.with(|p| Files::state().with(|s| s.page.expanded.contains_key(p))))
+    };
+    let toggle = item.clone();
+    rows.bind(
+        move || rank.get(),
+        depth,
+        anchor,
+        expanded,
+        move || {
+            if !Files::unavailable() {
+                select_dir(toggle.clone());
+            }
+        },
+    );
     let entry = item.clone();
+    let focused = signal(false);
+    let activate = item.clone();
+    effect(move || {
+        if focused.get() && !Files::unavailable() {
+            let item = activate.clone();
+            nsh_core::element::on_key_with(
+                "enter",
+                nsh_core::element::KeyOptions {
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| {
+                    set(item.clone());
+                    open();
+                },
+            );
+        }
+    });
     let addr = item.path.clone();
     let dir_label = move || {
         if Files::state().with(|s| s.page.expanded.contains_key(&addr)) {
@@ -532,11 +641,26 @@ fn file_row(item: Entry, depth: usize) -> impl IntoElement {
                 .tooltip(hint_tooltip(SharedString::from(item.path.clone()))),
         );
     let button = view()
-        .role(AccessibilityRole::Button)
+        .role(AccessibilityRole::TreeItem)
+        .focusable(true)
+        .element_ref(&anchor)
+        .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
+        .accessibility_state(move || AccessibilityState {
+            selected: selected(),
+            expanded: expanded(),
+            ..Default::default()
+        })
         .test_id(&format!("files.item-{}", item.path))
         .label(SharedString::from(item.name.clone()))
-        .disabled(Files::unavailable)
+        // Retain the keyboard anchor while the asynchronous listing loads.
+        .style_when(Files::unavailable, |s| s.opacity(0.55))
+        .on_focus(move || focused.set(true))
+        .on_blur(move || focused.set(false))
         .on_press(move |event: &PressEvent| {
+            if Files::unavailable() {
+                return;
+            }
+            anchor.focus();
             if event.modifiers.ctrl || event.modifiers.cmd {
                 toggle_select(entry.clone());
                 return;
@@ -566,7 +690,9 @@ fn file_row(item: Entry, depth: usize) -> impl IntoElement {
             },
         ));
     with_context_menu(
-        button,
+        // ContextMenu attaches its own element ref to its trigger. Keep
+        // the keyboard anchor on the inner row.
+        view().w_full().child(button),
         [
             ("device_tools.open", open as fn()),
             ("device_tools.save", download),
@@ -579,9 +705,7 @@ fn file_row(item: Entry, depth: usize) -> impl IntoElement {
         .map(|(key, action)| {
             let entry = item.clone();
             context_menu_action(None, tr(key), None, Files::unavailable, move || {
-                if !Files::state().with_untracked(|s| s.page.selection.contains_key(&entry.path)) {
-                    set(entry.clone());
-                }
+                Files::state().update(|s| s.page.target_context(entry.clone()));
                 action();
             })
             .into_element()
@@ -638,6 +762,7 @@ fn preview() -> impl IntoElement {
 }
 pub(super) fn body() -> impl IntoElement {
     let rows = computed(|| Files::state().with(|s| s.page.rows()));
+    let navigation = Rows::new();
     // Scroll the header and rows as one table. Keep enough room for the
     // expansion control and file name at the minimum dock width.
     let table = view()
@@ -649,9 +774,9 @@ pub(super) fn body() -> impl IntoElement {
         .child(
             details(
                 text(tr("device_tools.name")).text_size(px(12.)),
-                nsh_core::t!("device_tools.permissions"),
-                nsh_core::t!("device_tools.date"),
-                nsh_core::t!("device_tools.size"),
+                tr("device_tools.permissions"),
+                tr("device_tools.date"),
+                tr("device_tools.size"),
             )
             .h(px(30.))
             .border_b_1()
@@ -668,6 +793,9 @@ pub(super) fn body() -> impl IntoElement {
                             text(|| {
                                 if id().is_empty() {
                                     tr("status.no_hdc_device")()
+                                } else if Files::state().with(|s| !s.page.filter.trim().is_empty())
+                                {
+                                    tr("device_tools.no_matches")()
                                 } else {
                                     tr("device_tools.empty_directory")()
                                 }
@@ -679,10 +807,10 @@ pub(super) fn body() -> impl IntoElement {
                     .child(each(
                         move || rows.get(),
                         |(e, _)| e.path.clone(),
-                        |entry, _| {
+                        move |entry, rank| {
                             dynamic(move || {
                                 let (item, depth) = entry.get();
-                                file_row(item, depth).into_element()
+                                file_row(item, depth, navigation, rank).into_element()
                             })
                         },
                     )),
@@ -749,6 +877,87 @@ pub(super) fn body() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn file(path: &str) -> Entry {
+        Entry {
+            name: path.rsplit('/').next().unwrap().into(),
+            path: path.into(),
+            is_dir: false,
+            size: 1,
+            modified: String::new(),
+            permissions: String::new(),
+        }
+    }
+
+    #[test]
+    fn context_target_tracks_the_clicked_row_without_dropping_batch_selection() {
+        let mut b = Browser::default();
+        let first = file("/data/one.txt");
+        let second = file("/other/two.txt");
+        b.target_context(first.clone());
+        b.selection.insert(second.path.clone(), second.clone());
+        b.target_context(second.clone());
+        assert_eq!(b.current(), "/other");
+        assert_eq!(b.selected, Some(second));
+        assert_eq!(b.selected_entries().len(), 2);
+        let third = file("/data/three.txt");
+        b.target_context(third.clone());
+        assert_eq!(b.selected_entries(), vec![third]);
+    }
+
+    #[derive(Default)]
+    struct Changes(std::sync::Mutex<Vec<String>>);
+    impl DeviceService for Changes {
+        fn name(&self) -> &'static str {
+            "device-tree"
+        }
+        fn list_devices(&self) -> CoreResult<Vec<open_deveco_core::DeviceInfo>> {
+            unreachable!()
+        }
+        fn install_package(&self, _: &str, _: &std::path::Path) -> CoreResult<()> {
+            unreachable!()
+        }
+        fn delete_device_file(&self, _: &str, path: &str) -> CoreResult<()> {
+            if path == "/data/fail" {
+                return Err(open_deveco_core::CoreError::InvalidInput("denied".into()));
+            }
+            Ok(())
+        }
+        fn list_device_files(&self, _: &str, path: &str) -> CoreResult<Vec<Entry>> {
+            self.0.lock().unwrap().push(path.to_string());
+            if path == "/other" {
+                return Err(open_deveco_core::CoreError::InvalidInput(
+                    "cannot refresh".into(),
+                ));
+            }
+            Ok(vec![file("/data/fail")])
+        }
+    }
+    #[test]
+    fn mixed_delete_refreshes_every_parent_even_after_a_partial_failure() {
+        let service = Changes::default();
+        let mut tree = Browser::default();
+        tree.expanded.insert(
+            "/data".into(),
+            vec![file("/data/one"), file("/data/two"), file("/data/fail")],
+        );
+        tree.expanded
+            .insert("/other".into(), vec![file("/other/three")]);
+        tree.target_context(file("/other/three"));
+        let report = delete_batch(
+            &service,
+            "fixture",
+            ["/data/one", "/data/two", "/other/three", "/data/fail"]
+                .map(String::from)
+                .to_vec(),
+        );
+        let errors = report.apply(&mut tree);
+        assert_eq!(service.0.lock().unwrap().as_slice(), ["/data", "/other"]);
+        assert_eq!(tree.expanded["/data"], [file("/data/fail")]);
+        assert!(tree.expanded["/other"].is_empty());
+        assert!(tree.selected_entries().is_empty());
+        assert_eq!(errors.len(), 2);
+    }
 
     #[test]
     fn decodes_file_uris_and_validates_multiple_upload_targets() {

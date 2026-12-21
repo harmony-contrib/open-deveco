@@ -116,10 +116,9 @@ pub(crate) fn refresh() {
     if build_busy() {
         return;
     }
-    let (mut request, _) = start(
-        build_output::Rerun::Refresh,
-        execution::Job::new(Activity::Build(BuildTask::Build)),
-    );
+    let job = execution::Job::new(Activity::Build(BuildTask::Build));
+    let owner = job.token();
+    let (mut request, _) = start(build_output::Rerun::Refresh, job);
     let scopes = state().with_untracked(modules);
     // These flags belong to the instrumentation settings of Arkdown,
     // not the wrapper's introspection command.
@@ -137,7 +136,10 @@ pub(crate) fn refresh() {
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|res| res.map_err(|e| e.to_string()));
-            let cancelled = cancelling();
+            if !owner.owns_job() {
+                return;
+            }
+            let cancelled = owner.requested();
             crate::plugins::build_finished(result.is_ok() && !cancelled, false);
             state().update(|s| {
                 s.job = None;

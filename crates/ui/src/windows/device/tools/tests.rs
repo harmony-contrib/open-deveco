@@ -18,12 +18,20 @@ impl DeviceService for Devices {
         "test"
     }
     fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
-        Ok(vec![DeviceInfo {
-            id: "usb-1".into(),
-            name: "Fixture".into(),
-            is_emulator: false,
-            state: DeviceState::Online,
-        }])
+        Ok(vec![
+            DeviceInfo {
+                id: "usb-1".into(),
+                name: "Fixture".into(),
+                is_emulator: false,
+                state: DeviceState::Online,
+            },
+            DeviceInfo {
+                id: "usb-2".into(),
+                name: "Alternate".into(),
+                is_emulator: false,
+                state: DeviceState::Online,
+            },
+        ])
     }
     fn install_package(&self, _: &str, _: &std::path::Path) -> CoreResult<()> {
         unreachable!()
@@ -46,6 +54,10 @@ impl DeviceService for Devices {
     }
     fn delete_device_file(&self, id: &str, path: &str) -> CoreResult<()> {
         self.0.lock().unwrap().push(format!("{id} {path}"));
+        Ok(())
+    }
+    fn connect_remote_device(&self, addr: &str) -> CoreResult<()> {
+        self.0.lock().unwrap().push(format!("connect {addr}"));
         Ok(())
     }
     fn preview_device_file(
@@ -120,6 +132,11 @@ fn browsing_and_uninstall_require_explicit_confirmation_for_mutations() -> Resul
     app.press("Files")?;
     app.wait_for("Fixture [usb-1]")?;
     app.wait_for("id:files.item-/data")?;
+    app.type_text("id:files.filter", "absent")?;
+    app.wait_for("No matching files or directories")?;
+    assert!(!app.screen().matches("Empty directory")?);
+    app.clear("id:files.filter")?;
+    app.wait_for("id:files.item-/data")?;
     app.press("id:files.item-/data")?;
     app.wait_for("id:files.item-/data/hello.txt")?;
     app.press("id:device_tools.delete")?;
@@ -133,8 +150,12 @@ fn browsing_and_uninstall_require_explicit_confirmation_for_mutations() -> Resul
     crate::modals::tests::check_blocked(&mut app)?;
     app.press_key("escape")?;
     app.wait_for_gone("id:device.confirm", Duration::from_secs(1))?;
-    app.press("id:files.item-/data/hello.txt")?;
-    app.press("id:files.item-/data/hello.txt")?;
+    app.press("id:files.item-/data")?;
+    app.wait_for_gone("id:files.item-/data/hello.txt", Duration::from_secs(1))?;
+    app.press_key("right")?;
+    app.wait_for("id:files.item-/data/hello.txt")?;
+    app.press_key("down")?;
+    app.press_key("enter")?;
     app.wait_for("Preview contents")?;
     crate::modals::tests::check_blocked(&mut app)?;
     app.press_key("escape")?;
@@ -150,8 +171,21 @@ fn browsing_and_uninstall_require_explicit_confirmation_for_mutations() -> Resul
     app.wait_for_gone("id:files.address", Duration::from_secs(1))?;
     app.press("Manager")?;
     app.wait_for("id:devices.address")?;
+    app.type_text("id:devices.address", "   ")?;
+    app.press_key("enter")?;
+    assert!(
+        app.screen()
+            .accessibility(Some("id:devices.connect"))?
+            .unwrap()
+            .disabled
+    );
     app.wait_for("Guard false hits 0")?;
     app.press("id:device_tools.apps")?;
+    app.wait_for("id:device_tools.uninstall-org.demo")?;
+    app.type_text("id:apps.search", "OTHER")?;
+    app.wait_for("No applications found")?;
+    app.press("Fixture [usb-1]")?;
+    app.press("Alternate [usb-2]")?;
     app.wait_for("id:device_tools.uninstall-org.demo")?;
     app.press("id:device_tools.uninstall-org.demo")?;
     app.wait_for("id:device.confirm")?;
@@ -160,6 +194,6 @@ fn browsing_and_uninstall_require_explicit_confirmation_for_mutations() -> Resul
     app.press("id:device.confirm")?;
     app.wait_for("No applications found")?;
     app.wait_for("Guard false hits 0")?;
-    assert_eq!(devices.0.lock().unwrap().as_slice(), ["usb-1 org.demo"]);
+    assert_eq!(devices.0.lock().unwrap().as_slice(), ["usb-2 org.demo"]);
     Ok(())
 }

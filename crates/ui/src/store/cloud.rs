@@ -774,6 +774,9 @@ fn release_target() -> Option<ReleaseTarget> {
         })
     })
 }
+pub(super) fn discard_release() {
+    edit(|s| s.release = None);
+}
 pub(super) fn begin_release() {
     let target = release_target();
     edit(|s| s.release = target)

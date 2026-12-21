@@ -285,7 +285,7 @@ fn qemu_controls_follow_the_running_guests_reported_capabilities() -> Result<(),
         location: true,
         rotation: true,
         folds: vec![Fold::Closed],
-        sensors: vec![Sensor::Light],
+        sensors: vec![Sensor::Light, Sensor::Steps],
         ..Default::default()
     };
     app.press("id:extended-refresh")?;
@@ -303,7 +303,27 @@ fn qemu_controls_follow_the_running_guests_reported_capabilities() -> Result<(),
     app.wait_for("id:qemu_controls.light_hint")?;
     app.wait_for("id:qemu_controls.shake")?;
     assert!(app.screen().layout("id:extended.shake")?.is_none());
+    app.clear("id:extended.light-value")?;
+    assert!(
+        app.screen()
+            .accessibility(Some("id:extended.light"))?
+            .unwrap()
+            .disabled
+    );
+    app.type_text("id:extended.light-value", "0.25")?;
     app.press("id:extended.light")?;
+    app.wait_for("Applied")?;
+    app.clear("id:extended.steps-value")?;
+    app.type_text("id:extended.steps-value", "1.5")?;
+    assert!(
+        app.screen()
+            .accessibility(Some("id:extended.steps"))?
+            .unwrap()
+            .disabled
+    );
+    app.clear("id:extended.steps-value")?;
+    app.type_text("id:extended.steps-value", "2")?;
+    app.press_key("enter")?;
     app.wait_for("Applied")?;
     app.press("id:extended.device")?;
     app.press("id:extended.closed")?;
@@ -317,7 +337,8 @@ fn qemu_controls_follow_the_running_guests_reported_capabilities() -> Result<(),
                 altitude: None
             },
             EmulatorControl::Rotate { clockwise: true },
-            EmulatorControl::SetSensor(Sensor::Light, 300.),
+            EmulatorControl::SetSensor(Sensor::Light, 0.25),
+            EmulatorControl::SetSensor(Sensor::Steps, 2.),
             EmulatorControl::SetFoldState(Fold::Closed),
         ]
     );

@@ -181,6 +181,24 @@ pub(crate) fn poll() {
     );
 }
 
+pub(super) fn reset_workspace() {
+    let stopping = hilog_running() || filters().with_untracked(|f| f.busy);
+    filters().update(|f| {
+        *f = Filters {
+            generation: f.generation.wrapping_add(1),
+            ..Default::default()
+        };
+    });
+    state().update(|s| {
+        s.hilog_entries.clear();
+        s.hilog_filter.clear();
+        s.hilog_running = false;
+    });
+    if stopping && let Err(e) = app_services().device.stop_hilog() {
+        log::warn!("Stopping HiLog for the previous project: {e}");
+    }
+}
+
 pub(super) fn set_running(run: bool) {
     if filters().with_untracked(|f| f.busy) {
         return;
@@ -320,36 +338,38 @@ pub(super) fn filtered() -> Vec<HiLogEntry> {
 pub(crate) fn export() {
     let lines = filtered();
     let project = app_services().project;
-    spawn(async move {
-        let dialog = SaveDialog::new()
-            .file_name("hilog.log")
-            .title(nsh_core::t!("device_tools.export"))
-            .filter(FileFilter::new("HiLog", ["log", "txt"]));
-        match pick_save_path(dialog).await {
-            Ok(Some(path)) => background_task(
-                move |_| {
-                    let mut content = String::new();
-                    for entry in lines {
-                        content.push_str(&entry.raw);
-                        content.push('\n');
-                    }
-                    project
-                        .write_project_file(&path, &content)
-                        .map_err(|e| e.to_string())?;
-                    Ok(path)
-                },
-                |r| match r {
-                    Ok(p) => set_status_custom(format!(
-                        "{} · {}",
-                        nsh_core::t!("device_tools.export"),
-                        p.display()
-                    )),
-                    Err(e) => set_status_custom(e),
-                },
-            ),
-            Err(e) => set_status_custom(e),
-            Ok(None) => {}
-        }
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let dialog = SaveDialog::new()
+                .file_name("hilog.log")
+                .title(nsh_core::t!("device_tools.export"))
+                .filter(FileFilter::new("HiLog", ["log", "txt"]));
+            match pick_save_path(dialog).await {
+                Ok(Some(path)) => background_task(
+                    move |_| {
+                        let mut content = String::new();
+                        for entry in lines {
+                            content.push_str(&entry.raw);
+                            content.push('\n');
+                        }
+                        project
+                            .write_project_file(&path, &content)
+                            .map_err(|e| e.to_string())?;
+                        Ok(path)
+                    },
+                    |r| match r {
+                        Ok(p) => set_status_custom(format!(
+                            "{} · {}",
+                            nsh_core::t!("device_tools.export"),
+                            p.display()
+                        )),
+                        Err(e) => set_status_custom(e),
+                    },
+                ),
+                Err(e) => set_status_custom(e),
+                Ok(None) => {}
+            }
+        });
     });
 }
 

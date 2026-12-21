@@ -21,13 +21,16 @@ pub(super) fn details() -> impl IntoElement {
             let Some(conflict) = plan.conflicts.get(index) else {
                 return file_list().into_element();
             };
-            let root = &d.context.as_ref().unwrap().root;
+            let Some(root) = d.context.as_ref().map(|context| &context.root) else {
+                return view().into_element();
+            };
             let path =
                 |p: &std::path::Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
             let menu = popup_menu()
                 .trigger(
                     select_trigger()
                         .w_full()
+                        .disabled(busy)
                         .child(
                             text(format!("{}   {}", path(&conflict.file), conflict.key))
                                 .flex_1()
@@ -38,14 +41,19 @@ pub(super) fn details() -> impl IntoElement {
                         })),
                 )
                 .children(plan.conflicts.iter().enumerate().map(|(i, c)| {
-                    let mark = if d.choices[i].is_some() { "✓" } else { "•" };
+                    let mark = if d.choices.get(i).is_some_and(Option::is_some) {
+                        "✓"
+                    } else {
+                        "•"
+                    };
                     menu_action(
                         format!("{mark}  {}   {}", path(&c.file), c.key),
                         move || draft().update(|d| d.selected = i),
                     )
+                    .disabled(busy)
                     .into_element()
                 }));
-            let resolved = match d.choices[index] {
+            let resolved = match d.choices.get(index).copied().flatten() {
                 Some(TransferChoice::Incoming) => conflict.incoming.clone(),
                 Some(TransferChoice::Current) => conflict.current.clone(),
                 None => String::new(),

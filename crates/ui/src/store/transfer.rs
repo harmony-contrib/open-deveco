@@ -71,6 +71,12 @@ pub(crate) fn close() {
     if draft().with_untracked(|d| d.applying) {
         return;
     }
+    reset_workspace();
+}
+
+// Leaving the project invalidates an applying review as well. Its eventual
+// completion is gated by the token identity in current().
+pub(super) fn reset_workspace() {
     draft().with_untracked(|d| d.cancel.store(true, Ordering::Release));
     draft().set(Draft::default());
 }

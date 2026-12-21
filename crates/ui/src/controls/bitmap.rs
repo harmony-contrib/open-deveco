@@ -1,6 +1,27 @@
 //! Shared frame presentation for device mirroring and the SDK preview.
 use nsh_core::{element::ImageSrc, prelude::*};
 
+fn present(
+    slots: [Signal<Option<ImageSrc>>; 2],
+    visible: Signal<usize>,
+    busy: Signal<bool>,
+    next: ImageSrc,
+) {
+    let front = visible.get_untracked();
+    if slots[front].with_untracked(|s| s.as_ref() == Some(&next)) {
+        return;
+    }
+    let back = 1 - front;
+    if slots[back].with_untracked(|s| s.as_ref() == Some(&next)) {
+        // The texture is already resident. Setting the same source would
+        // schedule no upload, so no load callback could release the slot.
+        visible.set(back);
+    } else {
+        busy.set(true);
+        slots[back].set(Some(next));
+    }
+}
+
 // GPUI uploads raw frames asynchronously. Keep the last completed texture visible
 // and coalesce incoming frames while the other slot is loading.
 pub(crate) fn bitmap_stream(
@@ -17,11 +38,7 @@ pub(crate) fn bitmap_stream(
         let Some(next) = source() else {
             return;
         };
-        let front = visible.get_untracked();
-        if slots[front].with_untracked(|s| s.as_ref() != Some(&next)) {
-            busy.set(true);
-            slots[1 - front].set(Some(next));
-        }
+        present(slots, visible, busy, next);
     });
     view()
         .absolute()
@@ -60,4 +77,43 @@ pub(crate) fn bitmap_stream(
                 },
             )
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn FrameSequence() -> impl IntoElement {
+        let slots = [signal(None), signal(None)];
+        let visible = signal(0usize);
+        let busy = signal(false);
+        for (frame, needs_upload) in [
+            ("A", true),
+            ("B", true),
+            ("A", false),
+            ("A", false),
+            ("B", false),
+            ("C", true),
+        ] {
+            let next = ImageSrc::from(frame);
+            present(slots, visible, busy, next.clone());
+            assert_eq!(busy.get_untracked(), needs_upload);
+            if needs_upload {
+                visible.set(1 - visible.get_untracked());
+                busy.set(false);
+            }
+            assert!(slots[visible.get_untracked()].get_untracked().as_ref() == Some(&next));
+        }
+        text("finished")
+    }
+
+    #[test]
+    fn cached_frames_can_swap_without_another_load_event() -> Result<(), String> {
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<FrameSequence>(),
+        ))
+        .unwrap();
+        ui.wait_for("finished")
+    }
 }

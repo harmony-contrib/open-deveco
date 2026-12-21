@@ -150,19 +150,21 @@ pub(crate) fn generate() {
 
 pub(crate) fn import() {
     let root = store::current_project_root();
-    spawn(async move {
-        let dialog = OpenDialog::files()
-            .title(nsh_core::t!("inspection.import"))
-            .filter(FileFilter::new("SARIF", ["sarif", "json"]));
-        match pick_paths(dialog).await {
-            Ok(Some(paths)) if root == store::current_project_root() => {
-                if let Some(path) = paths.into_iter().next() {
-                    run(Scope::Sarif(path))
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let dialog = OpenDialog::files()
+                .title(nsh_core::t!("inspection.import"))
+                .filter(FileFilter::new("SARIF", ["sarif", "json"]));
+            match pick_paths(dialog).await {
+                Ok(Some(paths)) if root == store::current_project_root() => {
+                    if let Some(path) = paths.into_iter().next() {
+                        run(Scope::Sarif(path))
+                    }
                 }
+                Err(e) => set_status_custom(e),
+                _ => {}
             }
-            Err(e) => set_status_custom(e),
-            _ => {}
-        }
+        });
     });
 }
 

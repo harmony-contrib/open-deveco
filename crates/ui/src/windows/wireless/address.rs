@@ -10,13 +10,13 @@ use std::net::SocketAddr;
 
 pub(super) fn parse(raw: &str) -> Result<SocketAddr, &'static str> {
     let raw = raw.trim();
-    let (ip, port) = raw.rsplit_once(':').ok_or("wireless.invalid")?;
-    if let Some((octet, _)) = ip.split_once('.')
-        && !ip.starts_with('[')
+    if let Some((octet, _)) = raw.split_once('.')
+        && !raw.starts_with('[')
         && octet.parse::<u32>().is_ok_and(|n| !(1..=233).contains(&n))
     {
         return Err("wireless.first_octet");
     }
+    let (_, port) = raw.rsplit_once(':').ok_or("wireless.invalid")?;
     if !port.parse::<u16>().is_ok_and(|n| n >= 1025) {
         return Err("wireless.port");
     }
@@ -49,11 +49,11 @@ impl Picker {
         self.input.focus();
     }
     fn step(self, down: bool) {
+        self.shown.set(true);
         let n = self.matches.with_untracked(Vec::len);
         if n == 0 {
             return;
         }
-        self.shown.set(true);
         self.index.update(|value| {
             *value = Some(match (*value, down) {
                 (None, true) => 0,
@@ -76,6 +76,7 @@ impl Picker {
     fn suggestions(self, width: Signal<Points>) -> impl IntoElement {
         let empty = move || self.matches.with(Vec::is_empty);
         view()
+            .test_id("wireless.history")
             .w(move || width.get())
             .rounded(px(4.))
             .border_1()
@@ -149,6 +150,16 @@ impl Picker {
     }
 }
 
+pub(super) fn validation_error() -> Option<&'static str> {
+    state().with(|s| {
+        if s.address.trim().is_empty() {
+            None
+        } else {
+            parse(&s.address).err()
+        }
+    })
+}
+
 pub(super) fn field() -> impl IntoElement {
     let group = element_ref();
     let anchor = element_ref();
@@ -167,20 +178,18 @@ pub(super) fn field() -> impl IntoElement {
             })
         }),
     };
-    group.on_focus_in(move || picker.shown.set(true));
     group.on_focus_out(move || picker.dismiss());
-    let error = computed(move || {
-        if picker.shown.get() {
-            return None;
+    crate::modals::dismiss_on_escape(move || {
+        // A list of selectable addresses owns the first Escape. The empty
+        // history bubble is only a hint, so Escape still closes the dialog.
+        if picker.shown.get_untracked() && !picker.matches.with_untracked(Vec::is_empty) {
+            picker.dismiss();
+            picker.input.focus();
+        } else {
+            super::close();
         }
-        state().with(|s| {
-            if s.address.is_empty() {
-                None
-            } else {
-                parse(&s.address).err()
-            }
-        })
     });
+    let error = computed(validation_error);
     view()
         .element_ref(&group)
         .flex_1()
@@ -190,7 +199,11 @@ pub(super) fn field() -> impl IntoElement {
             field_frame()
                 .element_ref(&anchor)
                 .on_layout(move |b: &Bounds<Points>| width.set(b.size.width))
-                .on_mouse_up(move |_: &nsh_core::MouseEvent| picker.shown.set(true))
+                .on_mouse_up(move |_: &nsh_core::MouseEvent| {
+                    if !state().with_untracked(|s| s.busy) {
+                        picker.shown.set(true);
+                    }
+                })
                 .w_full()
                 .style_when(
                     move || error.get().is_some(),
@@ -201,7 +214,6 @@ pub(super) fn field() -> impl IntoElement {
                         .test_id("wireless.address")
                         .label(tr("wireless.ip"))
                         .element_ref(&picker.input)
-                        .auto_focus(true)
                         .flex_1()
                         .readonly(|| state().with(|s| s.busy))
                         .submit_behavior(SubmitBehavior::Submit)
@@ -212,7 +224,9 @@ pub(super) fn field() -> impl IntoElement {
                                 s.error.clear();
                             });
                             picker.index.set(None);
-                            picker.shown.set(true);
+                            picker
+                                .shown
+                                .set(!picker.matches.with_untracked(Vec::is_empty));
                         })
                         .on_key_press(move |key: &str| match key {
                             "ArrowUp" => picker.step(false),
@@ -224,7 +238,7 @@ pub(super) fn field() -> impl IntoElement {
                 .child(
                     view()
                         .tooltip(hint_tooltip(tr("wireless.help")))
-                        .child(lucide_icon(Lucide::Info, 15., || {
+                        .child(lucide_icon(Lucide::CircleQuestionMark, 15., || {
                             color(theme().muted_foreground)
                         })),
                 ),
@@ -236,37 +250,17 @@ pub(super) fn field() -> impl IntoElement {
                     .anchor(&anchor)
                     .placement(Placement::Bottom)
                     .align(Align::Start)
-                    .offset(px(3.))
+                    .offset(move || {
+                        if error.get().is_some() || state().with(|s| !s.error.is_empty()) {
+                            px(34.)
+                        } else {
+                            px(3.)
+                        }
+                    })
                     .margin(px(5.))
                     .on_press_outside(move |_: &Point<Points>| picker.dismiss())
                     .on_cancel(move || picker.dismiss())
                     .child(picker.suggestions(width))
-            },
-        ))
-        .child(when(
-            move || error.get().is_some(),
-            move || {
-                overlay()
-                    .anchor(&anchor)
-                    .placement(Placement::Bottom)
-                    .align(Align::Start)
-                    .offset(px(3.))
-                    .margin(px(5.))
-                    .child(
-                        view()
-                            .rounded(px(4.))
-                            .px_2()
-                            .py_1()
-                            .border_1()
-                            .border_color(|| theme().destructive)
-                            .bg(|| theme().popover)
-                            .shadow_sm()
-                            .child(
-                                text(move || error.get().map(|key| tr(key)()).unwrap_or_default())
-                                    .text_size(px(12.))
-                                    .text_color(|| theme().destructive),
-                            ),
-                    )
             },
         ))
 }

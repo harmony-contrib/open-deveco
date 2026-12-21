@@ -284,43 +284,45 @@ pub(crate) fn export(id: i64) {
     let services = app_services();
     let project = services.project;
     let ai = services.ai;
-    spawn(async move {
-        let dialog = SaveDialog::new()
-            .file_name("chat.md")
-            .title(nsh_core::t!("ai.export_chat"))
-            .filter(FileFilter::new("Markdown", ["md"]));
-        match pick_save_path(dialog).await {
-            Ok(Some(mut path)) => {
-                if path.extension().is_none() {
-                    path.set_extension("md");
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let dialog = SaveDialog::new()
+                .file_name("chat.md")
+                .title(nsh_core::t!("ai.export_chat"))
+                .filter(FileFilter::new("Markdown", ["md"]));
+            match pick_save_path(dialog).await {
+                Ok(Some(mut path)) => {
+                    if path.extension().is_none() {
+                        path.set_extension("md");
+                    }
+                    let user = nsh_core::t!("ai.chat_user");
+                    let assistant = nsh_core::t!("ai.title");
+                    background_task(
+                        move |_| {
+                            let mut record = record;
+                            if let Some(ai) = ai {
+                                ai.redact_chat(Arc::make_mut(&mut record));
+                            }
+                            let content = markdown(&record, &user, &assistant);
+                            project
+                                .write_project_file(&path, &content)
+                                .map_err(|e| e.to_string())?;
+                            Ok(path)
+                        },
+                        |result| match result {
+                            Ok(path) => set_status_custom(format!(
+                                "{} · {}",
+                                nsh_core::t!("ai.export_chat"),
+                                path.display()
+                            )),
+                            Err(e) => set_status_custom(e),
+                        },
+                    );
                 }
-                let user = nsh_core::t!("ai.chat_user");
-                let assistant = nsh_core::t!("ai.title");
-                background_task(
-                    move |_| {
-                        let mut record = record;
-                        if let Some(ai) = ai {
-                            ai.redact_chat(Arc::make_mut(&mut record));
-                        }
-                        let content = markdown(&record, &user, &assistant);
-                        project
-                            .write_project_file(&path, &content)
-                            .map_err(|e| e.to_string())?;
-                        Ok(path)
-                    },
-                    |result| match result {
-                        Ok(path) => set_status_custom(format!(
-                            "{} · {}",
-                            nsh_core::t!("ai.export_chat"),
-                            path.display()
-                        )),
-                        Err(e) => set_status_custom(e),
-                    },
-                );
+                Ok(None) => {}
+                Err(e) => set_status_custom(e),
             }
-            Ok(None) => {}
-            Err(e) => set_status_custom(e),
-        }
+        });
     });
 }
 

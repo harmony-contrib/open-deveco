@@ -235,6 +235,7 @@ hvigor:
   changed: "所选目标已更改，请重试。"
 
 run_config:
+  invalid_port: "请输入 1 到 65535 之间的端口号。"
   auto_apply: "保存时自动应用热重载"
   quick_actions: "运行与调试操作"
   manage: "管理配置"
@@ -560,6 +561,8 @@ manifest:
   hint: "应用后更新编辑器，保存后写入文件。列表项用英文逗号分隔。"
 
 transfer:
+  hint_select_modules: "请至少选择一个模块再继续。"
+  no_modules: "当前项目没有可选模块。"
   import: "导入…"
   import_module: "导入模块"
   import_scope: "导入 AppScope"
@@ -1039,6 +1042,8 @@ wireless:
   port: "端口号范围为 1025 到 65535。"
 
 device_tools:
+  item_count: "{count} 项"
+  no_matches: "没有匹配的文件或目录"
   actions: "设备操作"
   troubleshoot: "排查设备连接问题"
   address: "IP:端口，如 192.168.1.2:5555"
@@ -1129,6 +1134,8 @@ profiles:
   regex: "正则表达式"
 
 panels:
+  ohpm_remove_confirm: "从模块 %{module} 的 %{scope} 中移除 %{package} 吗？"
+  ohpm_task_busy: "请等待当前任务完成后再更改依赖。"
   device_name: "设备名称"
   device_status: "状态"
   start_preview: "启动预览"
@@ -1311,6 +1318,8 @@ tasks:
   done: "所有后台任务已完成"
 
 status:
+  clipboard_requested: "已请求复制到剪贴板"
+  path_action_failed: "无法打开所选路径"
   indexing: "正在建立索引…"
   host_error: "无法初始化工作区"
   ready: "就绪"
@@ -2172,6 +2181,8 @@ debugger:
   debugger: "调试器"
 
 extended:
+  light_range: "请输入 0 至 100000 之间的光照值。"
+  steps_range: "请输入 0 至 100000 之间的整数步数。"
   title: "扩展控制"
   wearable: "穿戴设备"
   device: "设备"
