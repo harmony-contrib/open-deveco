@@ -93,9 +93,9 @@ impl Default for InspectorPanelState {
             rs: false,
             highlighted: Default::default(),
             tab: dock::Tab::Attributes,
-            yaw: 0.62,
-            pitch: 0.42,
-            gap: 0.07,
+            yaw: depth::DEFAULT_YAW,
+            pitch: depth::DEFAULT_PITCH,
+            gap: depth::DEFAULT_GAP,
             source_rx: Arc::new(Mutex::new(None)),
         }
     }
@@ -132,9 +132,26 @@ fn inspector_error() -> Option<SharedString> {
     inspector_state().with(|s| s.error.clone())
 }
 
-fn select_node(s: &mut InspectorPanelState, idx: usize) {
-    s.selected_idx = Some(idx);
+fn reset_source(s: &mut InspectorPanelState) {
     s.source_error = None;
+    if s.source_busy {
+        // Replies from a previous node or recording must never open an editor.
+        *s.source_rx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        s.source_busy = false;
+    }
+}
+
+fn select_node(s: &mut InspectorPanelState, idx: usize) {
+    if idx >= s.nodes.len() {
+        return;
+    }
+    if s.selected_idx != Some(idx) {
+        reset_source(s);
+    }
+    s.selected_idx = Some(idx);
+    if !s.filter.trim().is_empty() {
+        return;
+    }
     let mut ancestor = parent_index(&s.nodes, idx);
     while let Some(i) = ancestor {
         s.collapsed.remove(&i);
@@ -155,23 +172,24 @@ fn set_inspector_top_size(size: Points) {
     inspector_state().update(|s| s.top_size = size);
 }
 
-fn inspector_effective_scale() -> f32 {
-    inspector_state().with(|s| {
-        let scale = if s.zoom <= 0.0 { s.fit } else { s.zoom };
-        scale.clamp(0.001, 4.0)
-    })
+fn has_snapshot() -> bool {
+    inspector_state().with(|s| s.snapshot.is_some())
 }
 
-fn set_inspector_zoom(zoom: f32) {
-    inspector_state().update(|s| {
-        let next = if zoom <= 0.0 { s.fit } else { zoom };
-        s.zoom = next.clamp(0.001, 4.0);
-    });
+fn effective_scale(s: &InspectorPanelState) -> f32 {
+    if s.zoom > 0. { s.zoom } else { s.fit }
 }
 
 fn zoom_inspector_by(factor: f32) {
-    let current = inspector_effective_scale();
-    set_inspector_zoom(current * factor);
+    inspector_state().update(|s| {
+        if s.snapshot.is_some() && s.fit > 0. {
+            s.zoom = (effective_scale(s) * factor).clamp(0.001, 4.);
+        }
+    });
+}
+
+fn can_fold_tree() -> bool {
+    inspector_state().with(|s| !s.nodes.is_empty() && s.filter.trim().is_empty())
 }
 
 fn inspector_collapsed(idx: usize) -> bool {
@@ -180,6 +198,9 @@ fn inspector_collapsed(idx: usize) -> bool {
 
 fn toggle_inspector_collapsed(idx: usize) {
     inspector_state().update(|s| {
+        if !s.filter.trim().is_empty() {
+            return;
+        }
         if !s.collapsed.remove(&idx) {
             s.collapsed.insert(idx);
         }
@@ -237,6 +258,9 @@ fn selected_inspector_node() -> Option<UiInspectorNode> {
 }
 
 fn compute_fit(avail_w: f32, avail_h: f32, sw: u32, sh: u32) -> f32 {
+    if avail_w <= 16. || avail_h <= 16. {
+        return 1.;
+    }
     ((avail_w - 16.0).max(1.0) / sw.max(1) as f32)
         .min((avail_h - 16.0).max(1.0) / sh.max(1) as f32)
         .clamp(0.001, 1.0)
@@ -324,12 +348,17 @@ fn locate_selected_source() {
 
     std::thread::spawn(move || {
         let mut best: Option<(usize, WorkspaceSearchMatch)> = None;
+        let mut failure = None;
         for (query, bonus) in &queries {
-            let Ok(matches) = services
+            let matches = match services
                 .project
                 .search_workspace_text(&root, query, false, 64)
-            else {
-                continue;
+            {
+                Ok(matches) => matches,
+                Err(err) => {
+                    failure = Some(err.to_string());
+                    continue;
+                }
             };
             if let Some(found) = matches
                 .into_iter()
@@ -345,7 +374,11 @@ fn locate_selected_source() {
                 }
             }
         }
-        let _ = tx.send(Ok(best.map(|(_, m)| m)));
+        let _ = tx.send(match (best, failure) {
+            (Some((_, found)), _) => Ok(Some(found)),
+            (None, Some(err)) => Err(err),
+            (None, None) => Ok(None),
+        });
     });
 }
 
@@ -526,12 +559,14 @@ pub fn inspector_body() -> impl IntoElement {
                     super::quality::graphics,
                 ))
                 .child(view().flex_1())
-                .child(icon_button(
-                    Lucide::Maximize,
-                    tr("inspector.maximize"),
-                    || false,
-                    store::toggle_bottom_maximize,
-                ))
+                .child(dynamic(|| {
+                    let (icon, key) = if store::bottom_panel_maximized() {
+                        (Lucide::Minimize, "terminal.restore")
+                    } else {
+                        (Lucide::Maximize, "terminal.maximize")
+                    };
+                    icon_button(icon, tr(key), || false, store::toggle_bottom_maximize)
+                }))
                 .child(super::hide_tool()),
         )
         .child(when(
@@ -637,7 +672,7 @@ pub(super) fn overlay_box(
 fn canvas_size_input() -> String {
     inspector_state().with(|s| {
         let Some(snap) = s.snapshot.as_ref() else {
-            return "0×0".to_owned();
+            return String::new();
         };
         let (w, h) = snapshot_screen_size(snap);
         format!("{w}×{h}")
@@ -665,12 +700,15 @@ fn inspector_canvas() -> impl IntoElement {
                 .border_color(move || theme().border)
                 .child(
                     text(tr("panels.inspector_canvas_title"))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
                         .text_size(px(11.5))
                         .line_height(LineHeight::Normal)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().foreground),
                 )
-                .child(
+                .child(when(has_snapshot, ||
                     view()
                         .flex_row()
                         .items_center()
@@ -680,13 +718,13 @@ fn inspector_canvas() -> impl IntoElement {
                             tr("panels.preview_minus"),
                             || false,
                             move || zoom_inspector_by(0.8),
-                        ))
+                        ).test_id("inspector.zoom-out").disabled(|| !has_snapshot() || inspector_state().with(|s| effective_scale(s) <= 0.001)))
                         .child(icon_button(
                             Lucide::ZoomIn,
                             tr("panels.preview_plus"),
                             || false,
                             move || zoom_inspector_by(1.25),
-                        ))
+                        ).test_id("inspector.zoom-in").disabled(|| !has_snapshot() || inspector_state().with(|s| effective_scale(s) >= 4.)))
                         .child(icon_button(
                             Lucide::Scan,
                             tr("panels.preview_fit"),
@@ -696,11 +734,11 @@ fn inspector_canvas() -> impl IntoElement {
                                     s.zoom = 0.0;
                                 })
                             },
-                        ))
+                        ).test_id("inspector.zoom-fit").disabled(|| !has_snapshot()))
                         .child(version_badge(move || {
                             SharedString::from(canvas_size_input())
                         })),
-                ),
+                )),
         )
         .child(
             view()
@@ -726,8 +764,7 @@ fn inspector_canvas() -> impl IntoElement {
                                     let data = inspector_state().with(|s| {
                                         let snap = s.snapshot.as_ref()?;
                                         let (screen_w, screen_h) = snapshot_screen_size(snap);
-                                        let scale = if s.zoom <= 0.0 { s.fit } else { s.zoom };
-                                        let scale = scale.clamp(0.001, 4.0);
+                                        let scale = effective_scale(s);
                                         let mut boxes = Vec::new();
                                         if let Some(rect) = s
                                             .selected_idx
@@ -1104,7 +1141,10 @@ fn inspector_tree_pane() -> impl IntoElement {
                                     move || rank.get(),
                                     node.depth,
                                     anchor,
-                                    move || has_children.then(|| !inspector_collapsed(orig_idx)),
+                                    move || {
+                                        (has_children && can_fold_tree())
+                                            .then(|| !inspector_collapsed(orig_idx))
+                                    },
                                     move || toggle_inspector_collapsed(orig_idx),
                                 )
                                 .test_id(&format!("inspector-node-{orig_idx}"))
@@ -1134,8 +1174,9 @@ fn inspector_tree_pane() -> impl IntoElement {
                                         .flex_row()
                                         .items_center()
                                         .gap_1()
-                                        .when(has_children, |row| {
-                                            row.child(
+                                        .child(when(
+                                            move || has_children && can_fold_tree(),
+                                            move || {
                                                 button()
                                                     .test_id(&format!(
                                                         "inspector-toggle-{orig_idx}"
@@ -1163,9 +1204,9 @@ fn inspector_tree_pane() -> impl IntoElement {
                                                         },
                                                         12.0,
                                                         move || color(theme().muted_foreground),
-                                                    )),
-                                            )
-                                        })
+                                                    ))
+                                            },
+                                        ))
                                         .child(
                                             view()
                                                 .px_1p5()
@@ -1281,6 +1322,7 @@ fn inspector_props_pane() -> impl IntoElement {
                                     tr("panels.inspector_locate_source"),
                                     locate_selected_source,
                                 )
+                                .test_id("inspector.locate")
                                 .disabled(move || {
                                     selected_inspector_node().is_none()
                                         || inspector_state().with(|s| s.source_busy)
@@ -1300,174 +1342,200 @@ fn inspector_props_pane() -> impl IntoElement {
                         )),
                 ),
         )
+        .child(when(
+            || inspector_state().with(|s| s.source_error.is_some()),
+            || {
+                view()
+                    .w_full()
+                    .min_w(px(0.))
+                    .flex_row()
+                    .items_center()
+                    .px_2()
+                    .py_1()
+                    .gap_1()
+                    .bg(|| theme().destructive.opacity(0.08))
+                    .child(
+                        scroll().flex_1().min_w(px(0.)).max_h(px(52.)).child(
+                            text(|| {
+                                inspector_state()
+                                    .with(|s| s.source_error.clone().unwrap_or_default())
+                            })
+                            .test_id("inspector.source-error")
+                            .w_full()
+                            .text_size(px(12.))
+                            .text_color(|| theme().destructive),
+                        ),
+                    )
+                    .child(
+                        icon_button(
+                            Lucide::X,
+                            tr("modals.close"),
+                            || false,
+                            || inspector_state().update(|s| s.source_error = None),
+                        )
+                        .test_id("inspector.dismiss-error"),
+                    )
+            },
+        ))
         .child(
             scroll()
                 .flex_1()
                 .w_full()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
-                .child(dynamic(move || {
-                    if let Some(err) = inspector_state().with(|s| s.source_error.clone()) {
-                        return view()
-                            .w_full()
-                            .p_2()
-                            .child(error_banner(move || err.clone()))
-                            .into_element();
-                    }
-                    match selected_inspector_node() {
-                        None => view()
-                            .w_full()
-                            .p_3()
-                            .child(
-                                text(tr("panels.inspector_desc"))
-                                    .w_full()
-                                    .text_size(px(11.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                            .into_element(),
-                        Some(node) => {
-                            let rect = node.rect;
-                            let core_rows = vec![
-                                (nsh_core::t!("inspector.node_id"), display_or_dash(&node.id)),
-                                (
-                                    nsh_core::t!("inspector.node_type"),
-                                    display_or_dash(&node.widget_type),
+                .child(dynamic(move || match selected_inspector_node() {
+                    None => view()
+                        .w_full()
+                        .p_3()
+                        .child(
+                            text(tr("panels.inspector_desc"))
+                                .w_full()
+                                .text_size(px(11.5))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .into_element(),
+                    Some(node) => {
+                        let rect = node.rect;
+                        let core_rows = vec![
+                            (nsh_core::t!("inspector.node_id"), display_or_dash(&node.id)),
+                            (
+                                nsh_core::t!("inspector.node_type"),
+                                display_or_dash(&node.widget_type),
+                            ),
+                            (nsh_core::t!("inspector.text"), display_or_dash(&node.text)),
+                            (
+                                nsh_core::t!("inspector.bounds"),
+                                display_or_dash(&node.bounds),
+                            ),
+                            (nsh_core::t!("inspector.depth"), node.depth.to_string()),
+                            (
+                                nsh_core::t!("inspector.clickable"),
+                                nsh_core::t!(if node.clickable {
+                                    "debugger.yes"
+                                } else {
+                                    "debugger.no"
+                                }),
+                            ),
+                            (
+                                nsh_core::t!("inspector.visible"),
+                                nsh_core::t!(if node.visible {
+                                    "debugger.yes"
+                                } else {
+                                    "debugger.no"
+                                }),
+                            ),
+                        ];
+
+                        let mut col = view().w_full().min_w(px(0.0)).p_2().flex_col().gap_1();
+                        for (k, v) in core_rows {
+                            col = col.child(inspector_kv_row(k, v, true));
+                        }
+
+                        if let Some(rect) = rect {
+                            col = col.child(
+                                view().w_full().pt_1().pb_0p5().child(
+                                    text(tr("panels.inspector_box_model"))
+                                        .text_size(px(10.5))
+                                        .line_height(LineHeight::Normal)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().muted_foreground),
                                 ),
-                                (nsh_core::t!("inspector.text"), display_or_dash(&node.text)),
+                            );
+                            let one_dp = |v: f32| format!("{v:.1}");
+                            let mut rows = vec![
+                                ("x".to_owned(), format!("{:.1}", rect.left as f32)),
+                                ("y".to_owned(), format!("{:.1}", rect.top as f32)),
                                 (
-                                    nsh_core::t!("inspector.bounds"),
-                                    display_or_dash(&node.bounds),
-                                ),
-                                (nsh_core::t!("inspector.depth"), node.depth.to_string()),
-                                (
-                                    nsh_core::t!("inspector.clickable"),
-                                    nsh_core::t!(if node.clickable {
-                                        "debugger.yes"
-                                    } else {
-                                        "debugger.no"
-                                    }),
+                                    nsh_core::t!("inspector.width"),
+                                    format!("{:.1}", rect.width() as f32),
                                 ),
                                 (
-                                    nsh_core::t!("inspector.visible"),
-                                    nsh_core::t!(if node.visible {
-                                        "debugger.yes"
-                                    } else {
-                                        "debugger.no"
-                                    }),
+                                    nsh_core::t!("inspector.height"),
+                                    format!("{:.1}", rect.height() as f32),
+                                ),
+                                (
+                                    nsh_core::t!("inspector.margin"),
+                                    format!(
+                                        "{} {} {} {}",
+                                        one_dp(padding_value(&node, "margin-top")),
+                                        one_dp(padding_value(&node, "margin-right")),
+                                        one_dp(padding_value(&node, "margin-bottom")),
+                                        one_dp(padding_value(&node, "margin-left")),
+                                    ),
+                                ),
+                                (
+                                    nsh_core::t!("inspector.padding"),
+                                    format!(
+                                        "{} {} {} {}",
+                                        one_dp(padding_value(&node, "padding-top")),
+                                        one_dp(padding_value(&node, "padding-right")),
+                                        one_dp(padding_value(&node, "padding-bottom")),
+                                        one_dp(padding_value(&node, "padding-left")),
+                                    ),
                                 ),
                             ];
-
-                            let mut col = view().w_full().min_w(px(0.0)).p_2().flex_col().gap_1();
-                            for (k, v) in core_rows {
-                                col = col.child(inspector_kv_row(k, v, true));
+                            if let Some(bg) = attribute_value(
+                                &node,
+                                &["backgroundColor", "background_color", "background-color"],
+                            ) {
+                                rows.push((nsh_core::t!("inspector.background"), bg));
                             }
-
-                            if let Some(rect) = rect {
-                                col = col.child(
-                                    view().w_full().pt_1().pb_0p5().child(
-                                        text(tr("panels.inspector_box_model"))
-                                            .text_size(px(10.5))
-                                            .line_height(LineHeight::Normal)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(move || theme().muted_foreground),
-                                    ),
-                                );
-                                let one_dp = |v: f32| format!("{v:.1}");
-                                let mut rows = vec![
-                                    ("x".to_owned(), format!("{:.1}", rect.left as f32)),
-                                    ("y".to_owned(), format!("{:.1}", rect.top as f32)),
-                                    (
-                                        nsh_core::t!("inspector.width"),
-                                        format!("{:.1}", rect.width() as f32),
-                                    ),
-                                    (
-                                        nsh_core::t!("inspector.height"),
-                                        format!("{:.1}", rect.height() as f32),
-                                    ),
-                                    (
-                                        nsh_core::t!("inspector.margin"),
-                                        format!(
-                                            "{} {} {} {}",
-                                            one_dp(padding_value(&node, "margin-top")),
-                                            one_dp(padding_value(&node, "margin-right")),
-                                            one_dp(padding_value(&node, "margin-bottom")),
-                                            one_dp(padding_value(&node, "margin-left")),
-                                        ),
-                                    ),
-                                    (
-                                        nsh_core::t!("inspector.padding"),
-                                        format!(
-                                            "{} {} {} {}",
-                                            one_dp(padding_value(&node, "padding-top")),
-                                            one_dp(padding_value(&node, "padding-right")),
-                                            one_dp(padding_value(&node, "padding-bottom")),
-                                            one_dp(padding_value(&node, "padding-left")),
-                                        ),
-                                    ),
-                                ];
-                                if let Some(bg) = attribute_value(
-                                    &node,
-                                    &["backgroundColor", "background_color", "background-color"],
-                                ) {
-                                    rows.push((nsh_core::t!("inspector.background"), bg));
-                                }
-                                if let Some(radius) = attribute_value(
-                                    &node,
-                                    &["borderRadius", "border_radius", "border-radius"],
-                                ) {
-                                    rows.push((nsh_core::t!("inspector.radius"), radius));
-                                }
-                                if let Some(opacity) = attribute_value(&node, &["opacity"]) {
-                                    rows.push((nsh_core::t!("inspector.opacity"), opacity));
-                                }
-                                for (k, v) in rows {
-                                    col = col.child(inspector_kv_row(k, v, false));
-                                }
+                            if let Some(radius) = attribute_value(
+                                &node,
+                                &["borderRadius", "border_radius", "border-radius"],
+                            ) {
+                                rows.push((nsh_core::t!("inspector.radius"), radius));
                             }
-
-                            if let Some(source) = node.debug_line.as_ref() {
-                                col = col.child(inspector_kv_row(
-                                    "$debugLine".into(),
-                                    format!("{}:{}:{}", source.file, source.line, source.column),
-                                    true,
-                                ));
+                            if let Some(opacity) = attribute_value(&node, &["opacity"]) {
+                                rows.push((nsh_core::t!("inspector.opacity"), opacity));
                             }
-                            if let Some(bytes) = node.memory_bytes {
-                                col = col.child(inspector_kv_row(
-                                    tr_string("inspector.memory")(),
-                                    format!("{bytes} B"),
-                                    true,
-                                ));
+                            for (k, v) in rows {
+                                col = col.child(inspector_kv_row(k, v, false));
                             }
-                            if let Some((w, h)) = node.pixel_map {
-                                col = col.child(inspector_kv_row(
-                                    "PixelMap".into(),
-                                    format!("{w}×{h}"),
-                                    true,
-                                ));
-                                if node.oversized_image() {
-                                    col = col.child(badge_pill(tr("inspector.oversized"), || {
-                                        crate::theme::warning()
-                                    }));
-                                }
-                            }
-                            if !node.attributes.is_empty() {
-                                col = col.child(
-                                    view().w_full().pt_1().pb_0p5().child(
-                                        text(tr("inspector.attrs"))
-                                            .text_size(px(10.5))
-                                            .line_height(LineHeight::Normal)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(move || theme().muted_foreground),
-                                    ),
-                                );
-                                for (k, v) in node.attributes {
-                                    col = col.child(inspector_kv_row(k, v, false));
-                                }
-                            }
-                            col.into_element()
                         }
+
+                        if let Some(source) = node.debug_line.as_ref() {
+                            col = col.child(inspector_kv_row(
+                                "$debugLine".into(),
+                                format!("{}:{}:{}", source.file, source.line, source.column),
+                                true,
+                            ));
+                        }
+                        if let Some(bytes) = node.memory_bytes {
+                            col = col.child(inspector_kv_row(
+                                tr_string("inspector.memory")(),
+                                format!("{bytes} B"),
+                                true,
+                            ));
+                        }
+                        if let Some((w, h)) = node.pixel_map {
+                            col = col.child(inspector_kv_row(
+                                "PixelMap".into(),
+                                format!("{w}×{h}"),
+                                true,
+                            ));
+                            if node.oversized_image() {
+                                col = col.child(badge_pill(tr("inspector.oversized"), || {
+                                    crate::theme::warning()
+                                }));
+                            }
+                        }
+                        if !node.attributes.is_empty() {
+                            col = col.child(
+                                view().w_full().pt_1().pb_0p5().child(
+                                    text(tr("inspector.attrs"))
+                                        .text_size(px(10.5))
+                                        .line_height(LineHeight::Normal)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().muted_foreground),
+                                ),
+                            );
+                            for (k, v) in node.attributes {
+                                col = col.child(inspector_kv_row(k, v, false));
+                            }
+                        }
+                        col.into_element()
                     }
                 })),
         )
@@ -1680,6 +1748,26 @@ mod tests {
             assert_eq!(id, "third");
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(self.snapshot.clone())
+        }
+        fn list_processes(&self, _: &str) -> CoreResult<Vec<open_deveco_core::DeviceProcessInfo>> {
+            Ok([(11, "system"), (42, "org.alpha"), (71, "org.beta")]
+                .into_iter()
+                .map(|(pid, name)| open_deveco_core::DeviceProcessInfo {
+                    pid,
+                    bundle_name: name.into(),
+                    user: String::new(),
+                })
+                .collect())
+        }
+        fn watch_ui_inspector(
+            &self,
+            _: &str,
+            _: u32,
+            _: &dyn Fn() -> Option<open_deveco_core::InspectorOptions>,
+            _: &mut dyn FnMut(UiInspectorSnapshot, Option<String>),
+        ) -> CoreResult<()> {
+            // A selected process may exit before it has produced its first frame.
+            Ok(())
         }
     }
 
@@ -2144,6 +2232,8 @@ mod tests {
         app.wait_for("已检测到设备数量: 1")?;
         app.wait_for("抓取布局树")?;
         app.wait_for("设备截屏画布")?;
+        assert!(!app.shows("0×0"));
+        assert!(!app.screen().matches("id:inspector.zoom-in")?);
         app.press("抓取布局树")?;
         app.wait_for("\"Hello Harmony\"")?;
         app.wait_for("\"Confirm\"")?;
@@ -2190,6 +2280,152 @@ mod tests {
         app.press("id:inspector-3d")?;
         app.wait_for("400×800")?;
 
+        Ok(())
+    }
+
+    #[component]
+    fn NarrowInspector() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        let mut snapshot = mock_snapshot();
+        snapshot.events = [
+            ("12:01:05.500", "Window 7", "Touch"),
+            ("12:01:06.944", "Window 42", "Mouse"),
+        ]
+        .into_iter()
+        .map(
+            |(time, window_id, event_type)| open_deveco_core::InspectorEvent {
+                time: time.into(),
+                window_id: window_id.into(),
+                event_type: event_type.into(),
+                details: "tap".into(),
+            },
+        )
+        .collect();
+        session::show_quality(&snapshot, 0);
+        inspector_state()
+            .update(|s| s.offline = Some("Extremely long recording name.arkli".into()));
+        view()
+            .size_full()
+            .flex_col()
+            .child(view().w(px(236.)).h(px(250.)).child(dock::center(false)))
+            .child(view().w(px(364.)).h(px(300.)).child(dock::details()))
+    }
+    #[test]
+    fn narrow_toolbar_keeps_layers_reachable_and_event_columns_aligned() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(px(400.), px(600.)),
+            ..EngineConfig::new(Root::of::<NarrowInspector>())
+        })
+        .unwrap();
+        app.wait_for("id:inspector-3d")?;
+        let layers = app.screen().layout("id:inspector-3d")?.unwrap();
+        assert!(!layers.clipped && layers.bounds.origin.x + layers.bounds.size.width <= px(236.));
+        app.press("id:inspector.events")?;
+        app.wait_for("Window 7")?;
+        let x = |label: &str| -> Result<_, String> {
+            Ok(app.screen().layout(label)?.unwrap().bounds.origin.x)
+        };
+        assert_eq!(x("Window ID")?, x("Window 7")?);
+        assert_eq!(x("Window ID")?, x("Window 42")?);
+        app.press("id:inspector.mouse")?;
+        app.wait_for_gone("Window 7", Duration::from_secs(1))?;
+        app.wait_for("Window 42")?;
+        app.press("id:inspector.all")?;
+        app.wait_for("Window 7")?;
+        Ok(())
+    }
+
+    #[component]
+    fn OfflineInspector() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        store::refresh_devices();
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(store::status_message))
+            .child(
+                button()
+                    .test_id("open-recording")
+                    .on_press(|| {
+                        let mut snapshot = mock_snapshot();
+                        snapshot.nodes[0].id.clear();
+                        snapshot.nodes[0].widget_type.clear();
+                        snapshot.nodes[2].depth = 2;
+                        session::show_quality(&snapshot, 0);
+                    })
+                    .child(text("Open recording")),
+            )
+            .child(inspector_body())
+    }
+
+    #[test]
+    fn offline_errors_folding_zoom_and_switching_from_depth_to_a_new_process() -> Result<(), String>
+    {
+        let _lock = INSPECTOR_TEST_LOCK.lock().unwrap();
+        let mut services = app_services();
+        let _restore = RestoreServices(services.clone());
+        services.device = Arc::new(MockDevice {
+            calls: Arc::new(AtomicUsize::new(0)),
+            snapshot: mock_snapshot(),
+        });
+        set_app_services(services);
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(px(488.), px(1050.)),
+            ..EngineConfig::new(Root::of::<OfflineInspector>())
+        })
+        .unwrap();
+        let timeout = Duration::from_secs(1);
+        app.wait_for("id:open-recording")?;
+        app.press("id:open-recording")?;
+        app.wait_for("id:inspector-canvas")?;
+        let width = |ui: &Headless| -> Result<_, String> {
+            Ok(ui
+                .screen()
+                .layout("id:inspector-canvas")?
+                .unwrap()
+                .bounds
+                .size
+                .width)
+        };
+        let fit = width(&app)?;
+        assert!(fit > px(10.));
+        app.press("id:inspector.zoom-in")?;
+        assert!(width(&app)? > fit);
+        app.press("id:open-recording")?;
+        assert_eq!(width(&app)?, fit);
+        app.press("id:inspector.locate")?;
+        app.wait_for("id:inspector.dismiss-error")?;
+        app.wait_for("Box Model and Geometry")?;
+        app.press("id:inspector.dismiss-error")?;
+        app.wait_for_gone("id:inspector.source-error", timeout)?;
+        app.press("id:inspector.collapse")?;
+        app.wait_for_gone("id:inspector-node-1", timeout)?;
+        app.press("id:inspector-toggle-0")?;
+        app.wait_for("id:inspector-node-1")?;
+        assert!(!app.screen().matches("id:inspector-node-2")?);
+        app.type_text("id:inspector.filter", "title")?;
+        app.wait_for_gone("id:inspector-toggle-1", timeout)?;
+        assert!(!app.screen().enabled("id:inspector.collapse")?);
+        app.press("id:inspector-3d")?;
+        app.wait_for("id:inspector-depth")?;
+        for _ in 0..4 {
+            app.press("id:inspector.spacing-less")?;
+        }
+        assert!(!app.screen().enabled("id:inspector.spacing-less")?);
+        app.press("id:inspector.reset-view")?;
+        app.wait_for("7%")?;
+        app.press("id:inspector-process")?;
+        app.wait_for("id:inspector.process-11")?;
+        app.type_text("id:inspector.process-search", "ORG")?;
+        app.wait_for_gone("id:inspector.process-11", timeout)?;
+        app.press_key("down")?;
+        app.press_key("enter")?;
+        app.wait_for("org.beta (71)")?;
+        app.wait_for_gone("id:inspector-depth", timeout)?;
+        assert!(!app.screen().enabled("id:inspector-3d")?);
+        assert!(!app.screen().matches("id:inspector.zoom-in")?);
         Ok(())
     }
 }

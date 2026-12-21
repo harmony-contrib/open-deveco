@@ -29,7 +29,10 @@ fn picker() -> impl IntoElement {
     let rows = signal(Vec::<DeviceProcessInfo>::new());
     let message = signal(SharedString::default());
     let source = signal(String::new());
+    let generation = signal(0_u64);
     let toggle = move || {
+        let request = generation.get_untracked().wrapping_add(1);
+        generation.set(request);
         open.set(!open.get_untracked());
         if !open.get_untracked() {
             return;
@@ -51,7 +54,10 @@ fn picker() -> impl IntoElement {
                 service.list_processes(&id)
             })
             .await;
-            if source.get_untracked() != expected {
+            if !open.get_untracked()
+                || generation.get_untracked() != request
+                || source.get_untracked() != expected
+            {
                 return;
             }
             if session::device() != expected {
@@ -60,9 +66,7 @@ fn picker() -> impl IntoElement {
             }
             match result {
                 Ok(Ok(processes)) => {
-                    if processes.is_empty() {
-                        message.set(tr("inspector.no_process")());
-                    }
+                    message.set(tr("inspector.no_process")());
                     rows.set(processes);
                 }
                 Ok(Err(e)) => message.set(e.to_string().into()),
@@ -77,6 +81,12 @@ fn picker() -> impl IntoElement {
             button()
                 .test_id("inspector-process")
                 .element_ref(&anchor)
+                .w_full()
+                .min_w(px(0.))
+                .max_w(px(270.))
+                .overflow_hidden()
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .expanded(move || open.get())
                 .flex_row()
                 .items_center()
                 .gap_1()
@@ -98,6 +108,7 @@ fn picker() -> impl IntoElement {
                         })
                     })
                     .min_w(px(0.))
+                    .flex_1()
                     .truncate()
                     .text_size(px(12.))
                     .text_color(|| theme().foreground),
@@ -109,23 +120,69 @@ fn picker() -> impl IntoElement {
         .child(when(
             move || open.get(),
             move || {
+                let query = signal(String::new());
+                let matches = computed(move || {
+                    let query = query.get().trim().to_lowercase();
+                    rows.with(|all| {
+                        all.iter()
+                            .filter(|p| {
+                                query.is_empty()
+                                    || p.bundle_name.to_lowercase().contains(&query)
+                                    || p.pid.to_string().contains(&query)
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    })
+                });
+                let index = crate::controls::popup_selection(move || matches.with(Vec::len));
+                let dismiss = move || {
+                    open.set(false);
+                    anchor.focus();
+                };
+                let choose = move |rank: usize| {
+                    let Some(process) = matches.with(|items| items.get(rank).cloned()) else {
+                        return;
+                    };
+                    let id = session::device();
+                    let valid = !id.is_empty() && id == source.get_untracked();
+                    dismiss();
+                    if valid {
+                        session::select_process(process, id);
+                    }
+                };
                 overlay()
                     .anchor(&anchor)
                     .placement(Placement::Bottom)
                     .on_press_outside(move |_: &Point<Points>| open.set(false))
-                    .on_cancel(move || open.set(false))
+                    .on_cancel(dismiss)
                     .child(
                         view()
                             .w(px(306.))
                             .max_h(px(295.))
                             .p_1()
+                            .flex_col()
+                            .gap_1()
                             .rounded(px(6.))
                             .border_1()
                             .border_color(|| theme().border)
                             .bg(|| theme().popover)
                             .shadow_md()
+                            .child(
+                                text_field()
+                                    .test_id("inspector.process-search")
+                                    .label(tr("inspector.search_process"))
+                                    .placeholder(tr_string("inspector.search_process"))
+                                    .w_full()
+                                    .auto_focus(true)
+                                    .value(move || query.get())
+                                    .on_change(move |value: &str| {
+                                        index.set(0);
+                                        query.set(value.to_owned());
+                                    })
+                                    .on_submit(move |_: &str| choose(index.get_untracked())),
+                            )
                             .child(when(
-                                move || rows.with(Vec::is_empty),
+                                move || matches.with(Vec::is_empty),
                                 move || {
                                     text(move || message.get())
                                         .p_2()
@@ -133,26 +190,32 @@ fn picker() -> impl IntoElement {
                                         .text_color(|| theme().muted_foreground)
                                 },
                             ))
-                            .child(scroll().max_h(px(282.)).w_full().child(
+                            .child(scroll().max_h(px(246.)).w_full().child(
                                 view().flex_col().w_full().child(each(
-                                    move || rows.get(),
-                                    |p| p.pid,
-                                    move |p, _| {
+                                    move || matches.get(),
+                                    |p| (p.pid, p.bundle_name.clone()),
+                                    move |p, rank| {
                                         let process = p.get_untracked();
                                         let label =
                                             format!("{}  ({})", process.bundle_name, process.pid);
+                                        let active = move || index.get() == rank.get();
+                                        let row = element_ref();
+                                        effect(move || {
+                                            if active() {
+                                                row.reveal(Default::default());
+                                            }
+                                        });
                                         button()
+                                            .test_id(&format!("inspector.process-{}", process.pid))
+                                            .element_ref(&row)
+                                            .selected(active)
                                             .h(px(26.))
                                             .w_full()
+                                            .min_w(px(0.))
                                             .px_2()
                                             .hover(|s| s.bg(|| theme().accent))
-                                            .on_press(move || {
-                                                open.set(false);
-                                                let id = session::device();
-                                                if !id.is_empty() && id == source.get_untracked() {
-                                                    session::select_process(process.clone(), id);
-                                                }
-                                            })
+                                            .style_when(active, |s| s.bg(|| theme().accent))
+                                            .on_press(move || choose(rank.get()))
                                             .child(
                                                 text(label)
                                                     .truncate()
@@ -169,7 +232,8 @@ fn picker() -> impl IntoElement {
 
 pub(super) fn center(compact: bool) -> impl IntoElement {
     let live = || inspector_state().with(|s| s.live);
-    let three_d = || inspector_state().with(|s| s.three_d);
+    let three_d = || inspector_state().with(|s| s.three_d && s.snapshot.is_some());
+    let wide = signal(compact);
     view()
         .flex_col()
         .w_full()
@@ -179,28 +243,30 @@ pub(super) fn center(compact: bool) -> impl IntoElement {
         .overflow_hidden()
         .child(
             bar()
+                .on_layout(move |b: &Bounds<Points>| wide.set(compact && b.size.width.0 >= 440.))
                 .child(picker())
-                .when(compact, |v| {
-                    v.child(
-                        primary_icon_button(
-                            Lucide::RefreshCw,
-                            tr("panels.inspector_capture"),
-                            || session::start(false),
-                        )
-                        .disabled(inspector_busy),
+                .child(
+                    when(
+                        move || wide.get(),
+                        || {
+                            primary_icon_button(
+                                Lucide::RefreshCw,
+                                tr("panels.inspector_capture"),
+                                || session::start(false),
+                            )
+                            .disabled(inspector_busy)
+                        },
                     )
-                })
-                .when(!compact, |v| {
-                    v.child(
+                    .otherwise(|| {
                         icon_button(
                             Lucide::RefreshCw,
                             tr("panels.inspector_capture"),
                             || false,
                             || session::start(false),
                         )
-                        .disabled(inspector_busy),
-                    )
-                })
+                        .disabled(inspector_busy)
+                    }),
+                )
                 .child(
                     button()
                         .test_id("inspector-live")
@@ -278,6 +344,7 @@ pub(super) fn tree_header() -> impl IntoElement {
                 .child(
                     button()
                         .test_id("inspector-rs")
+                        .min_w(px(0.))
                         .flex_1()
                         .h(px(28.))
                         .flex_row()
@@ -303,30 +370,42 @@ pub(super) fn tree_header() -> impl IntoElement {
                             color(theme().muted_foreground)
                         })),
                 )
-                .child(icon_button(
-                    Lucide::ChevronsUpDown,
-                    tr("inspector.expand"),
-                    || false,
-                    || inspector_state().update(|s| s.collapsed.clear()),
-                ))
-                .child(icon_button(
-                    Lucide::ChevronsDownUp,
-                    tr("inspector.collapse"),
-                    || false,
-                    || {
-                        inspector_state().update(|s| {
-                            s.collapsed = (0..s.nodes.len())
-                                .filter(|i| s.nodes[*i].depth == 0)
-                                .collect()
-                        })
-                    },
-                )),
+                .child(
+                    icon_button(
+                        Lucide::ChevronsUpDown,
+                        tr("inspector.expand"),
+                        || false,
+                        || inspector_state().update(|s| s.collapsed.clear()),
+                    )
+                    .test_id("inspector.expand")
+                    .disabled(|| !can_fold_tree()),
+                )
+                .child(
+                    icon_button(
+                        Lucide::ChevronsDownUp,
+                        tr("inspector.collapse"),
+                        || false,
+                        || {
+                            inspector_state().update(|s| {
+                                s.collapsed = s
+                                    .nodes
+                                    .windows(2)
+                                    .enumerate()
+                                    .filter_map(|(i, p)| (p[1].depth > p[0].depth).then_some(i))
+                                    .collect()
+                            })
+                        },
+                    )
+                    .test_id("inspector.collapse")
+                    .disabled(|| !can_fold_tree()),
+                ),
         )
         .child(when(
             || inspector_state().with(|s| s.snapshot.is_some()),
             || {
                 view().w_full().p_1().child(
                     text_field()
+                        .test_id("inspector.filter")
                         .w_full()
                         .value(inspector_filter)
                         .on_change(|v: &str| set_inspector_filter(v.to_owned()))
@@ -339,6 +418,7 @@ pub(super) fn tree_header() -> impl IntoElement {
 fn tab(tab: Tab, key: &'static str) -> impl IntoElement {
     let active = move || inspector_state().with(|s| s.tab == tab);
     button()
+        .test_id(key)
         .h_full()
         .min_w(px(0.))
         .px_1p5()
@@ -473,6 +553,32 @@ fn bindings() -> impl IntoElement {
     }))
 }
 
+fn event_cells(time: SharedString, window: SharedString, kind: SharedString, header: bool) -> View {
+    let cell = move |label: SharedString, width: f32| {
+        text(label)
+            .min_w(px(width))
+            .whitespace_nowrap()
+            .font_family("monospace")
+            .text_size(px(11.))
+            .text_color(move || {
+                if header {
+                    theme().muted_foreground
+                } else {
+                    theme().foreground
+                }
+            })
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_1()
+        .py_0p5()
+        .child(cell(time, 120.).w(px(120.)).truncate())
+        .child(cell(window, 104.).w(px(104.)).truncate())
+        .child(cell(kind, 120.))
+}
+
 fn events() -> impl IntoElement {
     let filter = signal("");
     let mut controls = bar()
@@ -502,6 +608,11 @@ fn events() -> impl IntoElement {
                 })
             },
         ));
+    controls = controls.child(
+        text(tr("inspector.event_filter"))
+            .text_size(px(11.))
+            .text_color(|| theme().muted_foreground),
+    );
     for (value, key) in [
         ("", "inspector.all"),
         ("touch", "inspector.touch"),
@@ -509,12 +620,28 @@ fn events() -> impl IntoElement {
     ] {
         controls = controls.child(
             button()
-                .px_2()
+                .test_id(key)
+                .selected(move || filter.get() == value)
+                .px_1()
                 .h(px(26.))
                 .rounded(px(4.))
                 .hover(|s| s.bg(|| theme().accent))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .on_press(move || filter.set(value))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(lucide_icon(
+                    move || {
+                        if filter.get() == value {
+                            Lucide::SquareCheck
+                        } else {
+                            Lucide::Square
+                        }
+                    },
+                    12.,
+                    || color(theme().muted_foreground),
+                ))
                 .child(text(tr(key)).text_size(px(12.)).text_color(move || {
                     if filter.get() == value {
                         theme().ring
@@ -529,38 +656,44 @@ fn events() -> impl IntoElement {
         .w_full()
         .flex_1()
         .min_h(px(0.))
-        .child(controls)
-        .child(
-            text(tr("inspector.columns"))
-                .p_1()
-                .text_size(px(11.))
-                .text_color(|| theme().muted_foreground),
-        )
         .child(
             scroll()
+                .horizontal()
                 .w_full()
-                .flex_1()
-                .min_h(px(0.))
-                .child(dynamic(move || {
-                    let mut list = view().flex_col().w_full().p_1();
-                    let snapshot = inspector_state().with(|s| s.snapshot.clone());
-                    if let Some(frame) = snapshot {
-                        for e in frame
-                            .events
-                            .iter()
-                            .filter(|e| e.event_type.to_lowercase().contains(filter.get()))
-                        {
-                            list = list.child(
-                                text(format!(
-                                    "{}    {}    {}  {}",
-                                    e.time, e.window_id, e.event_type, e.details
-                                ))
-                                .text_size(px(11.))
-                                .text_color(|| theme().foreground),
-                            );
+                .h(px(35.))
+                .flex_shrink_0()
+                .child(controls),
+        )
+        .child(
+            scroll().horizontal().w_full().min_h(px(0.)).flex_1().child(
+                view()
+                    .h_full()
+                    .flex_col()
+                    .child(event_cells(
+                        tr("inspector.event_time")(),
+                        tr("inspector.event_window")(),
+                        tr("inspector.event_type")(),
+                        true,
+                    ))
+                    .child(scroll().flex_1().min_h(px(0.)).child(dynamic(move || {
+                        let mut list = view().flex_col();
+                        let snapshot = inspector_state().with(|s| s.snapshot.clone());
+                        if let Some(frame) = snapshot {
+                            for e in frame
+                                .events
+                                .iter()
+                                .filter(|e| e.event_type.to_lowercase().contains(filter.get()))
+                            {
+                                list = list.child(event_cells(
+                                    e.time.clone().into(),
+                                    e.window_id.clone().into(),
+                                    format!("{}  {}", e.event_type, e.details).into(),
+                                    false,
+                                ));
+                            }
                         }
-                    }
-                    list.into_element()
-                })),
+                        list
+                    }))),
+            ),
         )
 }

@@ -1116,6 +1116,7 @@ device_tools:
   working: "正在处理…"
 
 profiles:
+  confirm_delete: "删除预览配置“%{name}”吗？"
   title: "配置"
   multi: "多配置预览"
   running: "运行中的配置"
@@ -2679,6 +2680,7 @@ structure:
   no_data: "暂无数据"
 
 sandbox:
+  readonly: "此首选项为只读。"
   title: "数据库检查器"
   device: "设备名称"
   application: "应用"
@@ -2890,6 +2892,14 @@ migration:
   replace: "替换已废弃的 API"
 
 inspector:
+  event_filter: "筛选"
+  event_time: "时间"
+  event_type: "事件类型"
+  event_window: "窗口 ID"
+  reset_view: "重置 3D 视角"
+  search_process: "按进程名或 PID 筛选"
+  spacing_less: "减小图层间距"
+  spacing_more: "增大图层间距"
   click: "点击"
   node_id: "标识符"
   node_type: "组件类型"

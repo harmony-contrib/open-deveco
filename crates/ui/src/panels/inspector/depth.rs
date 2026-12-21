@@ -7,6 +7,17 @@ use nsh_core::{
     geometry::{ScaledPixels, point, size},
 };
 
+pub(super) const DEFAULT_YAW: f32 = 0.62;
+pub(super) const DEFAULT_PITCH: f32 = 0.42;
+pub(super) const DEFAULT_GAP: f32 = 0.07;
+const MAX_GAP: f32 = 0.5;
+
+pub(super) fn reset(s: &mut InspectorPanelState) {
+    s.yaw = DEFAULT_YAW;
+    s.pitch = DEFAULT_PITCH;
+    s.gap = DEFAULT_GAP;
+}
+
 struct Layer {
     index: usize,
     rect: UiRect,
@@ -151,15 +162,21 @@ pub(super) fn panel() -> impl IntoElement {
                 .px_2()
                 .child(
                     text(tr("inspector.spacing"))
+                        .min_w(px(0.))
+                        .truncate()
                         .text_size(px(12.))
                         .text_color(|| theme().foreground),
                 )
-                .child(icon_button(
-                    Lucide::Minus,
-                    tr("panels.preview_minus"),
-                    || false,
-                    || inspector_state().update(|s| s.gap = (s.gap - 0.02).max(0.)),
-                ))
+                .child(
+                    icon_button(
+                        Lucide::Minus,
+                        tr("inspector.spacing_less"),
+                        || false,
+                        || inspector_state().update(|s| s.gap = (s.gap - 0.02).max(0.)),
+                    )
+                    .test_id("inspector.spacing-less")
+                    .disabled(|| inspector_state().with(|s| s.gap <= 0.)),
+                )
                 .child(
                     text(|| {
                         SharedString::from(
@@ -169,14 +186,28 @@ pub(super) fn panel() -> impl IntoElement {
                     .text_size(px(11.))
                     .text_color(|| theme().foreground),
                 )
-                .child(icon_button(
-                    Lucide::Plus,
-                    tr("panels.preview_plus"),
-                    || false,
-                    || inspector_state().update(|s| s.gap = (s.gap + 0.02).min(0.5)),
-                ))
+                .child(
+                    icon_button(
+                        Lucide::Plus,
+                        tr("inspector.spacing_more"),
+                        || false,
+                        || inspector_state().update(|s| s.gap = (s.gap + 0.02).min(MAX_GAP)),
+                    )
+                    .test_id("inspector.spacing-more")
+                    .disabled(|| inspector_state().with(|s| s.gap >= MAX_GAP)),
+                )
+                .child(
+                    icon_button(
+                        Lucide::RotateCcw,
+                        tr("inspector.reset_view"),
+                        || false,
+                        || inspector_state().update(reset),
+                    )
+                    .test_id("inspector.reset-view"),
+                )
                 .child(
                     text(tr("inspector.rotate"))
+                        .flex_1()
                         .min_w(px(0.))
                         .truncate()
                         .text_size(px(11.))
