@@ -24,6 +24,7 @@ use open_deveco_core::{DebugThread, ExceptionBreakpoints};
 use serde_json::{Value, json};
 
 pub struct CdpClient {
+    pub(crate) mixed: crate::orchestration::stepping::Mixed,
     pub(super) cursor: crate::controls::Cursor,
     preview: bool,
     stream: Arc<Mutex<TcpStream>>,
@@ -161,6 +162,7 @@ impl CdpClient {
         let client = Arc::new(Self {
             preview,
             cursor: Mutex::default(),
+            mixed: Default::default(),
             heap: heap.clone(),
             stream: Arc::clone(&pong_stream),
             next_id: AtomicI64::new(1),
@@ -408,6 +410,9 @@ impl CdpClient {
 
     fn enable_target(&self, id: i64) -> CoreResult<()> {
         let result = self.send(id, "Debugger.enable", json!({}))?;
+        if id == 1 {
+            self.mixed.advertise(&result);
+        }
         self.state.lock().unwrap().target(id)?.drop_frame = result["protocols"]
             .as_array()
             .is_some_and(|p| p.iter().any(|v| v == "dropFrame"));
@@ -503,40 +508,71 @@ impl CdpClient {
             self.state.lock().unwrap().target(id)?.points.remove(&key);
         }
         for bp in points.iter_mut().filter(|p| p.enabled) {
-            let args = {
-                let maps = self.maps.lock().unwrap();
-                let line = bp.line.saturating_sub(1);
-                let mut args = if self.node {
-                    let Some((url, (l, c))) = maps.node_breakpoint(file, (line, 0)) else {
-                        // Breakpoints from another workspace root do not belong to this session.
-                        continue;
-                    };
-                    json!({"url":url,"lineNumber":l,"columnNumber":c})
-                } else if let Some((url, (l, c))) = maps.generated(file, (line, 0)) {
-                    json!({"url":url,"lineNumber":l,"columnNumber":c})
-                } else {
-                    let path = open_deveco_core::path::to_posix_rel_path(&maps.root, file)
-                        .unwrap_or_else(|| file.to_string_lossy().replace('\\', "/"));
-                    json!({"urlRegex":format!("(?:^|/|\\|){}$",regex_escape_literal(path.trim_start_matches('/'))),"lineNumber":line,"columnNumber":0})
-                };
-                if let Some(condition) = condition(bp) {
-                    args["condition"] = json!(condition)
-                }
-                args
-            };
-            if (self.local_test.load(Ordering::Acquire) || self.preview)
-                && !self
-                    .state
-                    .lock()
-                    .unwrap()
-                    .target(id)?
-                    .scripts
-                    .values()
-                    .any(|key| Some(key.as_str()) == args["url"].as_str())
+            let response = if let open_deveco_core::BreakpointTarget::ArkSymbol { method } =
+                &bp.target
             {
-                continue;
-            }
-            let response = self.send(id, "Debugger.setBreakpointByUrl", args)?;
+                // Resolve only identifiers. Never evaluate a free-form expression as a name.
+                if !method.split('.').all(|name| {
+                    !name.is_empty()
+                        && name.chars().enumerate().all(|(i, c)| {
+                            c == '_' || c == '$' || c.is_alphabetic() || i > 0 && c.is_ascii_digit()
+                        })
+                }) {
+                    return Err(CoreError::InvalidInput("Invalid ArkTS method name".into()));
+                }
+                let method_object = self.send(
+                    id,
+                    "Runtime.evaluate",
+                    json!({"expression":method,"throwOnSideEffect":true,"silent":true}),
+                )?;
+                let Some(object_id) = method_object["result"]["objectId"]
+                    .as_str()
+                    .filter(|_| method_object["result"]["type"] == "function")
+                else {
+                    continue;
+                };
+                let mut params = json!({"objectId":object_id});
+                if let Some(expr) = condition(bp) {
+                    params["condition"] = json!(expr);
+                }
+                self.send(id, "Debugger.setBreakpointOnFunctionCall", params)?
+            } else {
+                let args = {
+                    let maps = self.maps.lock().unwrap();
+                    let line = bp.line.saturating_sub(1);
+                    let column = bp.column.unwrap_or(1).saturating_sub(1);
+                    let mut args = if self.node {
+                        let Some((url, (l, c))) = maps.node_breakpoint(file, (line, column)) else {
+                            // Breakpoints from another workspace root do not belong to this session.
+                            continue;
+                        };
+                        json!({"url":url,"lineNumber":l,"columnNumber":c})
+                    } else if let Some((url, (l, c))) = maps.generated(file, (line, column)) {
+                        json!({"url":url,"lineNumber":l,"columnNumber":c})
+                    } else {
+                        let path = open_deveco_core::path::to_posix_rel_path(&maps.root, file)
+                            .unwrap_or_else(|| file.to_string_lossy().replace('\\', "/"));
+                        json!({"urlRegex":format!("(?:^|/|\\|){}$",regex_escape_literal(path.trim_start_matches('/'))),"lineNumber":line,"columnNumber":column})
+                    };
+                    if let Some(condition) = condition(bp) {
+                        args["condition"] = json!(condition)
+                    }
+                    args
+                };
+                if (self.local_test.load(Ordering::Acquire) || self.preview)
+                    && !self
+                        .state
+                        .lock()
+                        .unwrap()
+                        .target(id)?
+                        .scripts
+                        .values()
+                        .any(|key| Some(key.as_str()) == args["url"].as_str())
+                {
+                    continue;
+                }
+                self.send(id, "Debugger.setBreakpointByUrl", args)?
+            };
             let key = response["breakpointId"]
                 .as_str()
                 .ok_or_else(|| CoreError::ProcessFailed("Missing breakpointId".into()))?;
@@ -546,12 +582,13 @@ impl CdpClient {
                     file: file.into(),
                     count: 0,
                     limit: hit_count(bp)?,
-                    log: bp.log_message.clone(),
+                    point: bp.clone(),
                 },
             );
-            bp.verified |= response["locations"]
-                .as_array()
-                .is_some_and(|v| !v.is_empty());
+            bp.verified |= bp.target != open_deveco_core::BreakpointTarget::Source
+                || response["locations"]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty());
         }
         Ok(())
     }
@@ -611,6 +648,30 @@ impl CdpClient {
     }
     pub fn step_over(&self) -> CoreResult<()> {
         self.request("Debugger.stepOver", json!({}))?;
+        Ok(())
+    }
+    pub(crate) fn force_step(&self) -> CoreResult<()> {
+        let id = self.state.lock().unwrap().active;
+        if !self.skip_sdk_scripts.load(Ordering::Acquire) {
+            return self.step_into();
+        }
+        self.send(id, "Debugger.setBlackboxPatterns", json!({"patterns":[]}))?;
+        self.state.lock().unwrap().target(id)?.restore_patterns = true;
+        if let Err(error) = self.step_into() {
+            self.restore_patterns(id)?;
+            return Err(error);
+        }
+        Ok(())
+    }
+    fn restore_patterns(&self, id: i64) -> CoreResult<()> {
+        if self.state.lock().unwrap().target(id)?.restore_patterns {
+            self.send(
+                id,
+                "Debugger.setBlackboxPatterns",
+                json!({"patterns":["/ets/(api|kits)/","/oh_modules/"]}),
+            )?;
+            self.state.lock().unwrap().target(id)?.restore_patterns = false;
+        }
         Ok(())
     }
     pub fn step_into(&self) -> CoreResult<()> {
@@ -870,6 +931,7 @@ impl Runtime {
 
 #[derive(Default)]
 struct Target {
+    restore_patterns: bool,
     drop_frame: bool,
     session: Option<String>,
     name: String,
@@ -880,6 +942,7 @@ struct Target {
     references: HashMap<Object, i64>,
     objects: HashMap<i64, Object>,
     points: HashMap<String, Hit>,
+    seen: std::collections::BTreeSet<(PathBuf, u32)>,
 }
 impl Target {
     fn reset(&mut self) {
@@ -910,8 +973,8 @@ struct Frame {
 struct Hit {
     file: PathBuf,
     count: u64,
-    limit: Option<u64>,
-    log: Option<String>,
+    limit: Option<open_deveco_core::HitCondition>,
+    point: SourceBreakpoint,
 }
 
 fn result(body: Value) -> CoreResult<Value> {
@@ -1018,15 +1081,14 @@ impl Inspector for CdpClient {
     }
 }
 
-fn hit_count(bp: &SourceBreakpoint) -> CoreResult<Option<u64>> {
+fn hit_count(bp: &SourceBreakpoint) -> CoreResult<Option<open_deveco_core::HitCondition>> {
     bp.hit_condition
         .as_deref()
+        .filter(|s| !s.trim().is_empty())
         .map(|s| {
-            s.trim()
-                .parse()
-                .ok()
-                .filter(|n| *n > 0)
-                .ok_or_else(|| CoreError::InvalidInput("Expected a positive hit count".into()))
+            open_deveco_core::HitCondition::parse(s).ok_or_else(|| {
+                CoreError::InvalidInput("Expected a positive count, >=N or %N".into())
+            })
         })
         .transpose()
 }
@@ -1052,6 +1114,9 @@ fn log_expression(mut text: &str) -> String {
 
 fn condition(bp: &SourceBreakpoint) -> Option<String> {
     if bp.hit_condition.is_none()
+        && !bp.suspends()
+        && bp.after.is_none()
+        && !bp.temporary
         && let Some(log) = &bp.log_message
     {
         // Evaluated in the target. The final false keeps the VM running.
@@ -1085,27 +1150,67 @@ impl CdpClient {
         }
         let mut stop = false;
         let mut logs = Vec::new();
+        let mut consumed = Vec::new();
         {
             let mut state = self.state.lock().unwrap();
+            let target = state.target(id)?;
             for key in hits {
-                let Some(hit) = state
-                    .target(id)?
-                    .points
-                    .get_mut(key.as_str().unwrap_or_default())
-                else {
+                let key = key.as_str().unwrap_or_default();
+                let Some(hit) = target.points.get_mut(key) else {
                     stop = true;
                     continue;
                 };
-                hit.count = hit.count.saturating_add(1);
-                if hit.limit.is_some_and(|limit| hit.count != limit) {
+                let point = &hit.point;
+                if point
+                    .after
+                    .as_ref()
+                    .is_some_and(|a| !target.seen.contains(a))
+                {
                     continue;
                 }
-                if let Some(text) = &hit.log {
-                    logs.push(log_expression(text))
-                } else {
-                    stop = true
+                hit.count = hit.count.saturating_add(1);
+                if hit.limit.is_some_and(|limit| !limit.matches(hit.count)) {
+                    continue;
+                }
+                if point.line != 0 && point.column.is_none() {
+                    target.seen.insert((point.file.clone(), point.line));
+                }
+                if let Some(text) = &point.log_message {
+                    logs.push(log_expression(text));
+                }
+                stop |= point.suspends();
+                if point.temporary {
+                    consumed.push(point.clone());
                 }
             }
+        }
+        if !consumed.is_empty() {
+            let _guard = self.breakpoint_lock.lock().unwrap();
+            let keys = self
+                .state
+                .lock()
+                .unwrap()
+                .targets
+                .iter()
+                .flat_map(|(&id, t)| {
+                    t.points
+                        .iter()
+                        .filter(|(_, hit)| consumed.iter().any(|p| p.same_location(&hit.point)))
+                        .map(move |(k, _)| (id, k.clone()))
+                })
+                .collect::<Vec<_>>();
+            for (tid, key) in keys {
+                self.send(
+                    tid,
+                    "Debugger.removeBreakpoint",
+                    json!({"breakpointId":key}),
+                )?;
+                self.state.lock().unwrap().target(tid)?.points.remove(&key);
+            }
+            let mut snap = snapshot.lock().unwrap();
+            snap.breakpoints
+                .retain(|p| !consumed.iter().any(|hit| hit.same_location(p)));
+            snap.consumed_breakpoints.extend(consumed);
         }
         for expr in logs {
             let response = self.send(
@@ -1248,6 +1353,9 @@ impl CdpClient {
             .iter()
             .find_map(|(&id, t)| (t.session.as_deref() == session).then_some(id))
             .ok_or_else(invalid)?;
+        if id == 1 && self.mixed.event(self, method, params, root, snapshot)? {
+            return Ok(());
+        }
         match method {
             "Target.attachedToTarget" => {
                 let id = self.handle();
@@ -1316,7 +1424,13 @@ impl CdpClient {
                                 self.maps
                                     .lock()
                                     .unwrap()
-                                    .generated(&file, (p.line.saturating_sub(1), 0))
+                                    .generated(
+                                        &file,
+                                        (
+                                            p.line.saturating_sub(1),
+                                            p.column.unwrap_or(1).saturating_sub(1),
+                                        ),
+                                    )
                                     .is_some_and(|(script, _)| script == url)
                             });
                             if matches {
@@ -1327,7 +1441,7 @@ impl CdpClient {
                                     if let Some(orig) = state
                                         .breakpoints
                                         .iter_mut()
-                                        .find(|p| p.file == point.file && p.line == point.line)
+                                        .find(|p| p.same_location(&point))
                                     {
                                         orig.verified = point.verified;
                                     }
@@ -1338,6 +1452,13 @@ impl CdpClient {
                 }
             }
             "Debugger.paused" => {
+                if let Err(error) = self.restore_patterns(id) {
+                    snapshot
+                        .lock()
+                        .unwrap()
+                        .console_lines
+                        .push(error.to_string());
+                }
                 if (self.local_test.load(Ordering::Acquire)
                     || (self.preview && params["callFrames"][0]["location"]["lineNumber"] == -1))
                     && params["reason"] == "Break on start"

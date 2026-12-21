@@ -1,7 +1,14 @@
 //! Device-side application enumeration and session-owned LLDB servers.
 use crate::hdc::{exec_hdc_shell, resolve_hdc, run_hdc};
-use open_deveco_core::{CoreError, CoreResult, DebugServer, DeviceProcessInfo, ToolchainSettings};
-use std::path::{Path, PathBuf};
+use open_deveco_core::{CoreError, CoreResult, DeviceProcessInfo, ToolchainSettings};
+use std::path::Path;
+
+mod instances;
+mod monitor;
+mod server;
+
+pub(super) use monitor::track;
+pub(super) use server::start;
 
 fn invalid(s: &str) -> CoreError {
     CoreError::InvalidInput(s.into())
@@ -101,101 +108,6 @@ pub(super) fn push(tc: &ToolchainSettings, id: &str, local: &Path, remote: &str)
         &["-t", id, "file", "send", path, remote].map(String::from),
     )?;
     Ok(())
-}
-
-struct Server {
-    hdc: PathBuf,
-    device: String,
-    dir: String,
-    stopped: bool,
-}
-impl Server {
-    // Scripts contain only a generated directory and typed integer arguments.
-    fn run(&self, script: &str) -> CoreResult<String> {
-        exec_hdc_shell(&self.hdc, &self.device, &[script], false)
-    }
-}
-impl DebugServer for Server {
-    fn stop(&mut self) -> CoreResult<()> {
-        if std::mem::replace(&mut self.stopped, true) {
-            return Ok(());
-        }
-        let out = self.run(&format!(
-            r#"cd {0} || exit 1
-if test -s pid; then
-    p=$(cat pid)
-    case "$p" in ''|*[!0-9]*) exit 1;; esac
-    if test "$(readlink /proc/$p/exe)" = "{0}/lldb-server"; then kill "$p" || exit 1; fi
-fi
-rm -f lldb-server pid ready output && cd / && rmdir {0} && echo cleaned"#,
-            self.dir
-        ))?;
-        if out.trim() != "cleaned" {
-            return Err(CoreError::ProcessFailed(format!("LLDB cleanup: {out}")));
-        }
-        Ok(())
-    }
-}
-impl Drop for Server {
-    fn drop(&mut self) {
-        if let Err(e) = self.stop() {
-            log::warn!("Failed to release LLDB server: {e}")
-        }
-    }
-}
-
-pub(super) fn start(
-    tc: ToolchainSettings,
-    id: &str,
-    server: &Path,
-    pid: u32,
-    port: u16,
-) -> CoreResult<Box<dyn DebugServer>> {
-    device(id)?;
-    if pid <= 1 || port == 0 || !server.is_file() {
-        return Err(invalid("Invalid LLDB target, port or executable"));
-    }
-    let hdc = resolve_hdc(&tc)?;
-    let dir = format!("/data/local/tmp/open-deveco-{}", uuid::Uuid::new_v4());
-    let out = exec_hdc_shell(
-        &hdc,
-        id,
-        &[&format!("mkdir -m 700 {dir} && echo created")],
-        true,
-    )?;
-    if out.trim() != "created" {
-        return Err(CoreError::ProcessFailed(format!(
-            "Create LLDB directory: {out}"
-        )));
-    }
-    let guard = Server {
-        hdc,
-        device: id.into(),
-        dir,
-        stopped: false,
-    };
-    push(&tc, id, server, &format!("{}/lldb-server", guard.dir))?;
-    // --pipe reports the listening port without consuming the sole GDB connection.
-    let out = guard.run(&format!(
-        r#"cd {} && chmod 700 lldb-server || exit 1
-nohup ./lldb-server gdbserver --pipe 3 --attach {pid} 127.0.0.1:{port} 3>ready </dev/null >output 2>&1 &
-p=$!
-echo "$p" >pid
-n=0
-while test "$n" -lt 100 && kill -0 "$p" 2>/dev/null; do
-    if test -s ready; then echo listening; exit 0; fi
-    sleep 0.05
-    n=$((n+1))
-done
-cat output"#,
-        guard.dir
-    ))?;
-    if out.trim() != "listening" {
-        return Err(CoreError::ProcessFailed(format!(
-            "lldb-server failed to listen on {port}: {out}"
-        )));
-    }
-    Ok(Box::new(guard))
 }
 
 #[cfg(test)]

@@ -6,6 +6,22 @@ use serde_json::{Value, json};
 
 fn patch(current: &mut DebugCapabilities, changes: &Value) {
     for (key, flag) in [
+        (
+            "supportsWriteMemoryRequest",
+            &mut current.supports_write_memory,
+        ),
+        (
+            "supportsValueFormattingOptions",
+            &mut current.supports_value_formatting,
+        ),
+        (
+            "supportsFunctionBreakpoints",
+            &mut current.supports_function_breakpoints,
+        ),
+        (
+            "supportsInstructionBreakpoints",
+            &mut current.supports_instruction_breakpoints,
+        ),
         ("supportsRestartFrame", &mut current.restart_frame),
         ("supportsGotoTargetsRequest", &mut current.goto_targets),
         (
@@ -71,6 +87,26 @@ impl DapClient {
         };
         self.request("setExceptionBreakpoints", args)?;
         Ok(())
+    }
+
+    pub(crate) fn cpp_filters(&self, modes: (bool, bool)) -> CoreResult<Value> {
+        let allowed = &self
+            .capabilities
+            .lock()
+            .unwrap()
+            .supported_exception_filters;
+        let mut filters = Vec::new();
+        for (active, key) in [(modes.0, "cpp_catch"), (modes.1, "cpp_throw")] {
+            if active {
+                if !allowed.iter().any(|id| id == key) {
+                    return Err(CoreError::InvalidInput(format!(
+                        "Unsupported LLDB exception filter {key}"
+                    )));
+                }
+                filters.push(key);
+            }
+        }
+        Ok(json!({"filters":filters}))
     }
 
     pub(crate) fn initial_exceptions(&self, mode: ExceptionBreakpoints) -> Option<Value> {

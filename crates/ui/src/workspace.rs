@@ -579,7 +579,9 @@ fn task_action(
             store::build_busy()
                 || (deploy_action && store::run_output::stopping())
                 || match key {
-                    "toolbar.debug" => !store::arkui_x::allows_debug(),
+                    "toolbar.debug" => {
+                        !store::debug_sessions::can_launch() || !store::arkui_x::allows_debug()
+                    }
                     "toolbar.run" => !store::arkui_x::allows_run(),
                     _ => false,
                 }
@@ -1485,10 +1487,7 @@ fn module_config_menu() -> impl IntoElement {
                                                     Lucide::Bug,
                                                     || crate::icons::Tone::Success.color(),
                                                     move || deploy_action_label("toolbar.debug"),
-                                                    || {
-                                                        store::run_output::conflicting_busy()
-                                                            || store::debug_active()
-                                                    },
+                                                    || !store::debug_sessions::can_launch(),
                                                     move || {
                                                         menu.dispatch(|| store::debug_config(idx));
                                                     },

@@ -16,6 +16,8 @@ pub(crate) fn seed_debug_snapshot(snapshot: DebugSessionSnapshot) {
         s.debug_snapshot = Some(snapshot);
     });
 }
+pub(crate) mod sessions;
+pub(crate) use sessions as debug_sessions;
 mod controls;
 pub(crate) use controls::*;
 
@@ -51,6 +53,7 @@ fn debug_config(
         product: Some(profile.product_name.clone()),
         toolchain: Some(s.toolchain.clone()),
         initial_breakpoints: s.breakpoints.clone(),
+        native_exceptions: native_exceptions(),
         watches: s.watches.clone(),
         exceptions: s.exceptions,
         ..Default::default()
@@ -113,6 +116,7 @@ fn attach(cfg: DebugSessionConfig, target: Option<(String, DeviceProcessInfo)>) 
     let owner = job.token();
     let cancel = job.token();
     state().update(|s| {
+        sessions::attaching(s, &cfg);
         s.job = Some(job);
         s.debug_snapshot = None;
         s.debug_console_logs.clear();
@@ -193,7 +197,7 @@ pub(super) fn deploy(debug: bool) {
         set_status_custom(nsh_core::t!("cross.stop_first"));
         return;
     }
-    if build_busy() || run_output::stopping() || (debug && debug_active()) {
+    if build_busy() || run_output::stopping() || (debug && !sessions::can_launch()) {
         return;
     }
     let services = app_services();
@@ -279,11 +283,13 @@ pub(super) fn deploy(debug: bool) {
     } else {
         Vec::new()
     };
-    let targets = if debug {
-        vec![device_id.clone()]
-    } else {
-        run_targets()
-    };
+    let targets = run_targets();
+    if sessions::conflicts(&targets, &bundle_name) {
+        let message = nsh_core::t!("run_tabs.debug_conflict");
+        notices::post(notices::Level::Warning, message.clone(), None);
+        set_status_custom(message);
+        return;
+    }
     let reloadable = targets.len() == 1
         && launch
         && install
@@ -306,6 +312,9 @@ pub(super) fn deploy(debug: bool) {
         )
     });
     state().update(|s| {
+        if debug {
+            sessions::deploying(s, &config, &device_id, &bundle_name);
+        }
         s.job = Some(job);
         s.reload = None;
         if debug || install {
@@ -388,6 +397,7 @@ pub(super) fn deploy(debug: bool) {
         let mut started_hilog = false;
         let mut launch_pid = None;
         let mut debug_session = None;
+        let mut peers = Vec::new();
         let deploy_note =
             report
                 .as_ref()
@@ -473,7 +483,18 @@ pub(super) fn deploy(debug: bool) {
                     };
                     let deploy_one =
                         |id: &str| deploy_one(id).inspect_err(|e| message(id, e.clone()));
-                    if targets.len() > 1 {
+                    if debug && targets.len() > 1 {
+                        peers = sessions::deploy_peers(
+                            &services,
+                            &targets,
+                            &settings,
+                            &cancel,
+                            &deploy_one,
+                            &missing,
+                            &no_process,
+                        );
+                    }
+                    if !debug && targets.len() > 1 {
                         let mut failed = false;
                         let mut primary_started = false;
                         let mut notes = vec![];
@@ -563,6 +584,7 @@ pub(super) fn deploy(debug: bool) {
                 });
         let kind = if debug {
             BuildJobKind::Debug {
+                peers,
                 device_id,
                 bundle_name,
                 ability_name,
@@ -603,11 +625,9 @@ pub fn toggle_breakpoint_at_line(line0: u32) {
         return;
     };
     let mut points = all_breakpoints();
-    let removed = points
-        .iter()
-        .any(|p| p.file == point.file && p.line == point.line);
+    let removed = points.iter().any(|p| p.same_location(&point));
     if removed {
-        points.retain(|p| p.file != point.file || p.line != point.line)
+        points.retain(|p| !p.same_location(&point))
     } else {
         points.push(point.clone())
     }
@@ -630,7 +650,12 @@ pub(crate) fn line_breakpoint(line0: u32) -> Option<SourceBreakpoint> {
         Some(
             s.breakpoints
                 .iter()
-                .find(|p| p.file == *file && p.line == line)
+                .find(|p| {
+                    p.file == *file
+                        && p.line == line
+                        && p.column.is_none()
+                        && matches!(p.target, open_deveco_core::BreakpointTarget::Source)
+                })
                 .cloned()
                 .unwrap_or_else(|| SourceBreakpoint {
                     file: file.clone(),
@@ -676,6 +701,23 @@ pub(crate) fn displayed_exceptions() -> ExceptionBreakpoints {
 
 pub(crate) fn exceptions() -> ExceptionBreakpoints {
     state().with(|s| s.exceptions)
+}
+
+#[derive(Default, Clone)]
+struct NativeExceptions(bool, bool);
+pub(crate) fn native_exceptions() -> (bool, bool) {
+    crate::projects::local::<NativeExceptions>().with(|m| (m.0, m.1))
+}
+pub(crate) fn update_native_exceptions(caught: bool, thrown: bool) {
+    if (caught, thrown) == native_exceptions() {
+        return;
+    }
+    crate::projects::local::<NativeExceptions>().set(NativeExceptions(caught, thrown));
+    if read_debug(|s| s.backend == DebugBackendKind::LldbDap || s.peer_status.is_some())
+        .unwrap_or(false)
+    {
+        dispatch(move |dap, id| dap.set_native_exceptions(id, caught, thrown));
+    }
 }
 
 /// A line-only edit must not apply a preference from a different engine.
@@ -888,6 +930,52 @@ pub fn debug_step_into() {
     }
     dispatch(|d, id| d.step_into(id))
 }
+pub(crate) fn can_force_step_into() -> bool {
+    can_resume() && !sessions::stopping()
+}
+
+pub(crate) fn force_step_into() {
+    if can_force_step_into() {
+        // Force Step Into bypasses Smart Step selection and stepping filters.
+        dispatch(|dap, id| dap.force_step_into(id));
+    }
+}
+
+pub(crate) fn breakpoints_muted() -> bool {
+    read_debug(|s| s.breakpoints_muted).unwrap_or(false)
+}
+
+pub(crate) fn can_mute_breakpoints() -> bool {
+    !sessions::stopping()
+        && read_debug(|s| {
+            !s.offline
+                && matches!(
+                    s.status,
+                    DebugSessionStatus::Paused { .. } | DebugSessionStatus::Running
+                )
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) fn mute_breakpoints() {
+    if can_mute_breakpoints() {
+        // Read the committed state on the serial dispatch queue so consecutive
+        // toggles mirror the adapter even if the toolbar hasn't repainted yet.
+        dispatch(|dap, id| {
+            if let Some(snap) = dap.snapshot(id)
+                && !snap.offline
+                && matches!(
+                    snap.status,
+                    DebugSessionStatus::Paused { .. } | DebugSessionStatus::Running
+                )
+            {
+                dap.mute_breakpoints(id, !snap.breakpoints_muted)?;
+            }
+            Ok(())
+        });
+    }
+}
+
 pub fn debug_step_out() {
     dispatch(|d, id| d.step_out(id))
 }
@@ -927,6 +1015,9 @@ pub(super) fn release(sid: String) {
 }
 
 pub fn debug_stop() {
+    if sessions::stop_selected() {
+        return;
+    }
     super::cloud::cancel_debug();
     if let Some(sid) = live_session_id() {
         let service = app_services().preview;
@@ -1063,10 +1154,7 @@ pub(crate) fn toggle_breakpoint_enabled_at_line(line0: u32) {
         return;
     };
     let mut items = all_breakpoints();
-    if let Some(p) = items
-        .iter_mut()
-        .find(|p| p.file == point.file && p.line == point.line)
-    {
+    if let Some(p) = items.iter_mut().find(|p| p.same_location(&point)) {
         p.enabled = !p.enabled;
         update_breakpoints(items, None);
     }
@@ -1074,10 +1162,7 @@ pub(crate) fn toggle_breakpoint_enabled_at_line(line0: u32) {
 
 pub(crate) fn update_single_breakpoint(updated: SourceBreakpoint) {
     let mut items = all_breakpoints();
-    if let Some(p) = items
-        .iter_mut()
-        .find(|p| p.file == updated.file && p.line == updated.line)
-    {
+    if let Some(p) = items.iter_mut().find(|p| p.same_location(&updated)) {
         *p = updated;
     } else {
         items.push(updated);

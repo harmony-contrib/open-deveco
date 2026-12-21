@@ -372,3 +372,23 @@ pub struct DeviceProcessInfo {
     pub bundle_name: String,
     pub user: String,
 }
+
+/// A live debug endpoint advertised by the selected application's Ark runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArkDebugTarget {
+    pub pid: u32,
+    pub process_name: String,
+    /// The runtime thread id used by HDC, absent on the process endpoint.
+    pub instance_id: Option<u32>,
+    /// main, extension, worker, taskpool or instance (no known role).
+    pub kind: String,
+}
+
+impl ArkDebugTarget {
+    pub fn remote(&self) -> String {
+        match self.instance_id {
+            Some(tid) => format!("ark:{}@{tid}@Debugger", self.pid),
+            None => format!("ark:{}@Debugger", self.pid),
+        }
+    }
+}

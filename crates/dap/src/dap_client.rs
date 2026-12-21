@@ -3,6 +3,7 @@
 //! 兼容 `ohosvscode/arkts-dap`（ArkTS 调试）与 LLVM `lldb-dap` / `lldb-vscode`（Native C++/Rust 调试）。
 
 mod capabilities;
+mod points;
 
 use std::collections::HashMap;
 use std::env;
@@ -156,6 +157,11 @@ struct PendingMap {
 }
 
 pub struct DapClient {
+    pub(crate) supports_modules: std::sync::OnceLock<bool>,
+    pub(crate) symbols_lock: Mutex<()>,
+    pub(crate) mixed_entry: std::sync::atomic::AtomicU64,
+    pub(super) hex: std::sync::atomic::AtomicBool,
+    hits: Mutex<points::Breakpoints>,
     pub(super) native_caps: std::sync::OnceLock<crate::native_inspection::Capabilities>,
     pub(super) cursor: crate::controls::Cursor,
     pub(super) capabilities: Mutex<open_deveco_core::DebugCapabilities>,
@@ -236,9 +242,14 @@ impl DapClient {
         // thread so the launch deadline can still cancel and reap that process.
         let (outgoing, requests) = mpsc::sync_channel::<Value>(64);
         let client = Arc::new(Self {
+            hex: Default::default(),
+            hits: Default::default(),
             native_caps: std::sync::OnceLock::new(),
             maps: Mutex::default(),
             cursor: Mutex::default(),
+            supports_modules: Default::default(),
+            symbols_lock: Default::default(),
+            mixed_entry: Default::default(),
             capabilities: Mutex::default(),
             step_targets: Mutex::default(),
             writer: outgoing,
@@ -357,13 +368,15 @@ impl DapClient {
         json!({
             "clientID":"open-deveco","clientName":"Open-DevEco","adapterID":adapter_id,
             "linesStartAt1":true,"columnsStartAt1":true,"pathFormat":"path",
-            "supportsVariableType":true,"supportsRunInTerminalRequest":false,
+            "supportsVariableType":true, "supportsVariablePaging":true,"supportsRunInTerminalRequest":false,
             "supportsStartDebuggingRequest":false
         })
     }
 
     pub fn initialize(&self, adapter_id: &str) -> CoreResult<Value> {
         let caps = self.request("initialize", Self::initialize_args(adapter_id))?;
+        self.supports_modules
+            .get_or_init(|| caps["supportsModulesRequest"] == true);
         if adapter_id == "lldb" {
             self.native_caps
                 .get_or_init(|| crate::native_inspection::Capabilities::from_dap(&caps));
@@ -398,45 +411,6 @@ impl DapClient {
         *self.maps.lock().unwrap() = crate::source_map::Maps::load(root, product);
     }
 
-    pub(super) fn point(bp: &SourceBreakpoint) -> Value {
-        let mut v = json!({"line":bp.line});
-        for (key, value) in [
-            ("condition", &bp.condition),
-            ("hitCondition", &bp.hit_condition),
-            ("logMessage", &bp.log_message),
-        ] {
-            if let Some(value) = value {
-                v[key] = json!(value)
-            }
-        }
-        v
-    }
-
-    pub(super) fn set_points(
-        &self,
-        file: &Path,
-        points: &[SourceBreakpoint],
-    ) -> CoreResult<Vec<SourceBreakpoint>> {
-        let bps: Vec<_> = points
-            .iter()
-            .filter(|bp| bp.enabled)
-            .map(Self::point)
-            .collect();
-        let body=self.request("setBreakpoints",json!({
-            "source":{"name":file.file_name().unwrap_or_default().to_string_lossy(),"path":file.to_string_lossy()},
-            "breakpoints":bps,"sourceModified":false
-        }))?;
-        let mut i = 0;
-        let mut result = points.to_vec();
-        for bp in &mut result {
-            bp.verified = bp.enabled && body["breakpoints"][i]["verified"] == true;
-            if bp.enabled {
-                i += 1
-            }
-        }
-        Ok(result)
-    }
-
     pub fn continue_thread(&self, thread_id: i64) -> CoreResult<()> {
         let _ = self.request("continue", json!({ "threadId": thread_id }))?;
         Ok(())
@@ -467,14 +441,7 @@ impl DapClient {
     }
 
     pub fn stack_trace(&self, thread_id: i64) -> CoreResult<Vec<DebugStackFrame>> {
-        let body = self.request(
-            "stackTrace",
-            json!({
-                "threadId": thread_id,
-                "startFrame": 0,
-                "levels": 30
-            }),
-        )?;
+        let body = self.pages("stackTrace", json!({"threadId": thread_id}))?;
         let maps = self.maps.lock().unwrap();
         let frames = body
             .get("stackFrames")
@@ -561,9 +528,9 @@ impl DapClient {
         if variables_reference <= 0 {
             return Ok(Vec::new());
         }
-        let body = self.request(
+        let body = self.pages(
             "variables",
-            json!({ "variablesReference": variables_reference }),
+            json!({"variablesReference":variables_reference}),
         )?;
         let vars = body
             .get("variables")
@@ -748,6 +715,12 @@ pub fn apply_dap_event(
                     return;
                 }
             }
+            match client.filter_breakpoints(snapshot, &body, thread_id) {
+                Ok(true) => return,
+                Err(e) => snapshot.lock().unwrap().console_lines.push(e.to_string()),
+                _ => {}
+            }
+            crate::orchestration::stepping::restore(client, snapshot);
             client.pause(snapshot, thread_id, reason);
         }
         "thread" => match client.threads_named() {

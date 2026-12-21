@@ -24,6 +24,8 @@ struct Fixture {
     stopped: Mutex<Vec<(String, String)>>,
     fail_stop: AtomicBool,
     streaming: AtomicBool,
+    private_logs: AtomicBool,
+    open_streams: Arc<AtomicUsize>,
     stop_entered: Mutex<Option<mpsc::Sender<()>>>,
     stop_release: Mutex<Option<mpsc::Receiver<()>>>,
 }
@@ -40,13 +42,29 @@ impl DeviceService for Fixture {
     }
     fn launch_ability(&self, c: &LaunchConfig) -> CoreResult<String> {
         self.launches.fetch_add(1, Ordering::Relaxed);
-        if c.device_id == "tablet" {
+        if c.device_id == "tablet" && !self.private_logs.load(Ordering::Relaxed) {
             return Err(CoreError::ProcessFailed("launch denied".into()));
         }
         Ok("ability started".into())
     }
     fn resolve_pid(&self, _: &str, _: &str) -> CoreResult<Option<u32>> {
         Ok(Some(42))
+    }
+    fn supports_run_log(&self) -> bool {
+        self.private_logs.load(Ordering::Relaxed)
+    }
+    fn open_run_log(
+        &self,
+        device: &str,
+        pid: u32,
+    ) -> CoreResult<Box<dyn open_deveco_core::services::RunLogStream>> {
+        self.open_streams.fetch_add(1, Ordering::Relaxed);
+        Ok(Box::new(FixtureStream {
+            device: device.to_owned(),
+            pid,
+            pending: AtomicBool::new(true),
+            count: self.open_streams.clone(),
+        }))
     }
     fn start_hilog(&self, _: &str, _: Option<&str>) -> CoreResult<()> {
         self.streaming.store(true, Ordering::Relaxed);
@@ -69,6 +87,26 @@ impl DeviceService for Fixture {
                 raw: text.into(),
             })
             .collect()
+    }
+    fn run_identity(&self, device: &str, _: &str, pid: u32) -> Option<u64> {
+        (pid == 42).then_some(if device == "phone" { 1 } else { 2 })
+    }
+    fn stop_run_if_current(
+        &self,
+        device: &str,
+        bundle: &str,
+        pid: u32,
+        identity: u64,
+        cancelled: &AtomicBool,
+    ) -> CoreResult<bool> {
+        if self.run_identity(device, bundle, pid) != Some(identity)
+            || self.resolve_pid(device, bundle)? != Some(pid)
+            || cancelled.load(Ordering::Acquire)
+        {
+            return Ok(false);
+        }
+        self.force_stop_bundle(device, bundle)?;
+        Ok(true)
     }
     fn force_stop_bundle(&self, device: &str, bundle: &str) -> CoreResult<()> {
         if let Some(entered) = self.stop_entered.lock().unwrap().take() {
@@ -126,6 +164,15 @@ fn Harness() -> impl IntoElement {
             targets: Vec::new(),
             device_types: Vec::new(),
         }];
+        s.devices = ["phone", "tablet", "another"]
+            .into_iter()
+            .map(|id| DeviceInfo {
+                id: id.into(),
+                name: id.into(),
+                state: DeviceState::Online,
+                is_emulator: false,
+            })
+            .collect();
         s.selected_device_id = Some("phone".into());
         s.run_devices = Some(vec!["phone".into(), "tablet".into()]);
         s.profiles = RunConfigurations {
@@ -195,6 +242,7 @@ fn run_console_handles_partial_deploy_stop_retry_and_rerun_without_a_reload_targ
     let mut ui = Headless::start(cfg).unwrap();
     ui.wait_for("id:run-configuration-link")?;
     assert!(ui.screen().layout("id:run-stop")?.is_none());
+    ui.wait_for("Start fixture")?;
     ui.press("Start fixture")?;
     ui.wait_for("Run active")?;
     ui.wait_for("[phone] Installed entry")?;
@@ -209,6 +257,14 @@ fn run_console_handles_partial_deploy_stop_retry_and_rerun_without_a_reload_targ
             .any(|s| s.contains("launch denied"))
     );
     assert_eq!(service.installed.load(Ordering::Relaxed), 2);
+    ui.press("id:run-pin")?;
+    ui.wait_for("id:run-unpin-1")?;
+    ui.press("id:run-tab-2")?;
+    ui.wait_for("[tablet] Installed entry")?;
+    assert!(!ui.screen().enabled("id:run-stop")?);
+    assert!(ui.screen().layout("app log")?.is_none());
+    ui.press("id:run-close-2")?;
+    ui.wait_for("app log")?;
     ui.press("Switch target")?;
     ui.press("id:run-clear")?;
     ui.wait_for_gone("[phone] Installed entry", Duration::from_secs(1))?;
@@ -226,13 +282,13 @@ fn run_console_handles_partial_deploy_stop_retry_and_rerun_without_a_reload_targ
     );
     ui.press("id:run-rerun")?;
     ui.wait_for("Run active")?;
-    ui.wait_for("[another] Launched org.example/EntryAbility")?;
+    ui.wait_for("[phone] Launched org.example/EntryAbility")?;
     assert_eq!(service.installed.load(Ordering::Relaxed), 2);
     ui.press("id:run-stop")?;
     ui.wait_for("Not launched")?;
     ui.press("Only install")?;
     ui.press("id:run-rerun")?;
-    ui.wait_for("[another] Installed entry")?;
+    ui.wait_for("[phone] Installed entry")?;
     ui.wait_for("Not launched")?;
     assert_eq!(service.launches.load(Ordering::Relaxed), 3);
     assert_eq!(service.installed.load(Ordering::Relaxed), 3);
@@ -242,9 +298,20 @@ fn run_console_handles_partial_deploy_stop_retry_and_rerun_without_a_reload_targ
 #[test]
 fn stop_avoids_a_replaced_process_and_console_history_is_bounded() {
     let service = Fixture::default();
-    stop_one(&service, "phone", "org.example", Some(12)).unwrap();
+    let cancelled = AtomicBool::new(false);
+    for (pid, identity) in [(12, 1), (42, 2), (0, 1)] {
+        assert!(
+            !service
+                .stop_run_if_current("phone", "org.example", pid, identity, &cancelled)
+                .unwrap()
+        );
+    }
     assert!(service.stopped.lock().unwrap().is_empty());
-    stop_one(&service, "phone", "org.example", None).unwrap();
+    assert!(
+        service
+            .stop_run_if_current("phone", "org.example", 42, 1, &cancelled)
+            .unwrap()
+    );
     assert_eq!(service.stopped.lock().unwrap().len(), 1);
     let mut run = Run::default();
     for i in 0..=MAX_LINES {
@@ -271,6 +338,15 @@ fn StopHarness() -> impl IntoElement {
             targets: Vec::new(),
             device_types: Vec::new(),
         }];
+        s.devices = ["phone", "tablet", "another"]
+            .into_iter()
+            .map(|id| DeviceInfo {
+                id: id.into(),
+                name: id.into(),
+                state: DeviceState::Online,
+                is_emulator: false,
+            })
+            .collect();
         s.selected_device_id = Some("phone".into());
         s.run_devices = None;
         s.profiles = RunConfigurations {
@@ -411,4 +487,110 @@ fn stop_disables_toolbar_and_config_actions_and_recovers_on_all_paths() -> Resul
         0
     );
     Ok(())
+}
+
+struct FixtureStream {
+    device: String,
+    pid: u32,
+    pending: AtomicBool,
+    count: Arc<AtomicUsize>,
+}
+
+impl Drop for FixtureStream {
+    fn drop(&mut self) {
+        self.count.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl open_deveco_core::services::RunLogStream for FixtureStream {
+    fn drain(&self) -> CoreResult<Vec<HiLogEntry>> {
+        if !self.pending.swap(false, Ordering::Relaxed) {
+            return Ok(Vec::new());
+        }
+        Ok([self.pid, self.pid + 1]
+            .into_iter()
+            .map(|pid| HiLogEntry {
+                timestamp: String::new(),
+                pid,
+                tid: 0,
+                level: Default::default(),
+                domain: String::new(),
+                tag: String::new(),
+                message: String::new(),
+                raw: format!("{} PID {pid}", self.device),
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn device_tabs_own_their_streams_close_and_stop_independently() -> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    let service = Arc::new(Fixture::default());
+    service.private_logs.store(true, Ordering::Relaxed);
+    set_app_services(AppServices {
+        build: service.clone(),
+        device: service.clone(),
+        ..original
+    });
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    cfg.viewport = nsh_engine::Size::new(px(760.), px(520.));
+    let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("Start fixture")?;
+    ui.press("Start fixture")?;
+    ui.wait_for("Run active")?;
+    ui.wait_for("phone PID 42")?;
+    assert!(ui.screen().layout("tablet PID 42")?.is_none());
+    assert!(ui.screen().layout("phone PID 43")?.is_none());
+    ui.press("id:run-tab-2")?;
+    ui.wait_for("tablet PID 42")?;
+    assert!(ui.screen().layout("phone PID 42")?.is_none());
+    ui.press("id:run-close-2")?;
+    ui.wait_for("id:run-stop-close")?;
+    ui.press("id:run-cancel-close")?;
+    ui.wait_for_gone("id:run-stop-close", Duration::from_secs(1))?;
+    assert!(service.stopped.lock().unwrap().is_empty());
+    ui.press("id:run-close-2")?;
+    ui.press("id:run-stop-close")?;
+    ui.wait_for("phone PID 42")?;
+    ui.wait_until(
+        "Only the tablet log was closed",
+        Duration::from_secs(2),
+        |_| service.open_streams.load(Ordering::Relaxed) == 1,
+    )?;
+    assert_eq!(
+        *service.stopped.lock().unwrap(),
+        [("tablet".to_owned(), "org.example".to_owned())]
+    );
+    assert!(ui.screen().enabled("id:run-stop")?);
+    ui.press("id:run-close-1")?;
+    ui.press("id:run-detach")?;
+    ui.wait_for("id:run-configuration-link")?;
+    ui.wait_until("No private streams left", Duration::from_secs(2), |_| {
+        service.open_streams.load(Ordering::Relaxed) == 0
+    })?;
+    assert_eq!(service.stopped.lock().unwrap().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn capped_history_preserves_pins_and_active_targets() {
+    let mut sessions = Sessions::default();
+    for i in 0..MAX_HISTORY + 10 {
+        let id = sessions.add(Run {
+            pinned: i == 0,
+            launched: i == 1,
+            pending: i == 2,
+            ..Default::default()
+        });
+        sessions.active = Some(id);
+        sessions.trim();
+    }
+    assert_eq!(sessions.tabs.len(), MAX_HISTORY + 3);
+    assert!(sessions.get(1).unwrap().pinned);
+    assert!(sessions.get(2).unwrap().launched);
+    assert!(sessions.get(3).unwrap().pending);
+    assert!(sessions.get(4).is_none());
+    assert_eq!(sessions.selected().unwrap().id, sessions.next);
 }

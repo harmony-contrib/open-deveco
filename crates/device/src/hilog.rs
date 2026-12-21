@@ -217,3 +217,22 @@ impl Drop for HiLogStream {
         let _ = self.stop();
     }
 }
+
+impl open_deveco_core::services::RunLogStream for HiLogStream {
+    fn drain(&self) -> CoreResult<Vec<HiLogEntry>> {
+        let entries = self.drain();
+        if entries.is_empty() {
+            let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(child) = child.as_mut()
+                && let Some(status) = child
+                    .try_wait()
+                    .map_err(|e| CoreError::ProcessFailed(e.to_string()))?
+            {
+                return Err(CoreError::ProcessFailed(format!(
+                    "hdc hilog exited ({status})"
+                )));
+            }
+        }
+        Ok(entries)
+    }
+}

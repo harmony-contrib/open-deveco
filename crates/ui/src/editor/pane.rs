@@ -542,12 +542,8 @@ fn condition_popover(
                     close();
                 }
             });
-            let invalid_hits = computed(move || {
-                hits.with(|raw| {
-                    let n = raw.trim();
-                    !n.is_empty() && !n.parse::<u64>().is_ok_and(|v| v > 0)
-                })
-            });
+            let invalid_hits =
+                computed(move || hits.with(|raw| !open_deveco_core::valid_hit_condition(raw)));
             let save = move || {
                 if expanded.get_untracked().is_some() {
                     return;

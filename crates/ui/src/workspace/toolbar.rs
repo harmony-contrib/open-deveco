@@ -57,7 +57,16 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                 0.
             }
     });
-    let compact = computed(move || room.get() < BUILD_WIDTH);
+    // Reserve space for pause/resume, stop and rerun while debugging.
+    let compact = computed(move || {
+        room.get()
+            < BUILD_WIDTH
+                + if store::debug_active() {
+                    3. * MENU_BUTTON_WIDTH
+                } else {
+                    0.
+                }
+    });
     crate::controls::viewport::title_bar(40.)
         .bg(|| theme().sidebar)
         .border_b_1()
@@ -485,44 +494,45 @@ pub(super) fn run_actions() -> impl IntoElement {
             )
             .disabled(store::run_output::stopping)
         }))
-        .child(
-            when(
-                || store::debug_active() && store::activity() != Some(Activity::Debug),
-                || {
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_0p5()
-                        .child(
-                            when(store::can_resume, || {
-                                toolbar_action(
-                                    Lucide::Play,
-                                    "panels.debug_continue",
-                                    store::debug_continue,
-                                )
-                            })
-                            .otherwise(|| {
-                                toolbar_action(
-                                    Lucide::Pause,
-                                    "panels.debug_pause",
-                                    store::debug_pause,
-                                )
+        .child(task_action(
+            Lucide::Bug,
+            "toolbar.debug",
+            store::trigger_debug,
+            |job| job == Some(Activity::Debug),
+        ))
+        .child(when(
+            || store::debug_active() && store::activity() != Some(Activity::Debug),
+            || {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_0p5()
+                    .child(
+                        when(store::can_resume, || {
+                            toolbar_action(
+                                Lucide::Play,
+                                "panels.debug_continue",
+                                store::debug_continue,
+                            )
+                        })
+                        .otherwise(|| {
+                            toolbar_action(Lucide::Pause, "panels.debug_pause", store::debug_pause)
                                 .disabled(|| !store::can_pause())
-                            }),
+                        }),
+                    )
+                    .child(
+                        toolbar_action(Lucide::Square, "panels.debug_stop", store::stop_debugging)
+                            .disabled(|| !store::can_stop_debugging()),
+                    )
+                    .child(when(store::debug_sessions::can_rerun, || {
+                        toolbar_action(
+                            Lucide::RotateCcw,
+                            "run_tabs.rerun",
+                            store::debug_sessions::rerun,
                         )
-                        .child(toolbar_action(
-                            Lucide::Square,
-                            "panels.debug_stop",
-                            store::stop_debugging,
-                        ))
-                },
-            )
-            .otherwise(|| {
-                task_action(Lucide::Bug, "toolbar.debug", store::trigger_debug, |job| {
-                    job == Some(Activity::Debug)
-                })
-            }),
-        )
+                    }))
+            },
+        ))
 }
 
 fn build_menu() -> impl IntoElement {

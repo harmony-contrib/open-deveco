@@ -167,7 +167,11 @@ impl DapManager {
         let session = self.frame_session(sid, None)?;
         let frame = {
             let mut s = session.snapshot.lock().unwrap();
-            let refresh = s.display.mute != options.mute;
+            let refresh = s.display.mute != options.mute || s.display.hex != options.hex;
+            if let TransportHandle::Dap(c) = &session.transport {
+                c.hex
+                    .store(options.hex, std::sync::atomic::Ordering::Relaxed);
+            }
             s.display = options;
             if !refresh {
                 return Ok(());

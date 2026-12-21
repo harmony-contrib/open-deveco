@@ -1,4 +1,5 @@
 //! Supplemental views for the selected debugger frame.
+mod memory;
 use super::*;
 use open_deveco_core::{DebugBackendKind, DebugCommand, DebugResponse, WatchAccess};
 
@@ -151,13 +152,14 @@ fn reader(tab: Tab, address: Signal<String>, offset: Signal<i64>) -> impl IntoEl
     let busy = computed(|| store::inspection().pending);
     let unavailable =
         move || revision.get().is_none() || busy.get() || address.with(|v| v.trim().is_empty());
-    let loaded = stored(Some(address.get_untracked()));
+    let loaded = signal(Some(address.get_untracked()));
+    let editor = signal(None::<memory::Page>);
     let go = move |n: i64| {
         if unavailable() {
             return;
         }
         let location = address.get_untracked();
-        loaded.replace(Some(location.clone()));
+        loaded.set(Some(location.clone()));
         offset.set(n);
         load(tab, location, n);
     };
@@ -217,7 +219,7 @@ fn reader(tab: Tab, address: Signal<String>, offset: Signal<i64>) -> impl IntoEl
                         .value(move || address.get())
                         .placeholder(tr_string("debugger.address"))
                         .on_change(move |v: &str| {
-                            loaded.replace(None);
+                            loaded.set(None);
                             address.set(v.into());
                             offset.set(0);
                         })
@@ -247,8 +249,13 @@ fn reader(tab: Tab, address: Signal<String>, offset: Signal<i64>) -> impl IntoEl
                     )
                     .test_id("debug.next")
                     .disabled(unavailable),
-                ),
+                )
+                .child(when(
+                    move || tab == Tab::Memory,
+                    move || memory::button(editor, loaded),
+                )),
         )
+        .child(memory::window(editor, loaded))
         .child(when(
             move || lines.with(String::is_empty),
             || heading("debugger.no_memory"),

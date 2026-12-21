@@ -21,6 +21,13 @@ impl TransportHandle {
 }
 
 impl DapService for DapManager {
+    fn ark_sessions(
+        &self,
+        id: &str,
+    ) -> Vec<(open_deveco_core::ArkDebugTarget, DebugSessionHandle)> {
+        DapManager::ark_sessions(self, id)
+    }
+
     fn shutdown_device_sessions(&self) {
         DapManager::shutdown_device_sessions(self);
     }
@@ -183,25 +190,35 @@ impl DapService for DapManager {
         file: &Path,
         points: &[SourceBreakpoint],
     ) -> CoreResult<Vec<SourceBreakpoint>> {
-        if points.iter().any(|p| p.file != file || p.line == 0) {
-            return Err(CoreError::InvalidInput("Invalid source breakpoint".into()));
+        self.replace_session_points(session_id, file, points)
+    }
+
+    fn mute_breakpoints(&self, id: &str, muted: bool) -> CoreResult<()> {
+        self.set_muted(id, muted)
+    }
+
+    fn force_step_into(&self, id: &str) -> CoreResult<()> {
+        self.resume_with(id, |c,thread|{
+            c.request("stepIn",serde_json::json!({"threadId":thread,"granularity":"instruction","singleThread":true}))?;
+            Ok(())
+        }, crate::cdp_bridge::CdpClient::force_step)
+    }
+
+    fn set_native_exceptions(&self, id: &str, caught: bool, thrown: bool) -> CoreResult<()> {
+        let native = self.session_for(id, Some(true))?;
+        {
+            let view = native.snapshot.lock().unwrap();
+            if view.offline || view.backend != DebugBackendKind::LldbDap {
+                return Err(invalid());
+            }
         }
-        let Some(session) = self.breakpoint_session(session_id, file)? else {
-            return Ok(Vec::new());
+        let TransportHandle::Dap(c) = &native.transport else {
+            return Err(invalid());
         };
-        if session.transport.cursor().lock().unwrap().is_some() {
-            return Err(CoreError::InvalidInput(
-                "Pause run to cursor before changing breakpoints".into(),
-            ));
-        }
-        let updated = match &session.transport {
-            TransportHandle::Dap(c) => c.set_points(file, points)?,
-            TransportHandle::ArkCdp(c) => c.set_points(file, points)?,
-        };
-        let mut snap = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-        snap.breakpoints.retain(|bp| bp.file != file);
-        snap.breakpoints.extend(updated.clone());
-        Ok(updated)
+        let modes = (caught, thrown);
+        c.request("setExceptionBreakpoints", c.cpp_filters(modes)?)?;
+        native.snapshot.lock().unwrap().native_exceptions = modes;
+        Ok(())
     }
 
     fn continue_execution(&self, session_id: &str) -> CoreResult<()> {
@@ -232,6 +249,9 @@ impl DapService for DapManager {
         )
     }
     fn step_into(&self, session_id: &str) -> CoreResult<()> {
+        if self.mixed_step_into(session_id)? {
+            return Ok(());
+        }
         self.resume_with(
             session_id,
             DapClient::step_in,
@@ -239,6 +259,9 @@ impl DapService for DapManager {
         )
     }
     fn step_out(&self, session_id: &str) -> CoreResult<()> {
+        if self.mixed_step_out(session_id)? {
+            return Ok(());
+        }
         self.resume_with(
             session_id,
             DapClient::step_out,
@@ -247,6 +270,9 @@ impl DapService for DapManager {
     }
 
     fn select_frame(&self, session_id: &str, frame_id: i64) -> CoreResult<()> {
+        if self.select_mixed_source(session_id, frame_id)? {
+            return Ok(());
+        }
         if frame_id < 0 && self.linked_engines(session_id).len() == 2 {
             let view = self.snapshot_for(session_id).ok_or_else(invalid)?;
             if !view.frames.iter().any(|f| f.id == frame_id) {
@@ -536,7 +562,7 @@ impl DapManager {
     }
 }
 impl DapManager {
-    fn resume_with(
+    pub(crate) fn resume_with(
         &self,
         sid: &str,
         dap: fn(&DapClient, i64) -> CoreResult<()>,

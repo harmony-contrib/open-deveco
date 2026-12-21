@@ -39,18 +39,18 @@ pub use build::{
     SigningConfig,
 };
 pub use debug::{
-    DataBreakpoint, DebugBackendKind, DebugCapabilities, DebugCommand, DebugExecutionControl,
-    DebugResponse, DebugScope, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot,
-    DebugSessionStatus, DebugStackFrame, DebugThread, DebugVariable, ExceptionBreakpoints,
-    FrameOrigin, LaunchJsonImport, PreviewDebugTarget, SourceBreakpoint, StepTarget,
-    VariableDisplayOptions, WatchAccess,
+    BreakpointTarget, DataBreakpoint, DebugBackendKind, DebugCapabilities, DebugCommand,
+    DebugExecutionControl, DebugResponse, DebugScope, DebugSessionConfig, DebugSessionHandle,
+    DebugSessionSnapshot, DebugSessionStatus, DebugStackFrame, DebugThread, DebugVariable,
+    ExceptionBreakpoints, FrameOrigin, HitCondition, LaunchJsonImport, PreviewDebugTarget,
+    SourceBreakpoint, StepTarget, VariableDisplayOptions, WatchAccess, valid_hit_condition,
 };
 pub use device::{
-    BundleDetails, BundlePermission, DeviceAppearance, DeviceColorMode, DeviceFileEntry,
-    DeviceFilePreview, DeviceFoldPosture, DeviceInfo, DeviceInput, DeviceKey, DeviceProcessInfo,
-    DeviceScreen, DeviceState, FaultLogSummary, HiLogEntry, HiLogLevel, InspectorEvent,
-    InspectorOptions, InspectorSource, LaunchConfig, StateBindingEntry, UiInspectorNode,
-    UiInspectorSnapshot, UiRect, hit_test_ui_nodes,
+    ArkDebugTarget, BundleDetails, BundlePermission, DeviceAppearance, DeviceColorMode,
+    DeviceFileEntry, DeviceFilePreview, DeviceFoldPosture, DeviceInfo, DeviceInput, DeviceKey,
+    DeviceProcessInfo, DeviceScreen, DeviceState, FaultLogSummary, HiLogEntry, HiLogLevel,
+    InspectorEvent, InspectorOptions, InspectorSource, LaunchConfig, StateBindingEntry,
+    UiInspectorNode, UiInspectorSnapshot, UiRect, hit_test_ui_nodes,
 };
 pub use event::{
     IdeEvent, LogRecordLevel, PreviewNode, PreviewSnapshot, PreviewState, ProfileHotspot,

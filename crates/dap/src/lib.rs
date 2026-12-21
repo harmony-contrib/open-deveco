@@ -18,6 +18,7 @@ mod manager;
 mod native;
 mod native_inspection;
 mod orchestration;
+mod points;
 mod service;
 mod source_map;
 

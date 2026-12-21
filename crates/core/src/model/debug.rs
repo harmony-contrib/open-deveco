@@ -14,9 +14,73 @@ pub enum DebugBackendKind {
     Plugin,
 }
 
-/// 源码断点（1-based 行号）。
+/// Non-source targets are grouped under the empty path and use line zero.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum BreakpointTarget {
+    #[default]
+    Source,
+    ArkSymbol {
+        method: String,
+    },
+    CppSymbol {
+        symbol: String,
+        module: Option<String>,
+    },
+    Instruction {
+        address: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitCondition {
+    Exact(u64),
+    AtLeast(u64),
+    Multiple(u64),
+}
+
+impl HitCondition {
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let (op, digits): (fn(u64) -> Self, &str) = if let Some(t) = text.strip_prefix(">=") {
+            (Self::AtLeast, t.trim_start())
+        } else if let Some(t) = text.strip_prefix('%') {
+            (Self::Multiple, t.trim_start())
+        } else {
+            (Self::Exact, text)
+        };
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse().ok().filter(|n| *n > 0).map(op)
+    }
+
+    pub fn matches(self, count: u64) -> bool {
+        match self {
+            Self::Exact(n) => count == n,
+            Self::AtLeast(n) => count >= n,
+            Self::Multiple(n) => n != 0 && count.is_multiple_of(n),
+        }
+    }
+}
+
+pub fn valid_hit_condition(value: &str) -> bool {
+    value.trim().is_empty() || HitCondition::parse(value).is_some()
+}
+
+/// Source line and column coordinates are one-based.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceBreakpoint {
+    #[serde(default)]
+    pub target: BreakpointTarget,
+    #[serde(default)]
+    pub column: Option<u32>,
+    /// Existing logpoints default to non-suspending.
+    #[serde(default)]
+    pub suspend: Option<bool>,
+    #[serde(default)]
+    pub temporary: bool,
+    #[serde(default)]
+    pub after: Option<(PathBuf, u32)>,
     pub file: PathBuf,
     pub line: u32,
     pub condition: Option<String>,
@@ -26,9 +90,27 @@ pub struct SourceBreakpoint {
     pub verified: bool,
 }
 
+impl SourceBreakpoint {
+    pub fn suspends(&self) -> bool {
+        self.suspend.unwrap_or(self.log_message.is_none())
+    }
+
+    pub fn same_location(&self, other: &Self) -> bool {
+        self.target == other.target
+            && self.file == other.file
+            && self.line == other.line
+            && self.column == other.column
+    }
+}
+
 impl Default for SourceBreakpoint {
     fn default() -> Self {
         Self {
+            target: BreakpointTarget::Source,
+            column: None,
+            suspend: None,
+            after: None,
+            temporary: false,
             file: PathBuf::new(),
             line: 1,
             condition: None,
@@ -92,6 +174,11 @@ pub enum DebugCommand {
         access: WatchAccess,
     },
     RemoveWatch(String),
+    WriteMemory {
+        address: String,
+        offset: i64,
+        bytes: Vec<u8>,
+    },
     ReadMemory {
         address: String,
         offset: i64,
@@ -136,6 +223,10 @@ pub enum DebugExecutionControl {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DebugCapabilities {
+    pub supports_write_memory: bool,
+    pub supports_value_formatting: bool,
+    pub supports_function_breakpoints: bool,
+    pub supports_instruction_breakpoints: bool,
     pub restart_frame: bool,
     pub goto_targets: bool,
     pub supports_step_in_targets: bool,
@@ -246,6 +337,12 @@ pub enum DebugSessionStatus {
 /// 调试会话实时快照（供 UI 调试控制台/栈/变量窗格读取）。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DebugSessionSnapshot {
+    #[serde(default)]
+    pub breakpoints_muted: bool,
+    #[serde(default)]
+    pub consumed_breakpoints: Vec<SourceBreakpoint>,
+    #[serde(default)]
+    pub native_exceptions: (bool, bool),
     pub data_breakpoints: Vec<DataBreakpoint>,
     pub offline: bool,
     pub capabilities: DebugCapabilities,
@@ -299,6 +396,7 @@ pub struct DebugSessionConfig {
     pub product: Option<String>,
     pub exceptions: ExceptionBreakpoints,
     pub watches: Vec<String>,
+    pub native_exceptions: (bool, bool),
     pub initial_breakpoints: Vec<SourceBreakpoint>,
 }
 
@@ -306,4 +404,38 @@ pub struct DebugSessionConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DebugSessionHandle {
     pub session_id: String,
+}
+
+#[cfg(test)]
+mod breakpoint_tests {
+    use super::*;
+    #[test]
+    fn positive_hit_condition_expressions() {
+        for (raw, expected) in [
+            (" 2 ", vec![2]),
+            (">= 3", vec![3, 4, 5]),
+            ("%2", vec![2, 4]),
+        ] {
+            let cond = HitCondition::parse(raw).unwrap();
+            assert_eq!(
+                (1..=5).filter(|n| cond.matches(*n)).collect::<Vec<_>>(),
+                expected
+            );
+        }
+        for raw in [
+            "-1",
+            "+2",
+            "0",
+            "%0",
+            "%",
+            "<2",
+            ">=0",
+            "1.0",
+            "1 2",
+            "18446744073709551616",
+        ] {
+            assert!(!valid_hit_condition(raw));
+        }
+        assert!(valid_hit_condition("  "));
+    }
 }

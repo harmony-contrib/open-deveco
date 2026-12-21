@@ -1,5 +1,7 @@
 //! Tie adapter sessions and device resources to one public debug handle.
 mod network;
+pub(crate) mod stepping;
+mod targets;
 use crate::{DapManager, manager::ManagedDebugSession};
 pub(super) use network::Recordings;
 use open_deveco_core::{
@@ -15,6 +17,15 @@ use std::{
 fn invalid(s: impl ToString) -> CoreError {
     CoreError::InvalidInput(s.to_string())
 }
+pub(crate) fn native_point(point: &open_deveco_core::SourceBreakpoint) -> bool {
+    use open_deveco_core::BreakpointTarget::*;
+    match point.target {
+        Source => native_file(&point.file),
+        ArkSymbol { .. } => false,
+        CppSymbol { .. } | Instruction { .. } => true,
+    }
+}
+
 pub(super) fn native_file(path: &Path) -> bool {
     !matches!(
         path.extension()
@@ -121,6 +132,7 @@ impl CallerStack {
 
 #[derive(Default)]
 pub(super) struct Group {
+    targets: Option<targets::Targets>,
     callers: Option<CallerStack>,
     ark: Option<Handle>,
     native: Option<Handle>,
@@ -282,6 +294,10 @@ impl Group {
         view.console_lines.clone_from(&self.console);
         view.peer_status = Some(peer.status);
         view.breakpoints.extend(peer.breakpoints);
+        view.consumed_breakpoints.extend(peer.consumed_breakpoints);
+        if !self.active_native {
+            view.native_exceptions = peer.native_exceptions;
+        }
         // Variable references and frame ids are private to each engine.
         if same_thread && view.frames.iter().chain(&peer.frames).all(|f| f.id >= 0) {
             // DAP frame ids are non-negative. Keep active ids stable for
@@ -305,13 +321,18 @@ impl Group {
         view
     }
     fn stop(mut self, manager: &DapManager) -> CoreResult<()> {
+        let target_result = self
+            .targets
+            .take()
+            .map(|targets| targets.stop())
+            .transpose();
         for engine in [self.ark.take(), self.native.take()].into_iter().flatten() {
             manager.stop_engine(&engine);
         }
         if let Some(mut server) = self.server.take() {
             server.stop()?;
         }
-        Ok(())
+        target_result.map(|_| ())
     }
 }
 
@@ -355,6 +376,16 @@ impl DapManager {
         }
         if !config.enable_native_lldb || config.dual_mode {
             self.ensure_free(id, pid)?;
+            if self.groups.lock().unwrap().values().any(|group| {
+                group
+                    .targets
+                    .as_ref()
+                    .is_some_and(|t| t.matches(id, &config.bundle_name))
+            }) {
+                return Err(invalid(
+                    "An Ark debugger is already attached to this application",
+                ));
+            }
         }
         let mut group = Group {
             main_thread: Some(i64::from(pid)),
@@ -373,25 +404,41 @@ impl DapManager {
                 let arch = device.exec_shell(id, &["uname", "-m"])?;
                 let server = crate::native::server(tc, &arch)?;
                 let port = config.lldb_remote_port.unwrap_or(1234);
-                group.server = Some(device.start_lldb_server(id, &server, pid, port)?);
+                group.server = Some(device.start_app_lldb_server(
+                    id,
+                    &config.bundle_name,
+                    &server,
+                    pid,
+                    port,
+                )?);
                 let mut child = config.clone();
                 child.local_debug_port = Some(group.forward(device, id, format!("tcp:{port}"))?);
                 child.enable_native_lldb = true;
                 child.dual_mode = false;
-                child.initial_breakpoints.retain(|b| native_file(&b.file));
+                child.initial_breakpoints.retain(native_point);
                 group.native = Some(self.start_engine(child)?);
             }
             if !config.enable_native_lldb || config.dual_mode {
                 if config.ability_name.is_none() {
                     group.attach_ark(device, id, config.bundle_name.clone())?;
                 }
+                let monitor = targets::monitor(device, &config, pid)?;
                 let mut child = config.clone();
                 child.enable_native_lldb = false;
                 child.dual_mode = false;
                 child.local_debug_port =
                     Some(group.forward(device, id, format!("ark:{pid}@Debugger"))?);
-                child.initial_breakpoints.retain(|b| !native_file(&b.file));
-                group.ark = Some(self.start_engine(child)?);
+                child.initial_breakpoints.retain(|p| !native_point(p));
+                group.ark = Some(self.start_engine(child.clone())?);
+                group.targets = Some(targets::Targets::start(
+                    self,
+                    monitor,
+                    child,
+                    group.ark.as_ref().unwrap(),
+                )?);
+            }
+            if group.dual() {
+                stepping::bind(self, &group, &config)?;
             }
             Ok(())
         })();
@@ -410,6 +457,9 @@ impl DapManager {
     }
     pub(super) fn stop_group(&self, handle: &Handle) -> CoreResult<()> {
         let _lifecycle = self.shutting_down.lock().unwrap();
+        if self.close_ark_target(&handle.session_id) {
+            return Ok(());
+        }
         let group = self.groups.lock().unwrap().remove(&handle.session_id);
         if let Some(group) = group {
             group.stop(self)
@@ -456,6 +506,9 @@ impl DapManager {
         sid: &str,
         engine: Option<bool>,
     ) -> CoreResult<Arc<ManagedDebugSession>> {
+        if engine.is_none() && self.mixed_source_selected(sid) {
+            return Err(invalid("Sampled Ark caller is read-only"));
+        }
         if let Some(group) = self.groups.lock().unwrap().get(sid)
             && !engine.unwrap_or(group.active_native)
             && let Some(callers) = &group.callers
@@ -526,7 +579,9 @@ impl DapManager {
             let mut ark = snapshot(&session);
             let native = read(&n.session_id)?;
             g.native_callers(&session, &mut ark, &native);
-            return Some(g.merge(id, ark, native));
+            let mut view = g.merge(id, ark, native);
+            stepping::append_callers(&session, g.main_thread, &mut view);
+            return Some(view);
         }
         let mut view = read(&g.active().session_id)?;
         view.session_id = id.into();
@@ -563,13 +618,10 @@ impl DapManager {
     fn profile_port(&self, id: &str, pid: u32) -> CoreResult<String> {
         self.ensure_free(id, pid)?;
         let remote = format!("ark:{pid}@Debugger");
-        if self
-            .groups
-            .lock()
-            .unwrap()
-            .values()
-            .any(|g| g.forwards.iter().any(|f| f.id == id && f.remote == remote))
-        {
+        if self.groups.lock().unwrap().values().any(|g| {
+            g.forwards.iter().any(|f| f.id == id && f.remote == remote)
+                || g.targets.as_ref().is_some_and(|t| t.contains(id, pid))
+        }) {
             return Err(invalid(
                 "Stop ArkTS debugging before profiling this process",
             ));

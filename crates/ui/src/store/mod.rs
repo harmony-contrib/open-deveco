@@ -481,6 +481,7 @@ pub(super) struct IdeState {
     exceptions: open_deveco_core::ExceptionBreakpoints,
     breakpoints: Vec<SourceBreakpoint>,
     cloud: cloud::State,
+    debug_tabs: debug_sessions::Sessions,
     debug_snapshot: Option<DebugSessionSnapshot>,
     debug_eval_input: String,
     debug_console_logs: Vec<SharedString>,
@@ -563,6 +564,7 @@ pub(super) enum BuildJobKind {
         ability_name: String,
     },
     Debug {
+        peers: Vec<debug_sessions::Peer>,
         request: open_deveco_core::BuildRequest,
         additional: Vec<(open_deveco_core::BuildRequest, PathBuf)>,
         launch_pid: Option<u32>,
@@ -801,6 +803,7 @@ impl Default for IdeState {
             exceptions: Default::default(),
             breakpoints: Vec::new(),
             cloud: cloud::State::default(),
+            debug_tabs: Default::default(),
             debug_snapshot: None,
             debug_eval_input: String::new(),
             debug_console_logs: Vec::new(),

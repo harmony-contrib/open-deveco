@@ -241,9 +241,8 @@ fn mount(id: WorkspaceId, folders: Vec<PathBuf>, title: Signal<String>) -> impl 
         if store::build_busy() {
             store::cancel_active_build();
         }
-        if store::can_stop_debugging() {
-            store::stop_debugging();
-        }
+        store::debug_sessions::reset();
+        store::run_output::reset();
     });
     cleanup(move || {
         global::<Mounted>().update(|m| {
@@ -360,6 +359,7 @@ fn in_use() -> bool {
     store::build_busy()
         || store::ohpm_busy()
         || store::can_stop_debugging()
+        || store::debug_sessions::any_live()
         || store::has_dirty_path(|_| true)
 }
 
