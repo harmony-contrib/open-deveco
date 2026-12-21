@@ -14,8 +14,10 @@ use super::policy::{Policy, Rule};
 mod arkui;
 mod native;
 mod security;
+pub(crate) mod suppress;
 
 pub(crate) struct Fix {
+    pub code: String,
     pub title: &'static str,
     pub edit: TextEdit,
     pub automatic: bool,
@@ -23,6 +25,7 @@ pub(crate) struct Fix {
 
 #[derive(Default)]
 pub(crate) struct Inspection {
+    pub directives: suppress::Directives,
     pub diagnostics: Vec<Diagnostic>,
     pub fixes: Vec<Fix>,
 }
@@ -192,6 +195,9 @@ impl Checker<'_> {
             return;
         };
         let (start, col) = self.position(span.start);
+        if !self.out.directives.allows(start.line, &setting.code) {
+            return;
+        }
         let range = TextRange {
             start,
             end: self.position(span.end).0,
@@ -207,6 +213,7 @@ impl Checker<'_> {
         });
         if let Some((title, replacement, automatic)) = fix {
             self.out.fixes.push(Fix {
+                code: setting.code.to_string(),
                 title,
                 edit: TextEdit {
                     range,
@@ -219,6 +226,9 @@ impl Checker<'_> {
 
     fn run(&mut self, sem: &Semantic<'_>) {
         for comment in sem.comments() {
+            self.out
+                .directives
+                .record(self.text, &self.lines, comment.span);
             let text = comment.span.source_text(self.text);
             if let Some(start) = text.find("@ts-ignore") {
                 let from = comment.span.start + start as u32;
@@ -235,7 +245,6 @@ impl Checker<'_> {
         } else {
             arkui::Components::default()
         };
-        let compliance = security::ComplianceFlags::scan(self.text);
         for node in sem.nodes().iter() {
             if self.ark {
                 self.check_ui(sem, node.kind(), &components);
@@ -255,12 +264,14 @@ impl Checker<'_> {
                     "Use a concrete ArkTS type instead of 'unknown'.",
                     None,
                 ),
-                AstKind::TSNonNullExpression(it) => self.emit(
-                    Rule::NonNull,
-                    Span::new(it.span.end - 1, it.span.end),
-                    "Narrow the type instead of using a non-null assertion.",
-                    None,
-                ),
+                AstKind::TSNonNullExpression(it) if !self.ark || !arkui::v2::two_way(sem, it) => {
+                    self.emit(
+                        Rule::NonNull,
+                        Span::new(it.span.end - 1, it.span.end),
+                        "Narrow the type instead of using a non-null assertion.",
+                        None,
+                    )
+                }
                 AstKind::TSIntersectionType(it) if self.ark => self.emit(
                     Rule::Intersection,
                     it.span,
@@ -324,6 +335,29 @@ impl Checker<'_> {
                 }
                 AstKind::StructStatement(it) => self.component(it),
                 AstKind::NewExpression(it) => {
+                    if it.arguments.is_empty()
+                        && it.type_arguments.is_none()
+                        && (it.callee.is_specific_id("Array")
+                            || (!self.ark && it.callee.is_specific_id("Object")))
+                        && it.callee.is_global_reference(sem.scoping())
+                        && !it.span.source_text(self.text).contains('/')
+                    {
+                        if it.callee.is_specific_id("Array") {
+                            self.emit(
+                                Rule::EmptyArray,
+                                it.span,
+                                "Prefer an empty array literal.",
+                                Some(("Use an array literal", "[]", !self.ark)),
+                            );
+                        } else {
+                            self.emit(
+                                Rule::EmptyObject,
+                                it.span,
+                                "Prefer an empty object literal.",
+                                Some(("Use an object literal", "({})", true)),
+                            );
+                        }
+                    }
                     if it.callee.is_specific_id("Function")
                         && it.callee.is_global_reference(sem.scoping())
                     {
@@ -345,12 +379,26 @@ impl Checker<'_> {
                 }
                 AstKind::CallExpression(it) => {
                     self.call(sem, it);
-                    self.check_compliance_call(sem, it, &compliance);
+                    self.check_compliance_call(sem, it);
                 }
                 AstKind::ArkUIComponentExpression(it)
                     if it.callee.is_specific_id("ForEach") && in_build(sem, node.id()) =>
                 {
                     self.iteration(it.callee.span(), it.arguments.len());
+                }
+                AstKind::ObjectProperty(it)
+                    if !it.computed
+                        && it.key.is_specific_static_name("rejectUnauthorized")
+                        && security::guards::tls_option(sem, it)
+                        && let Expression::BooleanLiteral(enabled) = &it.value
+                        && !enabled.value =>
+                {
+                    self.emit(
+                        Rule::InsecureTls,
+                        enabled.span,
+                        "Verify the server certificate before connecting.",
+                        Some(("Enable TLS certificate verification", "true", true)),
+                    );
                 }
                 AstKind::ObjectProperty(it) if sensitive(&it.key) => self.credential(&it.value),
                 AstKind::PropertyDefinition(it)
@@ -515,7 +563,15 @@ impl Checker<'_> {
                     Rule::LeftRight,
                     m.property.span,
                     "Use start/end for right-to-left layouts.",
-                    None,
+                    match (method, m.property.name.as_str()) {
+                        ("textAlign", "Left") if m.object.is_specific_id("TextAlign") => {
+                            Some(("Use logical alignment", "Start", true))
+                        }
+                        ("textAlign", "Right") if m.object.is_specific_id("TextAlign") => {
+                            Some(("Use logical alignment", "End", true))
+                        }
+                        _ => None,
+                    },
                 );
             }
             return;

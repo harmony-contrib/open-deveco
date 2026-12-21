@@ -32,7 +32,10 @@ pub(crate) fn watch_inlay_hints(split: bool) {
         let content = f
             .content
             .filter(|v| !v.is_empty() && v.len() <= 1024 * 1024)?;
-        Some((f.full_path, content))
+        // A resource may be renamed or translated on disk after the buffer
+        // changed. Re-query the same text when that new index is published.
+        let resources = state().with(|s| s.resource_revision);
+        Some((f.full_path, content, resources))
     });
     effect(move || {
         let snapshot = doc.get();
@@ -42,7 +45,7 @@ pub(crate) fn watch_inlay_hints(split: bool) {
                 crate::projects::local::<Hints>().update(|h| h.0[split as usize] = items)
             };
             publish(Vec::new());
-            let Some((path, content)) = snapshot else {
+            let Some((path, content, _)) = snapshot else {
                 return;
             };
             let lsp = app_services().lsp;
@@ -560,17 +563,25 @@ fn cursor_parts(content: &str, line: u32, column: u32) -> Option<(&str, &str)> {
     (units == column).then_some((text, ""))
 }
 
-fn symbol_word_at(content: &str, line: u32, column: u32) -> Option<String> {
+// Resource keys can contain a dash. Include it only inside a quoted
+// name or reference, never across an arithmetic expression such as a-b.
+fn symbol_parts_at(content: &str, line: u32, column: u32) -> Option<(&str, &str)> {
     let (left, right) = cursor_parts(content, line, column)?;
-    let left = left
-        .rsplit(|c| !is_symbol_char(c))
-        .next()
-        .unwrap_or_default();
-    let right = right
-        .split(|c| !is_symbol_char(c))
-        .next()
-        .unwrap_or_default();
-    (!left.is_empty() || !right.is_empty()).then(|| format!("{left}{right}"))
+    let split = |c: char| !is_symbol_char(c) && c != '-';
+    let mut head = left.rsplit(split).next()?;
+    let mut tail = right.split(split).next()?;
+    if !left[..left.len() - head.len()].ends_with(['.', ':', '\'', '"', '`'])
+        || !right[tail.len()..].starts_with(['\'', '"', '`'])
+    {
+        head = head.rsplit('-').next()?;
+        tail = tail.split('-').next()?;
+    }
+    (!head.is_empty() || !tail.is_empty()).then_some((head, tail))
+}
+
+fn symbol_word_at(content: &str, line: u32, column: u32) -> Option<String> {
+    let (head, tail) = symbol_parts_at(content, line, column)?;
+    Some(format!("{head}{tail}"))
 }
 
 fn char_before_cursor(content: &str, line: u32, column: u32) -> Option<char> {
@@ -1024,7 +1035,18 @@ pub fn plugin_rename_request() -> bool {
 }
 
 fn apply_rename(services: &AppServices, edit: WorkspaceEdit, old_name: &str, new_name: &str) {
-    let result = apply_workspace_edit(services, edit, &nsh_core::t!("status.renamed_symbol"));
+    // Element renames replace exact name tokens only. Another locale can
+    // have changed since the reference query, even with an unchanged editor.
+    let resource = edit.file_edits.iter().any(|part| {
+        part.file.parent().is_some_and(|p| p.ends_with("element"))
+            && part.file.iter().any(|p| p == "resources")
+    });
+    let result = apply_checked_edit(
+        services,
+        edit,
+        &nsh_core::t!("status.renamed_symbol"),
+        resource.then_some(old_name),
+    );
     if result.is_ok() {
         Query::References.cancel();
         crate::projects::after_render(|| crate::plugins::EditorTarget::active().focus_source());
@@ -1058,12 +1080,8 @@ pub fn rename_symbol_error() -> Option<SharedString> {
 pub(crate) fn rename_start() -> Option<(u32, u32)> {
     let (line, at) = state().with(|s| s.rename_symbol_position)?;
     let (_, content) = active_file_snapshot()?;
-    let (left, _) = cursor_parts(&content, line, at)?;
-    let units = left
-        .rsplit(|c| !is_symbol_char(c))
-        .next()?
-        .encode_utf16()
-        .count();
+    let (left, _) = symbol_parts_at(&content, line, at)?;
+    let units = left.encode_utf16().count();
     Some((line, at.saturating_sub(units as u32)))
 }
 
@@ -2129,6 +2147,20 @@ pub fn apply_workspace_edit(
     edit: WorkspaceEdit,
     reason: &str,
 ) -> Result<usize, String> {
+    apply_checked_edit(services, edit, reason, None)
+}
+
+fn names_unchanged(text: &str, edits: &[TextEdit], name: &str) -> bool {
+    TextRange::byte_ranges(text, edits.iter().map(|e| e.range))
+        .is_ok_and(|ranges| ranges.into_iter().all(|span| &text[span] == name))
+}
+
+fn apply_checked_edit(
+    services: &AppServices,
+    edit: WorkspaceEdit,
+    reason: &str,
+    expected_name: Option<&str>,
+) -> Result<usize, String> {
     if edit.is_empty() {
         return Ok(0);
     }
@@ -2167,6 +2199,9 @@ pub fn apply_workspace_edit(
                 false,
             ),
         };
+        if expected_name.is_some_and(|name| !names_unchanged(&original, &edits, name)) {
+            return Err(nsh_core::t!("refactor.stale"));
+        }
         let updated = TextEdit::apply_all(&original, &edits)
             .map_err(|err| format!("{}: {err}", file.display()))?;
         prepared.push(PreparedEdit {
@@ -2550,6 +2585,38 @@ mod tests {
         assert!(same_revision(&state, path, &snapshot));
         state.files[0].content = Some(SharedString::from(String::from("1")));
         assert!(!same_revision(&state, path, &snapshot));
+    }
+
+    #[test]
+    fn stale_resource_tokens_reject_the_whole_edit_before_writes() {
+        let edits = [TextEdit {
+            range: range(0, 2, 7),
+            new_text: "label".into(),
+        }];
+        assert!(names_unchanged("🌐title", &edits, "title"));
+        assert!(!names_unchanged("🌐other", &edits, "title"));
+        assert!(!names_unchanged("", &edits, "title"));
+    }
+
+    #[test]
+    fn rename_and_references_select_the_whole_resource_key_only() {
+        for text in [
+            "🌐 $r('app.string.page-title')",
+            "$r('[reader].string.page-title', user)",
+            r#"{ "name": "page-title" }"#,
+            r#"{ "label": "$string:page-title" }"#,
+        ] {
+            let start = text[..text.find("page-title").unwrap()]
+                .encode_utf16()
+                .count() as u32;
+            for n in 0..=10 {
+                let (head, tail) = symbol_parts_at(text, 0, start + n).unwrap();
+                assert_eq!(head.len() as u32, n);
+                assert_eq!(format!("{head}{tail}"), "page-title");
+            }
+        }
+        assert_eq!(symbol_word_at("a-b", 0, 2).as_deref(), Some("b"));
+        assert_eq!(symbol_word_at("obj.a-b", 0, 4).as_deref(), Some("a"));
     }
 
     #[test]

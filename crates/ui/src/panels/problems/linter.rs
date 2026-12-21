@@ -1,4 +1,5 @@
-//! Code Linter shares file grouping and navigation with Problems but never runs fixes.
+//! Code Linter scans, filters and repairs a project-local snapshot.
+mod setup;
 use super::*;
 use crate::{
     controls::{icon_menu, labeled_checkbox, menu_action, top_menu},
@@ -71,7 +72,10 @@ impl Options {
             return false;
         }
         let query = query.trim();
-        if !query.is_empty() && !matches_text(d, |s| self.matches_value(s, query)) {
+        if !query.is_empty()
+            && !matches_text(d, |s| self.matches_value(s, query))
+            && !self.matches_value(&crate::i18n::diagnostic_message(d), query)
+        {
             return false;
         }
         let rule_id = self.rule_id.trim();
@@ -85,15 +89,8 @@ impl Options {
         }
         let desc = self.description.trim();
         if !desc.is_empty() {
-            let matches_raw = self.matches_value(&d.message, desc);
-            let matches_localized = d
-                .code
-                .as_deref()
-                .is_some_and(|code| code.starts_with("@i18n/"))
-                && self.matches_value(&crate::i18n::diagnostic_message(d), desc);
-            if !matches_raw && !matches_localized {
-                return false;
-            }
+            return self.matches_value(&d.message, desc)
+                || self.matches_value(&crate::i18n::diagnostic_message(d), desc);
         }
         true
     }
@@ -257,28 +254,10 @@ fn filters(
             move |on| options.update(|o| o.hidden[i] = !on),
         ));
     }
-    bar.child(scene_menu(options))
+    let extra = signal(false);
+    let compact = bar
+        .child(scene_menu(options))
         .child(view().flex_1())
-        .child(
-            text_field()
-                .element_ref(&rule_ref)
-                .w(px(140.))
-                .h(px(26.))
-                .placeholder(tr_string("inspection.rule_id"))
-                .value(move || options.with(|o| o.rule_id.clone()))
-                .on_change(move |s: &str| options.update(|o| o.rule_id = s.to_owned()))
-                .test_id("linter.rule_id"),
-        )
-        .child(
-            text_field()
-                .element_ref(&desc_ref)
-                .w(px(148.))
-                .h(px(26.))
-                .placeholder(tr_string("inspection.description_filter"))
-                .value(move || options.with(|o| o.description.clone()))
-                .on_change(move |s: &str| options.update(|o| o.description = s.to_owned()))
-                .test_id("linter.description_filter"),
-        )
         .child(
             text_field()
                 .element_ref(&search_ref)
@@ -313,6 +292,61 @@ fn filters(
             )
             .test_id("linter.clear"),
         )
+        .child(
+            icon_button(
+                Lucide::ListFilter,
+                tr("code_linter.more_filters"),
+                move || extra.get(),
+                move || {
+                    if extra.get_untracked() {
+                        options.update(|o| {
+                            o.rule_id.clear();
+                            o.description.clear();
+                        });
+                    }
+                    extra.update(|v| *v = !*v);
+                },
+            )
+            .test_id("linter.more_filters"),
+        );
+    view()
+        .flex_col()
+        .w_full()
+        .flex_shrink_0()
+        .child(compact)
+        .child(when(
+            move || extra.get(),
+            move || {
+                row()
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        text_field()
+                            .element_ref(&rule_ref)
+                            .w(px(140.))
+                            .h(px(26.))
+                            .placeholder(tr_string("inspection.rule_id"))
+                            .value(move || options.with(|o| o.rule_id.clone()))
+                            .on_change(move |s: &str| options.update(|o| o.rule_id = s.to_owned()))
+                            .test_id("linter.rule_id"),
+                    )
+                    .child(
+                        text_field()
+                            .element_ref(&desc_ref)
+                            .w(px(148.))
+                            .h(px(26.))
+                            .placeholder(tr_string("inspection.description_filter"))
+                            .value(move || options.with(|o| o.description.clone()))
+                            .on_change(move |s: &str| {
+                                options.update(|o| o.description = s.to_owned())
+                            })
+                            .test_id("linter.description_filter"),
+                    )
+            },
+        ))
 }
 
 fn toggle(
@@ -468,6 +502,36 @@ fn description() -> View {
             d.column,
             localized
         );
+        if linter::editable() && inspection::fixable(&d.file) {
+            let current = d.clone();
+            let path = d.file.clone();
+            let range = d.range.unwrap_or_else(|| {
+                let p = open_deveco_core::TextPosition {
+                    line: d.line.saturating_sub(1),
+                    column: d.column.saturating_sub(1),
+                };
+                open_deveco_core::TextRange { start: p, end: p }
+            });
+            body = body.child(
+                row()
+                    .flex_wrap()
+                    .child(
+                        secondary_button(tr("code_linter.quick"), move || {
+                            store::open_tab_by_path(&path);
+                            if store::active_file_snapshot().is_some_and(|(p, _)| p == path) {
+                                store::request_code_actions(range);
+                            }
+                        })
+                        .test_id("linter.quick"),
+                    )
+                    .child(
+                        secondary_button(tr("code_linter.fix_one"), move || {
+                            linter::fix(vec![current.clone()])
+                        })
+                        .test_id("linter.fix_one"),
+                    ),
+            );
+        }
         body = body
             .on_context_menu(
                 selection.menu("context.copy_message_location", move || message.clone()),
@@ -510,7 +574,7 @@ pub(crate) fn panel() -> impl IntoElement {
     panel_ref.on_focus_in(move || panel_focused.set(true));
     panel_ref.on_focus_out(move || panel_focused.set(false));
     effect(move || {
-        if panel_focused.get() {
+        if panel_focused.get() && !linter::setup().with(|s| s.open) {
             nsh_core::element::on_key_with(
                 "mod+f",
                 nsh_core::element::KeyOptions {
@@ -534,10 +598,75 @@ pub(crate) fn panel() -> impl IntoElement {
             opts.update(|o| o.scene = None);
         }
     });
-    let busy = || results().with(|s| s.busy);
+    effect(move || {
+        let opts = opts.get();
+        let filter = filter.get();
+        if linter::selection().with_untracked(|s| {
+            s.0.as_ref()
+                .is_some_and(|row| !opts.matches(row, &filter.rule))
+        }) {
+            linter::selection().set(linter::Selection::default());
+        }
+    });
+    let preflight = computed(|| linter::setup().with(|s| s.open));
     view()
         .element_ref(&panel_ref)
         .focusable(true)
+        .size_full()
+        .min_h(px(0.))
+        .flex_col()
+        .child(when(move || preflight.get(), setup::view_setup))
+        .child(when(
+            move || !preflight.get(),
+            move || report_view(rows, filter, opts, panel_ref, search_ref),
+        ))
+}
+
+fn fix_visible(filter: Signal<Filter>, opts: Signal<Options>) -> impl IntoElement {
+    icon_button(
+        Lucide::ListChecks,
+        tr("code_linter.fix_visible"),
+        || false,
+        move || {
+            let opts = opts.get_untracked();
+            let filter = filter.get_untracked();
+            let rows = results().with_untracked(|s| {
+                s.items
+                    .iter()
+                    .flat_map(|v| v.iter())
+                    .filter(|d| opts.matches(d, &filter.rule))
+                    .cloned()
+                    .collect()
+            });
+            linter::fix(rows)
+        },
+    )
+    .tooltip(crate::controls::hint_tooltip(tr("code_linter.fix_visible")))
+    .disabled(move || {
+        if !linter::editable() {
+            return true;
+        }
+        let opts = opts.get();
+        let filter = filter.get();
+        !results().with(|s| {
+            s.items
+                .iter()
+                .flat_map(|v| v.iter())
+                .any(|d| inspection::fixable(&d.file) && opts.matches(d, &filter.rule))
+        })
+    })
+    .test_id("linter.fix_visible")
+}
+
+fn report_view(
+    rows: crate::controls::rows::Rows,
+    filter: Signal<Filter>,
+    opts: Signal<Options>,
+    panel_ref: ElementRef,
+    search_ref: ElementRef,
+) -> impl IntoElement {
+    let busy = || results().with(|s| s.busy);
+    view()
         .size_full()
         .min_h(px(0.))
         .flex_col()
@@ -548,16 +677,32 @@ pub(crate) fn panel() -> impl IntoElement {
                         .child(crate::panels::panel_title(store::BottomTab::CodeLinter))
                         .child(
                             text(|| {
-                                results().with(|r| match &r.scope {
-                                    Scope::Full => nsh_core::t!("inspection.full").to_string(),
-                                    Scope::Incremental => {
-                                        nsh_core::t!("inspection.incremental").to_string()
+                                results().with(|r| {
+                                    let mut title = match &r.scope {
+                                        Scope::Full => nsh_core::t!("inspection.full").to_string(),
+                                        Scope::Incremental => {
+                                            nsh_core::t!("inspection.incremental").to_string()
+                                        }
+                                        Scope::Sarif(path) => path
+                                            .file_name()
+                                            .unwrap_or_default()
+                                            .to_string_lossy()
+                                            .into_owned(),
+                                    };
+                                    if let Some(path) = &r.plan.under {
+                                        title.push_str(" · ");
+                                        title.push_str(
+                                            &path.file_name().unwrap_or_default().to_string_lossy(),
+                                        );
                                     }
-                                    Scope::Sarif(path) => path
-                                        .file_name()
-                                        .unwrap_or_default()
-                                        .to_string_lossy()
-                                        .into_owned(),
+                                    if !r.plan.groups.is_empty() {
+                                        title.push_str(&format!(
+                                            " · {} ({})",
+                                            nsh_core::t!("code_linter.groups"),
+                                            r.plan.groups.len()
+                                        ));
+                                    }
+                                    title
                                 })
                             })
                             .text_size(px(12.))
@@ -653,6 +798,17 @@ pub(crate) fn panel() -> impl IntoElement {
                                         crate::controls::hint_tooltip(tr("inspection.collapse")),
                                     ),
                                 )
+                                .child(fix_visible(filter, opts))
+                                .child(when(
+                                    || {
+                                        !results().with(|s| matches!(s.scope, Scope::Sarif(_)))
+                                            && store::can_undo_plugin_workspace_edit()
+                                    },
+                                    move || {
+                                        action(Lucide::Undo2, "inspection.undo", linter::undo)
+                                            .disabled(busy)
+                                    },
+                                ))
                                 .child(
                                     view()
                                         .test_id("linter.export")
@@ -786,6 +942,7 @@ mod tests {
         app.press("按场景筛选  ▾")?;
         app.press("@i18n  (1)")?;
         app.wait_for("@i18n  ▾")?;
+        app.wait_for_gone("@i18n  (1)", std::time::Duration::from_secs(1))?;
         app.press("id:rescan")?;
         app.wait_for("Use a key")?;
         app.wait_for("按场景筛选  ▾")
@@ -870,6 +1027,9 @@ mod tests {
         let mut app = Headless::start(config).unwrap();
         app.wait_for("Defects(3):")?;
 
+        assert_eq!(app.screen().count("id:linter.rule_id")?, 0);
+        app.press("id:linter.more_filters")?;
+        app.wait_for("id:linter.description_filter")?;
         // Same description, different rules: joint filter isolates exact rule.
         app.type_text("id:linter.description_filter", "dynamic execution")?;
         app.wait_for("Defects(2/3):")?;

@@ -80,13 +80,17 @@ mod refactoring {
         time::Duration,
     };
 
-    struct Provider(AtomicU64);
+    #[derive(Default)]
+    struct Provider {
+        generation: AtomicU64,
+        hint_queries: AtomicU64,
+    }
 
     impl PluginService for Provider {
         fn catalog(&self) -> Arc<Catalog> {
             Arc::new(Catalog {
                 workspace_active: true,
-                generation: self.0.load(Ordering::Acquire),
+                generation: self.generation.load(Ordering::Acquire),
                 plugins: vec![PluginInfo {
                     id: "demo".into(),
                     enabled: true,
@@ -125,6 +129,21 @@ mod refactoring {
         fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
             Ok(vec![])
         }
+        fn inlay_hints(
+            &self,
+            _: &Path,
+            _: &str,
+            _: TextRange,
+        ) -> CoreResult<Vec<open_deveco_core::InlayHint>> {
+            Ok(vec![open_deveco_core::InlayHint {
+                label: format!(
+                    "resource query {}",
+                    self.hint_queries.fetch_add(1, Ordering::SeqCst)
+                ),
+                kind: None,
+                position: Default::default(),
+            }])
+        }
         fn refactor(
             &self,
             path: &Path,
@@ -138,7 +157,7 @@ mod refactoring {
             let next = if content == "abc" { "first" } else { "second" };
             let mut snapshot = WorkspaceEditSnapshot {
                 root: Some(root.to_owned()),
-                generation: self.0.load(Ordering::Acquire),
+                generation: self.generation.load(Ordering::Acquire),
                 inventory_revision: None,
                 documents: Default::default(),
             };
@@ -172,6 +191,61 @@ mod refactoring {
         fn drop(&mut self) {
             set_app_services(self.0.clone());
         }
+    }
+
+    #[component]
+    fn ResourceHints() -> impl IntoElement {
+        crate::plugins::initialize();
+        store::seed_plugin_editor_arkts("Text($r('app.string.title'))");
+        store::state().update(|s| s.preferences.inlay_hints = true);
+        store::watch_inlay_hints(false);
+        view()
+            .flex_col()
+            .child(
+                button()
+                    .on_press(|| {
+                        store::state().update(|s| {
+                            store::project::replace_resources(
+                                s,
+                                vec![open_deveco_core::ResourceEntry {
+                                    module_name: "entry".into(),
+                                    kind: "string".into(),
+                                    name: "title".into(),
+                                    resource_expr: "app.string.title".into(),
+                                    value: "Updated".into(),
+                                    qualifier: "base".into(),
+                                    file_path: "string.json".into(),
+                                    line: 1,
+                                }],
+                            );
+                        })
+                    })
+                    .child(text("Publish resource index")),
+            )
+            .child(text(|| {
+                store::inlay_hints(false)
+                    .into_iter()
+                    .next()
+                    .map(|h| h.label)
+                    .unwrap_or_default()
+            }))
+    }
+
+    #[test]
+    fn resource_changes_requery_hints_without_switching_tabs() -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        set_app_services(AppServices {
+            lsp: Arc::new(Provider::default()),
+            ..original
+        });
+        let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ResourceHints,
+        >()))
+        .unwrap();
+        ui.wait_for("resource query 0")?;
+        ui.press("Publish resource index")?;
+        ui.wait_for("resource query 1")
     }
 
     #[component]
@@ -225,7 +299,10 @@ mod refactoring {
     #[test]
     fn refactor_menu_previews_multi_file_changes_and_replays_only_current_history()
     -> Result<(), String> {
-        let service = Arc::new(Provider(AtomicU64::new(1)));
+        let service = Arc::new(Provider {
+            generation: AtomicU64::new(1),
+            ..Default::default()
+        });
         let original = app_services();
         let _restore = Restore(original.clone());
         set_app_services(AppServices {
@@ -262,7 +339,7 @@ mod refactoring {
 
         // A changed authorization generation retires a pending preview.
         preview(&mut ui)?;
-        service.0.store(2, Ordering::Release);
+        service.generation.store(2, Ordering::Release);
         ui.press("Apply changes")?;
         ui.wait_for("The files or plugins changed. Preview again.")?;
         ui.wait_for("Buffers first first")?;

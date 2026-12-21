@@ -4,10 +4,7 @@ use walkdir::WalkDir;
 
 use crate::{
     LspManager,
-    oxc_engine::{
-        lint::{inspect, inspect_with_rtl},
-        policy::Policy,
-    },
+    oxc_engine::{lint::inspect_with_rtl, policy::Policy},
 };
 
 fn inspection_kind(path: &Path) -> Option<LanguageId> {
@@ -51,8 +48,9 @@ impl LspManager {
         root: &Path,
         changes: &[open_deveco_core::LintChange],
         task: &open_deveco_core::TaskContext,
+        under: Option<&Path>,
+        policy: &Arc<Policy>,
     ) -> CoreResult<Vec<Diagnostic>> {
-        let policy = self.lint_policy.load(root)?;
         let mut diagnostics = Vec::new();
         for (index, change) in changes.iter().enumerate() {
             task.report(index, changes.len())?;
@@ -66,25 +64,19 @@ impl LspManager {
                 ));
             }
             let path = root.join(&change.relative_path);
-            if !policy.accepts(&path) {
+            if !policy.accepts(&path) || under.is_some_and(|limit| !path.starts_with(limit)) {
                 continue;
             }
             let rows = if let Some((resources, _)) = crate::i18n::resource(&path) {
                 self.resource_report(
                     resources,
-                    &policy,
+                    policy,
                     Some((&path, &change.source)),
                     crate::i18n::Request::Diagnostics,
                 )?
                 .diagnostics
             } else if let Some(kind) = inspection_kind(&path) {
-                self.inspect_source(
-                    &path,
-                    kind,
-                    &change.source,
-                    &policy,
-                    self.rtl_project(&path),
-                )
+                self.inspect_source(&path, kind, &change.source, policy, self.rtl_project(&path))
             } else {
                 continue;
             };
@@ -110,15 +102,73 @@ impl LspManager {
         if matches!(kind, LanguageId::Cpp | LanguageId::Json5)
             || self.dispatch(path, source).script()
         {
-            rows.extend(inspect_with_rtl(path, kind, source, policy, true, rtl).diagnostics);
+            let report = inspect_with_rtl(path, kind, source, policy, true, rtl);
+            rows.extend(report.diagnostics);
+            if matches!(kind, LanguageId::ArkTs | LanguageId::TypeScript) {
+                use crate::oxc_engine::policy::canonical_code;
+                let mut external = self.cached_linter_report(path, source);
+                crate::oxc_engine::lint::suppress::filter_external(
+                    &mut external,
+                    policy,
+                    &report.directives,
+                );
+                external.retain(|extra| {
+                    !rows.iter().any(|d| {
+                        d.line == extra.line
+                            && d.column == extra.column
+                            && d.code.as_deref().map(canonical_code)
+                                == extra.code.as_deref().map(canonical_code)
+                    })
+                });
+                rows.extend(external);
+            }
         }
         rows
     }
 
-    pub(super) fn inspect_workspace(
+    pub(super) fn inspect_selection(
+        &self,
+        root: &Path,
+        under: Option<&Path>,
+        groups: &[String],
+        changes: Option<&[open_deveco_core::LintChange]>,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<Vec<Diagnostic>> {
+        task.check()?;
+        if let Some(path) = under
+            && path.strip_prefix(root).map_or(true, |p| {
+                p.components()
+                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
+            })
+        {
+            return Err(CoreError::InvalidInput(
+                "Expected inspection scope inside the project".into(),
+            ));
+        }
+        let base = self.lint_policy.load(root)?;
+        let policy = if groups.is_empty() {
+            base
+        } else {
+            Arc::new(base.limited(groups))
+        };
+        let mut rows = if let Some(changes) = changes {
+            self.incremental(root, changes, task, under, &policy)?
+        } else {
+            self.inspect_workspace(root, task, under, &policy)?
+        };
+        rows.retain(|row| {
+            under.is_none_or(|p| row.file.starts_with(p))
+                && (groups.is_empty() || row.code.as_deref().is_some_and(|id| policy.enabled(id)))
+        });
+        Ok(rows)
+    }
+
+    fn inspect_workspace(
         &self,
         root: &Path,
         task: &open_deveco_core::TaskContext,
+        under: Option<&Path>,
+        policy: &Arc<Policy>,
     ) -> CoreResult<Vec<Diagnostic>> {
         task.report(0, 0)?;
         if !root.is_dir() {
@@ -127,7 +177,6 @@ impl LspManager {
                 root.display()
             )));
         }
-        let policy = self.lint_policy.load(root)?;
         let mut diagnostics = Vec::new();
         let sdk = self.sdk_root_snapshot();
         let resources = self.resources_snapshot();
@@ -138,6 +187,7 @@ impl LspManager {
             .iter()
             .filter(|(path, doc)| {
                 path.starts_with(root)
+                    && under.is_none_or(|p| path.starts_with(p))
                     && matches!(
                         doc.language,
                         LanguageId::ArkTs
@@ -153,8 +203,9 @@ impl LspManager {
             .into_iter()
             .filter_entry(|entry| {
                 entry.depth() == 0
-                    || !entry.file_type().is_dir()
-                    || !policy.ignores_dir(entry.path())
+                    || (under.is_none_or(|scope| {
+                        entry.path().starts_with(scope) || scope.starts_with(entry.path())
+                    }) && (!entry.file_type().is_dir() || !policy.ignores_dir(entry.path())))
             });
         let mut roots = std::collections::BTreeSet::new();
         let mut rtl = false;
@@ -190,7 +241,7 @@ impl LspManager {
         for (index, directory) in roots.into_iter().enumerate() {
             task.report(index, total)?;
             diagnostics.extend(
-                self.resource_report(&directory, &policy, None, crate::i18n::Request::Diagnostics)?
+                self.resource_report(&directory, policy, None, crate::i18n::Request::Diagnostics)?
                     .diagnostics,
             );
         }
@@ -212,14 +263,21 @@ impl LspManager {
                 ));
             }
             if inspection_kind(path).is_some() && policy.accepts(path) {
-                diagnostics.extend(self.inspect_source(path, kind, &text, &policy, rtl));
+                // A narrowed walk may never enter the sibling resources directory.
+                let rtl = rtl || (under.is_some() && self.rtl_project(path));
+                diagnostics.extend(self.inspect_source(path, kind, &text, policy, rtl));
             }
         }
         task.report(total, total)?;
         Ok(diagnostics)
     }
 
-    pub(super) fn script_fixes(&self, path: &Path, content: &str) -> CoreResult<Vec<TextEdit>> {
+    pub(super) fn script_fixes(
+        &self,
+        path: &Path,
+        content: &str,
+        selected: Option<&[Diagnostic]>,
+    ) -> CoreResult<Vec<TextEdit>> {
         let route = self.dispatch(path, content);
         if !route.script() {
             return Ok(self
@@ -227,10 +285,28 @@ impl LspManager {
                 .fixes);
         }
         let policy = self.policy_for(path)?;
-        let fixes = inspect(path, route.kind, content, &policy, false)
+        let report = inspect_with_rtl(
+            path,
+            route.kind,
+            content,
+            &policy,
+            false,
+            self.rtl_project(path),
+        );
+        let fixes = report
             .fixes
             .into_iter()
-            .filter(|fix| fix.automatic)
+            .filter(|fix| {
+                fix.automatic
+                    && selected.is_none_or(|rows| {
+                        rows.iter().any(|d| {
+                            d.file == path
+                                && d.code.as_deref() == Some(fix.code.as_str())
+                                && d.range == Some(fix.edit.range)
+                                && report.diagnostics.contains(d)
+                        })
+                    })
+            })
             .map(|fix| fix.edit)
             .collect::<Vec<_>>();
         if !fixes.is_empty() {

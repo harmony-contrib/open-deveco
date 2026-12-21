@@ -23,7 +23,7 @@ struct Config {
     formatter: Option<Style>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Style {
     #[serde(alias = "tabWidth")]
@@ -129,7 +129,7 @@ macro_rules! rules {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
         pub(crate) enum Rule { $($name,)+ }
         impl Rule {
-            fn parse(code: &str) -> Option<Self> {
+            pub(crate) fn parse(code: &str) -> Option<Self> {
                 match code {
                     $($code $(| $alias)* => Some(Self::$name),)+
                     _ => None,
@@ -181,6 +181,11 @@ rules! {
     Mapped, Strict, Error, "@arkts/no-mapped-types" | "arkts-no-mapped-types";
     TypeLiteral, Strict, Error, "@arkts/no-obj-literals-as-types" | "arkts-no-obj-literals-as-types";
     Symbol, Strict, Error, "@arkts/no-symbol" | "arkts-no-symbol";
+    EmptyArray, Performance, Warning, "@performance/prefer-array-literal";
+    EmptyObject, Performance, Warning, "@performance/prefer-object-literal";
+    InsecureTls, Security, Error, "@security/no-tls-verification-bypass";
+    WebDebugging, Security, Warning, "@security/no-web-debugging";
+    WildcardMessage, Security, Warning, "@security/no-wildcard-post-message";
     SyncInBuild, Performance, Warning, "@performance/no-sync-in-build";
     NewInBuild, Performance, Warning, "@performance/no-new-in-build" | "@performance/no-object-in-build";
     ForEach, Performance, Warning, "@performance/prefer-lazy-foreach" | "@performance/prefer-lazy-for-each";
@@ -190,6 +195,10 @@ rules! {
     NewFunction, Security, Error, "@security/no-new-func" | "no-new-func";
     ImpliedEval, Security, Error, "@security/no-implied-eval" | "@typescript-eslint/no-implied-eval";
     StateWrite, Correctness, Error, "@correctness/no-state-write-in-build";
+    StateVersion, Correctness, Error, "@correctness/state-version";
+    StateParam, Correctness, Error, "@correctness/v2-param";
+    StateEvent, Correctness, Error, "@correctness/v2-event";
+    StateObserver, Correctness, Error, "@correctness/v2-observer";
     DeepWrite, Correctness, Warning, "@correctness/observe-nested-state";
     ReuseHook, Correctness, Warning, "@correctness/reusable-lifecycle";
     ReuseItem, Performance, Warning, "@performance/reuse-list-item";
@@ -212,11 +221,13 @@ rules! {
     CompatApiGuard, Compatibility, Warning, "@compatibility/check-device-api";
 }
 
+#[derive(Clone)]
 pub(crate) struct Setting {
     pub code: Box<str>,
     pub level: Level,
 }
 
+#[derive(Clone)]
 pub(crate) struct Policy {
     root: PathBuf,
     pub configured: bool,
@@ -224,6 +235,7 @@ pub(crate) struct Policy {
     files: GlobSet,
     ignore: GlobSet,
     settings: BTreeMap<Rule, Setting>,
+    external: BTreeMap<String, Option<Level>>,
     style: Option<Style>,
 }
 
@@ -262,6 +274,7 @@ impl Default for Policy {
         Self {
             root: PathBuf::new(),
             configured: false,
+            external: Default::default(),
             allowed_terms: Vec::new(),
             files: GlobSet::empty(),
             ignore: GlobSet::empty(),
@@ -278,6 +291,9 @@ impl Default for Policy {
                 matches!(
                     rule,
                     Rule::WebFiles
+                        | Rule::InsecureTls
+                        | Rule::WebDebugging
+                        | Rule::WildcardMessage
                         | Rule::Random
                         | Rule::Ability
                         | Rule::WebJsProxy
@@ -287,10 +303,12 @@ impl Default for Policy {
             }))
             .chain(Rule::preset(Group::Previewer))
             .chain(Rule::preset(Group::Compatibility))
-            .chain(
-                Rule::preset(Group::Performance)
-                    .filter(|(rule, _)| matches!(rule, Rule::ReuseItem | Rule::LayoutDepth)),
-            )
+            .chain(Rule::preset(Group::Performance).filter(|(rule, _)| {
+                matches!(
+                    rule,
+                    Rule::ReuseItem | Rule::LayoutDepth | Rule::EmptyArray | Rule::EmptyObject
+                )
+            }))
             .collect(),
             style: None,
         }
@@ -358,8 +376,12 @@ impl Policy {
             }
         }
         let mut allowed_terms = Vec::new();
+        let mut external = BTreeMap::new();
         for (code, value) in cfg.rules {
             let Some(rule) = Rule::parse(&code) else {
+                if let Ok(level) = severity(&value) {
+                    external.insert(code, level);
+                }
                 continue;
             };
             if rule == Rule::Hybrid
@@ -382,6 +404,7 @@ impl Policy {
             ignore: patterns(cfg.ignore)?,
             settings,
             style: cfg.formatter,
+            external,
         })
     }
 
@@ -405,6 +428,29 @@ impl Policy {
         Ok(())
     }
 
+    pub(crate) fn external_level(&self, code: &str, original: Level) -> Option<Level> {
+        if !self.configured {
+            return Some(original);
+        }
+        let code = canonical_code(code);
+        if let Some(rule) = Rule::parse(code) {
+            self.rule(rule).map(|setting| setting.level)
+        } else {
+            self.external.get(code).copied().unwrap_or(Some(original))
+        }
+    }
+    pub(crate) fn limited(&self, groups: &[String]) -> Self {
+        let mut selected = self.clone();
+        selected.settings.retain(|rule, _| {
+            Rule::catalog()
+                .iter()
+                .any(|(group, id, ..)| id == rule && groups.iter().any(|g| g == group.label()))
+        });
+        selected
+    }
+    pub(crate) fn enabled(&self, code: &str) -> bool {
+        Rule::parse(canonical_code(code)).is_some_and(|rule| self.rule(rule).is_some())
+    }
     pub(crate) fn rule(&self, id: Rule) -> Option<&Setting> {
         self.settings.get(&id)
     }
@@ -459,56 +505,103 @@ impl Policy {
     }
 }
 
+pub(crate) fn canonical_code(code: &str) -> &str {
+    code.strip_prefix("eslint(")
+        .and_then(|id| id.strip_suffix(')'))
+        .unwrap_or(code)
+}
+
 pub(crate) fn save_rules(
     root: &Path,
     rules: &[open_deveco_core::LintRuleInfo],
 ) -> CoreResult<PathBuf> {
+    use std::io::Write;
     let path = root.join("code-linter.json5");
-    let raw = match fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => DEFAULT_CONFIG.to_owned(),
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(m) if m.is_file() => Some(m),
+        Ok(_) => return Err(invalid("expected a regular file")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(invalid(e)),
     };
-    let mut doc: Value = json5::from_str(&raw).map_err(invalid)?;
-    let obj = doc
+    let raw = if metadata.is_some() {
+        fs::read_to_string(&path).map_err(invalid)?
+    } else {
+        DEFAULT_CONFIG.to_owned()
+    };
+    let baseline = if metadata.is_some() {
+        Policy::parse(root, &raw)?
+    } else {
+        Policy::default()
+    };
+    let before: Value = json5::from_str(&raw).map_err(invalid)?;
+    let mut after = before.clone();
+    let obj = after
         .as_object_mut()
         .ok_or_else(|| invalid("root value must be an object"))?;
-    let mut map = serde_json::Map::new();
-    if let Some(existing) = obj.get("rules").and_then(Value::as_object) {
-        for (k, v) in existing {
-            map.insert(k.clone(), v.clone());
-        }
-    }
     for rule in rules {
-        let severity_str = if !rule.enabled {
-            "off"
-        } else {
-            match rule.severity {
-                Level::Error => "error",
-                Level::Warning => "warn",
-                Level::Information => "info",
-                Level::Hint => "hint",
+        let id = Rule::parse(&rule.code)
+            .ok_or_else(|| invalid(format!("unknown rule {}", rule.code)))?;
+        let existing = baseline.rule(id);
+        if existing.map(|s| s.level) == rule.enabled.then_some(rule.severity) {
+            continue;
+        }
+        let map = obj
+            .entry("rules")
+            .or_insert_with(|| Value::Object(Default::default()))
+            .as_object_mut()
+            .ok_or_else(|| invalid("rules must be an object"))?;
+        // Keep aliases, extra options, unrelated settings and their comments.
+        // The combined Any/Unknown spelling belongs to Any; a narrower
+        // Unknown setting needs its own key.
+        let key = existing
+            .map(|s| s.code.as_ref())
+            .filter(|k| Rule::parse(k) == Some(id) && map.contains_key(*k))
+            .or_else(|| {
+                map.keys()
+                    .rev()
+                    .find(|k| Rule::parse(k) == Some(id))
+                    .map(String::as_str)
+            })
+            .unwrap_or(&rule.code)
+            .to_owned();
+        let new = Value::String(
+            match rule.enabled.then_some(rule.severity) {
+                None => "off",
+                Some(Level::Error) => "error",
+                Some(Level::Warning) => "warn",
+                Some(Level::Information) => "info",
+                Some(Level::Hint) => "hint",
             }
-        };
-        // Option-bearing rules (for example an i18n allowlist) keep their
-        // arguments even when the default severity is restored.
-        if let Some(Value::Array(options)) = map.get_mut(&rule.code)
+            .into(),
+        );
+        if let Some(Value::Array(options)) = map.get_mut(&key)
             && let Some(level) = options.first_mut()
         {
-            *level = Value::String(severity_str.to_owned());
-        } else if rule.enabled == rule.default_enabled && rule.severity == rule.default_severity {
-            map.remove(&rule.code);
+            *level = new;
         } else {
-            map.insert(rule.code.clone(), Value::String(severity_str.to_owned()));
+            map.insert(key, new);
         }
     }
-    obj.insert("rules".to_owned(), Value::Object(map));
-    let mut out = serde_json::to_string_pretty(&doc).map_err(invalid)?;
-    out.push('\n');
-    use std::io::Write;
+    if before == after && metadata.is_some() {
+        return Ok(path);
+    }
+    let out = open_deveco_json5_edit::patch(&raw, &before, &after).map_err(invalid)?;
+    Policy::parse(root, &out)?;
     let mut temp = tempfile::NamedTempFile::new_in(root).map_err(invalid)?;
     temp.write_all(out.as_bytes()).map_err(invalid)?;
-    temp.persist(&path).map_err(invalid)?;
+    if let Some(meta) = metadata {
+        if meta.permissions().readonly() || fs::read_to_string(&path).map_err(invalid)? != raw {
+            return Err(invalid(
+                "configuration is read-only or changed while saving",
+            ));
+        }
+        temp.as_file()
+            .set_permissions(meta.permissions())
+            .map_err(invalid)?;
+        temp.persist(&path).map_err(invalid)?;
+    } else {
+        temp.persist_noclobber(&path).map_err(invalid)?;
+    }
     Ok(path)
 }
 
@@ -573,7 +666,7 @@ mod tests {
             let after = cache.load(dir.path()).unwrap().rules_info();
             let rule = after.iter().find(|r| r.code == "arkts-no-var").unwrap();
             assert_eq!(rule.severity, level);
-            let json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            let json: Value = json5::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
             assert_eq!(json["rules"]["arkts-no-var"][0], expected);
             assert_eq!(json["rules"]["arkts-no-var"][1]["allow"][0], "foo");
         }

@@ -539,7 +539,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         s.rename_target = None;
         s.rename_draft.clear();
         s.rename_error = None;
-        s.resources = resources;
+        replace_resources(s, resources);
         s.pending_jump = None;
         refresh_active_lsp_analysis(&services, s);
         s.ohpm_modules = ohpm_modules;
@@ -1230,6 +1230,13 @@ fn a_watcher_rename_classifies_both_ends_even_for_a_directory_event() {
     }
 }
 
+pub(super) fn replace_resources(s: &mut IdeState, resources: Vec<ResourceEntry>) {
+    if s.resources != resources {
+        s.resources = resources;
+        s.resource_revision = s.resource_revision.wrapping_add(1);
+    }
+}
+
 pub fn poll_workspace_fs_changes() {
     let services = app_services();
     let git_changed = services.project.take_git_changed();
@@ -1587,7 +1594,7 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
             reveal_active_ancestors(s);
             refresh_active_lsp_analysis(&services, s);
         }
-        s.resources = resources;
+        replace_resources(s, resources);
         s.preview_revision = s.preview_revision.wrapping_add(1);
         s.refactoring = None;
         s.plugin_preview = None;

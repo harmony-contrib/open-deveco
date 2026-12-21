@@ -3,8 +3,9 @@
 //! imports, and class/struct/interface inheritance so unopened files participate in
 //! references, rename, and type/call hierarchy without an external sidecar.
 mod catalog;
+pub(super) use catalog::sdk_dirs;
 mod imports;
-pub(super) mod layout;
+pub(crate) mod layout;
 pub(super) mod owners;
 mod paths;
 #[cfg(test)]

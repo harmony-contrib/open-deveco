@@ -64,6 +64,13 @@ pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
             });
         }
         let bindings = crate::workbench::bindings();
+        if scripts.get() && crate::workbench::contextual_override() {
+            nsh_core::element::on_key_with("ctrl+o", options, |_| {
+                if !crate::modals::is_open() {
+                    store::source::override_or_open();
+                }
+            });
+        }
         for key in crate::workbench::released_editor_keys(&bindings) {
             nsh_core::element::on_key_with(key, options, |_| {});
         }

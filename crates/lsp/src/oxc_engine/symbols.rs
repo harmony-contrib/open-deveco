@@ -75,16 +75,49 @@ pub(super) fn collect_workspace_symbols(docs: &[(PathBuf, String)]) -> Vec<DocSy
                     break;
                 }
             }
-            // Also detect `@State propName: ...` / `@Prop propName: ...` / `methodName(...) {`
-            if let Some(rest) = trimmed
-                .strip_prefix("@State ")
-                .or_else(|| trimmed.strip_prefix("@Prop "))
-                .or_else(|| trimmed.strip_prefix("@Link "))
-                .or_else(|| trimmed.strip_prefix("@Provide "))
-                .or_else(|| trimmed.strip_prefix("@Consume "))
-                && let Some(ident) = take_ident(rest)
-            {
-                let col = raw.find(ident).unwrap_or(0) as u32;
+            let mut rest = trimmed;
+            let mut property = false;
+            while let Some(after) = rest.strip_prefix('@') {
+                let Some(decorator) = take_ident(after) else {
+                    break;
+                };
+                property |= matches!(
+                    decorator,
+                    "State"
+                        | "Prop"
+                        | "Link"
+                        | "Provide"
+                        | "Consume"
+                        | "Local"
+                        | "Param"
+                        | "Provider"
+                        | "Consumer"
+                        | "Event"
+                        | "Trace"
+                        | "BuilderParam"
+                        | "StorageLink"
+                        | "StorageProp"
+                        | "LocalStorageLink"
+                        | "LocalStorageProp"
+                        | "Computed"
+                );
+                rest = after[decorator.len()..].trim_start();
+                if let Some(args) = rest.strip_prefix('(') {
+                    let Some((_, tail)) = args.split_once(')') else {
+                        break;
+                    };
+                    rest = tail.trim_start();
+                }
+            }
+            if property {
+                for qualifier in ["public ", "private ", "protected ", "readonly ", "get "] {
+                    rest = rest.strip_prefix(qualifier).unwrap_or(rest).trim_start();
+                }
+            }
+            if property && let Some(ident) = take_ident(rest) {
+                let col = raw[..raw.len() - raw.trim_start().len() + trimmed.len() - rest.len()]
+                    .encode_utf16()
+                    .count() as u32;
                 out.push(DocSymbol {
                     name: ident.to_owned(),
                     kind: CompletionKind::Property,

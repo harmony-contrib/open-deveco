@@ -135,6 +135,12 @@ actions! {
     "menu.refactor" {
         "source.this", "ctrl+t", "", source::available, || source::picker(false);
         "source.generate", "mod+n", "", source::available, || source::picker(true);
+        "refactor_tools.inline", "mod+alt+n", "", source::available, || source::start(ArkAction::Inline);
+        "refactor_tools.delete", "alt+delete", "", source::available, || source::start(ArkAction::SafeDelete);
+        "refactor_tools.signature", "mod+f6", "", source::available, || source::start(ArkAction::ChangeSignature);
+        "refactor_tools.move_symbol", "", "", source::available, || source::start(ArkAction::MoveSymbol);
+        "refactor_tools.override", "ctrl+o", "", source::available, || source::start(ArkAction::Override);
+        "refactor_tools.surround", "alt+shift+t", "", source::available, || source::start(ArkAction::Surround);
         "source.move", "f6", "", source::available, source::move_active;
         "source.undo", "", "", source::can_undo, source::undo;
         "source.variable", "mod+alt+v", "", source::available, || source::start(ArkAction::Variable);
@@ -339,6 +345,8 @@ impl Action {
                 // before GPUI receives a shortcut. Preserve Option text input.
                 "source.show_api" => "ctrl+alt+a",
                 "source.types" => "ctrl+h",
+                "refactor_tools.delete" => "cmd+delete",
+                "refactor_tools.surround" => "mod+alt+t",
                 "toolbar.run" => "ctrl+r",
                 "toolbar.debug" => "ctrl+d",
                 "run_config.edit" => "ctrl+alt+d",
@@ -354,6 +362,10 @@ impl Action {
                 "tabs.hilog" => "mod+alt+5",
                 _ => self.deveco,
             }
+        } else if self.id == "refactor_tools.override" {
+            // On other desktops Open Project owns Ctrl+O globally. The
+            // focused ArkTS editor handles the contextual command.
+            ""
         } else {
             self.deveco
         }
@@ -431,6 +443,9 @@ pub(crate) fn shortcut(id: &str) -> Option<String> {
         "tabs.ohpm" => "menu.open_ohpm",
         _ => id,
     };
+    if action == "refactor_tools.override" && shares_open(&prefs, apple_keys()) {
+        return Some("ctrl+o".into());
+    }
     shortcut_for(action, &prefs).or_else(|| match action {
         "menu.open_ohpm" => shortcut_for("kit.ohpm", &prefs),
         "kit.ohpm" => shortcut_for("menu.open_ohpm", &prefs),
@@ -448,6 +463,19 @@ fn shortcut_for(id: &str, prefs: &KeymapSettings) -> Option<String> {
             Keystroke::parse_with(k, apple_keys()).is_ok_and(|s| s.reserved(os()).is_none())
         })
         .map(|k| k.to_string())
+}
+
+pub(crate) fn contextual_override() -> bool {
+    let prefs = settings();
+    shares_open(&prefs, apple_keys())
+}
+
+fn shares_open(prefs: &KeymapSettings, apple: bool) -> bool {
+    !apple
+        && prefs.preset == KeymapPreset::DevEco
+        && prefs.overrides.get(&prefs.preset).is_none_or(|map| {
+            !map.contains_key("refactor_tools.override") && !map.contains_key("menu.open_project")
+        })
 }
 
 pub(crate) fn bindings() -> Vec<(&'static Action, String, Keystroke)> {
@@ -499,6 +527,7 @@ pub(crate) fn released_editor_keys(bindings: &[(&Action, String, Keystroke)]) ->
 // application menu must use the same policy, including user overrides.
 pub(crate) fn editor_only(id: &str) -> bool {
     id.starts_with("editing.")
+        || id.starts_with("refactor_tools.")
         || matches!(id, "navigation.next_match" | "modals.code_actions_title")
         || (apple_keys() && matches!(id, "source.show_api" | "source.this" | "source.types"))
 }
@@ -648,6 +677,25 @@ mod tests {
                 .insert(switch.id.into(), "ctrl+f8".into());
             assert_eq!(switch.keys(&prefs, true), ["ctrl+f8"]);
         }
+    }
+
+    #[test]
+    fn override_does_not_take_over_open_or_an_explicit_remapping() {
+        let mut prefs = KeymapSettings::default();
+        assert_eq!(action("menu.open_project").keys(&prefs, false), ["mod+o"]);
+        assert_eq!(action("menu.open_project").keys(&prefs, true), ["mod+o"]);
+        assert_eq!(
+            action("refactor_tools.override").keys(&prefs, true),
+            ["ctrl+o"]
+        );
+        assert!(shares_open(&prefs, false));
+        assert!(!shares_open(&prefs, true));
+        prefs
+            .overrides
+            .entry(prefs.preset)
+            .or_default()
+            .insert("refactor_tools.override".into(), String::new());
+        assert!(!shares_open(&prefs, false));
     }
 
     #[test]

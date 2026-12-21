@@ -94,16 +94,40 @@ impl LspClient {
     }
 
     pub fn code_actions(&self, path: &Path, range: TextRange) -> CoreResult<Vec<CodeAction>> {
+        self.filtered_actions(path, range, None)
+    }
+
+    /// Preserve the original payload of accepted diagnostics, including opaque
+    /// data. Filtering the display DTO alone would let disabled fixes reappear.
+    pub(crate) fn filtered_actions(
+        &self,
+        path: &Path,
+        range: TextRange,
+        accept: Option<&dyn Fn(&Diagnostic) -> bool>,
+    ) -> CoreResult<Vec<CodeAction>> {
+        let accepted = |item: &Value| {
+            accept.is_none_or(|f| {
+                parse_diagnostics(path, std::slice::from_ref(item))
+                    .first()
+                    .is_some_and(f)
+            })
+        };
         let stamp = self.stamp(path);
         let report = self
             .published(path)
             .or_else(|| self.report(path))
             .unwrap_or_default();
-        let diagnostics = report
+        let mut diagnostics = report
             .iter()
             .filter(|d| overlaps(d, range))
             .collect::<Vec<_>>();
         self.require_stamp(path, stamp)?;
+        if !diagnostics.is_empty() && accept.is_some() {
+            diagnostics.retain(|d| accepted(d));
+            if diagnostics.is_empty() {
+                return Ok(Vec::new());
+            }
+        }
         let timeout = Duration::from_millis(1200);
         let response = self.request(
             "textDocument/codeAction",
@@ -121,7 +145,10 @@ impl LspClient {
         let mut failure = None;
         if let Value::Array(items) = response {
             for mut item in items {
-                if !item["disabled"].is_null()
+                if item["diagnostics"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|d| !accepted(d)))
+                    || !item["disabled"].is_null()
                     || item["command"].is_string()
                     || !item["title"].is_string()
                 {

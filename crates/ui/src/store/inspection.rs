@@ -175,6 +175,13 @@ struct Input {
 }
 
 fn fix(files: BTreeSet<PathBuf>) {
+    fix_batch(files, None);
+}
+
+fn fix_batch(
+    files: BTreeSet<PathBuf>,
+    selected: Option<std::collections::BTreeMap<PathBuf, Vec<Diagnostic>>>,
+) {
     let services = app_services();
     let inputs = state().with_untracked(|s| {
         s.files
@@ -194,7 +201,17 @@ fn fix(files: BTreeSet<PathBuf>) {
         set_status_custom(nsh_core::t!("inspection.changed").to_string());
         return;
     }
-    Query::FixDocument.schedule(
+    let linter_edit = selected.is_some();
+    let query = if linter_edit {
+        linter::results().update(|s| {
+            s.busy = true;
+            s.error = None
+        });
+        Query::CodeLinter
+    } else {
+        Query::FixDocument
+    };
+    query.schedule(
         move |_, ticket| {
             let mut changes = Vec::new();
             let mut count = 0;
@@ -211,10 +228,14 @@ fn fix(files: BTreeSet<PathBuf>) {
                             .map_err(|e| e.to_string())?,
                     ),
                 };
-                let edits = services
-                    .lsp
-                    .fix_document(&input.path, &before)
-                    .map_err(|e| e.to_string())?;
+                let edits = if let Some(selected) = &selected {
+                    services
+                        .lsp
+                        .fix_lint_findings(&input.path, &before, &selected[&input.path])
+                } else {
+                    services.lsp.fix_document(&input.path, &before)
+                }
+                .map_err(|e| e.to_string())?;
                 if edits.is_empty() {
                     continue;
                 }
@@ -232,19 +253,27 @@ fn fix(files: BTreeSet<PathBuf>) {
             }
             Ok((changes, count))
         },
-        |result| match result {
-            Ok((_, 0)) => set_status_custom(nsh_core::t!("inspection.no_fixes").to_string()),
-            Ok((changes, n)) => {
-                if super::lsp::apply_inspection(changes) {
-                    set_status_custom(format!("{} · {n}", nsh_core::t!("inspection.applied")));
-                } else {
-                    set_status_custom(nsh_core::t!("inspection.changed").to_string());
-                }
+        move |result| {
+            if linter_edit {
+                linter::results().update(|s| s.busy = false);
             }
-            Err(e) => set_status_custom(format!(
-                "{} · {e}",
-                nsh_core::t!("status.code_action_failed")
-            )),
+            match result {
+                Ok((_, 0)) => set_status_custom(nsh_core::t!("inspection.no_fixes").to_string()),
+                Ok((changes, n)) => {
+                    if super::lsp::apply_inspection(changes) {
+                        set_status_custom(format!("{} · {n}", nsh_core::t!("inspection.applied")));
+                        if linter_edit {
+                            linter::after_edit();
+                        }
+                    } else {
+                        set_status_custom(nsh_core::t!("inspection.changed").to_string());
+                    }
+                }
+                Err(e) => set_status_custom(format!(
+                    "{} · {e}",
+                    nsh_core::t!("status.code_action_failed")
+                )),
+            }
         },
     );
 }
@@ -469,6 +498,32 @@ mod tests {
         }
         fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
             Ok(vec![])
+        }
+        fn load_lint_rules(&self, _: &Path) -> CoreResult<Vec<open_deveco_core::LintRuleInfo>> {
+            Ok([
+                ("no-var", "ArkTS Recommended"),
+                ("@arkui/foreach-key", "Performance"),
+            ]
+            .into_iter()
+            .map(|(code, group)| open_deveco_core::LintRuleInfo {
+                code: code.to_owned(),
+                group: group.to_owned(),
+                enabled: true,
+                severity: DiagnosticSeverity::Warning,
+                default_enabled: true,
+                default_severity: DiagnosticSeverity::Warning,
+            })
+            .collect())
+        }
+        fn fix_lint_findings(
+            &self,
+            path: &Path,
+            content: &str,
+            rows: &[Diagnostic],
+        ) -> CoreResult<Vec<TextEdit>> {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].file, path);
+            self.fix_document(path, content)
         }
         fn lint_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>> {
             Ok([
@@ -759,6 +814,8 @@ mod tests {
         let mut ui = start_report();
         ui.wait_for("Buffers abc abc")?;
         ui.press("id:inspection.linter")?;
+        ui.wait_for("ArkTS Recommended")?;
+        ui.press("id:linter.run")?;
         ui.wait_for("Defect Description")?;
         ui.wait_for("Avoid var")?;
         ui.type_text("id:linter.search", "use a key")?;
@@ -773,6 +830,74 @@ mod tests {
         ui.wait_for("Use a key")?;
         ui.wait_for("next.ets:1:1")?;
         copy_finding(&mut ui, "next.ets:1:1")?;
+        ui.wait_for("Buffers abc abc")
+    }
+
+    #[test]
+    fn code_linter_short_dock_keeps_setup_commands_in_view() -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        set_app_services(AppServices {
+            lsp: Arc::new(Inspector),
+            ..original
+        });
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Screen>());
+        cfg.viewport = nsh_engine::Size::new(px(520.), px(180.));
+        let mut ui = Headless::start(cfg).unwrap();
+        ui.wait_for("Buffers abc abc")?;
+        ui.press("id:inspection.linter")?;
+        ui.wait_for("id:linter.run")?;
+        for id in ["id:linter.run", "id:linter.cancel"] {
+            let el = ui.screen().layout(id)?.unwrap();
+            assert!(!el.hidden && !el.clipped && el.bounds.bottom() <= px(180.));
+        }
+        ui.press("id:linter.cancel")?;
+        ui.wait_for("id:inspection.full")
+    }
+
+    #[test]
+    fn code_linter_preflight_scopes_cancel_and_filtered_batch_undo() -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        set_app_services(AppServices {
+            lsp: Arc::new(Inspector),
+            ..original
+        });
+        let mut ui = start_report();
+        ui.wait_for("Buffers abc abc")?;
+        ui.press("id:inspection.linter")?;
+        ui.wait_for("ArkTS Recommended")?;
+        ui.press("id:code_linter.current")?;
+        ui.press("id:linter.run")?;
+        ui.wait_for("Avoid var")?;
+        assert_eq!(ui.screen().count("Use a key")?, 0);
+        ui.press("id:inspection.full")?;
+        ui.wait_for("Performance")?;
+        ui.press("id:linter.cancel")?;
+        ui.wait_for("Avoid var")?;
+        assert_eq!(ui.screen().count("Use a key")?, 0);
+        ui.press("id:inspection.full")?;
+        ui.wait_for("Performance")?;
+        ui.press("ArkTS Recommended")?;
+        ui.press("id:linter.run")?;
+        ui.wait_for("@arkui/foreach-key")?;
+        assert_eq!(ui.screen().count("no-var")?, 0);
+        ui.press("@arkui/foreach-key")?;
+        ui.wait_for("Use a key")?;
+        assert_eq!(ui.screen().count("Avoid var")?, 0);
+        ui.press("id:inspection.full")?;
+        ui.wait_for("Performance")?;
+        ui.press("id:linter.run")?;
+        ui.wait_for("Avoid var")?;
+        ui.press("id:linter.more_filters")?;
+        ui.wait_for("id:linter.rule_id")?;
+        ui.type_text("id:linter.rule_id", "foreach-key")?;
+        ui.wait_for("Defects(1/2):")?;
+        ui.press("id:linter.fix_visible")?;
+        ui.wait_for("Buffers abc xyz")?;
+        ui.wait_for("id:inspection.undo")?;
+        ui.wait_for("Defects(1/2):")?;
+        ui.press("id:inspection.undo")?;
         ui.wait_for("Buffers abc abc")
     }
 

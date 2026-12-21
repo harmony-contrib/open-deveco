@@ -20,6 +20,11 @@ const RU_YAML: &str = include_str!("../../../locales/ru.yaml");
 
 pub(crate) fn diagnostic_message(d: &open_deveco_core::Diagnostic) -> String {
     let key = match d.code.as_deref() {
+        Some("@performance/prefer-array-literal") => "code_linter.array",
+        Some("@performance/prefer-object-literal") => "code_linter.object",
+        Some("@security/no-tls-verification-bypass") => "code_linter.verify",
+        Some("@security/no-web-debugging") => "code_linter.debugging",
+        Some("@security/no-wildcard-post-message") => "code_linter.origin",
         Some("@i18n/translation-not-provided") => "resource_checks.missing",
         Some("@i18n/redundant-translation") => "resource_checks.redundant",
         Some("@i18n/inconsistent-formatting-arguments") => "resource_checks.format",
@@ -39,6 +44,26 @@ pub(crate) fn diagnostic_message(d: &open_deveco_core::Diagnostic) -> String {
 }
 
 pub(crate) fn localize_resource_action(action: &mut open_deveco_core::CodeAction) {
+    if action.kind.as_deref() == Some("quickfix.suppress")
+        && let Some(rule) = action.title.strip_prefix("Suppress ")
+    {
+        action.title = format!("{} · {rule}", tr_string("code_linter.suppress")());
+        return;
+    }
+    if action.kind.as_deref() == Some("quickfix")
+        && let Some((verb, at)) = action.title.rsplit_once(" (")
+        && let Some(key) = match verb {
+            "Use an array literal" => Some("code_linter.array_fix"),
+            "Use an object literal" => Some("code_linter.object_fix"),
+            "Enable TLS certificate verification" => Some("code_linter.verify_fix"),
+            "Disable WebView debugging" => Some("code_linter.debugging_fix"),
+            "Use logical alignment" => Some("code_linter.direction_fix"),
+            _ => None,
+        }
+    {
+        action.title = format!("{} ({at}", tr_string(key)());
+        return;
+    }
     let Some((verb, name)) = action.title.split_once(" · ") else {
         return;
     };

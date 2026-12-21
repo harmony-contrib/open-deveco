@@ -724,6 +724,8 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                         source_actions(true, document && store::source::available()),
                     )
                 },
+                registered_action("refactor_tools.override"),
+                registered_action("refactor_tools.surround"),
                 action_if(store::cpp::cmake(), "cpp.insert", store::cpp::insert),
                 action_if(document, "menu.code_format", store::format_active_file),
                 action_if(document, "vision.optimize", store::optimize_imports),
