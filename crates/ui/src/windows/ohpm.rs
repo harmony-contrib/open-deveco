@@ -1966,7 +1966,7 @@ mod tests {
             .flex_col()
             .child(primary_button("Second", || store::seed_ohpm_results(2)))
             .child(primary_button("First", || store::seed_ohpm_results(1)))
-            .child(ohpm_online_column())
+            .child(view().flex_1().min_h(px(0.)).child(ohpm_online_column()))
     }
 
     #[test]
@@ -1979,12 +1979,12 @@ mod tests {
         let list = "id:ohpm.results";
         let marker = "id:ohpm.page-start";
         app.wait_for(marker)?;
-        for (page, summary) in [("Second", "19 · 2/2"), ("First", "19 · 1/2")] {
+        for (page, first) in [("Second", "sample-2-1"), ("First", "sample-1-1")] {
             let top = app.screen().layout(list)?.unwrap().bounds.top();
             app.scroll(list, px(5000.))?;
             assert!(app.screen().layout(marker)?.unwrap().bounds.top() < top);
             app.press(page)?;
-            app.wait_for(summary)?;
+            app.wait_for(first)?;
             assert_eq!(app.screen().layout(marker)?.unwrap().bounds.top(), top);
         }
         Ok(())
