@@ -4,6 +4,19 @@ use crate::i18n::tr_string;
 
 fn input(key: &'static str, get: fn(&Fields) -> &str, set: fn(&mut Fields, String)) -> AnyElement {
     let fields = crate::projects::local::<Fields>();
+    let page = crate::projects::local::<Route>().with_untracked(|r| r.page);
+    let focus = match page {
+        Dialog::DefineRemote => {
+            if fields.with_untracked(|f| f.name.is_empty()) {
+                "vcs.remote_name"
+            } else {
+                "vcs.remote_url"
+            }
+        }
+        Dialog::Tag => "vcs.tag_name",
+        Dialog::NewWorktree => "vcs.tree_name",
+        _ => key,
+    };
     view()
         .w_full()
         .flex_row()
@@ -17,6 +30,13 @@ fn input(key: &'static str, get: fn(&Fields) -> &str, set: fn(&mut Fields, Strin
         )
         .child(
             text_field()
+                .test_id(&format!("git.form.{key}"))
+                .auto_focus(key == focus)
+                .label(tr(key))
+                // Retain the cursor when validation blocks Enter. A successful
+                // approval dismisses the form and restores the previous focus.
+                .submit_behavior(SubmitBehavior::Submit)
+                .on_submit(move |_: &str| approve(page))
                 .flex_1()
                 .h(px(28.))
                 .min_w(px(0.))
@@ -81,7 +101,7 @@ fn message(value: String) -> AnyElement {
     text(SharedString::from(value))
         .w_full()
         .text_size(px(12.))
-        .text_color(|| theme().foreground)
+        .text_color(|| theme().destructive)
         .into_element()
 }
 
@@ -106,27 +126,74 @@ fn link(value: String, run: impl Fn() + 'static) -> AnyElement {
 }
 
 fn execute(flow: Workflow) {
+    if writing() {
+        return;
+    }
     close();
-    run(Operation::Workflow(flow));
+    begin(Provider::git(), Operation::Workflow(flow));
 }
 
 fn operations() -> View {
-    let mut list = view().flex_col().w_full();
-    for (key, action) in [
-        ("vcs.commit_tab", open as fn()),
-        ("vcs.push", push),
-        ("vcs.pull", pull),
-        ("vcs.fetch", fetch),
-        ("vcs.log", || graph::open(None)),
-        ("vcs.shelf", || saved_list(true)),
-        ("vcs.unstash", || saved_list(false)),
-        ("vcs.clipboard", clipboard),
-    ] {
-        list = list.child(menu_action(tr(key), move || {
-            close();
-            action();
-        }));
+    // Keep commands that need a current file out of the list when no
+    // repository owns the editor. Every entry dispatches the real action.
+    type Command = (&'static str, Option<&'static str>, Box<dyn Fn()>);
+    let mut actions = Vec::<Command>::new();
+    let file = menus::active_file_available();
+    let mut add = |key: &'static str, keys: Option<&'static str>, action: fn()| {
+        actions.push((
+            key,
+            keys,
+            Box::new(move || {
+                close();
+                action();
+            }),
+        ));
+    };
+    add("vcs.commit_tab", None, open);
+    if file {
+        add("vcs.commit_file", None, || {
+            menus::active_operation("vcs.commit_file")
+        });
+        add("vcs.rollback_file", Some("mod+alt+z"), || {
+            menus::active_operation("vcs.discard")
+        });
+        add("tab_menu.git_history", None, || {
+            menus::active_operation("tab_menu.git_history")
+        });
+        add("vcs.annotate", None, store::git::toggle_annotation);
+        add("vcs.show_diff", Some("mod+d"), || {
+            menus::active_operation("tab_menu.git_compare")
+        });
     }
+    add("vcs.branches", None, || graph::open(None));
+    add("vcs.push", Some("mod+shift+k"), push);
+    add("vcs.stash", None, || show(Dialog::Stash));
+    add("vcs.unstash", None, || saved_list(false));
+    add("vcs.worktrees", None, || show(Dialog::Worktrees));
+    if file {
+        add("vcs.add_to_vcs", Some("mod+alt+a"), || {
+            menus::active_operation("vcs.stage")
+        });
+    }
+    if store::git_branch().is_some_and(|name| !name.is_empty()) {
+        add("vcs.copy_branch", None, || {
+            if let Some(name) = store::git_branch() {
+                store::copy_text_to_clipboard(&nsh_core::t!("vcs.copy_branch"), name);
+            }
+        });
+    }
+    if file {
+        add("tab_menu.show_local_history", None, || {
+            if let Some(index) = store::active_file_index() {
+                store::open_local_history_stub(index, "show_history");
+            }
+        });
+    }
+    add("vcs.pull", None, pull);
+    add("vcs.fetch", None, fetch);
+    add("vcs.log", None, || graph::open(None));
+    add("vcs.shelf", None, || saved_list(true));
+    add("vcs.clipboard", None, clipboard);
     for page in [
         Dialog::Update,
         Dialog::Rebase,
@@ -134,14 +201,93 @@ fn operations() -> View {
         Dialog::Tag,
         Dialog::Checkout,
         Dialog::NewWorktree,
-        Dialog::Worktrees,
-        Dialog::Stash,
         Dialog::Shelve,
         Dialog::Export,
         Dialog::Apply,
         Dialog::Remotes,
     ] {
-        list = list.child(menu_action(tr(page.key()), move || show(page)));
+        actions.push((page.key(), None, Box::new(move || show(page))));
+    }
+    let count = actions.len();
+    let active = signal(0usize);
+    let host = element_ref();
+    let actions = stored(actions);
+    let execute = move |i: usize| {
+        if !writing() {
+            actions.with(|items| (items[i].2)());
+        }
+    };
+    panel::list_keys(host, move |key| {
+        let current = active.get_untracked();
+        if key == "enter" {
+            execute(current);
+        } else if let Some(next) = panel::destination(key, current, count) {
+            active.set(next);
+        }
+    });
+    crate::projects::after_render(move || host.focus());
+    let mut list = view()
+        .flex_col()
+        .w_full()
+        .element_ref(&host)
+        .focusable(true)
+        .role(AccessibilityRole::Menu);
+    for i in 0..count {
+        let (key, keys) = actions.with(|items| (items[i].0, items[i].1));
+        let hint: SharedString = if let Some(keys) = keys {
+            nsh_core::element::on_key_with(
+                keys,
+                nsh_core::element::KeyOptions {
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| execute(i),
+            );
+            key_label(keys).into()
+        } else {
+            crate::controls::command_shortcut_label(key)
+        };
+        let row = element_ref();
+        effect(move || {
+            if active.get() == i {
+                row.reveal(Default::default());
+            }
+        });
+        let selected = move || active.get() == i;
+        list = list.child(
+            crate::controls::button()
+                .test_id(&format!("git.operation.{key}"))
+                .element_ref(&row)
+                .w_full()
+                .h(px(26.))
+                .flex_shrink_0()
+                .role(Some(AccessibilityRole::Menuitem))
+                .selected(selected)
+                .focusable(false)
+                .disabled(writing)
+                .px_2()
+                .rounded(px(4.))
+                .bg(move || crate::controls::item_background(selected(), false))
+                .hover(move |s| s.bg(move || crate::controls::item_background(selected(), true)))
+                .on_press(move || execute(i))
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    text(tr(key))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_left()
+                        .text_size(px(12.5))
+                        .text_color(move || crate::controls::item_color(selected())),
+                )
+                .child(
+                    text(hint)
+                        .text_size(px(11.5))
+                        .text_color(move || crate::controls::item_color(selected())),
+                ),
+        );
     }
     list
 }
@@ -168,14 +314,14 @@ fn replay(commits: &[vcs::Commit]) -> AnyElement {
                 continue;
             };
             let action = match step.action {
-                ReplayAction::Pick => "pick",
-                ReplayAction::Edit => "edit",
-                ReplayAction::Drop => "drop",
-                ReplayAction::Fixup => "fixup",
+                ReplayAction::Pick => "vcs.replay_pick",
+                ReplayAction::Edit => "vcs.replay_edit",
+                ReplayAction::Drop => "vcs.replay_drop",
+                ReplayAction::Fixup => "vcs.replay_fixup",
             };
             list = list.child(
                 button_row()
-                    .child(secondary_button(SharedString::from(action), move || {
+                    .child(secondary_button(tr(action), move || {
                         fields.update(|s| {
                             let action = &mut s.steps[i].action;
                             *action = match action {
@@ -198,30 +344,36 @@ fn replay(commits: &[vcs::Commit]) -> AnyElement {
                         .text_size(px(12.))
                         .text_color(|| theme().foreground),
                     )
-                    .child(icon_button(
-                        Lucide::ArrowUp,
-                        tr("vcs.move_up"),
-                        || false,
-                        move || {
-                            fields.update(|s| {
-                                if i > 0 && i < s.steps.len() {
-                                    s.steps.swap(i, i - 1);
-                                }
-                            })
-                        },
-                    ))
-                    .child(icon_button(
-                        Lucide::ArrowDown,
-                        tr("vcs.move_down"),
-                        || false,
-                        move || {
-                            fields.update(|s| {
-                                if i + 1 < s.steps.len() {
-                                    s.steps.swap(i, i + 1);
-                                }
-                            })
-                        },
-                    )),
+                    .child(
+                        icon_button(
+                            Lucide::ArrowUp,
+                            tr("vcs.move_up"),
+                            || false,
+                            move || {
+                                fields.update(|s| {
+                                    if i > 0 && i < s.steps.len() {
+                                        s.steps.swap(i, i - 1);
+                                    }
+                                })
+                            },
+                        )
+                        .disabled(i == 0),
+                    )
+                    .child(
+                        icon_button(
+                            Lucide::ArrowDown,
+                            tr("vcs.move_down"),
+                            || false,
+                            move || {
+                                fields.update(|s| {
+                                    if i + 1 < s.steps.len() {
+                                        s.steps.swap(i, i + 1);
+                                    }
+                                })
+                            },
+                        )
+                        .disabled(i + 1 == steps.len()),
+                    ),
             );
         }
         list
@@ -293,6 +445,34 @@ fn content(page: Dialog, w: &Window) -> AnyElement {
                     .text_color(|| theme().muted_foreground),
             );
         }
+        Dialog::PushTag => {
+            let tag = fields.get_untracked().reference;
+            form = form.child(
+                text(SharedString::from(tag.clone()))
+                    .text_size(px(13.))
+                    .truncate(),
+            );
+            if let Some(Snapshot::Remotes(items)) = data
+                && !items.is_empty()
+            {
+                for item in items {
+                    let tag = tag.clone();
+                    let remote = item.name.clone();
+                    form = form.child(link(remote.clone(), move || {
+                        execute(Workflow::PushTag {
+                            name: tag.clone(),
+                            remote: remote.clone(),
+                        })
+                    }));
+                }
+            } else {
+                form = form
+                    .child(empty())
+                    .child(secondary_button(tr("vcs.manage_remotes"), || {
+                        show(Dialog::Remotes)
+                    }));
+            }
+        }
         Dialog::Remotes => {
             form = form.child(
                 button_row()
@@ -340,12 +520,25 @@ fn content(page: Dialog, w: &Window) -> AnyElement {
                     );
                 }
             }
-            form = form.child(secondary_button(tr("vcs.add_remote"), || {
-                crate::projects::local::<Fields>().set(Fields::default());
+            let first = !matches!(data, Some(Snapshot::Remotes(items)) if !items.is_empty());
+            if first {
+                form = form.child(empty());
+            }
+            form = form.child(secondary_button(tr("vcs.add_remote"), move || {
+                fields.set(Fields {
+                    flag: true,
+                    name: if first {
+                        "origin".into()
+                    } else {
+                        String::new()
+                    },
+                    ..Default::default()
+                });
                 select_page(Dialog::DefineRemote);
             }));
         }
         Dialog::DefineRemote => {
+            crate::modals::dismiss_on_escape(cancel_form);
             form = form
                 .child(name("vcs.remote_name"))
                 .child(input(
@@ -358,7 +551,11 @@ fn content(page: Dialog, w: &Window) -> AnyElement {
         Dialog::NewWorktree => {
             form = form
                 .child(reference())
-                .child(input("vcs.branch_name", |s| &s.branch, |s, v| s.branch = v))
+                .child(flag("vcs.worktree_branch"))
+                .child(when(
+                    move || fields.with(|s| s.flag),
+                    || input("vcs.branch_name", |s| &s.branch, |s, v| s.branch = v),
+                ))
                 .child(name("vcs.tree_name"))
                 .child(input(
                     "vcs.tree_location",
@@ -389,6 +586,9 @@ fn content(page: Dialog, w: &Window) -> AnyElement {
                     );
                 }
             }
+            if !matches!(data, Some(Snapshot::Worktrees(items)) if !items.is_empty()) {
+                form = form.child(empty());
+            }
             form = form.child(secondary_button(tr("vcs.new_worktree"), || {
                 show(Dialog::NewWorktree)
             }));
@@ -413,15 +613,20 @@ fn content(page: Dialog, w: &Window) -> AnyElement {
             );
         }
         Dialog::Rebase => {
-            form = form
-                .child(reference())
-                .child(secondary_button(tr("vcs.interactive"), move || {
+            form = form.child(reference()).child(
+                secondary_button(tr("vcs.interactive"), move || {
                     at(Dialog::Interactive, fields.get_untracked().reference)
-                }))
+                })
+                .disabled(move || writing() || fields.with(|f| f.reference.trim().is_empty())),
+            )
         }
         Dialog::Interactive => {
-            if let Some(Snapshot::Replay(items)) = data {
+            if let Some(Snapshot::Replay(items)) = data
+                && !items.is_empty()
+            {
                 form = form.child(replay(items));
+            } else {
+                form = form.child(empty());
             }
         }
         Dialog::Tag => form = form.child(name("vcs.tag_name")).child(reference()),
@@ -442,28 +647,40 @@ fn content(page: Dialog, w: &Window) -> AnyElement {
                 .child(selection(&w.changes, false))
         }
         Dialog::Apply => {
+            let owner = crate::plugins::app_owner();
             form = form.child(name("vcs.patch_file")).child(secondary_button(
                 tr("vcs.clipboard"),
-                || {
-                    close();
-                    clipboard();
+                move || {
+                    owner.run(|| {
+                        clipboard();
+                        close();
+                    })
                 },
             ))
         }
         Dialog::Compare => {
-            for item in store::git::references() {
+            let references = store::git::references();
+            if references.is_empty() {
+                form = form.child(empty());
+            }
+            for item in references {
                 let path = fields.get_untracked().reference;
                 form = form.child(link(item.name.clone(), move || {
                     close();
-                    run(Operation::Query(Query::Compare {
-                        path: path.clone(),
-                        reference: item.clone(),
-                    }));
+                    begin(
+                        Provider::git(),
+                        Operation::Query(Query::Compare {
+                            path: path.clone(),
+                            reference: item.clone(),
+                        }),
+                    );
                 }));
             }
         }
         Dialog::Messages => {
-            if let Some(Snapshot::Messages(items)) = data {
+            if let Some(Snapshot::Messages(items)) = data
+                && !items.is_empty()
+            {
                 for message in items {
                     let value = message.clone();
                     form = form.child(link(message.clone(), move || {
@@ -471,6 +688,8 @@ fn content(page: Dialog, w: &Window) -> AnyElement {
                         close();
                     }));
                 }
+            } else {
+                form = form.child(empty());
             }
         }
         Dialog::Checks => {
@@ -495,8 +714,92 @@ fn content(page: Dialog, w: &Window) -> AnyElement {
     form.into_element()
 }
 
+fn empty() -> impl IntoElement {
+    text(tr("vcs.empty"))
+        .w_full()
+        .py_2()
+        .text_size(px(12.))
+        .text_color(|| theme().muted_foreground)
+}
+
+fn cancel_form() {
+    if crate::projects::local::<Route>().with_untracked(|r| r.page == Dialog::DefineRemote) {
+        select_page(Dialog::Remotes);
+    } else {
+        close();
+    }
+}
+
+fn validation(page: Dialog, f: &Fields, changes: &[VcsChange]) -> Option<&'static str> {
+    let missing = match page {
+        Dialog::DefineRemote => f.name.trim().is_empty() || f.location.trim().is_empty(),
+        Dialog::NewWorktree => {
+            if !f.name.trim().is_empty()
+                && (!vcs::valid_path(&f.name) || f.name.contains(['/', '\\']))
+            {
+                return Some("vcs.worktree_name_error");
+            }
+            if !f.flag
+                && (f.reference == "HEAD"
+                    || f.reference.starts_with("refs/remotes/")
+                    || f.reference.starts_with("refs/tags/"))
+            {
+                return Some("vcs.worktree_branch_error");
+            }
+            f.reference.trim().is_empty()
+                || (f.flag && f.branch.trim().is_empty())
+                || f.name.trim().is_empty()
+                || f.location.trim().is_empty()
+        }
+        Dialog::Rebase | Dialog::Checkout | Dialog::Reset => f.reference.trim().is_empty(),
+        Dialog::Tag | Dialog::Apply | Dialog::Export => f.name.trim().is_empty(),
+        Dialog::Interactive => {
+            if f.steps.is_empty() {
+                return Some("vcs.empty");
+            }
+            if !matches!(
+                f.steps
+                    .iter()
+                    .find(|s| s.action != ReplayAction::Drop)
+                    .map(|s| s.action),
+                Some(ReplayAction::Pick | ReplayAction::Edit)
+            ) {
+                return Some("vcs.replay_first");
+            }
+            f.reference.trim().is_empty()
+        }
+        _ => false,
+    };
+    if missing {
+        return Some("vcs.required_fields");
+    }
+    if matches!(page, Dialog::Stash | Dialog::Shelve | Dialog::Export) {
+        if changes.iter().any(|c| c.status == ChangeKind::Conflicted) {
+            return Some("vcs.resolve_first");
+        }
+        let eligible = changes.iter().any(|c| match page {
+            Dialog::Stash => !c.staged || !f.flag,
+            Dialog::Shelve => !c.staged && !f.excluded.contains(&c.path),
+            _ => !f.excluded.contains(&c.path),
+        });
+        if !eligible {
+            return Some("vcs.select_changes");
+        }
+    }
+    None
+}
+
 fn approve(page: Dialog) {
     let f = crate::projects::local::<Fields>().get_untracked();
+    if writing()
+        || crate::projects::local::<Route>().with_untracked(|r| {
+            r.page != page || r.root.is_none() || r.root != store::git::selected()
+        })
+        || crate::projects::local::<Window>()
+            .with_untracked(|w| validation(page, &f, &w.changes).is_some())
+    {
+        return;
+    }
     let paths = || {
         crate::projects::local::<Window>().with_untracked(|w| {
             matches_selection(&w.changes, page == Dialog::Shelve)
@@ -526,7 +829,7 @@ fn approve(page: Dialog) {
                 .strip_prefix("refs/heads/")
                 .map(str::to_owned)
                 .unwrap_or(f.reference),
-            branch: (!f.branch.is_empty()).then_some(f.branch),
+            branch: f.flag.then_some(f.branch),
         },
         Dialog::Reset => Workflow::Reset {
             id: f.reference,
@@ -542,7 +845,11 @@ fn approve(page: Dialog) {
         },
         Dialog::Tag => Workflow::Tag {
             name: f.name,
-            id: f.reference,
+            id: if f.reference.trim().is_empty() {
+                "HEAD".into()
+            } else {
+                f.reference
+            },
         },
         Dialog::Checkout => Workflow::Checkout { id: f.reference },
         Dialog::Stash => Workflow::Stash {
@@ -564,14 +871,24 @@ fn approve(page: Dialog) {
 
 pub(crate) fn dialog() -> AnyElement {
     let page = crate::projects::local::<Route>().get().page;
-    let w = crate::projects::local::<Window>().get();
+    let w = match page {
+        Dialog::Remotes
+        | Dialog::PushTag
+        | Dialog::Worktrees
+        | Dialog::Messages
+        | Dialog::Interactive
+        | Dialog::Stash
+        | Dialog::Export
+        | Dialog::Shelve => crate::projects::local::<Window>().get(),
+        _ => Window::default(),
+    };
     let mut footer = button_row().justify_end().child(secondary_button(
         tr(if page == Dialog::Checks {
             "modals.close"
         } else {
             "modals.cancel"
         }),
-        close,
+        cancel_form,
     ));
     let body = if w.busy {
         text(tr("vcs.busy")).into_element()
@@ -581,15 +898,35 @@ pub(crate) fn dialog() -> AnyElement {
         if !matches!(
             page,
             Dialog::Operations
+                | Dialog::PushTag
                 | Dialog::Remotes
                 | Dialog::Worktrees
                 | Dialog::Compare
                 | Dialog::Messages
                 | Dialog::Checks
         ) {
-            footer = footer.child(primary_button(tr("vcs.review_action"), move || {
-                approve(page)
-            }));
+            let changes = w.changes.clone();
+            let invalid = computed(move || {
+                crate::projects::local::<Fields>().with(|f| validation(page, f, &changes))
+            });
+            footer = footer.child(
+                primary_button(tr("vcs.review_action"), move || approve(page))
+                    .test_id("git.form.submit")
+                    .disabled(move || writing() || invalid.get().is_some()),
+            );
+            footer = view()
+                .w_full()
+                .flex_col()
+                .gap_1()
+                .child(dynamic(move || {
+                    invalid.get().filter(|key| *key != "vcs.empty").map(|key| {
+                        text(tr(key))
+                            .test_id("git.form.validation")
+                            .text_size(px(12.))
+                            .text_color(|| theme().destructive)
+                    })
+                }))
+                .child(footer);
         }
         content(page, &w)
     };
@@ -601,6 +938,7 @@ pub(crate) fn dialog() -> AnyElement {
     modal_backdrop(
         tr(page.key()),
         modal_shell(width)
+            .text_color(|| theme().foreground)
             .child(
                 text(tr(page.key()))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -610,4 +948,75 @@ pub(crate) fn dialog() -> AnyElement {
             .child(footer),
     )
     .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(staged: bool) -> VcsChange {
+        VcsChange {
+            path: "src/a.ets".into(),
+            previous: None,
+            message: String::new(),
+            status: ChangeKind::Modified,
+            staged,
+        }
+    }
+
+    #[test]
+    fn forms_check_required_fields_and_actual_eligible_changes() {
+        let mut f = Fields::default();
+        for page in [
+            Dialog::NewWorktree,
+            Dialog::DefineRemote,
+            Dialog::Reset,
+            Dialog::Checkout,
+            Dialog::Rebase,
+            Dialog::Interactive,
+            Dialog::Apply,
+            Dialog::Shelve,
+            Dialog::Stash,
+            Dialog::Export,
+            Dialog::Tag,
+        ] {
+            assert!(validation(page, &f, &[]).is_some(), "{}", page.key());
+        }
+        f.name = "v1".into();
+        // An empty tag revision uses HEAD, unlike a checkout or a rebase.
+        assert!(validation(Dialog::Tag, &f, &[]).is_none());
+        f.location = "/projects".into();
+        assert!(validation(Dialog::DefineRemote, &f, &[]).is_none());
+        f.reference = "main".into();
+        assert!(validation(Dialog::NewWorktree, &f, &[]).is_none());
+        f.reference = "refs/remotes/upstream/main".into();
+        assert_eq!(
+            validation(Dialog::NewWorktree, &f, &[]),
+            Some("vcs.worktree_branch_error")
+        );
+        f.flag = true;
+        assert!(validation(Dialog::NewWorktree, &f, &[]).is_some());
+        f.branch = "topic".into();
+        assert!(validation(Dialog::NewWorktree, &f, &[]).is_none());
+        f.name = "../escape".into();
+        assert!(validation(Dialog::NewWorktree, &f, &[]).is_some());
+        f.name = "file.patch".into();
+        for page in [Dialog::Shelve, Dialog::Export] {
+            assert!(validation(page, &f, &[file(false)]).is_none());
+            f.excluded.insert("src/a.ets".into());
+            assert!(validation(page, &f, &[file(false)]).is_some());
+            f.excluded.clear();
+        }
+        assert!(validation(Dialog::Shelve, &f, &[file(true)]).is_some());
+        f.flag = true;
+        assert!(validation(Dialog::Stash, &f, &[file(true)]).is_some());
+        assert!(validation(Dialog::Stash, &f, &[file(false)]).is_none());
+        f.steps.push(ReplayStep {
+            id: "one".into(),
+            action: ReplayAction::Fixup,
+        });
+        assert!(validation(Dialog::Interactive, &f, &[]).is_some());
+        f.steps[0].action = ReplayAction::Pick;
+        assert!(validation(Dialog::Interactive, &f, &[]).is_none());
+    }
 }

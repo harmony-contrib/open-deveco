@@ -177,6 +177,19 @@ impl ProjectService for GitProject {
                     Ok(Response::Preview(plan))
                 }
             }
+            Operation::Workflow(vcs::Workflow::Apply(vcs::PatchSource::Clipboard(patch))) => {
+                assert_eq!(patch, "diff --git a/note b/note");
+                assert!(request.provider.is_empty() && request.confirmation.is_none());
+                Ok(Response::Preview(Preview {
+                    provider: request.provider.clone(),
+                    generation: request.generation,
+                    operation: request.operation.clone(),
+                    detail: "Review clipboard patch".into(),
+                    patch: None,
+                    revision: "pending".into(),
+                    target_revision: None,
+                }))
+            }
             Operation::Query(vcs::Query::Progress) => {
                 Ok(Response::Snapshot(vcs::Snapshot::Progress(None)))
             }
@@ -186,31 +199,99 @@ impl ProjectService for GitProject {
 }
 
 #[component]
-fn ConflictHarness() -> impl IntoElement {
-    crate::projects::test_scope();
-    init_i18n(LanguageOption::En);
-    crate::theme::apply_ide_theme();
-    crate::plugins::initialize();
-    let root = PathBuf::from("/work/conflict");
-    crate::projects::local::<store::git::Roots>().set(store::git::Roots {
-        selected: root.clone(),
-        repos: vec![root.clone()],
-        ready: true,
-        ..Default::default()
+fn ClipboardHarness() -> impl IntoElement {
+    untracked(|| {
+        crate::projects::test_scope();
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        let root = PathBuf::from("/work/clipboard");
+        crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+            selected: root.clone(),
+            repos: vec![root.clone()],
+            ready: true,
+            ..Default::default()
+        });
+        let mut window = Window {
+            provider: Some(Provider::git()),
+            root: Some(root),
+            generation: catalog().generation.wrapping_sub(1),
+            operation: Some(Operation::Status),
+            ..Default::default()
+        };
+        assert!(current(&window));
+        window.provider.as_mut().unwrap().id = "stale-provider".into();
+        window.root = Some(store::current_project_root());
+        assert!(!current(&window));
     });
-    crate::projects::local::<Window>().set(Window {
-        root: Some(root),
-        provider: Some(Provider::git()),
-        generation: catalog().generation,
-        operation: Some(Operation::Status),
-        changes: Arc::new(vec![VcsChange {
-            path: "icon.png".into(),
-            status: ChangeKind::Conflicted,
-            previous: None,
-            staged: false,
-            message: "UU".into(),
-        }]),
-        ..Default::default()
+    view()
+        .size_full()
+        .child(
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    secondary_button(tr("vcs.apply_patch"), || {
+                        drop(set_clipboard_text("diff --git a/note b/note".to_owned()));
+                        workflows::show(workflows::Dialog::Apply);
+                    })
+                    .test_id("open-patch-dialog"),
+                )
+                .child(sidebar()),
+        )
+        .child(when(workflows::visible, || dynamic(workflows::dialog)))
+}
+
+#[test]
+fn clipboard_patch_reaches_review_after_its_dialog_closes() -> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    set_app_services(AppServices {
+        project: Arc::new(GitProject::default()),
+        ..original
+    });
+    let mut app = Headless::start(nsh_engine::EngineConfig {
+        viewport: nsh_engine::Size::new(px(980.), px(720.)),
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ClipboardHarness>())
+    })
+    .unwrap();
+    app.wait_for("id:open-patch-dialog")?;
+    app.press("id:open-patch-dialog")?;
+    app.wait_for("Apply Patch from Clipboard…")?;
+    app.press("Apply Patch from Clipboard…")?;
+    app.wait_for_gone("Apply Patch from Clipboard…", Duration::from_secs(1))?;
+    app.wait_for("Review clipboard patch")
+}
+
+#[component]
+fn ConflictHarness() -> impl IntoElement {
+    untracked(|| {
+        crate::projects::test_scope();
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        let root = PathBuf::from("/work/conflict");
+        crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+            selected: root.clone(),
+            repos: vec![root.clone()],
+            ready: true,
+            ..Default::default()
+        });
+        crate::projects::local::<Window>().set(Window {
+            root: Some(root),
+            provider: Some(Provider::git()),
+            // Simulate an unrelated extension reload after the conflict was opened.
+            generation: catalog().generation.wrapping_sub(1),
+            operation: Some(Operation::Status),
+            changes: Arc::new(vec![VcsChange {
+                path: "icon.png".into(),
+                status: ChangeKind::Conflicted,
+                previous: None,
+                staged: false,
+                message: "UU".into(),
+            }]),
+            ..Default::default()
+        });
     });
     view()
         .size_full()

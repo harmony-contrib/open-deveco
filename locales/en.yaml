@@ -1450,6 +1450,7 @@ status:
   debug_failed: "Debugging failed"
 
 marketplace:
+  loading_screenshot: "Loading screenshot…"
   title: "Marketplace"
   installed: "Installed"
   options: "Marketplace options"
@@ -1568,6 +1569,8 @@ agc:
   reset: "Apply to use the environment setting or disconnect if none is set."
 
 plugins:
+  confirm_uninstall: "Uninstall this plugin?"
+  diagnosis_loading: "Loading plugin diagnostics…"
   syntax_read: "Read the current document’s Tree-sitter syntax tree"
   project_read: "Read project and module metadata"
   workspace_read: "Read workspace files"
@@ -1710,6 +1713,25 @@ coverage:
   next: "Next"
 
 vcs:
+  worktree_branch: "New branch"
+  worktree_branch_error: "Create a new branch for this revision or select a local branch."
+  jump_prompt: "Enter hash or branch/tag name"
+  add_to_vcs: "Add to VCS"
+  copy_branch: "Copy Branch Name"
+  empty: "Nothing to show"
+  replay_drop: "Drop"
+  replay_edit: "Edit"
+  replay_first: "Start the rebase with a picked or edited commit."
+  replay_fixup: "Fixup"
+  replay_pick: "Pick"
+  required_fields: "Fill in the required fields."
+  resolve_first: "Resolve conflicts before continuing."
+  rollback_file: "Rollback…"
+  select_changes: "Select at least one eligible change."
+  select_commits: "Select commits to view changes"
+  show_diff: "Show Diff"
+  unpin_base: "Unpin comparison base"
+  worktree_name_error: "Enter a single folder name for the worktree."
   jump_source: "Jump to Source"
   branch_actions: "Branch Actions"
   rollback_lines: "Rollback Lines"
@@ -3538,6 +3560,7 @@ sync_repos:
   recover: "Turn off sync and check each repository against the original branches and revisions above. Resolve conflicts before retrying. To undo a published commit, use Revert."
 
 change_lists:
+  duplicate: "A changelist with this name already exists."
   title: "Changelists"
   new: "New Changelist"
   activate: "Set Active Changelist"
@@ -3558,6 +3581,7 @@ change_lists:
   split: "Partial"
 
 merge_view:
+  reset_prompt: "Reset the merge result and discard your edits?"
   chess: "Show Chessboard"
   grid: "Show Grid"
   your_version: "Your version"

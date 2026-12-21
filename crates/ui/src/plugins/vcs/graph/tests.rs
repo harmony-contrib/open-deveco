@@ -106,3 +106,102 @@ fn revision_file_press_previews_while_double_press_and_f4_open_source() -> Resul
     app.press("Compare with Working Tree")?;
     app.wait_for("working Index.ets")
 }
+
+#[test]
+fn log_arrows_select_consecutive_commits_and_keep_the_table_mounted() -> Result<(), String> {
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<DenseHistory>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    let mut app = Headless::start(cfg).unwrap();
+    let first = "id:git.log.row.0";
+    app.wait_for(first)?;
+    let original = app.screen().id(first)?;
+    app.press(first)?;
+    assert!(app.screen().selected(first)?);
+    app.press_key("down")?;
+    assert!(app.screen().selected("id:git.log.row.1")?);
+    app.press_key("up")?;
+    assert_eq!(app.screen().id(first)?, original);
+    assert!(app.screen().selected(first)?);
+    Ok(())
+}
+
+#[component]
+fn JumpHarness() -> impl IntoElement {
+    init();
+    view()
+        .size_full()
+        .flex_col()
+        .child(log_filters())
+        .child(text(|| {
+            crate::projects::local::<Log>()
+                .with(|s| format!("Jump {} {}", s.filter.search.jump, s.filter.search.text))
+        }))
+}
+
+#[test]
+fn jump_accepts_a_hash_without_losing_its_mode_on_input() -> Result<(), String> {
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<JumpHarness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    cfg.viewport = nsh_engine::Size::new(px(1120.), px(660.));
+    let mut app = Headless::start(cfg).unwrap();
+    app.wait_for("id:git.log.jump")?;
+    app.press("id:git.log.jump")?;
+    app.wait_for("id:git.log.jump_target")?;
+    app.press_key("a")?;
+    app.press_key("b")?;
+    assert_eq!(
+        app.screen().input_text("id:git.log.jump_target")?,
+        Some("ab")
+    );
+    app.press_key("return")?;
+    app.wait_for("Jump true ab")?;
+    assert!(!app.screen().matches("id:git.log.jump_target")?);
+    app.press("id:git.log.jump")?;
+    app.wait_for("id:git.log.jump_target")?;
+    app.press_key("x")?;
+    app.press_key("escape")?;
+    app.wait_for("Jump true ab")
+}
+
+#[component]
+fn PinnedHistory() -> impl IntoElement {
+    init();
+    let root = PathBuf::from("repo");
+    let entry = pages::Entry {
+        root: root.clone(),
+        scope: 0,
+        graph: GraphRow {
+            timestamp: 0,
+            parents: vec![],
+            refs: String::new(),
+            commit: vcs::Commit {
+                id: "tip".into(),
+                author: "name".into(),
+                date: "date".into(),
+                message: "tip".into(),
+            },
+        },
+    };
+    crate::projects::local::<Log>().update(|s| {
+        s.rows = Arc::new(vec![entry]);
+        s.selected_root = root;
+        s.selected = Some("tip".into());
+        s.compare = Some("base".into());
+    });
+    view().size_full().child(dynamic(files))
+}
+
+#[test]
+fn unpin_from_a_different_commit_clears_the_comparison() -> Result<(), String> {
+    let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+        PinnedHistory,
+    >()))
+    .unwrap();
+    app.wait_for("base → tip")?;
+    app.press("Unpin comparison base")?;
+    app.wait_for("Pin or unpin comparison base")?;
+    assert!(!app.screen().matches("base → tip")?);
+    Ok(())
+}

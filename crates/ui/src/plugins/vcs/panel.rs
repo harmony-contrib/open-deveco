@@ -14,31 +14,40 @@ fn action(key: &'static str, operation: Operation) -> AnyElement {
     secondary_button(tr(key), move || run(operation.clone())).into_element()
 }
 
-pub(super) fn hint(value: SharedString) -> AnyElement {
-    view()
-        .max_w(px(380.))
-        .px_2()
-        .py_1()
-        .rounded(px(5.))
-        .border_1()
-        .border_color(|| {
-            theme()
-                .color("tooltip-border")
-                .unwrap_or_else(|| theme().border)
-        })
-        .bg(|| theme().color("tooltip").unwrap_or_else(|| theme().popover))
-        .shadow_md()
-        .child(
-            text(value)
-                .text_size(px(12.))
-                .line_height(LineHeight::Normal)
-                .text_color(|| {
-                    theme()
-                        .color("tooltip-foreground")
-                        .unwrap_or_else(|| theme().popover_foreground)
-                }),
-        )
-        .into_element()
+/// Keep navigation local to the focused list, including repeat keys.
+pub(super) fn list_keys(anchor: ElementRef, handle: impl Fn(&str) + 'static) {
+    use nsh_core::element::{KeyOptions, on_key_with};
+    let focused = signal(false);
+    anchor.on_focus_in(move || focused.set(true));
+    anchor.on_focus_out(move || focused.set(false));
+    let handle = stored(handle);
+    effect(move || {
+        if !focused.get() {
+            return;
+        }
+        for key in ["up", "down", "home", "end", "enter"] {
+            on_key_with(
+                key,
+                KeyOptions {
+                    for_focus: true,
+                    repeat: key != "enter",
+                    ..Default::default()
+                },
+                move |_| handle.with(|f| f(key)),
+            );
+        }
+    });
+}
+
+pub(super) fn destination(key: &str, current: usize, count: usize) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    Some(match key {
+        "up" => current.saturating_sub(1),
+        "down" => (current + 1).min(last),
+        "home" => 0,
+        "end" => last,
+        _ => return None,
+    })
 }
 
 fn code(value: &str) -> AnyElement {
@@ -65,38 +74,69 @@ pub(super) fn page_controls(page: usize, count: usize) -> AnyElement {
     controls.into_element()
 }
 
-pub(super) fn branch_form(native: bool) -> AnyElement {
+pub(super) fn branch_form(creating: Option<Signal<bool>>) -> AnyElement {
     let field = crate::projects::local::<Draft>();
+    let blocked = move || {
+        writing()
+            || field.with(|d| {
+                d.branch.trim().is_empty()
+                    || (creating.is_some()
+                        && store::git::branches()
+                            .iter()
+                            .any(|name| name == d.branch.trim()))
+            })
+    };
+    let input = if creating.is_some() {
+        let initial = field.with_untracked(|d| d.branch.clone());
+        let end = initial.encode_utf16().count() as u32;
+        crate::controls::selected_input(initial, end).1
+    } else {
+        text_field()
+    };
+    let create = move || {
+        if blocked() {
+            return;
+        }
+        let op = Operation::CreateBranch {
+            name: field.get_untracked().branch.trim().to_owned(),
+        };
+        if let Some(creating) = creating {
+            creating.set(false);
+            begin(Provider::git(), op);
+        } else {
+            run(op);
+        }
+    };
     view()
         .flex_row()
         .items_center()
-        .gap_2()
+        .gap_1()
         .w_full()
         .child(
-            text_field()
+            input
+                .test_id("git.new-branch")
                 .flex_1()
                 .min_w(px(0.))
                 .h(px(32.))
                 .max_length(240)
                 .placeholder(tr_string("vcs.branch_name"))
                 .value(move || field.with(|d| d.branch.clone()))
-                .on_change(move |text: &str| field.update(|d| d.branch = text.into())),
+                .on_change(move |text: &str| field.update(|d| d.branch = text.into()))
+                .on_submit(move |_: &str| create()),
         )
-        .child(icon_button(
-            Lucide::Plus,
-            tr("vcs.create"),
-            || false,
-            move || {
-                let op = Operation::CreateBranch {
-                    name: field.get_untracked().branch,
-                };
-                if native {
-                    begin(Provider::git(), op)
-                } else {
-                    run(op)
-                }
-            },
-        ))
+        .child(
+            icon_button(Lucide::Plus, tr("vcs.create"), || false, create)
+                .test_id("git.create-branch")
+                .disabled(blocked),
+        )
+        .when_some(creating, |v, creating| {
+            v.child(icon_button(
+                Lucide::X,
+                tr("modals.cancel"),
+                || false,
+                move || creating.set(false),
+            ))
+        })
         .into_element()
 }
 
@@ -142,7 +182,7 @@ fn body(provider: &Provider, result: &Response, page: usize) -> AnyElement {
         Response::Branches { current, names } => {
             content = content.child(heading(SharedString::from(current.clone())));
             if provider.supports("createBranch") {
-                content = content.child(branch_form(false));
+                content = content.child(branch_form(None));
             }
             for name in names.iter().skip(start).take(PAGE) {
                 let mut line = view()
@@ -234,7 +274,33 @@ fn body(provider: &Provider, result: &Response, page: usize) -> AnyElement {
 }
 
 fn tool(icon: Lucide, key: &'static str, operation: Operation) -> AnyElement {
-    icon_button(icon, tr(key), || false, move || run(operation.clone())).into_element()
+    icon_button(
+        icon,
+        tr(key),
+        || false,
+        move || {
+            if writing() {
+                return;
+            }
+            let transfer = matches!(
+                operation,
+                Operation::Fetch | Operation::Pull | Operation::Push
+            );
+            if transfer
+                && crate::projects::local::<Window>().with_untracked(|w| {
+                    w.provider
+                        .as_ref()
+                        .is_none_or(|provider| provider.id.is_empty())
+                })
+            {
+                begin(Provider::git(), operation.clone());
+            } else {
+                run(operation.clone());
+            }
+        },
+    )
+    .disabled(writing)
+    .into_element()
 }
 
 pub(crate) fn change_color(kind: ChangeKind) -> AdaptiveColor {

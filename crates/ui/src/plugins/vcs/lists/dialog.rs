@@ -184,6 +184,24 @@ fn edit(shell: View, moving: bool, already_active: bool) -> View {
     }
     shell
         .child(name)
+        .child(when(
+            move || {
+                draft.with(|f| {
+                    let id = existing(&f.name);
+                    model().with(|m| match &m.page {
+                        Some(Page::New) => id.is_some(),
+                        Some(Page::Edit(current)) => id.is_some_and(|id| id != *current),
+                        _ => false,
+                    })
+                })
+            },
+            || {
+                text(tr("change_lists.duplicate"))
+                    .test_id("list-duplicate")
+                    .text_size(px(12.))
+                    .text_color(|| theme().destructive)
+            },
+        ))
         .child(
             view()
                 .w_full()
@@ -443,6 +461,29 @@ mod tests {
     }
 
     #[test]
+    fn narrow_list_commits_retain_history_options_and_shelve() -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(218.), px(725.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ListsHarness>())
+        })
+        .unwrap();
+        app.wait_for("id:list-commit")?;
+        for id in [
+            "id:list-commit",
+            "id:list-shelve",
+            "id:git.commit.history",
+            "id:git.commit.options",
+        ] {
+            let bounds = app.screen().layout(id)?.unwrap().bounds;
+            assert!(
+                bounds.origin.x >= px(0.) && bounds.right() <= px(218.),
+                "{id}: {bounds:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn switch_submission_and_open_move_or_new_without_writing_the_index() -> Result<(), String> {
         let mut app = Headless::start(nsh_engine::EngineConfig {
             viewport: nsh_engine::Size::new(px(850.), px(690.)),
@@ -456,7 +497,13 @@ mod tests {
         app.wait_for("Target Some(1)")?;
         app.press("id:list-new")?;
         app.wait_for("New Changelist")?;
+        app.type_text("id:list-name", "fix")?;
+        app.wait_for("id:list-duplicate")?;
+        assert!(!app.screen().enabled("id:list-submit")?);
+        app.clear("id:list-name")?;
         app.type_text("id:list-name", "Feature")?;
+        assert!(!app.screen().matches("id:list-duplicate")?);
+        assert!(app.screen().enabled("id:list-submit")?);
         app.type_text("id:list-comment", "Keep separate")?;
         app.press_key("escape")?;
         app.press("Move page")?;

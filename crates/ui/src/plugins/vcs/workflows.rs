@@ -23,6 +23,7 @@ pub(crate) enum Dialog {
     Operations,
     Update,
     Remotes,
+    PushTag,
     DefineRemote,
     NewWorktree,
     Worktrees,
@@ -46,6 +47,7 @@ impl Dialog {
             Self::Operations => "vcs.operations",
             Self::Update => "vcs.update",
             Self::Remotes => "vcs.manage_remotes",
+            Self::PushTag => "vcs.push_tag",
             Self::DefineRemote => "vcs.define_remote",
             Self::NewWorktree => "vcs.new_worktree",
             Self::Worktrees => "vcs.worktrees",
@@ -136,7 +138,14 @@ fn select_page(page: Dialog) {
 }
 
 pub(crate) fn show(page: Dialog) {
-    at(page, "HEAD".into());
+    at(
+        page,
+        if page == Dialog::Rebase {
+            String::new()
+        } else {
+            "HEAD".into()
+        },
+    );
 }
 
 pub(super) fn at(page: Dialog, reference: String) {
@@ -152,10 +161,9 @@ pub(super) fn at(page: Dialog, reference: String) {
     };
     if page == Dialog::NewWorktree {
         fields.location = root.parent().unwrap_or(&root).display().to_string();
-        fields.reference = store::git::branches()
-            .into_iter()
-            .find(|b| Some(b) != store::git_branch().as_ref())
-            .unwrap_or_else(|| "HEAD".into());
+        // Worktree creation needs an explicit source branch. Picking a
+        // different local branch by sort order can target an unrelated ref.
+        fields.reference.clear();
     }
     if page == Dialog::Export {
         fields.name = "changes.patch".into();
@@ -163,17 +171,26 @@ pub(super) fn at(page: Dialog, reference: String) {
     if page == Dialog::Update {
         fields.flag = store::preferences().pull == PullStrategy::Rebase;
     }
+    // Only selection-backed forms need a fresh status. Opening the local
+    // forms must not replace an in-progress review or remount their fields.
     let op = match page {
-        Dialog::Remotes => Operation::Query(Query::Remotes),
+        Dialog::Remotes | Dialog::PushTag => Operation::Query(Query::Remotes),
         Dialog::Worktrees => Operation::Query(Query::Worktrees),
         Dialog::Messages => Operation::Query(Query::Messages),
         Dialog::Interactive => Operation::Query(Query::Replay {
             base: fields.reference.clone(),
         }),
-        _ => Operation::Status,
+        Dialog::Stash | Dialog::Shelve | Dialog::Export => Operation::Status,
+        _ => {
+            crate::projects::local::<Fields>().set(fields);
+            return select_page(page);
+        }
     };
     if crate::projects::local::<Window>().with_untracked(|w| {
-        current(w) && w.provider.as_ref().is_some_and(|p| p.id.is_empty()) && !w.busy
+        current(w)
+            && w.provider.as_ref().is_some_and(|p| p.id.is_empty())
+            && !w.busy
+            && w.directory.is_none()
     }) {
         run(op);
     } else {
@@ -187,14 +204,17 @@ pub(crate) fn clipboard() {
     let Some(root) = store::git::selected() else {
         return;
     };
-    spawn(async move {
-        let text = clipboard_text().await;
-        if store::git::selected().as_ref() == Some(&root) {
-            begin(
-                Provider::git(),
-                Operation::Workflow(Workflow::Apply(PatchSource::Clipboard(text))),
-            );
-        }
+    // Closing the initiating menu or patch dialog disposes its owner.
+    crate::plugins::app_owner().run(|| {
+        spawn(async move {
+            let text = clipboard_text().await;
+            if store::git::selected().as_ref() == Some(&root) && !writing() {
+                begin(
+                    Provider::git(),
+                    Operation::Workflow(Workflow::Apply(PatchSource::Clipboard(text))),
+                );
+            }
+        });
     });
 }
 
@@ -260,18 +280,26 @@ pub(super) fn tabs(w: &Window) -> AnyElement {
         .flex_row()
         .items_center()
         .px_1()
-        .child(tab_item(tr("vcs.changes"), move || !showing, open))
-        .child(tab_item(
-            tr("vcs.shelf"),
-            move || showing && shelf,
-            || saved_list(true),
-        ))
-        .child(tab_item(
-            tr("vcs.stashes"),
-            move || showing && !shelf,
-            || saved_list(false),
-        ))
-        .child(view().flex_1())
+        .child(
+            scroll().horizontal().flex_1().min_w(px(0.)).h_full().child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .h_full()
+                    .flex_shrink_0()
+                    .child(tab_item(tr("vcs.changes"), move || !showing, open))
+                    .child(tab_item(
+                        tr("vcs.shelf"),
+                        move || showing && shelf,
+                        || saved_list(true),
+                    ))
+                    .child(tab_item(
+                        tr("vcs.stashes"),
+                        move || showing && !shelf,
+                        || saved_list(false),
+                    )),
+            ),
+        )
         .child(when(move || !showing, lists::toolbar))
         .child(icon_button(
             Lucide::Ellipsis,
@@ -382,28 +410,22 @@ pub(super) fn log_menu(root: &std::path::Path, id: &str) -> Vec<AnyElement> {
     .map(|key| {
         let root = root.to_owned();
         let id = id.to_owned();
-        crate::controls::context_menu_action(
-            None,
-            tr(key),
-            None,
-            || false,
-            move || {
-                if !store::git::select(root.clone()) {
-                    return;
-                }
-                match key {
-                    "vcs.cherry_pick" => begin(
-                        Provider::git(),
-                        Operation::Workflow(Workflow::CherryPick { id: id.clone() }),
-                    ),
-                    "vcs.rebase" => at(Dialog::Rebase, id.clone()),
-                    "vcs.interactive" => at(Dialog::Interactive, id.clone()),
-                    "vcs.reset_to" => at(Dialog::Reset, id.clone()),
-                    "vcs.new_tag" => at(Dialog::Tag, id.clone()),
-                    _ => at(Dialog::Checkout, id.clone()),
-                }
-            },
-        )
+        crate::controls::context_menu_action(None, tr(key), None, writing, move || {
+            if writing() || !store::git::select(root.clone()) {
+                return;
+            }
+            match key {
+                "vcs.cherry_pick" => begin(
+                    Provider::git(),
+                    Operation::Workflow(Workflow::CherryPick { id: id.clone() }),
+                ),
+                "vcs.rebase" => at(Dialog::Rebase, id.clone()),
+                "vcs.interactive" => at(Dialog::Interactive, id.clone()),
+                "vcs.reset_to" => at(Dialog::Reset, id.clone()),
+                "vcs.new_tag" => at(Dialog::Tag, id.clone()),
+                _ => at(Dialog::Checkout, id.clone()),
+            }
+        })
         .into_element()
     })
     .collect()
@@ -440,6 +462,8 @@ mod tests {
                 view()
                     .size_full()
                     .flex_col()
+                    .child(secondary_button("Actions", || show(Dialog::Operations)))
+                    .child(secondary_button("Worktree", || show(Dialog::NewWorktree)))
                     .child(secondary_button("Options", || select_page(Dialog::Checks)))
                     .child(secondary_button("Remote", || select_page(Dialog::Remotes)))
                     .child(secondary_button("Shelve", || select_page(Dialog::Shelve)))
@@ -471,6 +495,69 @@ mod tests {
     }
 
     #[test]
+    fn worktree_requires_a_source_and_checks_the_optional_branch() -> Result<(), String> {
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<WorkflowHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(960.), px(740.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("Worktree")?;
+        app.press("Worktree")?;
+        let source = "id:git.form.vcs.revision";
+        let branch = "id:git.form.vcs.branch_name";
+        let submit = "id:git.form.submit";
+        app.wait_for(source)?;
+        assert_eq!(app.screen().input_text(source)?, Some(""));
+        assert!(!app.screen().matches(branch)?);
+        app.type_text("id:git.form.vcs.tree_name", "example")?;
+        assert!(!app.screen().enabled(submit)?);
+        app.type_text(source, "feature")?;
+        assert!(app.screen().enabled(submit)?);
+        app.press("New branch")?;
+        app.wait_for(branch)?;
+        assert!(!app.screen().enabled(submit)?);
+        app.type_text(branch, "another")?;
+        assert!(app.screen().enabled(submit)?);
+        app.press("New branch")?;
+        assert!(!app.screen().matches(branch)?);
+        assert!(app.screen().enabled(submit)?);
+        Ok(())
+    }
+
+    #[test]
+    fn operations_keyboard_selects_an_action_and_focus_moves_to_the_form() -> Result<(), String> {
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<WorkflowHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = nsh_engine::Size::new(px(950.), px(610.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("Actions")?;
+        app.press("Actions")?;
+        let first = "id:git.operation.vcs.commit_tab";
+        app.wait_for(first)?;
+        assert!(app.screen().selected(first)?);
+        app.press_key("down")?;
+        assert!(app.screen().selected("id:git.operation.vcs.branches")?);
+        app.press_key("up")?;
+        assert!(app.screen().selected(first)?);
+        app.press_key("end")?;
+        app.press_key("up")?;
+        assert!(app.screen().selected("id:git.operation.vcs.apply_patch")?);
+        app.press_key("return")?;
+        let input = "id:git.form.vcs.patch_file";
+        app.wait_for(input)?;
+        assert!(!app.screen().enabled("id:git.form.submit")?);
+        app.press_key("return")?;
+        app.press_key("x")?;
+        assert_eq!(app.screen().input_text(input)?, Some("x"));
+        assert!(app.screen().enabled("id:git.form.submit")?);
+        app.press_key("escape")?;
+        assert!(!app.screen().matches(first)?);
+        assert!(!app.screen().matches(input)?);
+        Ok(())
+    }
+
+    #[test]
     fn workflow_dialogs_close_before_commit_and_analysis_requires_confirmation()
     -> Result<(), String> {
         let mut app = Headless::start(nsh_engine::EngineConfig {
@@ -490,6 +577,10 @@ mod tests {
         app.wait_for("Manage Remotes…")?;
         app.press("Add")?;
         app.wait_for("Define Remote")?;
+        app.wait_for("id:git.form.vcs.remote_url")?;
+        assert!(!app.screen().enabled("id:git.form.submit")?);
+        app.press_key("escape")?;
+        app.wait_for("Manage Remotes…")?;
         app.press("Cancel")?;
         app.press("Shelve")?;
         app.wait_for("Shelve Changes…")?;

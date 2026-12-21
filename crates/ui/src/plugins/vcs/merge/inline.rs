@@ -97,7 +97,7 @@ pub(super) fn decorate(
                 scan.at(span.start + range.start),
                 scan.at(span.start + range.end),
             );
-            d.class = Some("bg-red-500/35".into());
+            d.class = Some("bg-diff-removed/35".into());
             out.push(d);
         }
     }
@@ -156,27 +156,35 @@ pub(super) fn strip(
                 if session.with(|s| s.resolved.get(i) != Some(&false) || s.ignored[i][id / 2]) {
                     continue;
                 }
+                let label = if id == 0 {
+                    "merge_view.ignore_left"
+                } else {
+                    "merge_view.ignore_right"
+                };
                 let ignore = crate::controls::button()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(|| theme().sidebar_accent))
+                    .tooltip(crate::controls::hint_tooltip(tr(label)))
                     .w(px(19.))
                     .h(px(20.))
                     .test_id(&format!("merge-ignore-{id}-{i}"))
-                    .accessibility_label(tr(if id == 0 {
-                        "merge_view.ignore_left"
-                    } else {
-                        "merge_view.ignore_right"
-                    }))
+                    .accessibility_label(tr(label))
                     .on_press(move || session.update(|s| s.ignore(i, id / 2)))
                     .child(text("×").text_color(|| theme().muted_foreground));
                 let source = doc.clone();
+                let label = if id == 0 {
+                    "vcs.take_left"
+                } else {
+                    "vcs.take_right"
+                };
                 let accept = crate::controls::button()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(|| theme().sidebar_accent))
+                    .tooltip(crate::controls::hint_tooltip(tr(label)))
                     .w(px(19.))
                     .h(px(20.))
                     .test_id(&format!("merge-accept-{id}-{i}"))
-                    .accessibility_label(tr(if id == 0 {
-                        "vcs.take_left"
-                    } else {
-                        "vcs.take_right"
-                    }))
+                    .accessibility_label(tr(label))
                     .on_press(move || {
                         session.update(|s| {
                             s.at = i;

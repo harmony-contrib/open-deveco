@@ -26,6 +26,30 @@ impl PluginService for FakeHost {
         Arc::new(self.0.lock().unwrap().clone())
     }
 
+    fn uninstall(&self, id: &str) -> Result<(), String> {
+        let mut catalog = self.0.lock().unwrap();
+        assert_eq!(id, "example.tools");
+        assert_eq!(catalog.plugins.len(), 1);
+        catalog.plugins.clear();
+        catalog.generation += 1;
+        Ok(())
+    }
+
+    fn marketplace_image(
+        &self,
+        entry: &MarketplaceEntry,
+        index: usize,
+        _: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        assert_eq!(entry.release.id, "demo.aqua");
+        if index != 0 {
+            return Err("Image unavailable".into());
+        }
+        STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+            .map_err(|e|e.to_string())
+    }
+
     fn set_enabled(&self, _: &str, enabled: bool) -> Result<(), String> {
         let mut catalog = self.0.lock().unwrap();
         catalog.generation += 1;
@@ -95,6 +119,7 @@ impl PluginService for FakeHost {
                 version: "1.0.0".into(),
                 license: "MIT".into(),
                 permissions: vec!["storage.private".into()],
+                screenshots: vec![MarketplaceImage::default(); 2],
                 ..Default::default()
             },
             compatible: true,
@@ -345,6 +370,32 @@ fn enabling_theme_and_revoking_permissions_activates_then_restores_tokens() -> R
     ui.wait_for("theme 3 false")
 }
 
+#[test]
+fn uninstall_prompt_cancels_on_escape_and_only_removes_the_confirmed_plugin() -> Result<(), String>
+{
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(980.), px(820.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<PluginManager>())
+    })
+    .unwrap();
+    ui.wait_for("id:plugin-uninstall")?;
+    for escape in [true, false] {
+        ui.press("id:plugin-uninstall")?;
+        ui.wait_for("Tools Demo · 1.2.0")?;
+        if escape {
+            ui.press_key("escape")?;
+        } else {
+            ui.press("id:plugin-uninstall-cancel")?;
+        }
+        ui.wait_for_gone("id:plugin-uninstall-dialog", Duration::from_secs(1))?;
+        ui.wait_for("theme 0 false")?;
+    }
+    ui.press("id:plugin-uninstall")?;
+    ui.press("id:plugin-uninstall-confirm")?;
+    ui.wait_for("theme 1 false")?;
+    ui.wait_for("No plugins installed")
+}
+
 #[component]
 fn WorkspaceManager() -> impl IntoElement {
     setup(false, true);
@@ -506,6 +557,12 @@ fn TypedSettings() -> impl IntoElement {
         .w_full()
         .h_full()
         .flex_col()
+        .child(
+            button()
+                .test_id("toggle-busy")
+                .on_press(|| ui_state().update(|s| s.busy = !s.busy))
+                .child(text("busy")),
+        )
         .child(text(|| {
             let snapshot = catalog();
             let values = &snapshot.plugins[0].values;
@@ -544,6 +601,12 @@ fn settings_validate_save_reload_and_reset_while_disabled() -> Result<(), String
     ui.press("Plugin settings")?;
     ui.wait_for("Count")?;
     let count = "id:plugin-field-example.tools-count";
+    ui.press("id:toggle-busy")?;
+    for field in [count, "id:plugin-field-example.tools-prefix"] {
+        assert!(ui.screen().accessibility(Some(field))?.unwrap().disabled);
+    }
+    ui.press("id:toggle-busy")?;
+    assert!(!ui.screen().accessibility(Some(count))?.unwrap().disabled);
     ui.clear(count)?;
     ui.type_text(count, "6")?;
     ui.wait_for("Maximum value 5")?;
@@ -566,7 +629,16 @@ fn settings_validate_save_reload_and_reset_while_disabled() -> Result<(), String
 #[component]
 fn FormPanel() -> impl IntoElement {
     setup_with(true, true, |catalog| {
+        catalog.commands.push(Command {
+            plugin_id: "example.tools".into(),
+            id: "example.tools.selection".into(),
+            title: "Requires selection".into(),
+            enable_when: "editor.hasSelection".to_string().try_into().unwrap(),
+            keybinding: "invalid+shortcut".into(),
+            ..Default::default()
+        });
         for (provider, id, title) in [
+            ("example.tools", "example.tools.inspect", "Inspect current"),
             ("example.tools", "example.tools.submit", "Submit preview"),
             ("foreign", "foreign.action", "Foreign command"),
         ] {
@@ -600,7 +672,7 @@ fn FormPanel() -> impl IntoElement {
             (
                 "example.tools.picker",
                 "ui.quickPick",
-                json!({"title":"Pick a tool","actions":["example.tools.upper","foreign.action"]}),
+                json!({"title":"Pick a tool","actions":["example.tools.upper","example.tools.selection","example.tools.inspect","foreign.action"]}),
             ),
         ] {
             catalog
@@ -656,6 +728,38 @@ fn workbench_filters_foreign_actions_and_updates_a_form_in_place() -> Result<(),
 }
 
 #[test]
+fn quick_pick_skips_disabled_rows_and_uses_the_highlighted_command() -> Result<(), String> {
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<FormPanel>());
+    config.environment.os = Os::MacOs;
+    let mut ui = Headless::start(config).unwrap();
+    ui.wait_for("Tools")?;
+    ui.press("Tools")?;
+    ui.press("Pick a tool · example.tools")?;
+    ui.wait_for("id:plugin-picker-query")?;
+    assert!(ui.screen().selected("id:plugin-picker-row-0")?);
+    assert!(!ui.screen().matches("mod+shift+u")?);
+    assert!(!ui.screen().matches("invalid+shortcut")?);
+    assert!(
+        ui.screen()
+            .texts()
+            .iter()
+            .any(|s| s.contains('⇧') && s.contains('U'))
+    );
+    ui.press_key("up")?;
+    assert!(ui.screen().selected("id:plugin-picker-row-2")?);
+    ui.press_key("down")?;
+    assert!(ui.screen().selected("id:plugin-picker-row-0")?);
+    ui.press_key("down")?;
+    assert!(ui.screen().selected("id:plugin-picker-row-2")?);
+    ui.type_text("id:plugin-picker-query", "inspect")?;
+    assert!(ui.screen().selected("id:plugin-picker-row-0")?);
+    ui.clear("id:plugin-picker-query")?;
+    ui.press_key("down")?;
+    ui.press_key("return")?;
+    ui.wait_for("Inspection")
+}
+
+#[test]
 fn signed_releases_share_search_and_install_into_the_active_catalog() -> Result<(), String> {
     let mut ui = Headless::start(EngineConfig {
         viewport: Size::new(px(1040.0), px(1080.0)),
@@ -691,6 +795,13 @@ fn marketplace_search_keeps_repository_conflicts_and_permissions_visible() -> Re
     ui.wait_for("Other repositories use this ID. Verify the repository before installing.")?;
     ui.wait_for("Version history")?;
     ui.wait_for("Save private plugin data on this device")?;
+    ui.press("id:market-screenshot-0")?;
+    ui.wait_for("id:market-screenshot-preview")?;
+    assert!(ui.screen().selected("id:market-screenshot-0")?);
+    ui.press("id:market-screenshot-1")?;
+    ui.wait_for("Image unavailable")?;
+    assert!(ui.screen().selected("id:market-screenshot-0")?);
+    assert!(!ui.screen().selected("id:market-screenshot-1")?);
     ui.press("Installed")?;
     ui.wait_for("Tools Demo")
 }

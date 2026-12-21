@@ -1450,6 +1450,7 @@ status:
   debug_failed: "调试失败"
 
 marketplace:
+  loading_screenshot: "正在加载截图…"
   title: "插件市场"
   installed: "已安装"
   options: "插件市场选项"
@@ -1568,6 +1569,8 @@ agc:
   reset: "应用后使用环境变量中的适配器，未设置时断开连接。"
 
 plugins:
+  confirm_uninstall: "确定要卸载此插件吗？"
+  diagnosis_loading: "正在加载插件诊断信息…"
   syntax_read: "读取当前文档的 Tree-sitter 语法树"
   project_read: "读取项目与模块信息"
   workspace_read: "读取工作区文件"
@@ -1710,6 +1713,25 @@ coverage:
   next: "下一页"
 
 vcs:
+  worktree_branch: "新建分支"
+  worktree_branch_error: "请为此修订新建分支，或选择本地分支。"
+  jump_prompt: "输入哈希、分支名或标签名"
+  add_to_vcs: "添加到版本控制"
+  copy_branch: "复制分支名称"
+  empty: "暂无内容"
+  replay_drop: "丢弃"
+  replay_edit: "编辑"
+  replay_first: "变基时，第一个保留的提交需选择“选取”或“编辑”。"
+  replay_fixup: "合并到上一提交"
+  replay_pick: "选取"
+  required_fields: "请填写必填项。"
+  resolve_first: "请先解决冲突。"
+  rollback_file: "回滚…"
+  select_changes: "请至少选择一项可用更改。"
+  select_commits: "选择提交以查看更改"
+  show_diff: "显示差异"
+  unpin_base: "取消固定比较基准"
+  worktree_name_error: "工作树名称只能包含一级目录名。"
   jump_source: "跳转到源码"
   branch_actions: "分支操作"
   rollback_lines: "回滚这些行"
@@ -3538,6 +3560,7 @@ sync_repos:
   recover: "请关闭同步，按上方列出的原分支和提交逐个核对仓库。解决冲突后再试。要撤销已推送的提交，请使用还原提交。"
 
 change_lists:
+  duplicate: "已存在同名更改列表。"
   title: "变更列表"
   new: "新建变更列表"
   activate: "设为活动变更列表"
@@ -3558,6 +3581,7 @@ change_lists:
   split: "部分变更"
 
 merge_view:
+  reset_prompt: "要重置合并结果并丢弃已做的编辑吗？"
   chess: "显示棋盘格"
   grid: "显示网格"
   your_version: "你的版本"

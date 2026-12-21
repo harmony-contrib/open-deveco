@@ -1450,6 +1450,7 @@ status:
   debug_failed: "偵錯失敗"
 
 marketplace:
+  loading_screenshot: "正在載入螢幕截圖…"
   title: "外掛程式市場"
   installed: "已安裝"
   options: "外掛程式市場選項"
@@ -1568,6 +1569,8 @@ agc:
   reset: "套用後使用環境變數中的轉接器，未設定時中斷連線。"
 
 plugins:
+  confirm_uninstall: "確定要解除安裝這個外掛程式嗎？"
+  diagnosis_loading: "正在載入外掛程式診斷資訊…"
   syntax_read: "讀取目前文件的 Tree-sitter 語法樹"
   project_read: "讀取專案與模組資訊"
   workspace_read: "讀取工作區檔案"
@@ -1710,6 +1713,25 @@ coverage:
   next: "下一頁"
 
 vcs:
+  worktree_branch: "新增分支"
+  worktree_branch_error: "請為此修訂新增分支，或選擇本機分支。"
+  jump_prompt: "輸入雜湊值、分支名稱或標籤名稱"
+  add_to_vcs: "新增至版本控制"
+  copy_branch: "複製分支名稱"
+  empty: "暫無內容"
+  replay_drop: "捨棄"
+  replay_edit: "編輯"
+  replay_first: "重定基底時，第一筆保留的提交需選擇「選取」或「編輯」。"
+  replay_fixup: "合併至上一筆提交"
+  replay_pick: "選取"
+  required_fields: "請填寫必填欄位。"
+  resolve_first: "請先解決衝突。"
+  rollback_file: "回復…"
+  select_changes: "請至少選取一項可用的變更。"
+  select_commits: "選取提交以檢視變更"
+  show_diff: "顯示差異"
+  unpin_base: "取消釘選比較基準"
+  worktree_name_error: "工作樹名稱只能包含一層目錄名稱。"
   jump_source: "跳至原始碼"
   branch_actions: "分支操作"
   rollback_lines: "回復這些行"
@@ -3538,6 +3560,7 @@ sync_repos:
   recover: "請關閉同步，依上方列出的原分支和提交逐一核對儲存庫。解決衝突後再試。如需撤銷已推送的提交，請使用還原提交。"
 
 change_lists:
+  duplicate: "已有相同名稱的變更清單。"
   title: "變更清單"
   new: "新增變更清單"
   activate: "設為作用中變更清單"
@@ -3558,6 +3581,7 @@ change_lists:
   split: "部分變更"
 
 merge_view:
+  reset_prompt: "要重設合併結果並捨棄已做的編輯嗎？"
   chess: "顯示棋盤格"
   grid: "顯示網格"
   your_version: "你的版本"

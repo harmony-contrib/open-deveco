@@ -215,7 +215,6 @@ fn submit_in_project(request: ListRequest) {
             if !roots.with_untracked(|r| r.selected == root && r.repos.contains(&root))
                 || !window.with_untracked(|latest| {
                     latest.root.as_ref() == Some(&root)
-                        && latest.generation == w.generation
                         && latest.provider.as_ref().is_some_and(|p| p.id.is_empty())
                 })
             {
@@ -305,8 +304,12 @@ pub(super) fn menu(row: View, id: u64) -> AnyElement {
         context_menu_action(
             Some(Lucide::Plus),
             tr("change_lists.new"),
-            Some("⌘N"),
-            || false,
+            Some(if nsh_core::element::apple_keys() {
+                "⌘N"
+            } else {
+                "Ctrl+N"
+            }),
+            writing,
             new_list,
         )
         .into_element(),
@@ -314,31 +317,23 @@ pub(super) fn menu(row: View, id: u64) -> AnyElement {
             None,
             tr("change_lists.activate"),
             None,
-            move || model().with(|m| m.data.active == id),
+            move || writing() || model().with(|m| m.data.active == id),
             move || submit(ListRequest::Activate(id)),
         )
         .into_element(),
-        context_menu_action(
-            None,
-            tr("change_lists.edit"),
-            None,
-            || false,
-            move || dialog::open(Page::Edit(id)),
-        )
+        context_menu_action(None, tr("change_lists.edit"), None, writing, move || {
+            dialog::open(Page::Edit(id))
+        })
         .into_element(),
-        context_menu_action(
-            None,
-            tr("change_lists.shelve"),
-            None,
-            || false,
-            move || review(id, true),
-        )
+        context_menu_action(None, tr("change_lists.shelve"), None, writing, move || {
+            review(id, true)
+        })
         .into_element(),
         context_menu_action(
             Some(Lucide::Trash),
             tr("change_lists.delete"),
             None,
-            || model().with(|m| m.data.lists.len() <= 1),
+            || writing() || model().with(|m| m.data.lists.len() <= 1),
             move || show(Page::Delete(id)),
         )
         .into_element(),
@@ -381,8 +376,12 @@ pub(super) fn file_actions(items: &mut Vec<AnyElement>, change: &VcsChange) {
         context_menu_action(
             None,
             tr("change_lists.move"),
-            Some("⇧⌘M"),
-            || false,
+            Some(if nsh_core::element::apple_keys() {
+                "⇧⌘M"
+            } else {
+                "Ctrl+Shift+M"
+            }),
+            writing,
             move || move_to(path.clone()),
         )
         .into_element(),
@@ -390,13 +389,9 @@ pub(super) fn file_actions(items: &mut Vec<AnyElement>, change: &VcsChange) {
     if change.status == ChangeKind::Modified {
         let path = change.path.clone();
         items.push(
-            context_menu_action(
-                None,
-                tr("change_lists.blocks"),
-                None,
-                || false,
-                move || submit(ListRequest::Blocks(path.clone())),
-            )
+            context_menu_action(None, tr("change_lists.blocks"), None, writing, move || {
+                submit(ListRequest::Blocks(path.clone()))
+            })
             .into_element(),
         );
     }
@@ -421,13 +416,14 @@ pub(super) fn disabled() -> bool {
                     .values()
                     .any(|a| a.list == id || a.blocks.values().any(|v| *v == id))
             })
-    }) || index_busy()
+    }) || writing()
 }
 
 pub(super) fn buttons(disabled: impl Fn() -> bool + Copy + 'static) -> AnyElement {
     view()
         .w_full()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap_1()
         .child(
@@ -448,5 +444,7 @@ pub(super) fn buttons(disabled: impl Fn() -> bool + Copy + 'static) -> AnyElemen
             .disabled(self::disabled)
             .test_id("list-shelve"),
         )
+        .child(view().flex_1())
+        .child(tree::commit_options())
         .into_element()
 }

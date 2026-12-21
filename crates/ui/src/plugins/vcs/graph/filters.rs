@@ -67,6 +67,12 @@ fn dropdown(key: &'static str, value: Option<String>, items: Vec<AnyElement>) ->
         })
         .trigger(
             view()
+                .test_id(&format!("git.dropdown.{key}"))
+                .focusable(true)
+                .accessible(true)
+                .label(SharedString::from(label.clone()))
+                .role(AccessibilityRole::Button)
+                .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
                 .flex_row()
                 .items_center()
                 .h(px(25.))
@@ -204,6 +210,8 @@ pub(super) fn controls() -> AnyElement {
             let label = SharedString::from(root.display().to_string());
             paths.push(
                 nsh_base::menu_item()
+                    .disabled(checked && count == 1)
+                    .style_when(checked && count == 1, |s| s.opacity(0.5))
                     .px_2()
                     .py_1()
                     .rounded(px(4.))

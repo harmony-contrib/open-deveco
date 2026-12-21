@@ -1,6 +1,5 @@
 use nsh_base::theme;
 use nsh_core::{LineHeight, desktop::WindowKind, prelude::*};
-use open_deveco_core::plugin::Action;
 use serde_json::Value;
 
 use crate::{
@@ -35,83 +34,175 @@ pub(super) fn note(label: impl IntoReactive<SharedString>) -> impl IntoElement {
         .text_color(|| theme().muted_foreground)
 }
 
-fn matches(query: &str) -> Vec<Action> {
-    let query = query.trim().to_lowercase();
-    let locale = store::ui_language().tag();
-    palette_actions()
-        .into_iter()
-        .filter(|a| {
-            ui_state().with(|s| match &s.page {
-                Some(Page::Picker {
-                    provider, commands, ..
-                }) => a.command.plugin_id == *provider && commands.contains(&a.command.id),
-                _ => true,
-            })
-        })
-        .filter(|a| {
-            a.command
-                .localized_title(locale)
-                .to_lowercase()
-                .contains(&query)
-                || a.command.id.to_lowercase().contains(&query)
-        })
-        .collect()
+#[derive(Clone, PartialEq)]
+struct Choice {
+    id: String,
+    label: String,
+    enabled: bool,
 }
 
-fn palette(picker: Option<(&str, &str)>) -> impl IntoElement {
-    let query = signal(String::new());
-    let mut body = view().w_full().min_w(px(0.0)).p_2().flex_col().gap_1();
-    if let Some((provider, title)) = picker {
-        body = body
-            .child(note(SharedString::from(provider.to_owned())))
-            .child(heading(SharedString::from(title.to_owned())));
-    }
-    body.child(
-        text_field()
-            .w_full()
-            .auto_focus(true)
-            .placeholder(tr_string("plugins.query"))
-            .value(move || query.get())
-            .on_change(move |next: &str| query.set(next.to_owned()))
-            .on_submit(move |value: &str| {
-                if let Some(first) = matches(value).iter().find(|a| a.enabled) {
-                    run_from_palette(&first.command.id);
-                }
-            }),
-    )
-    .child(dynamic(move || {
-        let actions = matches(&query.get());
-        if actions.is_empty() {
-            return vec![note(tr("plugins.no_matches")).into_element()];
-        }
-        let locale = store::ui_language().tag();
-        actions
+fn choices(query: &str) -> Vec<Choice> {
+    let query = query.trim().to_lowercase();
+    let locale = store::ui_language().tag();
+    ui_state().with(|s| {
+        let Some(Page::Picker {
+            provider, commands, ..
+        }) = &s.page
+        else {
+            return vec![];
+        };
+        palette_actions()
             .into_iter()
-            .map(|action| {
-                let label = action.command.localized_title(locale).to_owned();
-                let shortcut = action.command.keybinding;
-                let id = action.command.id;
-                button()
-                    .w_full()
-                    .px_2()
-                    .py_1()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .rounded(px(4.))
-                    .disabled(!action.enabled)
-                    .opacity(if action.enabled { 1.0 } else { 0.5 })
-                    .hover(|s| s.bg(|| theme().accent))
-                    .on_press(move || run_from_palette(&id))
-                    .child(lucide_icon(Lucide::Play, 14.0, || color(theme().ring)))
-                    .child(heading(SharedString::from(label)))
-                    .child(note(SharedString::from(action.command.plugin_id)))
-                    .child(view().flex_1())
-                    .child(note(SharedString::from(shortcut)))
-                    .into_element()
+            .filter(|a| a.command.plugin_id == *provider && commands.contains(&a.command.id))
+            .filter_map(|a| {
+                let label = a.command.localized_title(locale).to_owned();
+                (label.to_lowercase().contains(&query)
+                    || a.command.id.to_lowercase().contains(&query))
+                .then_some(Choice {
+                    label,
+                    id: a.command.id,
+                    enabled: a.enabled,
+                })
             })
-            .collect::<Vec<_>>()
-    }))
+            .collect()
+    })
+}
+
+fn picker(provider: &str, title: &str) -> impl IntoElement {
+    use super::search::{ROW_HEIGHT, visible_offset};
+    use crate::controls::item_background;
+    use nsh_core::keymap::{OverFocused, When};
+
+    let query = signal(String::new());
+    let rows = computed(move || choices(&query.get()));
+    let shortcuts = computed(super::commands::shortcut_labels);
+    let selected = signal(None::<usize>);
+    let list = element_ref();
+    let offset = signal(0.);
+    let height = signal(0.);
+    let reveal = move |index| {
+        let top = visible_offset(index, offset.get_untracked(), height.get_untracked());
+        if top != offset.get_untracked() {
+            offset.set(top);
+            list.scroll_to(nsh_core::geometry::point(px(0.), px(top)), false);
+        }
+    };
+    effect(move || {
+        let first = rows.with(|items| items.iter().position(|row| row.enabled));
+        selected.set(first);
+        reveal(first.unwrap_or_default());
+    });
+    for (key, back) in [("up", true), ("down", false)] {
+        nsh_core::element::on_key_with(
+            key,
+            nsh_core::element::KeyOptions {
+                when: When::Always,
+                over_focused: OverFocused::Always,
+                repeat: true,
+                ..Default::default()
+            },
+            move |_| {
+                let Some(index) = selected.get_untracked() else {
+                    return;
+                };
+                let next = rows.with(|items| {
+                    let n = items.len();
+                    (1..=n)
+                        .map(|step| (index + if back { n - step } else { step }) % n)
+                        .find(|&i| items[i].enabled)
+                });
+                if let Some(i) = next {
+                    selected.set(Some(i));
+                    reveal(i);
+                }
+            },
+        );
+    }
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_1()
+        .min_h(px(0.))
+        .p_2()
+        .flex_col()
+        .gap_1()
+        .child(note(SharedString::from(provider.to_owned())))
+        .child(heading(SharedString::from(title.to_owned())))
+        .child(
+            text_field()
+                .test_id("plugin-picker-query")
+                .w_full()
+                .auto_focus(true)
+                .label(tr("plugins.query"))
+                .placeholder(tr_string("plugins.query"))
+                .value(move || query.get())
+                .on_change(move |next: &str| query.set(next.to_owned()))
+                .on_submit(move |_: &str| {
+                    if let Some(row) = rows.with(|items| items.get(selected.get()?).cloned())
+                        && row.enabled
+                    {
+                        run_from_palette(&row.id);
+                    }
+                }),
+        )
+        .child(
+            scroll()
+                .element_ref(&list)
+                .w_full()
+                .flex_1()
+                .min_h(px(0.))
+                .on_layout(move |b: &Bounds<Points>| height.set(b.size.height.0))
+                .on_scroll(move |e: &nsh_core::element::ScrollEvent| offset.set(e.offset.y.0))
+                .child(dynamic(move || {
+                    let entries = rows.get();
+                    if entries.is_empty() {
+                        return vec![note(tr("plugins.no_matches")).into_element()];
+                    }
+                    entries
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, row)| {
+                            let active = move || selected.get() == Some(index);
+                            let tint = move || {
+                                if active() {
+                                    theme().sidebar_primary_foreground
+                                } else {
+                                    theme().foreground
+                                }
+                            };
+                            let shortcut =
+                                shortcuts.with(|s| s.get(&row.id).cloned().unwrap_or_default());
+                            button()
+                                .test_id(&format!("plugin-picker-row-{index}"))
+                                .w_full()
+                                .h(px(ROW_HEIGHT))
+                                .flex_shrink_0()
+                                .px_2()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .rounded(px(4.))
+                                .selected(active)
+                                .disabled(!row.enabled)
+                                .opacity(if row.enabled { 1. } else { 0.5 })
+                                .bg(move || item_background(active(), false))
+                                .hover(move |s| s.bg(move || item_background(active(), true)))
+                                .on_press(move || run_from_palette(&row.id))
+                                .child(lucide_icon(Lucide::Play, 14., move || color(tint())))
+                                .child(
+                                    text(row.label)
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .text_color(tint),
+                                )
+                                .child(text(shortcut).text_size(px(12.)).text_color(tint))
+                                .into_element()
+                        })
+                        .collect::<Vec<_>>()
+                })),
+        )
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -339,27 +430,21 @@ fn content() -> impl IntoElement {
         .overflow_hidden()
         .bg(|| theme().background)
         .text_color(|| theme().foreground)
-        .child(window_title_bar(
-            if matches!(page.get(), Some(Page::Palette | Page::Everywhere)) {
+        .child(dynamic(move || {
+            let icon = if matches!(page.get(), Some(Page::Palette | Page::Everywhere)) {
                 Lucide::Search
             } else {
                 Lucide::Puzzle
-            },
-            || SharedString::from(nsh_core::t!(title_key())),
-            None,
-        ))
+            };
+            window_title_bar(icon, || SharedString::from(nsh_core::t!(title_key())), None)
+        }))
         .child(dynamic(move || {
             page.with(|page| match page {
                 Some(Page::Palette) => super::search::palette(false).into_element(),
                 Some(Page::Everywhere) => super::search::palette(true).into_element(),
                 Some(Page::Picker {
                     provider, title, ..
-                }) => scroll()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .w_full()
-                    .child(palette(Some((provider, title))))
-                    .into_element(),
+                }) => picker(provider, title).into_element(),
                 Some(Page::Panel {
                     provider,
                     id,

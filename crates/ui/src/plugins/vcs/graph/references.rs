@@ -43,14 +43,18 @@ fn rows(mut refs: Vec<GitRef>, collapsed: &Folders) -> Vec<Row> {
 }
 
 fn folder(id: GitRef, depth: usize, closed: bool) -> AnyElement {
-    let label = if depth == 0 {
-        nsh_core::t!(match id.kind {
-            RefKind::Local => "vcs.local",
-            RefKind::Remote => "vcs.remotes",
-            RefKind::Tag => "vcs.tags",
-        })
-    } else {
-        id.name.rsplit('/').next().unwrap_or_default().into()
+    let kind = id.kind;
+    let name = id.name.rsplit('/').next().unwrap_or_default().to_owned();
+    let label = move || -> SharedString {
+        if depth == 0 {
+            tr(match kind {
+                RefKind::Local => "vcs.local",
+                RefKind::Remote => "vcs.remotes",
+                RefKind::Tag => "vcs.tags",
+            })()
+        } else {
+            name.clone().into()
+        }
     };
     button()
         .w_full()
@@ -87,7 +91,7 @@ fn folder(id: GitRef, depth: usize, closed: bool) -> AnyElement {
             || color(theme().ring),
         ))
         .child(
-            text(SharedString::from(label))
+            text(label)
                 .truncate()
                 .text_size(px(12.))
                 .text_color(|| theme().foreground),
@@ -102,9 +106,11 @@ fn actions(reference: &GitRef) -> Vec<AnyElement> {
         icon_menu_action(Some(icon), tr(key), None, move || {
             begin(Provider::git(), op.clone())
         })
+        .disabled(writing)
         .into_element()
     };
     let name = reference.name.clone();
+    let tag = name.clone();
     match reference.kind {
         RefKind::Local => vec![
             item(
@@ -137,14 +143,16 @@ fn actions(reference: &GitRef) -> Vec<AnyElement> {
                     id: format!("refs/tags/{name}"),
                 }),
             ),
-            item(
-                Lucide::ArrowUpFromLine,
-                "vcs.push_tag",
-                Operation::Workflow(vcs::Workflow::PushTag {
-                    name: name.clone(),
-                    remote: "origin".into(),
-                }),
-            ),
+            icon_menu_action(
+                Some(Lucide::ArrowUpFromLine),
+                tr("vcs.push_tag"),
+                None,
+                move || {
+                    workflows::at(workflows::Dialog::PushTag, tag.clone());
+                },
+            )
+            .disabled(writing)
+            .into_element(),
             menu_divider().into_element(),
             item(
                 Lucide::Trash,
@@ -166,11 +174,22 @@ fn leaf(
     let checked = reference
         .as_ref()
         .is_some_and(|r| r.kind == RefKind::Local && r.name == current);
-    let full = reference
+    let kind = reference.as_ref().map(|r| r.kind);
+    let name = reference.as_ref().map(|r| r.name.clone());
+    let full = move || {
+        name.clone()
+            .map(SharedString::from)
+            .unwrap_or_else(|| tr("vcs.all_branches")())
+    };
+    let label = reference
         .as_ref()
-        .map(|r| r.name.clone())
-        .unwrap_or_else(|| nsh_core::t!("vcs.all_branches"));
-    let label = full.rsplit('/').next().unwrap_or_default().to_owned();
+        .map(|r| r.name.rsplit('/').next().unwrap_or_default().to_owned());
+    let label = move || {
+        label
+            .clone()
+            .map(SharedString::from)
+            .unwrap_or_else(|| tr("vcs.all_branches")())
+    };
     let row = view()
         .group()
         .w_full()
@@ -190,22 +209,23 @@ fn leaf(
                 .gap_1()
                 .flex_row()
                 .items_center()
-                .tooltip(crate::controls::hint_tooltip(SharedString::from(full)))
+                .tooltip(crate::controls::hint_tooltip(full))
                 .on_press(move || {
                     crate::projects::local::<Log>().update(|s| s.filter_by(other.clone()));
                     load(false);
                 })
                 .child(lucide_icon(
-                    if checked {
-                        Lucide::Check
-                    } else {
-                        Lucide::GitBranch
+                    match kind {
+                        Some(RefKind::Tag) => Lucide::Tag,
+                        Some(RefKind::Remote) => Lucide::Globe,
+                        _ if checked => Lucide::Check,
+                        _ => Lucide::GitBranch,
                     },
                     13.,
                     || color(theme().ring),
                 ))
                 .child(
-                    text(SharedString::from(label))
+                    text(label)
                         .flex_1()
                         .text_left()
                         .truncate()
@@ -249,6 +269,10 @@ pub(super) fn branches() -> AnyElement {
     let selected = crate::projects::local::<Log>().with(|s| s.branch.clone());
     let query = crate::projects::local::<Search>().with(|s| s.0.trim().to_lowercase());
     let mut refs = store::git::references();
+    let head = refs
+        .iter()
+        .find(|r| r.kind == RefKind::Local && r.name == current)
+        .cloned();
     let collapsed = if query.is_empty() {
         crate::projects::local::<Folders>().get()
     } else {
@@ -260,11 +284,7 @@ pub(super) fn branches() -> AnyElement {
         .flex_col()
         .p_1()
         .child(leaf(None, 0, &selected, &current));
-    if let Some(head) = refs
-        .iter()
-        .find(|r| r.kind == RefKind::Local && r.name == current)
-        .cloned()
-    {
+    if query.is_empty() || "head".contains(&query) || current.to_lowercase().contains(&query) {
         list = list.child(
             button()
                 .w_full()
@@ -275,8 +295,18 @@ pub(super) fn branches() -> AnyElement {
                 .gap_1()
                 .hover(|s| s.bg(|| theme().accent))
                 .on_press(move || {
-                    crate::projects::local::<Log>().update(|s| s.filter_by(Some(head.clone())));
-                    load(false);
+                    if let Some(head) = &head {
+                        crate::projects::local::<Log>().update(|s| s.filter_by(Some(head.clone())));
+                        load(false);
+                    } else {
+                        edit_search(
+                            |search| {
+                                search.jump = true;
+                                search.text = "HEAD".into();
+                            },
+                            true,
+                        );
+                    }
                 })
                 .child(lucide_icon(Lucide::GitCommitHorizontal, 13., || {
                     color(theme().ring)
