@@ -110,16 +110,34 @@ pub(super) fn stop() {
     }
     state().update(|s| s.mcp = ServerState::default());
 }
-pub(super) fn apply() -> CoreResult<()> {
+// Validate the listener draft before the settings dialog writes any page.
+// Constructing a service must not stop the running project listener.
+pub(super) struct Prepared {
+    config: Settings,
+    host: Option<Arc<dyn Service>>,
+}
+
+pub(super) fn prepare() -> CoreResult<Option<Prepared>> {
     if !changed() {
-        return Ok(());
+        return Ok(None);
     }
     let config = state().with(|s| s.mcp.config())?;
-    let next = if config.enabled {
+    let host = if config.enabled {
         if current_screen() != AppScreen::Workspace {
             return Err(CoreError::InvalidInput(nsh_core::t!("mcp.project")));
         }
-        let host = service().ok_or(CoreError::NotImplemented("MCP"))?;
+        Some(service().ok_or(CoreError::NotImplemented("MCP"))?)
+    } else {
+        None
+    };
+    Ok(Some(Prepared { config, host }))
+}
+
+pub(super) fn apply(prepared: Option<Prepared>) -> CoreResult<()> {
+    let Some(Prepared { config, host }) = prepared else {
+        return Ok(());
+    };
+    let next = if let Some(host) = host {
         let project = state().with(|s| s.project.clone());
         if let Some(old) = live() {
             old.stop();

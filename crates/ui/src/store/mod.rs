@@ -62,6 +62,7 @@ pub(crate) mod notices;
 mod ohpm;
 mod plugin;
 mod project;
+pub(crate) mod quality_settings;
 mod requests;
 pub(crate) mod scaffold;
 mod sdk;
@@ -529,9 +530,7 @@ pub(super) struct IdeState {
     sdk_installing: bool,
     sdk_notice: Option<SharedString>,
     sdk_mirror_url: String,
-    sdk_proxy_url: String,
     sdk_mirror_saved: String,
-    sdk_proxy_saved: String,
     sdk_config_loaded: bool,
     sdk_active_version: Option<String>,
     settings_history: Vec<SettingsPage>,
@@ -630,10 +629,18 @@ impl Default for IdeState {
             }
         };
 
-        let preferences = services.project.load_preferences().unwrap_or_else(|e| {
+        let mut preferences = services.project.load_preferences().unwrap_or_else(|e| {
             notice = Some(e.to_string().into());
             IdePreferences::default()
         });
+        // Older releases stored the HTTP proxy only in SDK Manager. Adopt it
+        // before taking the shared draft, so visiting SDK cannot create edits.
+        if preferences.http_proxy.is_empty() {
+            match services.sdk.load_sdk_manager_config() {
+                Ok(config) => preferences.http_proxy = config.proxy_url.unwrap_or_default(),
+                Err(error) => log::warn!("Loading legacy SDK proxy: {error}"),
+            }
+        }
         let mut toolchain = services
             .project
             .load_toolchain_settings()
@@ -835,9 +842,7 @@ impl Default for IdeState {
             sdk_installing: false,
             sdk_notice: None,
             sdk_mirror_url: String::new(),
-            sdk_proxy_url: String::new(),
             sdk_mirror_saved: String::new(),
-            sdk_proxy_saved: String::new(),
             sdk_config_loaded: false,
             sdk_active_version: None,
             settings_history: vec![SettingsPage::Appearance],

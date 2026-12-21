@@ -64,6 +64,18 @@ pub(crate) fn health() -> Option<ArkUiXHealth> {
     health_for(&draft())
 }
 
+// Versions depend only on the SDK location. The rest of the health
+// report still requires an exact match of all tools before it can be used.
+pub(crate) fn sdk_health() -> Option<ArkUiXHealth> {
+    let sdk = draft().sdk_path;
+    scan().with(|s| {
+        let settings = s.settings.as_ref()?;
+        (settings.sdk_path == sdk)
+            .then(|| s.result.clone())
+            .flatten()
+    })
+}
+
 pub(crate) fn health_for(settings: &ArkUiXToolchainSettings) -> Option<ArkUiXHealth> {
     scan().with(|s| {
         if s.settings.as_ref() == Some(settings) {

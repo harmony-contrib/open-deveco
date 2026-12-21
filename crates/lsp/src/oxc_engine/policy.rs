@@ -247,11 +247,13 @@ fn severity(value: &Value) -> CoreResult<Option<Level>> {
     match value.as_str() {
         Some("warn" | "warning") => Ok(Some(Level::Warning)),
         Some("error") => Ok(Some(Level::Error)),
+        Some("info" | "information") => Ok(Some(Level::Information)),
+        Some("hint") => Ok(Some(Level::Hint)),
         Some("off") => Ok(None),
         _ if value == 0 || value == false => Ok(None),
         _ if value == 1 => Ok(Some(Level::Warning)),
         _ if value == 2 || value == true => Ok(Some(Level::Error)),
-        _ => Err(invalid("expected error, warn or off")),
+        _ => Err(invalid("expected error, warn, info, hint or off")),
     }
 }
 
@@ -483,10 +485,18 @@ pub(crate) fn save_rules(
         } else {
             match rule.severity {
                 Level::Error => "error",
-                Level::Warning | Level::Information | Level::Hint => "warn",
+                Level::Warning => "warn",
+                Level::Information => "info",
+                Level::Hint => "hint",
             }
         };
-        if rule.enabled == rule.default_enabled && rule.severity == rule.default_severity {
+        // Option-bearing rules (for example an i18n allowlist) keep their
+        // arguments even when the default severity is restored.
+        if let Some(Value::Array(options)) = map.get_mut(&rule.code)
+            && let Some(level) = options.first_mut()
+        {
+            *level = Value::String(severity_str.to_owned());
+        } else if rule.enabled == rule.default_enabled && rule.severity == rule.default_severity {
             map.remove(&rule.code);
         } else {
             map.insert(rule.code.clone(), Value::String(severity_str.to_owned()));
@@ -495,7 +505,10 @@ pub(crate) fn save_rules(
     obj.insert("rules".to_owned(), Value::Object(map));
     let mut out = serde_json::to_string_pretty(&doc).map_err(invalid)?;
     out.push('\n');
-    fs::write(&path, out).map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
+    use std::io::Write;
+    let mut temp = tempfile::NamedTempFile::new_in(root).map_err(invalid)?;
+    temp.write_all(out.as_bytes()).map_err(invalid)?;
+    temp.persist(&path).map_err(invalid)?;
     Ok(path)
 }
 
@@ -541,6 +554,30 @@ impl PolicyCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspection_severities_round_trip_without_dropping_rule_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("code-linter.json5");
+        fs::write(
+            &path,
+            r#"{rules:{"arkts-no-var":["warn",{allow:["foo"]}]}}"#,
+        )
+        .unwrap();
+        let cache = PolicyCache::default();
+        for (level, expected) in [(Level::Information, "info"), (Level::Hint, "hint")] {
+            let mut rules = cache.load(dir.path()).unwrap().rules_info();
+            let rule = rules.iter_mut().find(|r| r.code == "arkts-no-var").unwrap();
+            rule.severity = level;
+            save_rules(dir.path(), &rules).unwrap();
+            let after = cache.load(dir.path()).unwrap().rules_info();
+            let rule = after.iter().find(|r| r.code == "arkts-no-var").unwrap();
+            assert_eq!(rule.severity, level);
+            let json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(json["rules"]["arkts-no-var"][0], expected);
+            assert_eq!(json["rules"]["arkts-no-var"][1]["allow"][0], "foo");
+        }
+    }
 
     #[test]
     fn saves_and_reloads_rule_overrides_without_persisting_defaults() {

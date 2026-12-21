@@ -1,0 +1,307 @@
+//! Project inspection and editor drafts share the settings window lifetime.
+use super::{AppScreen, SettingsPage};
+use crate::{projects::local, services::app_services};
+use nsh_core::prelude::*;
+use open_deveco_core::{CopyrightSettings, CoreResult, LintRuleInfo};
+use std::path::PathBuf;
+
+#[derive(Default, Clone, PartialEq)]
+pub(crate) struct Editor {
+    pub copyright: CopyrightSettings,
+    pub scope: String,
+    pub words: String,
+}
+
+fn split(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+impl Editor {
+    fn load(root: &std::path::Path) -> CoreResult<Self> {
+        let service = app_services().project;
+        let copyright = service.load_copyright_settings(root)?;
+        let words = service.load_spell_dictionary(root)?.join(", ");
+        Ok(Self {
+            scope: copyright.scope.join(", "),
+            copyright,
+            words,
+        })
+    }
+
+    pub(crate) fn accepted(&self) -> Vec<String> {
+        let mut seen = std::collections::BTreeSet::new();
+        split(&self.words)
+            .into_iter()
+            .filter(|word| seen.insert(word.to_ascii_lowercase()))
+            .collect()
+    }
+
+    pub(crate) fn header(&self) -> CopyrightSettings {
+        CopyrightSettings {
+            scope: split(&self.scope),
+            ..self.copyright.clone()
+        }
+    }
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct Draft<T> {
+    root: Option<PathBuf>,
+    saved: T,
+    pub value: T,
+    pub error: Option<String>,
+}
+
+impl<T: PartialEq> Draft<T> {
+    pub(crate) fn changed(&self) -> bool {
+        self.value != self.saved
+    }
+}
+
+fn load<T: Default + Clone + 'static>(
+    read: impl FnOnce(&std::path::Path) -> CoreResult<T>,
+) -> Signal<Draft<T>> {
+    let draft = local::<Draft<T>>();
+    if draft.with_untracked(|d| d.root.is_none()) && super::current_screen() == AppScreen::Workspace
+    {
+        let root = super::current_project_root();
+        let mut initial = Draft::default();
+        match read(&root) {
+            Ok(value) => {
+                initial.saved = value.clone();
+                initial.value = value;
+            }
+            Err(error) => initial.error = Some(super::format_err_detail(&error)),
+        }
+        initial.root = Some(root);
+        draft.set(initial);
+    }
+    draft
+}
+
+pub(crate) fn editor() -> Signal<Draft<Editor>> {
+    load(Editor::load)
+}
+
+pub(crate) fn inspections() -> Signal<Draft<Vec<LintRuleInfo>>> {
+    load(|root| app_services().lsp.load_lint_rules(root))
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct Environment {
+    pub key: String,
+    pub value: String,
+    pub original: Option<(String, String)>,
+}
+
+impl Environment {
+    fn changed(&self) -> bool {
+        self.original.as_ref().map_or_else(
+            || !self.key.is_empty() || !self.value.is_empty(),
+            |(key, value)| self.key != *key || self.value != *value,
+        )
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        !self.key.is_empty()
+            && !self.key.starts_with(|c: char| c.is_ascii_digit())
+            && self
+                .key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !self.value.contains('\0')
+    }
+}
+
+pub(crate) fn environment() -> Signal<Environment> {
+    local()
+}
+
+// Include a valid pending entry when Apply/OK is pressed without Add.
+pub(crate) fn stage_terminal() {
+    let draft = environment().get_untracked();
+    if !draft.valid() || !draft.changed() {
+        return;
+    }
+    super::edit_pref(|p| {
+        if let Some((old, _)) = draft.original {
+            p.terminal_env.remove(&old);
+        }
+        p.terminal_env.insert(draft.key, draft.value);
+    });
+    environment().set(Environment::default());
+}
+
+#[derive(Clone, Default)]
+struct Refresh(bool);
+
+pub(crate) fn begin() {
+    cancel();
+}
+
+pub(crate) fn cancel() {
+    local::<Draft<Editor>>().set(Draft::default());
+    local::<Draft<Vec<LintRuleInfo>>>().set(Draft::default());
+    environment().set(Environment::default());
+}
+
+pub(crate) fn changed(page: SettingsPage) -> bool {
+    match page {
+        SettingsPage::Editor => local::<Draft<Editor>>().with(Draft::changed),
+        SettingsPage::Inspections => local::<Draft<Vec<LintRuleInfo>>>().with(Draft::changed),
+        SettingsPage::Terminal => environment().with(Environment::changed),
+        _ => false,
+    }
+}
+
+fn validate_root<T: PartialEq>(draft: &Draft<T>) -> Result<(), String> {
+    if !draft.changed() {
+        return Ok(());
+    }
+    if let Some(issue) = &draft.error {
+        return Err(issue.clone());
+    }
+    if super::current_screen() != AppScreen::Workspace
+        || draft.root.as_ref() != Some(&super::current_project_root())
+    {
+        return Err(nsh_core::t!("settings.quality_project"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate() -> Result<(), String> {
+    if environment().with_untracked(|draft| draft.changed() && !draft.valid()) {
+        return Err(nsh_core::t!("prefs.env_invalid"));
+    }
+    local::<Draft<Editor>>().with_untracked(validate_root)?;
+    local::<Draft<Vec<LintRuleInfo>>>().with_untracked(validate_root)
+}
+
+pub(crate) fn commit() -> Result<(), String> {
+    let service = app_services();
+    let editor = local::<Draft<Editor>>();
+    let rules = local::<Draft<Vec<LintRuleInfo>>>();
+    let mut edits = editor.get_untracked();
+    let mut lint = rules.get_untracked();
+    let root = super::current_project_root();
+    let header = edits.saved.header() != edits.value.header();
+    let words = edits.saved.words != edits.value.words;
+    let lint_changed = lint.changed();
+    let mut saved_header = false;
+    let mut saved_words = false;
+    let mut persist = || -> CoreResult<()> {
+        if header {
+            service
+                .project
+                .save_copyright_settings(&root, &edits.value.header())?;
+            saved_header = true;
+        }
+        if words {
+            service
+                .project
+                .save_spell_dictionary(&root, &split(&edits.value.words))?;
+            saved_words = true;
+        }
+        if lint_changed {
+            let path = service.lsp.save_lint_rules(&root, &lint.value)?;
+            super::files_written(&[path]);
+        }
+        Ok(())
+    };
+    if let Err(err) = persist() {
+        let mut message = super::format_err_detail(&err);
+        if saved_words
+            && let Err(e) = service
+                .project
+                .save_spell_dictionary(&root, &split(&edits.saved.words))
+        {
+            message.push_str(&format!("\n{e}"));
+        }
+        if saved_header
+            && let Err(e) = service
+                .project
+                .save_copyright_settings(&root, &edits.saved.header())
+        {
+            message.push_str(&format!("\n{e}"));
+        }
+        return Err(message);
+    }
+    if edits.changed() {
+        edits.saved = edits.value.clone();
+        editor.set(edits);
+    }
+    if lint_changed {
+        lint.saved = lint.value.clone();
+        rules.set(lint);
+    }
+    if words
+        || lint_changed
+        || super::draft_pref(|p| p.spell_enabled) != super::preferences().spell_enabled
+    {
+        local::<Refresh>().set(Refresh(true));
+    }
+    Ok(())
+}
+
+pub(crate) fn refresh() {
+    if local::<Refresh>().with_untracked(|r| r.0) {
+        local::<Refresh>().set(Refresh(false));
+        super::lsp::refresh_inspections();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn FailedQualitySave() -> impl IntoElement {
+        use open_deveco_core::DiagnosticSeverity;
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::store::seed_plugin_editor();
+        begin();
+        let form = editor();
+        form.update(|d| {
+            d.value.words = "OpenHarmony".into();
+            d.value.copyright.author = "Contributor".into();
+        });
+        let rules = inspections();
+        rules.update(|d| {
+            d.error = None;
+            d.value.push(LintRuleInfo {
+                code: "arkts-no-var".into(),
+                group: "ArkTS".into(),
+                enabled: true,
+                severity: DiagnosticSeverity::Hint,
+                default_severity: DiagnosticSeverity::Warning,
+                default_enabled: true,
+            });
+        });
+        assert!(validate().is_ok());
+        // The UI fallback host does not support writing a lint policy.
+        assert!(commit().is_err());
+        assert!(changed(SettingsPage::Editor));
+        assert!(changed(SettingsPage::Inspections));
+        assert_eq!(form.get_untracked().value.words, "OpenHarmony");
+        assert!(form.get_untracked().saved.copyright.author.is_empty());
+        crate::store::state().update(|s| s.project.root.push("other-project"));
+        assert!(validate().is_err());
+        cancel();
+        assert!(!changed(SettingsPage::Editor));
+        assert!(!changed(SettingsPage::Inspections));
+        text("Draft retained until cancel")
+    }
+
+    #[test]
+    fn failed_policy_keeps_editor_drafts_and_stale_project_cannot_apply() -> Result<(), String> {
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<FailedQualitySave>(),
+        ))
+        .expect("Quality drafts");
+        ui.wait_for("Draft retained until cancel")
+    }
+}

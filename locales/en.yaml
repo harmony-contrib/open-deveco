@@ -840,6 +840,21 @@ workbench:
   ru: "Русский"
 
 settings:
+  inspection_hint: "Hint"
+  inspections_empty: "No matching inspection rules"
+  quality_project: "Open a project to edit these project settings."
+  sdk_cancel_failed: "Could not cancel the SDK task"
+  sdk_config_failed: "SDK configuration failed"
+  sdk_fetching: "Fetching SDK manifest…"
+  sdk_manifest_failed: "Could not fetch the SDK manifest"
+  sdk_stage_cancelled: "Cancelled"
+  sdk_stage_completed: "Completed"
+  sdk_stage_downloading: "Downloading"
+  sdk_stage_extracting: "Extracting"
+  sdk_stage_failed: "Failed"
+  sdk_stage_queued: "Queued"
+  sdk_stage_verifying: "Verifying"
+  sdk_worker_stopped: "The SDK worker stopped unexpectedly"
   apply: "Apply"
   title: "Settings"
   search: "Search settings"
@@ -896,8 +911,6 @@ settings:
   inspections: "Inspections"
   inspections_desc: "Enable or disable code-linter.json5 rules by category and adjust severity levels."
   inspections_filter: "Filter rules by code or group..."
-  inspections_save: "Save Rules"
-  inspections_saved: "Saved rules to code-linter.json5."
   inspections_unavailable: "Inspection rule metadata is unavailable for this workspace."
   modified_only: "Show Modified Only"
   back: "Back"
@@ -2592,6 +2605,7 @@ vision:
   implementation: "implementation"
 
 prefs:
+  env_invalid: "Use letters, digits and underscores for the name. Start with a letter or underscore. Values cannot contain a null character."
   preview: "Enter text to preview"
   ok: "OK"
   editor: "Editor"
@@ -3274,17 +3288,17 @@ copyright:
   author: "Author"
   template: "Template"
   scope: "Scope globs"
-  save: "Save Copyright"
-  saved: "Copyright settings saved."
   update_years: "Update Years"
   updated: "Updated copyright headers"
 
 spell:
+  accepted: "Accepted words"
+  add_word: "Add New Word"
+  duplicate: "This word is already in the dictionary."
+  enter_word: "Enter word"
   title: "Spell Check"
   enabled: "Check spelling in comments and Markdown"
   dictionary: "Custom dictionary"
-  save: "Save Dictionary"
-  saved: "Dictionary saved."
 
 console:
   clear: "Clear Console"

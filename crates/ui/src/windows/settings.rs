@@ -368,7 +368,11 @@ fn appearance(query: Signal<String>) -> impl IntoElement {
             "customize.font_size",
             preference("customize.font_size", interface.font_size()),
         ))
-        .child(interface.red_green())
+        .child(options::highlight(
+            query,
+            "customize.red_green",
+            interface.red_green(),
+        ))
         .child(options::highlight(
             query,
             "welcome.language_title",
@@ -626,7 +630,10 @@ fn sdk_manager(query: Signal<String>) -> impl IntoElement {
                 .text_color(|| theme().muted_foreground),
         )
         .child(sdk_source_group(query))
-        .child(sdk_progress_banner())
+        .child(when(
+            || store::sdk_busy() || store::sdk_message().is_some(),
+            sdk_progress_banner,
+        ))
         .child(sdk_installed_group())
         .child(sdk_packages_group())
 }
@@ -681,6 +688,7 @@ fn sdk_source_group(query: Signal<String>) -> impl IntoElement {
                 .child(
                     text_field()
                         .test_id("sdk-mirror-input")
+                        .disabled(store::sdk_busy)
                         .w_full()
                         .value(store::sdk_mirror_url)
                         .on_change(move |val: &str| store::set_sdk_mirror_url(val.to_owned()))
@@ -705,6 +713,7 @@ fn sdk_source_group(query: Signal<String>) -> impl IntoElement {
                 .child(
                     text_field()
                         .test_id("sdk-proxy-input")
+                        .disabled(store::sdk_busy)
                         .w_full()
                         .value(store::sdk_proxy_url)
                         .on_change(move |val: &str| store::set_sdk_proxy_url(val.to_owned()))
@@ -731,28 +740,99 @@ fn sdk_source_group(query: Signal<String>) -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .child(secondary_icon_button(
-                            Lucide::RefreshCw,
-                            tr("settings.sdk_refresh_installed"),
-                            store::refresh_sdk_installed,
-                        ))
-                        .child(secondary_icon_button(
-                            Lucide::CloudDownload,
-                            tr("settings.sdk_fetch"),
-                            store::fetch_sdk_packages,
-                        )),
+                        .child(
+                            secondary_icon_button(
+                                Lucide::RefreshCw,
+                                tr("settings.sdk_refresh_installed"),
+                                store::rescan_sdk_installed,
+                            )
+                            .disabled(store::sdk_busy),
+                        )
+                        .child(
+                            secondary_icon_button(
+                                Lucide::CloudDownload,
+                                tr("settings.sdk_fetch"),
+                                store::fetch_sdk_packages,
+                            )
+                            .disabled(store::sdk_busy),
+                        ),
                 ),
         )
 }
 
+fn sdk_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.;
+    for unit in ["KiB", "MiB", "GiB"] {
+        if value < 1024. {
+            return format!("{value:.1} {unit}");
+        }
+        value /= 1024.;
+    }
+    format!("{value:.1} TiB")
+}
+
+fn sdk_progress_label() -> SharedString {
+    use open_deveco_core::SdkDownloadStage as Stage;
+    if store::sdk_cancelling() {
+        return tr("modals.sdk_cancelling")();
+    }
+    let Some(progress) = store::sdk_progress() else {
+        return if store::sdk_installing() {
+            tr("modals.sdk_busy")()
+        } else {
+            tr("settings.sdk_fetching")()
+        };
+    };
+    let stage = tr(match progress.stage {
+        Stage::Queued => "settings.sdk_stage_queued",
+        Stage::Downloading => "settings.sdk_stage_downloading",
+        Stage::Verifying => "settings.sdk_stage_verifying",
+        Stage::Extracting => "settings.sdk_stage_extracting",
+        Stage::Completed => "settings.sdk_stage_completed",
+        Stage::Failed => "settings.sdk_stage_failed",
+        Stage::Cancelled => "settings.sdk_stage_cancelled",
+    })();
+    let mut size = sdk_size(progress.downloaded_bytes);
+    if progress.total_bytes > 0 {
+        size.push_str(" / ");
+        size.push_str(&sdk_size(progress.total_bytes));
+    }
+    format!("{} · {stage} · {size}", progress.package_name).into()
+}
+
 fn sdk_progress_banner() -> impl IntoElement {
-    when(
-        move || store::sdk_busy() || store::sdk_progress().is_some(),
-        || {
+    view()
+        .w_full()
+        .flex_col()
+        .gap_2()
+        .child(when(
+            || store::sdk_message().is_some(),
+            || {
+                text(|| {
+                    store::sdk_message()
+                        .map(|(message, _)| message)
+                        .unwrap_or_default()
+                })
+                .test_id("sdk-message")
+                .w_full()
+                .text_size(px(12.))
+                .text_color(|| {
+                    if store::sdk_message().is_some_and(|(_, error)| error) {
+                        theme().destructive
+                    } else {
+                        theme().foreground
+                    }
+                })
+            },
+        ))
+        .child(when(store::sdk_busy, || {
             view()
                 .test_id("sdk-progress-banner")
                 .w_full()
-                .min_w(px(0.0))
+                .min_w(px(0.))
                 .p_3()
                 .flex_col()
                 .gap_2()
@@ -765,64 +845,46 @@ fn sdk_progress_banner() -> impl IntoElement {
                         .w_full()
                         .flex_row()
                         .items_center()
-                        .justify_between()
                         .gap_2()
                         .child(
-                            text(move || {
-                                let Some(p) = store::sdk_progress() else {
-                                    return SharedString::from(nsh_core::t!("modals.sdk_busy"));
-                                };
-                                let stage = match p.stage {
-                                    open_deveco_core::SdkDownloadStage::Queued => "queued",
-                                    open_deveco_core::SdkDownloadStage::Downloading => {
-                                        "downloading"
-                                    }
-                                    open_deveco_core::SdkDownloadStage::Verifying => "verifying",
-                                    open_deveco_core::SdkDownloadStage::Extracting => "extracting",
-                                    open_deveco_core::SdkDownloadStage::Completed => "completed",
-                                    open_deveco_core::SdkDownloadStage::Failed => "failed",
-                                    open_deveco_core::SdkDownloadStage::Cancelled => "cancelled",
-                                };
-                                format!("{} · {} · {stage}", p.package_name, p.downloaded_bytes)
-                                    .into()
-                            })
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .truncate()
-                            .text_size(px(12.0))
-                            .text_color(move || theme().foreground),
+                            text(sdk_progress_label)
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(12.)),
                         )
-                        .child(secondary_button(
-                            tr("settings.sdk_cancel"),
-                            store::cancel_sdk_task,
-                        )),
+                        .child(when(store::sdk_installing, || {
+                            secondary_button(tr("settings.sdk_cancel"), store::cancel_sdk_task)
+                                .disabled(store::sdk_cancelling)
+                        })),
                 )
-                .child(
-                    view()
-                        .w_full()
-                        .h(px(6.0))
-                        .rounded_full()
-                        .bg(move || theme().muted)
-                        .child(
-                            view()
-                                .test_id("sdk-progress-fill")
-                                .h_full()
-                                .w(move || {
-                                    let ratio = store::sdk_progress()
-                                        .filter(|p| p.total_bytes > 0)
-                                        .map(|p| {
-                                            (p.downloaded_bytes as f32 / p.total_bytes as f32)
-                                                .clamp(0.0, 1.0)
-                                        })
-                                        .unwrap_or(0.0);
-                                    relative(ratio)
-                                })
-                                .rounded_full()
-                                .bg(move || theme().primary),
-                        ),
-                )
-        },
-    )
+                .child(when(
+                    || store::sdk_progress().is_some_and(|p| p.total_bytes > 0),
+                    || {
+                        view()
+                            .w_full()
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(|| theme().muted)
+                            .child(
+                                view()
+                                    .test_id("sdk-progress-fill")
+                                    .h_full()
+                                    .w(|| {
+                                        let ratio = store::sdk_progress()
+                                            .filter(|p| p.total_bytes > 0)
+                                            .map(|p| {
+                                                (p.downloaded_bytes as f32 / p.total_bytes as f32)
+                                                    .clamp(0., 1.)
+                                            })
+                                            .unwrap_or_default();
+                                        relative(ratio)
+                                    })
+                                    .rounded_full()
+                                    .bg(|| theme().primary),
+                            )
+                    },
+                ))
+        }))
 }
 
 fn sdk_installed_group() -> impl IntoElement {
@@ -883,9 +945,9 @@ fn sdk_installed_group() -> impl IntoElement {
                                 )
                                 .child(
                                     text(SharedString::from(format!(
-                                        "{} · {} B",
+                                        "{} · {}",
                                         components.join(", "),
-                                        version.disk_size_bytes
+                                        sdk_size(version.disk_size_bytes)
                                     )))
                                     .truncate()
                                     .text_size(px(11.5))
@@ -934,14 +996,18 @@ fn sdk_installed_group() -> impl IntoElement {
                                                     }
                                                 },
                                             )
+                                            .disabled(store::sdk_busy)
                                         }
                                     },
                                 ))
-                                .child(secondary_icon_button(
-                                    Lucide::Trash,
-                                    tr("settings.sdk_uninstall"),
-                                    move || store::uninstall_sdk_version(api.clone()),
-                                )),
+                                .child(
+                                    secondary_icon_button(
+                                        Lucide::Trash,
+                                        tr("settings.sdk_uninstall"),
+                                        move || store::uninstall_sdk_version(api.clone()),
+                                    )
+                                    .disabled(store::sdk_busy),
+                                ),
                         ),
                 );
             }
@@ -983,11 +1049,14 @@ fn sdk_packages_group() -> impl IntoElement {
                         .text_size(px(11.5))
                         .text_color(|| theme().muted_foreground),
                 )
-                .child(primary_icon_button(
-                    Lucide::CloudDownload,
-                    tr("settings.sdk_install_selected"),
-                    store::install_sdk_selected,
-                )),
+                .child(
+                    primary_icon_button(
+                        Lucide::CloudDownload,
+                        tr("settings.sdk_install_selected"),
+                        store::install_sdk_selected,
+                    )
+                    .disabled(store::sdk_busy),
+                ),
         )
         .child(when(
             move || store::sdk_packages().is_empty(),
@@ -1044,8 +1113,11 @@ fn sdk_package_row(pkg: open_deveco_core::SdkPackageInfo) -> impl IntoElement {
         pkg.component.label().to_owned()
     };
     let label = format!(
-        "{} · {} · {} · {} B",
-        component_label, pkg.version, pkg.platform, pkg.size_bytes
+        "{} · {} · {} · {}",
+        component_label,
+        pkg.version,
+        pkg.platform,
+        sdk_size(pkg.size_bytes)
     );
     let status = if pkg.installed {
         nsh_core::t!("settings.sdk_installed").to_owned()
@@ -1054,6 +1126,7 @@ fn sdk_package_row(pkg: open_deveco_core::SdkPackageInfo) -> impl IntoElement {
     };
     nsh_base::button()
         .test_id(&format!("sdk-pkg:{}", pkg.name))
+        .disabled(store::sdk_busy)
         .selected(move || selected.get())
         .on_press(move || store::toggle_sdk_selected(name.clone()))
         .w_full()
@@ -1146,7 +1219,13 @@ fn settings_footer() -> impl IntoElement {
             .min_w(px(0.0))
             .truncate()
             .text_size(px(12.0))
-            .text_color(|| theme().muted_foreground),
+            .text_color(|| {
+                if store::preference_error().is_some() {
+                    theme().destructive
+                } else {
+                    theme().muted_foreground
+                }
+            }),
         )
         .child(secondary_button(tr("modals.cancel"), store::close_settings_modal).min_w(px(72.)))
         .child(
@@ -1306,7 +1385,9 @@ mod tests {
             app.wait_for("id:cross.location")?;
             if first {
                 app.type_text("id:cross.location", "discarded-sdk-path")?;
-                app.wait_for("discarded-sdk-path")?;
+                app.press_key("space")?;
+                app.press_key("a")?;
+                app.wait_for("discarded-sdk-path a")?;
             } else {
                 app.wait_for_gone("discarded-sdk-path", std::time::Duration::from_secs(1))?;
             }
@@ -1736,6 +1817,9 @@ mod tests {
         };
 
         struct MockSdk {
+            config: Mutex<open_deveco_core::SdkManagerConfig>,
+            first_manifest: AtomicBool,
+            release_manifest: (Mutex<bool>, std::sync::Condvar),
             installed: Mutex<Vec<SdkInstalledVersion>>,
             packages: Vec<SdkPackageInfo>,
             cancel_called: AtomicBool,
@@ -1744,6 +1828,16 @@ mod tests {
         impl SdkService for MockSdk {
             fn name(&self) -> &'static str {
                 "mock-sdk"
+            }
+            fn load_sdk_manager_config(&self) -> CoreResult<open_deveco_core::SdkManagerConfig> {
+                Ok(self.config.lock().unwrap().clone())
+            }
+            fn save_sdk_manager_config(
+                &self,
+                config: &open_deveco_core::SdkManagerConfig,
+            ) -> CoreResult<()> {
+                *self.config.lock().unwrap() = config.clone();
+                Ok(())
             }
             fn scan_installed_versions(
                 &self,
@@ -1755,8 +1849,19 @@ mod tests {
                 &self,
                 _sdk_root: &Path,
                 _mirror_url: Option<&str>,
-                _proxy_url: Option<&str>,
+                proxy_url: Option<&str>,
             ) -> CoreResult<Vec<SdkPackageInfo>> {
+                assert!(proxy_url.is_none(), "cleared Network proxy was restored");
+                let (lock, cv) = &self.release_manifest;
+                let ready = lock.lock().unwrap();
+                if self.first_manifest.swap(false, Ordering::AcqRel) {
+                    let _released = cv
+                        .wait_timeout_while(ready, std::time::Duration::from_secs(8), |ready| {
+                            !*ready
+                        })
+                        .unwrap();
+                    return Err(open_deveco_core::CoreError::InvalidInput("offline".into()));
+                }
                 Ok(self.packages.clone())
             }
             fn install_sdk_packages(
@@ -1766,19 +1871,24 @@ mod tests {
                 _mirror_url: Option<&str>,
                 _proxy_url: Option<&str>,
                 progress: &(dyn Fn(SdkDownloadProgress) + Send + Sync),
-                _cancelled: &(dyn Fn() -> bool + Send + Sync),
+                cancelled: &(dyn Fn() -> bool + Send + Sync),
             ) -> CoreResult<Vec<SdkInstalledVersion>> {
                 progress(SdkDownloadProgress {
                     package_name: packages[0].name.clone(),
-                    downloaded_bytes: 50,
-                    total_bytes: 100,
+                    downloaded_bytes: 1024,
+                    total_bytes: 2048,
                     stage: SdkDownloadStage::Downloading,
                     message: None,
                 });
                 let (lock, cv) = &*self.release_install;
-                let mut ready = lock.lock().unwrap();
-                while !*ready {
-                    ready = cv.wait(ready).unwrap();
+                let ready = lock.lock().unwrap();
+                let _released = cv
+                    .wait_timeout_while(ready, std::time::Duration::from_secs(8), |ready| !*ready)
+                    .unwrap();
+                if cancelled() {
+                    return Err(open_deveco_core::CoreError::InvalidInput(
+                        "cancelled".into(),
+                    ));
                 }
                 let mut installed = self.installed.lock().unwrap();
                 installed.push(SdkInstalledVersion {
@@ -1814,21 +1924,34 @@ mod tests {
         }
 
         let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let ets = SdkPackageInfo {
+            api_version: "API14".into(),
+            component: SdkComponentKind::Ets,
+            name: "ets-linux-x64-14.zip".into(),
+            version: "5.0.2".into(),
+            platform: "linux".into(),
+            size_bytes: 100,
+            sha256: "0".repeat(64),
+            url: "https://example.invalid/ets.zip".into(),
+            installed: false,
+            installed_path: None,
+            disk_size_bytes: 0,
+        };
+        let native = SdkPackageInfo {
+            component: SdkComponentKind::Native,
+            name: "native-linux-x64-14.zip".into(),
+            ..ets.clone()
+        };
         let mock = Arc::new(MockSdk {
+            config: Mutex::new(open_deveco_core::SdkManagerConfig {
+                mirror_url: Some("https://mirror.invalid".into()),
+                proxy_url: Some("http://legacy.invalid".into()),
+                ..Default::default()
+            }),
+            first_manifest: AtomicBool::new(true),
+            release_manifest: (Mutex::new(false), std::sync::Condvar::new()),
             installed: Mutex::new(Vec::new()),
-            packages: vec![SdkPackageInfo {
-                api_version: "API14".into(),
-                component: SdkComponentKind::Ets,
-                name: "ets-linux-x64-14.zip".into(),
-                version: "5.0.2".into(),
-                platform: "linux".into(),
-                size_bytes: 100,
-                sha256: "0".repeat(64),
-                url: "https://example.invalid/ets.zip".into(),
-                installed: false,
-                installed_path: None,
-                disk_size_bytes: 0,
-            }],
+            packages: vec![ets, native],
             cancel_called: AtomicBool::new(false),
             release_install: release.clone(),
         });
@@ -1843,23 +1966,61 @@ mod tests {
         fn SdkHarness() -> impl IntoElement {
             crate::theme::apply_ide_theme();
             crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
-            let _poll = set_interval(std::time::Duration::from_millis(20), store::poll_sdk_events);
+            crate::plugins::initialize();
+            store::open_preferences();
+            assert_eq!(
+                store::draft_pref(|p| p.http_proxy.clone()),
+                "http://legacy.invalid"
+            );
+            // Apply a clear in Network before opening SDK Manager for the first time.
+            store::edit_pref(|prefs| prefs.http_proxy.clear());
+            store::apply_toolchain_draft();
+            store::open_sdk_manager();
+            assert!(!store::settings_changed());
+            store::set_draft_node_path("unapplied/node".into());
             scroll().size_full().child(
                 view()
                     .w_full()
+                    .flex_col()
                     .p_4()
+                    .child(text(|| format!("Node: {}", store::draft_node_path())))
                     .child(sdk_manager(signal(String::new()))),
             )
         }
 
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<SdkHarness>());
-        config.viewport = Size::new(Points(900.0), Points(700.0));
+        config.viewport = Size::new(Points(1000.0), Points(1150.0));
         let mut app = Headless::start(config).expect("sdk harness should start");
 
-        // 1. Fetch Manifest populates package list immediately without leaving the page.
+        // Welcome has no workspace polling timer. A manifest cannot be cancelled.
         app.wait_for("Fetch Manifest")?;
+        {
+            let config = mock.config.lock().unwrap();
+            assert_eq!(config.proxy_url, None);
+            assert_eq!(config.mirror_url.as_deref(), Some("https://mirror.invalid"));
+        }
+        app.press("Fetch Manifest")?;
+        app.wait_for("Fetching SDK manifest…")?;
+        assert!(!app.screen().enabled("Fetch Manifest")?);
+        assert!(!app.screen().enabled("Refresh Installed")?);
+        assert_eq!(app.screen().count("Cancel Task")?, 0);
+        {
+            let (lock, cv) = &mock.release_manifest;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        app.wait_for("id:sdk-message")?;
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.contains("Could not fetch the SDK manifest")
+                    && text.contains("offline"))
+        );
+        assert!(app.screen().enabled("Fetch Manifest")?);
         app.press("Fetch Manifest")?;
         app.wait_for("ets-linux-x64-14.zip")?;
+        app.wait_for("native-linux-x64-14.zip")?;
         app.wait_for("API14")?;
 
         // 2. Clicking a package row toggles selection reactively.
@@ -1870,7 +2031,9 @@ mod tests {
 
         // 3. Install updates progress bar width > 0 and calls backend cancel.
         app.press("Install Selected / Missing")?;
-        app.wait_for("ets-linux-x64-14.zip · 50 · downloading")?;
+        app.wait_for("ets-linux-x64-14.zip · Downloading · 1.0 KiB / 2.0 KiB")?;
+        assert!(!app.screen().enabled("Install Selected / Missing")?);
+        assert!(!app.screen().enabled("id:sdk-pkg:ets-linux-x64-14.zip")?);
         let fill_w = app
             .screen()
             .layout("id:sdk-progress-fill")?
@@ -1886,17 +2049,26 @@ mod tests {
         app.press("Cancel Task")?;
         assert!(mock.cancel_called.load(Ordering::Acquire));
 
-        // 4. Finish install -> installed list refreshes in place.
+        app.wait_for("Cancelling SDK task...")?;
+        assert!(!app.screen().enabled("Cancel Task")?);
+        // A cancelled install unlocks all actions and can be retried.
         {
             let (lock, cv) = &*release;
             *lock.lock().unwrap() = true;
             cv.notify_all();
         }
+        app.wait_for("Task cancelled")?;
+        app.press("Install Selected / Missing")?;
         app.wait_for("Uninstall Version")?;
+        app.wait_for("1/2")?;
+        app.wait_for("Node: unapplied/node")?;
+        assert_eq!(app.screen().count("text:Not installed")?, 1);
 
         // 5. Uninstall refreshes installed list back to empty state in place.
         app.press("Uninstall Version")?;
         app.wait_for("No installed OpenHarmony API versions found. Click Refresh Installed to scan the SDK root again.")?;
+        app.wait_for("0/2")?;
+        assert_eq!(app.screen().count("text:Not installed")?, 2);
         Ok(())
     }
 }

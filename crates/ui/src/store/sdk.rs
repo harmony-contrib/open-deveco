@@ -3,9 +3,10 @@
 
 use open_deveco_core::*;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::services::app_services;
 
@@ -28,11 +29,39 @@ enum SdkJobEvent {
 
 enum SdkJobDone {
     Fetched(Vec<SdkPackageInfo>),
-    Installed(Vec<SdkInstalledVersion>),
+    Installed(PathBuf, Vec<SdkInstalledVersion>),
 }
 
-fn rx_slot() -> std::rc::Rc<Mutex<Option<Receiver<SdkJobEvent>>>> {
-    crate::projects::local::<std::rc::Rc<Mutex<Option<Receiver<SdkJobEvent>>>>>().get_untracked()
+// Keep feedback in the project that started the task. The ordinary status bar
+// is hidden by Settings and is absent on the Welcome screen.
+#[derive(Clone, Default)]
+struct Manager {
+    install_dir: Option<String>,
+    message: Option<(StatusText, bool)>,
+}
+
+fn manager() -> Signal<Manager> {
+    crate::projects::local::<Manager>()
+}
+
+pub(crate) fn sdk_message() -> Option<(SharedString, bool)> {
+    manager().with(|m| {
+        m.message
+            .as_ref()
+            .map(|(text, error)| (text.resolve(), *error))
+    })
+}
+
+fn notify(text: StatusText, error: bool) {
+    state().update(|s| s.status_message = text.clone());
+    manager().update(|m| m.message = Some((text, error)));
+}
+
+fn failed(key: &'static str, error: impl std::fmt::Display) {
+    notify(
+        StatusText::Custom(format!("{}: {error}", nsh_core::t!(key)).into()),
+        true,
+    );
 }
 
 pub fn sdk_packages() -> Vec<SdkPackageInfo> {
@@ -68,127 +97,143 @@ pub fn set_sdk_mirror_url(url: String) {
 }
 
 pub fn sdk_proxy_url() -> String {
-    state().with(|s| {
-        if !s.pref_draft.http_proxy.trim().is_empty() {
-            s.pref_draft.http_proxy.clone()
-        } else {
-            s.sdk_proxy_url.clone()
-        }
-    })
+    state().with(|s| s.pref_draft.http_proxy.clone())
 }
 
 pub fn set_sdk_proxy_url(url: String) {
     state().update(|s| {
-        s.sdk_proxy_url = url.clone();
         s.pref_draft.http_proxy = url;
         s.preference_error = None;
     });
 }
 
 pub fn sdk_config_changed() -> bool {
-    state().with(|s| {
-        s.sdk_config_loaded
-            && (s.sdk_mirror_url != s.sdk_mirror_saved || s.sdk_proxy_url != s.sdk_proxy_saved)
-    })
+    state().with(|s| s.sdk_config_loaded && s.sdk_mirror_url != s.sdk_mirror_saved)
+}
+
+fn read_config(force: bool) -> CoreResult<()> {
+    if !force && state().with_untracked(|s| s.sdk_config_loaded) {
+        return Ok(());
+    }
+    let config = app_services().sdk.load_sdk_manager_config()?;
+    manager().update(|m| m.install_dir = config.install_dir);
+    state().update(|s| {
+        s.sdk_mirror_saved = config.mirror_url.unwrap_or_default();
+        s.sdk_mirror_url.clone_from(&s.sdk_mirror_saved);
+        s.sdk_active_version = config.active_version;
+        s.sdk_config_loaded = true;
+    });
+    Ok(())
 }
 
 pub(super) fn load_sdk_config(force: bool) {
-    let already_loaded = state().with_untracked(|s| s.sdk_config_loaded);
-    if already_loaded && !force {
-        return;
-    }
-    if let Ok(config) = app_services().sdk.load_sdk_manager_config() {
-        let mirror = config.mirror_url.unwrap_or_default();
-        let proxy = config.proxy_url.unwrap_or_default();
-        state().update(|s| {
-            if let Some(dir) = config.install_dir
-                && s.toolchain_draft.sdk_path.is_none()
-            {
-                s.toolchain_draft.sdk_path = Some(dir);
-            }
-            if force || (!s.sdk_config_loaded && s.sdk_mirror_url.is_empty()) {
-                s.sdk_mirror_url = mirror.clone();
-            }
-            if force || (!s.sdk_config_loaded && s.sdk_proxy_url.is_empty()) {
-                s.sdk_proxy_url = proxy.clone();
-            }
-            if force && !proxy.trim().is_empty() && s.pref_draft.http_proxy.trim().is_empty() {
-                s.pref_draft.http_proxy = proxy.clone();
-            }
-            s.sdk_mirror_saved = mirror;
-            s.sdk_proxy_saved = proxy;
-            s.sdk_active_version = config.active_version;
-            s.sdk_config_loaded = true;
-        });
+    if let Err(err) = read_config(force) {
+        failed("settings.sdk_config_failed", err);
     }
 }
 
+pub(super) fn prepare_sdk_config() -> CoreResult<()> {
+    // Network and Toolchains can be applied without ever opening SDK Manager.
+    // Read the existing mirror and active version before writing a partial edit.
+    read_config(false)
+}
+
 pub(super) fn revert_sdk_config() {
+    if !sdk_busy() {
+        manager().update(|m| m.message = None);
+    }
     state().update(|s| {
-        s.sdk_mirror_url = s.sdk_mirror_saved.clone();
-        s.sdk_proxy_url = s.sdk_proxy_saved.clone();
+        s.sdk_mirror_url.clone_from(&s.sdk_mirror_saved);
         s.sdk_config_loaded = false;
     });
 }
 
-pub(super) fn commit_sdk_config() {
-    if !state().with_untracked(|s| s.sdk_config_loaded) {
-        return;
-    }
-    persist_sdk_config();
+fn nonempty(value: String) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+pub(super) fn commit_sdk_config() -> CoreResult<()> {
+    prepare_sdk_config()?;
+    let config = SdkManagerConfig {
+        install_dir: install_dir(),
+        mirror_url: nonempty(sdk_mirror_url()),
+        proxy_url: nonempty(sdk_proxy_url()),
+        active_version: sdk_active_version(),
+    };
+    app_services().sdk.save_sdk_manager_config(&config)?;
+    manager().update(|m| m.install_dir = config.install_dir);
     state().update(|s| {
-        s.sdk_mirror_saved = s.sdk_mirror_url.clone();
-        s.sdk_proxy_saved = s.sdk_proxy_url.clone();
+        s.sdk_mirror_saved.clone_from(&s.sdk_mirror_url);
     });
+    Ok(())
 }
 
 pub fn sdk_active_version() -> Option<String> {
     state().with(|s| s.sdk_active_version.clone())
 }
 
-pub fn sdk_root() -> PathBuf {
+fn install_dir() -> Option<String> {
     state().with(|s| {
-        s.toolchain_draft
-            .sdk_path
-            .clone()
-            .or_else(|| s.toolchain.sdk_path.clone())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."))
+        if s.toolchain_draft.sdk_path != s.toolchain.sdk_path {
+            s.toolchain_draft.sdk_path.clone()
+        } else {
+            s.toolchain
+                .sdk_path
+                .clone()
+                .or_else(|| manager().with(|m| m.install_dir.clone()))
+        }
     })
 }
 
-fn persist_sdk_config() {
-    let services = app_services();
-    let (mirror, proxy, root, active) = state().with(|s| {
-        let proxy = if !s.pref_draft.http_proxy.trim().is_empty() {
-            s.pref_draft.http_proxy.trim().to_owned()
-        } else {
-            s.sdk_proxy_url.trim().to_owned()
-        };
-        (
-            s.sdk_mirror_url.trim().to_owned(),
-            proxy,
-            s.toolchain_draft
-                .sdk_path
-                .clone()
-                .or_else(|| s.toolchain.sdk_path.clone()),
-            s.sdk_active_version.clone(),
-        )
-    });
-    let config = SdkManagerConfig {
-        install_dir: root,
-        mirror_url: (!mirror.is_empty()).then_some(mirror),
-        proxy_url: (!proxy.is_empty()).then_some(proxy),
-        active_version: active,
-    };
-    let _ = services.sdk.save_sdk_manager_config(&config);
+pub fn sdk_root() -> PathBuf {
+    install_dir()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// 打开 SDK Manager 设置页并加载本地已安装版本与持久化配置。
+/// SDK activation is immediate, unlike edits to the mirror and HTTP proxy.
+fn persist_activation(root: &std::path::Path, active: Option<String>) -> CoreResult<()> {
+    let config = state().with_untracked(|s| SdkManagerConfig {
+        install_dir: Some(root.display().to_string()),
+        mirror_url: nonempty(s.sdk_mirror_saved.clone()),
+        proxy_url: nonempty(s.preferences.http_proxy.clone()),
+        active_version: active.clone(),
+    });
+    app_services().sdk.save_sdk_manager_config(&config)?;
+    manager().update(|m| m.install_dir = config.install_dir);
+    state().update(|s| s.sdk_active_version = active);
+    Ok(())
+}
+
 pub fn open_sdk_manager() {
-    load_sdk_config(true);
-    refresh_sdk_installed();
     super::settings::select_settings_page(SettingsPage::Sdk);
+}
+
+fn update_installed(s: &mut IdeState, versions: Vec<SdkInstalledVersion>) {
+    s.sdk_installed = versions;
+    for package in &mut s.sdk_packages {
+        package.installed = s.sdk_installed.iter().any(|version| {
+            version
+                .api_version
+                .eq_ignore_ascii_case(&package.api_version)
+                && (version.components.contains(&package.component)
+                    || (package.component == SdkComponentKind::Bundle
+                        && !version.components.is_empty()))
+        });
+        if !package.installed {
+            package.installed_path = None;
+            package.disk_size_bytes = 0;
+        }
+    }
+}
+
+pub(crate) fn rescan_sdk_installed() {
+    if sdk_busy() {
+        return;
+    }
+    notify(StatusText::Key("modals.sdk_scanned"), false);
+    refresh_sdk_installed();
 }
 
 /// 扫描本地 SDK 根目录下的 API 版本与组件状态。
@@ -210,78 +255,87 @@ pub fn refresh_sdk_installed() {
                     .any(|item| item.api_version.eq_ignore_ascii_case(version))
             });
             state().update(|s| {
-                s.sdk_installed = installed;
+                update_installed(s, installed);
                 s.sdk_active_version = active;
-                s.sdk_busy = false;
-                s.sdk_notice = None;
-                s.status_message = StatusText::Key("modals.sdk_scanned");
             });
             check_current_project_sdk();
         }
         Err(CoreError::NotImplemented(_)) => state().update(|s| {
-            s.sdk_installed.clear();
+            update_installed(s, Vec::new());
             s.sdk_notice = None;
-            s.sdk_busy = false;
         }),
-        Err(err) => {
-            state().update(|s| {
-                s.status_message = StatusText::Custom(
-                    format!("{}: {err}", nsh_core::t!("modals.sdk_scan_failed")).into(),
-                );
-            });
-        }
+        Err(err) => failed("modals.sdk_scan_failed", err),
     }
 }
 
-fn spawn_sdk_job(task: impl FnOnce() -> SdkJobEvent + Send + 'static) {
+fn spawn_sdk_job(
+    installing: bool,
+    task: impl FnOnce(mpsc::Sender<SdkJobEvent>, Arc<AtomicBool>) -> Result<SdkJobDone, String>
+    + Send
+    + 'static,
+) {
     let (tx, rx) = mpsc::channel();
-    *rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
-    new_sdk_task();
+    let cancel = new_sdk_task();
     state().update(|s| {
         s.sdk_busy = true;
+        s.sdk_installing = installing;
         s.sdk_progress = None;
         s.status_message = StatusText::Key("modals.sdk_busy");
     });
-    std::thread::spawn(move || {
-        let event = task();
-        let _ = tx.send(event);
+    manager().update(|m| m.message = None);
+    if let Err(err) = std::thread::Builder::new().spawn(move || {
+        let result = task(tx.clone(), cancel);
+        let _ = tx.send(SdkJobEvent::Done(result));
+    }) {
+        finish_sdk_job(Err(err.to_string()));
+        return;
+    }
+
+    // The project owner outlives Settings and exists on Welcome as well as
+    // in the workspace. A task owns its receiver and its only polling loop.
+    crate::plugins::app_owner().run(|| {
+        spawn(async move {
+            loop {
+                if let Some(result) = poll_sdk_events(&rx) {
+                    finish_sdk_job(result);
+                    return;
+                }
+                nsh_core::element::timer(Duration::from_millis(40)).await;
+            }
+        });
     });
 }
 
-/// 拉取 OpenHarmony SDK 在线清单（支持镜像源与 HTTP 代理配置）。
+fn download_settings() -> Option<(Option<String>, Option<String>)> {
+    if let Err(err) = prepare_sdk_config() {
+        failed("settings.sdk_config_failed", err);
+        return None;
+    }
+    Some((nonempty(sdk_mirror_url()), nonempty(sdk_proxy_url())))
+}
+
 pub fn fetch_sdk_packages() {
     if sdk_busy() {
         return;
     }
-    load_sdk_config(false);
+    let Some((mirror, proxy)) = download_settings() else {
+        return;
+    };
     let services = app_services();
     let root = sdk_root();
-    let mirror = state().with(|s| {
-        let m = s.sdk_mirror_url.trim().to_owned();
-        (!m.is_empty()).then_some(m)
-    });
-    let proxy = state().with(|s| {
-        let p = if !s.pref_draft.http_proxy.trim().is_empty() {
-            s.pref_draft.http_proxy.trim()
-        } else if !s.sdk_proxy_url.trim().is_empty() {
-            s.sdk_proxy_url.trim()
-        } else {
-            s.preferences.http_proxy.trim()
-        }
-        .to_owned();
-        (!p.is_empty()).then_some(p)
-    });
-    spawn_sdk_job(move || {
-        let result = services
+    spawn_sdk_job(false, move |_, _| {
+        services
             .sdk
             .list_sdk_packages(&root, mirror.as_deref(), proxy.as_deref())
-            .map_err(|e| e.to_string())
-            .map(SdkJobDone::Fetched);
-        SdkJobEvent::Done(result)
+            .map(SdkJobDone::Fetched)
+            .map_err(|err| err.to_string())
     });
 }
 
 pub fn toggle_sdk_selected(name: String) {
+    if sdk_busy() {
+        return;
+    }
     state().update(|s| {
         if let Some(pos) = s.sdk_selected.iter().position(|n| *n == name) {
             s.sdk_selected.remove(pos);
@@ -314,60 +368,38 @@ pub fn install_sdk_selected() {
         }
     });
     if packages.is_empty() {
-        state().update(|s| {
-            s.status_message = StatusText::Key("modals.sdk_nothing_to_install");
-        });
+        notify(StatusText::Key("modals.sdk_nothing_to_install"), false);
         return;
     }
-    load_sdk_config(false);
+    let Some((mirror, proxy)) = download_settings() else {
+        return;
+    };
     let services = app_services();
     let root = sdk_root();
-    let mirror = state().with(|s| {
-        let m = s.sdk_mirror_url.trim().to_owned();
-        (!m.is_empty()).then_some(m)
-    });
-    let proxy = state().with(|s| {
-        let p = if !s.pref_draft.http_proxy.trim().is_empty() {
-            s.pref_draft.http_proxy.trim()
-        } else if !s.sdk_proxy_url.trim().is_empty() {
-            s.sdk_proxy_url.trim()
-        } else {
-            s.preferences.http_proxy.trim()
-        }
-        .to_owned();
-        (!p.is_empty()).then_some(p)
-    });
-    let (tx, rx) = mpsc::channel();
-    *rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
-    let cancel = new_sdk_task();
-    state().update(|s| {
-        s.sdk_busy = true;
-        s.sdk_installing = true;
-        s.sdk_progress = None;
-        s.status_message = StatusText::Key("modals.sdk_busy");
-    });
-    std::thread::spawn(move || {
-        let progress_tx = tx.clone();
-        let result = services
+    spawn_sdk_job(true, move |tx, cancel| {
+        services
             .sdk
             .install_sdk_packages(
                 &root,
                 &packages,
                 mirror.as_deref(),
                 proxy.as_deref(),
-                &|p| {
-                    let _ = progress_tx.send(SdkJobEvent::Progress(p));
+                &|progress| {
+                    let _ = tx.send(SdkJobEvent::Progress(progress));
                 },
                 &|| cancel.load(Ordering::Acquire),
             )
-            .map_err(|e| e.to_string())
-            .map(SdkJobDone::Installed);
-        let _ = tx.send(SdkJobEvent::Done(result));
+            .map(|installed| SdkJobDone::Installed(root, installed))
+            .map_err(|err| err.to_string())
     });
 }
 
-pub(super) fn sdk_cancelling() -> bool {
-    sdk_cancel().load(Ordering::Acquire)
+pub(crate) fn sdk_installing() -> bool {
+    state().with(|s| s.sdk_installing)
+}
+
+pub(crate) fn sdk_cancelling() -> bool {
+    sdk_installing() && sdk_cancel().load(Ordering::Acquire)
 }
 
 pub fn cancel_sdk_task() {
@@ -376,11 +408,10 @@ pub fn cancel_sdk_task() {
     }
     sdk_cancel().store(true, Ordering::Release);
     if let Err(err) = app_services().sdk.cancel_sdk_task() {
-        log::warn!("SDK cancel request failed: {err}");
+        failed("settings.sdk_cancel_failed", err);
+    } else {
+        state().update(|s| s.status_message = StatusText::Key("modals.sdk_cancelling"));
     }
-    state().update(|s| {
-        s.status_message = StatusText::Key("modals.sdk_cancelling");
-    });
 }
 
 /// 卸载指定已安装 API 版本（component 为空时卸载整个版本目录）。
@@ -395,20 +426,20 @@ pub fn uninstall_sdk_version(api_version: String) {
         .uninstall_sdk_package(&root, &api_version, None)
     {
         Ok(()) => {
-            state().update(|s| {
-                s.status_message = StatusText::Custom(
+            notify(
+                StatusText::Custom(
                     format!("{} {api_version}", nsh_core::t!("modals.sdk_uninstalled")).into(),
-                );
-            });
+                ),
+                false,
+            );
+            if sdk_active_version().is_some_and(|active| active.eq_ignore_ascii_case(&api_version))
+                && let Err(err) = persist_activation(&root, None)
+            {
+                failed("settings.sdk_config_failed", err);
+            }
             refresh_sdk_installed();
         }
-        Err(err) => {
-            state().update(|s| {
-                s.status_message = StatusText::Custom(
-                    format!("{}: {err}", nsh_core::t!("modals.sdk_uninstall_failed")).into(),
-                );
-            });
-        }
+        Err(err) => failed("modals.sdk_uninstall_failed", err),
     }
 }
 
@@ -500,39 +531,81 @@ pub(super) fn extract_api_number(raw: &str) -> Option<String> {
 
 /// 切换当前使用的已安装 API 版本，并回填 HDC / Previewer / NDK 路径到工具链。
 pub fn set_active_sdk_version(api_version: String) {
+    if sdk_busy() {
+        return;
+    }
     let Some(version) = sdk_installed()
         .into_iter()
         .find(|item| item.api_version.eq_ignore_ascii_case(&api_version))
     else {
         return;
     };
-    let services = app_services();
     let root = sdk_root();
-    state().update(|s| s.sdk_active_version = Some(version.api_version.clone()));
-    persist_sdk_config();
-    let mut toolchain = state().with(|s| s.toolchain.clone());
+    let mut toolchain = state().with_untracked(|s| s.toolchain.clone());
     app_services()
         .project
         .sdk_version_paths(&mut toolchain, &root, &version);
-    let _ = services.project.save_toolchain_settings(&toolchain);
-    services.device.configure_toolchain(&toolchain);
-    let workspace_root = state().with(|s| s.project.root.clone());
-    services
-        .lsp
-        .configure_workspace(&workspace_root, &toolchain);
+    match apply_activation(&root, Some(version.api_version.clone()), toolchain) {
+        Ok(()) => notify(
+            StatusText::Custom(
+                format!(
+                    "{} {}",
+                    nsh_core::t!("modals.sdk_activated"),
+                    version.api_version
+                )
+                .into(),
+            ),
+            false,
+        ),
+        Err(err) => failed("settings.sdk_config_failed", err),
+    }
+}
+
+// Only follow a changed tool path where the user is still viewing its saved
+// value. This also preserves edits on unrelated Settings pages.
+fn merge_paths(draft: &mut ToolchainSettings, saved: &ToolchainSettings, next: &ToolchainSettings) {
+    macro_rules! sync {
+        ($($field:ident),+) => {
+            $(if draft.$field == saved.$field {
+                draft.$field.clone_from(&next.$field);
+            })+
+        }
+    }
+    sync!(
+        sdk_path,
+        hdc_path,
+        ndk_path,
+        previewer_path,
+        ohpm_path,
+        hvigorw_path,
+        node_path,
+        java_home
+    );
+}
+
+fn apply_activation(
+    root: &std::path::Path,
+    active: Option<String>,
+    tools: ToolchainSettings,
+) -> CoreResult<()> {
+    let services = app_services();
+    let saved = state().with_untracked(|s| s.toolchain.clone());
+    services.project.save_toolchain_settings(&tools)?;
+    if let Err(error) = persist_activation(root, active) {
+        if let Err(rollback) = services.project.save_toolchain_settings(&saved) {
+            log::error!("Restoring SDK paths after activation failed: {rollback}");
+        }
+        return Err(error);
+    }
+    services.device.configure_toolchain(&tools);
+    let workspace_root = state().with_untracked(|s| s.project.root.clone());
+    services.lsp.configure_workspace(&workspace_root, &tools);
     state().update(|s| {
-        s.toolchain = toolchain.clone();
-        s.toolchain_draft = toolchain;
-        s.status_message = StatusText::Custom(
-            format!(
-                "{} {}",
-                nsh_core::t!("modals.sdk_activated"),
-                version.api_version
-            )
-            .into(),
-        );
+        merge_paths(&mut s.toolchain_draft, &s.toolchain, &tools);
+        s.toolchain = tools;
     });
     super::settings::sync_sdk();
+    Ok(())
 }
 
 fn api_level(api_version: &str) -> u32 {
@@ -545,9 +618,11 @@ fn api_level(api_version: &str) -> u32 {
 }
 
 /// 安装完成后刷新工具链（SDK 根目录及当前版本的 hdc/previewer/NDK 路径）并同步 Device/LSP。
-fn apply_installed_toolchain(installed: &[SdkInstalledVersion]) {
+fn apply_installed_toolchain(
+    root: &std::path::Path,
+    installed: &[SdkInstalledVersion],
+) -> CoreResult<()> {
     let services = app_services();
-    let root = sdk_root();
     let active = state()
         .with(|s| s.sdk_active_version.clone())
         .filter(|active| {
@@ -561,10 +636,6 @@ fn apply_installed_toolchain(installed: &[SdkInstalledVersion]) {
                 .max_by_key(|version| api_level(&version.api_version))
                 .map(|version| version.api_version.clone())
         });
-    if let Some(active) = active.as_deref() {
-        state().update(|s| s.sdk_active_version = Some(active.to_owned()));
-        persist_sdk_config();
-    }
     let mut toolchain = state().with(|s| s.toolchain.clone());
     if let Some(version) = active.as_deref().and_then(|active| {
         installed
@@ -573,7 +644,7 @@ fn apply_installed_toolchain(installed: &[SdkInstalledVersion]) {
     }) {
         app_services()
             .project
-            .sdk_version_paths(&mut toolchain, &root, version);
+            .sdk_version_paths(&mut toolchain, root, version);
     } else if toolchain.sdk_path.is_none() {
         toolchain.sdk_path = Some(root.display().to_string());
     }
@@ -603,102 +674,123 @@ fn apply_installed_toolchain(installed: &[SdkInstalledVersion]) {
             toolchain.previewer_path = detected.previewer_path;
         }
     }
-    let _ = services.project.save_toolchain_settings(&toolchain);
-    services.device.configure_toolchain(&toolchain);
-    let workspace_root = state().with(|s| s.project.root.clone());
-    services
-        .lsp
-        .configure_workspace(&workspace_root, &toolchain);
-    state().update(|s| {
-        s.toolchain = toolchain.clone();
-        s.toolchain_draft = toolchain;
-    });
-    super::settings::sync_sdk();
+    apply_activation(root, active, toolchain)
 }
 
-/// 由 UI 定时轮询调用：处理 SDK 后台任务的进度与完成事件。
-pub fn poll_sdk_events() {
-    let mut events = Vec::new();
-    {
-        let inbox = rx_slot();
-        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(rx) = guard.as_ref() {
-            loop {
-                match rx.try_recv() {
-                    Ok(ev) => events.push(ev),
-                    Err(mpsc::TryRecvError::Empty) => break,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        *guard = None;
-                        break;
-                    }
-                }
+// Drain each burst without rebuilding a package table for every network chunk.
+// A receiver closed without Done means the worker exited abnormally.
+fn poll_sdk_events(rx: &Receiver<SdkJobEvent>) -> Option<Result<SdkJobDone, String>> {
+    let mut progress = None;
+    loop {
+        match rx.try_recv() {
+            Ok(SdkJobEvent::Progress(next)) => progress = Some(next),
+            Ok(SdkJobEvent::Done(result)) => return Some(result),
+            Err(mpsc::TryRecvError::Empty) => break,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Some(Err(nsh_core::t!("settings.sdk_worker_stopped")));
             }
         }
     }
-    if events.is_empty() {
-        return;
+    if let Some(progress) = progress {
+        state().update(|s| s.sdk_progress = Some(progress));
     }
-    let mut finished: Option<Result<SdkJobDone, String>> = None;
-    for event in events {
-        match event {
-            SdkJobEvent::Progress(p) => {
-                state().update(|s| s.sdk_progress = Some(p));
-            }
-            SdkJobEvent::Done(result) => finished = Some(result),
+    None
+}
+
+fn finish_sdk_job(result: Result<SdkJobDone, String>) {
+    let installing = sdk_installing();
+    let cancelling = sdk_cancelling();
+    state().update(|s| {
+        s.sdk_busy = false;
+        s.sdk_installing = false;
+        s.sdk_progress = None;
+    });
+    match result {
+        Ok(SdkJobDone::Fetched(packages)) => {
+            state().update(|s| {
+                s.sdk_selected
+                    .retain(|name| packages.iter().any(|p| &p.name == name));
+                s.sdk_packages = packages;
+            });
+            notify(StatusText::Key("modals.sdk_manifest_updated"), false);
         }
+        Ok(SdkJobDone::Installed(root, installed)) => {
+            state().update(|s| {
+                update_installed(s, installed);
+                s.sdk_selected.clear();
+            });
+            match apply_installed_toolchain(&root, &sdk_installed()) {
+                Ok(()) => notify(StatusText::Key("modals.sdk_install_done"), false),
+                Err(error) => failed("settings.sdk_config_failed", error),
+            }
+            check_current_project_sdk();
+        }
+        Err(error) if cancelling => {
+            log::debug!("SDK install after cancellation: {error}");
+            notify(StatusText::Key("tasks.cancelled"), false);
+            refresh_sdk_installed();
+        }
+        Err(error) if installing => failed("modals.sdk_install_failed", error),
+        Err(error) => failed("settings.sdk_manifest_failed", error),
     }
-    if let Some(result) = finished {
-        *rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
-        match result {
-            Ok(SdkJobDone::Fetched(packages)) => {
-                state().update(|s| {
-                    s.sdk_packages = packages;
-                    s.sdk_busy = false;
-                    s.sdk_installing = false;
-                    s.sdk_progress = None;
-                    s.status_message = StatusText::Key("modals.sdk_manifest_updated");
-                });
-            }
-            Ok(SdkJobDone::Installed(installed)) => {
-                state().update(|s| {
-                    s.sdk_installed = installed;
-                    s.sdk_packages = s
-                        .sdk_packages
-                        .iter()
-                        .map(|p| {
-                            let target = s
-                                .sdk_installed
-                                .iter()
-                                .any(|v| v.api_version.eq_ignore_ascii_case(&p.api_version));
-                            let mut p = p.clone();
-                            p.installed = target;
-                            p
-                        })
-                        .collect();
-                    s.sdk_busy = false;
-                    s.sdk_installing = false;
-                    s.sdk_progress = None;
-                    s.sdk_selected.clear();
-                    s.status_message = StatusText::Key("modals.sdk_install_done");
-                });
-                apply_installed_toolchain(&sdk_installed());
-                check_current_project_sdk();
-            }
-            Err(err) => {
-                state().update(|s| {
-                    s.sdk_busy = false;
-                    s.sdk_installing = false;
-                    s.sdk_progress = None;
-                    s.status_message = if sdk_cancelling() {
-                        log::debug!("SDK install after cancellation: {err}");
-                        StatusText::Key("tasks.cancelled")
-                    } else {
-                        StatusText::Custom(
-                            format!("{}: {err}", nsh_core::t!("modals.sdk_install_failed")).into(),
-                        )
-                    };
-                });
-            }
-        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn Disconnect() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        state().update(|s| {
+            s.sdk_busy = true;
+            s.sdk_installing = true;
+        });
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        finish_sdk_job(poll_sdk_events(&rx).expect("a closed receiver is terminal"));
+        view()
+            .flex_col()
+            .child(text(|| {
+                format!("Busy {} Installing {}", sdk_busy(), sdk_installing())
+            }))
+            .child(text(|| {
+                sdk_message()
+                    .map(|(message, _)| message)
+                    .unwrap_or_default()
+            }))
+    }
+
+    #[test]
+    fn worker_exit_without_completion_releases_all_sdk_actions() -> Result<(), String> {
+        let cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Disconnect>());
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+        app.wait_for("Busy false Installing false")?;
+        app.wait_for("SDK component install failed: The SDK worker stopped unexpectedly")
+    }
+
+    #[test]
+    fn activation_only_updates_tool_paths_without_pending_edits() {
+        let saved = ToolchainSettings {
+            node_path: Some("node".into()),
+            ..Default::default()
+        };
+        let next = ToolchainSettings {
+            node_path: Some("detected".into()),
+            sdk_path: Some("sdk".into()),
+            hdc_path: Some("sdk/hdc".into()),
+            ..Default::default()
+        };
+        let mut draft = ToolchainSettings {
+            node_path: None,
+            hdc_path: Some("mine/hdc".into()),
+            disable_build_cache: true,
+            ..Default::default()
+        };
+        merge_paths(&mut draft, &saved, &next);
+        assert_eq!(draft.sdk_path.as_deref(), Some("sdk"));
+        assert_eq!(draft.node_path, None);
+        assert_eq!(draft.hdc_path.as_deref(), Some("mine/hdc"));
+        assert!(draft.disable_build_cache);
     }
 }

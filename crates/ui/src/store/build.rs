@@ -231,7 +231,6 @@ pub fn trigger_run() {
 pub fn poll_runtime_streams() {
     super::tasks::poll();
     super::arkui_x::poll();
-    super::sdk::poll_sdk_events();
     poll_reload();
     super::testing::poll();
     super::cloud::poll();

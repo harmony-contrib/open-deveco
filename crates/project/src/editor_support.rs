@@ -36,12 +36,15 @@ fn config_path(root: &Path) -> PathBuf {
     root.join(".opendeveco").join("editor-support.json")
 }
 
-fn read_config(root: &Path) -> StoredConfig {
+fn read_config(root: &Path) -> CoreResult<StoredConfig> {
     let path = config_path(root);
-    let Ok(raw) = fs::read_to_string(path) else {
-        return StoredConfig::default();
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(StoredConfig::default()),
+        Err(e) => return Err(CoreError::Internal(format!("{}: {e}", path.display()))),
     };
-    serde_json::from_str(&raw).unwrap_or_default()
+    serde_json::from_str(&raw)
+        .map_err(|e| CoreError::InvalidInput(format!("{}: {e}", path.display())))
 }
 
 fn write_config(root: &Path, config: &StoredConfig) -> CoreResult<()> {
@@ -51,7 +54,12 @@ fn write_config(root: &Path, config: &StoredConfig) -> CoreResult<()> {
     }
     let json =
         serde_json::to_string_pretty(config).map_err(|e| CoreError::Internal(e.to_string()))?;
-    fs::write(path, json).map_err(|e| CoreError::Internal(e.to_string()))
+    use std::io::Write;
+    let fail = |e: std::io::Error| CoreError::Internal(format!("{}: {e}", path.display()));
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(fail)?;
+    temp.write_all(json.as_bytes()).map_err(fail)?;
+    temp.persist(&path).map_err(|e| fail(e.error))?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -266,11 +274,11 @@ fn section_matches(pattern: &str, rel_path: &str, file_name: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 pub fn load_copyright(root: &Path) -> CoreResult<CopyrightSettings> {
-    Ok(read_config(root).copyright)
+    Ok(read_config(root)?.copyright)
 }
 
 pub fn save_copyright(root: &Path, settings: &CopyrightSettings) -> CoreResult<()> {
-    let mut cfg = read_config(root);
+    let mut cfg = read_config(root)?;
     cfg.copyright = settings.clone();
     write_config(root, &cfg)
 }
@@ -459,13 +467,13 @@ pub fn update_copyright_headers(
 // ---------------------------------------------------------------------------
 
 pub fn load_todo_patterns(root: &Path) -> CoreResult<Vec<TodoPattern>> {
-    Ok(read_config(root)
+    Ok(read_config(root)?
         .todos
         .unwrap_or_else(TodoPattern::defaults))
 }
 
 pub fn save_todo_patterns(root: &Path, patterns: &[TodoPattern]) -> CoreResult<()> {
-    let mut cfg = read_config(root);
+    let mut cfg = read_config(root)?;
     cfg.todos = Some(patterns.to_vec());
     write_config(root, &cfg)
 }
@@ -583,11 +591,11 @@ pub fn scan_todos(root: &Path, patterns: &[TodoPattern]) -> CoreResult<Vec<TodoM
 // ---------------------------------------------------------------------------
 
 pub fn load_spell_dictionary(root: &Path) -> CoreResult<Vec<String>> {
-    Ok(read_config(root).spell_words)
+    Ok(read_config(root)?.spell_words)
 }
 
 pub fn save_spell_dictionary(root: &Path, words: &[String]) -> CoreResult<()> {
-    let mut cfg = read_config(root);
+    let mut cfg = read_config(root)?;
     let mut cleaned: Vec<String> = words
         .iter()
         .map(|w| w.trim().to_ascii_lowercase())
@@ -655,6 +663,26 @@ pub fn unified_diff(left_label: &str, left: &str, right_label: &str, right: &str
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn dictionary_and_copyright_share_a_file_and_refuse_to_overwrite_malformed_data() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let copyright = CopyrightSettings {
+            enabled: true,
+            author: "Studio".into(),
+            ..Default::default()
+        };
+        save_copyright(root, &copyright).unwrap();
+        save_spell_dictionary(root, &["DevEco".into(), "deveco".into()]).unwrap();
+        assert_eq!(load_spell_dictionary(root).unwrap(), vec!["deveco"]);
+        assert_eq!(load_copyright(root).unwrap(), copyright);
+        let path = config_path(root);
+        fs::write(&path, "{invalid").unwrap();
+        assert!(load_copyright(root).is_err());
+        assert!(save_spell_dictionary(root, &[]).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "{invalid");
+    }
 
     #[test]
     fn resolves_editorconfig_hierarchy_root_flag_and_globs() {

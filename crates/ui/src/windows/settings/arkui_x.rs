@@ -74,11 +74,7 @@ macro_rules! path_field {
             $key,
             PathPickerKind::$kind,
             || cross::draft().$field.unwrap_or_default(),
-            |value| {
-                cross::edit(|t| {
-                    t.$field = (!value.trim().is_empty()).then(|| value.trim().to_owned())
-                })
-            },
+            |value| cross::edit(|t| t.$field = (!value.is_empty()).then_some(value)),
         )
     };
 }
@@ -112,6 +108,7 @@ fn version_row(columns: [String; 4], header: bool) -> impl IntoElement {
 pub(super) fn content(setup: Signal<bool>) -> impl IntoElement {
     cross::probe_tools(cross::draft());
     let status = computed(cross::health);
+    let sdk = computed(cross::sdk_health);
     view()
         .w_full()
         .flex_col()
@@ -121,14 +118,10 @@ pub(super) fn content(setup: Signal<bool>) -> impl IntoElement {
             "cross.location",
             PathPickerKind::Folder,
             || cross::draft().sdk_path.unwrap_or_default(),
-            |value| {
-                cross::edit(|d| {
-                    d.sdk_path = (!value.trim().is_empty()).then(|| value.trim().to_owned())
-                })
-            },
+            |value| cross::edit(|d| d.sdk_path = (!value.is_empty()).then_some(value)),
         ))
         .child(when(
-            move || !cross::probing() && !status.with(|v| v.as_ref().is_some_and(|s| s.sdk)),
+            move || !cross::probing() && !sdk.with(|v| v.as_ref().is_some_and(|s| s.sdk)),
             || {
                 text(tr("cross.specify"))
                     .text_size(px(13.))
@@ -153,7 +146,7 @@ pub(super) fn content(setup: Signal<bool>) -> impl IntoElement {
                 ))
                 .child(dynamic(move || {
                     let mut rows = Vec::new();
-                    if let Some(health) = status.get() {
+                    if let Some(health) = sdk.get() {
                         for version in health.versions {
                             rows.push(
                                 version_row(

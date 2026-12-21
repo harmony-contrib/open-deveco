@@ -95,6 +95,7 @@ pub fn settings_page() -> SettingsPage {
 pub fn select_settings_page(page: SettingsPage) {
     let was_closed = !show_settings_modal();
     if was_closed {
+        quality_settings::begin();
         pending().set(Pending::default());
     }
     state().update(|s| {
@@ -170,9 +171,20 @@ pub fn settings_forward() {
 
 pub fn settings_page_modified(page: SettingsPage) -> bool {
     use SettingsPage::*;
+    if matches!(page, Editor | Inspections | Terminal) && quality_settings::changed(page) {
+        return true;
+    }
+    let build_modified = || {
+        state().with(|s| {
+            s.toolchain_draft.build_backend != s.toolchain.build_backend
+                || s.toolchain_draft.build_jobs != s.toolchain.build_jobs
+                || s.toolchain_draft.disable_build_cache != s.toolchain.disable_build_cache
+        })
+    };
     match page {
         Appearance => {
             pending().with(|p| p.theme.is_some() || p.appearance.is_some() || p.language.is_some())
+                || state().with(|s| s.pref_draft.interface != s.preferences.interface)
         }
         Logging => pending().with(|p| p.log.is_some()),
         Keymap => pending().with(|p| p.keys.is_some()),
@@ -187,7 +199,8 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
                 || s.pref_draft.maintenance.automatic != s.preferences.maintenance.automatic
         }),
         Editor => state().with(|s| {
-            s.pref_draft.tab_width != s.preferences.tab_width
+            s.pref_draft.spell_enabled != s.preferences.spell_enabled
+                || s.pref_draft.tab_width != s.preferences.tab_width
                 || s.pref_draft.spaces != s.preferences.spaces
                 || s.pref_draft.wrap != s.preferences.wrap
                 || s.pref_draft.breadcrumbs != s.preferences.breadcrumbs
@@ -216,24 +229,20 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
                 || s.pref_draft.terminal_env != s.preferences.terminal_env
         }),
         Network => state().with(|s| s.pref_draft.http_proxy != s.preferences.http_proxy),
-        Build => {
-            agc_changed()
+        Build => agc_changed() || build_modified(),
+        ArkUiX => state().with(|s| s.toolchain_draft.arkui_x != s.toolchain.arkui_x),
+        Toolchains => {
+            build_modified()
                 || state().with(|s| {
-                    s.toolchain_draft.build_backend != s.toolchain.build_backend
-                        || s.toolchain_draft.build_jobs != s.toolchain.build_jobs
-                        || s.toolchain_draft.disable_build_cache != s.toolchain.disable_build_cache
+                    s.toolchain_draft.sdk_path != s.toolchain.sdk_path
+                        || s.toolchain_draft.arkdown_path != s.toolchain.arkdown_path
+                        || s.toolchain_draft.hdc_path != s.toolchain.hdc_path
+                        || s.toolchain_draft.node_path != s.toolchain.node_path
+                        || s.toolchain_draft.java_home != s.toolchain.java_home
+                        || s.toolchain_draft.ohpm_path != s.toolchain.ohpm_path
+                        || s.toolchain_draft.hvigorw_path != s.toolchain.hvigorw_path
                 })
         }
-        ArkUiX => state().with(|s| s.toolchain_draft.arkui_x != s.toolchain.arkui_x),
-        Toolchains => state().with(|s| {
-            s.toolchain_draft.sdk_path != s.toolchain.sdk_path
-                || s.toolchain_draft.arkdown_path != s.toolchain.arkdown_path
-                || s.toolchain_draft.hdc_path != s.toolchain.hdc_path
-                || s.toolchain_draft.node_path != s.toolchain.node_path
-                || s.toolchain_draft.java_home != s.toolchain.java_home
-                || s.toolchain_draft.ohpm_path != s.toolchain.ohpm_path
-                || s.toolchain_draft.hvigorw_path != s.toolchain.hvigorw_path
-        }),
         Languages => state().with(|s| {
             s.toolchain_draft.cangjie_home != s.toolchain.cangjie_home
                 || s.toolchain_draft.cargo_home != s.toolchain.cargo_home
@@ -373,7 +382,14 @@ pub(crate) fn preference_error() -> Option<SharedString> {
     state().with(|s| s.preference_error.clone())
 }
 pub(crate) fn settings_changed() -> bool {
-    mcp::changed()
+    [
+        SettingsPage::Editor,
+        SettingsPage::Inspections,
+        SettingsPage::Terminal,
+    ]
+    .into_iter()
+    .any(quality_settings::changed)
+        || mcp::changed()
         || super::sdk::sdk_config_changed()
         || pending().with(|p| {
             p.retry_agc
@@ -391,6 +407,7 @@ pub fn toolchain_changed() -> bool {
 }
 
 pub fn close_settings_modal() {
+    quality_settings::cancel();
     crate::theme::restore();
     pending().set(Pending::default());
     super::sdk::revert_sdk_config();
@@ -532,6 +549,8 @@ pub fn detect_toolchain_draft() {
     if let Ok(detected) = services.project.detect_toolchain_settings() {
         state().update(|s| {
             s.toolchain_draft = ToolchainSettings {
+                ndk_path: s.toolchain_draft.ndk_path.clone(),
+                arkui_x: s.toolchain_draft.arkui_x.clone(),
                 cargo_home: s.toolchain_draft.cargo_home.clone(),
                 cangjie_home: s.toolchain_draft.cangjie_home.clone(),
                 cmake: s.toolchain_draft.cmake.clone(),
@@ -555,6 +574,7 @@ pub(crate) fn apply_toolchain_draft() {
 }
 
 fn persist_toolchain(close: bool) {
+    quality_settings::stage_terminal();
     let services = app_services();
     let draft = services
         .project
@@ -566,13 +586,20 @@ fn persist_toolchain(close: bool) {
     let tools_changed = toolchain_changed();
     let cross_changed = state().with_untracked(|s| s.toolchain.arkui_x != draft.arkui_x);
     let sdk_changed = state().with_untracked(|s| s.toolchain.sdk_path != draft.sdk_path);
-    let sdk_cfg_changed = super::sdk::sdk_config_changed();
+    let sdk_cfg_changed =
+        super::sdk::sdk_config_changed() || sdk_changed || prefs.http_proxy != previous.http_proxy;
     let persist = || -> open_deveco_core::CoreResult<()> {
+        // Finish validating every draft before making changes to any page.
+        let listener = mcp::prepare()?;
+        quality_settings::validate().map_err(open_deveco_core::CoreError::InvalidInput)?;
+        if sdk_cfg_changed {
+            super::sdk::prepare_sdk_config()?;
+        }
         if tools_changed {
             services.project.save_toolchain_settings(&draft)?;
         }
-        if sdk_cfg_changed || prefs.http_proxy != preferences().http_proxy {
-            super::sdk::commit_sdk_config();
+        if sdk_cfg_changed {
+            super::sdk::commit_sdk_config()?;
         }
         if let Some(keys) = &changes.keys {
             services.project.save_keymap(keys)?;
@@ -588,7 +615,8 @@ fn persist_toolchain(close: bool) {
         } else {
             crate::theme::restore();
         }
-        mcp::apply()?;
+        quality_settings::commit().map_err(open_deveco_core::CoreError::InvalidInput)?;
+        mcp::apply(listener)?;
         if prefs != previous {
             services.project.save_preferences(&prefs)?;
         }
@@ -632,6 +660,7 @@ fn persist_toolchain(close: bool) {
                 s.status_message = StatusText::Key("status.saved_toolchain");
                 push_log(s, format!("[settings] {}", s.status_message.resolve()));
             });
+            quality_settings::refresh();
             sync_settings();
             if cross_changed {
                 super::arkui_x::probe();
@@ -699,8 +728,13 @@ fn sync_windows(reload_sdk: bool) {
         )
     });
     crate::projects::other_windows(|| {
-        let (changed, sdk_changed) = state()
-            .with_untracked(|s| (s.toolchain != tools, s.toolchain.sdk_path != tools.sdk_path));
+        let (changed, sdk_changed, spelling_changed) = state().with_untracked(|s| {
+            (
+                s.toolchain != tools,
+                s.toolchain.sdk_path != tools.sdk_path,
+                s.preferences.spell_enabled != prefs.spell_enabled,
+            )
+        });
         state().update(|s| {
             if s.pref_draft == s.preferences {
                 s.pref_draft = prefs.clone();
@@ -711,6 +745,12 @@ fn sync_windows(reload_sdk: bool) {
                     &s.preferences.interface,
                     &prefs.interface,
                 );
+                if s.pref_draft.http_proxy == s.preferences.http_proxy {
+                    s.pref_draft.http_proxy.clone_from(&prefs.http_proxy);
+                }
+                if s.pref_draft.spell_enabled == s.preferences.spell_enabled {
+                    s.pref_draft.spell_enabled = prefs.spell_enabled;
+                }
                 if s.pref_draft.agc_cli == s.preferences.agc_cli {
                     s.pref_draft.agc_cli.clone_from(&prefs.agc_cli);
                 }
@@ -739,6 +779,9 @@ fn sync_windows(reload_sdk: bool) {
         }
         if sdk_changed || reload_sdk {
             super::migration::inputs_changed();
+        }
+        if spelling_changed {
+            super::lsp::refresh_inspections();
         }
     })
 }
@@ -831,6 +874,46 @@ pub fn reset_stripe_pins() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[component]
+    fn DraftChecks() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        open_preferences();
+        let old = preferences().interface;
+        let original_tools = current_toolchain();
+        edit_pref(|p| p.interface.red_green = !old.red_green);
+        set_build_jobs(if original_tools.build_jobs.map(|v| v.get()) == Some(2) {
+            3
+        } else {
+            2
+        });
+        assert!(settings_page_modified(SettingsPage::Appearance));
+        assert!(settings_page_modified(SettingsPage::Toolchains));
+        assert!(settings_page_modified(SettingsPage::Build));
+        assert!(!settings_page_modified(SettingsPage::Font));
+        mcp::edit(|s| s.enabled = true);
+        mcp::set_port("65536");
+        apply_toolchain_draft();
+        assert!(preference_error().is_some());
+        assert!(show_settings_modal());
+        assert_eq!(preferences().interface, old);
+        assert_eq!(current_toolchain(), original_tools);
+        assert!(settings_changed());
+        assert_eq!(mcp::port(), "65536");
+        close_settings_modal();
+        assert!(!settings_changed());
+        text("Drafts discarded")
+    }
+
+    #[test]
+    fn invalid_mcp_configuration_keeps_the_other_pages_in_the_draft() -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<DraftChecks>(),
+        ))
+        .unwrap();
+        app.wait_for("Drafts discarded")
+    }
 
     #[test]
     fn syncing_zoom_respects_unapplied_font_edits() {

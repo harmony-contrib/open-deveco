@@ -840,6 +840,21 @@ workbench:
   ru: "Русский"
 
 settings:
+  inspection_hint: "Подсказка"
+  inspections_empty: "Нет подходящих правил проверки"
+  quality_project: "Чтобы изменить эти настройки, откройте проект."
+  sdk_cancel_failed: "Не удалось отменить задачу SDK"
+  sdk_config_failed: "Ошибка конфигурации SDK"
+  sdk_fetching: "Загрузка манифеста SDK…"
+  sdk_manifest_failed: "Не удалось загрузить манифест SDK"
+  sdk_stage_cancelled: "Отменено"
+  sdk_stage_completed: "Завершено"
+  sdk_stage_downloading: "Загрузка"
+  sdk_stage_extracting: "Распаковка"
+  sdk_stage_failed: "Ошибка"
+  sdk_stage_queued: "В очереди"
+  sdk_stage_verifying: "Проверка"
+  sdk_worker_stopped: "Фоновая задача SDK неожиданно завершилась"
   apply: "Применить"
   title: "Настройки"
   search: "Поиск настроек"
@@ -896,8 +911,6 @@ settings:
   inspections: "Инспекции"
   inspections_desc: "Включайте и отключайте правила code-linter.json5 по категориям и задавайте уровень."
   inspections_filter: "Фильтр правил по коду или группе..."
-  inspections_save: "Сохранить правила"
-  inspections_saved: "Правила сохранены в code-linter.json5."
   inspections_unavailable: "Метаданные правил недоступны для этого проекта."
   modified_only: "Только изменённые"
   back: "Назад"
@@ -2592,6 +2605,7 @@ vision:
   implementation: "реализация"
 
 prefs:
+  env_invalid: "Имя может содержать латинские буквы, цифры и знак подчёркивания и не должно начинаться с цифры. Значение не может содержать нулевой символ."
   preview: "Введите текст для просмотра"
   ok: "ОК"
   editor: "Редактор"
@@ -3274,17 +3288,17 @@ copyright:
   author: "Автор"
   template: "Шаблон"
   scope: "Шаблоны области"
-  save: "Сохранить шаблон"
-  saved: "Настройки авторских прав сохранены."
   update_years: "Обновить годы"
   updated: "Обновлено заголовков"
 
 spell:
+  accepted: "Принятые слова"
+  add_word: "Добавить слово"
+  duplicate: "Это слово уже есть в словаре."
+  enter_word: "Введите слово"
   title: "Проверка орфографии"
   enabled: "Проверять комментарии и Markdown"
   dictionary: "Свой словарь"
-  save: "Сохранить словарь"
-  saved: "Словарь сохранён."
 
 console:
   clear: "Очистить консоль"
