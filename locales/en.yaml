@@ -964,6 +964,8 @@ inspection:
   warnings: "Warns"
   suggestions: "Suggestions"
   search: "Filter by description, ruleId"
+  rule_id: "Filter by ruleId"
+  description_filter: "Filter by description"
   case: "Match Case"
   words: "Whole Words"
   description: "Defect Description"

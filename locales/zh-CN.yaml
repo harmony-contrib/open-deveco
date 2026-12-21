@@ -964,6 +964,8 @@ inspection:
   warnings: "警告"
   suggestions: "建议"
   search: "按描述或规则 ID 筛选"
+  rule_id: "按规则 ID 筛选"
+  description_filter: "按描述筛选"
   case: "区分大小写"
   words: "全词匹配"
   description: "问题描述"

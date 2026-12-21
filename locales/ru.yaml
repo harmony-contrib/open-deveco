@@ -964,6 +964,8 @@ inspection:
   warnings: "Предупреждения"
   suggestions: "Рекомендации"
   search: "Описание или код правила"
+  rule_id: "Фильтр по ruleId"
+  description_filter: "Фильтр по описанию"
   case: "Учитывать регистр"
   words: "Слова целиком"
   description: "Описание проблемы"
