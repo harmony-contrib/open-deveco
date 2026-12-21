@@ -278,6 +278,7 @@ actions! {
         "settings.logging", "", "", always, || store::select_settings_page(SettingsPage::Logging);
     }
     "menu.help" {
+        "tips.title", "", "", always, crate::tips::show;
         "maintenance.about", "", "", always, crate::maintenance::show_about;
         "maintenance.check", "", "", always, crate::maintenance::manual_check;
         "maintenance.updates", "", "", always, || store::select_settings_page(SettingsPage::Updates);
