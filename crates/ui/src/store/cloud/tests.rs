@@ -21,6 +21,8 @@ struct Mock {
     deployed: AtomicBool,
     mappings: std::sync::atomic::AtomicUsize,
     pause: Mutex<Option<Pause>>,
+    traces: Mutex<Vec<String>>,
+    fail_trace: AtomicBool,
     queries: Mutex<Vec<(String, u16, &'static str)>>,
 }
 
@@ -167,6 +169,36 @@ impl CloudProvider for Mock {
         unreachable!()
     }
 }
+impl open_deveco_core::ProfilerService for Mock {
+    fn name(&self) -> &'static str {
+        "test"
+    }
+    fn start_capture(&self, _: &str, _: open_deveco_core::ProfileSampleKind) -> CoreResult<()> {
+        unreachable!()
+    }
+    fn stop_capture(&self, _: &str) -> CoreResult<()> {
+        unreachable!()
+    }
+    fn symbolicate_cloud_fault(
+        &self,
+        fault: &Fault,
+        _: &Path,
+        _: Option<&Path>,
+        _: &open_deveco_core::ToolchainSettings,
+        _: Arc<AtomicBool>,
+    ) -> CoreResult<SymbolicatedFaultLog> {
+        self.traces.lock().unwrap().push(fault.fingerprint.clone());
+        // Intentionally finish after cancellation, just like a slow reader.
+        self.pause_after(usize::MAX);
+        if self.fail_trace.swap(false, Ordering::AcqRel) {
+            return Err(CoreError::ProcessFailed("Invalid mapping".into()));
+        }
+        Ok(SymbolicatedFaultLog {
+            warnings: vec![format!("Resolved {}", fault.fingerprint)],
+            ..Default::default()
+        })
+    }
+}
 impl ApmProvider for Mock {
     fn faults(&self, target: &App, days: u16, _: &AtomicBool) -> CoreResult<Vec<Fault>> {
         self.queries
@@ -188,12 +220,20 @@ impl ApmProvider for Mock {
                 kind: "Crash".into(),
                 title: "Unexpected error".into(),
                 fingerprint: "CRASH-1".into(),
+                stack: "at start".into(),
                 ..Default::default()
             },
             Fault {
                 kind: "ANR".into(),
                 title: "Blocked UI".into(),
                 fingerprint: "ANR-2".into(),
+                ..Default::default()
+            },
+            Fault {
+                kind: "Crash".into(),
+                title: "Click error".into(),
+                fingerprint: "CRASH-3".into(),
+                stack: "at click".into(),
                 ..Default::default()
             },
         ])
@@ -315,12 +355,12 @@ fn start_with(mock: Mock) -> (Restore, Arc<Mock>, Headless) {
     let build = Arc::new(mock);
     set_app_services(AppServices {
         build: build.clone(),
+        profiler: build.clone(),
         ..original
     });
     let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
-    if build.adapter.is_some() {
-        cfg.environment.os = nsh_core::platform::Os::MacOs;
-    }
+    // Desktop Tab navigation includes rows as well as text inputs.
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
     cfg.viewport = nsh_engine::Size::new(px(1600.), px(840.));
     (restore, build, Headless::start(cfg).unwrap())
 }
@@ -360,6 +400,82 @@ fn reports_filter_freezes_by_fingerprint_and_show_metrics() -> Result<(), String
     ui.press("id:cloud.metrics")?;
     ui.wait_for("60 fps")
 }
+fn pause_trace(backend: &Mock) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (entered, waiting) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    *backend.pause.lock().unwrap() = Some(Pause {
+        after: usize::MAX,
+        entered,
+        resume,
+    });
+    (waiting, release)
+}
+
+#[test]
+fn selecting_a_fault_replaces_the_pending_detail_and_skips_stale_results() -> Result<(), String> {
+    let (_restore, backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.connect")?;
+    ui.press("Show operation reports")?;
+    let (waiting, release) = pause_trace(&backend);
+    ui.press("id:cloud.connect >> nth=1")?;
+    ui.wait_for("id:cloud.report.0")?;
+    ui.wait_for("at start")?;
+    ui.wait_for("id:cloud.trace-cancel")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.press("id:cloud.report.2")?;
+    ui.wait_for("at click")?;
+    assert_eq!(ui.screen().count("at start")?, 0);
+    ui.press("id:cloud.report.0")?;
+    ui.press("id:cloud.report.2")?;
+    release.send(()).unwrap();
+    ui.wait_for("Resolved CRASH-3")?;
+    assert_eq!(ui.screen().count("Resolved CRASH-1")?, 0);
+    assert_eq!(*backend.traces.lock().unwrap(), ["CRASH-1", "CRASH-3"]);
+
+    let (waiting, release) = pause_trace(&backend);
+    backend.fail_trace.store(true, Ordering::Release);
+    ui.press("id:cloud.report.0")?;
+    ui.wait_for("at start")?;
+    ui.wait_for("id:cloud.trace-cancel")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.type_text("id:cloud.fingerprint", "")?;
+    ui.press_key("tab")?;
+    ui.press_key("tab")?;
+    ui.press_key("enter")?;
+    ui.wait_for("at click")?;
+    release.send(()).unwrap();
+    ui.wait_for("Resolved CRASH-3")?;
+    assert_eq!(ui.screen().count("process failed: Invalid mapping")?, 0);
+    Ok(())
+}
+
+#[test]
+fn selecting_after_failure_cancellation_and_filter_changes_keeps_details_current()
+-> Result<(), String> {
+    let (_restore, backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.connect")?;
+    ui.press("Show operation reports")?;
+    backend.fail_trace.store(true, Ordering::Release);
+    ui.press("id:cloud.connect >> nth=1")?;
+    ui.wait_for("process failed: Invalid mapping")?;
+    let (waiting, release) = pause_trace(&backend);
+    ui.press("id:cloud.report.2")?;
+    ui.wait_for("id:cloud.trace-cancel")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.press("id:cloud.trace-cancel")?;
+    ui.wait_for("Operation interrupted")?;
+    release.send(()).unwrap();
+    ui.press("id:cloud.report.0")?;
+    ui.wait_for("Resolved CRASH-1")?;
+    assert_eq!(ui.screen().count("Operation interrupted")?, 0);
+    ui.type_text("id:cloud.fingerprint", "CRASH-3")?;
+    ui.wait_for("Resolved CRASH-3")?;
+    ui.press("id:cloud.freeze")?;
+    ui.wait_for("No Data >> nth=1")?;
+    assert_eq!(ui.screen().count("at click")?, 0);
+    Ok(())
+}
+
 #[test]
 fn changing_apps_loads_only_the_visible_report_and_resets_search() -> Result<(), String> {
     let (_restore, backend, mut ui) = start_mock();

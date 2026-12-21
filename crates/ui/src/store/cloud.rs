@@ -2,7 +2,7 @@
 //! after the user connects an account and an application is selected.
 #[cfg(test)]
 mod tests;
-use super::*;
+use super::{requests::Query, *};
 use open_deveco_core::{
     AppServices, CoreError, CoreResult, DebugSessionConfig, SymbolicatedFaultLog,
     cloud::{Resource, *},
@@ -39,6 +39,15 @@ impl<T> Report<T> {
 }
 
 #[derive(Default, Clone)]
+pub(crate) enum Trace {
+    #[default]
+    Idle,
+    Loading(Arc<AtomicBool>),
+    Ready(Box<SymbolicatedFaultLog>),
+    Failed(String),
+}
+
+#[derive(Default, Clone)]
 pub(crate) struct State {
     pub files: Inventory,
     pub selected: Option<Resource>,
@@ -59,7 +68,7 @@ pub(crate) struct State {
     pub faults: Report<Fault>,
     pub metrics: Report<Metric>,
     pub selected_fault: Option<usize>,
-    pub trace: Option<SymbolicatedFaultLog>,
+    pub trace: Trace,
     pub mapping: Option<PathBuf>,
     pub auto_upload: bool,
     release: Option<ReleaseTarget>,
@@ -93,7 +102,6 @@ enum Event {
     Response(String),
     Faults(Vec<Fault>),
     Metrics(Vec<Metric>),
-    Trace(usize, SymbolicatedFaultLog),
     Note(String),
     Done,
     Failed(String),
@@ -181,7 +189,10 @@ pub(super) fn cancel_debug() {
 }
 pub(super) fn reset() {
     cancel();
-    edit(|s| *s = State::default());
+    edit(|s| {
+        s.clear_detail();
+        *s = State::default();
+    });
 }
 fn start(
     kind: Job,
@@ -325,9 +336,16 @@ impl State {
         self.pending = None;
         self.status.clear();
     }
-    pub fn clear_detail(&mut self) {
+    fn clear_detail(&mut self) {
+        if let Trace::Loading(cancel) = &self.trace {
+            cancel.store(true, Ordering::Release);
+        }
         self.selected_fault = None;
-        self.trace = None;
+        self.trace = Trace::Idle;
+    }
+    pub fn select_first_fault(&mut self) {
+        self.clear_detail();
+        self.selected_fault = self.faults.rows().iter().position(|f| self.matches(f));
     }
     pub fn matches(&self, f: &Fault) -> bool {
         let category = match f.kind.to_ascii_lowercase().as_str() {
@@ -358,6 +376,7 @@ pub(crate) fn properties(f: &Fault) -> [&str; 5] {
 }
 
 pub(super) fn poll() {
+    poll_trace();
     if state().with_untracked(|s| {
         s.screen == AppScreen::Workspace
             && !s.cloud.loaded
@@ -451,11 +470,9 @@ pub(super) fn poll() {
             Event::Response(value) => c.response = value,
             Event::Faults(faults) => {
                 c.faults = Report::Ready(faults);
-                c.clear_detail();
+                c.select_first_fault();
             }
             Event::Metrics(metrics) => c.metrics = Report::Ready(metrics),
-            Event::Trace(i, trace) if c.selected_fault == Some(i) => c.trace = Some(trace),
-            Event::Trace(_, _) => {}
             Event::Failed(note) if matches!(c.faults, Report::Loading) => {
                 c.faults = Report::Failed(note);
             }
@@ -635,29 +652,70 @@ pub(crate) fn reports() {
     })
 }
 pub(crate) fn inspect(index: usize) {
-    if busy() {
-        return;
-    }
-    let (Some(fault), archive, tools) = state().with(|s| {
-        (
-            s.cloud.faults.rows().get(index).cloned(),
-            s.cloud.mapping.clone(),
+    edit(|s| {
+        if s.faults.rows().get(index).is_some_and(|f| s.matches(f)) {
+            s.clear_detail();
+            s.selected_fault = Some(index);
+        }
+    });
+}
+
+pub(crate) fn cancel_trace() {
+    Query::FaultTrace.cancel();
+    edit(|s| {
+        if let Trace::Loading(cancel) = &s.trace {
+            cancel.store(true, Ordering::Release);
+            s.trace = Trace::Failed(nsh_core::t!("cloud.interrupted"));
+        }
+    });
+}
+
+// Use the per-window query queue so a slow map reader cannot block account
+// actions. Only the latest selection waits behind the running reader.
+fn poll_trace() {
+    let Some((fault, root, archive, tools)) = state().with_untracked(|s| {
+        let cloud = &s.cloud;
+        if !matches!(cloud.trace, Trace::Idle) {
+            return None;
+        }
+        let fault = cloud.faults.rows().get(cloud.selected_fault?)?;
+        if fault.stack.trim().is_empty() {
+            return None;
+        }
+        Some((
+            fault.clone(),
+            s.project.root.clone(),
+            cloud.mapping.clone(),
             s.toolchain.clone(),
-        )
+        ))
     }) else {
         return;
     };
-    edit(|s| {
-        s.selected_fault = Some(index);
-        s.trace = None;
-    });
-    let root = current_project_root();
-    start(Job::Account, move |svc, cancel, _| {
-        svc.profiler
-            .symbolicate_cloud_fault(&fault, &root, archive.as_deref(), &tools, cancel)
-            .map(|r| Event::Trace(index, r))
-    });
+    let profiler = app_services().profiler;
+    let cancel = Arc::new(AtomicBool::new(false));
+    edit(|s| s.trace = Trace::Loading(cancel.clone()));
+    let worker = cancel.clone();
+    Query::FaultTrace.schedule(
+        move |_, _| {
+            profiler
+                .symbolicate_cloud_fault(&fault, &root, archive.as_deref(), &tools, worker)
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            // An app, category or filter can invalidate the selection without
+            // scheduling a replacement, even if the profiler returned success.
+            if !cancel.load(Ordering::Acquire) {
+                edit(|s| {
+                    s.trace = match result {
+                        Ok(trace) => Trace::Ready(Box::new(trace)),
+                        Err(message) => Trace::Failed(message),
+                    }
+                });
+            }
+        },
+    );
 }
+
 pub(crate) fn review() {
     let Some(app) = get(|s| s.app.clone()) else {
         return;
