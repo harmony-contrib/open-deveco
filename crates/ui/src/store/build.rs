@@ -266,6 +266,9 @@ pub fn poll_runtime_streams() {
     // A completed job has already sent its last line. Drain after reading the
     // outcome so it cannot turn up on a different tab in the next poll.
     let mut streamed = services.build.drain_output();
+    if activity() == Some(Activity::Packages) && !streamed.is_empty() {
+        super::ohpm_tools::progress(&streamed);
+    }
     let messages = services.device.drain_launch_messages();
     let running = activity() == Some(Activity::Run);
     let launch_only = running && run_output::launch_only();
@@ -400,7 +403,7 @@ pub fn poll_runtime_streams() {
         run_output::finish(Some(&nsh_core::t!("status.task_lost")));
     }
     if let Some(op) = &ohpm_op_done {
-        ohpm::sync_open_file_from_disk(&op.manifest);
+        super::ohpm::sync_open_file_from_disk(&op.manifest);
         let root = current_project_root();
         if op.report.as_ref().is_ok_and(|r| r.success)
             && let Ok(project) = app_services().project.detect_project(&root)
@@ -487,6 +490,7 @@ pub fn poll_runtime_streams() {
                     s.ohpm_page = res.page;
                     s.ohpm_pages = res.pages;
                     s.ohpm_total = res.total;
+                    s.ohpm_resolved_source = res.registry.or_else(|| search_out.source.clone());
                     s.ohpm_result_source = search_out.source;
                     s.ohpm_result_query = search_out.query;
                     s.ohpm_results = res.rows;

@@ -22,6 +22,46 @@ pub struct DeviceScreen {
     pub height: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundlePermission {
+    pub name: String,
+    pub granted: bool,
+    pub grant_type: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BundleDetails {
+    pub bundle: String,
+    pub version_name: String,
+    pub version_code: u32,
+    pub target_api: u32,
+    pub min_api: u32,
+    pub debuggable: bool,
+    pub install_path: String,
+    pub abilities: Vec<String>,
+    pub permissions: Vec<BundlePermission>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceColorMode {
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceFoldPosture {
+    Unfolded,
+    HalfFolded,
+    Folded,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DeviceAppearance {
+    pub color_mode: Option<DeviceColorMode>,
+    pub font_scale: Option<f32>,
+    pub fold_posture: Option<DeviceFoldPosture>,
+}
+
 /// Logical and hardware keys that can be sent to a mirrored device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceKey {

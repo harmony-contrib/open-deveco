@@ -309,6 +309,10 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 ## 桌面维护接口
 
+`MaintenanceSettings.show_tips_on_startup` 控制是否在启动时显示每日提示，默认关闭。`MaintenanceSettings.tip_feedback` 按命令标识保存在本机给出的评价，缺少键表示尚未评价。
+
+`AppMaintenanceService::memory_snapshot` 返回可选的 `MemorySnapshot` 实现。调用方先征得用户同意，再在后台执行 `capture`。采集范围限于 IDE 自身。成功时返回本地文件路径，取消时返回 `Ok(None)`。
+
 `AppMaintenanceService` 供桌面宿主提供更新检查、最近错误、诊断包导出、上次崩溃报告和进程内存采样。`AppUpdateInfo` 传递版本、说明与发布页地址，`DiagnosticBundle` 返回文件路径、条目数和字节数。`IdePreferences.maintenance` 持久化更新通道、自动检查、忽略版本、内存显示与提醒阈值。`PluginService::diagnostics` 按当前安装实例返回 `PluginDiagnostic`，缺省实现返回空列表。
 
 ## ArkUI-X 服务边界

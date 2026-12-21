@@ -19,6 +19,7 @@ pub(crate) struct Transfer {
     paths: Vec<PathBuf>,
     copy: bool,
     source: SharedString,
+    has_directory: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Edit {
@@ -141,13 +142,23 @@ fn targets(ids: &[SharedString], copy: bool) -> Option<Transfer> {
             unique.push(p);
         }
     }
+    let has_directory = state().with_untracked(|s| {
+        s.tree_nodes
+            .iter()
+            .any(|node| node.is_dir && ids.contains(&node.id))
+    });
     Some(Transfer {
+        has_directory,
         root: base?,
         paths: unique,
         copy,
         source: ids.first()?.clone(),
     })
 }
+pub(crate) fn new_selection() -> Option<SharedString> {
+    model().with(|s| (s.chosen.len() == 1).then(|| s.chosen[0].clone()))
+}
+
 pub(crate) fn drag(id: &SharedString) -> Option<Transfer> {
     targets(&ids(id), false)
 }
@@ -178,6 +189,48 @@ pub(crate) fn paste(parent: &SharedString) {
         model().update(|s| s.clipboard = None);
     }
 }
+/// A drop must never bypass the source preview for a folder or a file
+/// with refactorable references. Ordinary files retain batch transfer.
+pub(crate) fn drop_into(batch: &Transfer, parent: &SharedString) {
+    if tree_view::external(parent) {
+        return;
+    }
+    let Some((root, dir)) = tree_target(parent) else {
+        return;
+    };
+    if batch.root != root {
+        set_status_custom(nsh_core::t!("tree_menu.same_root"));
+        return;
+    }
+    let needs_preview =
+        batch.has_directory || batch.paths.iter().any(|p| super::source::relocatable(p));
+    if !needs_preview {
+        transfer_to(batch, parent);
+        return;
+    }
+    let [path] = batch.paths.as_slice() else {
+        set_status_custom(nsh_core::t!("project_details.one_at_time"));
+        return;
+    };
+    if root != current_project_root() {
+        set_status_custom(nsh_core::t!("project_details.primary_root"));
+        return;
+    }
+    let Some(file) = path.file_name() else {
+        return;
+    };
+    let from = root.join(path);
+    let to = root.join(dir).join(file);
+    if from == to {
+        return;
+    }
+    if to.starts_with(&from) {
+        set_status_custom(nsh_core::t!("project_details.self_move"));
+        return;
+    }
+    super::source::move_to_directory(from, Some(to));
+}
+
 pub(crate) fn transfer_to(batch: &Transfer, parent: &SharedString) -> bool {
     if tree_view::external(parent) {
         return false;
@@ -515,6 +568,29 @@ mod tests {
         let entry = SharedString::from("entry");
         let index = SharedString::from("entry/src/Index.ets");
         let next = SharedString::from("entry/src/Another.ets");
+        select(&index, false, false);
+        let batch = drag(&index).unwrap();
+        drop_into(&batch, &entry);
+        assert!(source::draft().with_untracked(|d| d.to_directory && d.search_references));
+        let directory = current_project_root().join("entry");
+        assert_eq!(
+            source::draft().with_untracked(|d| d.parameter.clone()),
+            directory.display().to_string()
+        );
+        assert!(source::directory_options(false).contains(&directory.join("src")));
+        source::edit("too".to_owned());
+        assert_eq!(
+            source::directory_options(false),
+            [current_project_root().join("tools")]
+        );
+        source::update_references(false);
+        assert!(source::draft().with_untracked(|d| d.preview.is_none() && !d.busy));
+        source::reset();
+        assert!(state().with_untracked(|s| {
+            s.files
+                .iter()
+                .any(|f| f.full_path.ends_with(index.as_str()))
+        }));
         select(&index, false, false);
         renamed(&index, &next);
         assert!(selected(&next, Some(0)));

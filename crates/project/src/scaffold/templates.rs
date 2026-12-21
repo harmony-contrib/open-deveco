@@ -2,6 +2,25 @@ use open_deveco_core::PageKind;
 
 pub(super) fn page(name: &str, kind: PageKind) -> String {
     let (annotations, visibility) = match kind {
+        PageKind::Navigation => {
+            return format!(
+                r#"@Builder
+export function {name}Builder(_routeName: string, _routeParam: Object) {{
+  {name}()
+}}
+
+@Component
+struct {name} {{
+  build() {{
+    NavDestination() {{
+      Text('Hello World')
+    }}
+    .title('{name}')
+  }}
+}}
+"#
+            );
+        }
         PageKind::Page => ("@Entry\n@Component", ""),
         PageKind::Component => ("@Component", "export "),
     };

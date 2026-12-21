@@ -54,6 +54,7 @@ struct BuildProfileProduct {
     bundle_name: Option<String>,
     #[serde(rename = "runtimeOS", alias = "runtimeOs")]
     runtime_os: Option<String>,
+    target_sdk_version: Option<Value>,
     compile_sdk_version: Option<Value>,
     compatible_sdk_version: Option<Value>,
 }
@@ -208,6 +209,10 @@ pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
                 signing_config: product.signing_config.clone(),
                 bundle_name: product.bundle_name.clone(),
                 runtime_os: product.runtime_os.clone(),
+                target_sdk_version: product
+                    .target_sdk_version
+                    .as_ref()
+                    .and_then(json_value_as_string),
                 compile_sdk_version: product
                     .compile_sdk_version
                     .as_ref()

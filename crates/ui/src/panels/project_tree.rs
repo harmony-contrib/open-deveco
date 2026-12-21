@@ -193,6 +193,13 @@ fn new_items(directory: Option<String>, labels: [&'static str; 2]) -> Vec<AnyEle
             .file_templates
             .items
             .iter()
+            .filter(|v| {
+                v.file.extension != "ets"
+                    && !(v.name == "C++ Source File"
+                        && v.file.extension == "cpp"
+                        && v.file.text.is_empty()
+                        && v.children.is_empty())
+            })
             .map(|v| v.name.clone())
             .collect::<Vec<_>>()
     });
@@ -522,10 +529,10 @@ fn move_entry(id: &SharedString, is_dir: bool) {
         return;
     }
     if let Some(path) = tree_view::path(id)
-        && (is_dir || store::source::script(&path))
+        && (is_dir || store::source::relocatable(&path))
         && path.starts_with(store::current_project_root())
     {
-        store::source::move_entry(path, None);
+        store::source::move_to_directory(path, None);
     } else {
         tree_ops::begin(id, Edit::Move);
     }
@@ -1077,7 +1084,7 @@ fn drop_target(row: View, parent: SharedString) -> View {
         if let Some(source) = event.value.downcast_ref::<TreeDrag>()
             && let Some(batch) = tree_ops::drag(&source.0)
         {
-            tree_ops::transfer_to(&batch, &parent);
+            tree_ops::drop_into(&batch, &parent);
         }
     })
 }

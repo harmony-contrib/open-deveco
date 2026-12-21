@@ -22,6 +22,7 @@ mod services;
 pub use projects::set_workspace_factory;
 mod store;
 mod theme;
+mod tips;
 mod welcome;
 mod windows;
 mod workbench;
@@ -189,13 +190,16 @@ fn shell() -> impl IntoElement {
             .child(windows::wireless::dialog())
             .child(windows::troubleshoot::dialog())
             .child(windows::settings_window())
+            .child(tips::window())
             .child(maintenance::notice_window())
             .child(maintenance::about_window())
+            .child(maintenance::snapshot_window())
             .child(plugins::diagnosis_window())
             .child(windows::settings::mcp::approval_window())
             .child(windows::configurations::window())
             .child(windows::scaffold::module_window())
             .child(windows::scaffold::source_window())
+            .child(windows::scaffold::file_window())
             .child(windows::transfer::window())
             .child(windows::transfer::conflict_window())
             .child(welcome::help_window())

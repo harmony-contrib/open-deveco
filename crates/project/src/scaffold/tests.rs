@@ -540,6 +540,8 @@ fn startup_and_intents_keep_existing_registrations_and_reject_invalid_bindings()
             &NewStartupTaskConfig {
                 module: "entry".into(),
                 name: name.into(),
+                run_on_task_pool: false,
+                dependencies: vec![],
                 wait_on_main_thread: false,
                 exclude_from_auto_start: true,
             },
@@ -681,4 +683,308 @@ fn arkui_x_discovery_accepts_config_or_bridge_without_changing_modules() {
     assert_eq!(cross.android, Some(bridge.join("android")));
     assert_eq!(cross.ios, Some(bridge.join("ios")));
     assert_eq!(project.modules, original.modules);
+}
+
+#[test]
+fn navigation_registers_the_builder_in_the_selected_profile_and_stage_is_unique() {
+    let temp = stage_fixture();
+    let root = temp.path();
+    let main = root.join("modules/entry/src/main");
+    let manifest = main.join("module.json5");
+    let profile = main.join("resources/base/profile");
+    let pages = fs::read(profile.join("main_pages.json")).unwrap();
+    let mut doc = read(manifest.clone());
+    doc["module"]["routerMap"] = json!("$profile:shop_routes");
+    fs::write(&manifest, doc.to_string()).unwrap();
+    let mut page = NewPageConfig {
+        module: "entry".into(),
+        name: "Details".into(),
+        kind: PageKind::Navigation,
+        directory: "pages/shop".into(),
+    };
+    let result = add_page(root, &page).unwrap();
+    let source = fs::read_to_string(&result.file).unwrap();
+    assert!(
+        source.contains("NavDestination()") && source.contains("export function DetailsBuilder(")
+    );
+    assert!(!source.contains("@Entry"));
+    assert_eq!(fs::read(profile.join("main_pages.json")).unwrap(), pages);
+    let custom = profile.join("shop_routes.json");
+    let routes = read(custom.clone());
+    assert_eq!(
+        routes["routerMap"][0],
+        json!({"name":"Details","pageSourceFile":"src/main/ets/pages/shop/Details.ets","buildFunction":"DetailsBuilder"})
+    );
+    page.directory = "pages/other".into();
+    assert!(add_page(root, &page).is_err());
+    assert_eq!(read(custom), routes);
+    assert!(!main.join("ets/pages/other/Details.ets").exists());
+
+    let mut stage = NewAbilityConfig {
+        module: "entry".into(),
+        name: "MyStage".into(),
+        kind: AbilityKind::Stage,
+        directory: "stage".into(),
+        exported: false,
+    };
+    let file = add_ability(root, &stage).unwrap().file;
+    assert!(
+        fs::read_to_string(file)
+            .unwrap()
+            .contains("extends AbilityStage")
+    );
+    let staged = read(manifest.clone());
+    assert_eq!(staged["module"]["srcEntry"], "./ets/stage/MyStage.ets");
+    assert_eq!(staged["module"]["abilities"], doc["module"]["abilities"]);
+    stage.name = "OtherStage".into();
+    assert!(add_ability(root, &stage).is_err());
+    assert!(!main.join("ets/stage/OtherStage.ets").exists());
+    assert_eq!(read(manifest), staged);
+}
+
+#[test]
+fn navigation_respects_product_api_and_confines_custom_routes() {
+    let temp = stage_fixture();
+    let root = temp.path();
+    let main = root.join("modules/entry/src/main");
+    let manifest = main.join("module.json5");
+    let build = root.join("build-profile.json5");
+    let mut app = read(build.clone());
+    app["app"]["products"][0]["compatibleSdkVersion"] = json!(11);
+    app["app"]["products"][1]["compatibleSdkVersion"] = json!("4.0.0(10)");
+    fs::write(&build, app.to_string()).unwrap();
+    let page = NewPageConfig {
+        module: "entry".into(),
+        name: "Welcome".into(),
+        kind: PageKind::Navigation,
+        directory: "pages".into(),
+    };
+    let before = read(manifest.clone());
+    assert!(add_page(root, &page).is_err());
+    assert_eq!(read(manifest.clone()), before);
+    app["app"]["products"][0]["compatibleSdkVersion"] = json!(12);
+    fs::write(&build, app.to_string()).unwrap();
+    let mut invalid = before.clone();
+    invalid["module"]["routerMap"] = json!("$profile:../../outside");
+    fs::write(&manifest, invalid.to_string()).unwrap();
+    assert!(add_page(root, &page).is_err());
+    assert!(!main.join("ets/pages/Welcome.ets").exists());
+    fs::write(&manifest, before.to_string()).unwrap();
+    add_page(root, &page).unwrap();
+    assert_eq!(read(manifest)["module"]["routerMap"], "$profile:router_map");
+    assert!(
+        main.join("resources/base/profile/router_map.json")
+            .is_file()
+    );
+}
+
+#[test]
+fn startup_pool_depends_on_existing_tasks_and_invalid_changes_are_atomic() {
+    let temp = stage_fixture();
+    let root = temp.path();
+    let main = root.join("modules/entry/src/main");
+    let profile = main.join("resources/base/profile/startup_config.json");
+    let mut task = open_deveco_core::NewStartupTaskConfig {
+        module: "entry".into(),
+        name: "Warmup".into(),
+        run_on_task_pool: false,
+        dependencies: vec![],
+        wait_on_main_thread: true,
+        exclude_from_auto_start: false,
+    };
+    add_startup_task(root, &task).unwrap();
+    let before = read(profile.clone());
+    task.name = "Initialize".into();
+    task.run_on_task_pool = true;
+    for deps in [
+        vec!["Missing"],
+        vec!["Warmup", "Warmup"],
+        vec!["Initialize"],
+    ] {
+        task.dependencies = deps.into_iter().map(str::to_owned).collect();
+        assert!(add_startup_task(root, &task).is_err());
+        assert_eq!(read(profile.clone()), before);
+        assert!(!main.join("ets/startup/Initialize.ets").exists());
+    }
+    task.dependencies = vec!["Warmup".into()];
+    add_startup_task(root, &task).unwrap();
+    let after = read(profile);
+    assert_eq!(after["startupTasks"][1]["runOnThread"], "taskPool");
+    assert_eq!(after["startupTasks"][1]["dependencies"], json!(["Warmup"]));
+}
+
+#[test]
+fn native_roles_and_languages_create_matching_sources_and_tasks() {
+    use ModuleTemplate::*;
+    let temp = fixture();
+    let root = temp.path();
+    for (name, template, kind, task) in [
+        ("nativeEntry", NativeEntry(14), "entry", "hapTasks"),
+        ("featureCpp", NativeFeature(14), "feature", "hapTasks"),
+        ("libCpp", NativeHar(14), "har", "harTasks"),
+        ("sharedCpp", NativeHsp(14), "shared", "hspTasks"),
+    ] {
+        add_module(root, &config(name, template)).unwrap();
+        let module = root.join("modules").join(name);
+        let main = module.join("src/main");
+        let doc = read(main.join("module.json5"));
+        assert_eq!(doc["module"]["type"], kind);
+        assert!(
+            fs::read_to_string(module.join("hvigorfile.ts"))
+                .unwrap()
+                .contains(task)
+        );
+        assert!(
+            fs::read_to_string(main.join("cpp/CMakeLists.txt"))
+                .unwrap()
+                .contains("CMAKE_CXX_STANDARD 14")
+        );
+        let lib = format!("lib{name}.so");
+        assert_eq!(
+            read(module.join("oh-package.json5"))["dependencies"][&lib],
+            format!("file:./src/main/cpp/types/lib{name}")
+        );
+        let source = if task == "hapTasks" {
+            main.join("ets/pages/Index.ets")
+        } else {
+            module.join("Index.ets")
+        };
+        assert!(fs::read_to_string(source).unwrap().contains(&lib));
+    }
+    assert!(add_module(root, &config("badcpp", NativeHsp(99))).is_err());
+    assert!(!root.join("modules/badcpp").exists());
+    add_module(root, &config("myRust", RustNative)).unwrap();
+    let rust = root.join("modules/myRust");
+    assert!(
+        fs::read_to_string(rust.join("native/Cargo.toml"))
+            .unwrap()
+            .contains("myrust_native")
+    );
+    assert!(
+        fs::read_to_string(rust.join("native/src/lib.rs"))
+            .unwrap()
+            .contains("#[napi]")
+    );
+    assert!(
+        fs::read_to_string(rust.join("Index.ets"))
+            .unwrap()
+            .contains("libmyrust_native.so")
+    );
+    add_module(root, &config("demoCj", CangjieInterop)).unwrap();
+    let cj = root.join("modules/demoCj");
+    assert!(
+        fs::read_to_string(cj.join("src/main/cangjie/main.cj"))
+            .unwrap()
+            .contains("@Interop[ArkTS]")
+    );
+    assert!(
+        fs::read_to_string(cj.join("Index.ets"))
+            .unwrap()
+            .contains("libohos_app_cangjie_demoCj.so")
+    );
+}
+
+#[test]
+fn atomic_feature_does_not_convert_a_regular_app() {
+    let temp = fixture();
+    let root = temp.path();
+    fs::create_dir_all(root.join("AppScope")).unwrap();
+    let scope = root.join("AppScope/app.json5");
+    fs::write(&scope, "{app:{bundleName:'com.example.demo'}}").unwrap();
+    let cfg = config("instant", ModuleTemplate::AtomicService);
+    assert!(add_module(root, &cfg).is_err());
+    assert!(!root.join("modules/instant").exists());
+    let source = "{app:{bundleName:'com.example.demo',bundleType:'atomicService'}}";
+    fs::write(&scope, source).unwrap();
+    add_module(root, &cfg).unwrap();
+    assert_eq!(fs::read_to_string(scope).unwrap(), source);
+    let doc = read(root.join("modules/instant/src/main/module.json5"));
+    assert_eq!(doc["module"]["type"], "feature");
+    assert_eq!(doc["module"]["installationFree"], true);
+    assert_eq!(doc["module"]["extensionAbilities"][0]["type"], "form");
+}
+
+#[test]
+fn resource_creation_is_scoped_to_a_real_module_or_appscope() {
+    let tmp = stage_fixture();
+    let root = tmp.path();
+    let path = Path::new("modules/entry/src/main/resources/zh_CN/element/labels.json");
+    create_resource_file(root, path, r#"{"string":[]}"#).unwrap();
+    assert!(create_resource_file(root, path, "{}").is_err());
+    assert_eq!(read(root.join(path)), json!({"string":[]}));
+    create_resource_file(
+        root,
+        Path::new("AppScope/resources/base/profile/links.json"),
+        "{}",
+    )
+    .unwrap();
+    for invalid in [
+        "../outside.json",
+        "src/main/resources/base/profile/test.json",
+        "AppScope/resources/base/profile/../other.json",
+        "modules/entry/src/main/resources/base/element/x.ets",
+        "modules/other/src/main/resources/base/profile/other.json",
+    ] {
+        assert!(create_resource_file(root, Path::new(invalid), "{}").is_err());
+    }
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("AppScope/resources/base/element"))
+            .unwrap();
+        assert!(
+            create_resource_file(
+                root,
+                Path::new("AppScope/resources/base/element/external.json"),
+                "{}"
+            )
+            .is_err()
+        );
+        assert!(!outside.path().join("external.json").exists());
+    }
+}
+
+#[test]
+fn route_source_aliases_do_not_register_twice_and_builder_names_cannot_shadow_components() {
+    let tmp = stage_fixture();
+    let root = tmp.path();
+    let main = root.join("modules/entry/src/main");
+    let profile = main.join("resources/base/profile/router_map.json");
+    let original = json!({"routerMap":[{"name":"Earlier","pageSourceFile":"./src/main/ets/pages/Other.ets","buildFunction":"EarlierBuilder"}]});
+    fs::write(&profile, original.to_string()).unwrap();
+    let mut page = NewPageConfig {
+        module: "entry".into(),
+        name: "Other".into(),
+        kind: PageKind::Navigation,
+        directory: "pages".into(),
+    };
+    assert!(add_page(root, &page).is_err());
+    assert_eq!(read(profile), original);
+    assert!(read(main.join("module.json5"))["module"]["routerMap"].is_null());
+    assert!(!main.join("ets/pages/Other.ets").exists());
+    for symbol in ["Builder", "Object", "Text", "NavDestination"] {
+        page.name = symbol.into();
+        assert!(add_page(root, &page).is_err());
+        assert!(!main.join(format!("ets/pages/{symbol}.ets")).exists());
+    }
+    page.name = "name".into();
+    let source = fs::read_to_string(add_page(root, &page).unwrap().file).unwrap();
+    assert!(!source.contains("nameBuilder(name:"));
+    assert!(source.contains("name()"));
+}
+
+#[test]
+fn cpp11_native_modules_do_not_depend_on_designated_initializer_extensions() {
+    let tmp = fixture();
+    let root = tmp.path();
+    add_module(root, &config("native11", ModuleTemplate::NativeFeature(11))).unwrap();
+    let cpp = root.join("modules/native11/src/main/cpp");
+    let source = fs::read_to_string(cpp.join("napi_init.cpp")).unwrap();
+    assert!(source.contains("demoModule.nm_modname = \"native11\""));
+    assert!(!source.contains("\n    .nm_version"));
+    assert!(
+        fs::read_to_string(cpp.join("CMakeLists.txt"))
+            .unwrap()
+            .contains("CMAKE_CXX_STANDARD 11")
+    );
 }

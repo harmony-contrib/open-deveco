@@ -75,7 +75,16 @@ fn sdk_menu(compile: bool) -> impl IntoElement {
                         v.api >= floor && v.api <= target
                     }
                 })
-                .map(|v| SelectItem::new(v.version.clone(), v.version.clone()))
+                .map(|v| {
+                    SelectItem::new(
+                        v.version.clone(),
+                        if o.runtime_os == "OpenHarmony" {
+                            format!("API {}", v.api)
+                        } else {
+                            v.version.clone()
+                        },
+                    )
+                })
                 .collect()
         })
     };
@@ -114,10 +123,19 @@ fn sdk_menu(compile: bool) -> impl IntoElement {
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .w_full()
                 .child(
-                    text(current)
-                        .flex_1()
-                        .text_size(px(13.))
-                        .text_color(|| theme().foreground),
+                    text(move || {
+                        let raw = current();
+                        draft().with(|s| {
+                            if s.config.options.runtime_os == "OpenHarmony" {
+                                format!("API {}", api_level(&s.sdk, &raw))
+                            } else {
+                                raw
+                            }
+                        })
+                    })
+                    .flex_1()
+                    .text_size(px(13.))
+                    .text_color(|| theme().foreground),
                 )
                 .child(lucide_icon(Lucide::ChevronDown, 14., || {
                     color(theme().muted_foreground)
@@ -153,6 +171,8 @@ fn sdk_menu(compile: bool) -> impl IntoElement {
                 let o = &mut s.config.options;
                 if compile {
                     o.compile_sdk = value.to_string();
+                    s.align_model_version();
+                    let o = &mut s.config.options;
                     let target = api_level(&s.sdk, &o.compile_sdk);
                     if api_level(&s.sdk, &o.compatible_sdk) > target {
                         o.compatible_sdk = if o.model == ProjectModel::Fa {
@@ -211,7 +231,49 @@ fn advanced() -> impl IntoElement {
         .w_full()
         .flex_col()
         .gap_3()
+        .child(form_row(
+            "project_wizard.runtime",
+            config_menu(
+                Lucide::Layers,
+                || draft().with(|s| s.config.options.runtime_os.clone().into()),
+                || px(240.),
+                ["HarmonyOS", "OpenHarmony"]
+                    .into_iter()
+                    .map(|os| {
+                        menu_action(os, move || {
+                            draft().update(|s| {
+                                s.error = None;
+                                s.runtime_override = true;
+                                s.config.options.runtime_os = os.into();
+                                s.align_model_version();
+                            })
+                        })
+                        .into_element()
+                    })
+                    .collect(),
+            ),
+        ))
         .child(form_row("wizard.compile", sdk_menu(true)))
+        .child(form_row(
+            "project_wizard.model_version",
+            styled_modal_input(
+                || draft().with(|s| s.config.options.model_version.clone()),
+                |v| edit(|c| c.options.model_version = v.to_owned()),
+                |_| submit(),
+                "project_wizard.model_version",
+            )
+            .test_id("wizard-model-version"),
+        ))
+        .child(form_row(
+            "project_wizard.hypium_version",
+            styled_modal_input(
+                || draft().with(|s| s.config.options.hypium_version.clone()),
+                |v| edit(|c| c.options.hypium_version = v.to_owned()),
+                |_| submit(),
+                "project_wizard.hypium_version",
+            )
+            .test_id("wizard-hypium-version"),
+        ))
         .child(form_row("wizard.model", model_menu()))
         .child(form_row(
             "wizard.node",

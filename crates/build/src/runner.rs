@@ -82,6 +82,19 @@ pub(crate) fn toolchain_env_and_paths(
         env_pairs.push(("DEVECO_SDK_HOME".to_owned(), sdk.to_owned()));
         env_pairs.push(("OHOS_SDK_HOME".to_owned(), sdk.to_owned()));
         let sdk_path = Path::new(sdk);
+        // OpenHarmony uses a versioned SDK base. Keep a separately configured
+        // base intact when the selected SDK is the bundled HarmonyOS SDK.
+        if !sdk_path.join("default/openharmony").is_dir() {
+            let base = if sdk_path.join("ets/oh-uni-package.json").is_file() {
+                sdk_path.parent().unwrap_or(sdk_path)
+            } else {
+                sdk_path
+            };
+            env_pairs.push((
+                "OHOS_BASE_SDK_HOME".to_owned(),
+                base.to_string_lossy().into_owned(),
+            ));
+        }
         path_dirs.push(sdk_path.join("toolchains"));
         path_dirs.push(
             sdk_path

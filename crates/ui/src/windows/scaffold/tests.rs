@@ -99,6 +99,7 @@ fn source_wizard_previews_tree_directory_and_cancels_cleanly() -> Result<(), Str
     app.wait_for("Page")?;
     app.press("Page")?;
     app.wait_for("id:run_config.name")?;
+    app.clear("id:run_config.name")?;
     app.type_text("id:run_config.name", "Cart")?;
     app.wait_for("entry/src/main/ets/shop/Cart.ets")?;
     app.on_pick_paths(vec![PathBuf::from(
@@ -358,4 +359,101 @@ fn narrow_galleries_wrap_and_empty_module_pick_lists_are_disabled() -> Result<()
     assert!(!app.screen().enabled("id:scaffold-module-picker")?);
     assert!(!app.screen().enabled("id:scaffold.directory-browse")?);
     Ok(())
+}
+
+#[test]
+fn module_device_defaults_and_native_roles_follow_the_chosen_products() {
+    let mut p = project();
+    p.modules[0].device_types = vec!["phone".into()];
+    p.modules[0].targets[0].apply_to_products = vec!["free".into()];
+    let mut d = Draft::start(Kind::Module, p, Path::new("/project"), "entry", false);
+    d.choose(gallery::Tile::Native);
+    d.step = Step::Module;
+    assert_eq!(d.next(), Some(Step::Ability));
+    assert_eq!(d.devices, ["phone"]);
+    assert_eq!(d.name, "application");
+    assert_eq!(d.ability_name, "ApplicationAbility");
+    assert!(
+        matches!(d.request(),Request::Module(c) if c.template==ModuleTemplate::NativeFeature(0))
+    );
+    d.entry = true;
+    d.cpp_std = 14;
+    d.reset_devices();
+    assert_eq!(d.devices, ["tablet"]);
+    assert!(
+        matches!(d.request(),Request::Module(c) if c.template==ModuleTemplate::NativeEntry(14))
+    );
+    d.products = vec!["pro".into()];
+    assert!(d.device_available("phone"));
+    d.choose(gallery::Tile::Shared);
+    assert!(d.next().is_none());
+    assert_eq!(d.name, "library");
+    d.native = true;
+    d.cpp_std = 11;
+    assert!(matches!(d.request(),Request::Module(c) if c.template==ModuleTemplate::NativeHsp(11)));
+    d.native = false;
+    assert!(matches!(d.request(),Request::Module(c) if c.template==ModuleTemplate::SharedLibrary));
+}
+
+#[test]
+fn destination_stage_and_task_forms_produce_distinct_validated_requests() {
+    let start = |kind| {
+        Draft::start(
+            kind,
+            project(),
+            Path::new("/project/entry/src/main/ets/pages"),
+            "entry",
+            true,
+        )
+    };
+    let mut dest = start(Kind::Navigation);
+    assert!(matches!(dest.request(),Request::Page(c) if c.kind==PageKind::Navigation));
+    dest.existing_pages
+        .push("/project/entry/src/main/ets/pages/nested/Destination.ets".into());
+    assert_eq!(dest.error_key(), Some("project_wizard.duplicate_page"));
+    dest.name = "Latest".into();
+    dest.project.as_mut().unwrap().products[0].compatible_sdk_version = Some("11".into());
+    assert_eq!(dest.error_key(), Some("project_wizard.navigation_api"));
+    assert!(
+        matches!(start(Kind::AbilityStage).request(),Request::Ability(c) if c.kind==AbilityKind::Stage&&!c.exported)
+    );
+    let mut task = start(Kind::Startup);
+    task.dependencies = "A, B, A".into();
+    assert_eq!(
+        task.error_key(),
+        Some("project_wizard.invalid_dependencies")
+    );
+    task.dependencies = "A, B".into();
+    task.task_pool = true;
+    assert!(
+        matches!(task.request(),Request::Startup(c) if c.run_on_task_pool && c.dependencies==["A","B"])
+    );
+}
+
+#[test]
+fn native_configuration_survives_previous_and_task_pool_choices_are_keyboard_dismissible()
+-> Result<(), String> {
+    let mut app = start_harness();
+    app.wait_for("Module")?;
+    app.press("Module")?;
+    app.press("id:scaffold.native")?;
+    app.press("id:scaffold-advance")?;
+    app.wait_for("id:wizard.cpp_std")?;
+    app.press("id:wizard.cpp_std")?;
+    app.press("C++14")?;
+    app.press("id:scaffold-advance")?;
+    app.wait_for("ApplicationAbility")?;
+    app.press("上一步")?;
+    app.wait_for("C++14")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:scaffold.module_name", Duration::from_secs(1))?;
+    app.press("Task")?;
+    app.press("id:project_wizard.run_on")?;
+    app.wait_for("任务池")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("任务池", Duration::from_secs(1))?;
+    app.type_text("id:project_wizard.dependencies", "Launch, Launch")?;
+    assert!(!app.screen().enabled("id:scaffold-advance")?);
+    app.press_key("escape")?;
+    app.wait_for_gone("id:scaffold.task_name", Duration::from_secs(1))
 }

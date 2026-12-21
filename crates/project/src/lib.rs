@@ -12,6 +12,7 @@ mod manifest;
 
 pub use git::vcs::edit_rebase_sequence;
 mod ohpm;
+pub use ohpm::patch_dependency_scoped;
 mod portable_settings;
 mod project_terminal;
 mod samples;
@@ -384,6 +385,10 @@ impl ProjectService for ProjectManager {
 
     fn create_template_files(&self, root: &Path, files: &[(PathBuf, String)]) -> CoreResult<()> {
         scanner::entries::create_template_files(root, files)
+    }
+
+    fn create_resource_file(&self, root: &Path, relative: &Path, content: &str) -> CoreResult<()> {
+        scaffold::create_resource_file(root, relative, content)
     }
 
     fn create_project_entry(
@@ -845,11 +850,22 @@ impl ProjectService for ProjectManager {
         page: u32,
     ) -> CoreResult<OhpmSearchResult> {
         let prefs = self.db.load_preferences()?;
+        ohpm::search_ohpm_registry(None, custom_host, keywords, page, &prefs)
+    }
+
+    fn search_ohpm_registry_in(
+        &self,
+        dir: &Path,
+        custom_host: Option<&str>,
+        keywords: &str,
+        page: u32,
+    ) -> CoreResult<OhpmSearchResult> {
         ohpm::search_ohpm_registry(
+            Some(dir),
             custom_host,
             keywords,
             page,
-            &prefs.developer_tools.ohpm.proxy,
+            &self.db.load_preferences()?,
         )
     }
 
@@ -2439,6 +2455,7 @@ mod configuration_tests {
                 bundle_name: Some("com.app.pro".into()),
                 compile_sdk_version: Some("6.0.0(20)".into()),
                 compatible_sdk_version: Some("15".into()),
+                target_sdk_version: None,
                 runtime_os: Some("HarmonyOS".into())
             }
         );

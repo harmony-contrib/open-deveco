@@ -18,6 +18,9 @@ pub struct MaintenanceSettings {
     pub ignored_version: Option<String>,
     pub show_memory: bool,
     pub memory_warning_mb: u32,
+    pub show_tips_on_startup: bool,
+    /// Local feedback keyed by the command demonstrated in each tip.
+    pub tip_feedback: std::collections::BTreeMap<String, bool>,
 }
 impl Default for MaintenanceSettings {
     fn default() -> Self {
@@ -27,6 +30,8 @@ impl Default for MaintenanceSettings {
             ignored_version: None,
             show_memory: false,
             memory_warning_mb: 2048,
+            show_tips_on_startup: false,
+            tip_feedback: Default::default(),
         }
     }
 }
@@ -45,6 +50,12 @@ pub struct DiagnosticBundle {
     pub bytes: u64,
 }
 
+/// A host can only profile its own IDE process. The caller must ask first.
+pub trait MemorySnapshot: Send + Sync {
+    /// Run off the UI thread. Return the saved local file or None on cancellation.
+    fn capture(&self, cancel: &std::sync::atomic::AtomicBool) -> CoreResult<Option<PathBuf>>;
+}
+
 /// Calling code schedules blocking file and network operations off the UI thread.
 pub trait AppMaintenanceService: Send + Sync {
     fn check_update(
@@ -57,6 +68,9 @@ pub trait AppMaintenanceService: Send + Sync {
     /// Consume the previous session's notice once, keeping the report on disk.
     fn take_crash_report(&self) -> Option<PathBuf>;
     fn memory_bytes(&self) -> Option<u64>;
+    fn memory_snapshot(&self) -> Option<&dyn MemorySnapshot> {
+        None
+    }
 }
 
 /// Versioned, opt-in sections. Never serialize IdePreferences to a shareable file:

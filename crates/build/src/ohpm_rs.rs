@@ -1,4 +1,6 @@
-//! In-process package manager. No process-wide changes to cwd or environment.
+//! Package manager. No process-wide changes to cwd or environment.
+mod manifest;
+pub(super) mod tools;
 use std::{
     path::Path,
     sync::atomic::Ordering,
@@ -10,7 +12,7 @@ use ohpm_core::{
     install::{self, InstallOptions, modules::ModuleScope},
     registry::RegistryClient,
 };
-use open_deveco_core::{BuildReport, CoreError, CoreResult, OhpmDepScope, OhpmOperation};
+use open_deveco_core::{BuildReport, CoreError, CoreResult, OhpmOperation};
 
 use crate::{BuildRunner, runner::push_stream_line};
 
@@ -19,6 +21,7 @@ pub(super) fn run(
     root: &Path,
     op: &OhpmOperation,
     registry: Option<&str>,
+    proxy: Option<&str>,
 ) -> CoreResult<BuildReport> {
     if !root.join("oh-package.json5").is_file() {
         return Err(CoreError::InvalidInput(format!(
@@ -38,8 +41,15 @@ pub(super) fn run(
         .enable_all()
         .build()
         .map_err(|e| CoreError::ProcessFailed(format!("ohpm-core runtime: {e}")))?;
-    let installed = runtime.block_on(async {
-        let mut task = std::pin::pin!(execute(root, op, registry, action));
+    let change = manifest::Change::prepare(root, op)?;
+    push_stream_line(&runner.stream_output, "[ohpm-core] manifest checked");
+    // ohpm-core 0.7 cannot edit JSON5 losslessly. Resolve the entire patched
+    // dependency set rather than adding a single no-save dependency.
+    if let Some(change) = &change {
+        change.apply()?;
+    }
+    let result = runtime.block_on(async {
+        let mut task = std::pin::pin!(execute(runner, root, op, registry, proxy, action));
         loop {
             if runner.cancel_flag.load(Ordering::SeqCst) {
                 return Err(CoreError::ProcessFailed("ohpm-core cancelled".into()));
@@ -48,11 +58,25 @@ pub(super) fn run(
                 return Err(CoreError::ProcessFailed("ohpm-core timeout".into()));
             }
             if let Ok(outcome) = tokio::time::timeout(Duration::from_millis(100), &mut task).await {
-                return outcome
-                    .map_err(|e| CoreError::ProcessFailed(format!("ohpm-core {action}: {e}")));
+                return outcome.map_err(|e| {
+                    CoreError::ProcessFailed(format!("ohpm-core {action}: {}", e.code))
+                });
             }
         }
-    })?;
+    });
+    let result = if runner.cancel_flag.load(Ordering::SeqCst) {
+        Err(CoreError::ProcessFailed("ohpm-core cancelled".into()))
+    } else {
+        result
+    };
+    if let Some(change) = change {
+        if result.is_ok() {
+            change.verify()?
+        } else {
+            change.rollback()?
+        }
+    }
+    let installed = result?;
     let summary = format!("[ohpm-core] {action} completed, installed {installed}");
     push_stream_line(&runner.stream_output, summary.clone());
     let elapsed_ms = start.elapsed().as_millis() as u64;
@@ -71,16 +95,38 @@ pub(super) fn run(
     })
 }
 
+fn configure(config: &mut Config, proxy: Option<&str>) {
+    config.set_cli("strict_ssl", "true");
+    if let Some(proxy) = proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        config.set_cli("https_proxy", proxy);
+        config.set_cli("http_proxy", proxy);
+    }
+}
+
 async fn execute(
+    runner: &BuildRunner,
     root: &Path,
     op: &OhpmOperation,
     registry: Option<&str>,
+    proxy: Option<&str>,
     action: &str,
 ) -> ohpm_core::Result<usize> {
     let mut config = Config::new();
     config.load(root, None)?;
+    // A checkout cannot establish its own TLS authority for a registry that
+    // is authenticated with credentials from the user's configuration.
+    if matches!(config.find("ca_files"), "project" | "cwd")
+        && !config.get_string("ca_files").trim().is_empty()
+    {
+        return Err(ohpm_core::OhpmError::new(
+            "UntrustedProjectCaFiles",
+            "Set CA files in your user .ohpmrc",
+        ));
+    }
+    configure(&mut config, proxy);
     let all = matches!(op, OhpmOperation::InstallAll);
-    let mut opts = InstallOptions {
+    let opts = InstallOptions {
+        save: false,
         all,
         prefix: Some(root.into()),
         module_scope: if all {
@@ -96,6 +142,10 @@ async fn execute(
         config.set_cli("registry", url);
     }
     let client = RegistryClient::from_config(&config)?;
+    push_stream_line(
+        &runner.stream_output,
+        "[ohpm-core] resolving and materializing dependencies",
+    );
     match op {
         OhpmOperation::Update => Ok(install::update(&client, &config, root, &[], &opts)
             .await?
@@ -107,34 +157,16 @@ async fn execute(
                     .installed,
             )
         }
-        _ => {
-            let mut args = Vec::new();
-            if let OhpmOperation::Add {
-                scope,
-                name,
-                version,
-            } = op
-            {
-                opts.save_prod = *scope == OhpmDepScope::Dependencies;
-                opts.save_dev = *scope == OhpmDepScope::DevDependencies;
-                opts.save_dynamic = *scope == OhpmDepScope::DynamicDependencies;
-                args.push(if version.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{name}@{version}")
-                });
-            }
-            Ok(install::install(&client, &config, root, &args, &opts)
-                .await?
-                .installed)
-        }
+        _ => Ok(install::install(&client, &config, root, &[], &opts)
+            .await?
+            .installed),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use open_deveco_core::BuildService;
+    use open_deveco_core::{BuildService, OhpmDepScope};
     use std::fs;
 
     #[test]

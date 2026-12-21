@@ -64,6 +64,7 @@ pub(crate) fn tools() -> impl Iterator<Item = Tool> {
             [
                 R::Notifications,
                 R::Assistant,
+                R::QuickStart,
                 R::Kits,
                 R::DeviceFiles,
                 R::Database,

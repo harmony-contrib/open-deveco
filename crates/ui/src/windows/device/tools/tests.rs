@@ -12,7 +12,11 @@ impl Drop for Restore {
     }
 }
 #[derive(Default)]
-struct Devices(Mutex<Vec<String>>);
+struct Devices(
+    Mutex<Vec<String>>,
+    std::sync::atomic::AtomicUsize,
+    Mutex<Vec<String>>,
+);
 impl DeviceService for Devices {
     fn name(&self) -> &'static str {
         "test"
@@ -81,6 +85,78 @@ impl DeviceService for Devices {
         self.0.lock().unwrap().push(format!("{id} {bundle}"));
         Ok(())
     }
+    fn dump_bundle(&self, _: &str, bundle: &str) -> CoreResult<open_deveco_core::BundleDetails> {
+        let granted = self
+            .2
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|v| v == "perm:ohos.permission.CAMERA:true");
+        Ok(open_deveco_core::BundleDetails {
+            bundle: bundle.into(),
+            version_name: "2.1.0".into(),
+            version_code: 20100,
+            target_api: 15,
+            min_api: 12,
+            debuggable: true,
+            install_path: format!("/data/app/el1/bundle/public/{bundle}"),
+            abilities: vec!["EntryAbility".into()],
+            permissions: vec![open_deveco_core::BundlePermission {
+                name: "ohos.permission.CAMERA".into(),
+                granted,
+                grant_type: "user_grant".into(),
+            }],
+        })
+    }
+    fn set_bundle_permission(
+        &self,
+        _: &str,
+        _: &str,
+        permission: &str,
+        granted: bool,
+    ) -> CoreResult<()> {
+        self.2
+            .lock()
+            .unwrap()
+            .push(format!("perm:{permission}:{granted}"));
+        Ok(())
+    }
+    fn launch_ability(&self, config: &open_deveco_core::LaunchConfig) -> CoreResult<String> {
+        self.2
+            .lock()
+            .unwrap()
+            .push(format!("launch:{}", config.ability_name));
+        Ok("ok".into())
+    }
+    fn push_device_file(&self, _: &str, _: &std::path::Path, remote: &str) -> CoreResult<()> {
+        self.2.lock().unwrap().push(format!("push:{remote}"));
+        Ok(())
+    }
+    fn apply_device_appearance(
+        &self,
+        _: &str,
+        appearance: open_deveco_core::DeviceAppearance,
+    ) -> CoreResult<()> {
+        self.2
+            .lock()
+            .unwrap()
+            .push(format!("appearance:{:?}", appearance.color_mode));
+        Ok(())
+    }
+    fn take_screenshot(&self, _: &str) -> CoreResult<open_deveco_core::DeviceScreen> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(open_deveco_core::DeviceScreen {
+            png: vec![
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+                0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+                0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78,
+                0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+                0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+            ],
+            width: 1080,
+            height: 2400,
+        })
+    }
 }
 
 #[component]
@@ -113,6 +189,13 @@ fn Harness() -> impl IntoElement {
             || crate::store::BottomTab::ScreenMirroring.visible(),
             mirror_panel,
         ))
+        .child(text(|| {
+            format!(
+                "HiLog {} {:?}",
+                store::BottomTab::HiLog.visible(),
+                store::hilog_device()
+            )
+        }))
         .child(super::super::device_window())
 }
 
@@ -195,5 +278,138 @@ fn browsing_and_uninstall_require_explicit_confirmation_for_mutations() -> Resul
     app.wait_for("No applications found")?;
     app.wait_for("Guard false hits 0")?;
     assert_eq!(devices.0.lock().unwrap().as_slice(), ["usb-2 org.demo"]);
+    Ok(())
+}
+
+#[test]
+fn screenshot_preview_copies_retakes_saves_and_opens_hilog() -> Result<(), String> {
+    let old = app_services();
+    let devices = Arc::new(Devices::default());
+    let _restore = Restore(old.clone());
+    set_app_services(AppServices {
+        device: devices.clone(),
+        ..old
+    });
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(1100.), px(760.));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("Mirror")?;
+    app.press("Mirror")?;
+    app.wait_for("id:mirror.screenshot")?;
+    app.wait_for("id:mirror.inspect-ui")?;
+    app.wait_for("id:mirror.open-hilog")?;
+    app.wait_for("Fixture [usb-1]")?;
+
+    app.press("id:mirror.screenshot")?;
+    app.wait_for("id:mirror.screenshot-modal")?;
+    app.wait_for("1080 × 2400")?;
+    crate::modals::tests::check_blocked(&mut app)?;
+    assert_eq!(devices.1.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+    app.press("id:mirror.screenshot-copy")?;
+    app.wait_for("Copied to clipboard")?;
+
+    app.press("id:mirror.screenshot-retake")?;
+    app.wait_until("Retake captured", Duration::from_secs(3), |_| {
+        devices.1.load(std::sync::atomic::Ordering::Relaxed) == 2
+    })?;
+    app.wait_for("1080 × 2400")?;
+
+    app.on_pick_save_path(None)?;
+    app.press("id:mirror.screenshot-save")?;
+    app.wait_until("Save requested", Duration::from_secs(3), |screen| {
+        screen.file_requests().len() == 1
+    })?;
+    assert_eq!(devices.1.load(std::sync::atomic::Ordering::Relaxed), 2);
+
+    app.press_key("escape")?;
+    app.wait_for_gone("id:mirror.screenshot-modal", Duration::from_secs(1))?;
+
+    app.press("id:mirror.open-hilog")?;
+    app.wait_for("HiLog true Some(\"usb-1\")")?;
+    Ok(())
+}
+
+#[test]
+fn app_inspector_preview_editor_and_mirror_tabs_work_end_to_end() -> Result<(), String> {
+    let old = app_services();
+    let devices = Arc::new(Devices::default());
+    let _restore = Restore(old.clone());
+    set_app_services(AppServices {
+        device: devices.clone(),
+        ..old
+    });
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(1100.), px(760.));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("Manager")?;
+
+    // Upgraded File Browser inline preview: search, copy, edit, and re-upload.
+    app.press("Files")?;
+    app.wait_for("Fixture [usb-1]")?;
+    app.wait_for("id:files.item-/data")?;
+    app.press("id:files.item-/data")?;
+    app.wait_for("id:files.item-/data/hello.txt")?;
+    app.press_key("down")?;
+    app.press_key("enter")?;
+    app.wait_for("id:files.preview-modal")?;
+    app.wait_for("id:files.preview-search")?;
+    app.type_text("id:files.preview-search", "Preview")?;
+    app.wait_for("1/1")?;
+    app.press("id:files.preview-copy")?;
+    app.press("id:files.preview-edit")?;
+    app.wait_for("id:files.preview-editor")?;
+    app.type_text("id:files.preview-editor", "Updated contents")?;
+    app.press("id:files.preview-upload")?;
+    app.wait_until("Edited file uploaded", Duration::from_secs(3), |_| {
+        devices
+            .2
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|v| v == "push:/data/hello.txt")
+    })?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:files.preview-modal", Duration::from_secs(1))?;
+
+    // Mirror multi-device tab strip and quick appearance popover.
+    app.press("Mirror")?;
+    app.wait_for("id:mirror.tabs")?;
+    app.wait_for("id:mirror.tab-usb-1")?;
+    app.wait_for("id:mirror.appearance")?;
+    app.press("id:mirror.appearance")?;
+    app.wait_for("id:mirror.appearance-dark")?;
+    app.press("id:mirror.appearance-dark")?;
+    app.wait_until("Appearance applied", Duration::from_secs(3), |_| {
+        devices
+            .2
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|v| v == "appearance:Some(Dark)")
+    })?;
+
+    // App Manager L3 details, permission grant, ability launch, and L4 handoff.
+    app.press("Manager")?;
+    app.wait_for("Fixture [usb-1]")?;
+    app.press("id:device_tools.apps")?;
+    app.wait_for("id:device_tools.install-pkg")?;
+    app.wait_for("id:device_tools.inspect-org.demo")?;
+    app.press("id:device_tools.inspect-org.demo")?;
+    app.wait_for("id:device_tools.launch-org.demo-EntryAbility")?;
+    app.wait_for("id:device_tools.perm-org.demo-ohos.permission.CAMERA")?;
+    app.press("id:device_tools.perm-org.demo-ohos.permission.CAMERA")?;
+    app.wait_for("Revoke")?;
+    app.press("id:device_tools.launch-org.demo-EntryAbility")?;
+    app.wait_until("Ability launched", Duration::from_secs(3), |_| {
+        devices
+            .2
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|v| v == "launch:EntryAbility")
+    })?;
+    app.press("id:device_tools.filter-hilog-org.demo")?;
+    app.wait_for("HiLog true Some(\"usb-1\")")?;
     Ok(())
 }

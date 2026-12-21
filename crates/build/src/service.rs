@@ -242,6 +242,7 @@ impl BuildService for BuildRunner {
                 &req.workspace_root,
                 &OhpmOperation::InstallAll,
                 req.package_registry.as_deref(),
+                req.package_proxy.as_deref(),
             )?
         } else {
             BuildReport::default()
@@ -523,7 +524,27 @@ impl BuildService for BuildRunner {
         registry: Option<&str>,
     ) -> CoreResult<BuildReport> {
         self.cancel_flag.store(false, Ordering::SeqCst);
-        crate::ohpm_rs::run(self, root, operation, registry)
+        crate::ohpm_rs::run(self, root, operation, registry, None)
+    }
+    fn run_ohpm_with_proxy(
+        &self,
+        package_dir: &Path,
+        operation: &OhpmOperation,
+        registry: Option<&str>,
+        proxy: Option<&str>,
+    ) -> CoreResult<BuildReport> {
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        crate::ohpm_rs::run(self, package_dir, operation, registry, proxy)
+    }
+    fn prepare_ohpm_tool(
+        &self,
+        request: &open_deveco_core::ohpm::ToolRequest,
+    ) -> CoreResult<open_deveco_core::ohpm::Plan> {
+        crate::ohpm_rs::tools::prepare(request)
+    }
+    fn run_ohpm_tool(&self, plan: &open_deveco_core::ohpm::Plan) -> CoreResult<BuildReport> {
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        crate::ohpm_rs::tools::run(self, plan)
     }
 
     fn run_restool(

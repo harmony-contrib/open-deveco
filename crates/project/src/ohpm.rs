@@ -8,13 +8,14 @@ pub(super) mod analysis;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+mod registry;
+pub(super) use registry::search_ohpm_registry;
 
 use open_deveco_core::path::canonicalize_clean;
 use open_deveco_core::{
     CoreError, CoreResult, OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult,
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 fn percent_encode_component(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -136,9 +137,17 @@ pub fn list_ohpm_modules(workspace_root: &Path) -> CoreResult<Vec<OhpmModuleDeps
 
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
+    let root =
+        canonicalize_clean(workspace_root).map_err(|e| CoreError::InvalidInput(e.to_string()))?;
     for (fallback, path) in candidates {
-        let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if seen.insert(canon)
+        // Build profiles and top-level links are checkout-controlled. Only offer
+        // actions on regular manifests belonging to this workspace.
+        let Ok(canon) = canonicalize_clean(&path) else {
+            continue;
+        };
+        if canon.starts_with(&root)
+            && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+            && seen.insert(canon)
             && let Some(item) = read_oh_package_module(&path, &fallback, &module_paths)
         {
             out.push(item);
@@ -169,68 +178,43 @@ pub fn update_ohpm_dependency_scoped(
     package_name: &str,
     version: Option<&str>,
 ) -> CoreResult<PathBuf> {
-    let clean_name = package_name.trim();
-    if clean_name.is_empty() {
+    let invalid = |e: std::io::Error| CoreError::InvalidInput(e.to_string());
+    let root = oh_package_path.parent().unwrap_or_else(|| Path::new("."));
+    let meta = fs::symlink_metadata(oh_package_path).map_err(invalid)?;
+    if !meta.is_file() {
         return Err(CoreError::InvalidInput(
-            "package name cannot be empty".to_owned(),
+            "Expected regular OHPM manifest".into(),
         ));
     }
-    let raw = fs::read_to_string(oh_package_path).map_err(|err| {
-        CoreError::InvalidInput(format!("cannot read {}: {err}", oh_package_path.display()))
-    })?;
-    let mut root: Value = json5::from_str(&raw).map_err(|err| {
-        CoreError::InvalidInput(format!(
-            "invalid JSON5 in {}: {err}",
-            oh_package_path.display()
-        ))
-    })?;
-
-    let root_obj = root.as_object_mut().ok_or_else(|| {
-        CoreError::InvalidInput(format!(
-            "{} root must be an object",
-            oh_package_path.display()
-        ))
-    })?;
-
-    let field_key = scope.json_key();
-    match version {
-        Some(ver) => {
-            let clean_ver = ver.trim();
-            if clean_ver.is_empty() {
-                return Err(CoreError::InvalidInput(
-                    "dependency version cannot be empty".to_owned(),
-                ));
-            }
-            let deps_val = root_obj
-                .entry(field_key.to_owned())
-                .or_insert_with(|| Value::Object(Map::new()));
-            let deps_obj = deps_val.as_object_mut().ok_or_else(|| {
-                CoreError::InvalidInput(format!("{field_key} field is not an object"))
-            })?;
-            deps_obj.insert(clean_name.to_owned(), Value::String(clean_ver.to_owned()));
+    let raw = fs::read_to_string(oh_package_path).map_err(invalid)?;
+    let next = patch_dependency_scoped(&raw, scope, package_name, version)?;
+    if next != raw {
+        use std::io::Write;
+        let mut temp = tempfile::NamedTempFile::new_in(root).map_err(invalid)?;
+        temp.write_all(next.as_bytes()).map_err(invalid)?;
+        temp.as_file()
+            .set_permissions(meta.permissions())
+            .map_err(invalid)?;
+        if fs::read_to_string(oh_package_path).map_err(invalid)? != raw {
+            return Err(CoreError::InvalidInput(
+                "OHPM manifest changed on disk".into(),
+            ));
         }
-        None => {
-            if let Some(deps_obj) = root_obj.get_mut(field_key).and_then(Value::as_object_mut) {
-                deps_obj.remove(clean_name);
-            }
-        }
+        temp.persist(oh_package_path)
+            .map_err(|e| invalid(e.error))?;
     }
+    Ok(root.to_path_buf())
+}
 
-    let mut formatted = serde_json::to_string_pretty(&root).map_err(|err| {
-        CoreError::Internal(format!("failed to serialize oh-package.json5: {err}"))
-    })?;
-    formatted.push('\n');
-    fs::write(oh_package_path, formatted).map_err(|err| {
-        CoreError::Internal(format!(
-            "failed to write {}: {err}",
-            oh_package_path.display()
-        ))
-    })?;
-
-    Ok(oh_package_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf())
+/// Apply one dependency change to a project structure draft.
+pub fn patch_dependency_scoped(
+    input: &str,
+    scope: OhpmDepScope,
+    package_name: &str,
+    version: Option<&str>,
+) -> CoreResult<String> {
+    open_deveco_json5_edit::patch_dependency(input, scope.json_key(), package_name, version)
+        .map_err(|e| CoreError::InvalidInput(e.to_owned()))
 }
 
 fn parse_pkg_item(item: &Value) -> Option<OhpmRegistryPackage> {
@@ -324,6 +308,7 @@ pub fn parse_registry_response(
         .unwrap_or_else(|| total.div_ceil(10).max(1));
 
     Ok(OhpmSearchResult {
+        registry: None,
         total,
         page,
         pages,
@@ -331,58 +316,32 @@ pub fn parse_registry_response(
     })
 }
 
-/// 搜索官方 OHPM Center 或自建私服包列表。
-pub fn search_ohpm_registry(
-    custom_host: Option<&str>,
-    keywords: &str,
-    page: u32,
-    proxy: &str,
-) -> CoreResult<OhpmSearchResult> {
-    let page = page.max(1);
-    let cond = percent_encode_component(keywords.trim());
-    let custom = custom_host
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.trim_end_matches('/'));
-
-    let url = if let Some(host) = custom {
-        format!("{host}/api/packages/search?name={cond}&currentPage={page}&pageSize=10")
-    } else {
-        format!(
-            "https://ohpm.openharmony.cn/ohpmweb/registry/oh-package/openapi/v1/search?condition={cond}&pageNum={page}&pageSize=10&sortedType=relevancy&isHomePage=false"
-        )
-    };
-
-    let mut cfg = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8)));
-    if !proxy.trim().is_empty() {
-        let value = ureq::Proxy::new(proxy.trim())
-            .map_err(|_| CoreError::InvalidInput("Invalid OHPM proxy".into()))?;
-        cfg = cfg.proxy(Some(value));
-    }
-    let cfg = cfg.build();
-    let agent: ureq::Agent = cfg.into();
-    let mut req = agent.get(&url);
-    if custom.is_none() {
-        req = req
-            .header("Origin", "https://ohpm.openharmony.cn")
-            .header("Referer", "https://ohpm.openharmony.cn");
-    }
-
-    let body = req
-        .call()
-        .map_err(|err| CoreError::ProcessFailed(format!("OHPM registry request failed: {err}")))?
-        .body_mut()
-        .read_to_string()
-        .map_err(|err| CoreError::ProcessFailed(format!("OHPM registry read failed: {err}")))?;
-
-    parse_registry_response(custom.is_some(), page, &body)
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    #[test]
+    fn package_manager_never_offers_external_manifests_from_a_profile_or_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("workspace");
+        let outside = dir.path().join("other");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(root.join("oh-package.json5"), "{name:'inside'}").unwrap();
+        fs::write(outside.join("oh-package.json5"), "{name:'outside'}").unwrap();
+        fs::write(
+            root.join("build-profile.json5"),
+            "{modules:[{name:'outside',srcPath:'../other'}]}",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, root.join("external")).unwrap();
+        let modules = list_ohpm_modules(&root).unwrap();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].module_name, "inside");
+    }
 
     #[test]
     fn file_and_module_references_share_the_detected_workspace_namespace() {

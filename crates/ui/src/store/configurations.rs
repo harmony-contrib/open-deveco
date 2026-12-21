@@ -262,6 +262,7 @@ pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
             ..s.toolchain.clone()
         },
         package_registry: super::ohpm::registry(s),
+        package_proxy: super::ohpm::proxy(s),
         task,
         environment: c.environment.clone(),
         sanitizer: if native { c.sanitizer } else { None },

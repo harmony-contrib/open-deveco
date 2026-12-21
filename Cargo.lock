@@ -8405,6 +8405,7 @@ dependencies = [
  "libc",
  "log",
  "notify",
+ "ohpm-core",
  "open-deveco-core",
  "open-deveco-json5-edit",
  "regex",

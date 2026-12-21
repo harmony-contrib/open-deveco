@@ -43,6 +43,10 @@ pub(crate) struct Draft {
     pub title: &'static str,
     pub parameter: String,
     pub needs_input: bool,
+    pub to_directory: bool,
+    directory_request: Option<Arc<()>>,
+    pub search_references: bool,
+    pub open_after: bool,
     pub preview: Option<SharedString>,
     pub error: Option<SharedString>,
     pub busy: bool,
@@ -176,10 +180,33 @@ pub(crate) fn start(action: ArkAction) {
 }
 pub(crate) fn move_active() {
     if let Some((path, _)) = active_file_snapshot() {
-        move_entry(path, None);
+        move_to_directory(path, None);
     }
 }
+pub(crate) fn relocatable(path: &Path) -> bool {
+    script(path)
+        || matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("h" | "hh" | "hpp" | "hxx" | "inl" | "cc" | "cpp" | "cxx" | "c")
+        )
+        || path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|kind| kind == "media" || kind == "profile")
+            && path
+                .ancestors()
+                .nth(3)
+                .and_then(Path::file_name)
+                .is_some_and(|d| d == "resources")
+}
+
+pub(crate) fn move_to_directory(path: PathBuf, to: Option<PathBuf>) {
+    start_move(path, to, true);
+}
 pub(crate) fn move_entry(path: PathBuf, to: Option<PathBuf>) {
+    start_move(path, to, false);
+}
+fn start_move(path: PathBuf, to: Option<PathBuf>, directory: bool) {
     if let Err(msg) = state()
         .with_untracked(|s| check_writable(s, std::iter::once(path.as_path()).chain(to.as_deref())))
     {
@@ -188,13 +215,20 @@ pub(crate) fn move_entry(path: PathBuf, to: Option<PathBuf>) {
     }
     close();
     let target = to.as_ref().unwrap_or(&path);
-    let parameter = target
-        .strip_prefix(current_project_root())
-        .unwrap_or(target)
-        .to_string_lossy()
-        .into_owned();
+    let parameter = if directory {
+        target.parent().unwrap_or(target)
+    } else {
+        target
+            .strip_prefix(current_project_root())
+            .unwrap_or(target)
+    }
+    .to_string_lossy()
+    .into_owned();
     draft().set(Draft {
         title: "source.move",
+        to_directory: directory,
+        search_references: true,
+        open_after: false,
         path,
         parameter,
         needs_input: true,
@@ -204,9 +238,99 @@ pub(crate) fn move_entry(path: PathBuf, to: Option<PathBuf>) {
         submit();
     }
 }
+pub(crate) fn update_references(enabled: bool) {
+    let old = draft().with_untracked(|d| d.parameter.clone());
+    edit(old);
+    draft().update(|d| d.search_references = enabled);
+}
+pub(crate) fn select_directory() {
+    let pending = Arc::new(());
+    let initial = draft().with_untracked(|d| d.parameter.clone());
+    let root = current_project_root();
+    let mut dialog = nsh_core::file_dialog::OpenDialog::folders()
+        .title(nsh_core::t!("project_details.choose_directory"));
+    if let Some(folder) = app_services().project.picker_directory(&initial) {
+        dialog = dialog.directory(folder);
+    }
+    let owner = draft();
+    owner.update(|d| d.directory_request = Some(pending.clone()));
+    spawn(async move {
+        let selected = pick_paths(dialog).await;
+        if current_project_root() != root
+            || !owner.with_untracked(|d| {
+                d.directory_request
+                    .as_ref()
+                    .is_some_and(|token| Arc::ptr_eq(token, &pending))
+            })
+        {
+            return;
+        }
+        owner.update(|d| d.directory_request = None);
+        match selected {
+            Ok(Some(paths)) => {
+                if let Some(path) = paths.first() {
+                    edit(path.to_string_lossy().into_owned());
+                }
+            }
+            Ok(None) => {}
+            Err(err) => error(err.to_string()),
+        }
+    });
+}
+
+/// Resolve candidates from the scanner snapshot. Do not walk the disk or
+/// offer external libraries, secondary roots or descendants of the source.
+pub(crate) fn directory_options(browse: bool) -> Vec<PathBuf> {
+    let (from, prefix) = draft().with(|d| (d.path.clone(), d.parameter.trim().to_owned()));
+    let root = current_project_root();
+    let wanted = root.join(&prefix);
+    let multi = workspace_folders().len() > 1;
+    let mut result = Vec::new();
+    if browse || prefix.is_empty() {
+        result.push(root.clone());
+    }
+    state().with_untracked(|s| {
+        for node in s.tree_nodes.iter().filter(|n| n.is_dir) {
+            let id = if multi {
+                let Some(path) = node.id.strip_prefix("0/") else {
+                    continue;
+                };
+                path
+            } else {
+                node.id.as_str()
+            };
+            if id.is_empty() || tree_view::external(id) {
+                continue;
+            }
+            let dir = root.join(id);
+            if dir.starts_with(&from) || blocked(s, &dir) {
+                continue;
+            }
+            if !browse
+                && (dir == wanted
+                    || !dir
+                        .as_os_str()
+                        .as_encoded_bytes()
+                        .starts_with(wanted.as_os_str().as_encoded_bytes()))
+            {
+                continue;
+            }
+            result.push(dir);
+            if result.len() >= 80 {
+                break;
+            }
+        }
+    });
+    result
+}
+pub(crate) fn move_label() -> String {
+    draft().with(|d| open_deveco_core::path::display_path(&d.path))
+}
+
 pub(crate) fn edit(value: String) {
     Query::Transform.cancel();
     draft().update(|d| {
+        d.directory_request = None;
         d.parameter = value;
         d.error = None;
         d.preview = None;
@@ -290,6 +414,12 @@ pub(crate) fn submit() {
             error(err);
             return;
         } else {
+            if d.open_after
+                && let Some((_, to)) = &plan.rename
+                && search_file_index(to).is_some()
+            {
+                open_tab_by_path(to);
+            }
             crate::projects::local::<History>().set(History(Some(plan)));
         }
         dismiss();
@@ -307,9 +437,23 @@ pub(crate) fn submit() {
                     .lsp
                     .ark_refactor(&d.path, &d.source, d.range, action, &d.parameter)
             } else {
+                let mut destination = root.join(d.parameter.trim());
+                if d.to_directory {
+                    let file = d
+                        .path
+                        .file_name()
+                        .ok_or_else(|| nsh_core::t!("project_details.self_move"))?;
+                    destination.push(file);
+                }
                 services
                     .lsp
-                    .preview_move(&d.path, &root.join(d.parameter.trim()))
+                    .preview_move(&d.path, &destination)
+                    .map(|mut plan| {
+                        if !d.search_references {
+                            plan.changes.clear();
+                        }
+                        plan
+                    })
             }
             .map_err(|e| e.to_string())?;
             if let Some(resource) = plan.resource.take() {
@@ -403,6 +547,12 @@ fn apply_disk(root: &Path, plan: &SourcePlan, undo: bool) -> Result<(), String> 
         })
         .collect::<Vec<_>>();
     project::files_written(&paths);
+    if let Some((_, to)) = rename {
+        set_status_custom(nsh_core::t!(
+            "project_details.moved",
+            path = to.strip_prefix(root).unwrap_or(to).display().to_string()
+        ));
+    }
     Ok(())
 }
 

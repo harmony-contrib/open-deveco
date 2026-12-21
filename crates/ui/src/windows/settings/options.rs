@@ -1764,6 +1764,7 @@ mod tests {
         ui.wait_for("Top")?;
         ui.press("Top")?;
         ui.press("Bottom")?;
+        ui.wait_for_gone("Top", std::time::Duration::from_secs(1))?;
         ui.press("id:reset-navigation.bar")?;
         ui.wait_for("Top")?;
         ui.press("View actions")?;

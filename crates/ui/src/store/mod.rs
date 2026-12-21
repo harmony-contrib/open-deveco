@@ -269,6 +269,7 @@ impl BottomTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
+    QuickStart,
     Kits,
     Notifications,
     Assistant,
@@ -288,6 +289,7 @@ pub enum RightPanelTab {
 impl RightPanelTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
+            Self::QuickStart => "learn.start",
             Self::Kits => "kit.title",
             Self::Notifications => "interaction.notices",
             Self::Assistant => "ai.title",
@@ -488,6 +490,7 @@ pub(super) struct IdeState {
     kit: kit::State,
     ohpm_confirmation: Option<ohpm::Confirmation>,
     ohpm_result_source: Option<String>,
+    ohpm_resolved_source: Option<String>,
     ohpm_result_query: String,
     ohpm_results: Vec<OhpmRegistryPackage>,
     ohpm_busy: bool,
@@ -805,6 +808,7 @@ impl Default for IdeState {
             kit: Default::default(),
             ohpm_confirmation: None,
             ohpm_result_source: None,
+            ohpm_resolved_source: None,
             ohpm_result_query: String::new(),
             ohpm_results: Vec::new(),
             ohpm_busy: false,

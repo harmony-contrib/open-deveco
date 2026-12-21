@@ -7,6 +7,8 @@ use crate::services::app_services;
 
 use super::*;
 
+pub(crate) mod ohpm_tools;
+
 pub fn show_ohpm_window() -> bool {
     state().with(|s| s.show_ohpm_window)
 }
@@ -32,6 +34,8 @@ pub fn toggle_ohpm_window() {
 pub fn set_ohpm_window_open(open: bool) {
     if open {
         refresh_ohpm_modules();
+    } else {
+        ohpm_tools::reset();
     }
     state().update(|s| {
         s.show_ohpm_window = open;
@@ -112,6 +116,21 @@ pub fn set_ohpm_custom_host(host: String) {
 }
 
 pub fn ohpm_select_module(index: usize) {
+    if ohpm_busy() {
+        return;
+    }
+    if state().with_untracked(|s| index < s.ohpm_modules.len() && s.ohpm_selected_module != index) {
+        ohpm_tools::invalidate();
+        state().update(|s| {
+            s.ohpm_results.clear();
+            s.ohpm_page = 1;
+            s.ohpm_pages = 0;
+            s.ohpm_total = 0;
+            s.ohpm_result_query.clear();
+            s.ohpm_resolved_source = None;
+            s.ohpm_result_source = None;
+        });
+    }
     state().update(|s| {
         if index < s.ohpm_modules.len() {
             if index != s.ohpm_selected_module {
@@ -169,17 +188,41 @@ pub fn ohpm_prev_page() {
 }
 
 pub fn ohpm_install_or_update_scoped(scope: OhpmDepScope, pkg_name: String, version_input: String) {
+    install_package(scope, pkg_name, version_input, state().with(registry));
+}
+pub(crate) fn ohpm_install_result(scope: OhpmDepScope, pkg_name: String, version_input: String) {
+    // A scope-specific registry overrides the general host. Do not enroll
+    // a different host in the project when the result came from .ohpmrc.
+    let host = state().with(|s| {
+        s.ohpm_result_source.clone().filter(|requested| {
+            s.ohpm_resolved_source.as_ref().is_none_or(|active| {
+                active.trim_end_matches('/') == requested.trim_end_matches('/')
+            })
+        })
+    });
+    install_package(scope, pkg_name, version_input, host);
+}
+fn install_package(
+    scope: OhpmDepScope,
+    pkg_name: String,
+    version_input: String,
+    host: Option<String>,
+) {
     let version = version_input.trim();
     let version = if version.starts_with(|c: char| c.is_ascii_digit()) {
         format!("^{version}")
     } else {
         version.to_owned()
     };
-    package_operation(OhpmOperation::Add {
-        scope,
-        name: pkg_name.trim().to_owned(),
-        version,
-    });
+    install_from(
+        OhpmOperation::Add {
+            scope,
+            name: pkg_name.trim().to_owned(),
+            version,
+        },
+        host,
+        false,
+    );
 }
 
 pub fn ohpm_remove_dependency_scoped(scope: OhpmDepScope, pkg_name: String) {
@@ -286,6 +329,9 @@ fn request_search(page: u32) {
             registry(s),
         )
     });
+    let dir = ohpm_active_module()
+        .map(|m| m.package_dir)
+        .unwrap_or_else(|| root.clone());
     let (tx, rx) = mpsc::channel();
     state().update(|s| {
         *s.inboxes.search.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
@@ -297,7 +343,7 @@ fn request_search(page: u32) {
     std::thread::spawn(move || {
         let result = services
             .project
-            .search_ohpm_registry(host.as_deref(), &query, page)
+            .search_ohpm_registry_in(&dir, host.as_deref(), &query, page)
             .map_err(|e| e.to_string());
         let _ = tx.send(OhpmSearchOutcome {
             root,
@@ -316,6 +362,16 @@ pub fn ohpm_update_active() {
     package_operation(OhpmOperation::Update)
 }
 
+pub(super) fn proxy(s: &IdeState) -> Option<String> {
+    [
+        &s.preferences.developer_tools.ohpm.proxy,
+        &s.preferences.http_proxy,
+    ]
+    .into_iter()
+    .map(|p| p.trim())
+    .find(|p| !p.is_empty())
+    .map(str::to_owned)
+}
 pub(super) fn registry(s: &IdeState) -> Option<String> {
     let host = s.ohpm_custom_host.trim();
     (s.ohpm_use_custom_host && !host.is_empty()).then(|| host.to_owned())
@@ -379,12 +435,7 @@ fn add_partner_dependency(item: &open_deveco_core::kit::PartnerSdk) {
 }
 
 fn package_operation(op: OhpmOperation) {
-    let host = state().with(|s| match &op {
-        OhpmOperation::Add { name, .. } if s.ohpm_results.iter().any(|r| r.name == *name) => {
-            s.ohpm_result_source.clone()
-        }
-        _ => registry(s),
-    });
+    let host = state().with(registry);
     install_from(op, host, false)
 }
 
@@ -444,7 +495,9 @@ fn run_package(
     if pkg_name.is_empty() {
         return;
     }
-    if let OhpmOperation::Add { .. } = &op {
+    if let OhpmOperation::Add { .. } = &op
+        && host.is_some()
+    {
         let root = current_project_root();
         let source = host
             .as_deref()
@@ -483,6 +536,7 @@ fn run_package(
         }
     }
     let root = current_project_root();
+    let proxy = state().with(self::proxy);
     let job = execution::Job::new(Activity::Packages);
     let cancel = job.token();
     let (tx, rx) = mpsc::channel();
@@ -505,7 +559,10 @@ fn run_package(
                     .pin_ohpm_version(&dir, &conflict, &version)?;
                 cancel.check()?;
             }
-            let result = services.build.run_ohpm_rs(&dir, &op, host.as_deref());
+            let result =
+                services
+                    .build
+                    .run_ohpm_with_proxy(&dir, &op, host.as_deref(), proxy.as_deref());
             cancel.check()?;
             result
         })()
@@ -520,8 +577,10 @@ fn run_package(
 }
 
 pub fn ohpm_open_detail_url(pkg_name: String, pkg_id: Option<String>) {
-    let (use_custom, custom_host) =
-        state().with(|s| (s.ohpm_use_custom_host, s.ohpm_custom_host.clone()));
+    let custom_host = state()
+        .with(|s| s.ohpm_resolved_source.clone())
+        .unwrap_or_default();
+    let use_custom = custom_host.trim_end_matches('/') != "https://ohpm.openharmony.cn/ohpm";
     let encoded: String = pkg_name
         .as_bytes()
         .iter()
@@ -649,6 +708,7 @@ mod tests {
                     page,
                     total: 25,
                     pages: 3,
+                    registry: None,
                     rows: vec![package("first")],
                 }));
                 assert!(!ohpm_can_prev_page());

@@ -2,7 +2,7 @@
 //! sandbox even on systems that disallow listing one of its ancestors.
 use super::*;
 use crate::controls::{
-    context_menu_action, hint_tooltip, lucide_icon, rows::Rows, with_context_menu,
+    context_menu_action, context_submenu, hint_tooltip, lucide_icon, rows::Rows, with_context_menu,
 };
 use nsh_core::{
     PressEvent,
@@ -11,6 +11,97 @@ use nsh_core::{
 };
 use open_deveco_core::{DeviceFileEntry as Entry, DeviceFilePreview as Preview};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileKind {
+    Database,
+    Preferences,
+    Package,
+    FaultLog,
+    Code,
+    Other,
+}
+
+fn classify_device_file(path: &str) -> FileKind {
+    let lower = path.to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    if name.ends_with(".db")
+        || name.ends_with(".rdb")
+        || name.ends_with(".sqlite")
+        || name.ends_with(".sqlite3")
+    {
+        FileKind::Database
+    } else if name.ends_with(".xml") && (lower.contains("/preferences/") || name.contains("pref")) {
+        FileKind::Preferences
+    } else if name.ends_with(".hap") || name.ends_with(".hsp") || name.ends_with(".app") {
+        FileKind::Package
+    } else if name.contains("cppcrash")
+        || name.contains("jscrash")
+        || name.contains("appfreeze")
+        || lower.contains("/faultlog/")
+    {
+        FileKind::FaultLog
+    } else if matches!(
+        name.rsplit('.').next(),
+        Some(
+            "ets"
+                | "ts"
+                | "js"
+                | "json"
+                | "json5"
+                | "cpp"
+                | "cc"
+                | "h"
+                | "hpp"
+                | "c"
+                | "rs"
+                | "cj"
+                | "toml"
+                | "yaml"
+                | "yml"
+                | "md"
+                | "txt"
+                | "log"
+                | "cfg"
+                | "ini"
+                | "xml"
+        )
+    ) {
+        FileKind::Code
+    } else {
+        FileKind::Other
+    }
+}
+
+fn bundle_from_sandbox_path(path: &str) -> Option<String> {
+    let rest = path
+        .strip_prefix("/data/app/el2/")
+        .or_else(|| path.strip_prefix("/data/app/el1/"))?;
+    let (_, after_user) = rest.split_once('/')?;
+    let after_base = after_user.strip_prefix("base/")?;
+    let bundle = after_base.split('/').next()?;
+    (bundle.contains('.') && !bundle.contains([':', '\\'])).then(|| bundle.to_string())
+}
+
+fn temp_copy_path(name: &str) -> PathBuf {
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let dir = std::env::temp_dir().join("open-deveco-device");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join(if safe.is_empty() {
+        "device-file".into()
+    } else {
+        safe
+    })
+}
 
 #[derive(Clone, Default)]
 pub(super) struct Browser {
@@ -21,6 +112,10 @@ pub(super) struct Browser {
     selected: Option<Entry>,
     selection: BTreeMap<String, Entry>,
     preview: Option<(String, Preview)>,
+    preview_path: Option<String>,
+    preview_query: String,
+    preview_editing: bool,
+    preview_draft: String,
     drag_over: bool,
 }
 
@@ -191,6 +286,23 @@ fn load(dir: String) {
             });
         },
     );
+}
+pub(super) fn open_path(path: String) {
+    let path = match path.trim_end_matches('/') {
+        "" => "/".to_owned(),
+        p => p.to_owned(),
+    };
+    Files::state().update(|s| {
+        s.page.root = path.clone();
+        s.page.address = path.clone();
+        s.page.expanded.clear();
+        s.page.selected = None;
+        s.page.selection.clear();
+    });
+    if !id().is_empty() {
+        Files::state().update(|s| s.device = id());
+        load(path);
+    }
 }
 pub(super) fn root(path: String) {
     if Files::busy() {
@@ -478,14 +590,106 @@ fn open() {
             select_dir(e);
             return;
         }
-        Files::run(
-            move |d, id| {
-                d.preview_device_file(id, &e.path)
-                    .map(|data| (e.name, data))
-            },
-            |p| Files::state().update(|s| s.page.preview = Some(p)),
-        );
+        match classify_device_file(&e.path) {
+            FileKind::Database => open_database(e),
+            FileKind::Preferences => open_preferences(e),
+            FileKind::Package => open_package(e),
+            FileKind::FaultLog => open_faultlog(e),
+            FileKind::Code | FileKind::Other => open_inline(e),
+        }
     }
+}
+fn open_inline(e: Entry) {
+    let remote = e.path.clone();
+    Files::run(
+        move |d, id| {
+            d.preview_device_file(id, &e.path)
+                .map(|data| (e.name, data, remote))
+        },
+        |(name, data, remote)| {
+            let draft = match &data {
+                Preview::Text(text) => text.clone(),
+                Preview::Png(_) => String::new(),
+            };
+            Files::state().update(|s| {
+                s.page.preview = Some((name, data));
+                s.page.preview_path = Some(remote);
+                s.page.preview_query.clear();
+                s.page.preview_editing = false;
+                s.page.preview_draft = draft;
+            });
+        },
+    );
+}
+fn open_database(e: Entry) {
+    let bundle = bundle_from_sandbox_path(&e.path);
+    crate::panels::sandbox::open_for_path(bundle, e.path, false);
+}
+fn open_preferences(e: Entry) {
+    let bundle = bundle_from_sandbox_path(&e.path);
+    crate::panels::sandbox::open_for_path(bundle, e.path, true);
+}
+fn open_package(e: Entry) {
+    let local = temp_copy_path(&e.name);
+    Files::run(
+        move |d, id| {
+            d.pull_device_file(id, &e.path, &local)?;
+            Ok(local)
+        },
+        store::analysis::open_package,
+    );
+}
+fn open_faultlog(e: Entry) {
+    let local = temp_copy_path(&e.name);
+    Files::run(
+        move |d, id| {
+            d.pull_device_file(id, &e.path, &local)?;
+            Ok(local)
+        },
+        crate::panels::faultlog::open_file,
+    );
+}
+fn open_editor(e: Entry) {
+    let local = temp_copy_path(&e.name);
+    Files::run(
+        move |d, id| {
+            d.pull_device_file(id, &e.path, &local)?;
+            Ok(local)
+        },
+        |path| store::open_tab_by_path(&path),
+    );
+}
+fn upload_edited_preview() {
+    let (name, remote, draft) = Files::state().with_untracked(|s| {
+        (
+            s.page
+                .preview
+                .as_ref()
+                .map(|(n, _)| n.clone())
+                .unwrap_or_default(),
+            s.page.preview_path.clone(),
+            s.page.preview_draft.clone(),
+        )
+    });
+    let Some(remote) = remote else {
+        return;
+    };
+    let local = temp_copy_path(&name);
+    let updated = draft.clone();
+    Files::run(
+        move |d, id| {
+            std::fs::write(&local, draft.as_bytes())
+                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))?;
+            d.push_device_file(id, &local, &remote)
+        },
+        move |_| {
+            Files::state().update(|s| {
+                s.page.preview = Some((name, Preview::Text(updated)));
+                s.page.preview_editing = false;
+            });
+            Files::message(nsh_core::t!("device_tools.uploaded"));
+        },
+    );
 }
 fn copy() {
     if let Some(entry) = selected() {
@@ -725,31 +929,78 @@ fn file_row(item: Entry, depth: usize, rows: Rows, rank: ReadSignal<usize>) -> i
                 item.size.to_string()
             },
         ));
-    with_context_menu(
-        // ContextMenu attaches its own element ref to its trigger. Keep
-        // the keyboard anchor on the inner row.
-        view().w_full().child(button),
-        [
-            ("device_tools.open", open as fn()),
-            ("device_tools.save", download),
-            ("device_tools.upload", upload),
-            ("device_tools.mkdir", new_dir),
-            ("device_tools.copy", copy),
-            ("device_tools.sync", sync_dir),
-            ("device_tools.delete", remove),
-        ]
-        .map(|(key, action)| {
-            let entry = item.clone();
+    let mut menu_items = Vec::new();
+    for (key, action) in [
+        ("device_tools.open", open as fn()),
+        ("device_tools.save", download),
+        ("device_tools.upload", upload),
+        ("device_tools.mkdir", new_dir),
+        ("device_tools.copy", copy),
+        ("device_tools.sync", sync_dir),
+        ("device_tools.delete", remove),
+    ] {
+        let entry = item.clone();
+        menu_items.push(
             context_menu_action(None, tr(key), None, Files::unavailable, move || {
                 Files::state().update(|s| s.page.target_context(entry.clone()));
                 action();
             })
+            .into_element(),
+        );
+    }
+    if !dir {
+        let open_with_items = [
+            ("device_tools.open", open_inline as fn(Entry)),
+            ("device_tools.open_db", open_database),
+            ("device_tools.open_prefs", open_preferences),
+            ("device_tools.open_analyzer", open_package),
+            ("device_tools.open_faultlog", open_faultlog),
+            ("device_tools.open_editor", open_editor),
+        ]
+        .into_iter()
+        .map(|(key, action)| {
+            let entry = item.clone();
+            context_menu_action(None, tr(key), None, Files::unavailable, move || {
+                Files::state().update(|s| s.page.target_context(entry.clone()));
+                action(entry.clone());
+            })
             .into_element()
-        }),
+        })
+        .collect::<Vec<_>>();
+        menu_items.insert(
+            1,
+            context_submenu(None, tr("device_tools.open_with"), open_with_items).into_element(),
+        );
+    }
+    with_context_menu(
+        // ContextMenu attaches its own element ref to its trigger. Keep
+        // the keyboard anchor on the inner row.
+        view().w_full().child(button),
+        menu_items,
     )
 }
+fn preview_line_color(line: &str) -> AdaptiveColor {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with("<!--") {
+        theme().muted_foreground
+    } else if line.contains("ERROR") || line.contains("FATAL") || line.contains("SIGSEGV") {
+        theme().destructive
+    } else if line.contains("WARN") {
+        crate::theme::warning()
+    } else if trimmed.starts_with('"') && trimmed.contains("\":") {
+        crate::theme::link()
+    } else {
+        theme().foreground
+    }
+}
 fn close_preview() {
-    Files::state().update(|s| s.page.preview = None);
+    Files::state().update(|s| {
+        s.page.preview = None;
+        s.page.preview_path = None;
+        s.page.preview_query.clear();
+        s.page.preview_editing = false;
+        s.page.preview_draft.clear();
+    });
 }
 pub(super) fn preview_open() -> bool {
     Files::state().with(|s| s.page.preview.is_some())
@@ -759,6 +1010,8 @@ fn preview() -> impl IntoElement {
     let (name, contents) = Files::state()
         .with_untracked(|s| s.page.preview.clone())
         .expect("opened preview");
+    let is_text = matches!(contents, Preview::Text(_));
+    let copy_name = name.clone();
     let content = match contents {
         Preview::Png(bytes) => image(ImageSrc::from(screen::uri(&bytes)))
             .w_full()
@@ -766,17 +1019,144 @@ fn preview() -> impl IntoElement {
             .min_h(px(0.))
             .object_fit(ResizeMode::Contain)
             .into_element(),
-        Preview::Text(contents) => scroll()
-            .w_full()
-            .flex_1()
-            .min_h(px(0.))
-            .child(text(contents).w_full().text_size(px(13.)))
-            .into_element(),
+        Preview::Text(contents) => {
+            let full_text = std::rc::Rc::new(contents);
+            let lines_source = full_text.clone();
+            let filtered = computed(move || {
+                let needle = Files::state().with(|s| s.page.preview_query.trim().to_lowercase());
+                let all: Vec<(usize, String)> = lines_source
+                    .lines()
+                    .enumerate()
+                    .map(|(i, l)| (i + 1, l.to_string()))
+                    .collect();
+                let total = all.len();
+                let shown: Vec<(usize, String)> = if needle.is_empty() {
+                    all
+                } else {
+                    all.into_iter()
+                        .filter(|(_, l)| l.to_lowercase().contains(&needle))
+                        .collect()
+                };
+                (total, shown)
+            });
+            let copy_text = full_text.clone();
+            view()
+                .w_full()
+                .flex_1()
+                .min_h(px(0.))
+                .flex_col()
+                .gap_2()
+                .child(
+                    row()
+                        .w_full()
+                        .child(
+                            text_field()
+                                .flex_1()
+                                .test_id("files.preview-search")
+                                .placeholder(tr_string("device_tools.preview_search"))
+                                .value(|| Files::state().with(|s| s.page.preview_query.clone()))
+                                .on_change(|v: &str| {
+                                    Files::state().update(|s| s.page.preview_query = v.to_owned())
+                                }),
+                        )
+                        .child(
+                            text(move || {
+                                let (total, shown) = filtered.get();
+                                format!("{}/{total}", shown.len())
+                            })
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground),
+                        )
+                        .child(
+                            secondary_button(tr("device_tools.preview_copy"), move || {
+                                store::copy_text_to_clipboard(&copy_name, copy_text.to_string());
+                            })
+                            .test_id("files.preview-copy"),
+                        )
+                        .child(
+                            secondary_button(
+                                || {
+                                    tr(if Files::state().with(|s| s.page.preview_editing) {
+                                        "device_tools.preview_read_only"
+                                    } else {
+                                        "device_tools.preview_edit"
+                                    })()
+                                },
+                                || {
+                                    Files::state().update(|s| {
+                                        s.page.preview_editing = !s.page.preview_editing
+                                    })
+                                },
+                            )
+                            .test_id("files.preview-edit"),
+                        )
+                        .child(when(
+                            || Files::state().with(|s| s.page.preview_editing),
+                            || {
+                                primary_button(
+                                    tr("device_tools.preview_upload"),
+                                    upload_edited_preview,
+                                )
+                                .test_id("files.preview-upload")
+                                .disabled(Files::unavailable)
+                            },
+                        )),
+                )
+                .child(when(
+                    || Files::state().with(|s| s.page.preview_editing),
+                    || {
+                        text_field()
+                            .test_id("files.preview-editor")
+                            .w_full()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .value(|| Files::state().with(|s| s.page.preview_draft.clone()))
+                            .on_change(|v: &str| {
+                                Files::state().update(|s| s.page.preview_draft = v.to_owned())
+                            })
+                    },
+                ))
+                .child(when(
+                    || Files::state().with(|s| !s.page.preview_editing),
+                    move || {
+                        scroll().w_full().flex_1().min_h(px(0.)).child(
+                            view().w_full().flex_col().gap_0p5().child(dynamic(move || {
+                                filtered
+                                    .get()
+                                    .1
+                                    .into_iter()
+                                    .map(|(num, line)| {
+                                        let tint = preview_line_color(&line);
+                                        row()
+                                            .w_full()
+                                            .gap_2()
+                                            .child(
+                                                text(format!("{num:>4}"))
+                                                    .w(px(38.))
+                                                    .text_size(px(12.))
+                                                    .text_color(|| theme().muted_foreground),
+                                            )
+                                            .child(
+                                                text(SharedString::from(line))
+                                                    .flex_1()
+                                                    .text_size(px(12.5))
+                                                    .text_color(move || tint),
+                                            )
+                                            .into_element()
+                                    })
+                                    .collect::<Vec<_>>()
+                            })),
+                        )
+                    },
+                ))
+                .into_element()
+        }
     };
     modal_backdrop(
         name.clone(),
-        modal_shell(720.)
-            .h(px(460.))
+        modal_shell(if is_text { 760. } else { 720. })
+            .test_id("files.preview-modal")
+            .h(px(480.))
             .child(
                 row()
                     .w_full()
@@ -1060,5 +1440,38 @@ mod tests {
         assert_eq!(targets.len(), 2);
         assert_eq!(targets[0].1, "/data/app/a.txt");
         assert_eq!(targets[1].1, "/data/app/b.txt");
+    }
+
+    #[test]
+    fn classifies_device_files_and_extracts_sandbox_bundles() {
+        assert_eq!(
+            classify_device_file("/data/app/el2/100/base/com.example.app/rdb/app.rdb"),
+            FileKind::Database
+        );
+        assert_eq!(
+            classify_device_file("/data/app/el2/100/base/com.example.app/data.db"),
+            FileKind::Database
+        );
+        assert_eq!(
+            classify_device_file("/data/app/el2/100/base/com.example.app/preferences/settings.xml"),
+            FileKind::Preferences
+        );
+        assert_eq!(
+            classify_device_file("/data/local/tmp/entry-default-signed.hap"),
+            FileKind::Package
+        );
+        assert_eq!(
+            classify_device_file("/data/log/faultlog/faultlogger/cppcrash-com.example-123"),
+            FileKind::FaultLog
+        );
+        assert_eq!(
+            classify_device_file("/data/local/tmp/config.json"),
+            FileKind::Code
+        );
+        assert_eq!(
+            bundle_from_sandbox_path("/data/app/el2/100/base/com.example.app/rdb/app.rdb"),
+            Some("com.example.app".into())
+        );
+        assert_eq!(bundle_from_sandbox_path("/data/local/tmp/a.db"), None);
     }
 }

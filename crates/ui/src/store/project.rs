@@ -7,7 +7,9 @@ use crate::services::app_services;
 
 use super::*;
 mod templates;
-pub(crate) use templates::{begin_template, template_extension, valid_extension};
+pub(crate) use templates::{
+    arkts_templates, begin_template, create_arkts, template_extension, valid_extension,
+};
 
 pub fn current_screen() -> AppScreen {
     state().with(|s| s.screen)
@@ -993,6 +995,7 @@ fn release_workspace_documents(services: &AppServices) {
         s.ohpm_notice = None;
         s.ohpm_confirmation = None;
         s.ohpm_result_source = None;
+        s.ohpm_resolved_source = None;
         s.ohpm_results.clear();
         s.ohpm_search_query.clear();
         s.ohpm_result_query.clear();
