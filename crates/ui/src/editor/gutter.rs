@@ -239,6 +239,9 @@ fn chip(value: Hsla) -> impl IntoElement {
 }
 
 fn picker(mark: Mark, split: bool, handle: Handle, value: Hsla) -> impl IntoElement {
+    // A native popover has its own event owner. Resolve both the document
+    // guard and the editor update in the project that created this marker.
+    let owner = Owner::current();
     let draft = signal(value);
     let opened = signal(false);
     let range = EditorRange::new(
@@ -248,42 +251,46 @@ fn picker(mark: Mark, split: bool, handle: Handle, value: Hsla) -> impl IntoElem
     let alpha = mark.text.len() == 9;
     let expected = mark.text.clone();
     let cancel = move || {
-        opened.set(false);
-        if let Some(api) = handle.api::<EditorApi>() {
-            api.focus();
-        }
+        owner.run(|| {
+            opened.set(false);
+            if let Some(api) = handle.api::<EditorApi>() {
+                api.focus();
+            }
+        })
     };
     let apply = move || {
-        opened.set(false);
-        if store::gutter::document(split).is_none_or(|(path, _, _)| path != mark.path) {
-            return;
-        }
-        let Some(api) = handle.api::<EditorApi>() else {
-            return;
-        };
-        let content = api.value();
-        let pos = |column| open_deveco_core::TextPosition {
-            line: mark.line,
-            column,
-        };
-        let target = open_deveco_core::TextRange {
-            start: pos(range.start.column),
-            end: pos(range.end.column),
-        };
-        let Ok(bytes) = open_deveco_core::TextRange::byte_ranges(&content, [target]) else {
-            return;
-        };
-        if content[bytes[0].clone()] != expected {
-            return;
-        }
-        store::focus_group(split);
-        api.focus();
-        if draft.get_untracked() != value {
-            api.edit(vec![EditorEdit::new(
-                range,
-                source_literal(&mark.path, draft.get_untracked(), alpha),
-            )]);
-        }
+        owner.run(|| {
+            opened.set(false);
+            if store::gutter::document(split).is_none_or(|(path, _, _)| path != mark.path) {
+                return;
+            }
+            let Some(api) = handle.api::<EditorApi>() else {
+                return;
+            };
+            let content = api.value();
+            let pos = |column| open_deveco_core::TextPosition {
+                line: mark.line,
+                column,
+            };
+            let target = open_deveco_core::TextRange {
+                start: pos(range.start.column),
+                end: pos(range.end.column),
+            };
+            let Ok(bytes) = open_deveco_core::TextRange::byte_ranges(&content, [target]) else {
+                return;
+            };
+            if content[bytes[0].clone()] != expected {
+                return;
+            }
+            store::focus_group(split);
+            api.focus();
+            if draft.get_untracked() != value {
+                api.edit(vec![EditorEdit::new(
+                    range,
+                    source_literal(&mark.path, draft.get_untracked(), alpha),
+                )]);
+            }
+        })
     };
     popup(Placement::Right)
         .open(move || Some(opened.get()))
@@ -597,6 +604,7 @@ mod tests {
 
     #[component]
     fn ColorEditor() -> impl IntoElement {
+        crate::projects::test_scope();
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         crate::plugins::initialize();
@@ -618,6 +626,42 @@ mod tests {
                 format!("Cursor {line}:{column}")
             }))
             .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn color_area_and_both_sliders_have_visible_thumbs_and_drive_the_hex_field()
+    -> Result<(), String> {
+        use nsh_core::geometry::point;
+        use nsh_testing::DragOptions;
+
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ColorEditor>());
+        config.viewport = nsh_engine::Size::new(px(900.), px(600.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("role:button[#3478E5]")?;
+        app.press("role:button[#3478E5]")?;
+        let area = "role:adjustable[Saturation and brightness]";
+        let hue = "role:adjustable[Hue]";
+        let alpha = "role:adjustable[Opacity (%)]";
+        for selector in [area, hue, alpha] {
+            app.wait_for(selector)?;
+            let size = app.screen().layout(selector)?.unwrap().bounds.size;
+            assert!(size.width.0 >= 12. && size.height.0 >= 12., "{selector}");
+        }
+        app.drag(hue, point(px(-100.), px(0.)), DragOptions::default())?;
+        assert_ne!(
+            app.screen().input_text("id:gutter-color")?,
+            Some("FF3478E5")
+        );
+        app.drag(alpha, point(px(-152.), px(0.)), DragOptions::default())?;
+        assert_eq!(app.screen().input_text("id:gutter-alpha")?, Some("50"));
+        app.drag(area, point(px(-320.), px(-150.)), DragOptions::default())?;
+        for field in ["id:gutter-red", "id:gutter-green", "id:gutter-blue"] {
+            assert_eq!(app.screen().input_text(field)?, Some("255"));
+        }
+        app.press_key("escape")?;
+        app.wait_for_gone("id:gutter-color", Duration::from_secs(1))?;
+        app.wait_for("const tint = '#3478E5'")
     }
 
     #[test]

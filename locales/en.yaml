@@ -476,6 +476,8 @@ editor:
   color_green: "Green"
   color_blue: "Blue"
   color_alpha: "Opacity (%)"
+  color_hue: "Hue"
+  color_area: "Saturation and brightness"
   color_hex: "Hexadecimal color (AARRGGBB)"
   soft_wrap: "Soft-Wrap Current Editor"
   increase_font_size: "Increase Font Size"

@@ -11,6 +11,31 @@ use crate::{
     i18n::tr,
 };
 
+const THUMB: &str =
+    "border-2 border-white shadow-sm focus-visible:outline-2 focus-visible:outline-ring";
+
+fn slider(channel: ColorChannel, label: &'static str) -> impl IntoElement {
+    // NSH draws the gradients inside the track, whose default height is zero.
+    color_slider()
+        .w(px(304.))
+        .h(px(20.))
+        .justify_center()
+        .channel(channel)
+        .accessibility_label(tr(label))
+        .track_style(|s| {
+            s.w_full()
+                .h(px(12.))
+                .rounded_full()
+                .bg(|| theme().background)
+        })
+        .checkerboard_color(move || {
+            (channel == ColorChannel::Alpha).then(|| color(theme().muted_foreground))
+        })
+        .thumb_class(THUMB)
+        .thumb_style(|s| s.size(px(15.)).rounded_full())
+        .fill_thumb(true)
+}
+
 fn channel(
     id: &'static str,
     label: &'static str,
@@ -42,7 +67,7 @@ fn channel(
 pub(super) fn content(
     draft: Signal<Hsla>,
     cancel: impl Fn() + Copy + 'static,
-    apply: impl Fn() + 'static,
+    apply: impl Fn() + Clone + 'static,
 ) -> impl IntoElement {
     // Keep an incomplete input while typing. Reformat after blur or when
     // another control changes the color, preserving all eight hex digits.
@@ -58,6 +83,7 @@ pub(super) fn content(
             hex.set(None);
         }
     };
+    let submit = apply.clone();
     let commit = move || {
         if !invalid.get() {
             apply();
@@ -82,19 +108,17 @@ pub(super) fn content(
                         hex.set(None);
                     }
                 })
-                .child(color_area().w(px(304.)).h(px(146.)))
                 .child(
-                    color_slider()
+                    color_area()
+                        .accessibility_label(tr("editor.color_area"))
                         .w(px(304.))
-                        .h(px(20.))
-                        .channel(ColorChannel::Hue),
+                        .h(px(146.))
+                        .thumb_class(THUMB)
+                        .thumb_style(|s| s.size(px(14.)).rounded_full())
+                        .fill_thumb(true),
                 )
-                .child(
-                    color_slider()
-                        .w(px(304.))
-                        .h(px(20.))
-                        .channel(ColorChannel::Alpha),
-                )
+                .child(slider(ColorChannel::Hue, "editor.color_hue"))
+                .child(slider(ColorChannel::Alpha, "editor.color_alpha"))
                 .child(
                     view()
                         .flex_row()
@@ -146,7 +170,12 @@ pub(super) fn content(
                                             }
                                         })
                                         .on_blur(normalize)
-                                        .on_submit(move |_: &str| normalize()),
+                                        .on_submit(move |value: &str| {
+                                            if let Some(color) = parse(value) {
+                                                draft.set(color);
+                                                submit();
+                                            }
+                                        }),
                                 ),
                         ),
                 ),
@@ -168,4 +197,38 @@ pub(super) fn content(
 fn parse(hex: &str) -> Option<Hsla> {
     let hex = hex.trim();
     swatch(&format!("#{}", hex.strip_prefix('#').unwrap_or(hex)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn Picker() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        let draft = signal(swatch("#3478E5").unwrap());
+        let submitted = signal(String::new());
+        view()
+            .flex_col()
+            .child(content(
+                draft,
+                || {},
+                move || submitted.set(literal(draft.get_untracked(), true)),
+            ))
+            .child(text(move || format!("Submitted {}", submitted.get())))
+    }
+
+    #[test]
+    fn enter_in_hex_submits_only_a_valid_argb_value() -> Result<(), String> {
+        let cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Picker>());
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+        app.wait_for("id:gutter-color")?;
+        app.clear("id:gutter-color")?;
+        app.type_text("id:gutter-color", "8011")?;
+        app.submit("id:gutter-color")?;
+        assert!(!app.screen().enabled("id:gutter-apply")?);
+        app.type_text("id:gutter-color", "2233")?;
+        app.submit("id:gutter-color")?;
+        app.wait_for("Submitted #80112233")
+    }
 }

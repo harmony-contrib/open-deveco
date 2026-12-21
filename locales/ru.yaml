@@ -476,6 +476,8 @@ editor:
   color_green: "Зелёный"
   color_blue: "Синий"
   color_alpha: "Непрозрачность (%)"
+  color_hue: "Цветовой тон"
+  color_area: "Насыщенность и яркость"
   color_hex: "Шестнадцатеричный цвет (AARRGGBB)"
   soft_wrap: "Перенос строк в текущем редакторе"
   increase_font_size: "Увеличить размер шрифта"

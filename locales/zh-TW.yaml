@@ -476,6 +476,8 @@ editor:
   color_green: "綠色"
   color_blue: "藍色"
   color_alpha: "不透明度 (%)"
+  color_hue: "色相"
+  color_area: "飽和度和亮度"
   color_hex: "十六進位顏色 (AARRGGBB)"
   soft_wrap: "目前編輯器自動換行"
   increase_font_size: "放大字型大小"
