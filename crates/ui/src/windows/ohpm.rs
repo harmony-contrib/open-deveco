@@ -713,12 +713,9 @@ fn status_notice_banner() -> impl IntoElement {
 }
 
 fn ohpm_online_column() -> impl IntoElement {
-    let results = element_ref();
+    // A completed page owns its viewport. Reusing a bottom-anchored scroll
+    // across differently sized result sets can hide the first row on Back.
     let displayed = computed(store::ohpm_displayed_page);
-    effect(move || {
-        displayed.with(|_| ());
-        results.scroll_to(nsh_core::geometry::point(px(0.), px(0.)), false);
-    });
     let mut quick_tags = view()
         .w_full()
         .min_w(px(0.0))
@@ -834,9 +831,9 @@ fn ohpm_online_column() -> impl IntoElement {
                 .child(quick_tags)
                 .child(custom_host_section()),
         )
-        .child(
+        .child(dynamic(move || {
+            displayed.with(|_| ());
             scroll()
-                .element_ref(&results)
                 .flex_1()
                 .w_full()
                 .min_w(px(0.0))
@@ -881,8 +878,9 @@ fn ohpm_online_column() -> impl IntoElement {
                             move || !store::ohpm_results().is_empty(),
                             ohpm_pagination_bar,
                         )),
-                ),
-        )
+                )
+                .into_element()
+        }))
 }
 
 fn custom_host_section() -> impl IntoElement {
