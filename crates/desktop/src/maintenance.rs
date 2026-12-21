@@ -1,4 +1,6 @@
 //! Desktop-only release queries, memory sampling and crash notifications.
+#[cfg(target_os = "macos")]
+mod snapshot;
 use open_deveco_core::{
     AppMaintenanceService, AppUpdateInfo, CoreError, CoreResult, DiagnosticBundle, UpdateChannel,
 };
@@ -158,6 +160,10 @@ impl AppMaintenanceService for Maintenance {
     }
     fn memory_bytes(&self) -> Option<u64> {
         resident_bytes()
+    }
+    #[cfg(target_os = "macos")]
+    fn memory_snapshot(&self) -> Option<&dyn open_deveco_core::MemorySnapshot> {
+        Path::new(snapshot::LEAKS).is_file().then_some(self)
     }
 }
 

@@ -45,6 +45,12 @@ pub struct DiagnosticBundle {
     pub bytes: u64,
 }
 
+/// A host can only profile its own IDE process. The caller must ask first.
+pub trait MemorySnapshot: Send + Sync {
+    /// Run off the UI thread. Return the saved local file or None on cancellation.
+    fn capture(&self, cancel: &std::sync::atomic::AtomicBool) -> CoreResult<Option<PathBuf>>;
+}
+
 /// Calling code schedules blocking file and network operations off the UI thread.
 pub trait AppMaintenanceService: Send + Sync {
     fn check_update(
@@ -57,6 +63,9 @@ pub trait AppMaintenanceService: Send + Sync {
     /// Consume the previous session's notice once, keeping the report on disk.
     fn take_crash_report(&self) -> Option<PathBuf>;
     fn memory_bytes(&self) -> Option<u64>;
+    fn memory_snapshot(&self) -> Option<&dyn MemorySnapshot> {
+        None
+    }
 }
 
 /// Versioned, opt-in sections. Never serialize IdePreferences to a shareable file:

@@ -1080,12 +1080,17 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     [
                         action("welcome.learn", crate::welcome::show_learn),
                         action("maintenance.check", crate::maintenance::manual_check),
-                        action("maintenance.logs", crate::maintenance::logs),
-                        action("maintenance.export", crate::maintenance::export),
                         action("maintenance.issue", crate::maintenance::report),
+                        action("maintenance.logs", crate::maintenance::logs),
+                        Item::separator(),
+                        action("maintenance.export", crate::maintenance::export),
+                        registered_action("maintenance.snapshot"),
+                        Item::separator(),
                         menu(
                             "maintenance.tools",
                             [
+                                registered_action("maintenance.snapshot"),
+                                Item::separator(),
                                 action("health.title", crate::welcome::show_diagnostics),
                                 action("maintenance.plugins", plugins::show_diagnosis),
                             ],
