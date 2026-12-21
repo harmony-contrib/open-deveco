@@ -89,6 +89,7 @@ pub fn active_file_index() -> Option<usize> {
     state().with(|s| s.active_file_index)
 }
 
+#[cfg(test)]
 pub fn active_file_path() -> Option<PathBuf> {
     state().with(|s| {
         s.active_file_index
