@@ -46,6 +46,10 @@ pub struct ProjectOptions {
     /// Optional final path component for a custom save location.
     pub directory_name: Option<String>,
     pub module_name: String,
+    /// Hvigor product runtime (HarmonyOS or OpenHarmony).
+    pub runtime_os: String,
+    pub model_version: String,
+    pub hypium_version: String,
     pub compile_sdk: String,
     pub compatible_sdk: String,
     pub model: ProjectModel,
@@ -63,6 +67,9 @@ impl Default for ProjectOptions {
             arkui_x: None,
             directory_name: None,
             module_name: "entry".into(),
+            runtime_os: "HarmonyOS".into(),
+            model_version: "5.0.0".into(),
+            hypium_version: "1.0.19".into(),
             compile_sdk: "5.0.0(12)".into(),
             compatible_sdk: "5.0.0(12)".into(),
             model: ProjectModel::Stage,

@@ -29,7 +29,8 @@ pub use resources::{index_resources, resolve_resource};
 
 pub use templates::create_project;
 pub(crate) use templates::{
-    api as parse_sdk_api, native_sources, validate as validate_project, with_entry,
+    api as parse_sdk_api, cangjie_sources, native_page, native_sources, rust_sources,
+    sanitize_crate_name, validate as validate_project, with_entry,
 };
 
 fn parse_json5<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {

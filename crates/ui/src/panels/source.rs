@@ -45,10 +45,150 @@ fn working() -> impl IntoElement {
         .text_size(px(12.))
         .text_color(|| theme().muted_foreground)
 }
+fn source_input(options: Signal<Option<bool>>) -> impl IntoElement {
+    use crate::controls::{item_background, popup_key};
+    use source::draft;
+    let field = element_ref();
+    if draft().with_untracked(|d| d.to_directory) {
+        let first = signal(true);
+        field.on_focus_in(move || {
+            if first.get_untracked() {
+                first.set(false);
+                draft().with_untracked(|d| {
+                    let end = d.parameter.encode_utf16().count() as u32;
+                    let last = std::path::Path::new(&d.parameter)
+                        .file_name()
+                        .and_then(|p| p.to_str())
+                        .map_or(0, |p| p.encode_utf16().count() as u32);
+                    field.set_selection(end.saturating_sub(last), end);
+                });
+            }
+        });
+    }
+    let selected = signal(0usize);
+    let candidates = computed(move || {
+        options
+            .get()
+            .map(source::directory_options)
+            .unwrap_or_default()
+    });
+    let choose = move |index: usize| {
+        if let Some(path) = candidates.with_untracked(|items| items.get(index).cloned()) {
+            source::edit(path.to_string_lossy().into_owned());
+        }
+        options.set(None);
+        nsh_core::element::after_render(move || field.focus());
+    };
+    let show = move |browse| {
+        selected.set(0);
+        options.set(Some(browse));
+    };
+    view()
+        .w_full()
+        .flex_col()
+        .child(
+            row()
+                .child(
+                    text_field()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .element_ref(&field)
+                        .h(px(30.))
+                        .test_id("source.name")
+                        .auto_focus(true)
+                        .value(|| draft().with(|d| d.parameter.clone()))
+                        .on_change(move |v: &str| {
+                            source::edit(v.to_owned());
+                            if options.get_untracked().is_some() {
+                                show(false);
+                            }
+                        })
+                        .placeholder(tr_string("refactor.parameter"))
+                        .on_submit(move |_: &str| {
+                            if options.get_untracked().is_some() {
+                                choose(selected.get_untracked())
+                            } else {
+                                source::submit()
+                            }
+                        }),
+                )
+                .child(when(
+                    || draft().with(|d| d.to_directory),
+                    move || {
+                        popup_key("ctrl+space", move || show(false));
+                        popup_key("shift+enter", move || {
+                            options.set(None);
+                            source::select_directory();
+                        });
+                        icon_button(
+                            Lucide::ChevronDown,
+                            tr("project_details.completion"),
+                            move || options.get().is_some(),
+                            move || {
+                                if options.get_untracked().is_some() {
+                                    options.set(None)
+                                } else {
+                                    show(true)
+                                }
+                            },
+                        )
+                        .test_id("source.directories")
+                    },
+                )),
+        )
+        .child(when(
+            move || options.get().is_some(),
+            move || {
+                for (key, step) in [("up", -1isize), ("down", 1)] {
+                    popup_key(key, move || {
+                        let n = candidates.with_untracked(Vec::len);
+                        if n > 0 {
+                            selected.update(|index| {
+                                *index = (*index as isize + step).rem_euclid(n as isize) as usize
+                            });
+                        }
+                    });
+                }
+                dynamic(move || {
+                    let items = candidates.get();
+                    let start = selected.get() / 6 * 6;
+                    let mut rows = view().w_full().flex_col().bg(|| theme().popover);
+                    if items.is_empty() {
+                        rows = rows.child(text(tr("source.nothing_here")).text_size(px(12.)));
+                    }
+                    for (i, dir) in items.iter().enumerate().skip(start).take(6) {
+                        let path = dir.display().to_string();
+                        rows = rows.child(
+                            crate::controls::button()
+                                .w_full()
+                                .px_2()
+                                .h(px(24.))
+                                .items_center()
+                                .justify_start()
+                                .test_id(&format!("source.directory.{i}"))
+                                .bg(move || item_background(selected.get() == i, false))
+                                .hover(|s| s.bg(|| theme().accent))
+                                .on_press(move || choose(i))
+                                .child(text(path).truncate().text_size(px(12.))),
+                        );
+                    }
+                    rows
+                })
+            },
+        ))
+}
+
 pub(crate) fn editor_popup() -> impl IntoElement {
     use source::draft;
     crate::store::clear_hover_tooltip();
-    crate::modals::dismiss_on_escape(source::dismiss);
+    let options = signal(None::<bool>);
+    crate::modals::dismiss_on_escape(move || {
+        if options.get_untracked().is_some() {
+            options.set(None);
+        } else {
+            source::dismiss();
+        }
+    });
     let empty = draft().with_untracked(|s| matches!(s.picker, Some(source::Picker::Empty(_))));
     popup(if empty { 240. } else { 480. })
         .test_id("source.popup")
@@ -121,17 +261,55 @@ pub(crate) fn editor_popup() -> impl IntoElement {
             },
         ))
         .child(when(
-            || draft().with(|d| d.needs_input),
+            || draft().with(|d| d.to_directory),
             || {
-                text_field()
+                view()
                     .w_full()
-                    .h(px(30.))
-                    .test_id("source.name")
-                    .auto_focus(true)
-                    .value(|| draft().with(|d| d.parameter.clone()))
-                    .on_change(|v: &str| source::edit(v.to_owned()))
-                    .placeholder(tr_string("refactor.parameter"))
-                    .on_submit(|_: &str| source::submit())
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        text(source::move_label)
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(text(tr("project_details.to_directory")).text_size(px(12.)))
+            },
+        ))
+        .child(when(
+            || draft().with(|d| d.needs_input),
+            move || source_input(options),
+        ))
+        .child(when(
+            || draft().with(|d| d.to_directory),
+            || {
+                view()
+                    .w_full()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        text(tr("project_details.completion"))
+                            .text_size(px(11.))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(crate::controls::option_checkbox(
+                        "project_details.references",
+                        || draft().with(|d| d.search_references),
+                        source::update_references,
+                    ))
+                    .child(crate::controls::option_checkbox(
+                        "project_details.open_after",
+                        || draft().with(|d| d.open_after),
+                        |v| draft().update(|d| d.open_after = v),
+                    ))
+                    .child(when(
+                        || draft().with(|d| !d.search_references),
+                        || {
+                            text(tr("project_details.no_references"))
+                                .whitespace_normal()
+                                .text_color(|| theme().destructive)
+                        },
+                    ))
             },
         ))
         .child(when(|| draft().with(|d| d.busy), working))
@@ -163,7 +341,11 @@ pub(crate) fn editor_popup() -> impl IntoElement {
                         primary_button(
                             || {
                                 if draft().with(|d| d.preview.is_some()) {
-                                    tr("modals.plugin_rename_apply")()
+                                    if draft().with(|d| d.to_directory) {
+                                        tr("menu.refactor")()
+                                    } else {
+                                        tr("modals.plugin_rename_apply")()
+                                    }
                                 } else {
                                     tr("modals.plugin_rename_preview")()
                                 }

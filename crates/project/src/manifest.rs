@@ -1,4 +1,5 @@
 //! Lossless Stage config editing. The caller owns the source buffer and its undo stack.
+mod profiles;
 use open_deveco_core::{CoreError, CoreResult, ManifestCatalog, ManifestKind as Kind};
 use serde_json::Value;
 use std::{collections::BTreeSet, path::Path};
@@ -10,7 +11,9 @@ fn invalid(msg: impl Into<String>) -> CoreError {
 pub(crate) fn read(kind: Kind, source: &str) -> CoreResult<Value> {
     let text = source.strip_prefix('\u{feff}').unwrap_or(source);
     let value: Value = match kind {
-        Kind::App | Kind::Module => json5::from_str(text).map_err(|e| invalid(e.to_string()))?,
+        Kind::App | Kind::Module | Kind::BuildOption | Kind::Hvigor => {
+            json5::from_str(text).map_err(|e| invalid(e.to_string()))?
+        }
         _ => serde_json::from_str(text).map_err(|e| invalid(e.to_string()))?,
     };
     let valid = match kind {
@@ -18,6 +21,13 @@ pub(crate) fn read(kind: Kind, source: &str) -> CoreResult<Value> {
         Kind::App => value["app"].is_object(),
         Kind::Form => value["forms"].is_array(),
         Kind::Router => value["routerMap"].is_array(),
+        Kind::MainPages => value["src"].is_array(),
+        Kind::Startup => value["startupTasks"].is_array(),
+        Kind::InsightIntent => value["insightIntents"].is_array(),
+        Kind::Hvigor => value.is_object(),
+        Kind::BuildOption => {
+            value.is_object() && value.get("app").is_none() && value.get("modules").is_none()
+        }
         Kind::SysCap => value["devices"].is_object(),
     };
     if !valid {
@@ -45,7 +55,8 @@ fn strings<'a>(data: &'a Value, key: &str) -> CoreResult<BTreeSet<&'a str>> {
     Ok(result)
 }
 
-fn validate(kind: Kind, data: &Value) -> CoreResult<()> {
+pub(crate) fn validate(kind: Kind, data: &Value) -> CoreResult<()> {
+    profiles::validate(kind, data)?;
     if kind == Kind::App
         && let Some(code) = data.pointer("/app/versionCode")
         && !matches!(code.as_u64(), Some(1..=2147483647))

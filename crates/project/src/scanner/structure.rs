@@ -192,6 +192,9 @@ fn load(root: &Path) -> CoreResult<(Workspace, Snapshot)> {
     let mut draft = Snapshot {
         packages,
         bundle_name: string(&scope["app"]["bundleName"]).unwrap_or_default(),
+        version_code: string(&scope["app"]["versionCode"]),
+        version_name: string(&scope["app"]["versionName"]),
+        vendor: string(&scope["app"]["vendor"]),
         products: array(&app["products"])
             .iter()
             .map(|p| ProductInfo {
@@ -199,6 +202,7 @@ fn load(root: &Path) -> CoreResult<(Workspace, Snapshot)> {
                 signing_config: string(&p["signingConfig"]),
                 bundle_name: string(&p["bundleName"]),
                 runtime_os: string(&p["runtimeOS"]),
+                target_sdk_version: string(&p["targetSdkVersion"]),
                 compile_sdk_version: string(&p["compileSdkVersion"]),
                 compatible_sdk_version: string(&p["compatibleSdkVersion"]),
             })
@@ -250,6 +254,16 @@ fn load(root: &Path) -> CoreResult<(Workspace, Snapshot)> {
         .collect::<Vec<_>>()
         .join(", ");
         let pkg = w.load(Path::new(&m.source).join("oh-package.json5"), true)?;
+        for group in SCOPES {
+            let rows = pkg[group]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, v)| dependency(v, &m.source, &modules).is_none())
+                .filter_map(|(name, v)| Some((name.clone(), v.as_str()?.to_owned())))
+                .collect();
+            m.packages.insert(group.into(), rows);
+        }
         for group in GROUPS {
             if let Some(deps) = pkg[group].as_object() {
                 for spec in deps.values() {
@@ -290,6 +304,24 @@ fn validate(d: &Snapshot) -> CoreResult<()> {
             && !d.signing_configs.contains(config)
         {
             return Err(invalid(format!("Unknown signing configuration: {config}")));
+        }
+        if let Some(value) = &p.target_sdk_version {
+            let target = super::templates::api(value)
+                .filter(|n| *n > 0)
+                .ok_or_else(|| invalid("Invalid target SDK"))?;
+            let minimum = p
+                .compatible_sdk_version
+                .as_deref()
+                .and_then(super::templates::api);
+            let maximum = p
+                .compile_sdk_version
+                .as_deref()
+                .and_then(super::templates::api);
+            if minimum.is_some_and(|min| target < min) || maximum.is_some_and(|max| target > max) {
+                return Err(invalid(
+                    "Target SDK must be between compatible and compile SDK",
+                ));
+            }
         }
         if let (Some(target), Some(minimum)) = (
             p.compile_sdk_version
@@ -346,6 +378,21 @@ fn optional(item: &mut Value, key: &str, value: &Option<String>) {
     }
 }
 
+fn sdk_value(row: &mut Value, field: &str, sdk: &Option<String>, open: bool) {
+    if let Some(value) = sdk.as_deref()
+        && let Some(level) = super::templates::api(value)
+        && (open || row[field].is_number())
+    {
+        row[field] = if open {
+            super::templates::open_sdk(value, level)
+        } else {
+            json!(level)
+        };
+    } else {
+        optional(row, field, sdk);
+    }
+}
+
 fn update_profile(profile: &mut Value, base: &Snapshot, d: &Snapshot) {
     if base.products != d.products {
         let items = &profile["app"]["products"];
@@ -365,8 +412,15 @@ fn update_profile(profile: &mut Value, base: &Snapshot, d: &Snapshot) {
                 optional(&mut row, "signingConfig", &p.signing_config);
                 optional(&mut row, "bundleName", &p.bundle_name);
                 optional(&mut row, "runtimeOS", &p.runtime_os);
-                optional(&mut row, "compileSdkVersion", &p.compile_sdk_version);
-                optional(&mut row, "compatibleSdkVersion", &p.compatible_sdk_version);
+                let open = p.runtime_os.as_deref() == Some("OpenHarmony");
+                sdk_value(&mut row, "compileSdkVersion", &p.compile_sdk_version, open);
+                sdk_value(
+                    &mut row,
+                    "compatibleSdkVersion",
+                    &p.compatible_sdk_version,
+                    open,
+                );
+                sdk_value(&mut row, "targetSdkVersion", &p.target_sdk_version, open);
                 row
             })
             .collect();
@@ -445,6 +499,54 @@ fn update_profile(profile: &mut Value, base: &Snapshot, d: &Snapshot) {
     }
 }
 
+fn patch_packages(
+    pkg: &mut Value,
+    previous_by_scope: &BTreeMap<String, Vec<(String, String)>>,
+    values_by_scope: &BTreeMap<String, Vec<(String, String)>>,
+) -> CoreResult<()> {
+    if values_by_scope
+        .keys()
+        .any(|k| !SCOPES.contains(&k.as_str()))
+    {
+        return Err(invalid("Unknown package dependency scope"));
+    }
+    for key in SCOPES {
+        let values = values_by_scope
+            .get(key)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let previous = previous_by_scope
+            .get(key)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if values == previous {
+            continue;
+        }
+        unique(values.iter().map(|(k, _)| k.as_str()))?;
+        if pkg.get(key).is_none() {
+            pkg[key] = json!({});
+        }
+        let deps = pkg[key]
+            .as_object_mut()
+            .ok_or_else(|| invalid("Invalid package dependency object"))?;
+        for (name, _) in previous {
+            deps.remove(name);
+        }
+        for (name, version) in values {
+            if deps.contains_key(name)
+                || (!previous.iter().any(|v| v.0 == *name && v.1 == *version)
+                    && version.starts_with("@module:"))
+                || version.trim().is_empty()
+                || version.contains(['\r', '\n', '\0'])
+            {
+                return Err(invalid("Invalid package dependency"));
+            }
+            deps.insert(name.clone(), json!(version));
+        }
+    }
+    Ok(())
+}
+
 fn project_packages(
     w: &mut Workspace,
     base: &Snapshot,
@@ -458,29 +560,7 @@ fn project_packages(
         return Err(invalid("Invalid project dependency scope"));
     }
     let mut pkg = w.load(PACKAGE, false)?;
-    for key in SCOPES {
-        let values = &d.packages[key];
-        if *values == base.packages[key] {
-            continue;
-        }
-        unique(values.iter().map(|(k, _)| k.as_str()))?;
-        if pkg.get(key).is_none() {
-            pkg[key] = json!({});
-        }
-        let deps = pkg[key]
-            .as_object_mut()
-            .ok_or_else(|| invalid("Invalid package dependency object"))?;
-        deps.retain(|_, v| !v.is_string());
-        for (name, version) in values {
-            if deps.contains_key(name)
-                || version.trim().is_empty()
-                || version.contains(['\r', '\n', '\0'])
-            {
-                return Err(invalid("Invalid package dependency"));
-            }
-            deps.insert(name.clone(), json!(version));
-        }
-    }
+    patch_packages(&mut pkg, &base.packages, &d.packages)?;
     w.plan(Path::new(PACKAGE), &pkg, changes)
 }
 
@@ -539,7 +619,9 @@ fn plan_packages(
         }
         let manifest = dir.join("oh-package.json5");
         let mut package = w.load(&manifest, true)?;
-        if old.is_some_and(|v| v.dependencies == m.dependencies && v.name == m.name) {
+        if old.is_some_and(|v| {
+            v.dependencies == m.dependencies && v.packages == m.packages && v.name == m.name
+        }) {
             continue;
         }
         if package.is_null() {
@@ -550,6 +632,21 @@ fn plan_packages(
             && package["name"] == original.name
         {
             package["name"] = json!(m.name);
+        }
+        let empty = BTreeMap::new();
+        if old.is_some() || !m.packages.is_empty() {
+            for (_, spec) in m.packages.values().flatten() {
+                if dependency(&json!(spec), &m.source, &d.modules).is_some() {
+                    return Err(invalid(
+                        "Use the module dependencies list to configure workspace links",
+                    ));
+                }
+            }
+            patch_packages(
+                &mut package,
+                old.map_or(&empty, |m| &m.packages),
+                &m.packages,
+            )?;
         }
         let mut kept = BTreeSet::new();
         for group in GROUPS {
@@ -613,7 +710,11 @@ pub(crate) fn save(
     update_profile(&mut profile, &base, d);
     super::validate_build_profile(&profile)?;
     w.plan(PROFILE, &profile, &mut changes)?;
-    if d.bundle_name != base.bundle_name {
+    if d.bundle_name != base.bundle_name
+        || d.vendor != base.vendor
+        || d.version_code != base.version_code
+        || d.version_name != base.version_name
+    {
         if d.bundle_name.len() > 128
             || !d.bundle_name.contains('.')
             || !d.bundle_name.split('.').all(|v| {
@@ -628,6 +729,29 @@ pub(crate) fn save(
             return Err(invalid("Missing app descriptor"));
         }
         scope["app"]["bundleName"] = json!(d.bundle_name);
+        if d.version_code != base.version_code {
+            let code = d
+                .version_code
+                .as_deref()
+                .and_then(|v| v.parse::<i32>().ok())
+                .filter(|code| *code > 0)
+                .ok_or_else(|| invalid("Expected a positive versionCode"))?;
+            scope["app"]["versionCode"] = json!(code);
+        }
+        for (field, value, old) in [
+            ("vendor", &d.vendor, &base.vendor),
+            ("versionName", &d.version_name, &base.version_name),
+        ] {
+            if value != old {
+                if value
+                    .as_ref()
+                    .is_none_or(|v| v.trim().is_empty() || v.chars().any(char::is_control))
+                {
+                    return Err(invalid(format!("Invalid app {field}")));
+                }
+                optional(&mut scope["app"], field, value);
+            }
+        }
         w.plan(SCOPE, &scope, &mut changes)?;
     }
     plan_descriptors(&mut w, &base, d, &mut changes)?;
@@ -724,6 +848,82 @@ mod tests {
             pm.save_project_structure(&root, &next).unwrap();
             assert_eq!(read(), custom);
         }
+    }
+
+    #[test]
+    fn module_edits_keep_comments_local_links_and_numeric_apis_in_one_transaction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pm = ProjectManager::with_db_path(root.join("prefs.db"));
+        fs::create_dir(root.join("AppScope")).unwrap();
+        fs::create_dir(root.join("entry")).unwrap();
+        fs::create_dir(root.join("shared")).unwrap();
+        let profile = root.join(PROFILE);
+        let scope = root.join(SCOPE);
+        let manifest = root.join("entry/oh-package.json5");
+        fs::write(&profile, r#"{
+            app:{products:[{name:'default',runtimeOS:'OpenHarmony',compileSdkVersion:14,compatibleSdkVersion:12}]},
+            modules:[{name:'entry',srcPath:'./entry'},{name:'shared',srcPath:'./shared'}]
+        }"#).unwrap();
+        fs::write(&scope,"{app:{bundleName:'org.example.demo',/* identity */vendor:'example',versionCode:1,versionName:'1.0'}}").unwrap();
+        fs::write(&manifest, r#"{
+            // application packages
+            dependencies:{shared:'@module:shared', /* keep */ library:'1.0.0', local:{path:'file:./other'}},
+            devDependencies:{helper:'2.0.0'}
+        }"#).unwrap();
+        let mut d = pm.project_structure(root).unwrap();
+        assert_eq!(d.modules[0].dependencies, ["shared"]);
+        assert_eq!(
+            d.modules[0].packages["dependencies"],
+            [("library".into(), "1.0.0".into())]
+        );
+        d.version_code = Some("2".into());
+        d.version_name = Some("2.0".into());
+        d.vendor = Some("Demo".into());
+        d.products[0].target_sdk_version = Some("14".into());
+        d.products[0].compile_sdk_version = Some("15".into());
+        let pkg = &mut d.modules[0].packages;
+        pkg.get_mut("dependencies").unwrap()[0].1 = "1.2.0".into();
+        pkg.get_mut("devDependencies").unwrap().clear();
+        pkg.get_mut("dynamicDependencies")
+            .unwrap()
+            .push(("@example/ui".into(), "^1.3.2".into()));
+        let snapshot = pm.save_project_structure(root, &d).unwrap();
+        assert_eq!(snapshot.modules[0], d.modules[0]);
+        assert_eq!(snapshot.products, d.products);
+        assert_eq!(snapshot.vendor, d.vendor);
+        assert_eq!(snapshot.version_name, d.version_name);
+        let packages = fs::read_to_string(&manifest).unwrap();
+        for name in [
+            "// application packages",
+            "/* keep */",
+            "file:./other",
+            "@module:shared",
+            "@example/ui",
+        ] {
+            assert!(packages.contains(name), "{packages}");
+        }
+        assert!(!packages.contains("helper"));
+        let data: Value = json5::from_str(&fs::read_to_string(&profile).unwrap()).unwrap();
+        let product = &data["app"]["products"][0];
+        assert_eq!(product["compileSdkVersion"], 15);
+        assert_eq!(product["targetSdkVersion"], 14);
+        assert_eq!(product["compatibleSdkVersion"], 12);
+        let app = fs::read_to_string(&scope).unwrap();
+        assert!(app.contains("/* identity */"));
+        let data: Value = json5::from_str(&app).unwrap();
+        assert_eq!(data["app"]["versionCode"], 2);
+        assert!(pm.save_project_structure(root, &d).is_err());
+        let mut bad = snapshot;
+        bad.modules[0]
+            .packages
+            .get_mut("dependencies")
+            .unwrap()
+            .push(("shared".into(), "1.0".into()));
+        bad.version_code = Some("3".into());
+        assert!(pm.save_project_structure(root, &bad).is_err());
+        assert_eq!(app, fs::read_to_string(scope).unwrap());
+        assert_eq!(packages, fs::read_to_string(manifest).unwrap());
     }
 
     #[test]

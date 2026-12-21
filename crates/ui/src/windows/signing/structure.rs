@@ -408,6 +408,33 @@ fn basic() -> View {
                 |s, v| s.draft.bundle_name = v,
             ),
         ))
+        .child(form_row(
+            "project_details.vendor",
+            160.,
+            input(
+                "project_details.vendor",
+                |s| s.draft.vendor.clone().unwrap_or_default(),
+                |s, v| s.draft.vendor = (!v.is_empty()).then_some(v),
+            ),
+        ))
+        .child(form_row(
+            "project_details.version_name",
+            160.,
+            input(
+                "project_details.version_name",
+                |s| s.draft.version_name.clone().unwrap_or_default(),
+                |s, v| s.draft.version_name = (!v.is_empty()).then_some(v),
+            ),
+        ))
+        .child(form_row(
+            "project_details.version_code",
+            160.,
+            input(
+                "project_details.version_code",
+                |s| s.draft.version_code.clone().unwrap_or_default(),
+                |s, v| s.draft.version_code = (!v.is_empty()).then_some(v),
+            ),
+        ))
         .child(when(
             || get(|s| s.product().is_some()),
             || {
@@ -524,9 +551,56 @@ fn sdk_fields() -> View {
             |p, v| p.compatible_sdk_version = v,
         ))
         .child(optional(
+            "project_details.target_sdk",
+            |p| &p.target_sdk_version,
+            |p, v| p.target_sdk_version = v,
+        ))
+        .child(form_row(
             "structure.runtime",
-            |p| &p.runtime_os,
-            |p, v| p.runtime_os = v,
+            160.,
+            config_menu(
+                Lucide::Settings,
+                || {
+                    get(|s| {
+                        s.product()
+                            .and_then(|p| p.runtime_os.clone())
+                            .unwrap_or_else(|| nsh_core::t!("project_details.inherit"))
+                            .into()
+                    })
+                },
+                || px(192.),
+                [None, Some("HarmonyOS"), Some("OpenHarmony")]
+                    .into_iter()
+                    .map(|runtime| {
+                        menu_action(
+                            runtime
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| nsh_core::t!("project_details.inherit")),
+                            move || {
+                                edit(|s| {
+                                    if let Some(p) = s.draft.products.get_mut(s.product) {
+                                        p.runtime_os = runtime.map(str::to_owned);
+                                        if runtime == Some("OpenHarmony") {
+                                            for value in [
+                                                &mut p.compatible_sdk_version,
+                                                &mut p.target_sdk_version,
+                                                &mut p.compile_sdk_version,
+                                            ] {
+                                                if let Some(n) = value.as_deref().and_then(
+                                                    open_deveco_core::ProjectSdkVersion::parse_api,
+                                                ) {
+                                                    *value = Some(n.to_string());
+                                                }
+                                            }
+                                        }
+                                    }
+                                })
+                            },
+                        )
+                        .into_element()
+                    })
+                    .collect(),
+            ),
         ))
 }
 fn products() -> View {
@@ -634,9 +708,101 @@ fn signing_picker() -> View {
     )
 }
 
+fn variants() -> View {
+    let names = get(|s| {
+        s.draft
+            .products
+            .iter()
+            .map(|p| p.name.clone())
+            .collect::<Vec<_>>()
+    });
+    let mut list = column().child(section("project_details.matrix"));
+    let modules = get(|s| s.draft.modules.clone());
+    for (m, module) in modules.iter().enumerate() {
+        for (i, t) in module.targets.iter().enumerate() {
+            let mut cells = row().w_full().flex_wrap().gap_2().child(
+                text(format!("{} / {}", module.name, t.name))
+                    .w(px(155.))
+                    .truncate(),
+            );
+            for name in &names {
+                let name = name.clone();
+                let label = name.clone();
+                let product = name.clone();
+                cells = cells.child(labeled_checkbox(
+                    move || label.clone().into(),
+                    move || {
+                        get(|s| {
+                            s.draft
+                                .modules
+                                .get(m)
+                                .and_then(|v| v.targets.get(i))
+                                .is_some_and(|v| v.applies_to(&product))
+                        })
+                    },
+                    move |checked| edit(|s| s.set_mapping(m, i, &name, checked)),
+                ));
+            }
+            list = list.child(cells);
+        }
+    }
+    list.child(
+        text(tr("project_details.mapping_hint"))
+            .whitespace_normal()
+            .text_color(|| theme().muted_foreground),
+    )
+    .child(
+        secondary_button(tr("project_details.rules"), || {
+            if !dirty() {
+                rules::open_rules()
+            }
+        })
+        .disabled(dirty),
+    )
+    .child(when(dirty, || {
+        text(tr("project_details.save_first"))
+            .whitespace_normal()
+            .text_color(|| theme().muted_foreground)
+    }))
+}
+
+impl Editor {
+    fn set_mapping(&mut self, module: usize, index: usize, name: &str, selected: bool) {
+        let Some(target) = self
+            .draft
+            .modules
+            .get_mut(module)
+            .and_then(|m| m.targets.get_mut(index))
+        else {
+            return;
+        };
+        let names: Vec<_> = self.draft.products.iter().map(|p| p.name.clone()).collect();
+        if !names.iter().any(|n| n == name) {
+            return;
+        }
+        let mut enabled = if target.apply_to_products.is_empty() {
+            names.clone()
+        } else {
+            target.apply_to_products.clone()
+        };
+        toggle(&mut enabled, name, selected);
+        // An empty mapping in Hvigor applies to every product. Do not silently
+        // turn a request to disable the last product into "enable everything".
+        if enabled.is_empty() {
+            return;
+        }
+        target.apply_to_products = if names.iter().all(|n| enabled.contains(n)) {
+            Vec::new()
+        } else {
+            enabled
+        };
+    }
+}
+
 fn modes() -> View {
     column()
         .child(section("structure.modes"))
+        .child(variants())
         .child(each(
             || get(|s| (0..s.draft.build_modes.len()).collect::<Vec<_>>()),
             |i| *i,
@@ -782,16 +948,8 @@ fn target(m: usize, i: usize) -> View {
         let title = n.clone();
         body = body.child(labeled_checkbox(
             move || title.clone().into(),
-            move || get(|s| read(s).is_some_and(|v| v.apply_to_products.contains(&n))),
-            move |checked| {
-                edit(|s| {
-                    toggle(
-                        &mut s.draft.modules[m].targets[i].apply_to_products,
-                        &name,
-                        checked,
-                    )
-                })
-            },
+            move || get(|s| read(s).is_some_and(|v| v.applies_to(&n))),
+            move |checked| edit(|s| s.set_mapping(m, i, &name, checked)),
         ));
     }
     body
@@ -808,6 +966,29 @@ const SCOPES: [(&str, &str); 3] = [
     ("devDependencies", "DevDependencies"),
     ("dynamicDependencies", "DynamicDependencies"),
 ];
+type Packages = BTreeMap<String, Vec<(String, String)>>;
+impl Editor {
+    fn packages(&self) -> Option<&Packages> {
+        match self.tab {
+            ModuleDependencies => self.module().map(|module| &module.packages),
+            Dependencies => Some(&self.draft.packages),
+            _ => None,
+        }
+    }
+
+    fn packages_mut(&mut self) -> Option<&mut Packages> {
+        match self.tab {
+            ModuleDependencies => self
+                .draft
+                .modules
+                .get_mut(self.module)
+                .map(|module| &mut module.packages),
+            Dependencies => Some(&mut self.draft.packages),
+            _ => None,
+        }
+    }
+}
+
 fn packages() -> View {
     let mut tabs = row().w_full().border_b_1().border_color(|| theme().border);
     for (i, (_, name)) in SCOPES.iter().enumerate() {
@@ -832,9 +1013,8 @@ fn packages() -> View {
     }
     let empty = || {
         get(|s| {
-            s.draft
-                .packages
-                .get(SCOPES[s.scope].0)
+            s.packages()
+                .and_then(|p| p.get(SCOPES[s.scope].0))
                 .is_none_or(|rows| rows.is_empty())
         })
     };
@@ -851,11 +1031,13 @@ fn packages() -> View {
                     || false,
                     || {
                         edit(|s| {
-                            s.draft
-                                .packages
-                                .entry(SCOPES[s.scope].0.into())
-                                .or_default()
-                                .push(Default::default())
+                            let key = SCOPES[s.scope].0;
+                            if let Some(packages) = s.packages_mut() {
+                                packages
+                                    .entry(key.into())
+                                    .or_default()
+                                    .push(Default::default())
+                            }
                         })
                     },
                 )),
@@ -871,19 +1053,18 @@ fn packages() -> View {
             || {
                 get(|s| {
                     let key = SCOPES[s.scope].0;
-                    (0..s.draft.packages.get(key).map_or(0, Vec::len))
-                        .map(|i| (key, i))
+                    (0..s.packages().and_then(|p| p.get(key)).map_or(0, Vec::len))
+                        .map(|i| (key, i, s.module))
                         .collect::<Vec<_>>()
                 })
             },
             |k| *k,
             |k, _| {
-                let (key, i) = k.get_untracked();
+                let (key, i, _) = k.get_untracked();
                 let set = move |s: &mut Editor, v: String, name: bool| {
                     if let Some(e) = s
-                        .draft
-                        .packages
-                        .get_mut(key)
+                        .packages_mut()
+                        .and_then(|p| p.get_mut(key))
                         .and_then(|rows| rows.get_mut(i))
                     {
                         if name {
@@ -898,8 +1079,9 @@ fn packages() -> View {
                     .child(view().flex_1().child(input(
                         "structure.package",
                         move |s| {
-                            s.draft.packages[key]
-                                .get(i)
+                            s.packages()
+                                .and_then(|p| p.get(key))
+                                .and_then(|r| r.get(i))
                                 .map(|p| p.0.clone())
                                 .unwrap_or_default()
                         },
@@ -908,8 +1090,9 @@ fn packages() -> View {
                     .child(view().flex_1().child(input(
                         "structure.version",
                         move |s| {
-                            s.draft.packages[key]
-                                .get(i)
+                            s.packages()
+                                .and_then(|p| p.get(key))
+                                .and_then(|r| r.get(i))
                                 .map(|p| p.1.clone())
                                 .unwrap_or_default()
                         },
@@ -921,7 +1104,11 @@ fn packages() -> View {
                         || false,
                         move || {
                             edit(|s| {
-                                s.draft.packages.get_mut(key).unwrap().remove(i);
+                                if let Some(rows) = s.packages_mut().and_then(|p| p.get_mut(key))
+                                    && i < rows.len()
+                                {
+                                    rows.remove(i);
+                                }
                             })
                         },
                     ))
@@ -930,7 +1117,7 @@ fn packages() -> View {
 }
 
 fn dependencies() -> View {
-    let body = column().child(section("structure.deps"));
+    let body = column().child(section("project_details.links"));
     body.child(when(
         || get(|s| s.draft.modules.len() < 2),
         || label("structure.no_deps"),
@@ -980,6 +1167,14 @@ fn dependencies() -> View {
                         .text_size(px(12.))
                         .text_color(|| theme().muted_foreground),
                 )
+        },
+    ))
+    .child(when(
+        || get(|s| s.module().is_some()),
+        || {
+            column()
+                .child(section("project_details.libraries"))
+                .child(packages())
         },
     ))
 }
@@ -1233,6 +1428,43 @@ pub(super) fn signing_tab() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn product_matrix_and_scoped_packages_keep_their_own_selection() {
+        let mut e = Editor::default();
+        e.reset(Snapshot {
+            modules: vec![StructureModule {
+                name: "entry".into(),
+                targets: vec![ModuleTargetInfo {
+                    name: "default".into(),
+                    apply_to_products: vec![],
+                }],
+                ..Default::default()
+            }],
+            products: ["phone", "tablet"]
+                .map(|name| ProductInfo {
+                    name: name.into(),
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        });
+        e.set_mapping(0, 0, "tablet", false);
+        e.set_mapping(0, 0, "phone", false);
+        assert_eq!(e.draft.modules[0].targets[0].apply_to_products, ["phone"]);
+        e.set_mapping(0, 0, "tablet", true);
+        assert!(e.draft.modules[0].targets[0].apply_to_products.is_empty());
+        e.tab = ModuleDependencies;
+        e.packages_mut()
+            .unwrap()
+            .insert("dependencies".into(), vec![("package".into(), "1".into())]);
+        e.tab = Dependencies;
+        assert!(e.packages().unwrap().is_empty());
+        e.tab = ModuleDependencies;
+        assert_eq!(e.packages().unwrap()["dependencies"][0].0, "package");
+        e.draft.modules.clear();
+        assert!(e.packages_mut().is_none());
+    }
 
     #[test]
     fn product_and_signing_edits_survive_rename_structure_save_and_rebase() {

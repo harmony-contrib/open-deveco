@@ -1,4 +1,6 @@
 //! DevEco-style module and source creation dialogs.
+mod files;
+pub(crate) use files::{NewContext, file_window, new_arkts, new_resource, new_resource_dir};
 mod form;
 mod gallery;
 mod widget;
@@ -27,8 +29,10 @@ pub(crate) enum Kind {
     #[default]
     Module,
     Page,
+    Navigation,
     Component,
     Ability,
+    AbilityStage,
     Form,
     Worker,
     Intent,
@@ -43,11 +47,13 @@ impl Kind {
     fn is_widget(self) -> bool {
         Self::WIDGETS.contains(&self)
     }
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Module,
         Self::Page,
+        Self::Navigation,
         Self::Component,
         Self::Ability,
+        Self::AbilityStage,
         Self::Form,
         Self::Worker,
         Self::Intent,
@@ -59,8 +65,10 @@ impl Kind {
         match self {
             Self::Module => "scaffold.module",
             Self::Page => "scaffold.page",
+            Self::Navigation => "project_wizard.navigation",
             Self::Component => "scaffold.component",
             Self::Ability => "scaffold.ability",
+            Self::AbilityStage => "project_wizard.ability_stage",
             Self::Form => "scaffold.form",
             Self::StaticWidget => "widget.static",
             Self::DynamicWidget => "widget.dynamic",
@@ -75,8 +83,10 @@ impl Kind {
         match self {
             Self::Module => "scaffold.title",
             Self::Page => "scaffold.page_title",
+            Self::Navigation => "project_wizard.navigation_title",
             Self::Component => "scaffold.component_title",
             Self::Ability => "scaffold.ability_title",
+            Self::AbilityStage => "project_wizard.ability_stage_title",
             Self::Form => "scaffold.form_title",
             Self::StaticWidget | Self::DynamicWidget => "widget.title",
             Self::Worker => "scaffold.worker_title",
@@ -89,9 +99,9 @@ impl Kind {
     fn icon(self) -> Lucide {
         match self {
             Self::Module => Lucide::PackagePlus,
-            Self::Page => Lucide::FileCode,
+            Self::Page | Self::Navigation => Lucide::FileCode,
             Self::Component => Lucide::Blocks,
-            Self::Ability => Lucide::AppWindow,
+            Self::Ability | Self::AbilityStage => Lucide::AppWindow,
             Self::StaticWidget | Self::DynamicWidget | Self::Form => Lucide::LayoutGrid,
             Self::Worker | Self::Startup => Lucide::FileCode,
             Self::Intent => Lucide::Blocks,
@@ -110,6 +120,7 @@ impl Kind {
         !matches!(
             self,
             Self::Ability
+                | Self::AbilityStage
                 | Self::Form
                 | Self::StaticWidget
                 | Self::DynamicWidget
@@ -129,13 +140,13 @@ impl Kind {
             scaffold::context(tree_dir)
         };
         match context {
-            Ok((project, dir, active)) => draft().set(Draft::start(
-                self,
-                project,
-                &dir,
-                &active,
-                tree_dir.is_some(),
-            )),
+            Ok((project, dir, active)) => {
+                let mut d = Draft::start(self, project, &dir, &active, tree_dir.is_some());
+                if matches!(self, Kind::Page | Kind::Navigation) {
+                    d.existing_pages = scaffold::page_sources();
+                }
+                draft().set(d)
+            }
             Err(e) => store::set_status_custom(e),
         }
     }
@@ -153,8 +164,28 @@ pub(crate) fn menu(dir: Option<String>) -> Vec<AnyElement> {
         )
         .into_element()
     };
-    let mut entries: Vec<_> = Kind::ALL.into_iter().map(entry).collect();
-    if store::cpp::available() {
+    let context = NewContext::at(dir.as_deref());
+    let mut entries: Vec<_> = Kind::ALL
+        .into_iter()
+        .filter(|k| context.allows(*k))
+        .map(entry)
+        .collect();
+    for (available, key, open) in files::actions(&context) {
+        if available {
+            let target = dir.clone();
+            entries.push(
+                context_menu_action(
+                    Some(Lucide::FileCode),
+                    tr(key),
+                    None,
+                    || false,
+                    move || open(target.as_deref()),
+                )
+                .into_element(),
+            );
+        }
+    }
+    if context.cpp() {
         entries.extend(store::cpp::CREATE.map(|(key, kind)| {
             let dir = dir.clone();
             context_menu_action(
@@ -167,18 +198,20 @@ pub(crate) fn menu(dir: Option<String>) -> Vec<AnyElement> {
             .into_element()
         }));
     }
-    entries.push(
-        crate::controls::context_submenu(
-            Some(Lucide::LayoutGrid),
-            tr("widget.title"),
-            Kind::WIDGETS.map(entry),
-        )
-        .into_element(),
-    );
+    if context.allows(Kind::StaticWidget) {
+        entries.push(
+            crate::controls::context_submenu(
+                Some(Lucide::LayoutGrid),
+                tr("widget.title"),
+                Kind::WIDGETS.map(entry),
+            )
+            .into_element(),
+        );
+    }
     entries
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Step {
     #[default]
     Template,
@@ -196,6 +229,11 @@ struct Draft {
     widget: open_deveco_core::NewWidgetConfig,
     query: String,
     entry: bool,
+    native: bool,
+    cpp_std: u8,
+    task_pool: bool,
+    dependencies: String,
+    existing_pages: Vec<PathBuf>,
     module: String,
     name: String,
     ability_name: String,
@@ -216,6 +254,15 @@ struct Draft {
     busy: bool,
 }
 
+const DEVICE_TYPES: [(&str, &str); 6] = [
+    ("phone", "Phone"),
+    ("tablet", "Tablet"),
+    ("2in1", "2in1"),
+    ("car", "Car"),
+    ("wearable", "Wearable"),
+    ("tv", "TV"),
+];
+
 fn ability_name(name: &str) -> String {
     let mut pascal = name.to_owned();
     if let Some(first) = pascal.get_mut(..1) {
@@ -234,10 +281,10 @@ impl Draft {
                 Step::Source
             },
             target: "default".into(),
-            devices: ["phone", "tablet", "2in1"].map(String::from).into(),
+            devices: vec!["phone".into()],
             products: project.products.iter().map(|p| p.name.clone()).collect(),
             entry: !project.modules.iter().any(|m| m.kind == ModuleKind::Entry),
-            exported: !matches!(kind, Kind::Form | Kind::Extension),
+            exported: !matches!(kind, Kind::Form | Kind::Extension | Kind::AbilityStage),
             ..Default::default()
         };
         let modules: Vec<_> = project
@@ -277,7 +324,8 @@ impl Draft {
             relative.to_string_lossy().into_owned()
         } else {
             match kind {
-                Kind::Page => "pages",
+                Kind::Page | Kind::Navigation => "pages",
+                Kind::AbilityStage => "myabilitystage",
                 Kind::Component => "components",
                 _ => "",
             }
@@ -287,6 +335,9 @@ impl Draft {
             d.init_widget(tr_string("widget.summary")());
         }
         match kind {
+            Kind::Navigation => d.name = "Destination".into(),
+            Kind::AbilityStage => d.name = "MyAbilityStage".into(),
+            Kind::Page => d.name = "Page".into(),
             Kind::Worker => {
                 d.name = "Worker".into();
                 d.directory = "workers".into();
@@ -372,11 +423,15 @@ impl Draft {
     fn choose(&mut self, tile: gallery::Tile) {
         use gallery::Tile::*;
         self.template = tile;
+        self.native = false;
+        self.cpp_std = 0;
+        self.reset_devices();
         let base = match tile {
-            Empty => "application",
-            Native => "native",
-            Shared => "shared",
-            Static => "library",
+            Empty | Native => "application",
+            Shared | Static => "library",
+            Rust => "rustlib",
+            Cangjie => "cangjielib",
+            Atomic => "atomicservice",
             Widget => "widget",
         };
         self.name = base.into();
@@ -391,6 +446,29 @@ impl Draft {
             ability_name(&self.name)
         };
         self.exported = tile != Widget;
+    }
+
+    fn device_available(&self, device: &str) -> bool {
+        if !self.entry || !matches!(self.template, gallery::Tile::Empty | gallery::Tile::Native) {
+            return true;
+        }
+        !self.project.iter().flat_map(|p| &p.modules).any(|m| {
+            m.kind == ModuleKind::Entry
+                && m.device_types.iter().any(|v| v == device)
+                && (m.targets.is_empty()
+                    || self.products.is_empty()
+                    || m.targets
+                        .iter()
+                        .any(|target| self.products.iter().any(|p| target.applies_to(p))))
+        })
+    }
+
+    fn reset_devices(&mut self) {
+        self.devices = DEVICE_TYPES
+            .iter()
+            .find(|(key, _)| self.device_available(key))
+            .map(|(key, _)| vec![(*key).into()])
+            .unwrap_or_default();
     }
 
     fn duplicate(&self) -> bool {
@@ -444,6 +522,39 @@ impl Draft {
                 return Some("scaffold.invalid_params");
             }
         }
+        if matches!(self.kind, Kind::Page | Kind::Navigation)
+            && let Some(root) = self.directory_root()
+        {
+            let pages = root.join("pages");
+            let dest = root.join(&self.directory);
+            let file = dest.join(format!("{}.ets", self.name));
+            if self.existing_pages.iter().any(|path| {
+                *path == file
+                    || (dest.starts_with(&pages)
+                        && path.starts_with(&pages)
+                        && path.file_name() == file.file_name())
+            }) {
+                return Some("project_wizard.duplicate_page");
+            }
+        }
+        if self.kind == Kind::Navigation
+            && let Some(project) = self.project.as_ref()
+            && let Some(module) = project.modules.iter().find(|m| m.name == self.module)
+            && !module.supports_navigation(&project.products)
+        {
+            return Some("project_wizard.navigation_api");
+        }
+        if self.kind == Kind::Startup && !self.dependencies.trim().is_empty() {
+            let mut seen = std::collections::BTreeSet::new();
+            if self
+                .dependencies
+                .split(',')
+                .map(str::trim)
+                .any(|d| d.is_empty() || d == name.as_str() || !seen.insert(d))
+            {
+                return Some("project_wizard.invalid_dependencies");
+            }
+        }
         if self.kind == Kind::Module && self.duplicate() {
             return Some("scaffold.duplicate");
         }
@@ -473,7 +584,13 @@ impl Draft {
     }
 
     fn needs_ability(&self) -> bool {
-        matches!(self.template, gallery::Tile::Empty | gallery::Tile::Widget)
+        matches!(
+            self.template,
+            gallery::Tile::Empty
+                | gallery::Tile::Widget
+                | gallery::Tile::Native
+                | gallery::Tile::Atomic
+        )
     }
 
     fn next(&self) -> Option<Step> {
@@ -501,17 +618,27 @@ impl Draft {
                 template: match self.template {
                     gallery::Tile::Empty if self.entry => ModuleTemplate::EmptyAbility,
                     gallery::Tile::Empty => ModuleTemplate::FeatureAbility,
+                    gallery::Tile::Static if self.native => ModuleTemplate::NativeHar(self.cpp_std),
+                    gallery::Tile::Shared if self.native => ModuleTemplate::NativeHsp(self.cpp_std),
                     gallery::Tile::Static => ModuleTemplate::StaticLibrary,
                     gallery::Tile::Shared => ModuleTemplate::SharedLibrary,
-                    gallery::Tile::Native => ModuleTemplate::NativeCpp,
+                    gallery::Tile::Native if self.entry => {
+                        ModuleTemplate::NativeEntry(self.cpp_std)
+                    }
+                    gallery::Tile::Native => ModuleTemplate::NativeFeature(self.cpp_std),
+                    gallery::Tile::Rust => ModuleTemplate::RustNative,
+                    gallery::Tile::Cangjie => ModuleTemplate::CangjieInterop,
+                    gallery::Tile::Atomic => ModuleTemplate::AtomicService,
                     gallery::Tile::Widget => ModuleTemplate::ArkUiWidget,
                 },
             }),
-            Kind::Component | Kind::Page => Request::Page(NewPageConfig {
+            Kind::Component | Kind::Navigation | Kind::Page => Request::Page(NewPageConfig {
                 module,
                 name,
                 directory,
-                kind: if self.kind == Kind::Page {
+                kind: if self.kind == Kind::Navigation {
+                    PageKind::Navigation
+                } else if self.kind == Kind::Page {
                     PageKind::Page
                 } else {
                     PageKind::Component
@@ -529,6 +656,14 @@ impl Draft {
             Kind::Startup => Request::Startup(NewStartupTaskConfig {
                 module,
                 name,
+                run_on_task_pool: self.task_pool,
+                dependencies: self
+                    .dependencies
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
                 wait_on_main_thread: self.wait,
                 exclude_from_auto_start: self.exclude,
             }),
@@ -542,19 +677,23 @@ impl Draft {
                 input_params: params(&self.inputs).expect("validated input schema"),
                 output_params: params(&self.outputs).expect("validated output schema"),
             }),
-            Kind::Ability | Kind::Form | Kind::Extension => Request::Ability(NewAbilityConfig {
-                module,
-                name,
-                directory,
-                exported: self.exported,
-                kind: if self.kind == Kind::Form {
-                    AbilityKind::Form
-                } else if self.kind == Kind::Extension {
-                    AbilityKind::Extension(self.extension)
-                } else {
-                    AbilityKind::Ui
-                },
-            }),
+            Kind::Ability | Kind::AbilityStage | Kind::Form | Kind::Extension => {
+                Request::Ability(NewAbilityConfig {
+                    module,
+                    name,
+                    directory,
+                    exported: self.exported,
+                    kind: if self.kind == Kind::AbilityStage {
+                        AbilityKind::Stage
+                    } else if self.kind == Kind::Form {
+                        AbilityKind::Form
+                    } else if self.kind == Kind::Extension {
+                        AbilityKind::Extension(self.extension)
+                    } else {
+                        AbilityKind::Ui
+                    },
+                })
+            }
         }
     }
 }
@@ -579,7 +718,7 @@ fn change(f: impl FnOnce(&mut Draft)) {
 }
 
 pub(crate) fn is_open() -> bool {
-    draft().with(|d| d.project.is_some())
+    files::is_open() || draft().with(|d| d.project.is_some())
 }
 
 fn close() {

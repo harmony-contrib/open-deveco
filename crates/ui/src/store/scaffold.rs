@@ -8,6 +8,25 @@ use open_deveco_core::{
 
 use super::*;
 
+/// Resolve only the selected physical tree node, keeping attachment slot prefixes.
+pub(crate) fn menu_directory() -> Option<String> {
+    let selected = tree_ops::new_selection()?;
+    state().with_untracked(|s| {
+        let node = s.tree_nodes.iter().find(|node| node.id == selected)?;
+        if tree_view::external(&node.id) {
+            return None;
+        }
+        Some(if node.is_dir {
+            node.id.to_string()
+        } else {
+            node.id
+                .rsplit_once('/')
+                .map(|(dir, _)| dir.to_owned())
+                .unwrap_or_default()
+        })
+    })
+}
+
 pub(crate) fn context(tree_dir: Option<&str>) -> Result<(ProjectInfo, PathBuf, String), String> {
     let (root, dir) = if let Some(id) = tree_dir {
         let (root, relative) =
@@ -51,6 +70,16 @@ pub(crate) fn module_context(
     Ok((info, dir, active))
 }
 
+pub(crate) fn page_sources() -> Vec<PathBuf> {
+    state().with_untracked(|s| {
+        s.files
+            .iter()
+            .filter(|f| f.full_path.extension().is_some_and(|ext| ext == "ets"))
+            .map(|f| f.full_path.clone())
+            .collect()
+    })
+}
+
 pub(crate) enum Request {
     Module(NewModuleConfig),
     Page(NewPageConfig),
@@ -63,8 +92,10 @@ pub(crate) enum Request {
 
 fn affects(request: &Request, project: &ProjectInfo, path: &Path) -> bool {
     let module = match request {
-        Request::Module(_) => {
-            return path == project.root.join("build-profile.json5")
+        Request::Module(c) => {
+            return (c.template == open_deveco_core::ModuleTemplate::AtomicService
+                && path == project.root.join("AppScope/app.json5"))
+                || path == project.root.join("build-profile.json5")
                 || path == project.root.join("oh-package.json5");
         }
         Request::Page(c) if c.kind == PageKind::Component => return false,

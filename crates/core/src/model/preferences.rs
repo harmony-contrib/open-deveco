@@ -170,6 +170,8 @@ pub struct StructureModule {
     pub targets: Vec<ModuleTargetInfo>,
     /// Names of other workspace modules referenced by the module's package manifest.
     pub dependencies: Vec<String>,
+    /// Editable third-party dependencies only. Workspace links are modeled separately.
+    pub packages: BTreeMap<String, Vec<(String, String)>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -177,6 +179,9 @@ pub struct ProjectStructureSnapshot {
     /// Digest of the manifests underlying the draft. A stale save is rejected.
     pub revision: String,
     pub bundle_name: String,
+    pub vendor: Option<String>,
+    pub version_name: Option<String>,
+    pub version_code: Option<String>,
     pub products: Vec<ProductInfo>,
     pub build_modes: Vec<String>,
     pub modules: Vec<StructureModule>,

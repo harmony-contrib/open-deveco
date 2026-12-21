@@ -609,6 +609,15 @@ pub trait ProjectService: Send + Sync {
     fn create_template_files(&self, _root: &Path, _files: &[(PathBuf, String)]) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("create_template_files"))
     }
+    /// Create a new resource descriptor, including missing qualifier directories.
+    fn create_resource_file(
+        &self,
+        _root: &Path,
+        _relative: &Path,
+        _content: &str,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("create_resource_file"))
+    }
     fn delete_project_entry(&self, workspace_root: &Path, relative_path: &Path) -> CoreResult<()>;
     fn index_resources(&self, workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>>;
     /// Inspect static resource usage in saved project files.
@@ -939,6 +948,15 @@ pub trait ProjectService: Send + Sync {
         _page: u32,
     ) -> CoreResult<OhpmSearchResult> {
         Err(crate::CoreError::NotImplemented("ohpm registry search"))
+    }
+    fn search_ohpm_registry_in(
+        &self,
+        _dir: &Path,
+        custom_host: Option<&str>,
+        keywords: &str,
+        page: u32,
+    ) -> CoreResult<OhpmSearchResult> {
+        self.search_ohpm_registry(custom_host, keywords, page)
     }
     fn update_ohpm_dependency_scoped(
         &self,
@@ -1584,6 +1602,24 @@ pub trait BuildService: Send + Sync {
         _registry: Option<&str>,
     ) -> CoreResult<BuildReport> {
         Err(crate::CoreError::NotImplemented("ohpm-rs"))
+    }
+    fn run_ohpm_with_proxy(
+        &self,
+        package_dir: &Path,
+        operation: &OhpmOperation,
+        registry: Option<&str>,
+        _proxy: Option<&str>,
+    ) -> CoreResult<BuildReport> {
+        self.run_ohpm_rs(package_dir, operation, registry)
+    }
+    fn prepare_ohpm_tool(
+        &self,
+        _request: &crate::ohpm::ToolRequest,
+    ) -> CoreResult<crate::ohpm::Plan> {
+        Err(crate::CoreError::NotImplemented("OHPM tools"))
+    }
+    fn run_ohpm_tool(&self, _plan: &crate::ohpm::Plan) -> CoreResult<BuildReport> {
+        Err(crate::CoreError::NotImplemented("OHPM tools"))
     }
 }
 

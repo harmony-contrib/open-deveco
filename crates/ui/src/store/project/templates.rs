@@ -81,6 +81,48 @@ pub(crate) fn valid_extension(suffix: &str) -> bool {
         })
 }
 
+pub(crate) fn arkts_templates() -> Vec<FileTemplate> {
+    editor_pref(|p| arkts_choices(&p.customization.file_templates.items))
+}
+
+fn arkts_choices(all: &[FileTemplate]) -> Vec<FileTemplate> {
+    let mut items = all
+        .iter()
+        .filter(|t| t.file.extension == "ets")
+        .cloned()
+        .collect::<Vec<_>>();
+    if let Some(index) = items.iter().position(|t| t.name == "ArkTS File") {
+        items.swap(0, index);
+    } else {
+        items.insert(
+            0,
+            FileTemplate {
+                name: "ArkTS File".into(),
+                file: open_deveco_core::model::TemplateFile {
+                    extension: "ets".into(),
+                    text: String::new(),
+                },
+                ..Default::default()
+            },
+        );
+    }
+    items
+}
+
+pub(crate) fn create_arkts(
+    root: &Path,
+    name: &Path,
+    template: FileTemplate,
+    done: impl FnOnce(Result<(), String>) + 'static,
+) {
+    let Some(paths) = paths(name, &template) else {
+        done(Err(nsh_core::t!("customization.bad_file")));
+        return;
+    };
+    let header = editor_pref(|p| p.customization.file_templates.header.clone());
+    create_plan(root, paths, Choice { header, template }, done);
+}
+
 pub(super) fn create(root: &Path, name: &Path) -> bool {
     let Some(plan) = choice().get_untracked() else {
         return false;
@@ -89,6 +131,22 @@ pub(super) fn create(root: &Path, name: &Path) -> bool {
         state().update(|s| s.new_entry_error = Some(nsh_core::t!("customization.bad_file").into()));
         return true;
     };
+    cancel_new_entry();
+    create_plan(root, paths, plan, |result| {
+        if let Err(error) = result {
+            set_status_custom(error.clone());
+            notices::post(notices::Level::Error, error, None);
+        }
+    });
+    true
+}
+
+fn create_plan(
+    root: &Path,
+    paths: Vec<PathBuf>,
+    plan: Choice,
+    done: impl FnOnce(Result<(), String>) + 'static,
+) {
     let root = root.to_path_buf();
     let target = root.join(&paths[0]);
     let current = current_project_root();
@@ -98,7 +156,6 @@ pub(super) fn create(root: &Path, name: &Path) -> bool {
         .iter()
         .map(|path| plan.template.reformat.then(|| formatting_style(path)))
         .collect::<Vec<_>>();
-    cancel_new_entry();
     crate::plugins::background_task(
         move |_| {
             let mut files = Vec::new();
@@ -150,6 +207,7 @@ pub(super) fn create(root: &Path, name: &Path) -> bool {
         },
         move |result| {
             if current_project_root() != current || current_screen() != AppScreen::Workspace {
+                done(Ok(()));
                 return;
             }
             match result {
@@ -159,22 +217,41 @@ pub(super) fn create(root: &Path, name: &Path) -> bool {
                         nsh_core::t!("activity.created")
                     ));
                     open_diagnostic_location(target, position.line + 1, position.column + 1);
+                    done(Ok(()));
                 }
-                Err(error) => {
-                    let message = format!("{}: {error}", nsh_core::t!("status.err_create_failed"));
-                    set_status_custom(message.clone());
-                    notices::post(notices::Level::Error, message, None);
-                }
+                Err(error) => done(Err(format!(
+                    "{}: {error}",
+                    nsh_core::t!("status.err_create_failed")
+                ))),
             }
         },
     );
-    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use open_deveco_core::model::TemplateFile;
+    #[test]
+    fn arkts_picker_uses_configured_defaults_once_and_always_offers_an_empty_fallback() {
+        let mut settings = open_deveco_core::model::FileTemplates::default();
+        settings.items[0].file.text = "custom body".into();
+        let items = arkts_choices(&settings.items);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].file.text, "custom body");
+        settings.items[0].name = "Feature".into();
+        let items = arkts_choices(&settings.items);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].name, "ArkTS File");
+        assert!(items[0].file.text.is_empty());
+        assert_eq!(items[1].name, "Feature");
+        let fallback = arkts_choices(&[]);
+        assert_eq!(
+            paths(Path::new("src/One.ets"), &fallback[0]).unwrap(),
+            [PathBuf::from("src/One.ets")]
+        );
+    }
+
     #[test]
     fn child_extensions_share_the_stem_and_cannot_retarget_the_creation_directory() {
         let mut template = FileTemplate {

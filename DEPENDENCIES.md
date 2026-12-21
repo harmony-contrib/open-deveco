@@ -41,7 +41,7 @@
 | **IDE 运维** | 工作区 `zip` 9.9（MIT）、`regex`、`tempfile`、`ureq`、`semver`、`serde_json`、`libc` 和 `windows-sys` 0.61（MIT 或 Apache-2.0） | crates.io | 日志脱敏与诊断包、临时堆转储、版本检查及进程内存读数。macOS 通过系统 `leaks` 子进程生成内存图，`tempfile` 隔离本地快照 |
 | **构建分析** | `regex` 1、`tar` 0.4、`flate2` 1（MIT 或 Apache-2.0） | 解析任务时长与 TAR/GZIP 格式的 HAR | 复用工作区版本 |
 | **`harmony-contrib/hapsigner-rs`** | `harmony-contrib` | **零 JRE 依赖的纯 Rust 鸿蒙包签名库与 CLI（`hap-sign`）**，支持 HAP V2/V3、CMS/PKCS#7、ECDSA/RSA-PSS、ZIP 对齐、`.abc`/`.so` `fs-verity` 代码签名、`sign-har` 及远端签名扩展接口 `ExternalSigner` | **已集成至 `crates/build`**：直接替代 `hap-sign-tool.jar`，摆脱 `JAVA_HOME` 强依赖；通过 `ExternalSigner` 桥接宿主注入的远端签名器 |
-| **ohpm-core 0.7.0** | harmony-contrib | 权利人单独授权，见下方说明 | crates/build 进程内安装、更新和卸载 |
+| **ohpm-core 0.7.0** | harmony-contrib | 权利人单独授权，见下方说明 | crates/project 读取仓库配置，crates/build 进程内安装、更新和卸载 |
 | **`harmony-contrib/tree-sitter-arkts`** | `harmony-contrib` | ArkTS 增量语法解析器（Tree-sitter 语法定义，原生覆盖 `@Entry` / `@Component` / ArkUI DSL 结构） | **`crates/syntax` 高亮与 `crates/lsp` 离线折叠**（MIT 协议，已通过 `tree-sitter` + git 依赖接入）：提供 struct / class / function / block / comment 精确折叠范围；`oxc_parser` 仍承担 Lint/格式化/补全 |
 | **[`harmony-contrib/ohos-qemu`](https://github.com/harmony-contrib/ohos-qemu)** | `harmony-contrib` | OpenHarmony 标准系统镜像与启动配置 | `crates/device` 发现本地镜像或按需下载，使用用户安装的 QEMU 启动并通过 HDC 连接 |
 | **`harmony-contrib/openharmony-ability`** | `harmony-contrib` | 纯 Rust 对接 OpenHarmony Ability 生命周期与系统胶水层 | 作为独立 Ability 集成参考。当前 UIAbility 由 NSH 的 ArkTS 桥接层提供 |
@@ -119,7 +119,7 @@ ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`�
 | **资源映射与 `$r` 跳转** | 自研 `index_resources` / `resolve_resource`（`crates/project/src/scanner/resources.rs`） | 自研 | 解析 `resources/`（`base` / 限定符目录）并支持左侧 Resource 面板索引与点击跳转 | **基础版已集成**（多限定符精细解析与 LSP 虚拟符号可持续补强） |
 | **MCP 服务端** | `axum` 0.8.9（MIT），复用 Tokio、getrandom、cap-std、cap-fs-ext、globset、regex、serde_json | [axum](https://crates.io/crates/axum) | [回环 HTTP 和流式响应](docs/module-mcp.md)，仅启用 http1 和 tokio 特性 | 已集成 |
 | **AI 助手** | `keyring` 3.6.3（MIT 或 Apache-2.0），复用 `ureq` 3、`serde_json` 1、`tempfile` 3、`sha2` 0.10 和 `imara-diff` 0.2 | [keyring](https://crates.io/crates/keyring/3.6.3) | [流式模型与 MCP](docs/module-ai.md)、系统凭据、服务绑定和分块差异 | 已集成 |
-| **包管理集成（OHPM）** | ohpm-core =0.7.0、Tokio、ureq | harmony-contrib/ohpm-rs、crates.io | project 负责检索、清单读取和私服设置，build 进程内调用 install、update、uninstall | 已集成 |
+| **包管理集成（OHPM）** | ohpm-core =0.7.0、Tokio、ureq | harmony-contrib/ohpm-rs、crates.io | project 负责检索、分作用域更新 JSON5 清单和解析私服配置，build 进程内调用 install、update、uninstall。检索和安装共用 IDE 代理。扩展命令由 build 独立调用 ohpm-rs CLI，先检查命令支持情况 | 已集成 |
 | **工作区全文检索、本地历史与 Git** | `rusqlite`（`local_history` 表）+ 系统 `git` CLI 隔离封装（`crates/project/src/git.rs`） | 自研 / 系统 Git | 工作区检索与替换（`search_workspace`、`replace_workspace_text`）、保存与替换前自动快照、本地历史对比恢复，以及带超时/防注入校验的 Git 分支、克隆、单文件提交历史、Diff 与回滚 | **已集成**（Phase 6） |
 
 ---

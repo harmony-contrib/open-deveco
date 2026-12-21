@@ -25,6 +25,7 @@ struct Draft {
     error: Option<String>,
     location: Option<String>,
     sdk_open: bool,
+    runtime_override: bool,
     bundle_linked: bool,
     original: Option<(String, Vec<ProjectDevice>)>,
     cancel: Arc<AtomicBool>,
@@ -92,6 +93,7 @@ impl Default for Draft {
             error: None,
             location: None,
             sdk_open: false,
+            runtime_override: false,
             bundle_linked: true,
             original: None,
             cancel: Arc::default(),
@@ -101,6 +103,21 @@ impl Default for Draft {
 }
 
 impl Draft {
+    fn align_model_version(&mut self) {
+        let opts = &mut self.config.options;
+        if opts.runtime_os == "OpenHarmony"
+            && api_level(&self.sdk, &opts.compile_sdk) >= 26
+            && opts
+                .model_version
+                .split('.')
+                .next()
+                .and_then(|s| s.parse::<u32>().ok())
+                .is_some_and(|major| major < 6)
+        {
+            opts.model_version = "6.0.0".into();
+        }
+    }
+
     fn initialize() -> Self {
         let mut d = Self::default();
         let service = app_services().project;
@@ -110,6 +127,18 @@ impl Draft {
             d.sdk = service.project_sdk_versions(Path::new(&path));
         }
         for v in store::sdk_installed() {
+            // Installing only a native component should not silently move
+            // an ArkTS project's SDK to a newer, non-compiling target.
+            if !v.components.iter().any(|c| {
+                matches!(
+                    c,
+                    open_deveco_core::SdkComponentKind::Ets
+                        | open_deveco_core::SdkComponentKind::Js
+                        | open_deveco_core::SdkComponentKind::Bundle
+                )
+            }) {
+                continue;
+            }
             let raw = v.api_version.to_ascii_lowercase();
             if let Ok(api) = raw.trim_start_matches("api").parse::<u32>()
                 && (4..1000).contains(&api)
@@ -120,17 +149,19 @@ impl Draft {
                     d.sdk.push(ProjectSdkVersion {
                         api,
                         installed: true,
-                        version: if api == 12 {
-                            "5.0.0(12)".into()
-                        } else {
-                            api.to_string()
-                        },
+                        version: api.to_string(),
                     });
                 }
             }
         }
         d.sdk.sort_unstable_by_key(|v| std::cmp::Reverse(v.api));
         if let Some(target) = d.sdk.iter().find(|v| v.installed) {
+            if d.sdk
+                .iter()
+                .all(|v| v.version.bytes().all(|b| b.is_ascii_digit()))
+            {
+                d.config.options.runtime_os = "OpenHarmony".into();
+            }
             d.config.options.compile_sdk = target.version.clone();
             let first = d
                 .sdk
@@ -152,6 +183,7 @@ impl Draft {
         if tools.ohpm_path.or(detected.ohpm_path).is_none() {
             d.missing.push("ohpm-rs");
         }
+        d.align_model_version();
         d
     }
 
@@ -159,6 +191,9 @@ impl Draft {
         self.sdk = fresh.sdk;
         self.missing = fresh.missing;
         let options = &mut self.config.options;
+        if !self.runtime_override && !self.missing.contains(&"SDK") {
+            options.runtime_os = fresh.config.options.runtime_os;
+        }
         let installed = self
             .sdk
             .iter()
@@ -177,6 +212,7 @@ impl Draft {
         }) {
             options.compatible_sdk = options.compile_sdk.clone();
         }
+        self.align_model_version();
     }
 
     fn select(&mut self, preset: ProjectTemplateMeta) {
@@ -230,14 +266,7 @@ fn api_level(versions: &[ProjectSdkVersion], version: &str) -> u32 {
         .iter()
         .find(|v| v.version == version)
         .map(|v| v.api)
-        .or_else(|| {
-            let raw = version.trim();
-            let api = raw
-                .strip_suffix(')')
-                .and_then(|s| s.rsplit_once('('))
-                .map_or(raw, |(_, n)| n);
-            api.trim().parse().ok()
-        })
+        .or_else(|| ProjectSdkVersion::parse_api(version.trim()))
         .unwrap_or(12)
 }
 
@@ -495,6 +524,21 @@ mod tests {
         assert_eq!(editing.config.project_name, "LocalApp");
         assert_eq!(editing.config.options.compile_sdk, "6.0.0(20)");
         assert_eq!(editing.config.options.compatible_sdk, "8");
+        let mut standalone = Draft::default();
+        standalone.config.options.runtime_os = "OpenHarmony".into();
+        standalone.config.options.compile_sdk = "12".into();
+        standalone.sdk.push(ProjectSdkVersion {
+            api: 12,
+            version: "12".into(),
+            installed: true,
+        });
+        editing.refresh_sdk_choices(standalone.clone());
+        assert_eq!(editing.config.options.runtime_os, "OpenHarmony");
+        editing.config.options.runtime_os = "HarmonyOS".into();
+        editing.runtime_override = true;
+        editing.refresh_sdk_choices(standalone);
+        assert_eq!(editing.config.options.runtime_os, "HarmonyOS");
+        assert_eq!(api_level(&[], "26.0.0"), 26);
         text("compatibility retained")
     }
 

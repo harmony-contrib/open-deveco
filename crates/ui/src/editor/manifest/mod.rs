@@ -47,10 +47,19 @@ fn snapshot() -> Option<(PathBuf, SharedString)> {
     let file = store::plugin_file(EditorTarget::Primary.index()?)?;
     Some((file.full_path, file.content?))
 }
+fn supported_file(file: &std::path::Path) -> Option<Kind> {
+    let kind = Kind::for_path(file)?;
+    if kind == Kind::BuildOption
+        && store::workspace_folders()
+            .iter()
+            .any(|root| file.parent() == Some(root.as_path()))
+    {
+        return None;
+    }
+    Some(kind)
+}
 fn kind() -> Option<Kind> {
-    snapshot()
-        .as_ref()
-        .and_then(|(file, _)| Kind::for_path(file))
+    snapshot().and_then(|(file, _)| supported_file(&file))
 }
 pub(crate) fn opened() -> bool {
     state().with(|s| {
@@ -78,7 +87,7 @@ fn open() {
     let Some((file, source)) = snapshot() else {
         return;
     };
-    let Some(kind) = Kind::for_path(&file) else {
+    let Some(kind) = supported_file(&file) else {
         return;
     };
     let project = app_services().project;

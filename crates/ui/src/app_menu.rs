@@ -94,38 +94,63 @@ fn file(workspace: bool, document: bool, native: bool) -> Item {
     }
     if workspace {
         new.push(Item::separator());
+        use crate::windows::scaffold::{
+            Kind, NewContext, new_arkts, new_resource, new_resource_dir,
+        };
+        let directory = store::scaffold::menu_directory();
+        let context = NewContext::at(directory.as_deref());
+        let target = || directory.clone();
+        let entry = |kind: Kind| {
+            let dir = target();
+            action(kind.key(), move || kind.open(dir.as_deref()))
+        };
         new.extend(
-            crate::windows::scaffold::Kind::ALL
+            Kind::ALL
                 .into_iter()
-                .map(|kind| action(kind.key(), move || kind.open(None))),
+                .filter(|kind| context.allows(*kind))
+                .map(entry),
         );
-        if store::cpp::available() {
-            new.extend(
-                store::cpp::CREATE
-                    .map(|(key, kind)| action(key, move || store::cpp::new_file(kind, None))),
-            );
+        if context.arkts() {
+            let dir = target();
+            new.push(action("project_wizard.arkts", move || {
+                new_arkts(dir.as_deref())
+            }));
+        }
+        if context.resources() {
+            let dir = target();
+            new.push(action("project_wizard.resource_file", move || {
+                new_resource(dir.as_deref())
+            }));
+            let dir = target();
+            new.push(action("project_wizard.resource_directory", move || {
+                new_resource_dir(dir.as_deref())
+            }));
+        }
+        if context.cpp() {
+            new.extend(store::cpp::CREATE.map(|(key, kind)| {
+                let dir = target();
+                action(key, move || store::cpp::new_file(kind, dir.as_deref()))
+            }));
         }
         new.push(menu(
             "transfer.import",
-            store::transfer::Mode::IMPORTS
-                .into_iter()
-                .map(|mode| action(mode.key(), move || store::transfer::open(mode, None))),
-        ));
-        new.push(menu(
-            "widget.title",
-            crate::windows::scaffold::Kind::WIDGETS
-                .into_iter()
-                .map(|kind| action(kind.key(), move || kind.open(None))),
-        ));
-        new.extend([
-            Item::separator(),
-            action("explorer.new_file", || {
-                store::begin_new_entry(String::new(), false)
+            store::transfer::Mode::IMPORTS.into_iter().map(|mode| {
+                let dir = target();
+                action(mode.key(), move || {
+                    store::transfer::open(mode, dir.as_deref())
+                })
             }),
-            action("explorer.new_folder", || {
-                store::begin_new_entry(String::new(), true)
-            }),
-        ]);
+        ));
+        if context.allows(Kind::StaticWidget) {
+            new.push(menu("widget.title", Kind::WIDGETS.into_iter().map(entry)));
+        }
+        new.push(Item::separator());
+        for (key, is_dir) in [("explorer.new_file", false), ("explorer.new_folder", true)] {
+            let dir = target().unwrap_or_default();
+            new.push(action(key, move || {
+                store::begin_new_entry(dir.clone(), is_dir)
+            }));
+        }
     }
     let mut items = vec![
         menu("menu.new", new),
@@ -884,6 +909,8 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     && !plugins::vcs::diff_tabs::focused(),
                 workspace && plugins::vcs::diff_tabs::focused(),
                 workspace && crate::editor::navigation::can_open(),
+                workspace.then(store::tree_ops::new_selection),
+                store::active_file_index(),
             ),
             (
                 store::activity(),

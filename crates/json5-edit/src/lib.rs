@@ -70,6 +70,7 @@ impl<'a> Editor<'a> {
         let close = match (old, new) {
             (Value::Object(before), Value::Object(after)) => {
                 self.consume("{")?;
+                let mut changed = std::collections::BTreeSet::new();
                 while self.peek() != "}" {
                     let start = self.offset();
                     let key: String = if self.peek().starts_with(['\'', '"']) {
@@ -80,6 +81,9 @@ impl<'a> Editor<'a> {
                     self.index += 1;
                     self.consume(":")?;
                     let original = before.get(&key).ok_or("Unknown JSON5 field encoding")?;
+                    if Some(original) != after.get(&key) && !changed.insert(key.clone()) {
+                        return Err("Duplicate JSON5 field in edited object");
+                    }
                     self.member(start, original, after.get(&key))?;
                 }
                 for (key, value) in after {
@@ -222,6 +226,67 @@ impl<'a> Editor<'a> {
     }
 }
 
+/// Edit one dependency in a JSON5 package manifest without normalizing other
+/// fields or losing comments. Parameterized versions must be edited at source.
+pub fn patch_dependency(
+    input: &str,
+    field: &str,
+    name: &str,
+    version: Option<&str>,
+) -> EditResult<String> {
+    let name = name.trim();
+    let valid_segment = |part: &str| {
+        !part.is_empty()
+            && !matches!(part, "." | "..")
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    let valid_name = match name.split_once('/') {
+        Some((scope, package)) => {
+            scope.strip_prefix('@').is_some_and(valid_segment) && valid_segment(package)
+        }
+        None => valid_segment(name),
+    };
+    if !matches!(
+        field,
+        "dependencies" | "devDependencies" | "dynamicDependencies"
+    ) || !valid_name
+        || name.len() > 214
+    {
+        return Err("Invalid dependency");
+    }
+    let old: Value = json5::from_str(input).map_err(|_| "Invalid package manifest")?;
+    let mut next = old.clone();
+    let root = next
+        .as_object_mut()
+        .ok_or("Expected package manifest object")?;
+    if version.is_none() && !root.contains_key(field) {
+        return Ok(input.to_owned());
+    }
+    let deps = root
+        .entry(field)
+        .or_insert_with(|| Value::Object(Default::default()))
+        .as_object_mut()
+        .ok_or("Expected dependencies object")?;
+    if deps
+        .get(name)
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.contains("${"))
+    {
+        return Err("Edit the parameterized dependency at its source");
+    }
+    if let Some(value) = version.map(str::trim) {
+        if value.is_empty() || value.chars().any(char::is_control) {
+            return Err("Invalid dependency version");
+        }
+        deps.insert(name.into(), Value::String(value.into()));
+    } else {
+        deps.remove(name);
+    }
+    patch(input, &old, &next)
+}
+
 /// Apply field edits, named list updates and array appends to a validated JSON5 source.
 pub fn patch(input: &str, old: &Value, new: &Value) -> EditResult<String> {
     let mut editor = Editor {
@@ -252,6 +317,45 @@ pub fn patch(input: &str, old: &Value, new: &Value) -> EditResult<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn dependency_patches_preserve_other_scopes_and_refuse_parameter_placeholders() {
+        let original = "{\r\n  // dependencies\r\n  dependencies:{keep:'1', foo:'2'},\r\n  devDependencies:{tool:'${token}'}, // untouched\r\n}\r\n";
+        let patched = patch_dependency(original, "dependencies", "foo", Some("3")).unwrap();
+        assert_eq!(patched, original.replace("'2'", "\"3\""));
+        let added =
+            patch_dependency(&patched, "dynamicDependencies", "lib", Some("file:./lib")).unwrap();
+        assert!(added.contains("devDependencies:{tool:'${token}'}, // untouched"));
+        assert!(!added.replace("\r\n", "").contains('\n'));
+        let removed = patch_dependency(&added, "dependencies", "foo", None).unwrap();
+        assert!(removed.contains("dependencies:{keep:'1'}"));
+        assert!(patch_dependency(&added, "devDependencies", "tool", Some("^2")).is_err());
+        assert!(patch_dependency(&added, "invalid", "tool", None).is_err());
+        for name in [
+            "../file",
+            "@s/../../file",
+            "@s/..",
+            "a/b",
+            r"C:\file",
+            "/absolute",
+        ] {
+            assert!(patch_dependency(original, "dependencies", name, Some("1")).is_err());
+        }
+        assert!(patch_dependency(original, "dependencies", "@scope/demo", Some("1")).is_ok());
+        assert!(
+            patch_dependency(
+                "{dependencies:{a:'1',a:'2'}}",
+                "dependencies",
+                "a",
+                Some("3")
+            )
+            .is_err()
+        );
+        assert_eq!(
+            patch_dependency(original, "dependencies", "missing", None).unwrap(),
+            original
+        );
+    }
 
     #[test]
     fn deleting_or_editing_anonymous_rows_keeps_strict_json_and_neighbor_comments() {

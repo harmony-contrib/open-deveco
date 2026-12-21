@@ -136,7 +136,7 @@ port.onmessage = (event: MessageEvents): void => {
     plan.commit(file)
 }
 
-fn profile_path(module: &Path, resource: &Value) -> CoreResult<PathBuf> {
+pub(super) fn profile_path(module: &Path, resource: &Value) -> CoreResult<PathBuf> {
     let key = resource
         .as_str()
         .and_then(|s| s.strip_prefix("$profile:"))
@@ -192,20 +192,25 @@ export default class {name} extends StartupTask {{
     })?;
     let mut create_config = false;
     let config_entry = "./ets/startup/AppStartupConfig.ets";
-    plan.edit(profile_path(&module,&profile)?,Some(json!({})),|doc|{
-        if doc.get("configEntry").is_none(){
-            doc["configEntry"]=json!(config_entry);
-            create_config=true;
-        } else if doc["configEntry"].as_str().is_none_or(str::is_empty){
-            return Err(invalid("Invalid startup configEntry"));
+    let thread = if config.run_on_task_pool {
+        "taskPool"
+    } else {
+        "mainThread"
+    };
+    plan.edit(profile_path(&module, &profile)?, Some(json!({})), |doc| {
+        if doc.get("configEntry").is_none() {
+            doc["configEntry"] = json!(config_entry);
+            create_config = true;
         }
-        let tasks=list(doc,"startupTasks")?;
-        if tasks.iter().any(|t| t["name"]==*name || t["srcEntry"]==src || !t["name"].is_string()){
-            return Err(invalid("Invalid or duplicate startup task"));
-        }
-        tasks.push(json!({"name":name,"srcEntry":src,"dependencies":[],"runOnThread":"mainThread",
-            "waitOnMainThread":config.wait_on_main_thread, "excludeFromAutoStart":config.exclude_from_auto_start}));
-        Ok(())
+        list(doc, "startupTasks")?.push(json!({
+            "name":name,
+            "srcEntry":src,
+            "dependencies":config.dependencies,
+            "runOnThread":thread,
+            "waitOnMainThread":config.wait_on_main_thread,
+            "excludeFromAutoStart":config.exclude_from_auto_start
+        }));
+        crate::manifest::validate(open_deveco_core::ManifestKind::Startup, doc)
     })?;
     if create_config {
         plan.create(

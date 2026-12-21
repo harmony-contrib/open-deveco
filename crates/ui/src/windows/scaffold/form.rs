@@ -86,7 +86,14 @@ pub(super) fn input(
 fn entry_option(entry: bool) -> impl IntoElement {
     let selected = move || draft().with(|d| d.entry == entry);
     button()
-        .on_press(move || change(|d| d.entry = entry))
+        .on_press(move || {
+            change(|d| {
+                if d.entry != entry {
+                    d.entry = entry;
+                    d.reset_devices();
+                }
+            })
+        })
         .selected(selected)
         .h(px(26.))
         .px_1p5()
@@ -129,16 +136,13 @@ fn choices(products: bool) -> View {
                 .collect::<Vec<_>>()
         })
     } else {
-        [
-            ("phone", "Phone"),
-            ("tablet", "Tablet"),
-            ("2in1", "2in1"),
-            ("wearable", "Wearable"),
-            ("tv", "TV"),
-            ("car", "Car"),
-        ]
-        .map(|(v, name)| (v.to_owned(), name.to_owned()))
-        .into()
+        draft().with_untracked(|d| {
+            super::DEVICE_TYPES
+                .into_iter()
+                .filter(|(key, _)| d.device_available(key))
+                .map(|(key, label)| (key.to_owned(), label.to_owned()))
+                .collect()
+        })
     };
     let mut row = view()
         .flex_row()
@@ -170,6 +174,9 @@ fn choices(products: bool) -> View {
                     list.retain(|item| item != &value);
                     if b {
                         list.push(value.clone());
+                    }
+                    if products && d.devices.iter().any(|key| !d.device_available(key)) {
+                        d.reset_devices();
                     }
                 })
             },
@@ -303,6 +310,7 @@ fn exported() -> View {
 }
 
 fn module(tile: Tile) -> impl IntoElement {
+    let assignment = computed(|| draft().with(|d| (d.entry, d.products.clone())));
     let fields = view()
         .flex_col()
         .gap_3()
@@ -319,7 +327,7 @@ fn module(tile: Tile) -> impl IntoElement {
                 d.name = v.into();
             },
         ))
-        .child((tile == Tile::Empty).then(|| {
+        .child(matches!(tile, Tile::Empty | Tile::Native).then(|| {
             form_row(
                 "scaffold.type",
                 view()
@@ -330,7 +338,35 @@ fn module(tile: Tile) -> impl IntoElement {
                     .child(entry_option(true)),
             )
         }))
-        .child(choices(false))
+        .child(dynamic(move || {
+            assignment.get();
+            choices(false)
+        }))
+        .child(matches!(tile, Tile::Shared | Tile::Static).then(|| {
+            labeled_checkbox(
+                tr("project_wizard.enable_native"),
+                || draft().with(|d| d.native),
+                |native| change(|d| d.native = native),
+            )
+        }))
+        .child(when(
+            move || tile == Tile::Native || draft().with(|d| d.native),
+            || {
+                picker(
+                    "wizard.cpp_std",
+                    [0u8, 11, 14],
+                    |n| {
+                        if n == 0 {
+                            tr("cross_wizard.cpp_default")()
+                        } else {
+                            format!("C++{n}").into()
+                        }
+                    },
+                    |d| d.cpp_std,
+                    |d, level| d.cpp_std = level,
+                )
+            },
+        ))
         .child(directory_input("scaffold.parent"))
         .child(form_row("scaffold.location", path_preview()))
         .child(view().w_full().h(px(1.)).bg(|| theme().border))
@@ -439,6 +475,25 @@ fn stage(kind: Kind) -> View {
                 },
             )),
         Kind::Startup => form
+            .child(picker(
+                "project_wizard.run_on",
+                [false, true],
+                |pool| {
+                    if pool {
+                        tr("project_wizard.task_pool")()
+                    } else {
+                        tr("project_wizard.main_thread")()
+                    }
+                },
+                |d| d.task_pool,
+                |d, b| d.task_pool = b,
+            ))
+            .child(input(
+                "project_wizard.dependencies",
+                false,
+                |d| &d.dependencies,
+                |d, v| d.dependencies = v.into(),
+            ))
             .child(labeled_checkbox(
                 tr("scaffold.wait_main"),
                 || draft().with(|d| d.wait),
@@ -521,10 +576,19 @@ fn source(kind: Kind) -> impl IntoElement {
         ))
         .child(directory_input("scaffold.directory"))
         .child(ability.then(exported))
+        .child(
+            matches!(
+                kind,
+                Kind::Page | Kind::Navigation | Kind::Ability | Kind::AbilityStage
+            )
+            .then(|| form_row("project_wizard.language", text("ArkTS").text_size(px(13.)))),
+        )
         .child(path_preview())
         .child(
             text(tr(match kind {
                 Kind::Page => "scaffold.route_hint",
+                Kind::Navigation => "project_wizard.navigation_hint",
+                Kind::AbilityStage => "project_wizard.ability_stage_hint",
                 Kind::Component => "scaffold.component_hint",
                 Kind::Form => "scaffold.form_hint",
                 _ => "scaffold.ability_hint",
