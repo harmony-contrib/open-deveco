@@ -1140,9 +1140,6 @@ profiles:
   regex: "正規表示式"
 
 panels:
-  hilog_listening: "正在等待記錄…"
-  hilog_no_matches: "沒有符合目前篩選條件的記錄。"
-  hilog_stopped: "HiLog 擷取已停止。"
   device_name: "裝置名稱"
   device_status: "狀態"
   preview_title: "ArkUI Previewer"
@@ -1160,6 +1157,9 @@ panels:
   open_hilog: "開啟 HiLog 面板"
   problems_empty: "目前工作區未偵測到問題。"
   hilog_waiting: "正在等待已連線的 HarmonyOS / OpenHarmony 裝置輸出 HiLog..."
+  hilog_listening: "正在等待記錄…"
+  hilog_no_matches: "沒有符合目前篩選條件的記錄。"
+  hilog_stopped: "HiLog 擷取已停止。"
   hilog_start: "開始擷取 HiLog"
   hilog_stop: "停止 HiLog"
   hilog_clear: "清空"
@@ -2939,7 +2939,6 @@ inspector:
   tree: "元件樹"
 
 quality:
-  cancelling: "正在取消收集…"
   title: "AppAnalyzer"
   graphics: "圖形分析器"
   description: "在本機檢查已安裝的應用程式。螢幕擷取畫面僅保留於本次工作階段，匯出報告不含圖片。"
@@ -2961,6 +2960,7 @@ quality:
   settings: "檢查設定"
   home: "返回 AppAnalyzer"
   collecting: "正在收集所選應用程式的資料…"
+  cancelling: "正在取消收集…"
   stop: "取消"
   select: "請至少選擇一個檢查項目。"
   target: "請選擇可執行的模組，裝置檢查還需要選擇線上裝置。"
@@ -3467,9 +3467,9 @@ energy_view:
   scope: "CPU 和定位為應用程式估算值。亮屏、Wi-Fi、GPU 和電池資料來自整部裝置。橫線表示資料無法取得。"
 
 net_capture:
-  url: "網址"
   inspector: "Inspector"
   hilog: "HiLog"
+  url: "網址"
   authorize: "請選擇執行中的偵錯應用程式或輸入套件名稱。錄製需取得裝置偵錯權限。"
   privacy: "已遮蔽常見憑證。要求和回應預覽仍可能含有個人資料。"
   connecting: "正在連線…"
@@ -3485,10 +3485,7 @@ net_capture:
   download: "接收回應"
 
 profile_view:
-  clear_confirm: "清除所有堆積快照？"
   network_help: "查看 HTTP 請求各階段的耗時，找出網路瓶頸。"
-  next_page: "下一頁"
-  previous_page: "上一頁"
   import: "匯入"
   open: "開啟檔案"
   create: "建立工作階段"
@@ -3498,6 +3495,9 @@ profile_view:
   markers: "標記"
   arkts: "ArkTS 快照"
   clear: "清除快照"
+  clear_confirm: "清除所有堆積快照？"
+  previous_page: "上一頁"
+  next_page: "下一頁"
   import_limit: "一次可開啟一份效能報告或最多十份堆快照。"
 
 heap_view:

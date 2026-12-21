@@ -1140,9 +1140,6 @@ profiles:
   regex: "正则表达式"
 
 panels:
-  hilog_listening: "正在等待日志…"
-  hilog_no_matches: "没有符合当前筛选条件的日志。"
-  hilog_stopped: "HiLog 采集已停止。"
   device_name: "设备名称"
   device_status: "状态"
   preview_title: "ArkUI Previewer"
@@ -1160,6 +1157,9 @@ panels:
   open_hilog: "打开 HiLog 面板"
   problems_empty: "当前工作区未检测到问题。"
   hilog_waiting: "正在等待已连接的 HarmonyOS / OpenHarmony 设备输出 HiLog..."
+  hilog_listening: "正在等待日志…"
+  hilog_no_matches: "没有符合当前筛选条件的日志。"
+  hilog_stopped: "HiLog 采集已停止。"
   hilog_start: "开始采集 HiLog"
   hilog_stop: "停止 HiLog"
   hilog_clear: "清空"
@@ -2939,7 +2939,6 @@ inspector:
   tree: "组件树"
 
 quality:
-  cancelling: "正在取消采集…"
   title: "AppAnalyzer"
   graphics: "图形分析器"
   description: "在本地体检已安装的应用。截图仅保留在当前会话，导出报告不包含截图。"
@@ -2961,6 +2960,7 @@ quality:
   settings: "体检设置"
   home: "返回 AppAnalyzer"
   collecting: "正在采集所选应用的数据…"
+  cancelling: "正在取消采集…"
   stop: "取消"
   select: "请至少选择一个体检项目。"
   target: "请选择可运行的模块，设备体检还需选择在线设备。"
@@ -3467,9 +3467,9 @@ energy_view:
   scope: "CPU 和定位为应用估算值。亮屏、Wi-Fi、GPU 和电池数据为设备级数据。横线表示数据不可用。"
 
 net_capture:
-  url: "网址"
   inspector: "Inspector"
   hilog: "HiLog"
+  url: "网址"
   authorize: "请选择正在运行的调试应用或输入包名。录制需获得设备调试权限。"
   privacy: "已遮蔽常见凭据。请求和响应预览仍可能含有个人信息。"
   connecting: "正在连接…"
@@ -3485,10 +3485,7 @@ net_capture:
   download: "接收响应"
 
 profile_view:
-  clear_confirm: "清除所有堆快照？"
   network_help: "查看 HTTP 请求各阶段的耗时，定位网络瓶颈。"
-  next_page: "下一页"
-  previous_page: "上一页"
   import: "导入"
   open: "打开文件"
   create: "创建会话"
@@ -3498,6 +3495,9 @@ profile_view:
   markers: "标记"
   arkts: "ArkTS 快照"
   clear: "清除快照"
+  clear_confirm: "清除所有堆快照？"
+  previous_page: "上一页"
+  next_page: "下一页"
   import_limit: "一次可打开一份性能报告或最多十份堆快照。"
 
 heap_view:
