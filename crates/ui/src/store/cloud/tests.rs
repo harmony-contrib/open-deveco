@@ -883,6 +883,74 @@ fn only_a_successful_empty_report_shows_no_data() -> Result<(), String> {
 }
 
 #[test]
+fn a_range_change_never_cancels_other_cloud_work() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut state = State {
+        app: Some(app()),
+        operation: Some(Operation {
+            kind: Job::Account,
+            receiver: Arc::new(Mutex::new(mpsc::channel().1)),
+            cancel: cancel.clone(),
+        }),
+        faults: Report::Ready(Vec::new()),
+        ..Default::default()
+    };
+    state.set_range(2);
+    assert_eq!(state.range(), 2);
+    assert!(state.needs_report());
+    assert!(state.operation.is_some());
+    assert!(!cancel.load(Ordering::Acquire));
+}
+
+#[test]
+fn changing_the_report_range_during_refresh_keeps_only_the_latest_result() -> Result<(), String> {
+    let (_restore, backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.connect")?;
+    ui.press("id:cloud.connect")?;
+    ui.wait_for("Offline")?;
+    ui.press("id:cloud.apps")?;
+    ui.press("Maps · org.maps")?;
+    ui.press("Show operation reports")?;
+    ui.wait_for("Maps crash")?;
+    let (waiting, release) = pause(&backend, Step::Account);
+    ui.press("id:cloud.refresh")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.press("id:cloud.days")?;
+    ui.press("Last Month")?;
+    ui.wait_for_gone("Last Week", Duration::from_secs(1))?;
+    ui.wait_for("Last Month")?;
+    ui.press("id:cloud.days")?;
+    ui.press("Last 24 Hours")?;
+    ui.wait_for_gone("Last Month", Duration::from_secs(1))?;
+    ui.wait_for("Last 24 Hours")?;
+    release.send(()).unwrap();
+    ui.wait_for("No Data >> nth=1")?;
+    assert_eq!(ui.screen().count("Maps crash")?, 0);
+    assert_eq!(ui.screen().count("process failed: Access denied")?, 0);
+    ui.press("id:cloud.metrics")?;
+    ui.wait_for("30 fps")?;
+    let (waiting, release) = pause(&backend, Step::Account);
+    ui.press("id:cloud.refresh")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.press("id:cloud.days")?;
+    ui.press("Last Month")?;
+    ui.wait_for_gone("Last 24 Hours", Duration::from_secs(1))?;
+    ui.wait_for("Last Month")?;
+    release.send(()).unwrap();
+    ui.wait_for("30 fps")?;
+    assert!(
+        backend
+            .queries
+            .lock()
+            .unwrap()
+            .contains(&("maps".into(), 30, "metrics"))
+    );
+    ui.press("id:cloud.crash")?;
+    ui.wait_for("Last 24 Hours")?;
+    ui.wait_for("No Data >> nth=1")
+}
+
+#[test]
 fn upload_product_requires_a_verified_release_and_reports_completion() -> Result<(), String> {
     let (_restore, backend, mut ui) = start_mock();
     ui.wait_for("id:cloud.run")?;

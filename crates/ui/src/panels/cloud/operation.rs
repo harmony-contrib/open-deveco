@@ -64,11 +64,7 @@ fn range() -> impl IntoElement {
         popup_menu().trigger(trigger(|| get(|s| tr(RANGES[s.range()])())).test_id("cloud.days"));
     for (i, key) in RANGES.into_iter().enumerate() {
         menu = menu.child(menu_action(tr(key), move || {
-            if busy() {
-                return;
-            }
             edit(|s| s.set_range(i));
-            cloud::reports();
         }));
     }
     menu
