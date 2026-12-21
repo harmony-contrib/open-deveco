@@ -47,6 +47,7 @@ fn working() -> impl IntoElement {
 }
 pub(crate) fn editor_popup() -> impl IntoElement {
     use source::draft;
+    crate::store::clear_hover_tooltip();
     crate::modals::dismiss_on_escape(source::dismiss);
     popup(480.)
         .test_id("source.popup")
@@ -530,6 +531,20 @@ mod tests {
             .relative()
             .flex_col()
             .child(crate::modals::tests::shortcut_probe())
+            .child(secondary_button("Inspect", || {
+                crate::store::request_pane_hover(
+                    false,
+                    0,
+                    0,
+                    &["Provisional tooltip".into()],
+                    70.,
+                    300.,
+                )
+            }))
+            .child(when(
+                || crate::store::hover_tooltip().is_some(),
+                crate::workspace::hover_tooltip_popup,
+            ))
             .child(secondary_button("Refactor", || source::picker(false)))
             .child(secondary_button("Export docs", reference::open_export))
             .child(when(source::visible, editor_popup))
@@ -544,8 +559,11 @@ mod tests {
         config.viewport = nsh_engine::Size::new(px(1000.), px(820.));
         let mut ui = Headless::start(config).unwrap();
         ui.wait_for("Refactor")?;
+        ui.press("Inspect")?;
+        ui.wait_for("id:editor-hover")?;
         ui.press("Refactor")?;
         ui.wait_for("Extract @Component…")?;
+        ui.wait_for_gone("id:editor-hover", Duration::from_secs(1))?;
         crate::modals::tests::check_blocked(&mut ui)?;
         ui.press_key("down")?;
         ui.press_key("escape")?;

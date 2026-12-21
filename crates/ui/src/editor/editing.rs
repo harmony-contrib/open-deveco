@@ -11,7 +11,7 @@ use nsh_base::editor::{
 use nsh_core::prelude::*;
 use open_deveco_core::{Diagnostic, DiagnosticSeverity, KeymapPreset, TextPosition, TextRange};
 
-pub(super) fn target() -> EditorTarget {
+pub(crate) fn target() -> EditorTarget {
     if local::<EditorTarget>().get() == EditorTarget::Split && store::split_mode().is_some() {
         EditorTarget::Split
     } else {
