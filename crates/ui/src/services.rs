@@ -144,6 +144,28 @@ impl ProjectService for FallbackStub {
     fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
         Ok(ToolchainSettings::default())
     }
+    #[cfg(test)]
+    fn load_layouts(&self) -> CoreResult<Option<open_deveco_core::LayoutSettings>> {
+        Ok(nsh_core::element::global::<Option<open_deveco_core::LayoutSettings>>().get_untracked())
+    }
+    #[cfg(test)]
+    fn save_layouts(
+        &self,
+        settings: &open_deveco_core::LayoutSettings,
+    ) -> CoreResult<Option<open_deveco_core::LayoutSettings>> {
+        // Keep the headless configuration separate from the UI's cached
+        // library so tests can emulate a second process writing first.
+        settings.validate()?;
+        let db = nsh_core::element::global::<Option<open_deveco_core::LayoutSettings>>();
+        if db.with_untracked(|s| s.as_ref().map_or(0, |saved| saved.revision)) != settings.revision
+        {
+            return Ok(None);
+        }
+        let mut saved = settings.clone();
+        saved.revision += 1;
+        db.set(Some(saved.clone()));
+        Ok(Some(saved))
+    }
     fn save_preferences(&self, _: &open_deveco_core::IdePreferences) -> CoreResult<()> {
         // The fallback host keeps settings for the lifetime of its IdeState.
         Ok(())

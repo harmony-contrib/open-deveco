@@ -903,12 +903,34 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
     ]
 }
 
-fn window_menu(workspace: bool, document: bool, split: bool) -> Item {
-    let mut items = vec![
-        Item::role(Role::Minimize),
-        Item::role(Role::Zoom),
-        Item::role(Role::ToggleFullScreen),
-    ];
+fn layouts_menu(entries: store::layouts::Entries) -> Item {
+    let mut items = vec![registered_action("layouts.default").checked(entries.active == Some(0))];
+    if !entries.names.is_empty() {
+        items.push(Item::separator());
+    }
+    for (id, name) in entries.names {
+        let active = entries.active == Some(id);
+        // A menu can outlive another window changing the active layout.
+        // Its action belongs to the row whose name the user clicked.
+        let key = if active {
+            "layouts.restore"
+        } else {
+            "layouts.apply"
+        };
+        let command = action(key, move || store::layouts::apply(id));
+        items.push(Item::submenu(name, [command]).checked(active));
+    }
+    items.extend([Item::separator(), registered_action("layouts.save_as")]);
+    menu("layouts.title", items)
+}
+
+fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: bool) -> Item {
+    let workspace = layouts.is_some();
+    let mut items = vec![Item::role(Role::Minimize), Item::role(Role::Zoom)];
+    if let Some(entries) = layouts {
+        items.push(layouts_menu(entries));
+    }
+    items.push(Item::role(Role::ToggleFullScreen));
     if workspace {
         items.push(Item::separator());
         for (key, direction) in [
@@ -1020,6 +1042,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
     move || {
         let (_, workspace, (document, ..), busy, (split, _), _, _, refactor, git, _, blocked) =
             context.get();
+        let layouts = (workspace && !blocked).then(store::layouts::entries);
         untracked(|| {
             // Keep menu titles in place as dialogs open. Edit and native
             // window actions continue to target the focused child.
@@ -1154,9 +1177,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 }
                 bar.push(menu("vcs.git", items).disabled(blocked));
             }
-            bar.push(
-                window_menu(workspace && !blocked, document, split).disabled(!native && blocked),
-            );
+            bar.push(window_menu(layouts, document, split).disabled(!native && blocked));
             bar.push(
                 menu(
                     "menu.help",

@@ -844,6 +844,22 @@ modals:
   sdk_install_failed: "SDK 元件安裝失敗"
   sdk_missing_for_project: "工程所需的 SDK 版本未安裝，點擊開啟 SDK Manager:"
 
+layouts:
+  title: "版面配置"
+  default: "預設"
+  custom: "自訂"
+  restore: "還原"
+  apply: "套用"
+  save_as: "將目前的版面配置另存為新配置…"
+  new: "新增版面配置"
+  name: "版面配置名稱："
+  save: "儲存"
+  empty: "請輸入版面配置名稱"
+  duplicate: "此版面配置名稱已存在"
+  load_failed: "無法載入版面配置"
+  save_failed: "無法儲存版面配置"
+  conflict: "其他程序已變更版面配置。清單已重新整理，請再試一次。"
+
 workbench:
   lite_companion: "下一個 Lite 元件關聯檔案"
   everywhere: "隨處搜尋"

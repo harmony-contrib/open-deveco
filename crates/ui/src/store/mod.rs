@@ -54,6 +54,7 @@ pub(crate) mod hilog;
 pub(crate) mod hvigor;
 pub(crate) mod ide_maintenance;
 pub(crate) mod inspection;
+pub(crate) mod layouts;
 mod lsp;
 pub(crate) mod mcp;
 pub(crate) mod migration;

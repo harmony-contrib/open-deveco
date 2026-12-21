@@ -161,9 +161,13 @@
 
 配置按工程根路径保存在 SQLite。勾选存储为项目文件时，仅将共享项写入 `.run/open-deveco.json`。本机环境变量、符号目录与附加构建参数只留在本地。首次打开工程且没有本地记录时读取项目文件，之后优先使用 SQLite。注意启动和安装参数会随配置共享，避免在其中填写密钥。
 
-## 工作区会话和键盘映射
+## 工作区会话、命名布局和键盘映射
 
 [ProjectDb](../crates/project/src/db.rs) 在打开 SQLite 数据库时创建 `workspace_sessions` 表，以规范化工程根目录 `workspace_root` 为主键，单次写入替换该工程的 JSON 快照 `snapshot`。已有数据库按需补表。首次打开返回 `None`，与用户关闭了所有标签后保存的空会话区分。
+
+`ProjectService::load_layouts` 和 `save_layouts` 通过 `settings` 表的 `workbench.layouts` 键读写同一应用配置下各工程共享的命名布局。读写时均检查 ID、名称唯一性和当前选择是否有效。选择内置默认布局时，当前 ID 为 0，命名布局列表可为空。
+
+保存时在 SQLite 写事务中比对草稿和数据库的修订号。修订一致时，一并写入布局列表、当前布局 ID、下一可用 ID 和新修订号。修订冲突时返回 `Ok(None)`，由调用方重新加载。保存失败时保留上次成功写入的方案，工程会话独立保存。
 
 `settings` 表中的 `workbench.keymap` 保存全局键位预设和各预设下的自定义绑定，切换工程时沿用当前预设。加载和保存都经过 [ProjectService](../crates/core/src/services.rs)，读写或反序列化失败时向调用方返回错误。
 

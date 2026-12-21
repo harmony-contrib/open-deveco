@@ -110,6 +110,11 @@ actions! {
         "menu.references", "alt+f7", "shift+f12", document, store::find_references_at_cursor;
         "explorer.locate_file", "alt+f1", "", document, store::locate_active_file;
     }
+    "layouts.title" {
+        "layouts.default", "", "", always, store::layouts::reset;
+        "layouts.restore", "shift+f12", "", always, store::layouts::restore;
+        "layouts.save_as", "", "", always, crate::windows::layouts::open;
+    }
     "menu.file" {
         "menu.new_project", "", "", always, store::open_new_project_modal;
         "menu.open_project", "mod+o", "mod+o", always, store::open_project_dialog;
@@ -372,11 +377,8 @@ impl Action {
     }
 
     fn keys<'a>(&self, prefs: &'a KeymapSettings, apple: bool) -> Vec<&'a str> {
-        if let Some(override_key) = prefs
-            .overrides
-            .get(&prefs.preset)
-            .and_then(|map| map.get(self.id))
-        {
+        let overrides = prefs.overrides.get(&prefs.preset);
+        if let Some(override_key) = overrides.and_then(|map| map.get(self.id)) {
             return if override_key.is_empty() {
                 Vec::new()
             } else {
@@ -384,6 +386,19 @@ impl Action {
             };
         }
         let key = self.default_key(prefs.preset, apple);
+        // Older DevEco profiles could explicitly bind Shift+F12 to Find
+        // References. The new Restore default must not shadow a user binding.
+        if self.id == "layouts.restore"
+            && prefs.preset == KeymapPreset::DevEco
+            && let Some(overrides) = overrides
+            && let Ok(stroke) = Keystroke::parse_with(key, apple)
+            && overrides.iter().any(|(id, value)| {
+                Keystroke::parse_with(value, apple) == Ok(stroke)
+                    && ACTIONS.iter().any(|a| a.id == id)
+            })
+        {
+            return Vec::new();
+        }
         let mut keys = Vec::new();
         if !key.is_empty() {
             keys.push(key);
@@ -394,7 +409,6 @@ impl Action {
                 "editor.close_tab" if apple => keys.push("ctrl+f4"),
                 "menu.code_format" if apple => keys.push("ctrl+alt+l"),
                 "tabs.project" if !apple => keys.push("mod+1"),
-                "menu.references" => keys.push("shift+f12"),
                 "modals.workspace_symbol_title" => keys.push("ctrl+shift+o"),
                 "menu.settings" if !apple => keys.push("mod+,"),
                 "workbench.commands" => keys.push("mod+shift+a"),
@@ -696,6 +710,32 @@ mod tests {
             .or_default()
             .insert("refactor_tools.override".into(), String::new());
         assert!(!shares_open(&prefs, false));
+    }
+
+    #[test]
+    fn named_layouts_restore_shortcut_respects_the_preset_and_user_binding() {
+        let mut prefs = KeymapSettings::default();
+        let restore = action("layouts.restore");
+        let references = action("menu.references");
+        for apple in [true, false] {
+            assert_eq!(restore.keys(&prefs, apple), ["shift+f12"]);
+            assert_eq!(references.keys(&prefs, apple), ["alt+f7"]);
+        }
+        let overrides = prefs.overrides.entry(KeymapPreset::DevEco).or_default();
+        overrides.insert(references.id.into(), "Shift+F12".into());
+        for apple in [true, false] {
+            assert_eq!(references.keys(&prefs, apple), ["Shift+F12"]);
+            assert!(restore.keys(&prefs, apple).is_empty());
+        }
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert(restore.id.into(), "ctrl+alt+9".into());
+        assert_eq!(restore.keys(&prefs, true), ["ctrl+alt+9"]);
+        prefs.preset = KeymapPreset::VsCode;
+        assert!(restore.keys(&prefs, true).is_empty());
+        assert_eq!(references.keys(&prefs, true), ["shift+f12"]);
     }
 
     #[test]

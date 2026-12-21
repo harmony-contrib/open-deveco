@@ -261,6 +261,33 @@ impl Layout {
 }
 
 impl IdeState {
+    // A named layout changes tool windows only. Keep the project session's
+    // buffers, caret and editor groups intact, even in a narrow workspace.
+    pub(super) fn apply_dock(&mut self, saved: WorkspaceDock) {
+        self.dock = Layout::restore(saved);
+        self.maximized_bottom_tab = None;
+        self.active_left_tab = LeftToolTab::Project;
+        self.active_right_tab = RightPanelTab::Previewer;
+        self.active_bottom_tab = BottomTab::BuildOutput;
+        // The most recently shown tool on each edge is last in the snapshot.
+        for &tool in &self.dock.open {
+            match tool {
+                Tool::Left(t) => self.active_left_tab = t,
+                Tool::Right(t) => self.active_right_tab = t,
+                Tool::Bottom(t) => self.active_bottom_tab = t,
+            }
+        }
+        if let Some(pane) = self.compact_pane
+            && !self
+                .dock
+                .open
+                .iter()
+                .any(|&t| self.dock.docked(t).and_then(side) == Some(pane))
+        {
+            self.compact_pane = Some(CompactPane::Editor);
+        }
+    }
+
     pub(super) fn tool_visible(&self, t: impl Into<Tool>) -> bool {
         let t = t.into();
         self.dock.open.contains(&t)
