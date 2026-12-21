@@ -340,7 +340,7 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
         ))
 }
 
-fn run_actions() -> impl IntoElement {
+pub(super) fn run_actions() -> impl IntoElement {
     view()
         .flex_row()
         .items_center()

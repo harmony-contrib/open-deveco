@@ -24,6 +24,8 @@ struct Fixture {
     stopped: Mutex<Vec<(String, String)>>,
     fail_stop: AtomicBool,
     streaming: AtomicBool,
+    stop_entered: Mutex<Option<mpsc::Sender<()>>>,
+    stop_release: Mutex<Option<mpsc::Receiver<()>>>,
 }
 impl DeviceService for Fixture {
     fn name(&self) -> &'static str {
@@ -69,6 +71,12 @@ impl DeviceService for Fixture {
             .collect()
     }
     fn force_stop_bundle(&self, device: &str, bundle: &str) -> CoreResult<()> {
+        if let Some(entered) = self.stop_entered.lock().unwrap().take() {
+            let _ = entered.send(());
+        }
+        if let Some(release) = self.stop_release.lock().unwrap().take() {
+            let _ = release.recv();
+        }
         if self.fail_stop.swap(false, Ordering::Relaxed) {
             return Err(CoreError::ProcessFailed("offline".into()));
         }
@@ -244,4 +252,157 @@ fn stop_avoids_a_replaced_process_and_console_history_is_bounded() {
     }
     assert_eq!(run.lines.len(), MAX_LINES);
     assert_eq!(run.lines.front().unwrap().as_str(), "1");
+}
+
+#[component]
+fn StopHarness() -> impl IntoElement {
+    init_i18n(LanguageOption::En);
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    seed_plugin_editor();
+    state().update(|s| {
+        s.project.root = "demo".into();
+        s.project.bundle_name = Some("org.example".into());
+        s.project.modules = vec![ModuleInfo {
+            name: "entry".into(),
+            kind: ModuleKind::Entry,
+            root: "demo/entry".into(),
+            abilities: vec!["EntryAbility".into()],
+            targets: Vec::new(),
+            device_types: Vec::new(),
+        }];
+        s.selected_device_id = Some("phone".into());
+        s.run_devices = None;
+        s.profiles = RunConfigurations {
+            items: vec![RunConfiguration::default()],
+            active: 0,
+        };
+    });
+    let _timer = set_interval(Duration::from_millis(20), poll_runtime_streams);
+    view()
+        .size_full()
+        .flex_col()
+        .child(crate::workspace::test_run_controls())
+        .child(
+            nsh_base::button()
+                .on_press(trigger_run)
+                .child(text("Start stop-fixture")),
+        )
+        .child(
+            nsh_base::button()
+                .on_press(|| stop_with_timeout(Duration::from_millis(300)))
+                .child(text("Stop with timeout")),
+        )
+        .child(text(|| if stopping() { "Stopping" } else { "Stop idle" }))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .child(crate::panels::run_output::panel()),
+        )
+}
+
+#[test]
+fn stop_disables_toolbar_and_config_actions_and_recovers_on_all_paths() -> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    let service = Arc::new(Fixture::default());
+    set_app_services(AppServices {
+        build: service.clone(),
+        device: service.clone(),
+        ..original
+    });
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<StopHarness>());
+    cfg.viewport = nsh_engine::Size::new(px(980.), px(560.));
+    let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("Start stop-fixture")?;
+    ui.wait_for("id:toolbar.run")?;
+
+    // Launch app so stop is available.
+    ui.press("Start stop-fixture")?;
+    ui.wait_for("[phone] Launched org.example/EntryAbility")?;
+    ui.wait_for("id:run-stop")?;
+    ui.wait_for("Stop idle")?;
+    assert!(ui.screen().enabled("id:toolbar.run")?);
+    assert!(ui.screen().enabled("id:toolbar.debug")?);
+
+    // Path 1: Delayed normal stop disables toolbar and config row buttons with stopping labels.
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    *service.stop_entered.lock().unwrap() = Some(entered_tx);
+    *service.stop_release.lock().unwrap() = Some(release_rx);
+    ui.press("id:run-stop")?;
+    entered_rx
+        .recv_timeout(Duration::from_secs(3))
+        .map_err(|e| format!("stop did not enter device call: {e}"))?;
+    ui.wait_for("Stopping")?;
+    assert!(!ui.screen().enabled("id:toolbar.run")?);
+    assert!(!ui.screen().enabled("id:toolbar.debug")?);
+    ui.wait_for("label:Run (Stopping app…)")?;
+    ui.wait_for("label:Debug (Stopping app…)")?;
+    ui.press("id:toolbar.run_config")?;
+    ui.wait_for("id:toolbar.run-config.0")?;
+    assert!(!ui.screen().enabled("id:toolbar.run-config.0")?);
+    assert!(!ui.screen().enabled("id:toolbar.debug-config.0")?);
+    ui.press_key("escape")?;
+    let _ = release_tx.send(());
+    ui.wait_until("Normal stop logged", Duration::from_secs(3), |screen| {
+        screen.texts().iter().any(|s| s.contains("aa force-stop"))
+    })?;
+    ui.wait_for("Stop idle")?;
+    assert!(ui.screen().enabled("id:toolbar.run")?);
+    assert!(ui.screen().enabled("id:toolbar.debug")?);
+    assert_eq!(service.launches.load(Ordering::Relaxed), 1);
+
+    // Path 2: Failed stop restores button availability.
+    ui.press("Start stop-fixture")?;
+    ui.wait_until("Second launch", Duration::from_secs(3), |_| {
+        service.launches.load(Ordering::Relaxed) == 2
+    })?;
+    ui.wait_for("id:run-stop")?;
+    ui.wait_for("Stop idle")?;
+    service.fail_stop.store(true, Ordering::Relaxed);
+    ui.press("id:run-stop")?;
+    ui.wait_until("Stop failure logged", Duration::from_secs(3), |screen| {
+        screen.texts().iter().any(|s| s.contains("offline"))
+    })?;
+    ui.wait_for("Stop idle")?;
+    assert!(ui.screen().enabled("id:toolbar.run")?);
+    assert!(ui.screen().enabled("id:toolbar.debug")?);
+
+    // Path 3: Timed-out stop restores availability even while the device call is still blocked.
+    ui.wait_for("id:run-stop")?;
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    *service.stop_entered.lock().unwrap() = Some(entered_tx);
+    *service.stop_release.lock().unwrap() = Some(release_rx);
+    ui.press("Stop with timeout")?;
+    entered_rx
+        .recv_timeout(Duration::from_secs(3))
+        .map_err(|e| format!("timed stop did not enter device call: {e}"))?;
+    ui.wait_for("Stopping")?;
+    ui.wait_until("Timeout logged", Duration::from_secs(3), |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|s| s.contains("Stop timed out; controls restored"))
+    })?;
+    ui.wait_for("Stop idle")?;
+    assert!(ui.screen().enabled("id:toolbar.run")?);
+    assert!(ui.screen().enabled("id:toolbar.debug")?);
+    // Late completion from the timed-out stop must not revert state.
+    drop(release_tx);
+    std::thread::sleep(Duration::from_millis(50));
+    ui.wait_for("Stop idle")?;
+    assert!(ui.screen().enabled("id:toolbar.run")?);
+    assert!(ui.screen().enabled("id:toolbar.debug")?);
+    assert_eq!(
+        ui.screen()
+            .texts()
+            .iter()
+            .filter(|s| s.contains("aa force-stop"))
+            .count(),
+        0
+    );
+    Ok(())
 }

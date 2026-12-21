@@ -643,14 +643,14 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
             Some(Lucide::Play),
             nsh_core::t!("toolbar.run"),
             editor_shortcut("toolbar.run"),
-            store::build_busy(),
+            store::run_output::conflicting_busy(),
             store::trigger_run,
         ));
         items.push(FloatingMenuItem::action(
             Some(Lucide::Bug),
             nsh_core::t!("toolbar.debug"),
             editor_shortcut("toolbar.debug"),
-            store::build_busy() || store::debug_active(),
+            store::run_output::conflicting_busy() || store::debug_active(),
             store::trigger_debug,
         ));
         items.push(FloatingMenuItem::action(

@@ -270,10 +270,26 @@ use crate::app_menu::{expanded_menu, main_menu};
 pub(crate) mod tasks;
 
 fn toolbar_action(icon: Lucide, key: &'static str, on_press: fn()) -> nsh_base::ButtonElement {
+    toolbar_action_with_hint(
+        icon,
+        key,
+        tr(key),
+        hint_tooltip_with_shortcut(key),
+        on_press,
+    )
+}
+
+fn toolbar_action_with_hint(
+    icon: Lucide,
+    key: &'static str,
+    label: impl Fn() -> SharedString + 'static,
+    tooltip: nsh_base::TooltipElement,
+    on_press: fn(),
+) -> nsh_base::ButtonElement {
     nsh_base::button()
         .test_id(key)
-        .accessibility_label(tr(key))
-        .tooltip(hint_tooltip_with_shortcut(key))
+        .accessibility_label(move || Some(label()))
+        .tooltip(tooltip)
         .on_press(on_press)
         .cursor_pointer()
         .disabled_style(|s| s.opacity(0.4))
@@ -520,6 +536,19 @@ fn build_packaging_and_analysis_items() -> Vec<AnyElement> {
     ]
 }
 
+fn deploy_action_label(key: &'static str) -> SharedString {
+    if store::run_output::stopping() && matches!(key, "toolbar.run" | "toolbar.debug") {
+        format!(
+            "{} ({})",
+            nsh_core::t!(key),
+            nsh_core::t!("run_output.stopping")
+        )
+        .into()
+    } else {
+        nsh_core::t!(key).into()
+    }
+}
+
 fn task_action(
     icon: Lucide,
     key: &'static str,
@@ -544,15 +573,29 @@ fn task_action(
         },
     )
     .otherwise(move || {
+        let deploy_action = matches!(key, "toolbar.run" | "toolbar.debug");
         let disabled = move || {
             store::build_busy()
+                || (deploy_action && store::run_output::stopping())
                 || match key {
                     "toolbar.debug" => !store::arkui_x::allows_debug(),
                     "toolbar.run" => !store::arkui_x::allows_run(),
                     _ => false,
                 }
         };
-        toolbar_action(icon, key, run).disabled(disabled)
+        if deploy_action {
+            let tip = hint_tooltip(move || {
+                if store::run_output::stopping() {
+                    deploy_action_label(key)
+                } else {
+                    crate::controls::action_hint(key)()
+                }
+            });
+            toolbar_action_with_hint(icon, key, move || deploy_action_label(key), tip, run)
+                .disabled(disabled)
+        } else {
+            toolbar_action(icon, key, run).disabled(disabled)
+        }
     })
 }
 
@@ -1290,6 +1333,16 @@ fn native_actions() -> AnyElement {
     })
 }
 
+#[cfg(test)]
+pub(crate) fn test_run_controls() -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(module_config_menu())
+        .child(toolbar::run_actions())
+}
+
 fn module_config_menu() -> impl IntoElement {
     let menu = ToolbarPopup::new();
     let configs = computed(profiles::summaries);
@@ -1414,24 +1467,33 @@ fn module_config_menu() -> impl IntoElement {
                                             .flex_row()
                                             .items_center()
                                             .gap_0p5()
-                                            .child(inline_mini_button(
-                                                Lucide::Play,
-                                                || crate::icons::Tone::Success.color(),
-                                                tr("toolbar.run"),
-                                                store::build_busy,
-                                                move || {
-                                                    menu.dispatch(|| store::run_config(idx));
-                                                },
-                                            ))
-                                            .child(inline_mini_button(
-                                                Lucide::Bug,
-                                                || crate::icons::Tone::Success.color(),
-                                                tr("toolbar.debug"),
-                                                || store::build_busy() || store::debug_active(),
-                                                move || {
-                                                    menu.dispatch(|| store::debug_config(idx));
-                                                },
-                                            ))
+                                            .child(
+                                                inline_mini_button(
+                                                    Lucide::Play,
+                                                    || crate::icons::Tone::Success.color(),
+                                                    move || deploy_action_label("toolbar.run"),
+                                                    store::run_output::conflicting_busy,
+                                                    move || {
+                                                        menu.dispatch(|| store::run_config(idx));
+                                                    },
+                                                )
+                                                .test_id(&format!("toolbar.run-config.{idx}")),
+                                            )
+                                            .child(
+                                                inline_mini_button(
+                                                    Lucide::Bug,
+                                                    || crate::icons::Tone::Success.color(),
+                                                    move || deploy_action_label("toolbar.debug"),
+                                                    || {
+                                                        store::run_output::conflicting_busy()
+                                                            || store::debug_active()
+                                                    },
+                                                    move || {
+                                                        menu.dispatch(|| store::debug_config(idx));
+                                                    },
+                                                )
+                                                .test_id(&format!("toolbar.debug-config.{idx}")),
+                                            )
                                             .child(
                                                 inline_mini_button(
                                                     Lucide::SlidersHorizontal,
@@ -1461,7 +1523,7 @@ fn module_config_menu() -> impl IntoElement {
                     .child(popup_command_action(
                         Lucide::Play,
                         "debugger.launch",
-                        || store::build_busy() || store::debug_active(),
+                        || store::run_output::conflicting_busy() || store::debug_active(),
                         menu,
                         crate::windows::launch::open,
                     ))

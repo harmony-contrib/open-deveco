@@ -3390,6 +3390,8 @@ run_output:
   launch: "Launch a run configuration"
   context: "Select “Run” in the editor context menu"
   stop: "Stop App"
+  stopping: "Stopping app…"
+  stop_timeout: "Stop timed out; controls restored"
   clear: "Clear Console"
 
 learn:

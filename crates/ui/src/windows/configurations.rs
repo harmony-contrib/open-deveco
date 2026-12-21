@@ -524,7 +524,7 @@ fn footer() -> impl IntoElement {
                                 store::trigger_run()
                             }
                         })
-                        .disabled(store::build_busy),
+                        .disabled(store::run_output::conflicting_busy),
                     )
                     .child(
                         popup_menu()
@@ -561,7 +561,9 @@ fn footer() -> impl IntoElement {
                                         }
                                     },
                                 )
-                                .disabled(|| store::build_busy() || store::debug_active()),
+                                .disabled(|| {
+                                    store::run_output::conflicting_busy() || store::debug_active()
+                                }),
                             ),
                     )
             },

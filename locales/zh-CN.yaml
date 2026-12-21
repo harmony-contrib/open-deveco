@@ -3390,6 +3390,8 @@ run_output:
   launch: "启动运行配置"
   context: "在编辑器右键菜单中选择“运行”"
   stop: "停止应用"
+  stopping: "正在停止应用…"
+  stop_timeout: "停止超时，已恢复操作"
   clear: "清空控制台"
 
 learn:
