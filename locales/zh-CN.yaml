@@ -171,6 +171,7 @@ toolbar:
   build_module: "构建模块"
   run: "运行"
   debug: "调试"
+  profile: "性能分析"
   lint: "检查"
 
 stripe:

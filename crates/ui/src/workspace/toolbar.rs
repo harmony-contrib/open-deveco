@@ -249,6 +249,14 @@ fn compact_items() -> impl IntoElement {
             )
             .disabled(store::cancelling)
         }))
+        .child(when(run_stop_visible, || {
+            command_menu_action(
+                Some(Lucide::Square),
+                "run_output.stop",
+                store::run_output::stop,
+            )
+            .disabled(store::run_output::stopping)
+        }))
         .child(context_submenu(
             Some(Lucide::AppWindow),
             tr("run_config.title"),
@@ -285,6 +293,11 @@ fn compact_items() -> impl IntoElement {
             )
             .disabled(|| !store::can_reload()),
         )
+        .child(command_menu_action(
+            Some(Lucide::Gauge),
+            "toolbar.profile",
+            store::trigger_profiler,
+        ))
         .child(context_submenu(
             Some(Lucide::Layers),
             tr("run_config.product_menu"),
@@ -328,6 +341,11 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
             px(((available.get() - 800.) * 0.50 + 144.).clamp(120., 420.))
         }))
         .child(run_actions())
+        .child(toolbar_action(
+            Lucide::Gauge,
+            "toolbar.profile",
+            store::trigger_profiler,
+        ))
         .child(
             toolbar_action(Lucide::RotateCw, "debugger.apply", store::apply_changes)
                 .disabled(|| !store::can_reload()),
@@ -338,6 +356,22 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
             "toolbar.lint",
             store::trigger_lint,
         ))
+}
+
+fn run_stop_visible() -> bool {
+    !store::build_busy()
+        && !store::debug_active()
+        && !store::arkui_x::running()
+        && (store::run_output::can_stop() || store::run_output::stopping())
+}
+
+fn run_stop_label() -> SharedString {
+    nsh_core::t!(if store::run_output::stopping() {
+        "run_output.stopping"
+    } else {
+        "run_output.stop"
+    })
+    .into()
 }
 
 pub(super) fn run_actions() -> impl IntoElement {
@@ -351,6 +385,16 @@ pub(super) fn run_actions() -> impl IntoElement {
             store::trigger_run,
             |job| job == Some(Activity::Run),
         ))
+        .child(when(run_stop_visible, || {
+            toolbar_action_with_hint(
+                Lucide::Square,
+                "toolbar.run_stop",
+                run_stop_label,
+                hint_tooltip(run_stop_label),
+                store::run_output::stop,
+            )
+            .disabled(store::run_output::stopping)
+        }))
         .child(
             when(
                 || store::debug_active() && store::activity() != Some(Activity::Debug),
@@ -618,6 +662,13 @@ mod tests {
             .child(menu_bar_row())
             .child(when(store::show_settings_modal, || text("settings opened")))
             .child(when(store::analysis::visible, || text("analysis opened")))
+            .child(when(
+                || {
+                    BottomTab::Profiler.visible()
+                        && store::active_bottom_tab() == BottomTab::Profiler
+                },
+                || text("profiler opened"),
+            ))
             .child(
                 view()
                     .flex_row()
@@ -692,6 +743,7 @@ mod tests {
                         "同步",
                         "构建",
                         "运行/调试配置",
+                        "性能分析",
                         "选择产品和目标",
                         "检查",
                     ] {
@@ -721,6 +773,7 @@ mod tests {
                     "toolbar.device",
                     "toolbar.run",
                     "toolbar.debug",
+                    "toolbar.profile",
                     "select-product",
                     "workbench.everywhere",
                 ] {
@@ -789,6 +842,15 @@ mod tests {
         app.press("选择产品和目标")?;
         app.wait_for("编辑配置…")?;
         app.wait_for("重新构建工程")?;
+        Ok(())
+    }
+
+    #[test]
+    fn profile_action_opens_profiler_from_main_toolbar() -> Result<(), String> {
+        let mut app = toolbar(Os::Linux, 1120.);
+        app.wait_for("id:toolbar.profile")?;
+        app.press("id:toolbar.profile")?;
+        app.wait_for("profiler opened")?;
         Ok(())
     }
 }

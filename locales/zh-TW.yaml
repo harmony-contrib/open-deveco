@@ -171,6 +171,7 @@ toolbar:
   build_module: "建置模組"
   run: "執行"
   debug: "偵錯"
+  profile: "效能分析"
   lint: "檢查"
 
 stripe:

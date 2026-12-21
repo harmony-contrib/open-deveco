@@ -171,6 +171,7 @@ toolbar:
   build_module: "Build Module"
   run: "Run"
   debug: "Debug"
+  profile: "Profile"
   lint: "Lint"
 
 stripe:
