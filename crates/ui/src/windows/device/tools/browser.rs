@@ -951,7 +951,7 @@ mod tests {
         assert_eq!(tree.selected_entries().len(), 3);
         assert_eq!(tree.selection["/b"].size, 20);
         tree.refresh("/".into(), vec![first.clone()]);
-        assert_eq!(tree.selected_entries(), [first.clone()]);
+        assert_eq!(tree.selected_entries(), std::slice::from_ref(&first));
         assert_eq!(tree.selected, Some(first));
         assert!(!tree.expanded.contains_key(&folder.path));
     }
