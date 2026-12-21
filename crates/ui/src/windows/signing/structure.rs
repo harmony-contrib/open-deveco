@@ -459,6 +459,13 @@ fn product_picker() -> View {
             .map(|p| p.name.clone())
             .collect::<Vec<_>>()
     });
+    if names.is_empty() {
+        return form_row(
+            "structure.product",
+            160.,
+            empty_choice("structure.product", "structure.empty-product"),
+        );
+    }
     form_row(
         "structure.product",
         160.,
@@ -1352,11 +1359,23 @@ mod tests {
         })
         .unwrap();
         ui.wait_for("Add product")?;
+        assert!(
+            ui.screen()
+                .accessibility(Some("id:structure.empty-product"))?
+                .unwrap()
+                .disabled
+        );
         assert!(!ui.screen().matches("id:structure.signing-binding")?);
         ui.press("Signing Configs")?;
         ui.wait_for("SHA384withECDSA")?;
         ui.press("Add Signing Config")?;
         ui.wait_for("id:signing.add-error")?;
+        assert!(
+            ui.screen()
+                .accessibility(Some("id:signing.empty-bundle"))?
+                .unwrap()
+                .disabled
+        );
         assert!(
             ui.screen()
                 .accessibility(Some("id:confirm-signing-config"))?

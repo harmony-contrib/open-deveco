@@ -241,12 +241,18 @@ pub(super) fn modal() -> impl IntoElement {
         .child(config_row(
             "signing.bundle",
             true,
-            values(
-                "signing.bundle",
-                bundle_options,
-                move || bundle.get(),
-                move |v| bundle.set(v),
-            ),
+            when(
+                || bundle_options().is_empty(),
+                || empty_choice("signing.bundle", "signing.empty-bundle"),
+            )
+            .otherwise(move || {
+                values(
+                    "signing.bundle",
+                    bundle_options,
+                    move || bundle.get(),
+                    move |v| bundle.set(v),
+                )
+            }),
         ))
         .child(config_row(
             "signing.products",

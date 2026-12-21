@@ -554,6 +554,20 @@ fn input(key: &'static str, ext: &'static str, secret: bool) -> View {
         },
     )
 }
+fn empty_choice(key: &'static str, id: &'static str) -> View {
+    field_frame()
+        .test_id(id)
+        .accessible(true)
+        .label(tr(key))
+        .disabled(true)
+        .w_full()
+        .opacity(0.6)
+        .child(view().flex_1())
+        .child(lucide_icon(Lucide::ChevronDown, 14., || {
+            color(theme().muted_foreground)
+        }))
+}
+
 fn values(
     key: &'static str,
     options: impl Fn() -> Vec<String> + 'static,
