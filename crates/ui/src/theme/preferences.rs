@@ -16,7 +16,7 @@ struct AppearanceState {
     preview: Option<(String, ThemeSettings, Option<String>)>,
     file: Option<(PathBuf, Arc<ThemeUpdate>)>,
     saved_file: Option<(PathBuf, Arc<ThemeUpdate>)>,
-    issue: String,
+    startup_error: Option<String>,
 }
 impl Default for AppearanceState {
     fn default() -> Self {
@@ -41,7 +41,7 @@ impl Default for AppearanceState {
             preview: None,
             saved_file: file.clone(),
             file,
-            issue,
+            startup_error: (!issue.is_empty()).then_some(issue),
         }
     }
 }
@@ -56,8 +56,16 @@ impl AppearanceState {
 pub(crate) fn saved() -> ThemeSettings {
     global::<AppearanceState>().with(|s| s.saved.clone())
 }
+// Theme tokens are shared, but an import or export belongs to the window
+// which opened the picker. Closing Settings also expires pending results.
+#[derive(Clone, Default)]
+struct Feedback {
+    request: u64,
+    message: String,
+}
+
 pub(super) fn issue() -> String {
-    global::<AppearanceState>().with(|s| s.issue.clone())
+    projects::local::<Feedback>().with(|s| s.message.clone())
 }
 #[cfg(feature = "terminal")]
 pub(super) fn terminal_contrast() -> bool {
@@ -69,10 +77,27 @@ pub(super) fn terminal_contrast() -> bool {
     })
 }
 fn report(message: impl ToString) {
-    let state = global::<AppearanceState>();
+    let state = projects::local::<Feedback>();
     let message = message.to_string();
-    if state.with_untracked(|s| s.issue != message) {
-        state.update(|s| s.issue = message)
+    if state.with_untracked(|s| s.message != message) {
+        state.update(|s| s.message = message)
+    }
+}
+
+fn clear_feedback() {
+    projects::local::<Feedback>().update(|s| {
+        s.request += 1;
+        s.message.clear();
+    });
+}
+
+fn operation(settings: bool) -> impl Fn() -> bool {
+    clear_feedback();
+    let state = projects::local::<Feedback>();
+    let request = state.with_untracked(|s| s.request);
+    move || {
+        state.with_untracked(|s| s.request == request)
+            && (!settings || store::show_settings_modal())
     }
 }
 pub(super) fn name() -> String {
@@ -134,25 +159,26 @@ pub(crate) fn apply_plugin_theme(catalog: &Catalog) {
 
 pub(crate) fn preview(prefs: ThemeSettings, plugin: Option<String>) {
     let owner = projects::child_id("appearance");
+    clear_feedback();
     global::<AppearanceState>().update(|s| {
         s.preview = Some((owner, prefs, plugin));
-        s.issue.clear()
     });
     apply_plugin_theme(&plugins::catalog())
 }
 pub(crate) fn restore() {
+    clear_feedback();
     let owner = projects::child_id("appearance");
     let state = global::<AppearanceState>();
     if state.with_untracked(|s| s.preview.as_ref().is_some_and(|(id, ..)| id == &owner)) {
         state.update(|s| {
             s.preview = None;
             s.file = s.saved_file.clone();
-            s.issue.clear()
         });
         apply_plugin_theme(&plugins::catalog())
     }
 }
 fn commit(prefs: ThemeSettings) {
+    clear_feedback();
     global::<AppearanceState>().update(|s| {
         s.preview = None;
         s.saved = prefs;
@@ -161,7 +187,6 @@ fn commit(prefs: ThemeSettings) {
             .take()
             .filter(|(path, _)| s.saved.custom.as_ref() == Some(path));
         s.saved_file = s.file.clone();
-        s.issue.clear();
     });
     apply_plugin_theme(&plugins::catalog())
 }
@@ -206,8 +231,8 @@ fn reload(loading: &Rc<Cell<bool>>) {
                     if s.saved.custom.as_ref() == Some(&path) {
                         s.saved_file = s.file.clone()
                     }
-                    s.issue.clear()
                 });
+                report("");
                 apply_plugin_theme(&plugins::catalog())
             }
             Ok(Ok(None)) => {}
@@ -217,6 +242,14 @@ fn reload(loading: &Rc<Cell<bool>>) {
     });
 }
 pub(crate) fn initialize() {
+    let state = global::<AppearanceState>();
+    if state.with_untracked(|s| s.startup_error.is_some()) {
+        state.update(|s| {
+            if let Some(error) = s.startup_error.take() {
+                report(error);
+            }
+        });
+    }
     // Project windows share the same filesystem poll and ambient tokens.
     let loading = Rc::new(Cell::new(false));
     let _poll = set_interval(Duration::from_secs(1), move || {
@@ -290,14 +323,25 @@ fn sync_plugins(id: Option<&str>) {
         plugins::refresh_catalog();
     });
 }
+fn apply_import(settings: bool, path: PathBuf, data: ThemeUpdate) {
+    global::<AppearanceState>().update(|s| s.file = Some((path.clone(), Arc::new(data))));
+    let prefs = super::select_external(super::controls::current(settings), Some(path));
+    choose(settings, prefs, None)
+}
+
 pub(super) fn import(settings: bool) {
     let project = app_services().project;
+    let current = operation(settings);
     plugins::app_owner().run(|| {
         spawn(async move {
             let dialog = OpenDialog::files()
                 .title(nsh_core::t!("appearance.import"))
                 .filter(FileFilter::new("JSON", ["json"]));
-            let path = match pick_paths(dialog).await {
+            let response = pick_paths(dialog).await;
+            if !current() {
+                return;
+            }
+            let path = match response {
                 Ok(Some(files)) => files.into_iter().next(),
                 Ok(None) => None,
                 Err(e) => {
@@ -308,20 +352,11 @@ pub(super) fn import(settings: bool) {
             let Some(path) = path else { return };
             let source = path.clone();
             let result = blocking(move || project.read_theme(&source, None)).await;
-            if settings && !store::show_settings_modal() {
+            if !current() {
                 return;
             }
             match result {
-                Ok(Ok(Some(data))) => {
-                    global::<AppearanceState>()
-                        .update(|s| s.file = Some((path.clone(), Arc::new(data))));
-                    let prefs = ThemeSettings {
-                        custom: Some(path),
-                        mode: super::controls::current(settings).mode,
-                        ..Default::default()
-                    };
-                    choose(settings, prefs, None)
-                }
+                Ok(Ok(Some(data))) => apply_import(settings, path, data),
                 Ok(Ok(None)) => {}
                 Ok(Err(e)) => report(e),
                 Err(e) => report(e),
@@ -329,7 +364,8 @@ pub(super) fn import(settings: bool) {
         })
     });
 }
-pub(super) fn export() {
+pub(super) fn export(settings: bool) {
+    let current = operation(settings);
     let project = app_services().project;
     let document = palette::export("Open-DevEco".into());
     plugins::app_owner().run(|| {
@@ -337,9 +373,17 @@ pub(super) fn export() {
             let dialog = SaveDialog::new()
                 .title(nsh_core::t!("appearance.export"))
                 .file_name("Open-DevEco.json");
-            match pick_save_path(dialog).await {
+            let response = pick_save_path(dialog).await;
+            if !current() {
+                return;
+            }
+            match response {
                 Ok(Some(path)) => {
-                    match blocking(move || project.export_theme(&path, &document)).await {
+                    let result = blocking(move || project.export_theme(&path, &document)).await;
+                    if !current() {
+                        return;
+                    }
+                    match result {
                         Ok(Ok(())) => report(""),
                         Ok(Err(e)) => report(e),
                         Err(e) => report(e),
@@ -350,4 +394,112 @@ pub(super) fn export() {
             }
         })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controls::secondary_button;
+    use nsh_testing::Headless;
+
+    #[component]
+    fn Import() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        plugins::initialize();
+        store::open_preferences();
+        store::choose_appearance(
+            ThemeSettings {
+                mode: ThemeMode::HighContrast,
+                editor: ColorScheme::Light,
+                terminal: ColorScheme::Dark,
+                contrast_at_night: true,
+                ..Default::default()
+            },
+            None,
+        );
+        view()
+            .w_full()
+            .flex_col()
+            .child(super::super::selector(true))
+            .child(text(|| {
+                let prefs = store::draft_appearance();
+                format!(
+                    "Palette {} {:?} {:?} {:?} {}",
+                    color(palette::role("background")).to_hex(),
+                    prefs.mode,
+                    prefs.editor,
+                    prefs.terminal,
+                    prefs.contrast_at_night
+                )
+            }))
+            .child(secondary_button("Preview document", || {
+                let mut document = open_deveco_core::ThemeDocument {
+                    name: "Marina".into(),
+                    ..Default::default()
+                };
+                document
+                    .colors
+                    .dark
+                    .insert("background".into(), "#133A55".into());
+                apply_import(
+                    true,
+                    "ocean.json".into(),
+                    ThemeUpdate {
+                        revision: (std::time::SystemTime::UNIX_EPOCH, 42),
+                        document,
+                    },
+                );
+            }))
+            .child(secondary_button("Cancel", store::close_settings_modal))
+    }
+
+    #[test]
+    fn imported_theme_exits_contrast_but_preserves_explicit_schemes_and_cancel()
+    -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Import>());
+        cfg.environment.color_scheme = nsh_core::platform::ColorScheme::Light;
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("Palette #000000 HighContrast Light Dark true")?;
+        app.press("Preview document")?;
+        app.wait_for("Palette #133A55 Dark Light Dark true")?;
+        app.wait_for("label:Theme: Marina")?;
+        app.press("Cancel")?;
+        app.wait_for("Palette #FFFFFF System Inherit Inherit false")
+    }
+
+    #[component]
+    fn Failure() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        plugins::initialize();
+        store::open_preferences();
+        let pending = operation(true);
+        report("Export failed");
+        view()
+            .w_full()
+            .flex_col()
+            .child(super::super::selector(true))
+            .child(dynamic(|| {
+                projects::test_scope();
+                text(|| format!("Other project empty {}", issue().is_empty()))
+            }))
+            .child(secondary_button("Dismiss", move || {
+                store::close_settings_modal();
+                store::open_preferences();
+                if pending() {
+                    report("Stale result");
+                }
+            }))
+            .child(text(|| format!("Error cleared {}", issue().is_empty())))
+    }
+
+    #[test]
+    fn file_dialog_errors_stay_local_and_cancel_expires_unfinished_requests() -> Result<(), String>
+    {
+        let cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Failure>());
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("Export failed")?;
+        app.wait_for("Other project empty true")?;
+        app.press("Dismiss")?;
+        app.wait_for("Error cleared true")
+    }
 }

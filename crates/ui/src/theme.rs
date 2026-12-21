@@ -16,6 +16,20 @@ pub(crate) use preferences::{
 };
 pub(crate) const DEVECO_THEME_JSON: &str = include_str!("theme/base.json");
 
+/// Choosing a plugin or JSON theme is an explicit switch away from an
+/// active high-contrast palette. Keep both sub-schemes and the user's
+/// preferred night palette for the next time they enable OS sync.
+pub(crate) fn select_external(
+    mut prefs: open_deveco_core::ThemeSettings,
+    custom: Option<std::path::PathBuf>,
+) -> open_deveco_core::ThemeSettings {
+    if palette::high_contrast(&prefs, nsh_core::element::dark()) {
+        prefs.mode = open_deveco_core::ThemeMode::Dark;
+    }
+    prefs.custom = custom;
+    prefs
+}
+
 pub(crate) fn success() -> AdaptiveColor {
     role("success")
 }
@@ -88,7 +102,7 @@ pub(crate) fn flame(matched: bool, shade: usize) -> Hsla {
     }
     let from = color(role("chart-low"));
     let to = color(role("chart-high"));
-    let t = shade as f32 / 12.;
+    let t = shade.min(12) as f32 / 12.;
     Hsla {
         h: from.h + (to.h - from.h) * t,
         s: from.s + (to.s - from.s) * t,

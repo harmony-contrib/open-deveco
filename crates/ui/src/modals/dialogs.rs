@@ -1793,12 +1793,12 @@ mod tests {
         app.wait_for("__open_new_project")?;
         app.press("__open_new_project")?;
         app.wait_for("创建项目")?;
-        app.wait_for("Empty Ability (ArkTS)")?;
+        app.wait_for("空白 Ability (ArkTS)")?;
         app.wait_for("仓颉互操作 (Cangjie @Interop)")?;
         app.press("元服务")?;
         app.wait_for("Atomic Service (元服务)")?;
         app.press("应用")?;
-        app.press("Rust Native (ohpm-rs)")?;
+        app.press("原生 Rust (ohpm-rs)")?;
         app.press("下一步")?;
         app.wait_for("配置项目")?;
         app.press("上一步")?;

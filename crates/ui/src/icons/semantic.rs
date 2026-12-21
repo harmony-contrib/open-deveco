@@ -55,10 +55,13 @@ pub(crate) fn file_icon_for_path(path: &str, lang: Option<LanguageId>) -> IconSp
         "module.json5" => return icon(Lucide::Blocks, Accent),
         "app.json5" => return icon(Lucide::AppWindow, Code),
         "build-profile.json5" => return icon(Lucide::FileSliders, Warning),
-        "hvigorfile.ts" => return icon(Lucide::Hammer, Success),
+        "hvigorfile.ts" | "hvigorfile.js" | "hvigorw" | "hvigorw.bat" => {
+            return icon(Lucide::Hammer, Success);
+        }
         "cmakelists.txt" => return icon(Lucide::DraftingCompass, Accent),
-        "cargo.toml" => return icon(Lucide::Package, Warning),
-        "cjpm.toml" => return icon(Lucide::Package, Success),
+        ".ohpmrc" => return icon(Lucide::FileCog, Data),
+        "cargo.toml" | "cargo.lock" => return icon(Lucide::Package, Warning),
+        "cjpm.toml" | "cjpm.lock" => return icon(Lucide::Package, Success),
         ".gitignore" | "gitignore" => return icon(Lucide::CircleSlash, Neutral),
         "readme.md" => return icon(Lucide::BookOpen, Accent),
         _ => {}
@@ -69,6 +72,11 @@ pub(crate) fn file_icon_for_path(path: &str, lang: Option<LanguageId>) -> IconSp
         .and_then(|s| s.to_str())
         .unwrap_or_default();
     match ext {
+        "idl" | "taihe" => icon(Lucide::Waypoints, Code),
+        "cmake" => icon(Lucide::DraftingCompass, Accent),
+        "p12" => icon(Lucide::KeyRound, Warning),
+        "p7b" | "cer" | "csr" => icon(Lucide::Shield, Success),
+        "xml" | "html" | "htm" => icon(Lucide::CodeXml, Data),
         "js" | "mjs" | "cjs" | "jsx" => icon(Lucide::FileCode, Warning),
         "h" | "hh" | "hpp" | "hxx" | "inl" => icon(Lucide::FileCodeCorner, Data),
         "yaml" | "yml" => icon(Lucide::ListTree, Success),
@@ -99,12 +107,14 @@ pub(crate) fn dir_icon_for_name(name: &str, collapsed: bool) -> IconSpec {
     match name {
         "AppScope" => icon(Lucide::FolderRoot, Code),
         "entry" => icon(Lucide::FolderDot, Accent),
-        "resources" | "rawfile" | "media" => icon(Lucide::FolderBookmark, Success),
+        "resources" | "rawfile" | "resfile" | "media" => icon(Lucide::FolderBookmark, Success),
         "oh_modules" | "node_modules" => icon(Lucide::FolderBox, Warning),
         "build" | "hvigor" | ".hvigor" => icon(Lucide::FolderCog, Warning),
         ".git" => icon(Lucide::FolderGit2, Neutral),
         "ets" => icon(Lucide::FolderCode, Code),
         "cpp" => icon(Lucide::FolderCode, Accent),
+        "rust" => icon(Lucide::FolderCode, Warning),
+        "ohosTest" => icon(Lucide::FolderDot, Success),
         "cangjie" => icon(Lucide::FolderCode, Success),
         _ if collapsed => icon(Lucide::Folder, Neutral),
         _ => icon(Lucide::FolderOpen, Neutral),
@@ -160,9 +170,12 @@ pub(crate) fn outline_icon(kind: &str) -> IconSpec {
     symbol_icon(match last.to_ascii_lowercase().as_str() {
         "class" => Class,
         "struct" => Struct,
-        "interface" => Interface,
+        "interface" | "trait" => Interface,
         "function" | "fn" => Function,
-        "method" | "@builder" => Method,
+        "method" | "@builder" | "constructor" => Method,
+        "constant" => return icon(Lucide::Hash, Tone::Code),
+        "enummember" => return icon(Lucide::ListOrdered, Tone::Data),
+        "type" => return icon(Lucide::Box, Tone::Code),
         "property" | "field" | "key" => Property,
         "variable" | "const" | "let" => Variable,
         "enum" => return icon(Lucide::ListOrdered, Tone::Warning),
@@ -313,6 +326,34 @@ mod tests {
             assert!(!seen.contains(&spec), "ambiguous folder icon for {name}");
             assert_ne!(spec.glyph, Lucide::Folder);
             seen.push(spec);
+        }
+    }
+
+    #[test]
+    fn harmony_toolchain_and_signing_files_use_semantic_roles() {
+        for (path, expected) in [
+            ("src/echo.idl", Lucide::Waypoints),
+            ("api\\Hello.Taihe", Lucide::Waypoints),
+            ("Build.cmake", Lucide::DraftingCompass),
+            ("hvigorfile.js", Lucide::Hammer),
+            ("hvigorw", Lucide::Hammer),
+            ("cert.P12", Lucide::KeyRound),
+            ("profile.p7b", Lucide::Shield),
+            ("public.cer", Lucide::Shield),
+            ("request.csr", Lucide::Shield),
+            (".ohpmrc", Lucide::FileCog),
+            ("manifest.xml", Lucide::CodeXml),
+            ("index.html", Lucide::CodeXml),
+            ("Cargo.lock", Lucide::Package),
+            ("cjpm.lock", Lucide::Package),
+        ] {
+            assert_eq!(file_icon_for_path(path, None).glyph, expected, "{path}");
+        }
+        for dir in ["ohosTest", "rust", "resfile"] {
+            assert_eq!(dir_icon_for_name(dir, true), dir_icon_for_name(dir, false));
+        }
+        for kind in ["constant", "constructor", "enumMember", "trait", "type"] {
+            assert_ne!(outline_icon(kind), symbol_icon(CompletionKind::Text));
         }
     }
 

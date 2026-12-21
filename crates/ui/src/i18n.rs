@@ -100,10 +100,10 @@ impl LanguageOption {
     }
 
     pub fn from_tag(raw: &str) -> Option<Self> {
-        let norm = raw.trim().to_ascii_lowercase();
+        let norm = raw.trim().replace('_', "-").to_ascii_lowercase();
         match norm.as_str() {
-            "zh" | "zh-cn" | "zh_cn" | "zh-hans" => Some(Self::ZhCn),
-            "zh-tw" | "zh_tw" | "zh-hk" | "zh-hant" | "zh_hant" => Some(Self::ZhTw),
+            "zh" | "zh-cn" | "zh-hans" | "zh-hans-cn" | "zh-sg" => Some(Self::ZhCn),
+            "zh-tw" | "zh-hk" | "zh-hant" | "zh-hant-tw" | "zh-hant-hk" => Some(Self::ZhTw),
             "en" | "en-us" | "en-gb" => Some(Self::En),
             "ru" | "ru-ru" => Some(Self::Ru),
             _ => None,

@@ -174,9 +174,23 @@ fn reference() -> impl IntoElement {
 fn keys() -> impl IntoElement {
     let filter = signal(String::new());
     let bindings = computed(|| {
+        // bindings() visits all shortcuts of each action before moving to the next.
         crate::workbench::bindings()
-            .into_iter()
-            .map(|(action, raw, _)| (action.group, action.id, key_label(&raw), raw))
+            .chunk_by(|left, right| left.0.id == right.0.id)
+            .map(|keys| {
+                let action = keys[0].0;
+                let displayed = keys
+                    .iter()
+                    .map(|(_, raw, _)| key_label(raw))
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                let raw = keys
+                    .iter()
+                    .map(|(_, raw, _)| raw.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                (action.group, action.id, displayed, raw)
+            })
             .collect::<Vec<_>>()
     });
     view()
@@ -313,8 +327,9 @@ mod tests {
         app.wait_for("id:learn.step-1")?;
         app.press("id:learn.keys")?;
         app.wait_for("id:learn.filter")?;
-        app.type_text("id:learn.filter", "Command Palette")?;
+        app.type_text("id:learn.filter", "command palette")?;
         app.wait_for("Command Palette")?;
+        assert_eq!(app.screen().count("text:Command Palette")?, 1);
         app.press("id:learn.configure")?;
         app.wait_for("Keymap open")?;
         app.press("id:learn.api")?;

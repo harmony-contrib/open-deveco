@@ -52,6 +52,7 @@ fn controls_links_previews_and_git_lanes_survive_all_background_states() {
             }
         }
         for bg in ["secondary", "accent", "sidebar-primary"] {
+            check("input", bg, outline);
             check("secondary-foreground", bg, text);
             check("button-border", bg, outline);
         }
@@ -64,6 +65,7 @@ fn controls_links_previews_and_git_lanes_survive_all_background_states() {
             "accent",
             "popover",
         ] {
+            check("input", bg, outline);
             for fg in ["link-foreground", "ring", "destructive", "muted-foreground"] {
                 check(fg, bg, text);
             }

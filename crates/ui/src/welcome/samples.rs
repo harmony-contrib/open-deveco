@@ -77,10 +77,7 @@ fn load(refresh: bool) {
             state().update(|s| {
                 s.loading = false;
                 match result {
-                    Ok(rows) => {
-                        s.items = Arc::new(rows);
-                        select_first(s)
-                    }
+                    Ok(rows) => replace_items(s, rows),
                     Err(e) => s.error = e,
                 }
             })
@@ -109,6 +106,22 @@ fn select_first(s: &mut Browser) {
     s.readme = Arc::default();
     s.reading = false;
 }
+fn replace_items(s: &mut Browser, items: Vec<Sample>) {
+    s.items = Arc::new(items);
+    // A refresh may reorder rows or change their tags. Preserve the project
+    // identity and expose its new page as long as it still matches the filter.
+    if let Some(current) = &s.selected
+        && let Some((index, row)) = matches(s)
+            .into_iter()
+            .enumerate()
+            .find(|(_, row)| row.repository == current.repository && row.path == current.path)
+    {
+        s.extra = s.extra.max(index / PAGE * PAGE);
+        s.selected = Some(row);
+    } else {
+        select_first(s);
+    }
+}
 fn read() {
     let Some(sample) = state().with_untracked(|s| s.selected.clone()) else {
         return;
@@ -123,7 +136,11 @@ fn read() {
         move |_| project.sample_readme(&sample).map_err(|e| e.to_string()),
         move |result| {
             state().update(|s| {
-                if s.selected.as_ref() != Some(&target) {
+                if !s.reading
+                    || !s.selected.as_ref().is_some_and(|row| {
+                        row.repository == target.repository && row.path == target.path
+                    })
+                {
                     return;
                 }
                 s.reading = false;
@@ -153,7 +170,7 @@ fn browse() {
     });
 }
 fn finish() {
-    if busy() {
+    if state().with_untracked(|s| !s.location || s.token.is_some()) {
         return;
     }
     let (Some(sample), dir) =
@@ -198,18 +215,30 @@ fn finish() {
     );
 }
 fn next() {
-    if state().with_untracked(|s| s.selected.is_none()) {
+    if state().with_untracked(|s| s.selected.is_none() || s.loading || s.location) {
         return;
     }
     state().update(|s| {
         s.open = true;
         s.location = true;
+        s.reading = false;
         s.error.clear();
     });
 }
-fn picker() -> impl IntoElement {
+fn picker(in_dialog: bool) -> impl IntoElement {
     let rows = computed(|| state().with(matches));
     let selected = computed(|| state().with(|s| s.selected.clone()));
+    let search = text_field()
+        .test_id("samples.search")
+        .w_full()
+        .placeholder(tr_string("samples.search"))
+        .value(|| state().with(|s| s.query.clone()))
+        .on_change(|query: &str| {
+            state().update(|s| {
+                s.query = query.into();
+                select_first(s)
+            })
+        });
     view()
         .w_full()
         .flex_1()
@@ -233,19 +262,11 @@ fn picker() -> impl IntoElement {
                         .disabled(|| state().with(|s| s.loading)),
                 ),
         )
-        .child(
-            text_field()
-                .w_full()
-                .placeholder(tr_string("samples.search"))
-                .on_submit(|_: &str| next())
-                .value(|| state().with(|s| s.query.clone()))
-                .on_change(|query: &str| {
-                    state().update(|s| {
-                        s.query = query.into();
-                        select_first(s)
-                    })
-                }),
-        )
+        .child(if in_dialog {
+            search.auto_focus(true).on_submit(|_: &str| next())
+        } else {
+            search
+        })
         .child(view().w_full().flex_row().flex_wrap().gap_1().children(
             CATEGORIES.into_iter().enumerate().map(|(i, key)| {
                 let label = match key {
@@ -290,7 +311,10 @@ fn picker() -> impl IntoElement {
                                 .flex_col()
                                 .p_1()
                                 .child(when(
-                                    move || rows.get().is_empty(),
+                                    move || {
+                                        rows.get().is_empty()
+                                            && state().with(|s| !s.loading && s.error.is_empty())
+                                    },
                                     || text(tr("samples.empty")).p_3(),
                                 ))
                                 .child(each(
@@ -311,6 +335,7 @@ fn picker() -> impl IntoElement {
                                             .py_2()
                                             .gap_1()
                                             .rounded(px(4.))
+                                            .cursor_pointer()
                                             .selected(chosen)
                                             .bg(move || {
                                                 if chosen() {
@@ -402,10 +427,11 @@ fn picker() -> impl IntoElement {
                                             secondary_button(tr("samples.readme"), read)
                                                 .disabled(|| state().with(|s| s.reading)),
                                         )
-                                        .child(when(
-                                            || !visible(),
-                                            || primary_button(tr("samples.clone"), next),
-                                        )),
+                                        .child((!in_dialog).then(|| {
+                                            primary_button(tr("samples.clone"), next)
+                                                .test_id("samples.clone")
+                                                .disabled(|| state().with(|s| s.loading))
+                                        })),
                                 )
                                 .child(
                                     nsh_base::text_view()
@@ -449,13 +475,21 @@ fn status() -> impl IntoElement {
             }
         })
     })
+    .test_id("samples.status")
     .number_of_lines(3u32)
     .text_size(px(12.))
+    .text_color(|| {
+        if state().with(|s| !s.loading && s.token.is_none() && !s.error.is_empty()) {
+            theme().destructive
+        } else {
+            theme().muted_foreground
+        }
+    })
 }
 
 pub(super) fn learn() -> impl IntoElement {
     load(false);
-    picker()
+    when(|| !visible(), || picker(false))
 }
 pub(crate) fn window() -> impl IntoElement {
     crate::windows::tool_window(
@@ -489,7 +523,7 @@ pub(crate) fn window() -> impl IntoElement {
                         .flex_col()
                         .p_5()
                         .gap_3()
-                        .child(when(|| !state().with(|s| s.location), picker))
+                        .child(when(|| !state().with(|s| s.location), || picker(true)))
                         .child(when(location, || {
                             view()
                                 .flex_1()
@@ -514,6 +548,8 @@ pub(crate) fn window() -> impl IntoElement {
                                         .gap_2()
                                         .child(
                                             text_field()
+                                                .test_id("samples.destination")
+                                                .disabled(busy)
                                                 .flex_1()
                                                 .placeholder(tr_string("samples.choose"))
                                                 .auto_focus(true)
@@ -582,6 +618,117 @@ pub(crate) fn window() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn sample(id: usize) -> Sample {
+        Sample {
+            name: format!("Demo {id}"),
+            repository: "examples".into(),
+            category: "ui".into(),
+            path: format!("examples/{id}"),
+            tags: vec!["demo".into()],
+        }
+    }
+
+    #[test]
+    fn refresh_preserves_matching_sample_across_pages_and_falls_back_if_removed() {
+        let mut browser = Browser {
+            selected: Some(sample(PAGE)),
+            readme: Arc::new("Read me".to_owned()),
+            ..Browser::default()
+        };
+        let mut rows = (0..=PAGE).map(sample).collect::<Vec<_>>();
+        rows[PAGE].name = "Renamed".into();
+        replace_items(&mut browser, rows);
+        assert_eq!(browser.selected.as_ref().unwrap().name, "Renamed");
+        assert_eq!(browser.extra, PAGE);
+        assert_eq!(browser.readme.as_str(), "Read me");
+        replace_items(&mut browser, vec![sample(1)]);
+        assert_eq!(browser.selected, Some(sample(1)));
+        assert_eq!(browser.extra, 0);
+        assert!(browser.readme.is_empty());
+    }
+
+    #[component]
+    fn SamplesFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        state().update(|s| s.loading = true);
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button("Populate", || {
+                state().update(|s| {
+                    s.loading = false;
+                    replace_items(s, vec![sample(1), sample(2)]);
+                });
+            }))
+            .child(learn())
+            .child(window())
+    }
+
+    #[test]
+    fn embedded_search_does_not_launch_the_wizard_and_back_uses_a_single_picker()
+    -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1050.), px(760.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SamplesFixture>())
+        })
+        .expect("Samples");
+        app.wait_for("Loading…")?;
+        assert!(!app.shows("No samples found"));
+        app.press("Populate")?;
+        app.wait_for("id:samples.clone")?;
+        app.type_text("id:samples.search", "demo 2\n")?;
+        assert!(!app.shows("id:samples.destination"));
+        app.press("id:samples.clone")?;
+        app.wait_for("id:samples.destination")?;
+        assert!(!app.shows("id:learn.samples.list"));
+        app.press("Previous")?;
+        app.wait_for("id:learn.samples.list")?;
+        assert_eq!(app.screen().count("id:learn.samples.list")?, 1);
+        assert_eq!(
+            app.screen().input_text("id:samples.search")?,
+            Some("demo 2")
+        );
+        app.type_text("id:samples.search", "\n")?;
+        app.wait_for("id:samples.destination")?;
+        app.press("Cancel")?;
+        app.wait_for("id:samples.clone")?;
+        assert_eq!(
+            app.screen().input_text("id:samples.search")?,
+            Some("demo 2")
+        );
+        Ok(())
+    }
+
+    #[component]
+    fn CloningFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        state().update(|s| {
+            replace_items(s, vec![sample(1)]);
+            s.location = true;
+            s.open = true;
+            s.parent = "/test".into();
+            s.token = Some(Arc::new(AtomicBool::new(false)));
+        });
+        view().size_full().child(window())
+    }
+
+    #[test]
+    fn clone_locks_the_destination_and_navigation_but_can_be_cancelled() -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<CloningFixture>(),
+        ))
+        .expect("Cloning");
+        app.wait_for("Cloning sample…")?;
+        for control in ["id:samples.destination", "Previous", "Finish"] {
+            assert!(!app.screen().enabled(control)?, "{control}");
+        }
+        app.press("Cancel")?;
+        app.wait_for_gone("id:samples.destination", std::time::Duration::from_secs(1))
+    }
+
     #[test]
     fn search_matches_tags_only_in_the_selected_category_and_resets_details() {
         let mut browser = Browser {

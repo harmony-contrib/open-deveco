@@ -1595,7 +1595,7 @@ mod tests {
         app.wait_for("2/2")?;
         app.press("id:plugins.title")?;
         app.wait_for("已安装的插件")?;
-        app.wait_for("SDK 与工具链有未保存的更改")?;
+        app.wait_for("设置有未保存的更改")?;
         app.press("id:welcome.toolchain_title")?;
         app.wait_for("2/2")?;
         assert!(

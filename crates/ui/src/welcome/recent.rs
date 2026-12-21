@@ -1,7 +1,7 @@
 use super::*;
 use crate::controls::button;
 use crate::{
-    controls::{icon_menu, icon_menu_action, primary_button, secondary_button, text_field},
+    controls::{icon_menu, icon_menu_action, primary_button, secondary_button},
     projects,
 };
 use nsh_core::file_dialog::OpenDialog;
@@ -269,6 +269,14 @@ pub(super) fn list(templates: Signal<HashMap<String, ProjectTemplateKind>>) -> i
         }
         sections
     });
+    grouped_list(data, templates)
+}
+
+fn grouped_list(
+    data: Memo<Vec<Group>>,
+    templates: Signal<HashMap<String, ProjectTemplateKind>>,
+) -> impl IntoElement {
+    let query = computed(store::search_query);
     let rows = each(
         move || data.get(),
         |g| g.section.clone(),
@@ -278,10 +286,16 @@ pub(super) fn list(templates: Signal<HashMap<String, ProjectTemplateKind>>) -> i
                 Section::Group(name) => Some(name.clone()),
                 _ => None,
             };
-            let forced = signal(None::<bool>);
+            // Each section survives filtering by key. Its temporary disclosure
+            // applies only until the query changes, including when it is cleared.
+            let hidden = signal(false);
+            effect(move || {
+                let _ = query.get();
+                hidden.set(false);
+            });
             let expanded = computed(move || {
-                if !store::search_query().trim().is_empty() {
-                    return forced.get().unwrap_or(true);
+                if !query.get().trim().is_empty() {
+                    return !hidden.get();
                 }
                 key.as_ref()
                     .is_none_or(|k| !projects::settings().collapsed.contains(k))
@@ -292,6 +306,10 @@ pub(super) fn list(templates: Signal<HashMap<String, ProjectTemplateKind>>) -> i
                     let menu = group::menu(&label);
                     let context = group::menu(&label);
                     let toggle = button()
+                        .test_id(&format!("recent.group.{label}"))
+                        .accessibility_label(label.clone())
+                        .expanded(move || Some(expanded.get()))
+                        .cursor_pointer()
                         .flex_1()
                         .min_w(px(0.))
                         .flex_row()
@@ -303,8 +321,8 @@ pub(super) fn list(templates: Signal<HashMap<String, ProjectTemplateKind>>) -> i
                         .rounded(px(4.))
                         .hover(|s| s.bg(|| theme().accent))
                         .on_press(move || {
-                            if !store::search_query().trim().is_empty() {
-                                forced.set(Some(!expanded.get()));
+                            if !query.get().trim().is_empty() {
+                                hidden.update(|v| *v = !*v);
                                 return;
                             }
                             projects::edit_settings(|s| {
@@ -577,10 +595,77 @@ mod menu_tests {
         app.wait_for("New Project Group…")?;
         app.press("New Project Group…")?;
         app.wait_for("id:recent-group-name")?;
+        app.wait_for("Create New Project Group")?;
+        app.wait_for("Project group name")?;
+        let field = app.screen().layout("id:recent-group-name")?.unwrap().bounds;
+        let title = app
+            .screen()
+            .layout("Create New Project Group")?
+            .unwrap()
+            .bounds;
+        assert!(
+            field.top() >= title.bottom(),
+            "{field:?} overlaps title {title:?}"
+        );
+        assert!(!app.screen().enabled("id:recent-group-confirm")?);
+        app.type_text("id:recent-group-name", "Studio")?;
+        assert!(app.screen().enabled("id:recent-group-confirm")?);
         app.press_key("escape")?;
         app.wait_for_gone("id:recent-group-name", std::time::Duration::from_secs(1))?;
         assert!(!app.shows("Opened"));
         Ok(())
+    }
+
+    #[component]
+    fn FilteredGroups() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        store::set_search_query("a".into());
+        let data = computed(|| {
+            vec![Group {
+                section: Section::Group("Studio".into()),
+                rows: vec![store::RecentProject {
+                    name: "Atlas".into(),
+                    path: "/data/atlas".into(),
+                }],
+            }]
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button("Change", || {
+                store::set_search_query("at".into())
+            }))
+            .child(secondary_button("Clear", || {
+                store::set_search_query(String::new())
+            }))
+            .child(grouped_list(data, signal(HashMap::new())))
+    }
+
+    #[test]
+    fn folding_a_filtered_group_only_applies_to_the_current_query() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
+            FilteredGroups,
+        >()))
+        .unwrap();
+        let toggle = "id:recent.group.Studio";
+        app.wait_for("Atlas")?;
+        for next in ["Change", "Clear"] {
+            app.press(toggle)?;
+            app.wait_for_gone("Atlas", std::time::Duration::from_secs(1))?;
+            assert_eq!(
+                app.screen().accessibility_state(toggle)?.expanded,
+                Some(false)
+            );
+            app.press(next)?;
+            app.wait_for("Atlas")?;
+            assert_eq!(
+                app.screen().accessibility_state(toggle)?.expanded,
+                Some(true)
+            );
+        }
+        app.press("Change")?;
+        app.wait_for("Atlas")
     }
 
     #[component]

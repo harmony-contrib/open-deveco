@@ -102,7 +102,7 @@ fn embedded_surface_opens_a_sandbox_project_and_uses_local_services() -> Result<
     let mut ui = nsh_testing::Headless::start(config).unwrap();
     ui.wait_for("新建项目")?;
     ui.press("新建项目")?;
-    ui.wait_for("Empty Ability (ArkTS)")?;
+    ui.wait_for("空白 Ability (ArkTS)")?;
     ui.press("取消")?;
     ui.wait_for("打开项目")?;
     ui.press("打开项目")?;

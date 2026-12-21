@@ -99,6 +99,13 @@ fn all_four_locale_yaml_files_parse_with_matching_keys() {
     let zh_cn = parse_yaml_translations(ZH_CN_YAML).expect("zh-CN.yaml must parse");
     assert!(!zh_cn.is_empty());
     let expected_keys: BTreeSet<&String> = zh_cn.keys().collect();
+    let placeholder = Regex::new(r"%\{[a-zA-Z0-9_]+\}").unwrap();
+    let variables = |text: &str| {
+        placeholder
+            .find_iter(text)
+            .map(|m| m.as_str().to_owned())
+            .collect::<BTreeSet<_>>()
+    };
 
     for lang in [LanguageOption::ZhTw, LanguageOption::En, LanguageOption::Ru] {
         let map = parse_yaml_translations(lang.embedded_yaml())
@@ -110,5 +117,28 @@ fn all_four_locale_yaml_files_parse_with_matching_keys() {
             "key mismatch between zh-CN.yaml and {}",
             lang.file_name()
         );
+        for (key, value) in &map {
+            assert_eq!(
+                variables(&zh_cn[key]),
+                variables(value),
+                "placeholder mismatch at {key} in {}",
+                lang.file_name()
+            );
+        }
     }
+}
+
+#[test]
+fn language_preferences_recognize_platform_and_script_tags() {
+    for (tag, locale) in [
+        (" en_US ", LanguageOption::En),
+        ("RU_ru", LanguageOption::Ru),
+        ("zh_Hans", LanguageOption::ZhCn),
+        ("zh-Hans_CN", LanguageOption::ZhCn),
+        ("zh_HANT_TW", LanguageOption::ZhTw),
+        ("zh_HK", LanguageOption::ZhTw),
+    ] {
+        assert_eq!(LanguageOption::from_tag(tag), Some(locale));
+    }
+    assert_eq!(LanguageOption::from_tag("zh_unknown"), None);
 }

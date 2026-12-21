@@ -317,13 +317,13 @@ pub(crate) fn choose_appearance(value: open_deveco_core::ThemeSettings, id: Opti
     }
 }
 pub(crate) fn choose_theme(value: Option<String>) {
-    choose_appearance(
-        open_deveco_core::ThemeSettings {
-            custom: None,
-            ..draft_appearance()
-        },
-        value,
-    );
+    let mut prefs = draft_appearance();
+    if value.is_some() {
+        prefs = crate::theme::select_external(prefs, None);
+    } else {
+        prefs.custom = None;
+    }
+    choose_appearance(prefs, value);
 }
 pub(crate) fn draft_language() -> LanguageOption {
     pending().with(|p| p.language).unwrap_or_else(ui_language)

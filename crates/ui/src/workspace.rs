@@ -1855,7 +1855,7 @@ mod tests {
         app.wait_for("预览器")?;
         app.press("预览器")?;
         app.wait_for("刷新预览")?;
-        app.press("Profiler")?;
+        app.press("性能分析器")?;
         app.wait_for("id:profiler.create")?;
         app.wait_for("刷新预览")?;
         let dock = "id:profiler-dock";
@@ -2234,7 +2234,7 @@ mod tests {
         let timeout = Duration::from_secs(1);
 
         app.wait_for("id:stripe.more")?;
-        app.wait_for("Profiler")?;
+        app.wait_for("性能分析器")?;
         app.wait_for("终端")?;
         app.wait_for_gone("云开发", timeout)?;
         app.wait_for_gone("测试", timeout)?;
