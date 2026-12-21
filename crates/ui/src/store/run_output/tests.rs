@@ -317,27 +317,32 @@ fn stop_disables_toolbar_and_config_actions_and_recovers_on_all_paths() -> Resul
     let mut ui = Headless::start(cfg).unwrap();
     ui.wait_for("Start stop-fixture")?;
     ui.wait_for("id:toolbar.run")?;
+    assert!(ui.screen().layout("id:toolbar.run_stop")?.is_none());
 
-    // Launch app so stop is available.
+    // Launch app so stop is available in both the toolbar and Run panel.
     ui.press("Start stop-fixture")?;
     ui.wait_for("[phone] Launched org.example/EntryAbility")?;
     ui.wait_for("id:run-stop")?;
+    ui.wait_for("id:toolbar.run_stop")?;
     ui.wait_for("Stop idle")?;
     assert!(ui.screen().enabled("id:toolbar.run")?);
     assert!(ui.screen().enabled("id:toolbar.debug")?);
+    assert!(ui.screen().enabled("id:toolbar.run_stop")?);
 
-    // Path 1: Delayed normal stop disables toolbar and config row buttons with stopping labels.
+    // Path 1: Delayed normal stop triggered from the top toolbar disables conflicting actions.
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     *service.stop_entered.lock().unwrap() = Some(entered_tx);
     *service.stop_release.lock().unwrap() = Some(release_rx);
-    ui.press("id:run-stop")?;
+    ui.press("id:toolbar.run_stop")?;
     entered_rx
         .recv_timeout(Duration::from_secs(3))
         .map_err(|e| format!("stop did not enter device call: {e}"))?;
     ui.wait_for("Stopping")?;
     assert!(!ui.screen().enabled("id:toolbar.run")?);
     assert!(!ui.screen().enabled("id:toolbar.debug")?);
+    assert!(!ui.screen().enabled("id:toolbar.run_stop")?);
+    ui.wait_for("label:Stopping app…")?;
     ui.wait_for("label:Run (Stopping app…)")?;
     ui.wait_for("label:Debug (Stopping app…)")?;
     ui.press("id:toolbar.run_config")?;
@@ -350,6 +355,7 @@ fn stop_disables_toolbar_and_config_actions_and_recovers_on_all_paths() -> Resul
         screen.texts().iter().any(|s| s.contains("aa force-stop"))
     })?;
     ui.wait_for("Stop idle")?;
+    assert!(ui.screen().layout("id:toolbar.run_stop")?.is_none());
     assert!(ui.screen().enabled("id:toolbar.run")?);
     assert!(ui.screen().enabled("id:toolbar.debug")?);
     assert_eq!(service.launches.load(Ordering::Relaxed), 1);

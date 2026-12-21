@@ -171,6 +171,7 @@ toolbar:
   build_module: "Собрать модуль"
   run: "Запуск"
   debug: "Отладка"
+  profile: "Профилирование"
   lint: "Проверить код"
 
 stripe:
