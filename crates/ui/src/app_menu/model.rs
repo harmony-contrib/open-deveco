@@ -470,6 +470,43 @@ mod tests {
         crate::plugins::initialize();
         store::seed_plugin_editor();
         let mut prefs = open_deveco_core::KeymapSettings::default();
+        let help = menus(true);
+        let find_action = || {
+            let group = help()
+                .into_iter()
+                .find(|i| i.key == Some("menu.help"))
+                .unwrap();
+            let mut children = group.children.into_iter();
+            let item = children.find(|i| i.label == "Find Action…").unwrap();
+            assert!(children.next().unwrap().separator);
+            item
+        };
+        for (preset, shortcut) in [
+            (open_deveco_core::KeymapPreset::VsCode, "mod+shift+p"),
+            (open_deveco_core::KeymapPreset::DevEco, "mod+shift+a"),
+        ] {
+            prefs.preset = preset;
+            crate::workbench::apply_keymap(prefs.clone());
+            let item = find_action();
+            assert_eq!(item.shortcut.as_deref(), Some(shortcut));
+            assert!(item.run.is_some());
+            assert_eq!(
+                crate::workbench::shortcut("workbench.commands").as_deref(),
+                Some("mod+shift+p")
+            );
+        }
+        for binding in ["ctrl+shift+9", ""] {
+            prefs
+                .overrides
+                .entry(prefs.preset)
+                .or_default()
+                .insert("workbench.commands".into(), binding.into());
+            crate::workbench::apply_keymap(prefs.clone());
+            assert_eq!(
+                find_action().shortcut.as_deref(),
+                (!binding.is_empty()).then_some(binding)
+            );
+        }
         let ids = [
             ("workbench.left", "menu.toggle_explorer"),
             ("settings.sdk_manager", "menu.sdk_manager"),
@@ -528,6 +565,8 @@ mod tests {
             }
         }
         store::open_preferences();
+        let item = find_action();
+        assert!(item.disabled && item.run.is_none());
         assert!(bar().iter().all(Item::disabled_or_empty));
         view()
             .size_full()
@@ -546,6 +585,162 @@ mod tests {
         for heading in ["File", "Edit", "View", "Run", "Window", "Help", "Main Menu"] {
             assert!(!app.screen().enabled(heading)?, "{heading}");
         }
+        Ok(())
+    }
+
+    #[component]
+    fn FindAction() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor_arkts("alpha");
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        super::super::install();
+        let source = crate::plugins::EditorTarget::Primary;
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                crate::windows::project_page()
+                    .flex_col()
+                    .child(expanded_menu())
+                    .child(
+                        crate::controls::text_field()
+                            .test_id("origin")
+                            .auto_focus(true),
+                    )
+                    .child(crate::controls::secondary_button("Source", move || {
+                        source.focus_source()
+                    }))
+                    .child(text(|| {
+                        format!("Buffer {:?}", store::active_content().as_str())
+                    }))
+                    .child(text(|| format!("Page {:?}", store::settings_page())))
+                    .child(crate::editor::editor_pane()),
+            )
+            .child(crate::plugins::plugin_window())
+            .child(when(
+                store::show_settings_modal,
+                crate::workbench::settings_page,
+            ))
+    }
+
+    fn palette_app(os: Os) -> Headless {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<FindAction>());
+        config.environment.os = os;
+        config.viewport = nsh_engine::Size::new(px(1520.), px(840.));
+        Headless::start(config).expect("workspace command palette")
+    }
+
+    #[test]
+    fn help_find_action_filters_and_runs_the_keyboard_selection() -> Result<(), String> {
+        let mut app = palette_app(Os::Windows);
+        app.wait_for("Help")?;
+        app.press("Help")?;
+        app.wait_for("Find Action…")?;
+        app.press("Find Action…")?;
+        app.wait_for("id:workbench.query")?;
+        assert!(app.screen().selected("id:workbench.actions")?);
+        app.press_keys(&["s", "e", "t"])?;
+        assert_eq!(app.screen().input_text("id:workbench.query")?, Some("set"));
+        assert!(app.screen().selected("id:workbench.result-0")?);
+        app.press_key("down")?;
+        assert!(app.screen().selected("id:workbench.result-1")?);
+        app.press_key("up")?;
+        assert!(app.screen().selected("id:workbench.result-0")?);
+        app.clear("id:workbench.query")?;
+        app.press_keys(&["k", "y", "m", "p"])?;
+        app.wait_for("Keymap")?;
+        app.press_key("enter")?;
+        app.wait_for("Page Keymap")?;
+        app.wait_for("id:keymap.filter")?;
+        app.press_key("mod+shift+a")?;
+        assert_eq!(app.screen().count("id:workbench.query")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn find_action_escape_returns_typing_to_the_previous_field_or_source() -> Result<(), String> {
+        let mut app = palette_app(Os::MacOs);
+        app.wait_for("id:origin")?;
+        app.type_text("id:origin", "a")?;
+        app.press_key("cmd+shift+a")?;
+        app.wait_for("id:workbench.query")?;
+        app.press_keys(&["s", "e", "t"])?;
+        app.press_key("cmd+,")?;
+        assert_eq!(app.screen().count("id:keymap.filter")?, 0);
+        assert_eq!(app.screen().input_text("id:workbench.query")?, Some("set"));
+        app.press_key("escape")?;
+        app.wait_for_gone("id:workbench.query", std::time::Duration::from_secs(1))?;
+        app.press_key("b")?;
+        assert_eq!(app.screen().input_text("id:origin")?, Some("ab"));
+        app.press("Source")?;
+        app.press_key("cmd+shift+p")?;
+        app.wait_for("id:workbench.query")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:workbench.query", std::time::Duration::from_secs(1))?;
+        app.press_key("x")?;
+        app.wait_for(r#"Buffer "xalpha""#)
+    }
+
+    #[test]
+    fn help_find_action_escape_restores_the_field_before_the_menu() -> Result<(), String> {
+        let mut app = palette_app(Os::Windows);
+        app.wait_for("id:origin")?;
+        app.type_text("id:origin", "a")?;
+        app.press("Help")?;
+        app.wait_for("Find Action…")?;
+        app.press("Find Action…")?;
+        app.wait_for("id:workbench.query")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:workbench.query", std::time::Duration::from_secs(1))?;
+        app.press_key("b")?;
+        assert_eq!(app.screen().input_text("id:origin")?, Some("ab"));
+        Ok(())
+    }
+
+    #[test]
+    fn find_action_escape_returns_typing_to_the_replace_field() -> Result<(), String> {
+        let mut app = palette_app(Os::MacOs);
+        app.wait_for("id:origin")?;
+        app.press("Source")?;
+        app.press_key("cmd+r")?;
+        app.wait_for("id:find.value")?;
+        app.type_text("id:find.query", "alpha")?;
+        app.type_text("id:find.value", "bet")?;
+        app.press_key("cmd+shift+a")?;
+        app.wait_for("id:workbench.query")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:workbench.query", std::time::Duration::from_secs(1))?;
+        app.press_key("a")?;
+        assert_eq!(app.screen().input_text("id:find.value")?, Some("beta"));
+        assert_eq!(app.screen().input_text("id:find.query")?, Some("alpha"));
+        app.wait_for(r#"Buffer "alpha""#)
+    }
+
+    #[test]
+    fn find_action_exposes_disabled_matches_without_running_them() -> Result<(), String> {
+        let mut app = palette_app(Os::MacOs);
+        app.wait_for("id:origin")?;
+        app.press_key("cmd+shift+a")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "cpp.switch")?;
+        app.wait_for("Nothing to show")?;
+        app.press("Include disabled actions")?;
+        app.wait_for("id:workbench.result-0")?;
+        assert!(!app.screen().enabled("id:workbench.result-0")?);
+        app.press_key("enter")?;
+        app.wait_for("id:workbench.query")?;
+        app.clear("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Command Palette")?;
+        app.wait_for("id:workbench.assign_shortcut")?;
+        app.press_key("alt+enter")?;
+        app.wait_for("id:keymap.filter")?;
+        assert_eq!(
+            app.screen().input_text("id:keymap.filter")?,
+            Some("Command Palette")
+        );
         Ok(())
     }
 

@@ -162,6 +162,7 @@ menu:
   language: "Язык / Language"
   log_level: "Уровень логов"
   help: "Справка"
+  find_action: "Найти действие…"
 
 toolbar:
   overflow: "Другие действия панели инструментов"
@@ -809,6 +810,7 @@ workbench:
   lite_companion: "Следующий файл компонента Lite"
   everywhere: "Поиск везде"
   commands: "Палитра команд"
+  include_disabled: "Включая недоступные действия"
   definition: "Перейти к объявлению или использованиям"
   left: "Показать или скрыть левую панель"
   keymap: "Раскладка клавиатуры"
@@ -824,6 +826,7 @@ workbench:
   searching: "Поиск…"
   find_text: "Введите текст для поиска"
   command_query: "Введите название команды"
+  assign_shortcut: "Назначить сочетание клавиш"
   more: "Показать ещё"
   deveco: "DevEco (IntelliJ)"
   vscode: "VS Code"

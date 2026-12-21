@@ -298,13 +298,28 @@ fn shortcut_field(editor: Editor) -> impl IntoElement {
     }))
 }
 
+#[derive(Default, Clone)]
+struct RequestedAction(Option<usize>);
+
+pub(crate) fn assign_shortcut(index: usize) {
+    crate::projects::local::<RequestedAction>().set(RequestedAction(Some(index)));
+    store::select_settings_page(SettingsPage::Keymap);
+}
+
 pub(crate) fn settings_page() -> impl IntoElement {
+    let mut requested = None;
+    crate::projects::local::<RequestedAction>().update(|action| requested = action.0.take());
+    let index = requested.unwrap_or_default();
     let editor = Editor {
-        selected: signal(0),
-        draft: signal(shortcut_for(ACTIONS[0].id, &settings()).unwrap_or_default()),
+        selected: signal(index),
+        draft: signal(shortcut_for(ACTIONS[index].id, &settings()).unwrap_or_default()),
         message: signal(String::new()),
     };
-    let query = signal(String::new());
+    let query = signal(
+        requested
+            .map(|i| nsh_core::t!(ACTIONS[i].id))
+            .unwrap_or_default(),
+    );
     let preset = move |value, label| {
         let selected = move || settings().preset == value;
         secondary_button(tr(label), move || {

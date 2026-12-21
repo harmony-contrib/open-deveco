@@ -162,6 +162,7 @@ menu:
   language: "語言 / Language"
   log_level: "日誌記錄等級"
   help: "說明"
+  find_action: "尋找動作…"
 
 toolbar:
   overflow: "更多工具列動作"
@@ -809,6 +810,7 @@ workbench:
   lite_companion: "下一個 Lite 元件關聯檔案"
   everywhere: "隨處搜尋"
   commands: "命令面板"
+  include_disabled: "包含已停用的動作"
   definition: "移至宣告或用法"
   left: "顯示或隱藏左側欄"
   keymap: "鍵盤對應"
@@ -824,6 +826,7 @@ workbench:
   searching: "正在搜尋…"
   find_text: "輸入要尋找的文字"
   command_query: "輸入命令名稱"
+  assign_shortcut: "指派快速鍵"
   more: "顯示更多結果"
   deveco: "DevEco (IntelliJ)"
   vscode: "VS Code"
