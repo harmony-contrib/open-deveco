@@ -754,6 +754,11 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                 ),
                 action_if(
                     store::testing::can_generate(),
+                    "testing.create_ui",
+                    store::testing::create_ui_current,
+                ),
+                action_if(
+                    store::testing::can_generate(),
                     "testing.create_mock",
                     || {
                         store::testing::generate_current(
@@ -858,6 +863,11 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                             crate::windows::breakpoints::toggle_enabled,
                         ),
                     ],
+                ),
+                action_if(
+                    !store::testing::running(),
+                    "testing.configure",
+                    crate::windows::test_configuration::open,
                 ),
                 action_if(
                     store::testing::can_run(),

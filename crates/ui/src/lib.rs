@@ -200,6 +200,7 @@ fn shell() -> impl IntoElement {
             .child(plugins::diagnosis_window())
             .child(windows::settings::mcp::approval_window())
             .child(windows::configurations::window())
+            .child(windows::test_configuration::window())
             .child(windows::scaffold::module_window())
             .child(windows::scaffold::source_window())
             .child(windows::scaffold::file_window())

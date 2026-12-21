@@ -195,7 +195,7 @@ pub(super) fn run_cancellable(
     Ok(stdout.into_owned())
 }
 
-fn execute(
+pub(super) fn execute(
     program: &Path,
     args: &[String],
     timeout: Duration,

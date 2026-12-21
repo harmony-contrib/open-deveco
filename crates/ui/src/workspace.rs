@@ -2240,6 +2240,7 @@ mod tests {
             .child(crate::windows::wireless::dialog())
             .child(crate::windows::troubleshoot::dialog())
             .child(crate::windows::configurations::window())
+            .child(crate::windows::test_configuration::window())
     }
 
     #[test]

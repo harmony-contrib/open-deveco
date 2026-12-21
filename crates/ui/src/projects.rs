@@ -56,6 +56,16 @@ pub(crate) fn scope() -> Option<Rc<Scope>> {
     use_context::<Rc<Scope>>()
 }
 
+/// Commands from transient controls may destroy their originating row or
+/// dialog as they execute. Keep their state and service reads on the host.
+pub(crate) fn on_project(action: impl FnOnce()) {
+    match scope().map(|s| s.owner) {
+        Some(owner) if owner.is_live() => owner.run(action),
+        Some(_) => {}
+        None => action(),
+    }
+}
+
 /// NSH runs after-render callbacks detached from their component owner.
 /// Keep document lookups in the initiating project even if another window
 /// takes focus, and ignore work for projects which have since closed.
