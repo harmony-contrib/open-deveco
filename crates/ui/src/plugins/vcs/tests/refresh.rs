@@ -480,11 +480,11 @@ fn move_works_on_the_first_regular_changes_tree_by_keyboard_and_menu() -> Result
         project: Arc::new(GitProject::default()),
         ..original
     });
-    let mut app = Headless::start(nsh_engine::EngineConfig {
-        viewport: nsh_engine::Size::new(px(920.), px(680.)),
-        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FirstMoveHarness>())
-    })
-    .expect("Regular Commit tree");
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FirstMoveHarness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    cfg.viewport = nsh_engine::Size::new(px(920.), px(680.));
+    let mut app = Headless::start(cfg).unwrap();
     app.wait_for("Metadata loaded")?;
     app.press("id:commit-title:vcs.status/Notes.txt")?;
     app.press_key("mod+shift+m")?;

@@ -228,10 +228,13 @@ fn InlineBranchHarness() -> impl IntoElement {
 
 #[test]
 fn escape_after_editing_the_prefilled_branch_closes_once() -> Result<(), String> {
-    let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
-        InlineBranchHarness,
-    >()))
-    .unwrap();
+    let mut cfg =
+        nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<InlineBranchHarness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    cfg.viewport = nsh_engine::Size::new(px(920.), px(680.));
+    let mut app = Headless::start(cfg).unwrap();
+    app.wait_for("Open branch")?;
     app.press("Open branch")?;
     app.wait_for("id:git.new-branch")?;
     app.press_key("2")?;
