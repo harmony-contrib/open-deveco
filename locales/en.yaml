@@ -3267,6 +3267,21 @@ cpp:
   hint_member_required: "Select at least one field to generate."
   hint_source_required: "Select a source file to insert."
 
+tips:
+  title: "Tip of the Day"
+  back: "Back"
+  next: "Next"
+  suppress: "Don't show tips on startup"
+  feedback: "Did you find this tip useful?"
+  like: "Like"
+  dislike: "Dislike"
+  packages: "Looking for an OHPM library? Open the package manager in a project and search by package name.\n\nSelect a result to review the available versions before adding a dependency."
+  inspector: "Use the ArkUI Inspector to inspect a running app on a device or emulator.\n\nSelect a component in the tree to check its bounds and properties. Switch between 2D and 3D to see how layers fit together."
+  find: "Find where a resource name or function is used across your project. Choose “%{command}” and enter the text to search for.\n\nChoose a result to jump to the matching line in the editor."
+  reopen: "Closed a tab by mistake? Reopen the most recently closed editor from the File menu.\n\nUse the same command again to work back through the tabs you closed."
+  palette: "If you remember a command by name, open the command palette and type part of its name.\n\nSelect a command with the arrow keys and press Enter to run it. Press Esc to return to the editor."
+  duplicate: "To reuse a line of code, place the caret on it and run Duplicate.\n\nSelect a block first to duplicate several lines together."
+
 maintenance:
   about: "About Open-DevEco"
   exit: "Exit"

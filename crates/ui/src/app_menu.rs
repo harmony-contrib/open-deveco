@@ -1083,6 +1083,8 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                         action("maintenance.issue", crate::maintenance::report),
                         action("maintenance.logs", crate::maintenance::logs),
                         Item::separator(),
+                        registered_action("tips.title"),
+                        Item::separator(),
                         action("maintenance.export", crate::maintenance::export),
                         registered_action("maintenance.snapshot"),
                         Item::separator(),

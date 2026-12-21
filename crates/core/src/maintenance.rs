@@ -18,6 +18,9 @@ pub struct MaintenanceSettings {
     pub ignored_version: Option<String>,
     pub show_memory: bool,
     pub memory_warning_mb: u32,
+    pub show_tips_on_startup: bool,
+    /// Local feedback keyed by the command demonstrated in each tip.
+    pub tip_feedback: std::collections::BTreeMap<String, bool>,
 }
 impl Default for MaintenanceSettings {
     fn default() -> Self {
@@ -27,6 +30,8 @@ impl Default for MaintenanceSettings {
             ignored_version: None,
             show_memory: false,
             memory_warning_mb: 2048,
+            show_tips_on_startup: false,
+            tip_feedback: Default::default(),
         }
     }
 }
