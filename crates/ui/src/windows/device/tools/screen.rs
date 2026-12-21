@@ -22,6 +22,11 @@ impl From<DeviceScreen> for Frame {
         }
     }
 }
+#[derive(Clone)]
+struct ScreenshotPreview {
+    png: Arc<Vec<u8>>,
+    frame: Frame,
+}
 type Slot = Arc<Mutex<Option<Frame>>>;
 #[derive(Clone, Default)]
 pub(super) struct Mirror {
@@ -30,6 +35,7 @@ pub(super) struct Mirror {
     input_error: Option<Arc<Mutex<Option<String>>>>,
     recording: bool,
     current: Option<Frame>,
+    screenshot: Option<ScreenshotPreview>,
     version: u64,
 }
 pub(super) fn uri(bytes: &[u8]) -> String {
@@ -140,20 +146,143 @@ fn start(path: Option<PathBuf>) {
     );
 }
 fn screenshot() {
-    Screen::save_as("screenshot.png".into(), |path| {
-        Screen::run(
-            move |d, id| {
-                let screen = d.save_device_screenshot(id, &path)?;
-                Ok((path, Frame::from(screen)))
-            },
-            |(path, frame)| {
-                Screen::saved(path);
-                if !live() {
-                    Screen::state().update(|s| s.page.current = Some(frame));
+    Screen::run(
+        |d, id| d.take_screenshot(id),
+        |screen| {
+            let png = Arc::new(screen.png.clone());
+            let frame = Frame::from(screen);
+            let live_now = live();
+            Screen::state().update(|s| {
+                if !live_now {
+                    s.page.current = Some(frame.clone());
+                }
+                s.page.screenshot = Some(ScreenshotPreview { png, frame });
+            });
+        },
+    );
+}
+fn close_screenshot() {
+    Screen::state().update(|s| s.page.screenshot = None);
+}
+fn copy_screenshot() {
+    let Some(uri) =
+        Screen::state().with_untracked(|s| s.page.screenshot.as_ref().map(|p| p.frame.uri.clone()))
+    else {
+        return;
+    };
+    set_clipboard_image(uri.as_str());
+    Screen::message(nsh_core::t!("device_tools.copied_clipboard"));
+}
+fn save_screenshot() {
+    let Some(png) =
+        Screen::state().with_untracked(|s| s.page.screenshot.as_ref().map(|p| p.png.clone()))
+    else {
+        return;
+    };
+    let epoch = Screen::state().with_untracked(|s| s.epoch);
+    Screen::save_as("screenshot.png".into(), move |path| {
+        let target = path.clone();
+        background_task(
+            move |_| std::fs::write(&target, png.as_slice()).map_err(|e| e.to_string()),
+            move |result| {
+                if Screen::state().with_untracked(|s| s.epoch != epoch) {
+                    return;
+                }
+                match result {
+                    Ok(()) => Screen::saved(path),
+                    Err(e) => Screen::message(e),
                 }
             },
         );
     });
+}
+fn open_hilog() {
+    let device = id();
+    if !device.is_empty() {
+        store::select_hilog_device(device);
+        store::focus_hilog_panel();
+    }
+}
+pub(super) fn screenshot_modal() -> impl IntoElement {
+    when(
+        || Screen::state().with(|s| s.page.screenshot.is_some()),
+        || {
+            crate::modals::dismiss_on_escape(close_screenshot);
+            let dimensions = move || {
+                Screen::state().with(|s| {
+                    s.page
+                        .screenshot
+                        .as_ref()
+                        .map(|p| format!("{} × {}", p.frame.size.0, p.frame.size.1))
+                        .unwrap_or_default()
+                })
+            };
+            modal_backdrop(
+                tr("device_tools.screenshot_preview"),
+                modal_shell(560.)
+                    .test_id("mirror.screenshot-modal")
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .child(
+                                text(tr("device_tools.screenshot_preview"))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(15.)),
+                            )
+                            .child(
+                                text(dimensions)
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().muted_foreground),
+                            ),
+                    )
+                    .child(
+                        view()
+                            .w_full()
+                            .h(px(360.))
+                            .rounded(px(6.))
+                            .bg(|| theme().muted)
+                            .items_center()
+                            .justify_center()
+                            .overflow_hidden()
+                            .child(crate::controls::bitmap_stream(
+                                || {
+                                    Screen::state().with(|s| {
+                                        s.page
+                                            .screenshot
+                                            .as_ref()
+                                            .map(|p| ImageSrc::from(p.frame.uri.clone()))
+                                    })
+                                },
+                                true,
+                            )),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_end()
+                            .child(
+                                secondary_button(tr("device_tools.retake"), screenshot)
+                                    .test_id("mirror.screenshot-retake")
+                                    .disabled(Screen::unavailable),
+                            )
+                            .child(
+                                secondary_button(tr("device_tools.copy_image"), copy_screenshot)
+                                    .test_id("mirror.screenshot-copy"),
+                            )
+                            .child(
+                                primary_button(tr("device_tools.save"), save_screenshot)
+                                    .test_id("mirror.screenshot-save")
+                                    .disabled(Screen::busy),
+                            )
+                            .child(
+                                secondary_button(tr("modals.close"), close_screenshot)
+                                    .test_id("mirror.screenshot-close"),
+                            ),
+                    ),
+            )
+        },
+    )
 }
 /// Send input through the dedicated FIFO channel without toggling `busy`,
 /// so rapid taps and typing never flicker or disable the toolbar buttons.
@@ -247,6 +376,7 @@ pub(super) fn toolbar() -> impl IntoElement {
         )
         .child(
             secondary_button(tr("device_tools.screenshot"), screenshot)
+                .test_id("mirror.screenshot")
                 .disabled(Screen::unavailable),
         )
         .child(
@@ -346,6 +476,26 @@ pub(super) fn toolbar() -> impl IntoElement {
             )
             .test_id("mirror.paste")
             .disabled(|| !live()),
+        )
+        .child(
+            icon_button(
+                Lucide::ScanEye,
+                tr("device_tools.inspect_ui"),
+                || false,
+                crate::panels::inspector::inspect_current_device,
+            )
+            .test_id("mirror.inspect-ui")
+            .disabled(|| id().is_empty()),
+        )
+        .child(
+            icon_button(
+                Lucide::ScrollText,
+                tr("device_tools.open_hilog"),
+                || false,
+                open_hilog,
+            )
+            .test_id("mirror.open-hilog")
+            .disabled(|| id().is_empty()),
         )
 }
 

@@ -482,6 +482,7 @@ pub(super) fn mirror_panel() -> impl IntoElement {
         )
         .child(screen::canvas())
         .child(Screen::status())
+        .child(screen::screenshot_modal())
 }
 
 pub(crate) fn close() {

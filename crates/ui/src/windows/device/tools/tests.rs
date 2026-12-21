@@ -12,7 +12,7 @@ impl Drop for Restore {
     }
 }
 #[derive(Default)]
-struct Devices(Mutex<Vec<String>>);
+struct Devices(Mutex<Vec<String>>, std::sync::atomic::AtomicUsize);
 impl DeviceService for Devices {
     fn name(&self) -> &'static str {
         "test"
@@ -81,6 +81,20 @@ impl DeviceService for Devices {
         self.0.lock().unwrap().push(format!("{id} {bundle}"));
         Ok(())
     }
+    fn take_screenshot(&self, _: &str) -> CoreResult<open_deveco_core::DeviceScreen> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(open_deveco_core::DeviceScreen {
+            png: vec![
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+                0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+                0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78,
+                0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+                0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+            ],
+            width: 1080,
+            height: 2400,
+        })
+    }
 }
 
 #[component]
@@ -113,6 +127,13 @@ fn Harness() -> impl IntoElement {
             || crate::store::BottomTab::ScreenMirroring.visible(),
             mirror_panel,
         ))
+        .child(text(|| {
+            format!(
+                "HiLog {} {:?}",
+                store::BottomTab::HiLog.visible(),
+                store::hilog_device()
+            )
+        }))
         .child(super::super::device_window())
 }
 
@@ -195,5 +216,53 @@ fn browsing_and_uninstall_require_explicit_confirmation_for_mutations() -> Resul
     app.wait_for("No applications found")?;
     app.wait_for("Guard false hits 0")?;
     assert_eq!(devices.0.lock().unwrap().as_slice(), ["usb-2 org.demo"]);
+    Ok(())
+}
+
+#[test]
+fn screenshot_preview_copies_retakes_saves_and_opens_hilog() -> Result<(), String> {
+    let old = app_services();
+    let devices = Arc::new(Devices::default());
+    let _restore = Restore(old.clone());
+    set_app_services(AppServices {
+        device: devices.clone(),
+        ..old
+    });
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(1100.), px(760.));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("Mirror")?;
+    app.press("Mirror")?;
+    app.wait_for("id:mirror.screenshot")?;
+    app.wait_for("id:mirror.inspect-ui")?;
+    app.wait_for("id:mirror.open-hilog")?;
+    app.wait_for("Fixture [usb-1]")?;
+
+    app.press("id:mirror.screenshot")?;
+    app.wait_for("id:mirror.screenshot-modal")?;
+    app.wait_for("1080 × 2400")?;
+    crate::modals::tests::check_blocked(&mut app)?;
+    assert_eq!(devices.1.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+    app.press("id:mirror.screenshot-copy")?;
+    app.wait_for("Copied to clipboard")?;
+
+    app.press("id:mirror.screenshot-retake")?;
+    app.wait_until("Retake captured", Duration::from_secs(3), |_| {
+        devices.1.load(std::sync::atomic::Ordering::Relaxed) == 2
+    })?;
+    app.wait_for("1080 × 2400")?;
+
+    app.press("id:mirror.screenshot-save")?;
+    app.wait_until("Save requested", Duration::from_secs(3), |screen| {
+        screen.file_requests().len() == 1
+    })?;
+    assert_eq!(devices.1.load(std::sync::atomic::Ordering::Relaxed), 2);
+
+    app.press_key("escape")?;
+    app.wait_for_gone("id:mirror.screenshot-modal", Duration::from_secs(1))?;
+
+    app.press("id:mirror.open-hilog")?;
+    app.wait_for("HiLog true Some(\"usb-1\")")?;
     Ok(())
 }

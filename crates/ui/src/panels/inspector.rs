@@ -512,6 +512,11 @@ pub(crate) fn show_bindings() {
     inspector_state().update(|s| s.tab = dock::Tab::Binding);
 }
 
+pub(crate) fn inspect_current_device() {
+    reveal();
+    session::start(false);
+}
+
 pub fn inspector_body() -> impl IntoElement {
     cleanup(|| untracked(session::stop));
     let screen = computed(store::emulator::controls::screen);
