@@ -1,9 +1,9 @@
-//! Run → View Breakpoints. Edits stay local until Done.
+//! Run → View Breakpoints. Cancel discards the draft. Done, Escape and F4 save valid edits.
 use super::{tool_window, window_title_bar};
 use crate::{
     controls::{
-        icon_button, icon_menu_action, lucide_icon, primary_button, secondary_icon_button,
-        text_field, with_context_menu,
+        icon_button, icon_menu_action, lucide_icon, primary_button, secondary_button,
+        secondary_icon_button, text_field, with_context_menu,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -12,6 +12,7 @@ use crate::{
 use nsh_base::{button, h_resizable, resizable_panel, theme};
 use nsh_core::{desktop::WindowKind, prelude::*};
 use open_deveco_core::{ExceptionBreakpoints as Exceptions, SourceBreakpoint as Point};
+use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Default, Clone)]
 struct Draft {
@@ -65,18 +66,29 @@ pub(crate) fn open() {
 pub(crate) fn edit(bp: Point) {
     start(Some(bp))
 }
-fn invalid() -> bool {
-    draft().with(|s| {
-        s.points.iter().any(|p| {
-            p.hit_condition
-                .as_ref()
-                .is_some_and(|n| !n.trim().parse::<u64>().is_ok_and(|count| count > 0))
-        })
-    })
+fn invalid_hits(p: &Point) -> bool {
+    p.hit_condition
+        .as_ref()
+        .is_some_and(|n| !n.trim().parse::<u64>().is_ok_and(|count| count > 0))
 }
-fn done() {
+fn invalid() -> bool {
+    draft().with(|s| s.points.iter().any(invalid_hits))
+}
+fn reveal_invalid() {
+    draft().update(|s| {
+        if let Some((index, point)) = s.points.iter().enumerate().find(|(_, p)| invalid_hits(p)) {
+            s.collapsed.remove(&point.file);
+            s.selected = Some(index);
+        }
+    });
+}
+fn done() -> bool {
+    if !is_open() {
+        return false;
+    }
     if invalid() {
-        return;
+        reveal_invalid();
+        return false;
     }
     let (points, mode) = draft().with_untracked(|s| {
         (
@@ -86,6 +98,7 @@ fn done() {
     });
     store::update_breakpoints(points, mode);
     close();
+    true
 }
 
 pub(crate) fn toggle() {
@@ -122,7 +135,7 @@ fn add() {
 }
 fn remove() {
     draft().update(|s| {
-        if let Some(i) = s.selected.take() {
+        if let Some(i) = s.selected.take().filter(|&i| i < s.points.len()) {
             s.points.remove(i);
         }
     })
@@ -304,11 +317,19 @@ fn file_group(path: std::path::PathBuf, name: String, collapsed: bool) -> impl I
     )
 }
 
-fn jump_selected() {
-    let target = draft().with_untracked(|s| s.selected.and_then(|i| s.points.get(i)).cloned());
-    if let Some(p) = target {
-        store::open_diagnostic_location(p.file, p.line, 1);
-    }
+fn jump_selected(project: Owner) {
+    // A mouse press belongs to the child window. Closing that window retires
+    // its event owner, so apply the draft and schedule the jump in the parent.
+    project.run(|| {
+        let target = draft().with_untracked(|s| s.selected.and_then(|i| s.points.get(i)).cloned());
+        if let Some(p) = target
+            && done()
+        {
+            crate::projects::after_render(move || {
+                store::open_diagnostic_location(p.file, p.line, 1)
+            });
+        }
+    });
 }
 
 pub(crate) fn source_preview_lines(
@@ -316,29 +337,138 @@ pub(crate) fn source_preview_lines(
     line1: u32,
     context: usize,
 ) -> Vec<(u32, String, bool)> {
-    let lines: Vec<&str> = content.lines().collect();
-    if lines.is_empty() {
-        return Vec::new();
-    }
     let idx = line1.saturating_sub(1) as usize;
     let start = idx.saturating_sub(context);
-    let end = (idx + context + 1).min(lines.len());
-    (start..end)
-        .map(|i| {
-            let num = (i + 1) as u32;
-            (num, lines[i].to_owned(), i == idx)
-        })
+    content
+        .lines()
+        .enumerate()
+        .skip(start)
+        .take(idx - start + 1 + context)
+        .map(|(i, line)| ((i + 1) as u32, line.to_owned(), i == idx))
         .collect()
 }
 
-fn preview_for_point(path: &std::path::Path, line1: u32) -> Vec<(u32, String, bool)> {
-    let Ok(content) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    source_preview_lines(&content, line1, 5)
+// One cache per dialog. Switching the selected breakpoint must not cancel a
+// read in progress or let a late result replace a different file's preview.
+type Previews = BTreeMap<PathBuf, Option<Result<SharedString, String>>>;
+
+fn preview_for_point(
+    path: PathBuf,
+    line1: u32,
+    cache: Signal<Previews>,
+    owner: Owner,
+) -> impl IntoElement {
+    let buffer = untracked(|| {
+        store::open_tabs()
+            .into_iter()
+            .filter_map(store::plugin_file)
+            .find(|entry| entry.full_path == path)
+            .and_then(|entry| entry.content)
+    });
+    if buffer.is_none() && !cache.with_untracked(|c| c.contains_key(&path)) {
+        cache.update(|c| {
+            c.insert(path.clone(), None);
+        });
+        let project = crate::services::app_services().project;
+        let file = path.clone();
+        owner.run(|| {
+            spawn(async move {
+                let request = file.clone();
+                let result = blocking(move || project.read_project_file(&request))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map(SharedString::from).map_err(|e| e.to_string()));
+                cache.update(|c| {
+                    c.insert(file, Some(result));
+                });
+            });
+        });
+    }
+    let source = computed(move || {
+        buffer
+            .clone()
+            .map(Ok)
+            .or_else(|| cache.with(|c| c.get(&path).cloned().flatten()))
+    });
+    dynamic(move || {
+        let message = |label: SharedString, error: bool| {
+            view()
+                .w_full()
+                .p_2()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(|| theme().border)
+                .child(text(label).text_size(px(12.)).text_color(move || {
+                    if error {
+                        theme().destructive
+                    } else {
+                        theme().muted_foreground
+                    }
+                }))
+        };
+        let lines = match source.get() {
+            Some(Ok(text)) => source_preview_lines(&text, line1, 1),
+            Some(Err(err)) => return message(err.into(), true),
+            None => return message(tr("debugger.preview_loading")(), false),
+        };
+        if lines.is_empty() {
+            return message(tr("debugger.no_preview")(), false);
+        }
+        let mut box_view = view()
+            .w_full()
+            .flex_col()
+            .p_1p5()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().background);
+        for (num, code, is_target) in lines {
+            box_view = box_view.child(
+                row()
+                    .w_full()
+                    .h(px(19.))
+                    .px_1()
+                    .rounded(px(2.))
+                    .style_when(
+                        move || is_target,
+                        |v| v.bg(|| theme().destructive.opacity(0.10)),
+                    )
+                    .child(
+                        text(format!("{num:>4}"))
+                            .w(px(36.))
+                            .font_family("monospace")
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(
+                        view()
+                            .w(px(9.))
+                            .h(px(9.))
+                            .rounded(px(5.))
+                            .style_when(move || is_target, |v| v.bg(|| theme().destructive)),
+                    )
+                    .child(
+                        text(code)
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .font_family("monospace")
+                            .text_size(px(11.5))
+                            .text_color(move || {
+                                if is_target {
+                                    theme().foreground
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            }),
+                    ),
+            );
+        }
+        box_view
+    })
 }
 
-fn list() -> impl IntoElement {
+fn list(project: Owner) -> impl IntoElement {
     let rows = computed(|| {
         draft().with(|s| {
             let mut points = s
@@ -441,6 +571,7 @@ fn list() -> impl IntoElement {
                                     }))
                                     .child(
                                         button()
+                                            .test_id("debugger.exceptions_row")
                                             .flex_1()
                                             .h(px(24.))
                                             .justify_center()
@@ -479,7 +610,9 @@ fn list() -> impl IntoElement {
                                         continue;
                                     }
                                 }
-                                let select = move || draft().update(|s| s.selected = Some(i));
+                                let select = move || {
+                                    draft().update(|s| s.selected = s.points.get(i).map(|_| i))
+                                };
                                 let last_click = std::cell::Cell::new(None::<std::time::Instant>);
                                 let enabled = move || {
                                     draft().with(|s| s.points.get(i).is_some_and(|p| p.enabled))
@@ -527,6 +660,7 @@ fn list() -> impl IntoElement {
                                     )
                                     .child(
                                         button()
+                                            .test_id(&format!("debugger.point-{i}"))
                                             .min_w(px(0.))
                                             .flex_1()
                                             .h(px(24.))
@@ -534,14 +668,20 @@ fn list() -> impl IntoElement {
                                                 s.outline(px(2.)).outline_color(|| theme().ring)
                                             })
                                             .on_press(move || {
+                                                let same_row = draft()
+                                                    .with_untracked(|s| s.selected == Some(i));
                                                 select();
                                                 let now = std::time::Instant::now();
-                                                if last_click.replace(Some(now)).is_some_and(|t| {
-                                                    now.duration_since(t)
-                                                        < std::time::Duration::from_millis(450)
-                                                }) {
+                                                if same_row
+                                                    && last_click.get().is_some_and(|t| {
+                                                        now.duration_since(t)
+                                                            < std::time::Duration::from_millis(450)
+                                                    })
+                                                {
                                                     last_click.set(None);
-                                                    jump_selected();
+                                                    jump_selected(project);
+                                                } else {
+                                                    last_click.set(Some(now));
                                                 }
                                             })
                                             .flex_row()
@@ -556,6 +696,16 @@ fn list() -> impl IntoElement {
                                             }))
                                             .child(
                                                 text(format!("{name}:{line}"))
+                                                    .style_when(
+                                                        move || {
+                                                            draft().with(|s| {
+                                                                s.points
+                                                                    .get(i)
+                                                                    .is_some_and(invalid_hits)
+                                                            })
+                                                        },
+                                                        |v| v.text_color(|| theme().destructive),
+                                                    )
                                                     .truncate()
                                                     .text_size(px(13.)),
                                             ),
@@ -607,50 +757,63 @@ fn field(label: &'static str, access: fn(&mut Point) -> &mut Option<String>) -> 
                 })
                 .on_change(move |v: &str| {
                     draft().update(|s| {
-                        if let Some(i) = s.selected {
-                            *access(&mut s.points[i]) =
-                                (!v.trim().is_empty()).then(|| v.to_owned());
+                        if let Some(point) = s.selected.and_then(|i| s.points.get_mut(i)) {
+                            *access(point) = (!v.trim().is_empty()).then(|| v.to_owned());
                         }
                     })
                 }),
         )
 }
 
-fn options() -> impl IntoElement {
-    let selected = computed(|| draft().with(|s| s.selected));
+fn options(project: Owner) -> impl IntoElement {
+    let owner = Owner::current();
+    let root = untracked(store::current_project_root);
+    let previews = signal(Previews::new());
+    let selected = computed(|| {
+        draft().with(|s| {
+            let i = s.selected?;
+            s.points.get(i).map(|p| (i, p.file.clone(), p.line))
+        })
+    });
     dynamic(move || {
         let mut body = view().w_full().min_w(px(0.)).flex_col().gap_3();
-        if let Some(i) = selected.get() {
+        if let Some((i, path, line)) = selected.get() {
+            let file = open_deveco_core::path::to_posix_rel_path(&root, &path)
+                .unwrap_or_else(|| path.display().to_string());
             body = body
                 .child(
-                    text(move || {
-                        draft().with(|s| {
-                            s.points
-                                .get(i)
-                                .map(|p| format!("{}:{}", p.file.display(), p.line))
-                                .unwrap_or_default()
-                        })
-                    })
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
-                    .text_size(px(14.)),
+                    text(format!("{file}:{line}"))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .text_size(px(14.)),
                 )
                 .child(check(
                     "debugger.enabled",
                     move || draft().with(|s| s.points.get(i).is_some_and(|p| p.enabled)),
-                    move || draft().update(|s| s.points[i].enabled = !s.points[i].enabled),
+                    move || {
+                        draft().update(|s| {
+                            if let Some(p) = s.points.get_mut(i) {
+                                p.enabled = !p.enabled;
+                            }
+                        })
+                    },
                 ))
                 .child(field("debugger.condition", |p| &mut p.condition))
                 .child(field("debugger.hits", |p| &mut p.hit_condition))
+                .child(when(
+                    move || draft().with(|s| s.points.get(i).is_some_and(invalid_hits)),
+                    || {
+                        text(tr("debugger.invalid"))
+                            .test_id("debugger.invalid_hits")
+                            .text_color(|| theme().destructive)
+                    },
+                ))
                 .child(field("debugger.log", |p| &mut p.log_message))
                 .child(
                     text(tr("debugger.log_hint"))
                         .text_size(px(12.))
                         .text_color(|| theme().muted_foreground),
                 )
-                .child(when(invalid, || {
-                    text(tr("debugger.invalid")).text_color(|| theme().destructive)
-                }))
                 .child(
                     view()
                         .flex_col()
@@ -671,67 +834,12 @@ fn options() -> impl IntoElement {
                                     secondary_icon_button(
                                         Lucide::ExternalLink,
                                         tr("debugger.jump_to_source"),
-                                        jump_selected,
+                                        move || jump_selected(project),
                                     )
                                     .test_id("debugger.jump_to_source"),
                                 ),
                         )
-                        .child(dynamic(move || {
-                            let point = draft().with(|s| s.points.get(i).cloned());
-                            let lines = point
-                                .map(|p| preview_for_point(&p.file, p.line))
-                                .unwrap_or_default();
-                            if lines.is_empty() {
-                                return view()
-                                    .p_2()
-                                    .rounded(px(4.))
-                                    .border_1()
-                                    .border_color(|| theme().border)
-                                    .child(
-                                        text(tr("debugger.no_preview"))
-                                            .text_size(px(12.))
-                                            .text_color(|| theme().muted_foreground),
-                                    );
-                            }
-                            let mut box_view = view()
-                                .w_full()
-                                .flex_col()
-                                .p_1p5()
-                                .rounded(px(4.))
-                                .border_1()
-                                .border_color(|| theme().border)
-                                .bg(|| theme().background);
-                            for (num, code, is_target) in lines {
-                                box_view = box_view.child(
-                                    row()
-                                        .w_full()
-                                        .px_1()
-                                        .rounded(px(2.))
-                                        .style_when(move || is_target, |v| v.bg(|| theme().accent))
-                                        .child(
-                                            text(format!("{num:>4}"))
-                                                .w(px(36.))
-                                                .text_size(px(11.5))
-                                                .text_color(|| theme().muted_foreground),
-                                        )
-                                        .child(
-                                            text(code)
-                                                .flex_1()
-                                                .min_w(px(0.))
-                                                .truncate()
-                                                .text_size(px(11.5))
-                                                .text_color(move || {
-                                                    if is_target {
-                                                        theme().foreground
-                                                    } else {
-                                                        theme().muted_foreground
-                                                    }
-                                                }),
-                                        ),
-                                );
-                            }
-                            box_view
-                        })),
+                        .child(preview_for_point(path, line, previews, owner)),
                 );
         } else {
             body = body
@@ -803,6 +911,7 @@ fn options() -> impl IntoElement {
 }
 
 pub(crate) fn window() -> impl IntoElement {
+    let project = Owner::current();
     tool_window(
         "breakpoints",
         WindowKind::Dialog,
@@ -814,19 +923,25 @@ pub(crate) fn window() -> impl IntoElement {
                 close()
             }
         },
-        || {
-            crate::modals::dismiss_on_escape(close);
+        move || {
+            let apply = move || {
+                project.run(done);
+            };
+            crate::modals::dismiss_on_escape(apply);
+            nsh_core::element::on_key_with(
+                "f4",
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| jump_selected(project),
+            );
             view()
                 .w_full()
                 .h_full()
                 .flex_col()
                 .bg(|| theme().sidebar)
                 .text_color(|| theme().foreground)
-                .on_key_down(|e: &nsh_core::KeyEvent| {
-                    if e.key.as_ref() == "F4" {
-                        jump_selected();
-                    }
-                })
                 .child(window_title_bar(
                     Lucide::CircleDot,
                     tr("debugger.title"),
@@ -842,7 +957,7 @@ pub(crate) fn window() -> impl IntoElement {
                                 resizable_panel()
                                     .size(Some(px(288.)))
                                     .min_size(px(156.))
-                                    .child(list()),
+                                    .child(list(project)),
                             )
                             .child(
                                 resizable_panel().min_size(px(268.)).child(
@@ -852,18 +967,71 @@ pub(crate) fn window() -> impl IntoElement {
                                             .min_w(px(0.))
                                             .pl_1p5()
                                             .py_1()
-                                            .child(options()),
+                                            .child(options(project)),
                                     ),
                                 ),
                             ),
                     ),
                 )
                 .child(
-                    row().w_full().p_3().justify_end().child(
-                        primary_button(tr("debugger.done"), done)
-                            .test_id("debugger.done")
-                            .disabled(invalid),
-                    ),
+                    row()
+                        .w_full()
+                        .p_3()
+                        .justify_end()
+                        .child(when(
+                            || {
+                                draft().with(|s| {
+                                    !s.selected
+                                        .and_then(|i| s.points.get(i))
+                                        .is_some_and(invalid_hits)
+                                        && s.points.iter().any(invalid_hits)
+                                })
+                            },
+                            || {
+                                button()
+                                    .test_id("debugger.show_invalid")
+                                    .min_w(px(0.))
+                                    .flex_1()
+                                    .on_press(reveal_invalid)
+                                    .focus_visible(|s| {
+                                        s.outline(px(2.)).outline_color(|| theme().ring)
+                                    })
+                                    .child(
+                                        text(|| {
+                                            draft().with(|s| {
+                                                s.points
+                                                    .iter()
+                                                    .find(|p| invalid_hits(p))
+                                                    .map(|p| {
+                                                        let file = p
+                                                            .file
+                                                            .file_name()
+                                                            .unwrap_or_default()
+                                                            .to_string_lossy();
+                                                        format!(
+                                                            "{file}:{} · {}",
+                                                            p.line,
+                                                            tr("debugger.invalid")()
+                                                        )
+                                                    })
+                                                    .unwrap_or_default()
+                                            })
+                                        })
+                                        .truncate()
+                                        .text_color(|| theme().destructive)
+                                        .text_size(px(12.)),
+                                    )
+                            },
+                        ))
+                        .child(
+                            secondary_button(tr("debugger.cancel"), move || project.run(close))
+                                .test_id("debugger.cancel"),
+                        )
+                        .child(
+                            primary_button(tr("debugger.done"), apply)
+                                .test_id("debugger.done")
+                                .disabled(invalid),
+                        ),
                 )
         },
     )
@@ -950,5 +1118,115 @@ mod tests {
         assert_eq!(preview[4], (6, "l6".into(), false));
         let edge = source_preview_lines(content, 1, 2);
         assert_eq!(edge[0], (1, "l1".into(), true));
+    }
+
+    #[component]
+    fn Multiple() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        store::update_active_content("first\nunsaved source\nthird".into());
+        store::select_file(1);
+        let point = Point {
+            file: "active.ets".into(),
+            line: 2,
+            ..Default::default()
+        };
+        store::update_breakpoints(
+            vec![
+                point.clone(),
+                Point {
+                    file: "inactive.rs".into(),
+                    line: 1,
+                    ..Default::default()
+                },
+                Point {
+                    file: "active.ets".into(),
+                    line: 3,
+                    ..Default::default()
+                },
+            ],
+            None,
+        );
+        view()
+            .child(primary_button("Edit", move || edit(point.clone())))
+            .child(text(|| {
+                format!(
+                    "Editor {} at {}",
+                    store::active_file_index().unwrap(),
+                    store::editor_cursor_pos().0
+                )
+            }))
+            .child(window())
+    }
+    #[test]
+    fn validation_follows_its_row_cancel_discards_and_jump_uses_unsaved_tab() -> Result<(), String>
+    {
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<Multiple>());
+        cfg.viewport = Size::new(px(1100.), px(740.));
+        let mut ui = Headless::start(cfg).unwrap();
+        let gone = std::time::Duration::from_secs(1);
+        ui.wait_for("Edit")?;
+        ui.press("Edit")?;
+        ui.wait_for("unsaved source")?;
+        ui.type_text("id:debugger.hits", "0")?;
+        ui.wait_for("id:debugger.invalid_hits")?;
+        assert!(!ui.screen().enabled("id:debugger.done")?);
+        ui.press("id:debugger.point-1")?;
+        ui.wait_for_gone("id:debugger.invalid_hits", gone)?;
+        ui.wait_for("id:debugger.show_invalid")?;
+        ui.press("id:debugger.exceptions_row")?;
+        ui.wait_for("id:debugger.exception_toggle")?;
+        ui.press_key("escape")?;
+        ui.wait_for("id:debugger.invalid_hits")?;
+        ui.press("id:debugger.point-1")?;
+        ui.wait_for("id:debugger.show_invalid")?;
+        ui.press("id:debugger.show_invalid")?;
+        ui.wait_for("id:debugger.invalid_hits")?;
+        ui.wait_for("unsaved source")?;
+        ui.press("id:debugger.cancel")?;
+        ui.wait_for_gone("id:debugger.done", gone)?;
+        ui.press("Edit")?;
+        ui.wait_for("id:debugger.hits")?;
+        assert!(ui.screen().enabled("id:debugger.done")?);
+        ui.press("id:debugger.jump_to_source")?;
+        ui.wait_for_gone("id:debugger.done", gone)?;
+        ui.wait_for("Editor 0 at 2")?;
+        ui.press("Edit")?;
+        ui.wait_for("id:debugger.point-2")?;
+        ui.press("id:debugger.point-2")?;
+        ui.type_text("id:debugger.hits", "7")?;
+        ui.press("id:debugger.jump_to_source")?;
+        ui.wait_for_gone("id:debugger.done", gone)?;
+        ui.wait_for("Editor 0 at 3")?;
+        ui.press("Edit")?;
+        ui.wait_for("id:debugger.point-2")?;
+        ui.press("id:debugger.point-2")?;
+        assert_eq!(ui.screen().input_text("id:debugger.hits")?, Some("7"));
+        Ok(())
+    }
+
+    #[test]
+    fn f4_and_escape_keep_valid_edits() -> Result<(), String> {
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<Multiple>());
+        cfg.viewport = Size::new(px(1100.), px(740.));
+        let mut ui = Headless::start(cfg).unwrap();
+        ui.wait_for("Edit")?;
+        ui.press("Edit")?;
+        ui.wait_for("id:debugger.condition")?;
+        for (key, field, value) in [
+            ("f4", "id:debugger.condition", "flag"),
+            ("escape", "id:debugger.log", "log message"),
+        ] {
+            ui.type_text(field, value)?;
+            ui.press_key(key)?;
+            ui.wait_for_gone("id:debugger.done", std::time::Duration::from_secs(1))?;
+            ui.wait_for("Editor 0 at 2")?;
+            ui.press("Edit")?;
+            ui.wait_for(field)?;
+            assert_eq!(ui.screen().input_text(field)?, Some(value));
+        }
+        Ok(())
     }
 }

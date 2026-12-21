@@ -110,7 +110,6 @@ pub fn workspace_shell() -> impl IntoElement {
             crate::editor::close::is_open,
             crate::editor::close::dialog,
         ))
-        .child(crate::windows::evaluate::dialog())
         .child(when(crate::plugins::vcs::workflows::visible, || {
             crate::modals::dismiss_on_escape(crate::plugins::vcs::workflows::close);
             dynamic(crate::plugins::vcs::workflows::dialog)
