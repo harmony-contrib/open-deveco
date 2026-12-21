@@ -376,7 +376,10 @@ impl<Page: Clone + Default + 'static> Tool<Page> {
 }
 
 pub(super) fn dialog_open() -> bool {
-    Main::confirming() || Files::confirming() || browser::preview_open()
+    Main::confirming()
+        || Files::confirming()
+        || browser::preview_open()
+        || screen::screenshot_open()
 }
 
 fn target_picker(max_width: f32) -> View {
@@ -482,6 +485,7 @@ pub(super) fn mirror_panel() -> impl IntoElement {
         )
         .child(screen::canvas())
         .child(Screen::status())
+        .child(screen::screenshot_modal())
 }
 
 pub(crate) fn close() {
