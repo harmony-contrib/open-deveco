@@ -27,19 +27,20 @@ pub(crate) struct Tree {
 }
 
 #[derive(Clone, Default)]
-struct Console(VecDeque<String>);
+struct Console(VecDeque<SharedString>);
 
 pub(crate) fn tree() -> Signal<Tree> {
     crate::projects::local::<Tree>()
 }
-pub(crate) fn logs() -> String {
-    crate::projects::local::<Console>().with(|c| c.0.iter().cloned().collect::<Vec<_>>().join("\n"))
+pub(crate) fn logs() -> Vec<SharedString> {
+    crate::projects::local::<Console>().with(|c| c.0.iter().cloned().collect())
 }
 
 enum Update {
     Discovered(CoreResult<Vec<TestSuite>>),
     Event(TestEvent),
     Finished(CoreResult<TestRunReport>),
+    Disconnected,
 }
 
 fn inbox() -> Signal<RefCell<Option<mpsc::Receiver<Update>>>> {
@@ -337,6 +338,26 @@ fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
     });
 }
 
+fn release_job(debug_session: Option<String>, status: &'static str) {
+    state().update(|s| {
+        // Discovery may run alongside a build or package operation.
+        if s.activity() != Some(Activity::Tests) {
+            return;
+        }
+        if let Some(id) = debug_session {
+            if s.live_session_id() == Some(id.as_str()) {
+                s.debug_snapshot = None;
+                s.last_paused_location = None;
+            }
+            if s.tool_visible(BottomTab::Debug) {
+                s.open_tool(BottomTab::Tests);
+            }
+        }
+        s.job = None;
+        s.status_message = StatusText::Key(status);
+    });
+}
+
 pub(super) fn poll() {
     let events = inbox().with_untracked(|slot| {
         let mut slot = slot.borrow_mut();
@@ -344,10 +365,20 @@ pub(super) fn poll() {
         if let Some(rx) = slot.as_ref() {
             for _ in 0..128 {
                 match rx.try_recv() {
-                    Ok(item) => events.push(item),
+                    Ok(item) => {
+                        // Retire a normal completion before its sender drops,
+                        // even when it was the last event in this frame.
+                        let done = matches!(item, Update::Discovered(_) | Update::Finished(_));
+                        events.push(item);
+                        if done {
+                            *slot = None;
+                            break;
+                        }
+                    }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
                         *slot = None;
+                        events.push(Update::Disconnected);
                         break;
                     }
                 }
@@ -358,6 +389,17 @@ pub(super) fn poll() {
     let mut lines = vec![];
     for event in events {
         match event {
+            Update::Disconnected => {
+                let mut session = None;
+                tree().update(|s| {
+                    s.scanning = false;
+                    s.cancelled = false;
+                    s.error = nsh_core::t!("testing.disconnected");
+                    s.results.retain(|_, r| r.status != TestStatus::Running);
+                    session = s.debug_session.take();
+                });
+                release_job(session, "testing.failed");
+            }
             Update::Discovered(result) => tree().update(|s| {
                 s.scanning = false;
                 s.generation += 1;
@@ -368,10 +410,14 @@ pub(super) fn poll() {
                             .flat_map(|suite| suite.cases.iter().map(|c| suite.id(Some(c))))
                             .collect::<std::collections::BTreeSet<_>>();
                         s.results.retain(|id, _| ids.contains(id));
+                        if s.selected.as_ref().is_some_and(|id| !ids.contains(id)) {
+                            s.selected = None;
+                        }
                         s.suites = suites;
                     }
                     Err(e) => {
                         s.suites.clear();
+                        s.selected = None;
                         s.error = e.to_string();
                     }
                 }
@@ -422,25 +468,13 @@ pub(super) fn poll() {
                         status = "testing.failed";
                     }
                 });
-                state().update(|s| {
-                    if let Some(id) = debug_session {
-                        if s.live_session_id() == Some(id.as_str()) {
-                            s.debug_snapshot = None;
-                            s.last_paused_location = None;
-                        }
-                        if s.tool_visible(BottomTab::Debug) {
-                            s.open_tool(BottomTab::Tests);
-                        }
-                    }
-                    s.job = None;
-                    s.status_message = StatusText::Key(status);
-                });
+                release_job(debug_session, status);
             }
         }
     }
     if !lines.is_empty() {
         crate::projects::local::<Console>().update(|c| {
-            c.0.extend(lines);
+            c.0.extend(lines.into_iter().map(SharedString::from));
             while c.0.len() > 600 {
                 c.0.pop_front();
             }
@@ -608,6 +642,7 @@ mod tests {
         ui.wait_for("adds")?;
         ui.press("id:hypium.run")?;
         ui.wait_for("expected 4, got 5")?;
+        assert!(!ui.screen().selected("id:hypium.console")?);
         ui.press("id:hypium.filter")?;
         ui.wait_for_gone("adds", Duration::from_secs(1))?;
         ui.wait_for("fails")?;
@@ -631,9 +666,101 @@ mod tests {
         ui.press("adds")?;
         ui.wait_for("ran adds")?;
         ui.wait_for("Marks 0")?;
+        ui.press("id:hypium.console")?;
+        assert!(ui.screen().selected("id:hypium.console")?);
         ui.press("id:hypium.coverage")?;
         ui.wait_for("Marks 2")?;
         ui.type_text("id:hypium.search", "fails")?;
         ui.wait_for_gone("adds", Duration::from_secs(1))
+    }
+
+    fn publish(lines: impl Iterator<Item = String>) {
+        let tx = channel();
+        for line in lines {
+            tx.send(Update::Event(TestEvent::Output(line))).unwrap();
+        }
+        tx.send(Update::Finished(Ok(TestRunReport::default())))
+            .unwrap();
+        drop(tx);
+        poll();
+        poll();
+        assert!(tree().with_untracked(|s| s.error.is_empty()));
+    }
+
+    #[component]
+    fn LiveLog() -> impl IntoElement {
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        tree().update(|s| {
+            s.suites = state().with_untracked(|s| Runner.discover(&s.project).unwrap())
+        });
+        // The 128th event is a normal completion, followed by sender teardown.
+        publish((0..127).map(|i| format!("line-{i}")));
+        // Append without a mouse press outside the selectable console.
+        nsh_core::element::on_key_with("f8", Default::default(), |_| {
+            publish(std::iter::once("last line".into()))
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                nsh_base::button()
+                    .on_press(|| {
+                        state().update(|s| s.job = Some(execution::Job::new(Activity::Packages)));
+                        tree().update(|t| t.scanning = true);
+                        drop(channel());
+                        poll();
+                        assert!(!tree().with_untracked(|t| t.scanning));
+                        assert_eq!(store::activity(), Some(Activity::Packages));
+                        state().update(|s| s.job = Some(execution::Job::new(Activity::Tests)));
+                        tree().update(|s| s.debug_session = Some("orphan".into()));
+                        drop(channel());
+                        poll();
+                        assert!(!store::build_busy());
+                        assert!(tree().with_untracked(|t| t.debug_session.is_none()));
+                    })
+                    .child(text("Disconnect")),
+            )
+            .child(panel::panel())
+            .child(crate::controls::floating_context_menu_layer())
+    }
+
+    #[test]
+    fn output_keeps_selection_owner_and_releases_only_the_disconnected_test_job()
+    -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LiveLog>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = nsh_engine::Size::new(px(490.), px(490.));
+        let mut ui = Headless::start(cfg).unwrap();
+        ui.wait_for("line-126")?;
+        assert!(!ui.screen().layout("id:hypium.search")?.unwrap().clipped);
+        let owner = ui.screen().id("id:hypium-log-text")?;
+        ui.drag(
+            "line-121",
+            nsh_core::geometry::point(px(0.), px(40.)),
+            Default::default(),
+        )?;
+        ui.press_key("f8")?;
+        ui.wait_for("last line")?;
+        assert_eq!(owner, ui.screen().id("id:hypium-log-text")?);
+        ui.right_click("line-121")?;
+        ui.press("text:Copy")?;
+        assert!(
+            ui.screen()
+                .clipboard()
+                .is_some_and(|text| text.contains("line-122"))
+        );
+        ui.right_click("last line")?;
+        ui.press("Copy Line")?;
+        assert_eq!(ui.screen().clipboard(), Some("last line"));
+        ui.press("Disconnect")?;
+        ui.wait_for(
+            "The test worker stopped unexpectedly. Refresh the test tree or run the tests again.",
+        )?;
+        assert!(ui.screen().enabled("id:hypium.run")?);
+        Ok(())
     }
 }

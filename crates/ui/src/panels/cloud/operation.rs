@@ -270,7 +270,9 @@ fn detail() -> View {
         }
     }
     if !fault.stack.trim().is_empty() {
-        info = info.child(label(fault.stack));
+        info = info.child(super::code_output("cloud.stack", move || {
+            fault.stack.clone()
+        }));
     }
     col()
         .flex_1()

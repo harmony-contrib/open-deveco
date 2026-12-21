@@ -2304,6 +2304,7 @@ emulator:
   confirm_image: "Permanently delete this system image from disk? You can download it again."
 
 testing:
+  disconnected: "The test worker stopped unexpectedly. Refresh the test tree or run the tests again."
   create_local: "Create Local Test"
   create_instrument: "Create Instrument Test"
   create_mock: "Create Mock Test"
@@ -2446,6 +2447,11 @@ analysis:
   none: "No data available"
 
 ai:
+  context_docs: "Docs"
+  context_files: "Files"
+  context_search: "Search"
+  mcp_empty: "No tools available"
+  mcp_http: "HTTP"
   key_hint: "Keys are kept in the system credential store. Disable the assistant and save to remove them."
   key_stored: "Saved in the system credential store. Leave blank to keep the key for the same service."
   key_session: "System credential storage is unavailable. The key is kept for this session only."
@@ -3080,6 +3086,9 @@ cloud:
   intro: "Create a Stage application, a local Node.js function and an ArkTS invocation interface."
 
 cpp:
+  close_hierarchy: "Close Import Hierarchy"
+  collapse_node: "Collapse"
+  expand_node: "Expand"
   new_class: "New C++ Class"
   new_source: "New C/C++ Source File"
   new_header: "New C/C++ Header File"
@@ -3266,6 +3275,9 @@ spell:
   dictionary: "Custom dictionary"
 
 console:
+  filter: "Filter Search Results"
+  invalid: "Invalid regular expression"
+  zero: "0 results"
   clear: "Clear Console"
   line: "Copy Line"
   find: "Find in Console"

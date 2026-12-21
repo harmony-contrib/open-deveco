@@ -2304,6 +2304,7 @@ emulator:
   confirm_image: "从磁盘永久删除此系统镜像？需要时可以重新下载。"
 
 testing:
+  disconnected: "测试线程意外终止，请刷新测试树或重新运行测试。"
   create_local: "创建本地测试"
   create_instrument: "创建设备测试"
   create_mock: "创建模拟测试"
@@ -2446,6 +2447,11 @@ analysis:
   none: "暂无数据"
 
 ai:
+  context_docs: "文档"
+  context_files: "文件"
+  context_search: "搜索"
+  mcp_empty: "没有可用工具"
+  mcp_http: "HTTP"
   key_hint: "密钥保存在系统凭据库。禁用助手并保存可移除已存密钥。"
   key_stored: "已存入系统凭据库。留空可保留同一服务的密钥。"
   key_session: "系统凭据库不可用，密钥仅在本次会话中保留。"
@@ -3080,6 +3086,9 @@ cloud:
   intro: "创建 Stage 应用、本地 Node.js 云函数和 ArkTS 调用接口。"
 
 cpp:
+  close_hierarchy: "关闭包含层次结构"
+  collapse_node: "折叠"
+  expand_node: "展开"
   new_class: "新建 C++ 类"
   new_source: "新建 C/C++ 源文件"
   new_header: "新建 C/C++ 头文件"
@@ -3266,6 +3275,9 @@ spell:
   dictionary: "自定义词典"
 
 console:
+  filter: "筛选搜索结果"
+  invalid: "无效的正则表达式"
+  zero: "0 个结果"
   clear: "清空控制台"
   line: "复制行"
   find: "在控制台中查找"

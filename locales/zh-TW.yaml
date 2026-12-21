@@ -2304,6 +2304,7 @@ emulator:
   confirm_image: "從磁碟永久刪除此系統映像？可再重新下載。"
 
 testing:
+  disconnected: "測試執行緒意外終止，請重新整理測試樹或重新執行測試。"
   create_local: "建立本機測試"
   create_instrument: "建立裝置測試"
   create_mock: "建立模擬測試"
@@ -2446,6 +2447,11 @@ analysis:
   none: "暫無資料"
 
 ai:
+  context_docs: "文件"
+  context_files: "檔案"
+  context_search: "搜尋"
+  mcp_empty: "沒有可用工具"
+  mcp_http: "HTTP"
   key_hint: "金鑰儲存在系統憑證庫。停用助理並儲存即可移除金鑰。"
   key_stored: "已儲存至系統憑證庫。留空可保留同一服務的金鑰。"
   key_session: "系統憑證庫無法使用，金鑰僅在本次工作階段保留。"
@@ -3080,6 +3086,9 @@ cloud:
   intro: "建立 Stage 應用程式、本機 Node.js 雲端函式和 ArkTS 呼叫介面。"
 
 cpp:
+  close_hierarchy: "關閉包含階層"
+  collapse_node: "摺疊"
+  expand_node: "展開"
   new_class: "新增 C++ 類別"
   new_source: "新增 C/C++ 原始檔"
   new_header: "新增 C/C++ 標頭檔"
@@ -3266,6 +3275,9 @@ spell:
   dictionary: "自訂字典"
 
 console:
+  filter: "篩選搜尋結果"
+  invalid: "無效的正規表示式"
+  zero: "0 個結果"
   clear: "清除主控台"
   line: "複製行"
   find: "在主控台中尋找"

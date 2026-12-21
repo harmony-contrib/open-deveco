@@ -50,14 +50,13 @@ fn row(node: &IncludeHierarchyNode, id: Vec<usize>, closed: bool) -> View {
                 .rounded(px(3.))
                 .hover(|s| s.bg(|| theme().accent))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                .accessibility_label(tr(if closed { "cpp.expand" } else { "cpp.collapse" }))
-                .on_press(move || {
-                    change(|s| {
-                        if !s.collapsed.remove(&index) {
-                            s.collapsed.insert(index.clone());
-                        }
-                    })
-                })
+                .accessibility_label(tr(if closed {
+                    "cpp.expand_node"
+                } else {
+                    "cpp.collapse_node"
+                }))
+                .disabled(|| read(|s| s.busy))
+                .on_press(move || change(|s| s.toggle(&index)))
                 .child(lucide_icon(
                     if closed {
                         Lucide::ChevronRight
@@ -121,7 +120,7 @@ fn tree() -> View {
     if let Some(root) = read(|s| s.graph.clone()) {
         let mut pending = vec![(&root, Vec::new())];
         while let Some((node, index)) = pending.pop() {
-            let collapsed = read(|s| s.collapsed.contains(&index));
+            let collapsed = read(|s| s.collapsed(&index));
             if !collapsed {
                 for (i, child) in node.children.iter().enumerate().rev() {
                     let mut child_id = index.clone();
@@ -142,6 +141,7 @@ fn tree() -> View {
 }
 
 pub(crate) fn panel() -> View {
+    let unavailable = || read(|s| s.graph.is_none() || s.busy);
     view()
         .test_id("cpp.hierarchy")
         .w_full()
@@ -200,7 +200,8 @@ pub(crate) fn panel() -> View {
         .child(
             view()
                 .w_full()
-                .h(px(32.))
+                .min_h(px(32.))
+                .flex_wrap()
                 .px_1()
                 .flex_row()
                 .items_center()
@@ -211,7 +212,8 @@ pub(crate) fn panel() -> View {
                         || read(|s| s.incoming),
                         || redraw(read(|s| !s.incoming)),
                     )
-                    .test_id("cpp.direction"),
+                    .test_id("cpp.direction")
+                    .disabled(unavailable),
                 )
                 .child(
                     icon_button(
@@ -220,39 +222,56 @@ pub(crate) fn panel() -> View {
                         || false,
                         || redraw(read(|s| s.incoming)),
                     )
-                    .disabled(|| read(|s| s.busy)),
+                    .test_id("cpp.refresh")
+                    .disabled(unavailable),
                 )
-                .child(icon_button(
-                    Lucide::Crosshair,
-                    tr("cpp.single"),
-                    || read(|s| s.single),
-                    || change(|s| s.single = !s.single),
-                ))
-                .child(icon_button(
-                    Lucide::ChevronsUpDown,
-                    tr("cpp.expand"),
-                    || false,
-                    || change(|s| s.collapsed.clear()),
-                ))
-                .child(icon_button(
-                    Lucide::ChevronsDownUp,
-                    tr("cpp.collapse"),
-                    || false,
-                    || {
-                        change(|s| {
-                            s.collapsed.insert(Vec::new());
-                        })
-                    },
-                ))
-                .child(icon_button(
-                    Lucide::X,
-                    tr("editor.close_tab"),
-                    || false,
-                    || {
-                        change(|s| s.graph = None);
-                        store::toggle_right_panel();
-                    },
-                )),
+                .child(
+                    icon_button(
+                        Lucide::Crosshair,
+                        tr("cpp.single"),
+                        || read(|s| s.single),
+                        || change(|s| s.single = !s.single),
+                    )
+                    .test_id("cpp.single")
+                    .disabled(unavailable),
+                )
+                .child(
+                    icon_button(
+                        Lucide::ChevronsUpDown,
+                        tr("cpp.expand"),
+                        || false,
+                        || change(|s| s.fold_all(false)),
+                    )
+                    .test_id("cpp.expand")
+                    .disabled(|| read(|s| !s.can_fold_all(false))),
+                )
+                .child(
+                    icon_button(
+                        Lucide::ChevronsDownUp,
+                        tr("cpp.collapse"),
+                        || false,
+                        || change(|s| s.fold_all(true)),
+                    )
+                    .test_id("cpp.collapse")
+                    .disabled(|| read(|s| !s.can_fold_all(true))),
+                )
+                .child(
+                    icon_button(
+                        Lucide::X,
+                        tr("cpp.close_hierarchy"),
+                        || false,
+                        || {
+                            change(|s| {
+                                s.graph = None;
+                                s.selected = None;
+                                s.fold_all(false);
+                            });
+                            store::toggle_right_panel();
+                        },
+                    )
+                    .test_id("cpp.close")
+                    .disabled(unavailable),
+                ),
         )
         .child(
             scroll()

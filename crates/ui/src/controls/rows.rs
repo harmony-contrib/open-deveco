@@ -36,6 +36,10 @@ impl Rows {
         }
     }
 
+    pub(crate) fn restore_after_render(self, index: usize) {
+        after_render(move || self.go(index, 0, "current"));
+    }
+
     pub fn leaf(self, rank: impl Fn() -> usize + Copy + 'static, depth: usize) -> ButtonElement {
         self.node(rank, depth, element_ref(), || None, || {})
     }
@@ -46,7 +50,7 @@ impl Rows {
         let toggle = stored(toggle);
         let press = move || {
             toggle.with(|toggle| toggle());
-            after_render(move || self.go(index, 0, "current"));
+            self.restore_after_render(index);
         };
         self.node(move || index, 0, element_ref(), move || Some(open), press)
             .on_press(press)

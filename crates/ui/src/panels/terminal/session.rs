@@ -11,6 +11,7 @@ use open_deveco_core::{CoreError, TerminalLaunch, TerminalService, TerminalTarge
 use super::{Dock, Surface, menu_action, menu_divider};
 use crate::{
     i18n::tr,
+    store,
     store::terminal::{self, Direction, Pane},
 };
 
@@ -93,6 +94,26 @@ impl Session {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Context {
+    serial: u64,
+    at: Option<(f32, f32, bool)>,
+}
+
+impl Context {
+    fn show(&mut self, x: f32, y: f32, empty: bool) {
+        self.serial = self.serial.wrapping_add(1);
+        self.at = Some((x, y, empty));
+    }
+
+    fn close(&mut self, serial: u64) {
+        // The previous popup can finish closing after a second right-click.
+        if self.serial == serial {
+            self.at = None;
+        }
+    }
+}
+
 pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> impl IntoElement {
     let surface = component_ref::<nsh_ghostty::GhosttyTerminal>();
     let content = element_ref();
@@ -148,7 +169,7 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
             on_key_with("ctrl+shift+v", options, move |_| dock.paste());
         }
     });
-    let context = signal(None);
+    let context = signal(Context::default());
     let message = signal(None);
     let session = Rc::new(Session {
         service,
@@ -168,7 +189,7 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
         if shown {
             dock.target.set(Some(surface));
         } else {
-            context.set(None);
+            context.update(|m| m.at = None);
         }
         if let Some(api) = surface.api::<nsh_ghostty::GhosttyTerminalApi>() {
             if shown {
@@ -202,8 +223,18 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
                 .test_id(&format!("terminal-surface-{id}"))
                 .renderer(TerminalRendererMode::Canvas)
                 .custom_theme(crate::theme::terminal)
-                .font_size(px(13.0))
-                .line_height(px(18.0))
+                .font_family(|| {
+                    store::editor_pref(|p| {
+                        (!p.editor_font.is_empty())
+                            .then(|| SharedString::from(p.editor_font.clone()))
+                    })
+                })
+                .font_size(|| store::editor_pref(|p| px(f32::from(p.font_size))))
+                .line_height(|| {
+                    store::editor_pref(|p| {
+                        px(f32::from(p.font_size) * f32::from(p.line_height_percent) / 100.)
+                    })
+                })
                 .padding(px(9.0))
                 .cursor_style(GhosttyCursorStyle::Bar)
                 .cursor_blink(true)
@@ -229,7 +260,7 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
                     // click carries coordinates relative to this grid.
                     if let GhosttyTerminalEvent::ContextMenu(x, y, selection) = event {
                         terminal::focus(id);
-                        context.set(Some((*x, *y, selection.is_empty())));
+                        context.update(|m| m.show(*x, *y, selection.is_empty()));
                     }
                 })
                 .on_resize(move |event: &GhosttyTerminalEvent| {
@@ -248,37 +279,7 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
                     }
                 }),
         )
-        .child(when(
-            move || context.with(Option::is_some),
-            move || {
-                let (x, y, empty) = context.get_untracked().unwrap();
-                view().absolute().left(px(x)).top(px(y)).child(
-                    crate::controls::popup_menu()
-                        .default_open(true)
-                        .on_close(move || context.set(None))
-                        .trigger(view().w(px(1.)).h(px(1.)))
-                        .child(
-                            menu_action(tr("terminal.copy"), move || dock.copy()).disabled(empty),
-                        )
-                        .child(menu_action(tr("terminal.paste"), move || dock.paste()))
-                        .child(menu_action(tr("terminal.select_all"), move || {
-                            dock.select_all()
-                        }))
-                        .child(menu_divider())
-                        .child(menu_action(tr("terminal.find"), move || {
-                            dock.searching.set(true)
-                        }))
-                        .child(menu_divider())
-                        .child(menu_action(tr("terminal.split_right"), || {
-                            terminal::split(Direction::Right)
-                        }))
-                        .child(menu_action(tr("terminal.split_down"), || {
-                            terminal::split(Direction::Down)
-                        }))
-                        .child(menu_action(tr("terminal.close_pane"), terminal::close_pane)),
-                )
-            },
-        ))
+        .child(context_menu(context, dock))
         .child(when(
             move || message.with(Option::is_some),
             move || {
@@ -290,4 +291,124 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
                 )
             },
         ))
+}
+
+fn context_menu(context: Signal<Context>, dock: Dock) -> impl IntoElement {
+    each(
+        move || {
+            context.with(|m| {
+                m.at.map(|at| (m.serial, at))
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            })
+        },
+        |(serial, _)| *serial,
+        move |item, _| {
+            let (serial, (x, y, empty)) = item.get_untracked();
+            view().absolute().left(px(x)).top(px(y)).child(
+                crate::controls::popup_menu()
+                    .default_open(true)
+                    // NSH's default consumes an outside secondary press before
+                    // it can reach Ghostty. Let it through while still closing
+                    // the old menu for Escape and every outside press.
+                    .close_on_press_outside(false)
+                    .on_cancel(move || context.update(|m| m.close(serial)))
+                    .on_close(move || context.update(|m| m.close(serial)))
+                    .trigger(view().w(px(1.)).h(px(1.)))
+                    .child(
+                        menu_action(tr("terminal.copy"), move || dock.copy())
+                            .test_id("terminal-copy")
+                            .disabled(empty),
+                    )
+                    .child(menu_action(tr("terminal.paste"), move || dock.paste()))
+                    .child(menu_action(tr("terminal.select_all"), move || {
+                        dock.select_all()
+                    }))
+                    .child(menu_divider())
+                    .child(menu_action(tr("terminal.find"), move || {
+                        dock.searching.set(true)
+                    }))
+                    .child(menu_divider())
+                    .child(menu_action(tr("terminal.split_right"), || {
+                        terminal::split(Direction::Right)
+                    }))
+                    .child(menu_action(tr("terminal.split_down"), || {
+                        terminal::split(Direction::Down)
+                    }))
+                    .child(menu_action(tr("terminal.close_pane"), terminal::close_pane)),
+            )
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delayed_close_does_not_clear_a_replacement_menu() {
+        let mut context = Context::default();
+        context.show(40., 20., true);
+        let previous = context.serial;
+        context.show(260., 130., false);
+        context.close(previous);
+        assert_eq!(context.at, Some((260., 130., false)));
+    }
+
+    #[component]
+    fn ContextPanel() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let dock = Dock {
+            target: signal(None),
+            searching: signal(false),
+            focus: signal(false),
+        };
+        let context = signal(Context::default());
+        let point = move |id: &'static str, x: f32, y: f32, empty: bool| {
+            view()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(60.))
+                .h(px(36.))
+                .test_id(id)
+                .on_press(|| {})
+                .on_context_menu(move |event: &ContextMenuEvent| {
+                    let at = event.page_position;
+                    context.update(|m| m.show(at.x.0, at.y.0, empty));
+                })
+        };
+        view()
+            .size_full()
+            .relative()
+            .child(point("first", 10., 10., true))
+            .child(point("second", 450., 130., false))
+            .child(context_menu(context, dock))
+    }
+
+    #[test]
+    fn a_second_context_event_moves_the_menu_and_updates_copy() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ContextPanel>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(920.), px(680.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let copy = "id:terminal-copy";
+        ui.wait_for("id:first")?;
+        ui.right_click("id:first")?;
+        ui.wait_for(copy)?;
+        assert!(!ui.screen().enabled(copy)?);
+        let first = ui.screen().layout(copy)?.unwrap().bounds.origin;
+        ui.right_click("id:second")?;
+        ui.wait_for(copy)?;
+        assert!(ui.screen().enabled(copy)?);
+        let second = ui.screen().layout(copy)?.unwrap().bounds.origin;
+        assert!(second.x > first.x && second.y > first.y);
+        ui.press("id:first")?;
+        ui.wait_for_gone(copy, Duration::from_secs(1))?;
+        ui.right_click("id:second")?;
+        ui.wait_for(copy)?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone(copy, Duration::from_secs(1))
+    }
 }

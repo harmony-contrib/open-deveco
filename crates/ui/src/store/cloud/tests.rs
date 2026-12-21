@@ -338,7 +338,8 @@ fn Harness() -> impl IntoElement {
                 assert!(!busy());
             },
         ))
-        .child(crate::windows::signing::upload());
+        .child(crate::windows::signing::upload())
+        .child(crate::controls::floating_context_menu_layer());
     if app_services().build.agc_adapter().is_some() {
         crate::app_menu::install();
         body.child(crate::windows::settings_window())
@@ -361,6 +362,7 @@ fn start_with(mock: Mock) -> (Restore, Arc<Mock>, Headless) {
     let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
     // Desktop Tab navigation includes rows as well as text inputs.
     cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
     cfg.viewport = nsh_engine::Size::new(px(1600.), px(840.));
     (restore, build, Headless::start(cfg).unwrap())
 }
@@ -370,6 +372,9 @@ fn local_requests_need_no_account_and_remote_deployment_needs_confirmation() -> 
     ui.wait_for("id:cloud.run")?;
     ui.press("id:cloud.run")?;
     ui.wait_for("hello replied {}")?;
+    ui.right_click("hello replied {}")?;
+    ui.press("Copy Visible Output")?;
+    assert_eq!(ui.screen().clipboard(), Some("hello replied {}"));
     ui.press("id:cloud.connect")?;
     ui.wait_for("Offline")?;
     ui.press("id:cloud.deploy")?;
@@ -382,6 +387,53 @@ fn local_requests_need_no_account_and_remote_deployment_needs_confirmation() -> 
     ui.wait_for("In review")
 }
 #[test]
+fn blank_resource_names_block_create_and_confirmation_stays_visible_while_busy()
+-> Result<(), String> {
+    let (_restore, backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.new")?;
+    ui.press("id:cloud.new")?;
+    ui.press("Cloud Function")?;
+    ui.wait_for("id:cloud.name")?;
+    assert!(!ui.screen().enabled("id:cloud.create")?);
+    ui.type_text("id:cloud.name", "   ")?;
+    assert!(!ui.screen().enabled("id:cloud.create")?);
+    ui.type_text("id:cloud.name", "example")?;
+    assert!(ui.screen().enabled("id:cloud.create")?);
+    ui.press("Cancel")?;
+    ui.press("id:cloud.connect")?;
+    ui.wait_for("Offline")?;
+    ui.press("id:cloud.deploy")?;
+    ui.wait_for("id:cloud.cancel-confirm")?;
+    let (entered, waiting) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    *backend.pause.lock().unwrap() = Some(Pause {
+        after: 0,
+        entered,
+        resume,
+    });
+    ui.press("Review Status")?;
+    waiting
+        .recv_timeout(Duration::from_secs(2))
+        .map_err(|e| e.to_string())?;
+    assert!(!ui.screen().enabled("id:cloud.cancel-confirm")?);
+    assert!(!ui.screen().enabled("id:cloud.confirm")?);
+    release.send(()).unwrap();
+    ui.wait_for("In review")?;
+    ui.set_viewport(nsh_engine::Size::new(px(1150.), px(325.)))?;
+    let before = ui.screen().layout("id:cloud.confirm")?.unwrap();
+    assert!(!before.clipped);
+    ui.scroll("id:cloud.sidebar-scroll", px(120.))?;
+    assert_eq!(
+        before.bounds,
+        ui.screen().layout("id:cloud.confirm")?.unwrap().bounds
+    );
+    ui.press("id:cloud.cancel-confirm")?;
+    ui.wait_for_gone("id:cloud.confirm", Duration::from_secs(1))?;
+    assert!(!backend.deployed.load(Ordering::Acquire));
+    Ok(())
+}
+
+#[test]
 fn reports_filter_freezes_by_fingerprint_and_show_metrics() -> Result<(), String> {
     let (_restore, _backend, mut ui) = start_mock();
     ui.wait_for("id:cloud.run")?;
@@ -392,6 +444,11 @@ fn reports_filter_freezes_by_fingerprint_and_show_metrics() -> Result<(), String
     ui.wait_for("Unexpected error")?;
     ui.press("id:cloud.refresh")?;
     ui.wait_for("Unexpected error")?;
+    ui.press("id:cloud.report.0")?;
+    ui.wait_for("id:cloud.stack")?;
+    ui.right_click("id:cloud.stack")?;
+    ui.press("Copy Visible Output")?;
+    assert_eq!(ui.screen().clipboard(), Some("at start"));
     ui.press("id:cloud.freeze")?;
     ui.wait_for("Blocked UI")?;
     ui.wait_for_gone("Unexpected error", Duration::from_secs(1))?;

@@ -493,7 +493,18 @@ pub(super) fn poll() {
 pub(crate) fn refresh() {
     scan(None)
 }
+pub(crate) fn can_create() -> bool {
+    get(|s| {
+        s.operation.is_none()
+            && s.draft
+                .is_some_and(|kind| kind == Kind::Program || !s.name.trim().is_empty())
+    })
+}
+
 pub(crate) fn create() {
+    if !can_create() {
+        return;
+    }
     let request = state().with(|s| {
         s.cloud.draft.map(|kind| Scaffold {
             kind,

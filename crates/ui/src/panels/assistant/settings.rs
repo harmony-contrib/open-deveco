@@ -1,6 +1,9 @@
 use super::*;
 use open_deveco_core::ai::{AiSettings, CredentialState, CredentialStatus, McpTool, Provider};
-use std::sync::atomic::AtomicBool;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 fn field(key: &'static str, value: Signal<String>) -> View {
     col().gap_1().child(label(tr(key))).child(
@@ -85,7 +88,11 @@ enum Transport {
     Stdio,
 }
 
+#[derive(Default)]
+struct Saving(bool);
+
 pub(super) fn form(rules_only: bool) -> impl IntoElement {
+    let owner = Owner::current();
     let service = app_services().ai;
     let config = service.as_ref().map(|s| s.settings()).unwrap_or_default();
     let saved = signal(config.clone());
@@ -115,7 +122,7 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
     let command = signal(config.mcp_command);
     let arguments = signal(serde_json::Value::from(config.mcp_args).to_string());
     let status = signal(String::new());
-    let busy = signal(false);
+    let busy = crate::projects::local::<Saving>();
     let mut providers = row().flex_wrap();
     for (id, name, default) in [
         (Provider::OpenAi, "OpenAI", "https://api.openai.com/v1"),
@@ -186,7 +193,7 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                                 },
                             ))
                             .child(scope_chip(
-                                "HTTP",
+                                tr("ai.mcp_http"),
                                 move || transport.get() == Transport::Http,
                                 move || transport.set(Transport::Http),
                             ))
@@ -234,8 +241,9 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                         status.set(nsh_core::t!("ai.unavailable"));
                         return;
                     };
-                    let http = transport.get_untracked() == Transport::Http;
-                    let stdio = transport.get_untracked() == Transport::Stdio;
+                    let previous = service.settings();
+                    let http = !rules_only && transport.get_untracked() == Transport::Http;
+                    let stdio = !rules_only && transport.get_untracked() == Transport::Stdio;
                     let mut mcp_args = Vec::new();
                     if stdio {
                         if command.get_untracked().trim().is_empty() {
@@ -251,28 +259,36 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                             mcp_args = args;
                         }
                     }
-                    let settings = AiSettings {
-                        enabled: enabled.get_untracked(),
-                        provider: provider.get_untracked(),
-                        endpoint: endpoint.get_untracked(),
-                        model: model.get_untracked(),
-                        mcp_endpoint: if http {
-                            mcp.get_untracked()
-                        } else {
-                            String::new()
-                        },
-                        mcp_header: if http {
-                            header.get_untracked()
-                        } else {
-                            String::new()
-                        },
-                        mcp_command: if stdio {
-                            command.get_untracked().trim().to_owned()
-                        } else {
-                            String::new()
-                        },
-                        mcp_args,
-                        instructions: rules.get_untracked(),
+                    // A Rules form can remain open while provider settings change elsewhere.
+                    let settings = if rules_only {
+                        AiSettings {
+                            instructions: rules.get_untracked(),
+                            ..previous.clone()
+                        }
+                    } else {
+                        AiSettings {
+                            enabled: enabled.get_untracked(),
+                            provider: provider.get_untracked(),
+                            endpoint: endpoint.get_untracked(),
+                            model: model.get_untracked(),
+                            mcp_endpoint: if http {
+                                mcp.get_untracked()
+                            } else {
+                                String::new()
+                            },
+                            mcp_header: if http {
+                                header.get_untracked()
+                            } else {
+                                String::new()
+                            },
+                            mcp_command: if stdio {
+                                command.get_untracked().trim().to_owned()
+                            } else {
+                                String::new()
+                            },
+                            mcp_args,
+                            instructions: rules.get_untracked(),
+                        }
                     };
                     let secret = key.get_untracked();
                     let mcp_secret = if http {
@@ -280,44 +296,59 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                     } else {
                         String::new()
                     };
-                    let previous = service.settings();
-                    let reset = !settings.enabled
+                    let reset = (previous.enabled && !settings.enabled)
                         || previous.provider != settings.provider
                         || previous.endpoint.trim_end_matches('/')
                             != settings.endpoint.trim().trim_end_matches('/');
-                    let suggestions = settings.enabled && inline.get_untracked();
-                    ai::history::save();
-                    busy.set(true);
-                    spawn(async move {
-                        let result = blocking(move || {
+                    let suggestions = settings.enabled
+                        && if rules_only {
+                            chat().with_untracked(|c| c.inline)
+                        } else {
+                            inline.get_untracked()
+                        };
+                    if reset {
+                        ai::history::save();
+                    }
+                    status.set(String::new());
+                    busy.set(Saving(true));
+                    // A credential prompt can outlive the current form. Always
+                    // publish the configuration in the owning project's scope.
+                    crate::plugins::background_task(
+                        move |_| {
                             service
                                 .configure_with_mcp(settings, secret, mcp_secret)
                                 .map(|()| (service.credential_state(), service.settings()))
-                        })
-                        .await;
-                        busy.set(false);
-                        match result {
-                            Ok(Ok((state, config))) => {
-                                saved.set(config);
-                                credentials.set(state);
-                                key.set(String::new());
-                                mcp_key.set(String::new());
-                                let warning = credential_notice(state);
-                                status.set(
-                                    warning.clone().unwrap_or_else(|| nsh_core::t!("ai.saved")),
-                                );
-                                ai::configured(reset, suggestions);
-                                if let Some(message) = warning {
-                                    store::set_status_custom(message.clone());
-                                    ai::error(message);
+                                .map_err(|e| e.to_string())
+                        },
+                        move |result| {
+                            busy.set(Saving(false));
+                            let message = match result {
+                                Ok((state, config)) => {
+                                    if owner.is_live() {
+                                        saved.set(config);
+                                        credentials.set(state);
+                                        key.set(String::new());
+                                        mcp_key.set(String::new());
+                                    }
+                                    ai::configured(reset, suggestions);
+                                    let warning = credential_notice(state);
+                                    if let Some(message) = &warning {
+                                        store::set_status_custom(message.clone());
+                                        ai::error(message);
+                                    }
+                                    warning.unwrap_or_else(|| nsh_core::t!("ai.saved"))
                                 }
+                                Err(error) => error,
+                            };
+                            if owner.is_live() {
+                                status.set(message);
+                            } else {
+                                store::set_status_custom(message);
                             }
-                            Ok(Err(e)) => status.set(e.to_string()),
-                            Err(e) => status.set(e.to_string()),
-                        }
-                    });
+                        },
+                    );
                 })
-                .disabled(move || busy.get())
+                .disabled(move || busy.with(|b| b.0))
                 .test_id("assistant-save"),
             ),
         )
@@ -325,13 +356,36 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
 }
 
 pub(super) fn tools() -> impl IntoElement {
+    let config = computed(ai::settings);
+    dynamic(move || tools_for(config.get()))
+}
+
+// A request also ends when leaving the tab or replacing its provider.
+struct ToolRequest(Arc<AtomicBool>);
+impl Drop for ToolRequest {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+fn tools_for(settings: AiSettings) -> impl IntoElement {
     let busy = signal(false);
+    let pending = stored(None::<ToolRequest>);
+    let begin = move || {
+        let token = Arc::new(AtomicBool::new(false));
+        pending.replace(Some(ToolRequest(token.clone())));
+        busy.set(true);
+        token
+    };
+    let finish = move || {
+        pending.replace(None);
+        busy.set(false);
+    };
     let result = signal(String::new());
     let succeeded = signal(false);
     let tools = signal(Vec::<McpTool>::new());
     let selected = signal(None::<McpTool>);
     let args = signal("{}".to_owned());
-    let settings = app_services().ai.map(|s| s.settings()).unwrap_or_default();
     let (name, address) = if settings.mcp_command.is_empty() {
         ("ai.mcp_url", settings.mcp_endpoint)
     } else {
@@ -349,20 +403,26 @@ pub(super) fn tools() -> impl IntoElement {
                 .child(
                     secondary_button(tr("ai.list"), move || {
                         succeeded.set(false);
+                        selected.set(None);
+                        tools.set(vec![]);
                         let Some(service) = app_services().ai.and_then(|s| s.provider().ok())
                         else {
                             result.set(nsh_core::t!("ai.unavailable"));
                             return;
                         };
-                        busy.set(true);
-                        selected.set(None);
                         result.set(String::new());
-                        tools.set(vec![]);
+                        let token = begin();
+                        let cancel = token.clone();
                         spawn(async move {
-                            let reply =
-                                blocking(move || service.tools(&AtomicBool::new(false))).await;
-                            busy.set(false);
+                            let reply = blocking(move || service.tools(&cancel)).await;
+                            if token.load(Ordering::Acquire) {
+                                return;
+                            }
+                            finish();
                             match reply {
+                                Ok(Ok(list)) if list.is_empty() => {
+                                    result.set(nsh_core::t!("ai.mcp_empty"))
+                                }
                                 Ok(Ok(list)) => tools.set(list),
                                 Ok(Err(e)) => result.set(e.to_string()),
                                 Err(e) => result.set(e.to_string()),
@@ -371,6 +431,16 @@ pub(super) fn tools() -> impl IntoElement {
                     })
                     .disabled(move || !configured || busy.get()),
                 )
+                .child(when(
+                    move || busy.get(),
+                    move || {
+                        secondary_button(tr("modals.cancel"), move || {
+                            finish();
+                            result.set(nsh_core::t!("agent.cancelled"));
+                        })
+                        .test_id("assistant-tool-cancel")
+                    },
+                ))
                 .child(secondary_button(tr("ai.configure"), || {
                     ai::page(Page::Model)
                 })),
@@ -420,14 +490,18 @@ pub(super) fn tools() -> impl IntoElement {
                                 return;
                             };
                             let params = args.get_untracked();
-                            busy.set(true);
+                            let token = begin();
+                            let cancel = token.clone();
                             result.set(String::new());
                             spawn(async move {
                                 let reply = blocking(move || {
-                                    service.call_tool(&tool.name, &params, &AtomicBool::new(false))
+                                    service.call_tool(&tool.name, &params, &cancel)
                                 })
                                 .await;
-                                busy.set(false);
+                                if token.load(Ordering::Acquire) {
+                                    return;
+                                }
+                                finish();
                                 match reply {
                                     Ok(Ok(text)) => {
                                         succeeded.set(true);
@@ -459,6 +533,167 @@ pub(super) fn tools() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use open_deveco_core::{
+        AppServices, CoreResult,
+        ai::{AiProvider, AiRequest, AiService},
+    };
+    use std::{
+        sync::Mutex,
+        time::{Duration, Instant},
+    };
+
+    #[derive(Default)]
+    struct MockProvider {
+        listed: AtomicBool,
+        started: AtomicBool,
+        cancelled: Mutex<Option<std::sync::mpsc::Sender<bool>>>,
+        prompt: Mutex<String>,
+    }
+
+    impl AiProvider for MockProvider {
+        fn stream(
+            &self,
+            request: &AiRequest,
+            _: &AtomicBool,
+            emit: &mut dyn FnMut(&str),
+        ) -> CoreResult<()> {
+            *self.prompt.lock().unwrap() = request.prompt.clone();
+            emit("Response");
+            Ok(())
+        }
+
+        fn tools(&self, _: &AtomicBool) -> CoreResult<Vec<McpTool>> {
+            if !self.listed.swap(true, Ordering::Relaxed) {
+                return Ok(vec![]);
+            }
+            Ok(vec![McpTool {
+                name: "Mock tool".into(),
+                description: "A tool".into(),
+                input_schema: "{}".into(),
+            }])
+        }
+
+        fn call_tool(&self, _: &str, _: &str, cancel: &AtomicBool) -> CoreResult<String> {
+            self.started.store(true, Ordering::Release);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !cancel.load(Ordering::Acquire) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if let Some(tx) = self.cancelled.lock().unwrap().take() {
+                let _ = tx.send(cancel.load(Ordering::Acquire));
+            }
+            Ok("Late response".into())
+        }
+    }
+
+    #[derive(Default)]
+    struct MockService {
+        provider: Arc<MockProvider>,
+        settings: Mutex<AiSettings>,
+    }
+
+    impl AiService for MockService {
+        fn provider(&self) -> CoreResult<Arc<dyn AiProvider>> {
+            Ok(self.provider.clone())
+        }
+        fn settings(&self) -> AiSettings {
+            self.settings.lock().unwrap().clone()
+        }
+        fn configure(&self, settings: AiSettings, _: String) -> CoreResult<()> {
+            *self.settings.lock().unwrap() = settings;
+            Ok(())
+        }
+    }
+
+    struct Restore(AppServices);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    #[component]
+    fn SettingsPanel() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        // Chat poll stays paused so a reply is in flight during the Rules save.
+        panel()
+    }
+
+    #[test]
+    fn settings_preserve_chat_and_tools_can_cancel_late_results() -> Result<(), String> {
+        let old = crate::services::default_services();
+        let _restore = Restore(old.clone());
+        let service = Arc::new(MockService::default());
+        crate::services::set_app_services(AppServices {
+            ai: Some(service.clone()),
+            ..old
+        });
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SettingsPanel>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(660.), px(1160.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let prompt = "id:assistant-prompt";
+        ui.wait_for(prompt)?;
+        ui.press("id:assistant-agent")?;
+        ui.type_text(prompt, "@prob")?;
+        ui.press_key("tab")?;
+        ui.wait_for("@problems")?;
+        ui.press("Model")?;
+        ui.press("id:assistant-enable")?;
+        ui.type_text("id:ai.model", "Test model")?;
+        ui.press("HTTP")?;
+        ui.type_text("id:ai.mcp_url", "https://example.invalid")?;
+        ui.press("id:assistant-save")?;
+        ui.wait_for("Settings saved")?;
+        ui.press("Back to chat")?;
+        ui.wait_for("Test model")?;
+        assert!(ui.screen().selected("id:assistant-agent")?);
+        ui.press("@problems")?;
+        ui.press("id:assistant-agent")?;
+        ui.type_text(prompt, "Hello")?;
+        ui.press_key("enter")?;
+        ui.wait_for("Stop generating")?;
+        ui.press("Rules")?;
+        ui.type_text("id:ai.rules", "Use plain text")?;
+        ui.press("id:assistant-save")?;
+        ui.wait_for("Settings saved")?;
+        assert_eq!(service.settings().instructions, "Use plain text");
+        assert_eq!(service.settings().model, "Test model");
+        ui.press("Back to chat")?;
+        ui.wait_for("Stop generating")?;
+        ui.wait_until("prompt reached provider", Duration::from_secs(1), |_| {
+            *service.provider.prompt.lock().unwrap() == "Hello"
+        })?;
+        ui.press("Stop generating")?;
+
+        ui.press("MCP")?;
+        ui.wait_for("text:https://example.invalid")?;
+        ui.press("List tools")?;
+        ui.wait_for("No tools available")?;
+        ui.press("List tools")?;
+        ui.wait_for("Mock tool")?;
+        ui.press("Mock tool")?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        *service.provider.cancelled.lock().unwrap() = Some(tx);
+        ui.press("Run selected tool")?;
+        ui.wait_for("id:assistant-tool-cancel")?;
+        ui.wait_until("tool reached provider", Duration::from_secs(2), |_| {
+            service.provider.started.load(Ordering::Acquire)
+        })?;
+        assert!(!ui.screen().enabled("List tools")?);
+        ui.press("id:assistant-tool-cancel")?;
+        // The provider runs on a real worker, independently of the virtual UI clock.
+        assert!(
+            rx.recv_timeout(Duration::from_secs(2))
+                .expect("worker cancelled")
+        );
+        ui.wait_for("Request stopped")?;
+        assert!(ui.screen().enabled("List tools")?);
+        ui.wait_for_gone("Attach result to chat", Duration::from_secs(1))
+    }
 
     #[component]
     fn ModelForm() -> impl IntoElement {
