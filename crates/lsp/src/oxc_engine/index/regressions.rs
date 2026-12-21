@@ -160,12 +160,14 @@ fn file_dependencies_and_ohpm_store_subpaths_resolve_to_public_entrypoints() {
         let target_at = lsp.goto_definition(&file, &text, pos).unwrap().unwrap();
         assert_eq!(target_at.file, target, "{text}");
         assert!(target_at.range.start.column > 0, "{target_at:?}");
+        let hover = lsp.hover(&file, &text, pos).unwrap().unwrap();
+        // The fixture joins a slash-separated relative path. On Windows
+        // directory enumeration uses native separators for the same file.
+        let normalized = |text: &str| text.replace(std::path::MAIN_SEPARATOR, "/");
         assert!(
-            lsp.hover(&file, &text, pos)
-                .unwrap()
-                .unwrap()
-                .contents
-                .contains(&target.display().to_string())
+            normalized(&hover.contents).contains(&normalized(&target.to_string_lossy())),
+            "{spec}: {}",
+            hover.contents
         );
     }
 }
