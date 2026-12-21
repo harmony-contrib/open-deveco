@@ -134,8 +134,21 @@ fn row(m: Model, item: nsh_base::ButtonElement, key: Selection) -> nsh_base::But
         })
 }
 
-fn list(m: Model, summary: Arc<Summary>) -> View {
-    let rows = Rows::new();
+pub(super) fn location(d: &Diagnostic) -> Option<String> {
+    if d.file.as_os_str().is_empty() {
+        return None;
+    }
+    let mut label = d.file.display().to_string();
+    if d.line > 0 {
+        label.push_str(&format!(":{}", d.line));
+        if d.column > 0 {
+            label.push_str(&format!(":{}", d.column));
+        }
+    }
+    Some(label)
+}
+
+fn list(m: Model, summary: Arc<Summary>, rows: Rows) -> View {
     let expanded = m.expanded.get();
     let issues: Vec<_> = summary
         .diagnostics
@@ -144,17 +157,21 @@ fn list(m: Model, summary: Arc<Summary>) -> View {
         .filter(|(i, _)| visible(m, *i))
         .collect();
     let has_children = !issues.is_empty() || !summary.tasks.is_empty();
+    let toggle_root = move || {
+        rows.restore_after_render(0);
+        m.expanded.update(|v| *v = !*v);
+    };
     let root = rows
         .node(
             || 0,
             0,
             element_ref(),
             move || has_children.then_some(expanded),
-            move || m.expanded.update(|v| *v = !*v),
+            toggle_root,
         )
         .on_press(move || {
             if m.selection.get_untracked() == Selection::Root && has_children {
-                m.expanded.update(|v| *v = !*v)
+                toggle_root()
             }
             m.selection.set(Selection::Root);
         });
@@ -225,6 +242,7 @@ fn list(m: Model, summary: Arc<Summary>) -> View {
             let open = !m.folded.with(|paths| paths.contains(&path));
             let dir = path.clone();
             let toggle = move || {
+                rows.restore_after_render(rank);
                 m.folded.update(|paths| {
                     if !paths.remove(&dir) {
                         paths.insert(dir.clone());
@@ -284,7 +302,10 @@ fn list(m: Model, summary: Arc<Summary>) -> View {
             });
             let message = diagnostic_message(d);
             let file = d.file.file_name().unwrap_or_default().to_string_lossy();
-            let hint = format!("{}:{}:{}\n{}", d.file.display(), d.line, d.column, message);
+            let hint = location(d).map_or_else(
+                || message.clone(),
+                |location| format!("{location}\n{message}"),
+            );
             let issue = d.clone();
             let item = rows
                 .node(move || rank, 2, anchor, || None, || {})
@@ -301,13 +322,17 @@ fn list(m: Model, summary: Arc<Summary>) -> View {
                     .tooltip(crate::controls::hint_tooltip(SharedString::from(hint)))
                     .child(semantic_icon(diagnostic_icon(d.severity).0, 14.))
                     .child(label(message))
-                    .child(
-                        text(format!("{file}:{}", d.line))
-                            .text_size(px(11.5))
-                            .max_w(px(112.))
-                            .truncate()
-                            .text_color(|| theme().muted_foreground),
-                    ),
+                    .child((!file.is_empty()).then(|| {
+                        text(if d.line > 0 {
+                            format!("{file}:{}", d.line)
+                        } else {
+                            file.into_owned()
+                        })
+                        .text_size(px(11.5))
+                        .max_w(px(112.))
+                        .truncate()
+                        .text_color(|| theme().muted_foreground)
+                    })),
             );
         }
     }
@@ -345,9 +370,12 @@ fn list(m: Model, summary: Arc<Summary>) -> View {
 }
 
 pub(super) fn panel(m: Model) -> impl IntoElement {
+    let rows = Rows::new();
     scroll()
         .test_id("build-tree")
         .w_full()
         .h_full()
-        .child(dynamic(move || list(m, m.summary.get()).into_element()))
+        .child(dynamic(move || {
+            list(m, m.summary.get(), rows).into_element()
+        }))
 }

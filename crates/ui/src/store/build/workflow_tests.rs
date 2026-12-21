@@ -12,13 +12,29 @@ use std::{
 #[derive(Default)]
 struct Fixture {
     events: Mutex<Vec<String>>,
+    remote: bool,
 }
 impl Fixture {
     fn record(&self, event: &str) {
         self.events.lock().unwrap().push(event.into())
     }
 }
+impl CompanionService for Fixture {
+    fn connect(&self, _: &Path, _: &str, _: &str) -> CoreResult<()> {
+        unreachable!()
+    }
+    fn disconnect(&self) {}
+    fn connected_root(&self) -> Option<PathBuf> {
+        Some("other-workspace".into())
+    }
+    fn has_local_terminal(&self) -> bool {
+        false
+    }
+}
 impl BuildService for Fixture {
+    fn companion(&self) -> Option<&dyn CompanionService> {
+        self.remote.then_some(self)
+    }
     fn name(&self) -> &'static str {
         "fixture"
     }
@@ -114,6 +130,50 @@ impl Drop for Restore {
 }
 
 #[component]
+fn RemoteTasks() -> impl IntoElement {
+    crate::projects::test_scope();
+    init_i18n(LanguageOption::En);
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    crate::store::seed_plugin_editor();
+    state().update(|s| s.project.root = "demo".into());
+    view()
+        .size_full()
+        .child(crate::panels::hvigor::panel())
+        .child(crate::companion::layer())
+}
+
+#[test]
+fn hvigor_refresh_and_run_require_pairing_the_current_workspace() -> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    let fixture = Arc::new(Fixture {
+        remote: true,
+        ..Default::default()
+    });
+    set_app_services(AppServices {
+        build: fixture.clone(),
+        ..original
+    });
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RemoteTasks>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    cfg.viewport = nsh_engine::Size::new(px(960.), px(760.));
+    let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("id:hvigor.refresh")?;
+    ui.press("id:hvigor.refresh")?;
+    ui.wait_for("other-workspace")?;
+    ui.press_key("escape")?;
+    ui.wait_for_gone("other-workspace", Duration::from_secs(1))?;
+    ui.press("id:hvigor.command")?;
+    ui.type_text("id:hvigor.input", "assembleApp")?;
+    ui.submit("id:hvigor.input")?;
+    ui.wait_for("other-workspace")?;
+    assert!(fixture.events.lock().unwrap().is_empty());
+    Ok(())
+}
+
+#[component]
 fn Harness() -> impl IntoElement {
     init_i18n(LanguageOption::En);
     crate::theme::apply_ide_theme();
@@ -181,8 +241,25 @@ fn auto_apply_coalesces_saves_and_hvigor_discovers_custom_tasks() -> Result<(), 
         ..original
     });
     let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
     cfg.viewport = nsh_engine::Size::new(px(380.), px(620.));
     let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("id:hvigor.folder:/tasks")?;
+    assert!(!ui.screen().matches("assembleApp")?);
+    ui.press("id:hvigor.folder:/tasks")?;
+    ui.press_key("right")?;
+    ui.wait_for("id:hvigor.folder:/group/build")?;
+    ui.press_key("down")?;
+    ui.press_key("right")?;
+    ui.wait_for("assembleApp")?;
+    assert!(ui.screen().selected("id:hvigor.folder:/group/build")?);
+    ui.press_key("left")?;
+    ui.wait_for_gone("assembleApp", Duration::from_secs(1))?;
+    ui.press_key("left")?;
+    ui.press_key("left")?;
+    ui.wait_for_gone("id:hvigor.folder:/group/build", Duration::from_secs(1))?;
+    ui.press("id:hvigor.expand")?;
     ui.wait_for("assembleApp")?;
     assert!(fixture.events.lock().unwrap().is_empty());
     ui.press("id:save")?;
@@ -206,6 +283,9 @@ fn auto_apply_coalesces_saves_and_hvigor_discovers_custom_tasks() -> Result<(), 
     ui.wait_for("assembleApp")?;
     ui.press("id:hvigor.refresh")?;
     ui.wait_for("greetAtlas")?;
+    ui.press("id:hvigor.command")?;
+    ui.press_key("escape")?;
+    ui.wait_for_gone("id:hvigor.input", Duration::from_secs(1))?;
     ui.press("id:hvigor.command")?;
     ui.type_text("id:hvigor.input", "greetAtlas")?;
     ui.press("id:hvigor.submit")?;

@@ -5,7 +5,7 @@ mod session;
 
 use std::{rc::Rc, sync::Arc};
 
-use nsh_base::{theme, tooltip};
+use nsh_base::theme;
 use nsh_core::{LineHeight, prelude::*};
 use nsh_ghostty::{GhosttyTerminal, GhosttyTerminalApi};
 use open_deveco_core::TerminalService;
@@ -102,6 +102,12 @@ fn dock(service: Arc<dyn TerminalService>) -> impl IntoElement {
     let visible = computed(terminal::visible);
     let root = computed(store::current_project_root);
     effect(move || {
+        if terminal::active().is_none() {
+            dock.target.set(None);
+            dock.searching.set(false);
+        }
+    });
+    effect(move || {
         root.get();
         if visible.get() && untracked(|| terminal::active().is_none()) {
             untracked(terminal::new_session);
@@ -159,6 +165,10 @@ fn session_tab(tab: Tab, dock: Dock) -> impl IntoElement {
         .child(
             view()
                 .role(AccessibilityRole::Button)
+                .accessible(true)
+                .label(label)
+                .focusable(true)
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .test_id(&format!("terminal-tab-{id}"))
                 .accessibility_state(move || AccessibilityState {
                     selected: selected.get(),
@@ -169,7 +179,7 @@ fn session_tab(tab: Tab, dock: Dock) -> impl IntoElement {
                         rename();
                         return;
                     }
-                    if selected.get() {
+                    if selected.get_untracked() {
                         if let Some(api) = dock.api() {
                             api.focus();
                         }
@@ -180,7 +190,7 @@ fn session_tab(tab: Tab, dock: Dock) -> impl IntoElement {
                 .h_full()
                 .items_center()
                 .justify_center()
-                .tooltip(tooltip().child(text(full_path)))
+                .tooltip(crate::controls::hint_tooltip(SharedString::from(full_path)))
                 .child(
                     text(label)
                         .max_w(px(140.))
@@ -300,9 +310,7 @@ fn action(
     label: &'static str,
     press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    icon_button(icon, tr(label), || false, press)
-        .flex_shrink_0()
-        .tooltip(tooltip().child(text(tr(label))))
+    icon_button(icon, tr(label), || false, press).flex_shrink_0()
 }
 
 fn dropdown(icon: Lucide, label: &'static str, items: Vec<AnyElement>) -> impl IntoElement {
@@ -380,12 +388,11 @@ fn options(dock: Dock) -> impl IntoElement {
 }
 
 fn toolbar(dock: Dock, service: Arc<dyn TerminalService>) -> impl IntoElement {
-    let hovered = signal(false);
-    let show_actions = move || hovered.get() || dock.focus.get();
     super::tool_header()
+        // The double-click handler on the heading is pointer-only. Tab
+        // should reach the first session, not an inert container.
+        .focusable(false)
         .h(px(40.))
-        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
         .child(super::panel_title(crate::store::BottomTab::Terminal).pr_4())
         .child(
             scroll()
@@ -404,7 +411,6 @@ fn toolbar(dock: Dock, service: Arc<dyn TerminalService>) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .flex_shrink_0()
-                .style_when(move || !show_actions(), |s| s.opacity(0.))
                 .child(
                     action(Lucide::Plus, "terminal.new", terminal::new_session)
                         .test_id("terminal-new"),
@@ -420,10 +426,12 @@ fn toolbar(dock: Dock, service: Arc<dyn TerminalService>) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .flex_shrink_0()
-                .style_when(move || !show_actions(), |s| s.opacity(0.))
-                .child(action(Lucide::Search, "terminal.find", move || {
-                    dock.searching.set(true)
-                }))
+                .child(
+                    action(Lucide::Search, "terminal.find", move || {
+                        dock.searching.set(true)
+                    })
+                    .test_id("terminal-find"),
+                )
                 .child(action(Lucide::Eraser, "terminal.clear", move || {
                     dock.clear_scrollback()
                 }))

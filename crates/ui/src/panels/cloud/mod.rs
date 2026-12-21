@@ -1,5 +1,6 @@
 //! CloudDev project explorer and local Cloud Functions Requestor.
 mod operation;
+use super::console::selection::Selection;
 use crate::{
     controls::{
         button, icon_button, icon_menu_action, item_background, lucide_icon, menu_action,
@@ -33,6 +34,20 @@ fn caption(key: &'static str) -> impl IntoElement {
     text(tr(key))
         .text_size(px(12.))
         .text_color(|| theme().muted_foreground)
+}
+
+fn code_output(id: &'static str, value: impl Fn() -> String + 'static) -> View {
+    let content = computed(value);
+    let selection = Selection::new();
+    selection
+        .area(col().w_full())
+        .test_id(id)
+        .on_context_menu(selection.menu("build_view.copy", move || content.get()))
+        .child(
+            text(move || content.get())
+                .font_family("monospace")
+                .text_size(px(12.5)),
+        )
 }
 fn trigger(value: impl IntoReactive<SharedString>) -> View {
     row()
@@ -272,7 +287,7 @@ fn form() -> View {
                 .child(
                     primary_button(tr("modals.create"), cloud::create)
                         .test_id("cloud.create")
-                        .disabled(busy),
+                        .disabled(|| !cloud::can_create()),
                 )
                 .child(
                     secondary_button(tr("modals.cancel"), || edit(|s| s.draft = None))
@@ -358,6 +373,8 @@ fn set_mapping(path: Option<std::path::PathBuf>) {
 }
 fn confirm() -> View {
     col()
+        .w_full()
+        .flex_shrink_0()
         .p_2()
         .gap_2()
         .bg(|| theme().background)
@@ -384,15 +401,18 @@ fn confirm() -> View {
                         .test_id("cloud.confirm")
                         .disabled(busy),
                 )
-                .child(secondary_button(tr("modals.cancel"), || {
-                    edit(|s| s.pending = None)
-                })),
+                .child(
+                    secondary_button(tr("modals.cancel"), || edit(|s| s.pending = None))
+                        .test_id("cloud.cancel-confirm")
+                        .disabled(busy),
+                ),
         )
 }
 fn no_app() -> bool {
     busy() || get(|s| s.app.is_none())
 }
 pub(crate) fn sidebar() -> View {
+    let resources = scroll().test_id("cloud.sidebar-scroll");
     col()
         .flex_1()
         .w_full()
@@ -414,7 +434,7 @@ pub(crate) fn sidebar() -> View {
                 ),
         )
         .child(
-            scroll().flex_1().min_h(px(0.)).child(
+            resources.flex_1().min_h(px(0.)).child(
                 col()
                     .w_full()
                     .p_2()
@@ -428,7 +448,6 @@ pub(crate) fn sidebar() -> View {
                                 .gap_2()
                                 .child(account())
                                 .child(apps())
-                                .child(when(|| get(|s| s.pending.is_some()), confirm))
                                 .child(when(
                                     || get(|s| s.pending.is_none()),
                                     || {
@@ -493,6 +512,10 @@ pub(crate) fn sidebar() -> View {
                     .child(status()),
             ),
         )
+        .child(when(
+            || cloud::configured() && get(|s| s.pending.is_some()),
+            confirm,
+        ))
 }
 fn functions() -> impl IntoElement {
     dynamic(|| {
@@ -572,6 +595,7 @@ pub(crate) fn requestor() -> View {
                                         .flex_1()
                                         .w_full()
                                         .multiline(true)
+                                        .font_family("monospace")
                                         .test_id("cloud.body")
                                         .value(|| get(|s| s.body.clone()))
                                         .on_change(|v: &str| edit(|s| s.body = v.into())),
@@ -590,7 +614,9 @@ pub(crate) fn requestor() -> View {
                                     scroll()
                                         .flex_1()
                                         .min_h(px(0.))
-                                        .child(label(|| get(|s| s.response.clone()))),
+                                        .child(code_output("cloud.response", || {
+                                            get(|s| s.response.clone())
+                                        })),
                                 )
                                 .child(status()),
                         ),

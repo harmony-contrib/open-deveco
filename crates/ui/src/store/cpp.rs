@@ -15,11 +15,37 @@ pub(crate) struct Session {
     pub graph: Option<IncludeHierarchyNode>,
     pub incoming: bool,
     pub single: bool,
-    pub collapsed: HashSet<Vec<usize>>,
+    collapsed_by_default: bool,
+    exceptions: HashSet<Vec<usize>>,
     pub selected: Option<Vec<usize>>,
     pub error: String,
     pub busy: bool,
     generation: u64,
+}
+
+impl Session {
+    pub(crate) fn collapsed(&self, path: &[usize]) -> bool {
+        self.collapsed_by_default != self.exceptions.contains(path)
+    }
+
+    pub(crate) fn toggle(&mut self, path: &[usize]) {
+        if !self.busy && !self.exceptions.remove(path) {
+            self.exceptions.insert(path.to_vec());
+        }
+    }
+
+    pub(crate) fn can_fold_all(&self, collapsed: bool) -> bool {
+        !self.busy
+            && self.graph.as_ref().is_some_and(|g| !g.children.is_empty())
+            && (self.collapsed_by_default != collapsed || !self.exceptions.is_empty())
+    }
+
+    // Model all descendants, including branches not currently on screen,
+    // without walking a potentially large graph just to fold the root.
+    pub(crate) fn fold_all(&mut self, collapsed: bool) {
+        self.collapsed_by_default = collapsed;
+        self.exceptions.clear();
+    }
 }
 
 #[derive(Clone)]
@@ -375,7 +401,7 @@ pub(super) fn show_graph(graph: IncludeHierarchyNode, incoming: bool) {
     state().update(|s| {
         s.cpp.graph = Some(graph);
         s.cpp.incoming = incoming;
-        s.cpp.collapsed.clear();
+        s.cpp.fold_all(false);
         s.cpp.selected = None;
         s.open_tool(RightPanelTab::IncludeHierarchy);
     });
@@ -392,7 +418,7 @@ pub(crate) fn hierarchy() {
     }
 }
 pub(crate) fn redraw(incoming: bool) {
-    if let Some(path) = read(|s| s.graph.as_ref().map(|g| g.path.clone())) {
+    if let Some(path) = read(|s| s.graph.as_ref().filter(|_| !s.busy).map(|g| g.path.clone())) {
         lookup(path, Task::Hierarchy(incoming));
     }
 }
@@ -459,7 +485,7 @@ pub(crate) fn can_submit() -> bool {
         !s.busy
             && match &s.dialog {
                 Some(Dialog::Create { t, link, .. }) => {
-                    !t.name.is_empty()
+                    !t.name.trim().is_empty()
                         && (!link
                             || !t.targets.is_empty()
                             || t.header_only
@@ -603,14 +629,32 @@ mod tests {
                 line: 0,
                 cycle: false,
                 children: vec![IncludeHierarchyNode {
-                    path: "Point.h".into(),
+                    path: "Geometry.h".into(),
                     line: 0,
-                    cycle: true,
-                    children: vec![],
+                    cycle: false,
+                    children: vec![IncludeHierarchyNode {
+                        path: "Point.h".into(),
+                        line: 0,
+                        cycle: true,
+                        children: vec![],
+                    }],
                 }],
             })
         });
-        crate::panels::cpp::panel()
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                nsh_base::button()
+                    .on_press(|| change(|s| s.busy = !s.busy))
+                    .child(text("Busy")),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(crate::panels::cpp::panel()),
+            )
     }
 
     #[test]
@@ -620,6 +664,39 @@ mod tests {
         >()))
         .unwrap();
         app.wait_for("Point.h  (Cyclic include)")?;
-        app.wait_for("id:cpp.direction")
+        assert_eq!(app.screen().count("label:Collapse")?, 2);
+        assert!(!app.screen().enabled("id:cpp.expand")?);
+        app.press("id:cpp.collapse")?;
+        app.wait_for_gone("Geometry.h", Duration::from_secs(1))?;
+        assert!(!app.screen().enabled("id:cpp.collapse")?);
+        app.press("label:Expand")?;
+        app.wait_for("Geometry.h")?;
+        assert!(!app.screen().matches("Point.h  (Cyclic include)")?);
+        app.press("id:cpp.expand")?;
+        app.wait_for("Point.h  (Cyclic include)")?;
+        app.press("Busy")?;
+        for id in [
+            "direction",
+            "refresh",
+            "single",
+            "expand",
+            "collapse",
+            "close",
+        ] {
+            assert!(!app.screen().enabled(&format!("id:cpp.{id}"))?);
+        }
+        app.press("Busy")?;
+        app.press("label:Close Import Hierarchy")?;
+        for id in [
+            "direction",
+            "refresh",
+            "single",
+            "expand",
+            "collapse",
+            "close",
+        ] {
+            assert!(!app.screen().enabled(&format!("id:cpp.{id}"))?);
+        }
+        Ok(())
     }
 }

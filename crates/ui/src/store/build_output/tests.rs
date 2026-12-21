@@ -150,6 +150,7 @@ fn rerun_uses_the_selected_job_and_stop_keeps_its_output() -> Result<(), String>
     app.wait_for("Stopping task…")?;
     app.press("id:build-tab-toolbar.sync")?;
     app.wait_for("Synced packages")?;
+    assert!(!app.screen().enabled("id:build-stop")?);
     app.press("id:build-tab-analysis.output")?;
     app.wait_for("Stopping task…")
 }
@@ -225,6 +226,10 @@ fn file_group_limits_the_console_and_navigation_unfolds_matching_rows() -> Resul
     let mut app = start();
     app.wait_for("id:build-file-0")?;
     app.press("id:build-file-0")?;
+    app.press_key("left")?;
+    app.wait_for_gone("id:build-issue-0", Duration::from_secs(1))?;
+    app.press_key("right")?;
+    app.wait_for("id:build-issue-0")?;
     app.press("id:build-copy")?;
     let copied = app.screen().clipboard().unwrap().to_owned();
     assert!(copied.contains("active.ets:1:3") && copied.contains("active.ets:2:3"));

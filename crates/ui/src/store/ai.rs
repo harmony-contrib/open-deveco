@@ -7,7 +7,7 @@ pub(crate) use edit::{Part, Snapshot, parts};
 use super::*;
 use crate::plugins::{EditorTarget, byte_at};
 use nsh_base::editor::EditorInlineCompletionRequest;
-use open_deveco_core::ai::{AiContext, AiRequest, Task};
+use open_deveco_core::ai::{AiContext, AiRequest, AiSettings, Task};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -91,30 +91,48 @@ pub(crate) fn reset() {
         *c = Chat::default();
     })
 }
+#[derive(Default, Clone)]
+struct SettingsRevision(u64);
+
+/// Provider settings are shared with the standalone Settings window. Keep
+/// this invalidation independent from the lifetime of a chat or settings page.
+pub(crate) fn settings() -> AiSettings {
+    crate::projects::local::<SettingsRevision>().with(|r| r.0);
+    app_services().ai.map(|s| s.settings()).unwrap_or_default()
+}
+
 pub(crate) fn configured(clear: bool, inline: bool) {
-    edit::reset();
     dismiss_inline();
+    if clear {
+        edit::reset();
+    }
     chat().update(|c| {
-        let generation = c.generation.wrapping_add(1);
         c.suggestion = None;
+        // Do not carry a transcript, attachments or tool authorizations to
+        // another provider. A model or instructions edit stays in this chat.
         if clear {
             let mut history = std::mem::take(&mut c.history);
             history.active = None;
             *c = Chat {
                 history,
+                page: c.page,
+                generation: c.generation,
                 ..Default::default()
             };
         }
-        c.pending = None;
-        c.consent = None;
-        c.agent = false;
-        c.attachments.clear();
-        c.error.clear();
         c.inline = inline;
-        c.page = Page::Chat;
-        c.generation = generation;
-    })
+    });
+    crate::projects::local::<SettingsRevision>().update(|r| r.0 = r.0.wrapping_add(1));
 }
+
+pub(crate) fn active_history_id() -> Option<i64> {
+    chat().with(|c| c.history.active)
+}
+
+pub(crate) fn can_send() -> bool {
+    chat().with(|c| c.pending.is_none() && (c.task != Task::Ask || !c.prompt.trim().is_empty()))
+}
+
 pub(crate) fn busy() -> bool {
     chat().with(|s| s.pending.is_some())
 }
@@ -188,15 +206,20 @@ pub(crate) fn error(msg: impl ToString) {
 }
 
 pub(crate) fn send() {
-    let Some(service) = app_services().ai else {
-        return;
-    };
-    if busy() {
+    if !can_send() {
         return;
     }
+    let Some(service) = app_services().ai else {
+        error(nsh_core::t!("ai.unavailable"));
+        return;
+    };
     let settings = service.settings();
     let Ok(service) = service.provider() else {
-        page(Page::Model);
+        error(nsh_core::t!(if settings.enabled {
+            "ai.unavailable"
+        } else {
+            "ai.off"
+        }));
         return;
     };
     let (active, attachments) = chat().with_untracked(|c| (c.agent, c.attachments.clone()));

@@ -494,7 +494,7 @@ pub(crate) fn released_editor_keys(bindings: &[(&Action, String, Keystroke)]) ->
 // application menu must use the same policy, including user overrides.
 pub(crate) fn editor_only(id: &str) -> bool {
     id.starts_with("editing.")
-        || id == "navigation.next_match"
+        || matches!(id, "navigation.next_match" | "modals.code_actions_title")
         || (apple_keys() && matches!(id, "source.show_api" | "source.this" | "source.types"))
 }
 

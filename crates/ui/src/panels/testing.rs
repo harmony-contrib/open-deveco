@@ -1,5 +1,5 @@
 //! Hypium tool window and editor CodeLens actions.
-use super::console::selection::Selection;
+use super::console::{self, selection::Selection};
 use crate::{
     controls::{button, icon_button, lucide_icon, text_field},
     i18n::{tr, tr_string},
@@ -86,6 +86,8 @@ fn toolbar(query: Signal<String>, failures: Signal<bool>) -> View {
     super::panel_toolbar()
         .child(
             row()
+                .max_w(relative(1.))
+                .flex_wrap()
                 .child(super::panel_title(store::BottomTab::Tests))
                 .child(
                     crate::controls::command_button(
@@ -176,7 +178,7 @@ fn toolbar(query: Signal<String>, failures: Signal<bool>) -> View {
         .child(
             row()
                 .child(dynamic(|| {
-                    let mut counts = row().gap_2();
+                    let mut counts = row().flex_wrap().gap_2();
                     for status in [TestStatus::Passed, TestStatus::Failed, TestStatus::Skipped] {
                         let n = tree()
                             .with(|s| s.results.values().filter(|r| r.status == status).count());
@@ -531,22 +533,30 @@ fn details_for(t: &testing::Tree) -> View {
         }
         return view;
     }
-    let logs = testing::logs();
-    if logs.is_empty() {
-        view.child(
-            text(tr("testing.hint"))
-                .text_size(px(12.))
-                .text_color(|| theme().muted_foreground),
-        )
-    } else {
-        view.test_id("hypium.output")
-            .on_context_menu(selection.menu("build_view.copy", testing::logs))
-            .child(
-                text(SharedString::from(logs))
+    view
+}
+
+fn console_selected() -> bool {
+    tree().with(|t| !t.show_coverage && t.selected.is_none())
+}
+
+fn output() -> impl IntoElement {
+    let logs = computed(testing::logs);
+    // Only switch views at the empty/nonempty boundary. Appending output must
+    // leave the selectable console, its search field and scroll state mounted.
+    when(
+        move || logs.with(Vec::is_empty),
+        || {
+            view().p_2().child(
+                text(tr("testing.hint"))
                     .text_size(px(12.))
-                    .line_height(LineHeight::Normal),
+                    .text_color(|| theme().muted_foreground),
             )
-    }
+        },
+    )
+    .otherwise(move || {
+        console::output(logs, console::Controls::new().prefix("hypium")).test_id("hypium.output")
+    })
 }
 
 pub(crate) fn panel() -> impl IntoElement {
@@ -555,7 +565,8 @@ pub(crate) fn panel() -> impl IntoElement {
     let right = pane()
         .child(
             row()
-                .h(px(30.))
+                .min_h(px(30.))
+                .flex_wrap()
                 .px_2()
                 .child(
                     button()
@@ -568,10 +579,9 @@ pub(crate) fn panel() -> impl IntoElement {
                         .gap_1()
                         .hover(|s| s.bg(|| theme().sidebar_accent))
                         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                        .style_when(
-                            || tree().with(|s| !s.show_coverage),
-                            |s| s.bg(|| theme().accent),
-                        )
+                        .test_id("hypium.console")
+                        .selected(console_selected)
+                        .style_when(console_selected, |s| s.bg(|| theme().accent))
                         .on_press(|| {
                             tree().update(|t| {
                                 t.selected = None;
@@ -599,6 +609,7 @@ pub(crate) fn panel() -> impl IntoElement {
                             |s| s.bg(|| theme().accent),
                         )
                         .test_id("hypium.coverage")
+                        .selected(|| tree().with(|t| t.show_coverage))
                         .disabled(|| tree().with(|s| s.coverage.is_empty()))
                         .on_press(|| tree().update(|t| t.show_coverage = true))
                         .child(lucide_icon(Lucide::ChartNoAxesColumn, 12., || {
@@ -614,7 +625,10 @@ pub(crate) fn panel() -> impl IntoElement {
                     text(tr("testing.running")).text_size(px(12.))
                 })),
         )
-        .child(scroll().flex_1().min_h(px(0.)).child(dynamic(details)));
+        .child(
+            when(console_selected, output)
+                .otherwise(|| scroll().flex_1().min_h(px(0.)).child(dynamic(details))),
+        );
     pane()
         .flex_1()
         .child(toolbar(query, failures))

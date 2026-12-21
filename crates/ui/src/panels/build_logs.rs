@@ -146,13 +146,7 @@ fn header() -> View {
                         .text_size(px(12.))
                         .text_color(|| theme().muted_foreground),
                 )
-                .child(when(
-                    || {
-                        analysis::visible()
-                            || output::summary(output::selected()).status != Status::Running
-                    },
-                    stop,
-                ))
+                .child(when(analysis::visible, stop))
         }))
         .child(super::analyzer::actions())
         .child(
@@ -246,12 +240,9 @@ fn actions(m: Model) -> impl IntoElement {
                     .test_id("build-rerun")
                     .disabled(|| !output::can_rerun()),
                 )
+                .child(when(store::build_busy, stop))
                 .child(when(
-                    move || m.summary.get().status == Status::Running,
-                    stop,
-                ))
-                .child(when(
-                    move || m.summary.get().status != Status::Running,
+                    || !store::build_busy(),
                     || {
                         icon_button(Lucide::Square, tr("panels.build_cancel"), || false, || {})
                             .disabled(true)

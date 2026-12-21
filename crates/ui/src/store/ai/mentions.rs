@@ -69,12 +69,18 @@ fn fuzzy(label: &str, query: &str) -> bool {
 
 fn relative_files() -> impl Iterator<Item = (String, PathBuf)> {
     let root = current_project_root();
-    project::search_files()
-        .into_iter()
-        .filter_map(move |(_, file)| {
-            let name = open_deveco_core::path::to_posix_rel_path(&root, &file)?;
-            Some((name, file))
-        })
+    let mut files = project::search_files();
+    // The current editor should be offered even when more than twelve
+    // matching files precede it in the project tree.
+    if let Some(index) = pane_file_index(split_focused())
+        && let Some(prefix) = files.get_mut(..=index)
+    {
+        prefix.rotate_right(1);
+    }
+    files.into_iter().filter_map(move |(_, file)| {
+        let name = open_deveco_core::path::to_posix_rel_path(&root, &file)?;
+        Some((name, file))
+    })
 }
 
 fn text_item(kind: &str, data: String) -> Choice {
@@ -169,6 +175,24 @@ fn targets(kind: &str, query: &str) -> Vec<Choice> {
     out
 }
 
+// The Add Context menu owns its search text. It must never parse or
+// replace a draft's unfinished @mention or slash command.
+pub(crate) fn context_items(docs: bool, query: &str) -> Vec<Item> {
+    targets(if docs { "docs" } else { "file" }, query.trim())
+        .into_iter()
+        .filter_map(|choice| match choice {
+            Choice::Attach(item) => Some(item),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(crate) fn attach(c: &mut Chat, item: Item) {
+    if !c.attachments.iter().any(|m| m.title == item.title) {
+        c.attachments.push(item);
+    }
+}
+
 pub(crate) fn choices(prompt: &str) -> Vec<Choice> {
     let Some((_, word)) = suffix(prompt) else {
         return vec![];
@@ -218,11 +242,7 @@ pub(crate) fn pick(choice: &Choice) {
                     c.context = Context::File
                 }
             }
-            Choice::Attach(item) => {
-                if !c.attachments.iter().any(|m| m.title == item.title) {
-                    c.attachments.push(item)
-                }
-            }
+            Choice::Attach(item) => attach(c, item),
         }
         c.prompt = prefix;
     })
@@ -298,6 +318,125 @@ pub(super) fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[component]
+    fn FilePicker() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        seed_plugin_editor();
+        state().update(|s| {
+            s.active_file_index = Some(1);
+            for file in &mut s.files {
+                file.full_path = s.project.root.join(&file.full_path);
+            }
+        });
+        crate::panels::assistant::panel()
+    }
+
+    #[test]
+    fn context_menu_keeps_draft_and_attachments_across_files_docs_and_cancel() -> Result<(), String>
+    {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FilePicker>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(520.), px(820.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let field = "id:assistant-prompt";
+        let trigger = "id:assistant-context";
+        let menu = "id:assistant-context-menu";
+        let search = "id:assistant-context-search";
+        let timeout = std::time::Duration::from_secs(1);
+        ui.wait_for(field)?;
+        ui.type_text(field, "Question @prob")?;
+        ui.press_key("tab")?;
+        ui.wait_for("@problems")?;
+        ui.type_text(field, "draft")?;
+        ui.press(trigger)?;
+        ui.wait_for(menu)?;
+        assert!(ui.screen().selected("id:ai.context_files")?);
+        ui.press_key("down")?;
+        assert!(ui.screen().selected("id:ai.context_docs")?);
+        ui.press_key("up")?;
+        ui.press_key("right")?;
+        ui.wait_for(search)?;
+        assert!(
+            ui.screen()
+                .selected("id:assistant-context-@file inactive.rs")?
+        );
+        let current = ui.screen().layout("inactive.rs")?.unwrap();
+        let next = ui.screen().layout("active.ets")?.unwrap();
+        assert!(!current.clipped && current.bounds.origin.y < next.bounds.origin.y);
+        ui.type_text(search, ".ets")?;
+        ui.wait_for_gone("inactive.rs", timeout)?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone(menu, timeout)?;
+        assert_eq!(ui.screen().input_text(field)?, Some("Question draft"));
+        ui.press(trigger)?;
+        ui.press("Files")?;
+        ui.wait_for(search)?;
+        ui.press_key("down")?;
+        ui.press_key("enter")?;
+        ui.wait_for_gone(menu, timeout)?;
+        ui.wait_for("@file active.ets")?;
+        ui.press(trigger)?;
+        ui.press("Docs")?;
+        ui.wait_for("Enter an SDK API name")?;
+        ui.type_text(search, "TextInput")?;
+        ui.press_key("enter")?;
+        ui.wait_for_gone(menu, timeout)?;
+        ui.wait_for("@docs TextInput")?;
+        for (id, title) in [
+            ("id:ai.file", "Current file"),
+            ("id:ai.selection", "Selected code"),
+            ("id:ai.remove", "Add Context"),
+        ] {
+            ui.press(trigger)?;
+            ui.press(id)?;
+            ui.wait_for_gone(menu, timeout)?;
+            ui.wait_for(title)?;
+        }
+        ui.wait_for("@problems")?;
+        ui.wait_for("@file active.ets")?;
+        ui.wait_for("@docs TextInput")?;
+        assert_eq!(ui.screen().input_text(field)?, Some("Question draft"));
+        assert!(!ui.screen().matches("id:assistant-error")?);
+        Ok(())
+    }
+
+    #[test]
+    fn enter_opens_file_choices_with_the_active_editor_first() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FilePicker>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(520.), px(820.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let field = "id:assistant-prompt";
+        ui.wait_for(field)?;
+        ui.type_text(field, "@")?;
+        assert!(ui.screen().selected("id:assistant-choice-0")?);
+        ui.press_key("enter")?;
+        ui.wait_for("@file inactive.rs")?;
+        assert!(ui.screen().selected("id:assistant-choice-0")?);
+        let first = ui
+            .screen()
+            .layout("@file inactive.rs")?
+            .unwrap()
+            .bounds
+            .origin
+            .y;
+        let next = ui
+            .screen()
+            .layout("@file active.ets")?
+            .unwrap()
+            .bounds
+            .origin
+            .y;
+        assert!(first < next);
+        ui.press_key("down")?;
+        assert!(ui.screen().selected("id:assistant-choice-1")?);
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:assistant-choices", std::time::Duration::from_secs(1))?;
+        assert_eq!(ui.screen().input_text(field)?, Some("@file "));
+        ui.wait_for_gone("id:assistant-error", std::time::Duration::from_secs(1))
+    }
+
     #[test]
     fn only_an_explicit_suffix_starts_a_picker() {
         assert_eq!(suffix("编译 @file Index"), Some((7, "@file Index")));

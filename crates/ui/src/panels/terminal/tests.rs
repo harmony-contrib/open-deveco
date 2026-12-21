@@ -54,6 +54,7 @@ impl TerminalService for Service {
 fn Harness() -> impl IntoElement {
     crate::theme::apply_ide_theme();
     init_i18n(LanguageOption::En);
+    let previous = element_ref();
     view()
         .size_full()
         .flex_col()
@@ -68,6 +69,16 @@ fn Harness() -> impl IntoElement {
                 .test_id("restart")
                 .on_press(terminal::restart)
                 .child(text("Restart")),
+        )
+        .child(
+            nsh_base::button()
+                .element_ref(&previous)
+                .test_id("large-font")
+                .on_press(move || {
+                    store::quick_preference(|p| p.font_size = 20);
+                    previous.focus();
+                })
+                .child(text("Larger font")),
         )
         .child(dock(Arc::new(Service)))
 }
@@ -115,7 +126,22 @@ fn ghostty_responds_to_vt_queries_and_keeps_sessions_across_dock_switches() -> R
     app.press("id:terminal-dismiss")?;
     app.press("id:terminal-new")?;
     app.wait_for("id:terminal-tab-2")?;
-    app.press("id:terminal-tab-1")?;
+    let initial = TRACE.lock().unwrap().sizes[1];
+    app.press("id:large-font")?;
+    app.wait_until("font resized the PTY", Duration::from_secs(2), |_| {
+        let current = TRACE.lock().unwrap().sizes[1];
+        current.0 < initial.0 && current.1 < initial.1
+    })?;
+    for id in ["id:terminal-new", "id:terminal-find", "id:terminal-hide"] {
+        let layout = app.screen().layout(id)?.unwrap();
+        assert!(
+            !layout.hidden && !layout.clipped && app.screen().enabled(id)?,
+            "{id}"
+        );
+    }
+    app.press_key("tab")?;
+    app.press_key("enter")?;
+    assert!(app.screen().selected("id:terminal-tab-1")?);
     app.press_key("cmd+f")?;
     app.wait_for("id:terminal-query")?;
     app.type_text("id:terminal-query", "project-1")?;
@@ -141,12 +167,15 @@ fn ghostty_responds_to_vt_queries_and_keeps_sessions_across_dock_switches() -> R
         TRACE.lock().unwrap().sizes.len() == 3
     })?;
     app.press("id:terminal-close-2")?;
+    app.press("id:terminal-find")?;
+    app.wait_for("id:terminal-query")?;
     app.press("id:terminal-close-1")?;
     app.wait_for_gone("id:terminal-tab-1", Duration::from_secs(1))?;
     assert_eq!(TRACE.lock().unwrap().closed, [1, 2, 3]);
 
     app.press("id:show")?;
     app.wait_for("id:terminal-tab-3")?;
+    app.wait_for_gone("id:terminal-query", Duration::from_secs(1))?;
     app.right_click("id:terminal-tab-3")?;
     app.press("Rename Session")?;
     app.wait_for("id:terminal-rename")?;
@@ -160,6 +189,24 @@ fn ghostty_responds_to_vt_queries_and_keeps_sessions_across_dock_switches() -> R
         let trace = TRACE.lock().unwrap();
         trace.sizes.len() == 5 && trace.sizes[3].0.abs_diff(trace.sizes[4].0) <= 1
     })?;
+    // A menu is already open when the next grid receives its right click.
+    app.right_click("id:terminal-surface-3")?;
+    app.wait_for("id:terminal-copy")?;
+    let copy_x = |ui: &Headless| -> Result<_, String> {
+        Ok(ui
+            .screen()
+            .layout("id:terminal-copy")?
+            .unwrap()
+            .bounds
+            .origin
+            .x)
+    };
+    let first = copy_x(&app)?;
+    app.right_click("id:terminal-surface-4")?;
+    app.wait_for("id:terminal-copy")?;
+    assert!(copy_x(&app)? > first);
+    app.press_key("escape")?;
+    app.wait_for_gone("id:terminal-copy", Duration::from_secs(1))?;
     let left = TRACE.lock().unwrap().sizes[3].0;
     app.drag(
         "id:terminal-divider-4",

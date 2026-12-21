@@ -113,7 +113,7 @@ fn start(
 }
 
 pub(crate) fn refresh() {
-    if build_busy() {
+    if build_busy() || crate::companion::needs_node() {
         return;
     }
     let (mut request, _) = start(
@@ -166,7 +166,7 @@ pub(crate) fn refresh() {
 }
 
 pub(crate) fn run(task: HvigorTask) {
-    if build_busy() {
+    if build_busy() || crate::companion::needs_node() {
         return;
     }
     let (job, tx) = execution::Job::channel(Activity::Build(BuildTask::Build));
@@ -207,7 +207,11 @@ pub(crate) fn run(task: HvigorTask) {
 }
 
 pub(crate) fn command(input: &str) -> bool {
-    let input = input.trim().strip_prefix("hvigor ").unwrap_or(input).trim();
+    let input = input.trim();
+    if input == "hvigor" {
+        return false;
+    }
+    let input = input.strip_prefix("hvigor ").unwrap_or(input).trim();
     let mut task = HvigorTask::default();
     let name = if let Some((module, name)) = input.trim_start_matches(':').split_once(':') {
         task.module = state().with_untracked(|s| {
@@ -232,4 +236,55 @@ pub(crate) fn command(input: &str) -> bool {
     task.name = name.into();
     run(task);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_testing::Headless;
+    use std::time::Duration;
+
+    #[component]
+    fn BusyPanel() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        assert!(!command("hvigor "));
+        state().update(|s| {
+            s.job = Some(execution::Job::new(Activity::Packages));
+            s.status_message = StatusText::Custom("Packages active".into());
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                state().with(|s| match &s.status_message {
+                    StatusText::Custom(value) => value.clone(),
+                    _ => SharedString::default(),
+                })
+            }))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(crate::panels::hvigor::panel()),
+            )
+    }
+
+    #[test]
+    fn busy_return_does_not_warn_or_launch_and_escape_closes_command() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<BusyPanel>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut ui = Headless::start(cfg).unwrap();
+        ui.wait_for("Packages active")?;
+        ui.press("id:hvigor.command")?;
+        ui.type_text("id:hvigor.input", "assembleApp")?;
+        assert!(!ui.screen().enabled("id:hvigor.submit")?);
+        ui.submit("id:hvigor.input")?;
+        ui.wait_for("Packages active")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:hvigor.input", Duration::from_secs(1))
+    }
 }

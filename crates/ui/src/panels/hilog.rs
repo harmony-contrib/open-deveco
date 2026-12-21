@@ -355,7 +355,7 @@ pub fn hilog_panel() -> impl IntoElement {
                         .map_or_else(|| theme().foreground, |e| level_color(e.level))
                 })
             },
-            move |index| line_actions(entries, index),
+            move |index| index.map_or_else(Vec::new, |i| line_actions(entries, i)),
         ))
 }
 

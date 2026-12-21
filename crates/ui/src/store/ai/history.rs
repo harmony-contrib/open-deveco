@@ -327,6 +327,41 @@ pub(crate) fn export(id: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[component]
+    fn HistoryPanel() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        chat().update(|c| {
+            c.page = Page::History;
+            c.history.update(Arc::new(ChatRecord {
+                id: 7,
+                title: "First chat".into(),
+                ..Default::default()
+            }));
+            c.history.active = Some(7);
+        });
+        crate::panels::assistant::panel()
+    }
+
+    #[test]
+    fn active_chat_rename_takes_focus_and_escape_keeps_the_title() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<HistoryPanel>());
+        cfg.viewport = nsh_engine::Size::new(px(520.), px(820.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("First chat")?;
+        assert!(ui.screen().selected("id:assistant-history-7")?);
+        ui.press("Rename chat")?;
+        ui.wait_for("id:assistant-history-title")?;
+        ui.press_key("escape")?;
+        ui.wait_for("First chat")?;
+        ui.press("Rename chat")?;
+        ui.clear("id:assistant-history-title")?;
+        ui.wait_for("Enter a single-line title of 1 to 160 characters.")?;
+        assert!(!ui.screen().enabled("Rename chat")?);
+        ui.press_key("escape")?;
+        ui.wait_for("First chat")
+    }
+
     #[test]
     fn redaction_precedes_title_truncation_persistence_and_export() {
         let secret = "secret-key-".repeat(20);

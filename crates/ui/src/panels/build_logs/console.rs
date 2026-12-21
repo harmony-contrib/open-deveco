@@ -26,10 +26,12 @@ fn detail(m: Model, lines: Vec<SharedString>) -> Vec<SharedString> {
         }
         Selection::Issue(i) if m.tree.get() => {
             if let Some(d) = summary.diagnostics.get(i) {
-                return vec![
-                    format!("{}:{}:{}", d.file.display(), d.line, d.column).into(),
-                    diagnostic_message(d).into(),
-                ];
+                let mut details = Vec::new();
+                if let Some(location) = tree::location(d) {
+                    details.push(location.into());
+                }
+                details.push(diagnostic_message(d).into());
+                return details;
             }
         }
         Selection::Task(i) if m.tree.get() => {
@@ -96,7 +98,7 @@ pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
         m.selection.set(Selection::Root);
     };
     let copy = move || controls.copy_visible(shown);
-    let menu = move |_: usize| {
+    let menu = move |_: Option<usize>| {
         vec![
             FloatingMenuItem::divider(),
             FloatingMenuItem::action(

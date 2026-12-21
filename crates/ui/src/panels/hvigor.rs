@@ -1,7 +1,7 @@
 //! Right-hand build tool window. Keep tree state local to its owning panel.
 use crate::{
     controls::{
-        button, icon_button, icon_menu_check_action, lucide_icon, popup_menu, select_trigger,
+        icon_button, icon_menu_check_action, lucide_icon, popup_menu, rows::Rows, select_trigger,
         text_field, tool_title,
     },
     i18n::tr,
@@ -15,6 +15,29 @@ use std::collections::{BTreeMap, BTreeSet};
 
 fn row() -> View {
     view().flex_row().items_center().min_w(px(0.)).w_full()
+}
+
+fn keys(anchor: ElementRef, bindings: &'static [&'static str], action: impl Fn(&str) + 'static) {
+    let action = stored(action);
+    let focused = signal(false);
+    anchor.on_focus_in(move || focused.set(true));
+    anchor.on_focus_out(move || focused.set(false));
+    effect(move || {
+        if !focused.get() {
+            return;
+        }
+        for &key in bindings {
+            nsh_core::element::on_key_with(
+                key,
+                nsh_core::element::KeyOptions {
+                    for_focus: true,
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| action.with(|run| run(key)),
+            );
+        }
+    });
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -33,30 +56,77 @@ impl Expansion {
     }
 }
 
-fn folder(
+#[derive(Clone, Copy)]
+struct Tree {
+    rows: Rows,
     expansion: Signal<Expansion>,
-    id: String,
-    label: String,
-    level: usize,
-    children: Vec<AnyElement>,
-) -> View {
-    let open = expansion.with_untracked(|s| s.open(&id));
-    let mut root = view().flex_col().w_full().min_w(px(0.)).child(
+    selected: Signal<Option<HvigorTask>>,
+}
+
+impl Tree {
+    fn folder(
+        self,
+        rank: ReadSignal<usize>,
+        id: String,
+        label: String,
+        level: usize,
+    ) -> AnyElement {
+        let anchor = element_ref();
+        let test_id = format!("hvigor.folder:{id}");
+        let id = stored(id);
+        let open = computed(move || id.with(|id| self.expansion.with(|s| s.open(id))));
+        let toggle = move || {
+            id.with(|key| self.expansion.update(|s| s.toggle(key)));
+        };
+        let focused = signal(false);
+        self.rows.bind(
+            move || rank.get(),
+            level,
+            anchor,
+            move || Some(open.get()),
+            toggle,
+        );
+        keys(anchor, &["enter", "space"], move |_| toggle());
+        anchor.on_focus_in(move || {
+            self.selected.set(None);
+            focused.set(true);
+        });
+        anchor.on_focus_out(move || focused.set(false));
         row()
+            .element_ref(&anchor)
+            .focusable(true)
+            .test_id(&test_id)
+            .role(AccessibilityRole::TreeItem)
+            .label(SharedString::from(label.clone()))
+            .accessibility_state(move || AccessibilityState {
+                expanded: Some(open.get()),
+                selected: focused.get(),
+                ..Default::default()
+            })
+            .on_press(move |ev: &PressEvent| {
+                anchor.focus();
+                if ev.clicks == 2 {
+                    toggle();
+                }
+            })
             .pl(px(6. + level as f32 * 14.))
             .h(px(23.))
             .gap_1()
             .hover(|s| s.bg(|| theme().accent))
-            .on_press(move |_: &PressEvent| expansion.update(|s| s.toggle(&id)))
-            .child(lucide_icon(
-                if open {
-                    Lucide::ChevronDown
-                } else {
-                    Lucide::ChevronRight
-                },
-                13.,
-                || color(theme().muted_foreground),
-            ))
+            .style_when(move || focused.get(), |s| s.bg(|| theme().accent))
+            .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
+            .child(
+                view()
+                    .w(px(15.))
+                    .h_full()
+                    .items_center()
+                    .justify_center()
+                    .on_press(move |_: &PressEvent| toggle())
+                    .rotate(move || if open.get() { deg(90.) } else { deg(0.) })
+                    .child(lucide_icon(Lucide::ChevronRight, 13., || {
+                        color(theme().muted_foreground)
+                    })),
+            )
             .child(lucide_icon(
                 if level == 0 {
                     Lucide::FolderRoot
@@ -71,15 +141,13 @@ fn folder(
                     .text_size(px(13.))
                     .truncate()
                     .text_color(|| theme().foreground),
-            ),
-    );
-    if open {
-        root = root.children(children)
+            )
+            .into_element()
     }
-    root
 }
 
-fn task_row(task: HvigorTask, selected: Signal<Option<HvigorTask>>, level: usize) -> AnyElement {
+fn task_row(tree: Tree, task: HvigorTask, rank: ReadSignal<usize>, level: usize) -> AnyElement {
+    let selected = tree.selected;
     let label = task.name.clone();
     let description = if task.description.is_empty() {
         label.clone()
@@ -88,14 +156,19 @@ fn task_row(task: HvigorTask, selected: Signal<Option<HvigorTask>>, level: usize
     };
     let key = task.clone();
     let launch = task.clone();
+    let keyboard = task.clone();
+    let anchor = element_ref();
+    tree.rows
+        .bind(move || rank.get(), level, anchor, || None, || {});
+    keys(anchor, &["enter"], move |_| hvigor::run(keyboard.clone()));
+    let focus = task.clone();
+    anchor.on_focus_in(move || selected.set(Some(focus.clone())));
+    let active = computed(move || selected.with(|s| s.as_ref() == Some(&key)));
     row()
         .h(px(23.))
         .pl(px(21. + level as f32 * 14.))
         .gap_1()
-        .style_when(
-            move || selected.with(|s| s.as_ref() == Some(&key)),
-            |s| s.bg(|| theme().accent),
-        )
+        .style_when(move || active.get(), |s| s.bg(|| theme().accent))
         .hover(|s| s.bg(|| theme().accent))
         .child(
             icon_button(
@@ -108,11 +181,21 @@ fn task_row(task: HvigorTask, selected: Signal<Option<HvigorTask>>, level: usize
         )
         .child(
             view()
+                .element_ref(&anchor)
+                .focusable(true)
+                .role(AccessibilityRole::TreeItem)
+                .label(SharedString::from(label.clone()))
+                .accessibility_state(move || AccessibilityState {
+                    selected: active.get(),
+                    ..Default::default()
+                })
+                .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
                 .flex_1()
                 .min_w(px(0.))
                 .h_full()
                 .justify_center()
                 .on_press(move |event: &PressEvent| {
+                    anchor.focus();
                     selected.set(Some(task.clone()));
                     if event.clicks == 2 {
                         hvigor::run(task.clone())
@@ -131,12 +214,14 @@ fn task_row(task: HvigorTask, selected: Signal<Option<HvigorTask>>, level: usize
         .into_element()
 }
 
-fn tree(
-    expansion: Signal<Expansion>,
-    selected: Signal<Option<HvigorTask>>,
-    project: String,
-    tasks: Vec<HvigorTask>,
-) -> View {
+enum Entry {
+    Folder(String, String),
+    Task(HvigorTask),
+    Profile(usize, String),
+}
+
+fn tree(tree: Tree, project: String, tasks: Vec<HvigorTask>, profiles: Vec<String>) -> View {
+    let mut entries = vec![(0, Entry::Folder("/".into(), project))];
     let mut scopes = BTreeMap::<_, BTreeMap<String, Vec<_>>>::new();
     for task in tasks {
         scopes
@@ -144,76 +229,97 @@ fn tree(
             .or_default()
             .entry(task.group.clone())
             .or_default()
-            .push(task)
+            .push(task);
     }
-    let mut children = vec![];
     for (module, groups) in scopes {
         let scope = module
             .as_ref()
             .map(|(m, t)| format!("{m}@{t}"))
             .unwrap_or_default();
         let level = if module.is_some() { 2 } else { 1 };
-        let mut sections = vec![];
-        for (name, mut tasks) in groups {
-            tasks.sort_by(|a, b| a.name.cmp(&b.name));
-            let rows = tasks
-                .into_iter()
-                .map(|task| task_row(task, selected, level + 2))
-                .collect();
-            sections.push(
-                folder(expansion, format!("{scope}/{name}"), name, level + 1, rows).into_element(),
-            )
+        if let Some((name, target)) = &module {
+            let label = if target == "default" { name } else { &scope };
+            entries.push((1, Entry::Folder(scope.clone(), label.clone())));
         }
-        let tasks = folder(
-            expansion,
-            format!("{scope}/tasks"),
-            nsh_core::t!("hvigor.tasks"),
+        entries.push((
             level,
-            sections,
-        )
-        .into_element();
-        if let Some((module, target)) = module {
-            let label = if target == "default" {
-                module
-            } else {
-                scope.clone()
-            };
-            children.push(folder(expansion, scope, label, 1, vec![tasks]).into_element());
-        } else {
-            children.push(tasks)
+            Entry::Folder(format!("{scope}/tasks"), nsh_core::t!("hvigor.tasks")),
+        ));
+        for (name, mut tasks) in groups {
+            entries.push((
+                level + 1,
+                Entry::Folder(format!("{scope}/group/{name}"), name),
+            ));
+            tasks.sort_by(|a, b| a.name.cmp(&b.name));
+            entries.extend(tasks.into_iter().map(|task| (level + 2, Entry::Task(task))));
+        }
+        if module.is_none() {
+            entries.push((
+                1,
+                Entry::Folder("/configs".into(), nsh_core::t!("hvigor.configurations")),
+            ));
+            entries.extend(
+                profiles
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| (2, Entry::Profile(i, name.clone()))),
+            );
         }
     }
-    let (_, profiles) = configurations::choices();
-    let configs = profiles
-        .into_iter()
-        .enumerate()
-        .map(|(i, name)| {
-            button()
-                .h(px(23.))
-                .pl(px(52.))
-                .w_full()
-                .justify_start()
-                .hover(|s| s.bg(|| theme().accent))
-                .on_press(move || configurations::choose(i))
-                .child(
-                    text(name)
-                        .text_size(px(13.))
-                        .text_color(|| theme().foreground),
-                )
-                .into_element()
+    // Reconcile the visible ranks by stable index. A disclosure changes its
+    // descendants only, so the focused heading remains the same native node.
+    let entries = stored(entries);
+    let visible = computed(move || {
+        tree.expansion.with(|expansion| {
+            entries.with(|entries| {
+                let mut hidden_below = None;
+                let mut visible = Vec::new();
+                for (i, (depth, entry)) in entries.iter().enumerate() {
+                    if hidden_below.is_some_and(|level| *depth > level) {
+                        continue;
+                    }
+                    hidden_below = match entry {
+                        Entry::Folder(id, _) if !expansion.open(id) => Some(*depth),
+                        _ => None,
+                    };
+                    visible.push(i);
+                }
+                visible
+            })
         })
-        .collect();
-    children.push(
-        folder(
-            expansion,
-            "/configs".into(),
-            nsh_core::t!("hvigor.configurations"),
-            1,
-            configs,
-        )
-        .into_element(),
-    );
-    folder(expansion, "/".into(), project, 0, children)
+    });
+    view().flex_col().w_full().min_w(px(0.)).child(each(
+        move || visible.get(),
+        |index| *index,
+        move |index, rank| {
+            entries.with(|items| {
+                let (depth, entry) = &items[index.get_untracked()];
+                match entry {
+                    Entry::Folder(id, name) => tree.folder(rank, id.clone(), name.clone(), *depth),
+                    Entry::Task(task) => task_row(tree, task.clone(), rank, *depth),
+                    Entry::Profile(i, name) => {
+                        let i = *i;
+                        tree.rows
+                            .leaf(move || rank.get(), *depth)
+                            .role(AccessibilityRole::TreeItem)
+                            .accessibility_label(SharedString::from(name.clone()))
+                            .h(px(23.))
+                            .pl(px(52.))
+                            .w_full()
+                            .justify_start()
+                            .hover(|s| s.bg(|| theme().accent))
+                            .on_press(move || configurations::choose(i))
+                            .child(
+                                text(name.clone())
+                                    .text_size(px(13.))
+                                    .text_color(|| theme().foreground),
+                            )
+                            .into_element()
+                    }
+                }
+            })
+        },
+    ))
 }
 
 fn selector(product: bool) -> View {
@@ -289,18 +395,31 @@ fn selector(product: bool) -> View {
 }
 
 pub(crate) fn panel() -> View {
-    let expansion = signal(Expansion::default());
+    let expansion = signal(Expansion {
+        collapsed: true,
+        exceptions: BTreeSet::from(["/".to_owned()]),
+    });
     let selected = signal(None::<HvigorTask>);
+    let navigation = Tree {
+        rows: Rows::new(),
+        expansion,
+        selected,
+    };
     let command = signal(false);
+    let trigger = element_ref();
     let input = signal("hvigor ".to_owned());
     let submit = move || {
-        if !store::build_busy() && hvigor::command(&input.get_untracked()) {
+        if store::build_busy() {
+            return;
+        }
+        if hvigor::command(&input.get_untracked()) {
             command.set(false);
         } else {
             store::set_status_custom(nsh_core::t!("hvigor.invalid"))
         }
     };
     let tasks = computed(hvigor::tasks);
+    let profiles = computed(|| configurations::choices().1);
     let tab = store::RightPanelTab::Hvigor;
     view()
         .test_id("hvigor.panel")
@@ -335,6 +454,7 @@ pub(crate) fn panel() -> View {
                         move || command.get(),
                         move || command.set(!command.get_untracked()),
                     )
+                    .element_ref(&trigger)
                     .test_id("hvigor.command"),
                 )
                 .child(
@@ -380,12 +500,19 @@ pub(crate) fn panel() -> View {
         .child(when(
             move || command.get(),
             move || {
+                let field = element_ref();
+                keys(field, &["escape"], move |_| {
+                    command.set(false);
+                    trigger.focus();
+                });
                 row()
                     .px_2()
                     .gap_1()
                     .child(
                         text_field()
+                            .element_ref(&field)
                             .auto_focus(true)
+                            .submit_behavior(SubmitBehavior::Submit)
                             .value(move || input.get())
                             .on_change(move |s: &str| input.set(s.into()))
                             .on_submit(move |_: &str| submit())
@@ -407,9 +534,8 @@ pub(crate) fn panel() -> View {
                 .min_h(px(0.))
                 .w_full()
                 .child(dynamic(move || {
-                    let _ = expansion.get();
                     let (name, rows) = tasks.get();
-                    tree(expansion, selected, name, rows)
+                    tree(navigation, name, rows, profiles.get())
                 })),
         )
 }
