@@ -109,7 +109,8 @@ pub(crate) fn dismiss() {
         return;
     }
     close();
-    nsh_core::element::after_render(|| crate::plugins::EditorTarget::Primary.focus_source());
+    // Focus the mounted editor before the popup's key scope is disposed.
+    crate::editor::editing::target().focus_source();
 }
 fn close() {
     Query::Transform.cancel();

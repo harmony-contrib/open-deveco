@@ -7,6 +7,8 @@ pub(crate) fn is_open() -> bool {
         || crate::welcome::recent::editing()
         || crate::store::dialog_open()
         || crate::editor::navigation::is_open()
+        || crate::editor::compare::is_open()
+        || crate::editor::pane::condition_open()
         || folders::is_open()
         || crate::store::migration::settings_open()
         || crate::windows::attach::is_open()
@@ -20,12 +22,13 @@ pub(crate) fn is_open() -> bool {
         || crate::windows::signing::is_open()
         || crate::plugins::dialog_open()
         || crate::windows::launch::is_open()
+        || crate::windows::device::dialog_open()
+        || crate::windows::inline_tool_open()
         || crate::windows::resources::is_open()
         || crate::store::kit::partners()
         || crate::maintenance::notice_open()
         || crate::plugins::diagnosis_open()
         || crate::windows::settings::mcp::approval_open()
-        || crate::panels::source::is_open()
         || crate::plugins::vcs::merge::listing()
         || crate::plugins::vcs::merge::active()
         || crate::plugins::vcs::workflows::visible()
@@ -53,3 +56,6 @@ pub use refactor::refactor_dialog;
 
 pub use dialogs::{clone_repo_modal, local_history_modal, new_project_modal};
 pub use lsp::{actions_popup, symbol_field, workspace_symbol_modal};
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -55,7 +55,7 @@ pub fn workspace_shell() -> impl IntoElement {
 
     view()
         .on_key_down(move |e: &nsh_core::KeyEvent| {
-            if e.key.as_ref() == "Escape" && !e.is_composing {
+            if e.key.as_ref() == "Escape" && !e.is_composing && !crate::modals::is_open() {
                 store::ai::dismiss_inline();
                 store::clear_hover_tooltip();
             }

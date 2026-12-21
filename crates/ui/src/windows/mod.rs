@@ -41,6 +41,25 @@ use crate::icons::Lucide;
 #[derive(Clone, Copy)]
 pub(crate) struct InlineHost;
 
+fn inline_host() -> bool {
+    use_context::<InlineHost>().is_some()
+}
+
+// A normal tool window has its own keyboard scope on desktop, but covers
+// the entire workspace and shares its shortcuts on an embedded host.
+pub(crate) fn inline_tool_open() -> bool {
+    inline_host()
+        && (crate::store::show_device_window()
+            || crate::store::show_ohpm_window()
+            || crate::welcome::help_open())
+}
+
+pub(crate) fn dismiss_inline_on_escape(close: impl Fn() + 'static) {
+    if inline_host() {
+        crate::modals::dismiss_on_escape(close);
+    }
+}
+
 /// NSH blocks native events on a modal's parent. Also withdraw the covered
 /// page from accessibility and hit testing, including on inline hosts.
 /// This counter belongs to one window, not to the whole application.
@@ -175,7 +194,7 @@ where
                     }
                 });
             }
-            let container = if use_context::<InlineHost>().is_some() {
+            let container = if inline_host() {
                 view()
                     .absolute()
                     .inset_0()

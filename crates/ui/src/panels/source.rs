@@ -45,12 +45,9 @@ fn working() -> impl IntoElement {
         .text_size(px(12.))
         .text_color(|| theme().muted_foreground)
 }
-pub(crate) fn is_open() -> bool {
-    source::visible() || form().with(|s| s.visible)
-}
-
 pub(crate) fn editor_popup() -> impl IntoElement {
     use source::draft;
+    crate::store::clear_hover_tooltip();
     crate::modals::dismiss_on_escape(source::dismiss);
     let empty = draft().with_untracked(|s| matches!(s.picker, Some(source::Picker::Empty(_))));
     popup(if empty { 240. } else { 480. })
@@ -92,16 +89,33 @@ pub(crate) fn editor_popup() -> impl IntoElement {
                     }
                     let generate = matches!(picker, Some(source::Picker::Generate));
                     let mut list = view().flex_col().gap_1().w_full();
+                    let mut entries = Vec::new();
                     for &(op, key, _) in if generate {
                         source::GENERATE
                     } else {
                         source::REFACTOR
                     } {
-                        list = list.child(secondary_button(tr(key), move || source::start(op)));
+                        let field = element_ref();
+                        entries.push(field);
+                        list = list.child(
+                            secondary_button(tr(key), move || source::start(op))
+                                .element_ref(&field),
+                        );
                     }
                     if !generate {
-                        list = list.child(secondary_button(tr("source.move"), source::move_active));
+                        let field = element_ref();
+                        entries.push(field);
+                        list = list.child(
+                            secondary_button(tr("source.move"), source::move_active)
+                                .element_ref(&field),
+                        );
                     }
+                    // Leave the source editor's key scope before the first
+                    // Escape and keep keyboard selection inside this list.
+                    if let Some(&first) = entries.first() {
+                        nsh_core::element::after_render(move || first.focus());
+                    }
+                    crate::controls::popup_list_keys(entries);
                     list.into_element()
                 })
             },
@@ -533,6 +547,21 @@ mod tests {
             .size_full()
             .relative()
             .flex_col()
+            .child(crate::modals::tests::shortcut_probe())
+            .child(secondary_button("Inspect", || {
+                crate::store::request_pane_hover(
+                    false,
+                    0,
+                    0,
+                    &["Provisional tooltip".into()],
+                    70.,
+                    300.,
+                )
+            }))
+            .child(when(
+                || crate::store::hover_tooltip().is_some(),
+                crate::workspace::hover_tooltip_popup,
+            ))
             .child(secondary_button("Refactor", || source::picker(false)))
             .child(secondary_button("Export docs", reference::open_export))
             .child(when(source::visible, editor_popup))
@@ -547,10 +576,21 @@ mod tests {
         config.viewport = nsh_engine::Size::new(px(1000.), px(820.));
         let mut ui = Headless::start(config).unwrap();
         ui.wait_for("Refactor")?;
+        ui.press("Inspect")?;
+        ui.wait_for("id:editor-hover")?;
         ui.press("Refactor")?;
         ui.wait_for("Extract @Component…")?;
+        ui.wait_for_gone("id:editor-hover", Duration::from_secs(1))?;
+        crate::modals::tests::check_blocked(&mut ui)?;
+        ui.press_key("down")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:source.popup", Duration::from_secs(1))?;
+        ui.wait_for("Guard false hits 0")?;
+        ui.press("Refactor")?;
+        ui.wait_for("Extract @Builder…")?;
         ui.press("Extract @Builder…")?;
         ui.wait_for("id:source.name")?;
+        crate::modals::tests::check_blocked(&mut ui)?;
         ui.press("Cancel")?;
         ui.wait_for_gone("id:source.name", Duration::from_secs(2))?;
         ui.wait_for("Export docs")?;
@@ -559,7 +599,9 @@ mod tests {
         ui.press("Current file")?;
         ui.press("Markdown")?;
         ui.wait_for("Active format Some(Markdown)")?;
-        ui.press("Cancel")?;
-        ui.wait_for_gone("id:source.docs", Duration::from_secs(2))
+        crate::modals::tests::check_blocked(&mut ui)?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:source.docs", Duration::from_secs(2))?;
+        crate::modals::tests::check_released(&mut ui)
     }
 }

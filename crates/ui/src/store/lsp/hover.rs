@@ -55,6 +55,9 @@ pub(crate) fn request_pane_hover(
     page_x: f32,
     page_y: f32,
 ) {
+    if crate::modals::is_open() {
+        return;
+    }
     cancel_exit(false);
     let Some(index) = pane_file_index(split) else {
         return;
@@ -110,7 +113,8 @@ pub(crate) fn request_pane_hover(
             let Ok((debug_var, info, symbol)) = result else {
                 return;
             };
-            if app_services().plugins.catalog().generation != generation
+            if crate::modals::is_open()
+                || app_services().plugins.catalog().generation != generation
                 || !current(split, index, &source)
             {
                 return;

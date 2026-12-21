@@ -352,9 +352,16 @@ impl<Page: Clone + Default + 'static> Tool<Page> {
         )
     }
 
-    fn confirmation() -> impl IntoElement {
-        when(|| Self::state().with(|s| s.pending.is_some()), Self::dialog)
+    fn confirming() -> bool {
+        Self::state().with(|s| s.pending.is_some())
     }
+    fn confirmation() -> impl IntoElement {
+        when(Self::confirming, Self::dialog)
+    }
+}
+
+pub(super) fn dialog_open() -> bool {
+    Main::confirming() || Files::confirming() || browser::preview_open()
 }
 
 fn target_picker(max_width: f32) -> View {

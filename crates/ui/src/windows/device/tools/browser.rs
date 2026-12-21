@@ -591,6 +591,9 @@ fn file_row(item: Entry, depth: usize) -> impl IntoElement {
 fn close_preview() {
     Files::state().update(|s| s.page.preview = None);
 }
+pub(super) fn preview_open() -> bool {
+    Files::state().with(|s| s.page.preview.is_some())
+}
 fn preview() -> impl IntoElement {
     crate::modals::dismiss_on_escape(close_preview);
     let (name, contents) = Files::state()
@@ -740,10 +743,7 @@ pub(super) fn body() -> impl IntoElement {
                     )
             },
         ))
-        .child(when(
-            || Files::state().with(|s| s.page.preview.is_some()),
-            preview,
-        ))
+        .child(when(preview_open, preview))
 }
 
 #[cfg(test)]

@@ -1,5 +1,7 @@
 //! 多标签主/分屏代码编辑器及 LSP 诊断、补全、Hover 与断点装饰适配。
 
+mod expression;
+
 use std::time::Duration;
 
 use nsh_base::editor::{
@@ -412,8 +414,31 @@ struct ConditionDraft {
     y: f32,
 }
 
-fn condition_popover(slot: Signal<Option<ConditionDraft>>) -> impl IntoElement {
+// Each editor pane owns its draft. Tie the shortcut guard to the mounted
+// popover so closing a split cannot leave its workspace blocked.
+#[derive(Clone, Default)]
+struct ConditionEditors(usize);
+
+pub(crate) fn condition_open() -> bool {
+    crate::projects::local::<ConditionEditors>().with(|open| open.0 != 0)
+}
+
+fn condition_popover(
+    slot: Signal<Option<ConditionDraft>>,
+    target: EditorTarget,
+) -> impl IntoElement {
     use crate::controls::{primary_button, secondary_button, text_field};
+    let open = crate::projects::local::<ConditionEditors>();
+    open.update(|n| n.0 += 1);
+    cleanup(move || {
+        if let Some(ConditionEditors(count)) = open.try_get() {
+            open.set(ConditionEditors(count - 1));
+        }
+    });
+    let close = move || {
+        slot.set(None);
+        nsh_core::element::after_render(move || target.focus_source());
+    };
     overlay()
         .anchor_point(move || {
             slot.with(|d| {
@@ -434,7 +459,19 @@ fn condition_popover(slot: Signal<Option<ConditionDraft>>) -> impl IntoElement {
             let hits = signal(draft.point.hit_condition.clone().unwrap_or_default());
             let log = signal(draft.point.log_message.clone().unwrap_or_default());
             let point = draft.point.clone();
+            let expanded = signal(None::<expression::Expression>);
+            let editing = move || expanded.get().is_some();
+            crate::modals::dismiss_on_escape(move || {
+                if expanded.get_untracked().is_some() {
+                    expression::collapse(expanded);
+                } else {
+                    close();
+                }
+            });
             let save = move || {
+                if expanded.get_untracked().is_some() {
+                    return;
+                }
                 let hit_raw = hits.get_untracked();
                 let hit_trimmed = hit_raw.trim();
                 if !hit_trimmed.is_empty() && !hit_trimmed.parse::<u64>().is_ok_and(|n| n > 0) {
@@ -447,17 +484,28 @@ fn condition_popover(slot: Signal<Option<ConditionDraft>>) -> impl IntoElement {
                 let l = log.get_untracked();
                 updated.log_message = (!l.trim().is_empty()).then(|| l.trim().to_owned());
                 store::update_single_breakpoint(updated);
-                slot.set(None);
+                close();
             };
             let submit = save.clone();
+            let submit_hits = save.clone();
+            let submit_log = save.clone();
             let file_label = draft
                 .point
                 .file
                 .file_name()
                 .map(|n| format!("{}:{}", n.to_string_lossy(), draft.point.line))
                 .unwrap_or_else(|| format!(":{}", draft.point.line));
-            view()
+            let panel = view()
                 .test_id("breakpoint-condition-popover")
+                .disabled(editing)
+                .accessibility_elements_hidden(editing)
+                .pointer_events(move || {
+                    if editing() {
+                        PointerEvents::None
+                    } else {
+                        PointerEvents::Auto
+                    }
+                })
                 .w(px(300.))
                 .p_2p5()
                 .flex_col()
@@ -467,11 +515,6 @@ fn condition_popover(slot: Signal<Option<ConditionDraft>>) -> impl IntoElement {
                 .border_1()
                 .border_color(move || theme().border)
                 .shadow_lg()
-                .on_key_down(move |e: &nsh_core::KeyEvent| {
-                    if e.key.as_ref() == "Escape" {
-                        slot.set(None);
-                    }
-                })
                 .child(
                     view()
                         .flex_row()
@@ -485,7 +528,7 @@ fn condition_popover(slot: Signal<Option<ConditionDraft>>) -> impl IntoElement {
                         .child(
                             crate::controls::button()
                                 .accessibility_label(tr("debugger.cancel"))
-                                .on_press(move || slot.set(None))
+                                .on_press(close)
                                 .w(px(20.))
                                 .h(px(20.))
                                 .items_center()
@@ -497,46 +540,32 @@ fn condition_popover(slot: Signal<Option<ConditionDraft>>) -> impl IntoElement {
                                 })),
                         ),
                 )
-                .child(
-                    text_field()
-                        .w_full()
-                        .auto_focus(true)
-                        .test_id("bp-popover-condition")
-                        .placeholder(tr_string("debugger.condition"))
-                        .value(move || cond.get())
-                        .on_change(move |v: &str| cond.set(v.to_owned()))
-                        .on_submit(move |_: &str| submit()),
-                )
+                .child(expression::field(cond, expanded, true, submit))
                 .child(
                     text_field()
                         .w_full()
                         .test_id("bp-popover-hits")
                         .placeholder(tr_string("debugger.hits"))
                         .value(move || hits.get())
-                        .on_change(move |v: &str| hits.set(v.to_owned())),
+                        .on_change(move |v: &str| hits.set(v.to_owned()))
+                        .on_submit(move |_: &str| submit_hits()),
                 )
-                .child(
-                    text_field()
-                        .w_full()
-                        .test_id("bp-popover-log")
-                        .placeholder(tr_string("debugger.log"))
-                        .value(move || log.get())
-                        .on_change(move |v: &str| log.set(v.to_owned())),
-                )
+                .child(expression::field(log, expanded, false, submit_log))
                 .child(
                     view()
                         .flex_row()
                         .justify_end()
                         .gap_1p5()
-                        .child(secondary_button(tr("debugger.cancel"), move || {
-                            slot.set(None)
-                        }))
+                        .child(secondary_button(tr("debugger.cancel"), close))
                         .child(primary_button(tr("debugger.done"), save).disabled(move || {
                             let raw = hits.get();
                             let t = raw.trim();
                             !t.is_empty() && !t.parse::<u64>().is_ok_and(|n| n > 0)
                         })),
-                )
+                );
+            view()
+                .child(panel)
+                .child(expression::editor(expanded))
                 .into_element()
         }))
 }
@@ -992,7 +1021,7 @@ fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoEleme
         )
         .child(when(
             move || cond_popover.with(|c| c.is_some()),
-            move || condition_popover(cond_popover),
+            move || condition_popover(cond_popover, target),
         ))
         .child(when(
             move || {
@@ -1023,6 +1052,156 @@ fn reveal_on_keyboard(target: EditorTarget, focused: Signal<bool>) {
 #[cfg(test)]
 mod debug_gutter_tests {
     use super::*;
+
+    #[component]
+    fn ConditionEditor() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let slot = signal(None::<ConditionDraft>);
+        let source = EditorTarget::Primary.mount();
+        let focused = signal(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::modals::tests::shortcut_probe())
+            .child(crate::controls::secondary_button(
+                "Edit condition",
+                move || {
+                    slot.set(Some(ConditionDraft {
+                        point: open_deveco_core::SourceBreakpoint {
+                            file: "main.ets".into(),
+                            line: 1,
+                            ..Default::default()
+                        },
+                        x: 40.,
+                        y: 100.,
+                    }));
+                },
+            ))
+            .child(text(|| {
+                let points = store::all_breakpoints();
+                format!(
+                    "Hit count {:?}",
+                    points.first().and_then(|p| p.hit_condition.as_ref())
+                )
+            }))
+            .child(text(|| {
+                let points = store::all_breakpoints();
+                let first = points.first();
+                format!(
+                    "Saved {:?} {:?}",
+                    first.and_then(|p| p.condition.as_deref()),
+                    first.and_then(|p| p.log_message.as_deref()),
+                )
+            }))
+            .child(text(move || format!("Source focused {}", focused.get())))
+            .child(
+                editor()
+                    .component_ref(&source)
+                    .w_full()
+                    .h(px(90.))
+                    .on_focus(move || focused.set(true))
+                    .on_blur(move || focused.set(false)),
+            )
+            .child(when(
+                move || slot.with(Option::is_some),
+                move || condition_popover(slot, EditorTarget::Primary),
+            ))
+    }
+
+    fn app() -> nsh_testing::Headless {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ConditionEditor>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(900.), px(680.));
+        nsh_testing::Headless::start(config).unwrap()
+    }
+
+    #[test]
+    fn shift_enter_and_escape_preserve_the_breakpoint_field_and_source_focus() -> Result<(), String>
+    {
+        use crate::modals::tests::{check_blocked, check_released};
+        let mut app = app();
+        app.wait_for("Edit condition")?;
+        app.press("Edit condition")?;
+        app.wait_for("id:bp-popover-condition")?;
+        for field in ["condition", "log"] {
+            let input = format!("id:bp-popover-{field}");
+            if field == "log" {
+                app.type_text(&input, "value")?;
+            }
+            check_blocked(&mut app)?;
+            app.press_key("shift+enter")?;
+            let child = "id:bp-popover-multiline";
+            app.wait_for(child)?;
+            assert!(!app.screen().enabled("id:bp-popover-hits")?);
+            check_blocked(&mut app)?;
+            app.press_key("a")?;
+            app.press_key("enter")?;
+            app.press_key("b")?;
+            let edited = app.screen().input_text(child)?.unwrap().to_owned();
+            assert!(edited.contains("a\nb"), "{edited:?}");
+            app.press_key("escape")?;
+            app.wait_for_gone(child, Duration::from_secs(1))?;
+            check_blocked(&mut app)?;
+            assert!(app.screen().enabled(&input)?);
+            // The restored field owns Shift+Enter again without a click.
+            app.press_key("shift+enter")?;
+            app.wait_for(child)?;
+            assert_eq!(app.screen().input_text(child)?, Some(edited.as_str()));
+            app.press("id:bp-popover-collapse")?;
+            app.wait_for_gone(child, Duration::from_secs(1))?;
+            app.press(&format!("{input}-expand"))?;
+            app.wait_for(child)?;
+            app.press_key("escape")?;
+            app.wait_for_gone(child, Duration::from_secs(1))?;
+            check_blocked(&mut app)?;
+        }
+        app.press_key("escape")?;
+        app.wait_for("Source focused true")?;
+        app.wait_for("Saved None None")?;
+        check_released(&mut app)
+    }
+
+    #[test]
+    fn enter_in_a_collapsed_expression_commits_the_multiline_draft() -> Result<(), String> {
+        let mut app = app();
+        app.wait_for("Edit condition")?;
+        app.press("Edit condition")?;
+        app.wait_for("id:bp-popover-condition")?;
+        app.press_key("shift+enter")?;
+        app.wait_for("id:bp-popover-multiline")?;
+        app.type_text("id:bp-popover-multiline", "x &&\ny")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:bp-popover-multiline", Duration::from_secs(1))?;
+        app.press_key("enter")?;
+        app.wait_for(r#"Saved Some("x &&\ny") None"#)?;
+        app.wait_for("Source focused true")?;
+        crate::modals::tests::check_released(&mut app)
+    }
+
+    #[test]
+    fn condition_inputs_keep_their_own_submit_and_escape_shortcuts() -> Result<(), String> {
+        use crate::modals::tests::{check_blocked, check_released};
+        let mut app = app();
+        app.wait_for("Edit condition")?;
+        app.press("Edit condition")?;
+        app.wait_for("id:bp-popover-condition")?;
+        app.type_text("id:bp-popover-condition", "n > 1")?;
+        check_blocked(&mut app)?;
+        app.type_text("id:bp-popover-log", "note")?;
+        check_blocked(&mut app)?;
+        app.press_key("escape")?;
+        app.wait_for("Hit count None")?;
+        app.wait_for("Guard false hits 0")?;
+        app.press("Edit condition")?;
+        app.wait_for("id:bp-popover-hits")?;
+        app.type_text("id:bp-popover-hits", "2")?;
+        check_blocked(&mut app)?;
+        app.submit("id:bp-popover-hits")?;
+        app.wait_for("Hit count Some(\"2\")")?;
+        check_released(&mut app)
+    }
 
     #[test]
     fn shift_click_toggles_enabled_only_when_breakpoint_exists() {

@@ -40,6 +40,10 @@ pub(crate) fn clear_tools() {
     tools::close();
 }
 
+pub(crate) fn dialog_open() -> bool {
+    tools::dialog_open() || (store::show_device_window() && local::is_open())
+}
+
 pub fn device_window() -> impl IntoElement {
     tool_window(
         "open-deveco-device-manager",
@@ -58,6 +62,22 @@ fn tr_string_title() -> impl Fn() -> String + Copy + 'static {
 
 fn device_window_content() -> impl IntoElement {
     super::track_tool_focus("tabs.device");
+    super::dismiss_inline_on_escape(|| {
+        if !dialog_open() {
+            store::set_device_window_open(false);
+        }
+    });
+    // Keep the wizard and extended controls outside the disabled background.
+    // The manager owns its dialog depth independently of the project page.
+    let manager = super::project_page()
+        .flex_col()
+        .child(window_title_bar(
+            Lucide::Smartphone,
+            tr("panels.device_title"),
+            None,
+        ))
+        .child(local::tabs())
+        .child(tools::content());
     view()
         .flex_1()
         .w_full()
@@ -67,13 +87,7 @@ fn device_window_content() -> impl IntoElement {
         .flex_col()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(window_title_bar(
-            Lucide::Smartphone,
-            tr("panels.device_title"),
-            None,
-        ))
-        .child(local::tabs())
-        .child(tools::content())
+        .child(manager)
         .child(local::dialog())
         .child(local::controls_dialog())
 }

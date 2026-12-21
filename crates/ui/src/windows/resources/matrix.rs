@@ -289,6 +289,13 @@ fn parse_color(raw: &str) -> AdaptiveColor {
 }
 
 fn content() -> AnyElement {
+    crate::windows::dismiss_inline_on_escape(|| {
+        if editing_signal().with_untracked(Option::is_some) {
+            editing_signal().set(None);
+        } else {
+            state().update(|s| s.open = false);
+        }
+    });
     let query = || state().with(|s| s.filter.to_lowercase());
     view()
         .w_full()

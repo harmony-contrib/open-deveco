@@ -410,20 +410,29 @@ fn page() -> impl IntoElement {
             .into_element()
     })
 }
+pub(super) fn is_open() -> bool {
+    model::page() == Page::Controls
+}
 pub(super) fn dialog() -> impl IntoElement {
     tool_window(
         "open-deveco-emulator-controls",
         WindowKind::Dialog,
         (750., 520.),
         || nsh_core::t!("extended.title"),
-        || model::page() == Page::Controls,
+        is_open,
         |open| {
             if !open {
                 model::dismiss();
             }
         },
         || {
-            crate::modals::dismiss_on_escape(model::dismiss);
+            crate::modals::dismiss_on_escape(|| {
+                if form().with_untracked(|s| s.confirm) {
+                    form().update(|s| s.confirm = false);
+                } else {
+                    model::dismiss();
+                }
+            });
             view()
                 .w_full()
                 .h_full()

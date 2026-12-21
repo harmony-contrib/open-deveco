@@ -423,13 +423,19 @@ pub(super) fn list() -> impl IntoElement {
 pub(super) fn controls_dialog() -> impl IntoElement {
     controls::dialog()
 }
+fn wizard_open() -> bool {
+    !matches!(model::page(), Page::List | Page::Controls)
+}
+pub(super) fn is_open() -> bool {
+    wizard_open() || controls::is_open()
+}
 pub(super) fn dialog() -> impl IntoElement {
     tool_window(
         "open-deveco-emulator-wizard",
         WindowKind::Dialog,
         (750., 520.),
         || nsh_core::t!(model::page().title()),
-        || !matches!(model::page(), Page::List | Page::Controls),
+        wizard_open,
         |open| {
             if !open {
                 model::dismiss()
@@ -438,8 +444,15 @@ pub(super) fn dialog() -> impl IntoElement {
         dialog_content,
     )
 }
+fn cancel_dialog() {
+    if model::page() == Page::RemoveImage {
+        model::go(Page::Images);
+    } else {
+        model::dismiss();
+    }
+}
 fn dialog_content() -> impl IntoElement {
-    crate::modals::dismiss_on_escape(model::dismiss);
+    crate::modals::dismiss_on_escape(cancel_dialog);
     view()
         .flex_1()
         .min_h(px(0.))
@@ -567,13 +580,7 @@ fn dialog_content() -> impl IntoElement {
                             "modals.cancel"
                         })()
                     },
-                    || {
-                        if model::page() == Page::RemoveImage {
-                            model::go(Page::Images)
-                        } else {
-                            model::dismiss()
-                        }
-                    },
+                    cancel_dialog,
                 ))
                 .child(when(
                     || matches!(model::page(), Page::Details | Page::Images),

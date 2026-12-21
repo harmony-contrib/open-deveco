@@ -106,9 +106,14 @@ fn close() {
     compare_state().update(|s| s.modal = None);
 }
 
+pub(crate) fn is_open() -> bool {
+    compare_state().with(|s| s.modal.is_some())
+}
+
 pub(crate) fn compare_modal() -> impl IntoElement {
     when(
-        || compare_state().with(|s| s.modal.is_some()),
+        is_open,
+        // Only bind Escape once both comparison targets have been chosen.
         || {
             crate::modals::dismiss_on_escape(close);
             let (title, patch) = compare_state().with_untracked(|s| match s.modal.as_ref() {
