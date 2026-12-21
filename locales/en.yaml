@@ -425,6 +425,7 @@ tree_menu:
   delete: "Delete..."
 
 navigation:
+  goto_menu: "Line:Column…"
   bar: "Navigation Bar"
   next_error: "Next Highlighted Error"
   previous_error: "Previous Highlighted Error"
@@ -465,6 +466,17 @@ editing:
   move_up: "Move Line Up"
 
 editor:
+  color_red_short: "R"
+  color_green_short: "G"
+  color_blue_short: "B"
+  color_alpha_short: "A%"
+  color_hex_short: "Hex"
+  choose_color: "Choose color"
+  color_red: "Red"
+  color_green: "Green"
+  color_blue: "Blue"
+  color_alpha: "Opacity (%)"
+  color_hex: "Hexadecimal color (AARRGGBB)"
   soft_wrap: "Soft-Wrap Current Editor"
   increase_font_size: "Increase Font Size"
   decrease_font_size: "Decrease Font Size"

@@ -91,7 +91,7 @@ actions! {
         "navigation.back", "alt+left", "alt+left", store::navigation::can_back, store::navigation::back;
         "navigation.forward", "alt+right", "alt+right", store::navigation::can_forward, store::navigation::forward;
         "navigation.bar", "alt+home", "alt+home", document, store::breadcrumbs::activate;
-        "navigation.goto", "mod+g", "ctrl+g", document, crate::editor::navigation::open;
+        "navigation.goto", "mod+g", "ctrl+g", crate::editor::navigation::can_open, crate::editor::navigation::open;
         "navigation.next_error", "f2", "f8", editing::available, || editing::diagnostic(true);
         "navigation.previous_error", "shift+f2", "shift+f8", editing::available, || editing::diagnostic(false);
         "navigation.mark", "ctrl+f11", "", document, store::navigation::toggle_bookmark;

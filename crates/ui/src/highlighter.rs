@@ -5,9 +5,10 @@ mod overlay;
 mod plugin;
 
 use nsh_base::editor::{
-    EditorHighlighter, EditorLanguage, EditorText, EditorTextEdit, EditorToken, EditorTokens,
-    register_highlighter, register_language,
+    EditorHighlighter, EditorLanguage, EditorRange, EditorText, EditorTextEdit, EditorToken,
+    EditorTokens, register_highlighter, register_language,
 };
+use nsh_core::prelude::Hsla;
 use open_deveco_core::{
     LanguageId, SyntaxService,
     plugin::{Catalog, PluginService},
@@ -27,8 +28,9 @@ use overlay::Overlay;
 use plugin::Keywords;
 
 type Tokens = Vec<(Range<usize>, EditorToken)>;
-type Colors = BTreeMap<String, u32>;
-type ColoredRanges = Vec<(Range<usize>, u32)>;
+type Colors = BTreeMap<String, Hsla>;
+type ColoredRanges = Vec<(Range<usize>, Hsla)>;
+type EditorColors = Arc<[(EditorRange, Hsla)]>;
 
 static ARKTS_LANGUAGE: EditorLanguage = EditorLanguage::new("ArkTS")
     .aliases(&["arkts", "ets"])
@@ -102,6 +104,13 @@ pub(crate) fn register_ide_languages() {
 /// The language identifier for a document service is not a grammar selector.
 /// For example .js and .tsx share the TypeScript service but not their parsers.
 pub(crate) fn editor_language_name(path: &Path, language: LanguageId) -> &'static str {
+    if language == LanguageId::Plugin
+        && let Some(bindings) = crate::projects::try_local::<Option<Bindings>>()
+    {
+        // Plugin slots alternate by catalog generation. A theme switch can
+        // change the slot even when the file and its text stay unchanged.
+        bindings.with(|_| ());
+    }
     let services = app_services();
     resolve(
         path,
@@ -135,32 +144,82 @@ pub(crate) fn register_plugin_languages(catalog: &Catalog) {
     bind_languages(catalog, &services.syntax, &services.plugins);
 }
 
+// NSH keeps one factory per language for the whole engine. It creates a
+// parser in the editor's owner, which is where the project's services,
+// catalog version and overlay mailbox must be resolved.
+#[derive(Clone)]
+struct Bindings {
+    syntax: Arc<dyn SyntaxService>,
+    plugins: Arc<dyn PluginService>,
+    generation: u64,
+    styles: Option<Styles>,
+}
+
+impl Bindings {
+    fn current() -> Option<Self> {
+        crate::projects::local::<Option<Self>>().get_untracked()
+    }
+
+    fn parser(self, name: &'static str, grammar: Cow<'static, str>) -> Box<dyn EditorHighlighter> {
+        Box::new(SyntaxHighlighter::new(
+            self.syntax,
+            name,
+            grammar,
+            (self.plugins, self.generation),
+            self.styles,
+        ))
+    }
+}
+
 fn bind_languages(
     catalog: &Catalog,
     syntax: &Arc<dyn SyntaxService>,
     plugins: &Arc<dyn PluginService>,
 ) {
     let generation = catalog.generation;
-    let styles = Styles::current(catalog);
-    register_builtins(syntax, styles.as_ref(), plugins, generation);
+    let bindings = crate::projects::local::<Option<Bindings>>();
+    if bindings.with_untracked(|binding| {
+        binding.as_ref().is_some_and(|old| {
+            old.generation == generation
+                && Arc::ptr_eq(&old.syntax, syntax)
+                && Arc::ptr_eq(&old.plugins, plugins)
+        })
+    }) {
+        return;
+    }
+    bindings.set(Some(Bindings {
+        syntax: syntax.clone(),
+        plugins: plugins.clone(),
+        generation,
+        styles: Styles::current(catalog),
+    }));
+    // A changed factory invalidates NSH's cached parser even for a native
+    // language whose name stays the same across provider or theme changes.
+    for &language in syntax.languages() {
+        register_highlighter(language, move || {
+            let Some(binding) = Bindings::current() else {
+                return Box::new(KeywordHighlighter::default());
+            };
+            binding.parser(language, language.into())
+        });
+    }
     for (index, language) in catalog.languages.iter().enumerate() {
         if !language.targets.is_empty() {
             continue;
         }
         let config = plugin::slot(index, generation, language);
         register_language(config);
-        let plugins = plugins.clone();
-        let syntax = syntax.clone();
         let name = config.name();
-        // Resolve by slot when creating the editor. Old NSH registrations
-        // retain no plugin source or keywords after a removal.
         register_highlighter(name, move || {
-            let current = plugins.catalog();
-            let Some(language) = current
-                .languages
-                .get(index)
-                .filter(|_| current.generation == generation)
-            else {
+            let Some(binding) = Bindings::current() else {
+                return Box::new(KeywordHighlighter::default());
+            };
+            let current = binding.plugins.catalog();
+            let Some(language) = current.languages.get(index).filter(|item| {
+                current.generation == binding.generation
+                    && item.targets.is_empty()
+                    && plugin::slot(index, current.generation, item).name() == name
+            }) else {
                 return Box::new(KeywordHighlighter::default());
             };
             if !language.is_highlighted() {
@@ -169,39 +228,7 @@ fn bind_languages(
                     ..Default::default()
                 });
             }
-            let styles = Styles::current(&current);
-            Box::new(SyntaxHighlighter::new(
-                syntax.clone(),
-                name,
-                format!("plugin:{}", language.id).into(),
-                (plugins.clone(), generation),
-                styles,
-            ))
-        });
-    }
-}
-
-// NSH detects a newly registered factory and resets the current editor's
-// parser even when the language name did not change. Built-in grammars may
-// have plugin semantic providers, so reject their late captures as well.
-fn register_builtins(
-    syntax: &Arc<dyn SyntaxService>,
-    styles: Option<&Styles>,
-    plugins: &Arc<dyn PluginService>,
-    generation: u64,
-) {
-    for &language in syntax.languages() {
-        let syntax = syntax.clone();
-        let styles = styles.cloned();
-        let plugins = plugins.clone();
-        register_highlighter(language, move || {
-            Box::new(SyntaxHighlighter::new(
-                syntax.clone(),
-                language,
-                language.into(),
-                (plugins.clone(), generation),
-                styles.clone(),
-            ))
+            binding.parser(name, format!("plugin:{}", language.id).into())
         });
     }
 }
@@ -225,8 +252,7 @@ impl Styles {
                         .syntax
                         .iter()
                         .filter_map(|(name, value)| {
-                            let rgb = u32::from_str_radix(value.strip_prefix('#')?, 16).ok()?;
-                            Some((name.clone(), rgb))
+                            Some((name.clone(), Hsla::parse_hex(value).ok()?))
                         })
                         .collect::<Colors>(),
                 )
@@ -409,7 +435,7 @@ pub(crate) fn apply_scheme(
     syntax: &BTreeMap<String, String>,
 ) {
     use EditorToken::*;
-    use nsh_core::prelude::{AdaptiveColor, Hsla};
+    use nsh_core::prelude::AdaptiveColor;
     for (scope, value) in syntax {
         // Exact plugin scopes use the parser worker's overlay. A rule for
         // e.g. function.method must not recolor every function name.
@@ -438,7 +464,7 @@ pub(crate) fn apply_scheme(
     }
 }
 
-pub(crate) fn syntax_colors(generation: u64, language: &str, text: &str) -> ColoredRanges {
+pub(crate) fn syntax_colors(generation: u64, language: &str, text: &str) -> EditorColors {
     Overlay::ranges(generation, language, text)
 }
 

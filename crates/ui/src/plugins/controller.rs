@@ -108,6 +108,8 @@ pub(crate) fn refresh_catalog() -> Arc<Catalog> {
         host.catalog = next.clone();
     });
     theme::apply_plugin_theme(&next);
+    // Theme changes advance the same catalog generation as grammar reloads.
+    crate::highlighter::register_plugin_languages(&next);
     next
 }
 
@@ -115,7 +117,7 @@ pub(crate) fn refresh_catalog() -> Arc<Catalog> {
 /// IDE store recursively here. Retire panels belonging to the previous grant.
 pub(crate) fn workspace_changed() {
     show(None);
-    crate::highlighter::register_plugin_languages(&refresh_catalog());
+    refresh_catalog();
 }
 
 pub(crate) fn open_manager() {

@@ -425,6 +425,7 @@ tree_menu:
   delete: "Удалить…"
 
 navigation:
+  goto_menu: "Строка:столбец…"
   bar: "Панель навигации"
   next_error: "Следующая выделенная ошибка"
   previous_error: "Предыдущая выделенная ошибка"
@@ -465,6 +466,17 @@ editing:
   move_up: "Переместить строку вверх"
 
 editor:
+  color_red_short: "R"
+  color_green_short: "G"
+  color_blue_short: "B"
+  color_alpha_short: "A%"
+  color_hex_short: "Hex"
+  choose_color: "Выбор цвета"
+  color_red: "Красный"
+  color_green: "Зелёный"
+  color_blue: "Синий"
+  color_alpha: "Непрозрачность (%)"
+  color_hex: "Шестнадцатеричный цвет (AARRGGBB)"
   soft_wrap: "Перенос строк в текущем редакторе"
   increase_font_size: "Увеличить размер шрифта"
   decrease_font_size: "Уменьшить размер шрифта"

@@ -16,11 +16,16 @@ use nsh_core::prelude::*;
 #[derive(Default, Clone, PartialEq)]
 struct Destination(Option<String>);
 
+pub(crate) fn can_open() -> bool {
+    !crate::app_menu::distraction_free()
+        && !crate::plugins::vcs::diff_tabs::focused()
+        && format::active_is_text()
+}
 pub(crate) fn is_open() -> bool {
     crate::projects::local::<Destination>().with(|d| d.0.is_some())
 }
 pub(crate) fn open() {
-    if store::active_file_index().is_some() {
+    if can_open() {
         store::hide_signature();
         let (line, col) = store::editor_cursor_pos();
         crate::projects::local::<Destination>().set(Destination(Some(format!("{line}:{col}"))));
@@ -45,6 +50,11 @@ fn commit() {
     }
 }
 pub(crate) fn position(trigger: View) -> impl IntoElement {
+    // A tab change can unmount the status controls without a popover event.
+    let destination = crate::projects::local::<Destination>();
+    cleanup(move || {
+        destination.try_set(Destination::default());
+    });
     popup(Placement::Top)
         .open(|| Some(is_open()))
         .on_open_change(|ev: &nsh_base::PopoverEvent| match ev {
@@ -143,6 +153,71 @@ mod tests {
     use super::*;
     use nsh_testing::Headless;
     use std::time::Duration;
+
+    #[component]
+    fn NonTextTabs() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::bind(false);
+        let calls = signal(0);
+        crate::bind_main_shortcut("mod+shift+s", move || calls.update(|n| *n += 1));
+        let mut tabs = view()
+            .size_full()
+            .flex_col()
+            .child(text(move || format!("Saves {}", calls.get())))
+            .child(text(|| {
+                let goto = crate::workbench::action("navigation.goto");
+                format!(
+                    "Go {} blocked {}",
+                    (goto.enabled)(),
+                    crate::modals::is_open()
+                )
+            }))
+            .child(secondary_button("Open directly", open))
+            .child(secondary_button("Switch to image", || {
+                open();
+                store::seed_dirty_project_file("logo.png");
+            }));
+        for path in [
+            "logo.png", "icon.svg", "a.hap", "b.hsp", "c.har", "d.app", "file.ets",
+        ] {
+            tabs = tabs.child(secondary_button(path, move || {
+                store::seed_dirty_project_file(path)
+            }));
+        }
+        tabs.child(crate::editor::status::controls())
+    }
+
+    #[test]
+    fn media_and_package_tabs_cannot_arm_an_invisible_go_to_line() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<NonTextTabs>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(900.), px(580.));
+        let mut app = Headless::start(config).unwrap();
+        for (i, path) in ["logo.png", "icon.svg", "a.hap", "b.hsp", "c.har", "d.app"]
+            .into_iter()
+            .enumerate()
+        {
+            app.wait_for(path)?;
+            app.press(path)?;
+            app.press_key("mod+g")?;
+            app.press("Open directly")?;
+            app.wait_for("Go false blocked false")?;
+            app.press_key("mod+shift+s")?;
+            app.wait_for(&format!("Saves {}", i + 1))?;
+        }
+        app.press("file.ets")?;
+        app.wait_for("Go true blocked false")?;
+        app.press_key("mod+g")?;
+        app.wait_for("id:goto-position")?;
+        app.press_key("escape")?;
+        app.wait_for("Go true blocked false")?;
+        app.press("Switch to image")?;
+        app.wait_for("Go false blocked false")?;
+        app.press("file.ets")?;
+        app.wait_for("Go true blocked false")
+    }
 
     #[component]
     fn Harness() -> impl IntoElement {

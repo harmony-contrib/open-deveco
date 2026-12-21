@@ -1,29 +1,47 @@
 //! Interactive marks share the editor's measured row geometry. The built-in
 //! line numbers, fold controls, Git and breakpoint strips stay clickable.
+mod chooser;
 mod git;
 
-use std::{path::PathBuf, rc::Rc, sync::LazyLock, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::LazyLock,
+    time::Duration,
+};
 
 use nsh_base::{
-    ColorChannel, ColorPickerEvent, PopoverEvent, color_area, color_field, color_picker,
-    color_slider,
+    OpenChangeReason, PopoverEvent,
     editor::{Editor, EditorApi, EditorEdit, EditorFoldRange, EditorPosition, EditorRange},
     theme,
 };
-use nsh_core::{element::ImageSrc, prelude::*};
+use nsh_core::{
+    element::{ImageSrc, Style, StyleRefinement},
+    prelude::*,
+};
 use open_deveco_core::{FoldingRange, MediaKind, ResourceEntry};
 use regex::Regex;
 
 use crate::{
-    controls::{button, hint_tooltip, lucide_icon, popup, primary_button, secondary_button},
+    controls::{button, hint_tooltip, lucide_icon, popup},
     i18n::tr,
     icons::Lucide,
     services::app_services,
     store,
 };
 
-pub(crate) const WIDTH: f32 = 34.;
+// Leave the lightbulb outside the native gutter. Reserve the icon column
+// after the line numbers and fold controls, before the Git change strip.
+pub(crate) const WIDTH: f32 = 18.;
+const ICON_COLUMN: f32 = 16.;
 type Handle = ComponentRef<Editor>;
+
+pub(super) fn styles() -> nsh_base::editor::EditorStyles {
+    let mut styles = nsh_base::editor::EditorStyles::default();
+    let gutter: Style = StyleRefinement::default().pr(px(4. + ICON_COLUMN)).into();
+    styles.gutter = Some(gutter.into());
+    styles
+}
 
 #[derive(Clone, PartialEq)]
 struct Viewport {
@@ -43,8 +61,16 @@ fn row(api: &EditorApi, line: u32) -> Option<Bounds<Points>> {
         .map(|r| r.bounds)
 }
 
-fn viewport(api: &EditorApi) -> Option<Viewport> {
+fn viewport(api: &EditorApi, syntax: Signal<(u32, u32)>) -> Option<Viewport> {
     let visible = api.visible_range();
+    // Share the existing geometry poll. Buffer a page on either side and
+    // only notify syntax subscribers when a page boundary is crossed.
+    let first = visible.start.line / 32 * 32;
+    let last = visible.end.line / 32 * 32;
+    let pages = (first.saturating_sub(32), last.saturating_add(63));
+    if syntax.get_untracked() != pages {
+        syntax.set(pages);
+    }
     let offset = api.scroll_offset();
     let bounds = row(api, visible.start.line)?;
     Some(Viewport {
@@ -110,6 +136,31 @@ fn literal(color: Hsla, explicit_alpha: bool) -> String {
     } else {
         hex
     }
+}
+
+// CSS, unlike ArkUI source and HarmonyOS JSON resources, stores alpha last.
+fn is_css(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("css"))
+}
+
+fn source_color(path: &Path, text: &str) -> Option<Hsla> {
+    if is_css(path) {
+        Hsla::parse_hex(text).ok()
+    } else {
+        swatch(text)
+    }
+}
+
+fn source_literal(path: &Path, value: Hsla, explicit_alpha: bool) -> String {
+    if !is_css(path) {
+        return literal(value, explicit_alpha);
+    }
+    let mut hex = value.to_hex();
+    if explicit_alpha && hex.len() == 7 {
+        hex.push_str("FF");
+    }
+    hex
 }
 
 #[derive(Clone, PartialEq)]
@@ -181,10 +232,9 @@ fn media(path: PathBuf) -> impl IntoElement {
 
 fn chip(value: Hsla) -> impl IntoElement {
     view()
-        .size(px(13.))
-        .rounded(px(2.))
+        .size(px(9.))
         .border_1()
-        .border_color(|| theme().muted_foreground)
+        .border_color(|| theme().foreground)
         .bg(AdaptiveColor::new(value, value))
 }
 
@@ -197,9 +247,14 @@ fn picker(mark: Mark, split: bool, handle: Handle, value: Hsla) -> impl IntoElem
     );
     let alpha = mark.text.len() == 9;
     let expected = mark.text.clone();
-    let close = move || opened.set(false);
+    let cancel = move || {
+        opened.set(false);
+        if let Some(api) = handle.api::<EditorApi>() {
+            api.focus();
+        }
+    };
     let apply = move || {
-        close();
+        opened.set(false);
         if store::gutter::document(split).is_none_or(|(path, _, _)| path != mark.path) {
             return;
         }
@@ -226,66 +281,40 @@ fn picker(mark: Mark, split: bool, handle: Handle, value: Hsla) -> impl IntoElem
         if draft.get_untracked() != value {
             api.edit(vec![EditorEdit::new(
                 range,
-                literal(draft.get_untracked(), alpha),
+                source_literal(&mark.path, draft.get_untracked(), alpha),
             )]);
         }
     };
     popup(Placement::Right)
         .open(move || Some(opened.get()))
-        .on_open_change(move |e: &PopoverEvent| {
-            if let PopoverEvent::OpenChange(next, _) = e {
+        .on_open_change(move |e: &PopoverEvent| match e {
+            PopoverEvent::OpenChange(true, _) => {
                 draft.set(value);
-                opened.set(*next);
+                opened.set(true);
             }
+            PopoverEvent::OpenChange(false, OpenChangeReason::Cancel) => cancel(),
+            PopoverEvent::OpenChange(false, _) => opened.set(false),
+            _ => {}
         })
         .trigger(
-            button()
+            // The popover owns the press handler. A nested NSH button would
+            // consume the press before the trigger can toggle the picker.
+            view()
+                .role(AccessibilityRole::Button)
+                .accessible(true)
+                .focusable(true)
+                .cursor_pointer()
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .size(px(16.))
                 .items_center()
                 .justify_center()
-                .accessibility_label(SharedString::from(mark.text.clone()))
+                .label(SharedString::from(mark.text.clone()))
                 .tooltip(hint_tooltip(SharedString::from(mark.text)))
                 .child(chip(value)),
         )
         .child(when(
             move || opened.get(),
-            move || {
-                view()
-                    .flex_col()
-                    .p_2()
-                    .gap_1()
-                    .child(
-                        color_picker()
-                            .value(move || Some(draft.get()))
-                            .on_change(move |e: &ColorPickerEvent| {
-                                if let ColorPickerEvent::Change(value, _) = e {
-                                    draft.set(*value);
-                                }
-                            })
-                            .child(color_area().w(px(202.)).h(px(112.)))
-                            .child(
-                                color_slider()
-                                    .w(px(202.))
-                                    .h(px(20.))
-                                    .channel(ColorChannel::Hue),
-                            )
-                            .child(
-                                color_slider()
-                                    .w(px(202.))
-                                    .h(px(20.))
-                                    .channel(ColorChannel::Alpha),
-                            )
-                            .child(color_field().w(px(202.)).h(px(26.))),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .justify_end()
-                            .gap_1()
-                            .child(secondary_button(tr("modals.cancel"), close))
-                            .child(primary_button(tr("modals.ok"), apply.clone())),
-                    )
-            },
+            move || chooser::content(draft, cancel, apply.clone()),
         ))
 }
 
@@ -311,7 +340,7 @@ fn icon(mark: Mark, split: bool, handle: Handle) -> AnyElement {
             .child(glyph)
             .into_element();
     }
-    let Some(value) = swatch(&mark.text) else {
+    let Some(value) = source_color(&mark.path, &mark.text) else {
         return view().into_element();
     };
     picker(mark, split, handle, value).into_element()
@@ -430,12 +459,19 @@ fn sticky(
     stack
 }
 
-pub(crate) fn overlay(split: bool, handle: Handle, focused: Signal<bool>) -> impl IntoElement {
+pub(crate) fn overlay(
+    split: bool,
+    handle: Handle,
+    focused: Signal<bool>,
+    syntax: Signal<(u32, u32)>,
+) -> impl IntoElement {
     let viewport_state = signal(None::<Viewport>);
     // EditorApi reports scroll and visible rows via snapshot reads only.
     // Check geometry independently of the (debounced) document requests.
     let _poll = set_interval(Duration::from_millis(32), move || {
-        let next = handle.api::<EditorApi>().and_then(|api| viewport(&api));
+        let next = handle
+            .api::<EditorApi>()
+            .and_then(|api| viewport(&api, syntax));
         if viewport_state.with_untracked(|current| *current != next) {
             viewport_state.set(next);
         }
@@ -454,6 +490,13 @@ pub(crate) fn overlay(split: bool, handle: Handle, focused: Signal<bool>) -> imp
         visible_marks(&doc, &view, &api)
     });
     let bulb = store::gutter::lightbulb(split);
+    let icon_left = computed(move || {
+        viewport_state.with(|view| {
+            view.as_ref().map_or(px(0.), |view| {
+                px(WIDTH) + view.gutter - px(ICON_COLUMN + 6.)
+            })
+        })
+    });
     let folds = computed(move || store::pane_folds(split));
     let headers = computed(move || {
         let view = viewport_state.get()?;
@@ -477,7 +520,7 @@ pub(crate) fn overlay(split: bool, handle: Handle, focused: Signal<bool>) -> imp
                 let mark = computed(move || item.with(|(mark, _)| mark.clone()));
                 view()
                     .absolute()
-                    .left(px(1.))
+                    .left(move || icon_left.get())
                     .top(move || item.with(|(_, y)| *y))
                     .child(dynamic(move || icon(mark.get(), split, handle)))
             },
@@ -496,7 +539,7 @@ pub(crate) fn overlay(split: bool, handle: Handle, focused: Signal<bool>) -> imp
                 .test_id("editor-lightbulb")
                 .accessibility_label(tr("modals.code_actions_title"))
                 .absolute()
-                .left(px(17.))
+                .left(px(1.))
                 .top(visible.caret + visible.row / 2. - px(8.))
                 .size(px(16.))
                 .rounded(px(3.))
@@ -525,6 +568,136 @@ pub(crate) fn overlay(split: bool, handle: Handle, focused: Signal<bool>) -> imp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn css_keeps_trailing_alpha_and_harmony_sources_keep_leading_alpha() {
+        for (path, initial, translucent, opaque) in [
+            ("style.css", "#3478E580", "#11223340", "#112233FF"),
+            ("Page.ets", "#803478E5", "#40112233", "#FF112233"),
+            ("color.json", "#803478E5", "#40112233", "#FF112233"),
+        ] {
+            let path = Path::new(path);
+            let color = source_color(path, initial).unwrap();
+            assert_eq!(literal(color, true), "#803478E5");
+            assert_eq!(source_literal(path, color, true), initial);
+            assert_eq!(
+                source_literal(path, swatch("#40112233").unwrap(), true),
+                translucent
+            );
+            assert_eq!(
+                source_literal(path, swatch("#FF112233").unwrap(), true),
+                opaque
+            );
+            assert_eq!(
+                source_literal(path, swatch("#FF112233").unwrap(), false),
+                "#112233"
+            );
+        }
+    }
+
+    #[component]
+    fn ColorEditor() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor_arkts("const tint = '#3478E5'");
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::controls::secondary_button("CSS", || {
+                store::seed_dirty_project_file("main.css");
+                store::update_active_content("p { color: #3478E580; }".into());
+            }))
+            .child(crate::controls::secondary_button("JSON", || {
+                store::seed_dirty_project_file("color.json");
+                store::update_active_content(r##"{"value":"#803478E5"}"##.into());
+            }))
+            .child(text(store::active_content))
+            .child(text(|| {
+                let (line, column) = store::editor_cursor_pos();
+                format!("Cursor {line}:{column}")
+            }))
+            .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn clicking_a_swatch_edits_only_the_source_literal_on_apply() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ColorEditor>());
+        config.viewport = nsh_engine::Size::new(px(900.), px(600.));
+        config.environment.os = nsh_core::platform::Os::Linux;
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Cursor 1:1")?;
+        for action in ["Escape", "Cancel", "OK"] {
+            app.wait_for("role:button[#3478E5]")?;
+            app.press("role:button[#3478E5]")?;
+            app.wait_for("Choose color")?;
+            for (field, value) in [
+                ("id:gutter-red", "52"),
+                ("id:gutter-green", "120"),
+                ("id:gutter-blue", "229"),
+                ("id:gutter-alpha", "100"),
+                ("id:gutter-color", "FF3478E5"),
+            ] {
+                assert_eq!(app.screen().input_text(field)?, Some(value), "{field}");
+            }
+            app.clear("id:gutter-red")?;
+            app.type_text("id:gutter-red", "200")?;
+            app.submit("id:gutter-red")?;
+            assert_eq!(
+                app.screen().input_text("id:gutter-color")?,
+                Some("FFC878E5")
+            );
+            app.clear("id:gutter-color")?;
+            app.type_text("id:gutter-color", "BAD!")?;
+            assert!(!app.screen().enabled("id:gutter-apply")?);
+            app.clear("id:gutter-color")?;
+            app.type_text("id:gutter-color", "80ABCDEF")?;
+            for (field, value) in [
+                ("id:gutter-red", "171"),
+                ("id:gutter-green", "205"),
+                ("id:gutter-blue", "239"),
+                ("id:gutter-alpha", "50"),
+            ] {
+                assert_eq!(app.screen().input_text(field)?, Some(value), "{field}");
+            }
+            app.wait_for("const tint = '#3478E5'")?;
+            if action == "Escape" {
+                app.press_key("escape")?;
+            } else {
+                app.press(action)?;
+            }
+            app.wait_for_gone("id:gutter-color", Duration::from_secs(1))?;
+            if action != "OK" {
+                app.wait_for("Cursor 1:1")?;
+                app.wait_for("const tint = '#3478E5'")?;
+                app.press_key("right")?;
+                app.wait_for("Cursor 1:2")?;
+                app.press_key("left")?;
+                app.wait_for("Cursor 1:1")?;
+            }
+        }
+        app.wait_for("const tint = '#80ABCDEF'")?;
+        app.wait_for("role:button[#80ABCDEF]")?;
+        for (tab, initial, expected) in [
+            ("CSS", "#3478E580", "p { color: #ABCDEF40; }"),
+            ("JSON", "#803478E5", r##"{"value":"#40ABCDEF"}"##),
+        ] {
+            app.press(tab)?;
+            let trigger = format!("role:button[{initial}]");
+            app.wait_for(&trigger)?;
+            app.press(&trigger)?;
+            app.wait_for("Choose color")?;
+            assert_eq!(
+                app.screen().input_text("id:gutter-color")?,
+                Some("803478E5")
+            );
+            app.clear("id:gutter-color")?;
+            app.type_text("id:gutter-color", "40ABCDEF")?;
+            app.press("id:gutter-apply")?;
+            app.wait_for(expected)?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn color_markers_keep_utf16_columns_and_arkui_alpha_order() {

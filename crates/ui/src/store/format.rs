@@ -48,6 +48,9 @@ fn file(s: &IdeState, split: bool) -> Option<&FileEntry> {
 pub(crate) fn is_text(path: &std::path::Path) -> bool {
     !super::analysis::is_package(path) && open_deveco_core::MediaKind::from_path(path).is_none()
 }
+pub(crate) fn active_is_text() -> bool {
+    state().with(|s| file(s, false).is_some_and(|f| is_text(&f.full_path)))
+}
 fn options(s: &IdeState, f: &FileEntry) -> Options {
     s.formats.get(&f.full_path).copied().unwrap_or_default()
 }

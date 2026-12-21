@@ -1,7 +1,7 @@
 //! Run the real NSH editor and worker over a syntax-only service. It must
 //! select distinct parsers even for names that NSH aliases by default.
 use super::*;
-use nsh_base::{button, editor};
+use nsh_base::{button, editor, editor::EditorPosition};
 use nsh_core::prelude::*;
 use nsh_testing::Headless;
 use open_deveco_core::{
@@ -113,7 +113,12 @@ fn SyntaxEditor() -> impl IntoElement {
         )
         .child(text(move || {
             let ext = EXTENSIONS[selected.get()];
-            if syntax_colors(11, language.get(), "hello") == vec![(0..5, selected.get() as u32)] {
+            if syntax_colors(11, language.get(), "hello").as_ref()
+                == [(
+                    EditorRange::new(EditorPosition::default(), EditorPosition::new(0, 5)),
+                    Hsla::parse_hex(&format!("#{:06x}", selected.get())).unwrap(),
+                )]
+            {
                 format!("Parsed {ext}")
             } else {
                 format!("Waiting for {ext}")
@@ -181,7 +186,12 @@ fn ProviderChange() -> impl IntoElement {
         )
         .child(text(move || {
             let gen_id = generation.get();
-            if syntax_colors(gen_id, "arkts", "let") == vec![(0..3, gen_id as u32)] {
+            if syntax_colors(gen_id, "arkts", "let").as_ref()
+                == [(
+                    EditorRange::new(EditorPosition::default(), EditorPosition::new(0, 3)),
+                    Hsla::parse_hex(&format!("#{gen_id:06x}")).unwrap(),
+                )]
+            {
                 format!("Bound {gen_id}")
             } else {
                 "Loading".into()
@@ -205,4 +215,185 @@ fn provider_reload_reparses_a_native_file_without_an_edit() -> Result<(), String
     ui.wait_for("Bound 1")?;
     ui.press("Reload providers")?;
     ui.wait_for("Bound 2")
+}
+
+struct Switchable(std::sync::Mutex<Catalog>);
+impl PluginService for Switchable {
+    fn catalog(&self) -> Arc<Catalog> {
+        Arc::new(self.0.lock().unwrap().clone())
+    }
+    fn set_theme(&self, theme: Option<&str>) -> Result<(), String> {
+        let mut catalog = self.0.lock().unwrap();
+        catalog.active_theme = theme.map(str::to_owned);
+        catalog.generation += 1;
+        Ok(())
+    }
+}
+
+fn scheme(id: &str, color: &str) -> Theme {
+    Theme {
+        id: id.into(),
+        syntax: [("keyword.arkts".into(), color.into())].into(),
+        ..Default::default()
+    }
+}
+
+fn arkts(value: impl Fn() -> SharedString + 'static) -> impl IntoElement {
+    editor()
+        .w_full()
+        .h(px(180.))
+        .language(|| Some(SharedString::from("arkts")))
+        .value(move || Some(value()))
+}
+
+#[component]
+fn ThemeSwitch() -> impl IntoElement {
+    crate::plugins::initialize();
+    register_ide_languages();
+    let mut body = view().size_full().flex_col();
+    for id in ["Compact", "Alpha", "Default"] {
+        body = body.child(button().child(text(id)).on_press(move || {
+            crate::theme::persist(None, (id != "Default").then(|| id.into())).unwrap();
+        }));
+    }
+    body.child(text(|| {
+        let catalog = crate::plugins::catalog();
+        let generation = catalog.generation;
+        let tint = syntax_colors(generation, "arkts", "let")
+            .first()
+            .map(|(_, c)| c.to_hex());
+        let old =
+            crate::projects::local::<Option<Bindings>>().with(|b| b.as_ref().map(|b| b.generation));
+        if old != Some(generation) {
+            return "Stale".to_string();
+        }
+        format!(
+            "Scheme {generation} {}",
+            tint.as_deref().unwrap_or("native")
+        )
+    }))
+    .child(arkts(|| "let".into()))
+}
+
+#[test]
+fn changing_the_plugin_theme_rebinds_open_editors_and_preserves_alpha() -> Result<(), String> {
+    use crate::services::set_app_services;
+    use open_deveco_core::AppServices;
+    struct Restore(AppServices);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_app_services(self.0.clone());
+        }
+    }
+    let old = app_services();
+    let _restore = Restore(old.clone());
+    set_app_services(AppServices {
+        syntax: Arc::new(Syntax),
+        plugins: Arc::new(Switchable(std::sync::Mutex::new(Catalog {
+            themes: vec![scheme("Compact", "#abc"), scheme("Alpha", "#01020380")],
+            ..Default::default()
+        }))),
+        ..old
+    });
+    let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+        ThemeSwitch,
+    >()))
+    .unwrap();
+    ui.wait_for("Scheme 0 native")?;
+    ui.press("Compact")?;
+    ui.wait_for("Scheme 1 #AABBCC")?;
+    ui.press("Alpha")?;
+    ui.wait_for("Scheme 2 #01020380")?;
+    ui.press("Default")?;
+    ui.wait_for("Scheme 3 native")?;
+    ui.press("Compact")?;
+    ui.wait_for("Scheme 4 #AABBCC")
+}
+
+fn project_editor(
+    generation: u64,
+    color: &'static str,
+    source: Signal<SharedString>,
+) -> impl IntoElement {
+    crate::projects::test_scope();
+    register_language(&ARKTS_LANGUAGE);
+    super::Overlay::initialize();
+    let catalog = Arc::new(Catalog {
+        generation,
+        themes: vec![scheme("Local", color)],
+        active_theme: Some("Local".into()),
+        ..Default::default()
+    });
+    let syntax: Arc<dyn SyntaxService> = Arc::new(Syntax);
+    let plugins: Arc<dyn PluginService> = Arc::new(Host(catalog.clone()));
+    bind_languages(&catalog, &syntax, &plugins);
+    view()
+        .w_full()
+        .flex_col()
+        .child(text(move || {
+            let source = source.get();
+            let spans = syntax_colors(generation, "arkts", &source);
+            if spans
+                .first()
+                .is_some_and(|(_, tint)| tint.to_hex() == color)
+            {
+                format!("Project {generation} colored {source}")
+            } else {
+                format!("Loading {generation}")
+            }
+        }))
+        .child(arkts(move || source.get()))
+}
+
+#[component]
+fn ProjectEditors() -> impl IntoElement {
+    let secondary = signal(false);
+    let source = signal(SharedString::from("first"));
+    view()
+        .size_full()
+        .flex_col()
+        .child(project_editor(11, "#AA0000", source))
+        .child(
+            button()
+                .child(text("Second window"))
+                .on_press(move || secondary.set(true)),
+        )
+        .child(button().child(text("Edit first")).on_press(move || {
+            source.set(if secondary.get_untracked() {
+                "both".into()
+            } else {
+                "alone".into()
+            });
+        }))
+        .child(
+            crate::project_window("second".into(), String::from("Second"))
+                .open(move || secondary.get())
+                .content(move || {
+                    view()
+                        .size_full()
+                        .flex_col()
+                        .child(project_editor(12, "#00BB00", signal("first".into())))
+                        .child(
+                            button()
+                                .child(text("Close second"))
+                                .on_press(move || secondary.set(false)),
+                        )
+                }),
+        )
+}
+
+#[test]
+fn a_second_project_cannot_replace_or_destroy_the_first_editors_mailbox() -> Result<(), String> {
+    let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ProjectEditors>());
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    let mut ui = Headless::start(config).unwrap();
+    ui.wait_for("Project 11 colored first")?;
+    ui.press("Second window")?;
+    ui.wait_for("Project 12 colored first")?;
+    ui.press("Edit first")?;
+    ui.wait_for("Project 11 colored both")?;
+    ui.press("Close second")?;
+    ui.wait_for_gone("Close second", Duration::from_secs(1))?;
+    ui.press("Edit first")?;
+    ui.wait_for("Project 11 colored alone")
 }

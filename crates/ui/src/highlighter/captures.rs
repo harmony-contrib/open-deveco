@@ -6,7 +6,7 @@ use std::{cmp::Reverse, collections::BinaryHeap, ops::Range};
 use nsh_base::editor::EditorToken;
 use open_deveco_core::PluginHighlight;
 
-use super::{ColoredRanges, Colors, Tokens};
+use super::{ColoredRanges, Colors, Hsla, Tokens};
 
 const LIMIT: usize = 32_768;
 
@@ -51,7 +51,7 @@ pub(super) fn editor_token(scope: &str) -> Option<EditorToken> {
 
 /// Prefer the most specific capture name, then its parents, then the
 /// traditional seven theme keys. This happens only on the parser worker.
-fn theme_color(theme: &Colors, scope: &str, token: Option<EditorToken>) -> Option<u32> {
+fn theme_color(theme: &Colors, scope: &str, token: Option<EditorToken>) -> Option<Hsla> {
     for name in scope.split_ascii_whitespace().rev() {
         let mut key = name.trim_start_matches('@');
         loop {
@@ -125,9 +125,7 @@ impl Captures {
                 continue;
             }
             let end = range.end.min(upcoming);
-            if let Some(color) = color
-                && colors.len() < 512
-            {
+            if let Some(color) = color {
                 if let Some((previous, previous_color)) = colors.last_mut()
                     && previous.end == at
                     && previous_color == color
@@ -221,11 +219,12 @@ mod tests {
 
     #[test]
     fn themes_see_exact_names_parent_scopes_and_scopes_without_editor_tokens() {
+        let tint = |i| Hsla::parse_hex(&format!("#{i:06x}")).unwrap();
         let colors = Colors::from([
-            ("function".into(), 1),
-            ("function.method".into(), 2),
-            ("punctuation.bracket".into(), 3),
-            ("attribute".into(), 4),
+            ("function".into(), tint(1)),
+            ("function.method".into(), tint(2)),
+            ("punctuation.bracket".into(), tint(3)),
+            ("attribute".into(), tint(4)),
         ]);
         let parsed = Captures::new(
             "f(x)",
@@ -239,8 +238,25 @@ mod tests {
         );
         assert_eq!(
             parsed.colors,
-            vec![(0..1, 2), (1..2, 3), (2..3, 4), (3..4, 1)]
+            vec![
+                (0..1, tint(2)),
+                (1..2, tint(3)),
+                (2..3, tint(4)),
+                (3..4, tint(1))
+            ]
         );
+    }
+
+    #[test]
+    fn exact_colors_extend_beyond_the_first_512_ranges() {
+        let tint = Hsla::parse_hex("#11335580").unwrap();
+        let theme = Colors::from([("function.method".into(), tint)]);
+        let spans = (0..1024)
+            .map(|line| capture(line * 2..line * 2 + 1, "function.method"))
+            .collect();
+        let captures = Captures::new(&"x\n".repeat(1024), spans, Some(&theme));
+        assert_eq!(captures.colors.len(), 1024);
+        assert_eq!(captures.colors[1023], (2046..2047, tint));
     }
 
     #[test]

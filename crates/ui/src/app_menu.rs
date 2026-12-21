@@ -540,6 +540,13 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
             key,
         )
     };
+    let goto = crate::workbench::action("navigation.goto");
+    let line_column = (goto.enabled)().then(|| {
+        with_shortcut(
+            command(tr_string("navigation.goto_menu")(), true, goto.run),
+            goto.id,
+        )
+    });
     [
         view_menu(),
         menu(
@@ -556,7 +563,10 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                     "navigation.forward",
                     store::navigation::forward,
                 ),
-                action_if(document, "navigation.goto", crate::editor::navigation::open),
+            ]
+            .into_iter()
+            .chain(line_column)
+            .chain([
                 registered_action("navigation.next_error"),
                 registered_action("navigation.previous_error"),
                 action_if(store::cpp::is_cpp(), "cpp.switch", store::cpp::switch),
@@ -594,7 +604,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                     "menu.references",
                     store::find_references_at_cursor,
                 ),
-            ],
+            ]),
         ),
         menu(
             "menu.code",
@@ -865,6 +875,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     && store::active_file_index().is_some()
                     && !plugins::vcs::diff_tabs::focused(),
                 workspace && plugins::vcs::diff_tabs::focused(),
+                workspace && crate::editor::navigation::can_open(),
             ),
             (
                 store::activity(),
@@ -911,7 +922,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
         )
     });
     move || {
-        let (_, workspace, (document, _), busy, (split, _), _, _, refactor, git, _, blocked) =
+        let (_, workspace, (document, ..), busy, (split, _), _, _, refactor, git, _, blocked) =
             context.get();
         untracked(|| {
             // Keep menu titles in place as dialogs open. Edit and native

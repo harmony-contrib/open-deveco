@@ -1,5 +1,5 @@
 //! Publish parser colors without parsing twice or calling NSH from a worker.
-//! One mailbox per engine. The bounded snapshots are keyed by exact source,
+//! One mailbox per project window. The bounded snapshots are keyed by exact source,
 //! language and generation, so a late result cannot decorate a newer edit.
 use nsh_core::prelude::{cleanup, spawn};
 use std::{
@@ -9,13 +9,14 @@ use std::{
     task::{Poll, Waker},
 };
 
-use super::ColoredRanges;
+use super::{ColoredRanges, EditorColors};
+use nsh_base::editor::{EditorPosition, EditorRange};
 
 struct Preview {
     generation: u64,
     language: &'static str,
     source: String,
-    spans: ColoredRanges,
+    spans: EditorColors,
 }
 
 #[derive(Default)]
@@ -80,6 +81,20 @@ impl Overlay {
         if source.len() > 64 * 1024 {
             return;
         }
+        // Captures are sorted and disjoint. Convert to NSH positions once
+        // on the parser worker, before acquiring the shared mailbox lock.
+        let mut cursor = 0;
+        let mut position = EditorPosition::default();
+        let spans = spans
+            .into_iter()
+            .map(|(range, tint)| {
+                crate::editor::advance(&mut position, &source[cursor..range.start]);
+                let start = position;
+                crate::editor::advance(&mut position, &source[range.clone()]);
+                cursor = range.end;
+                (EditorRange::new(start, position), tint)
+            })
+            .collect();
         let wake = {
             let mut inbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
             if inbox.generation != generation {
@@ -100,7 +115,7 @@ impl Overlay {
         }
     }
 
-    pub(super) fn ranges(generation: u64, language: &str, source: &str) -> ColoredRanges {
+    pub(super) fn ranges(generation: u64, language: &str, source: &str) -> EditorColors {
         let bus = crate::projects::local::<Self>().get();
         let inbox = bus.0.lock().unwrap_or_else(|e| e.into_inner());
         inbox
@@ -114,7 +129,7 @@ impl Overlay {
 
 #[cfg(test)]
 mod tests {
-    use super::Overlay;
+    use super::{EditorPosition, EditorRange, Overlay};
     use nsh_base::button;
     use nsh_core::prelude::*;
     use nsh_testing::Headless;
@@ -130,7 +145,7 @@ mod tests {
                     .on_press(move || {
                         let worker = bus.clone();
                         std::thread::spawn(move || {
-                            let tokens = vec![(0..3, 0x334455)];
+                            let tokens = vec![(0..3, Hsla::parse_hex("#334455").unwrap())];
                             worker.publish(22, "demo", "old".into(), tokens.clone());
                             worker.publish(23, "demo", "let".into(), tokens);
                         });
@@ -141,7 +156,12 @@ mod tests {
                 assert!(Overlay::ranges(22, "demo", "old").is_empty());
                 assert!(Overlay::ranges(23, "demo", "123").is_empty());
                 assert!(Overlay::ranges(23, "other", "let").is_empty());
-                if Overlay::ranges(23, "demo", "let") == vec![(0..3, 0x334455)] {
+                if Overlay::ranges(23, "demo", "let").as_ref()
+                    == [(
+                        EditorRange::new(EditorPosition::default(), EditorPosition::new(0, 3)),
+                        Hsla::parse_hex("#334455").unwrap(),
+                    )]
+                {
                     "Current colors"
                 } else {
                     "Awaiting colors"
