@@ -137,6 +137,70 @@ fn query_document<T: Send + 'static>(
     );
 }
 
+#[derive(Clone, Default)]
+struct Dictionary {
+    root: PathBuf,
+    words: std::sync::Arc<std::sync::OnceLock<Vec<String>>>,
+}
+
+#[derive(Clone, Default)]
+struct InspectionRevision(u64);
+
+// The UI captures only a handle. Both panes share the lazy, project-local
+// dictionary, loaded by the first analysis worker after opening or saving.
+fn dictionary(s: &IdeState) -> Option<Dictionary> {
+    if !s.preferences.spell_enabled || s.screen != AppScreen::Workspace {
+        return None;
+    }
+    let cache = crate::projects::local::<Dictionary>();
+    if cache.with_untracked(|d| d.root != s.project.root) {
+        cache.set(Dictionary {
+            root: s.project.root.clone(),
+            ..Default::default()
+        });
+    }
+    Some(cache.get_untracked())
+}
+
+fn inspect(
+    services: &AppServices,
+    dictionary: Option<Dictionary>,
+    path: &Path,
+    text: &str,
+    ticket: &Ticket,
+) -> CoreResult<Vec<Diagnostic>> {
+    let mut diagnostics = services.lsp.lint_document(path, text)?;
+    if let Some(dictionary) = dictionary
+        && !ticket.cancelled()
+    {
+        let words = dictionary.words.get_or_init(|| {
+            services
+                .project
+                .load_spell_dictionary(&dictionary.root)
+                .unwrap_or_else(|error| {
+                    log::warn!("Failed to load spell dictionary: {error}");
+                    Vec::new()
+                })
+        });
+        match services.lsp.spell_check_document(path, text, words) {
+            Ok(spelling) => diagnostics.extend(spelling),
+            Err(error) => log::warn!("Spell check: {error}"),
+        }
+    }
+    Ok(diagnostics)
+}
+
+pub(super) fn refresh_inspections() {
+    Query::Lint.cancel();
+    crate::projects::local::<Dictionary>().set(Dictionary::default());
+    crate::projects::local::<InspectionRevision>().update(|r| r.0 = r.0.wrapping_add(1));
+    state().with_untracked(|s| {
+        if s.screen == AppScreen::Workspace {
+            schedule_active_analysis(&app_services(), s);
+        }
+    });
+}
+
 pub fn trigger_lint() {
     super::inspection::show_current();
     state().update(|s| s.open_tool(BottomTab::Problems));
@@ -154,11 +218,13 @@ pub fn trigger_lint() {
         content,
         ..
     } = file;
-    query_document(
+    let words = state().with_untracked(dictionary);
+    request(
         Query::Lint,
+        app_services(),
         &full_path,
         &content.unwrap_or_default(),
-        |lsp, path, text| lsp.lint_document(path, text),
+        move |services, path, text, ticket| inspect(services, words, path, text, &ticket),
         move |result| {
             state().update(|s| match result {
                 Ok(diags) => {
@@ -527,6 +593,7 @@ pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
                 .catalog()
                 .language_for_path(&file.full_path)
                 .is_some_and(has_symbols));
+    let words = dictionary(s);
     request(
         Query::Analysis,
         services.clone(),
@@ -534,7 +601,7 @@ pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
         content,
         move |services, path, text, ticket| {
             let lsp = &services.lsp;
-            let diagnostics = lsp.lint_document(path, text);
+            let diagnostics = inspect(services, words, path, text, &ticket);
             if ticket.cancelled() {
                 return Err(CoreError::ProcessFailed("superseded diagnostics".into()));
             }
@@ -600,32 +667,38 @@ pub(crate) fn watch_companion() {
             if !super::format::is_text(&file.full_path) {
                 return None;
             }
-            Some((file.full_path.clone(), file.content.clone()?))
+            Some((
+                file.full_path.clone(),
+                file.content.clone()?,
+                s.preferences.spell_enabled,
+            ))
         })
     });
     effect(move || {
         let doc = snapshot.get();
+        let _ = crate::projects::local::<InspectionRevision>().with(|r| r.0);
         untracked(move || {
             Query::CompanionAnalysis.cancel();
-            let Some((path, content)) = doc else {
+            let Some((path, content, _)) = doc else {
                 return;
             };
             state().update(|s| {
                 s.groups.other_diagnostics.clear();
                 s.groups.other_folds.clear();
             });
-            let lsp = app_services().lsp.clone();
+            let services = app_services();
+            let words = state().with_untracked(dictionary);
             let expected = path.clone();
             let revision = content.clone();
             Query::CompanionAnalysis.schedule(
                 move |_, ticket| {
-                    let diagnostics = lsp
-                        .lint_document(&path, &content)
+                    let diagnostics = inspect(&services, words, &path, &content, &ticket)
                         .map_err(|e| e.to_string())?;
                     if ticket.cancelled() {
                         return Err("superseded analysis".into());
                     }
-                    let folds = lsp
+                    let folds = services
+                        .lsp
                         .folding_ranges(&path, &content)
                         .map_err(|e| e.to_string())?;
                     Ok((diagnostics, folds))
@@ -2390,5 +2463,98 @@ mod tests {
             Some("greet")
         );
         assert_eq!(symbol_word_at("  greet('hi');", 0, 99).as_deref(), None);
+    }
+}
+
+#[cfg(test)]
+mod spelling_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    struct Checks;
+    impl LspService for Checks {
+        fn name(&self) -> &'static str {
+            "spell-fixture"
+        }
+        fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn format_document(&self, _: &Path, text: &str) -> CoreResult<String> {
+            Ok(text.into())
+        }
+        fn lint_document(&self, path: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+            Ok(vec![Diagnostic {
+                file: path.to_owned(),
+                line: 1,
+                column: 1,
+                severity: DiagnosticSeverity::Warning,
+                code: None,
+                message: "syntax".into(),
+                range: None,
+            }])
+        }
+        fn spell_check_document(
+            &self,
+            path: &Path,
+            text: &str,
+            words: &[String],
+        ) -> CoreResult<Vec<Diagnostic>> {
+            if words.iter().any(|w| w == text) {
+                return Ok(Vec::new());
+            }
+            let mut spelling = self.lint_document(path, text)?;
+            spelling[0].message = "spelling".into();
+            Ok(spelling)
+        }
+    }
+
+    #[component]
+    fn SpellFixture() -> impl IntoElement {
+        crate::plugins::initialize();
+        let services = AppServices {
+            lsp: Arc::new(Checks),
+            ..crate::services::test_services()
+        };
+        let messages = || {
+            inspect(
+                &services,
+                state().with_untracked(dictionary),
+                Path::new("sample.md"),
+                "ArkUI",
+                &Ticket::default(),
+            )
+            .unwrap()
+            .into_iter()
+            .map(|d| d.message)
+            .collect::<Vec<_>>()
+        };
+        state().update(|s| {
+            s.project.root = "/one".into();
+            s.screen = AppScreen::Workspace;
+            s.preferences.spell_enabled = false;
+        });
+        assert_eq!(messages(), ["syntax"]);
+        state().update(|s| s.preferences.spell_enabled = true);
+        let first = state().with_untracked(dictionary).unwrap();
+        first.words.set(vec!["ArkUI".into()]).unwrap();
+        assert_eq!(messages(), ["syntax"]);
+        state().update(|s| s.project.root = "/two".into());
+        assert_eq!(messages(), ["syntax", "spelling"]);
+        refresh_inspections();
+        let fresh = state().with_untracked(dictionary).unwrap();
+        assert_eq!(fresh.root, Path::new("/two"));
+        fresh.words.set(vec!["ArkUI".into()]).unwrap();
+        assert_eq!(messages(), ["syntax"]);
+        text("Spell checks complete")
+    }
+
+    #[test]
+    fn spell_checks_follow_preference_project_and_dictionary_without_removing_lints()
+    -> Result<(), String> {
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<SpellFixture>(),
+        ))
+        .expect("spell checks");
+        ui.wait_for("Spell checks complete")
     }
 }

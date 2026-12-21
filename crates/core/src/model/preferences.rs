@@ -80,6 +80,8 @@ pub struct IdePreferences {
     /// Default for projects without an explicit Tools / Actions on Save policy.
     pub format_on_save: bool,
     pub save_actions: BTreeMap<PathBuf, super::SaveActions>,
+    /// Check spelling in comments and Markdown with the current project's dictionary.
+    pub spell_enabled: bool,
     pub inlay_hints: bool,
     pub inline_debug_values: bool,
     pub git: String,
@@ -110,6 +112,7 @@ impl Default for IdePreferences {
             ligatures: false,
             format_on_save: false,
             save_actions: BTreeMap::new(),
+            spell_enabled: true,
             inlay_hints: true,
             inline_debug_values: true,
             git: String::new(),
@@ -185,6 +188,8 @@ mod interface_tests {
         assert_eq!(prefs.interface.font_size, 14);
         assert_eq!(prefs.interface.zoom_percent, 125);
         assert_eq!(prefs.font_size, 19);
+        assert!(prefs.spell_enabled);
+        prefs.spell_enabled = false;
         prefs.interface.red_green = true;
         prefs.interface.font_family = "Arial".into();
         let json = serde_json::to_string(&prefs).unwrap();

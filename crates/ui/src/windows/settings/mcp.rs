@@ -42,9 +42,13 @@ fn copy_button(
 }
 
 pub(super) fn tools() -> impl IntoElement {
-    col().child(secondary_button(tr("mcp.title"), || {
-        store::select_settings_page(SettingsPage::Mcp)
-    }))
+    col()
+        .child(secondary_button(tr("vision.save"), || {
+            store::select_settings_page(SettingsPage::ActionsOnSave)
+        }))
+        .child(secondary_button(tr("mcp.title"), || {
+            store::select_settings_page(SettingsPage::Mcp)
+        }))
 }
 
 pub(super) fn settings() -> impl IntoElement {

@@ -820,6 +820,21 @@ workbench:
   ru: "Русский"
 
 settings:
+  inspection_hint: "提示"
+  inspections_empty: "沒有相符的檢查規則"
+  quality_project: "開啟專案後可編輯這些專案設定。"
+  sdk_cancel_failed: "無法取消 SDK 工作"
+  sdk_config_failed: "SDK 設定失敗"
+  sdk_fetching: "正在取得 SDK 清單…"
+  sdk_manifest_failed: "無法取得 SDK 清單"
+  sdk_stage_cancelled: "已取消"
+  sdk_stage_completed: "已完成"
+  sdk_stage_downloading: "正在下載"
+  sdk_stage_extracting: "正在解壓縮"
+  sdk_stage_failed: "失敗"
+  sdk_stage_queued: "等候中"
+  sdk_stage_verifying: "正在驗證"
+  sdk_worker_stopped: "SDK 背景工作意外結束"
   apply: "套用"
   title: "設定"
   search: "搜尋設定"
@@ -872,8 +887,6 @@ settings:
   inspections: "程式碼檢查"
   inspections_desc: "依分類啟用或停用 code-linter.json5 規則並調整嚴重層級。"
   inspections_filter: "依規則編碼或分類篩選..."
-  inspections_save: "儲存規則"
-  inspections_saved: "已儲存規則至 code-linter.json5。"
   inspections_unavailable: "目前工作區暫無規則中繼資料。"
   modified_only: "僅顯示已修改項目"
   back: "上一頁"
@@ -2532,6 +2545,7 @@ vision:
   implementation: "個實作"
 
 prefs:
+  env_invalid: "名稱只能包含字母、數字和底線，且不能以數字開頭。值中不得包含空字元。"
   preview: "輸入任意文字預覽"
   ok: "確定"
   editor: "編輯器"
@@ -3217,17 +3231,17 @@ copyright:
   author: "作者"
   template: "範本"
   scope: "作用域 Glob"
-  save: "儲存版權設定"
-  saved: "版權設定已儲存。"
   update_years: "批次更新年份"
   updated: "已更新版權標頭檔案數"
 
 spell:
+  accepted: "已接受的單字"
+  add_word: "新增單字"
+  duplicate: "該單字已在字典中。"
+  enter_word: "輸入單字"
   title: "拼字檢查"
   enabled: "檢查註解與 Markdown 拼字"
   dictionary: "自訂字典"
-  save: "儲存字典"
-  saved: "自訂字典已儲存。"
 
 console:
   clear: "清除主控台"

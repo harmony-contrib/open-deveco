@@ -132,18 +132,21 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
 
 // An exact alias (e.g. "font size") wins over a substring in another
 // page's controls (e.g. "UI font size"). Both remain in the results.
-fn first_match(term: &str) -> Option<SettingsPage> {
+fn first_match(term: &str, modified_only: bool) -> Option<SettingsPage> {
+    let eligible = |page: &SettingsPage| {
+        (!modified_only || store::settings_page_modified(*page)) && matches_page(*page, term)
+    };
     if !term.is_empty()
         && let Some(page) = PAGES.into_iter().find(|page| {
             super::options::labels(*page).iter().any(|key| {
                 nsh_core::t!(*key).to_lowercase() == term
                     || (*key == "prefs.size" && term == "font size")
-            }) && matches_page(*page, term)
+            }) && eligible(page)
         })
     {
         return Some(page);
     }
-    PAGES.into_iter().find(|page| matches_page(*page, term))
+    PAGES.into_iter().find(eligible)
 }
 
 fn item(
@@ -266,7 +269,20 @@ fn item(
 }
 
 pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
-    let expanded = signal(parents(store::settings_page()).collect::<Vec<_>>());
+    let expanded = signal(Vec::<SettingsPage>::new());
+    // Links inside pages, back/forward and native menus bypass item clicks.
+    // Subscribe only to the selected page so a manual collapse stays collapsed.
+    let active = computed(store::settings_page);
+    effect(move || {
+        let page = active.get();
+        expanded.update(|open| {
+            for p in parents(page) {
+                if !open.contains(&p) {
+                    open.push(p);
+                }
+            }
+        });
+    });
     let modified_only = signal(false);
     let term = move || query.get().trim().to_lowercase();
     let visible_match = move |page: SettingsPage, q: &str| {
@@ -330,16 +346,11 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
                                 .on_change(move |v: &str| {
                                     query.set(v.to_owned());
                                     let q = term();
-                                    if q.is_empty() {
-                                        for p in parents(store::settings_page()) {
-                                            expanded.update(|v| {
-                                                if !v.contains(&p) {
-                                                    v.push(p)
-                                                }
-                                            });
-                                        }
-                                    } else if let Some(p) = first_match(&q) {
-                                        store::select_settings_page(p);
+                                    if !q.is_empty()
+                                        && let Some(page) =
+                                            first_match(&q, modified_only.get_untracked())
+                                    {
+                                        store::select_settings_page(page);
                                     }
                                 }),
                         )
@@ -350,16 +361,7 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
                                     Lucide::X,
                                     tr("wizard.clear"),
                                     || false,
-                                    move || {
-                                        query.set(String::new());
-                                        for p in parents(store::settings_page()) {
-                                            expanded.update(|v| {
-                                                if !v.contains(&p) {
-                                                    v.push(p)
-                                                }
-                                            });
-                                        }
-                                    },
+                                    move || query.set(String::new()),
                                 )
                             },
                         )),
@@ -369,7 +371,16 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
                         Lucide::ListFilter,
                         tr("settings.modified_only"),
                         move || modified_only.get(),
-                        move || modified_only.update(|v| *v = !*v),
+                        move || {
+                            let only = !modified_only.get_untracked();
+                            modified_only.set(only);
+                            if only
+                                && !visible_match(store::settings_page(), &term())
+                                && let Some(page) = first_match(&term(), true)
+                            {
+                                store::select_settings_page(page);
+                            }
+                        },
                     )
                     .test_id("settings-modified-filter"),
                 ),
@@ -441,4 +452,55 @@ pub(super) fn heading() -> impl IntoElement {
                     .style_when(|| !store::settings_can_forward(), |s| s.opacity(0.4)),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn SidebarHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        store::open_preferences();
+        let query = signal(String::new());
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                button()
+                    .on_press(|| store::select_settings_page(Logging))
+                    .child(text("Log link")),
+            )
+            .child(
+                button()
+                    .on_press(|| {
+                        store::edit_pref(|p| p.interface.red_green = !p.interface.red_green);
+                    })
+                    .child(text("Modify appearance")),
+            )
+            .child(view().flex_1().min_h(px(0.)).w_full().child(sidebar(query)))
+    }
+
+    #[test]
+    fn links_expand_ancestors_and_filters_exclude_unmodified_pages() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SidebarHarness>());
+        config.viewport = nsh_engine::Size::new(px(450.), px(900.));
+        let mut ui = nsh_testing::Headless::start(config).unwrap();
+        ui.wait_for("Log link")?;
+        ui.press("Log link")?;
+        ui.wait_for("id:settings.logging")?;
+        assert!(ui.screen().selected("id:settings.logging")?);
+        ui.press("Modify appearance")?;
+        ui.press("id:settings-modified-filter")?;
+        ui.wait_for("id:settings.appearance")?;
+        assert!(ui.screen().selected("id:settings.appearance")?);
+        ui.type_text("id:settings-search", "logging")?;
+        ui.wait_for_gone("id:settings.logging", std::time::Duration::from_secs(1))?;
+        ui.press("id:settings-modified-filter")?;
+        ui.wait_for("id:settings.logging")?;
+        assert!(!ui.screen().selected("id:settings.logging")?);
+        Ok(())
+    }
 }

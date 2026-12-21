@@ -1,6 +1,7 @@
 use super::*;
 use crate::controls::{config_menu, menu_action, option_checkbox};
 use crate::modals::dialogs::form_row;
+use crate::store::quality_settings as quality;
 use open_deveco_core::{IdePreferences, PullStrategy};
 
 pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
@@ -36,6 +37,15 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "prefs.format",
             "prefs.hints",
             "prefs.inline_debug_values",
+            "copyright.title",
+            "copyright.enabled",
+            "copyright.author",
+            "copyright.template",
+            "copyright.scope",
+            "spell.title",
+            "spell.enabled",
+            "spell.dictionary",
+            "spell.accepted",
         ],
         Font => &[
             "prefs.family",
@@ -266,9 +276,14 @@ fn navigation_position(query: Signal<String>) -> impl IntoElement {
         (Position::Bottom, "menu.nav_bottom"),
         (Position::Hidden, "menu.nav_hidden"),
     ];
-    highlight(
+    decorated_row(
         query,
         "navigation.bar",
+        || store::draft_pref(|p| p.breadcrumbs) != store::preferences().breadcrumbs,
+        || {
+            let saved = store::preferences().breadcrumbs;
+            store::edit_pref(|p| p.breadcrumbs = saved);
+        },
         form_row(
             "navigation.bar",
             config_menu(
@@ -334,178 +349,318 @@ fn editor(query: Signal<String>) -> View {
             |p| p.inline_debug_values,
             |p, v| p.inline_debug_values = v,
         ))
-        .child(editor_ecosystem_section())
+        .child(editor_ecosystem_section(query))
 }
 
-fn editor_ecosystem_section() -> View {
-    let root = store::current_project_root();
-    let project = crate::services::app_services().project;
-    let initial_copyright = project.load_copyright_settings(&root).unwrap_or_default();
-    let initial_words = project
-        .load_spell_dictionary(&root)
-        .unwrap_or_default()
-        .join(", ");
-    let cp_enabled = signal(initial_copyright.enabled);
-    let cp_author = signal(initial_copyright.author);
-    let cp_template = signal(initial_copyright.template);
-    let cp_scope = signal(initial_copyright.scope.join(", "));
-    let spell_enabled = signal(true);
-    let spell_words = signal(initial_words);
-    let notice = signal(String::new());
-
-    let save_cp = move || {
-        let root = store::current_project_root();
-        let settings = open_deveco_core::CopyrightSettings {
-            enabled: cp_enabled.get_untracked(),
-            author: cp_author.get_untracked(),
-            template: cp_template.get_untracked(),
-            scope: cp_scope
-                .get_untracked()
-                .split(',')
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .collect(),
-        };
-        match crate::services::app_services()
-            .project
-            .save_copyright_settings(&root, &settings)
-        {
-            Ok(()) => notice.set(nsh_core::t!("copyright.saved")),
-            Err(e) => notice.set(e.to_string()),
-        }
+fn editor_ecosystem_section(query: Signal<String>) -> View {
+    let heading = |key| {
+        text(tr(key))
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(|| theme().foreground)
     };
-    let refresh_years = move || {
-        let root = store::current_project_root();
-        let settings = open_deveco_core::CopyrightSettings {
-            enabled: cp_enabled.get_untracked(),
-            author: cp_author.get_untracked(),
-            template: cp_template.get_untracked(),
-            scope: cp_scope
-                .get_untracked()
-                .split(',')
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .collect(),
-        };
-        let year = chrono::Datelike::year(&chrono::Local::now()) as u32;
-        match crate::services::app_services()
-            .project
-            .update_copyright_headers(&root, &settings, year)
-        {
-            Ok(report) => notice.set(format!(
-                "{}: {}",
-                nsh_core::t!("copyright.updated"),
-                report.updated.len()
-            )),
-            Err(e) => notice.set(e.to_string()),
-        }
-    };
-    let save_dict = move || {
-        let root = store::current_project_root();
-        let words: Vec<String> = spell_words
-            .get_untracked()
-            .split(',')
-            .map(|w| w.trim().to_owned())
-            .filter(|w| !w.is_empty())
-            .collect();
-        match crate::services::app_services()
-            .project
-            .save_spell_dictionary(&root, &words)
-        {
-            Ok(()) => notice.set(nsh_core::t!("spell.saved")),
-            Err(e) => notice.set(e.to_string()),
-        }
-    };
-
-    view()
+    let panel = view()
         .w_full()
         .flex_col()
         .gap_2()
         .pt_3()
         .border_t_1()
         .border_color(|| theme().border)
-        .child(
-            text(tr("copyright.title"))
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(|| theme().foreground),
-        )
-        .child(option_checkbox(
-            "copyright.enabled",
-            move || cp_enabled.get(),
-            move |v| cp_enabled.set(v),
-        ))
-        .child(form_row(
-            "copyright.author",
-            text_field()
-                .w_full()
-                .value(move || cp_author.get())
-                .on_change(move |v: &str| cp_author.set(v.to_owned())),
-        ))
-        .child(form_row(
-            "copyright.template",
-            text_field()
-                .w_full()
-                .value(move || cp_template.get())
-                .on_change(move |v: &str| cp_template.set(v.to_owned())),
-        ))
-        .child(form_row(
-            "copyright.scope",
-            text_field()
-                .w_full()
-                .placeholder("**/*.ets, **/*.rs")
-                .value(move || cp_scope.get())
-                .on_change(move |v: &str| cp_scope.set(v.to_owned())),
-        ))
-        .child(
-            view()
-                .flex_row()
-                .gap_2()
-                .child(crate::controls::secondary_button(
-                    tr("copyright.save"),
-                    save_cp,
-                ))
-                .child(crate::controls::secondary_button(
-                    tr("copyright.update_years"),
-                    refresh_years,
-                )),
-        )
-        .child(
-            text(tr("spell.title"))
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(|| theme().foreground),
-        )
-        .child(option_checkbox(
+        .child(heading("spell.title"))
+        .child(check(
+            query,
             "spell.enabled",
-            move || spell_enabled.get(),
-            move |v| spell_enabled.set(v),
-        ))
-        .child(form_row(
+            |p| p.spell_enabled,
+            |p, value| p.spell_enabled = value,
+        ));
+    if store::current_screen() != store::AppScreen::Workspace {
+        return panel.child(project_required());
+    }
+    let draft = quality::editor();
+    if let Some(error) = draft.with_untracked(|d| d.error.clone()) {
+        return panel.child(text(error).text_color(|| theme().destructive));
+    }
+    let notice = signal(None::<Result<usize, String>>);
+    let refresh_years = move || {
+        let root = store::current_project_root();
+        let settings = draft.with_untracked(|d| d.value.header());
+        let year = chrono::Datelike::year(&chrono::Local::now()) as u32;
+        let result = app_services()
+            .project
+            .update_copyright_headers(&root, &settings, year)
+            .map(|report| {
+                store::files_written(&report.updated);
+                report.updated.len()
+            })
+            .map_err(|e| e.to_string());
+        notice.set(Some(result));
+    };
+    let field = |key: &'static str,
+                 placeholder: &'static str,
+                 get: fn(&quality::Editor) -> &String,
+                 set: fn(&mut quality::Editor, String)| {
+        highlight(
+            query,
+            key,
+            form_row(
+                key,
+                text_field()
+                    .test_id(key)
+                    .label(tr(key))
+                    .w_full()
+                    .placeholder(placeholder)
+                    .value(move || draft.with(|d| get(&d.value).clone()))
+                    .on_change(move |v: &str| draft.update(|d| set(&mut d.value, v.into()))),
+            ),
+        )
+    };
+    panel
+        .child(field(
             "spell.dictionary",
-            text_field()
-                .w_full()
-                .placeholder("arkui, hvigor, ohpm")
-                .value(move || spell_words.get())
-                .on_change(move |v: &str| spell_words.set(v.to_owned())),
+            "arkui, hvigor, ohpm",
+            |v| &v.words,
+            |v, w| v.words = w,
+        ))
+        .child(highlight(query, "spell.accepted", accepted_words(draft)))
+        .child(heading("copyright.title"))
+        .child(highlight(
+            query,
+            "copyright.enabled",
+            option_checkbox(
+                "copyright.enabled",
+                move || draft.with(|d| d.value.copyright.enabled),
+                move |v| draft.update(|d| d.value.copyright.enabled = v),
+            ),
+        ))
+        .child(field(
+            "copyright.author",
+            "",
+            |v| &v.copyright.author,
+            |v, w| v.copyright.author = w,
+        ))
+        .child(field(
+            "copyright.template",
+            "",
+            |v| &v.copyright.template,
+            |v, w| v.copyright.template = w,
+        ))
+        .child(field(
+            "copyright.scope",
+            "**/*.ets, **/*.rs",
+            |v| &v.scope,
+            |v, w| v.scope = w,
         ))
         .child(
-            view()
-                .flex_row()
-                .gap_2()
-                .child(crate::controls::secondary_button(
-                    tr("spell.save"),
-                    save_dict,
-                )),
+            view().flex_row().child(
+                secondary_button(tr("copyright.update_years"), refresh_years)
+                    .disabled(move || draft.with(|d| d.changed())),
+            ),
         )
-        .child(when(
-            move || !notice.with(String::is_empty),
+        .child(dynamic(move || {
+            notice.get().map(|result| match result {
+                Ok(count) => {
+                    text(move || format!("{} · {count}", nsh_core::t!("copyright.updated")))
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground)
+                }
+                Err(error) => text(error)
+                    .text_size(px(12.))
+                    .text_color(|| theme().destructive),
+            })
+        }))
+}
+
+fn accepted_words(draft: Signal<quality::Draft<quality::Editor>>) -> View {
+    let words = computed(move || draft.with(|d| d.value.accepted()));
+    let selected = signal(None::<String>);
+    let adding = signal(false);
+    let can_remove =
+        move || selected.with(|s| s.as_ref().is_some_and(|word| words.get().contains(word)));
+    let remove = move || {
+        let Some(word) = selected.get_untracked() else {
+            return;
+        };
+        let mut entries = words.get();
+        entries.retain(|v| v != &word);
+        draft.update(|d| d.value.words = entries.join(", "));
+        selected.set(None);
+    };
+    let list = each(
+        move || words.get(),
+        |word| word.clone(),
+        move |item, _| {
+            let active = move || selected.with(|s| s.as_ref() == Some(&item.get()));
+            crate::controls::button()
+                .w_full()
+                .h(px(24.))
+                .px_2()
+                .flex_row()
+                .items_center()
+                .justify_start()
+                .cursor_pointer()
+                .selected(active)
+                .bg(move || {
+                    if active() {
+                        theme().accent
+                    } else {
+                        theme().background
+                    }
+                })
+                .hover(|s| s.bg(|| theme().accent))
+                .on_press(move || selected.set(Some(item.get())))
+                .child(text(move || item.get()).text_size(px(13.)).truncate())
+        },
+    );
+    view()
+        .w_full()
+        .flex_col()
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(
+                    text(tr("spell.accepted"))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(13.)),
+                )
+                .child(
+                    icon_button(
+                        Lucide::Plus,
+                        tr("spell.add_word"),
+                        || false,
+                        move || adding.set(true),
+                    )
+                    .test_id("spell.add-word"),
+                )
+                .child(
+                    icon_button(Lucide::Minus, tr("workbench.remove"), || false, remove)
+                        .test_id("spell.remove-word")
+                        .disabled(move || !can_remove())
+                        .disabled_style(|s| s.opacity(0.4)),
+                ),
+        )
+        .child(
+            scroll()
+                .test_id("spell.accepted")
+                .w_full()
+                .h(px(76.))
+                .border_1()
+                .border_color(|| theme().border)
+                .child(view().w_full().flex_col().child(list)),
+        )
+        .child(tool_window(
+            "settings-add-word",
+            WindowKind::Dialog,
+            (340., 172.),
+            tr_string("spell.add_word"),
+            move || adding.get(),
+            move |open| adding.set(open),
             move || {
-                text(move || notice.get())
-                    .text_size(px(11.5))
-                    .text_color(crate::theme::link)
+                let close = move || adding.set(false);
+                crate::modals::dismiss_on_escape(close);
+                let input = signal(String::new());
+                // The input attaches before the nested dialog becomes the
+                // key window. Direct the first keystroke to the child.
+                let dialog = nsh_core::element::desktop::current_window();
+                let field = element_ref();
+                let opened = std::cell::Cell::new(false);
+                effect(move || {
+                    if let Some(state) = dialog.state()
+                        && state.visible
+                        && !opened.replace(true)
+                    {
+                        if !state.focused {
+                            dialog.focus();
+                        }
+                        nsh_core::element::after_render(move || field.focus());
+                    }
+                });
+                let duplicate = computed(move || {
+                    let candidate = input.get();
+                    words
+                        .get()
+                        .iter()
+                        .any(|w| w.eq_ignore_ascii_case(candidate.trim()))
+                });
+                let invalid = move || {
+                    duplicate.get() || input.with(|s| s.trim().is_empty() || s.contains(','))
+                };
+                let add = move || {
+                    if invalid() {
+                        return;
+                    }
+                    let word = input.get_untracked().trim().to_owned();
+                    let mut entries = words.get();
+                    entries.push(word.clone());
+                    draft.update(|d| d.value.words = entries.join(", "));
+                    selected.set(Some(word));
+                    close();
+                };
+                view()
+                    .size_full()
+                    .flex_col()
+                    .bg(|| theme().background)
+                    .child(window_title_bar(
+                        Lucide::BookOpen,
+                        tr("spell.add_word"),
+                        None,
+                    ))
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .p_3()
+                            .flex_col()
+                            .gap_1()
+                            .child(text(tr("spell.enter_word")).text_size(px(13.)))
+                            .child(
+                                text_field()
+                                    .test_id("spell.word")
+                                    .element_ref(&field)
+                                    .w_full()
+                                    .auto_focus(true)
+                                    .label(tr("spell.enter_word"))
+                                    .value(move || input.get())
+                                    .on_change(move |v: &str| input.set(v.into()))
+                                    .on_submit(move |_: &str| add()),
+                            )
+                            .child(view().flex_1().child(when(
+                                move || duplicate.get(),
+                                || {
+                                    text(tr("spell.duplicate"))
+                                        .text_size(px(12.))
+                                        .text_color(|| theme().destructive)
+                                },
+                            )))
+                            .child(
+                                view()
+                                    .w_full()
+                                    .flex_row()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(
+                                        secondary_button(tr("modals.cancel"), close).min_w(px(72.)),
+                                    )
+                                    .child(
+                                        primary_button(tr("modals.ok"), add)
+                                            .test_id("spell.confirm")
+                                            .disabled(invalid)
+                                            .min_w(px(72.)),
+                                    ),
+                            ),
+                    )
             },
         ))
+}
+
+fn project_required() -> impl IntoElement {
+    text(tr("settings.quality_project"))
+        .text_color(|| theme().muted_foreground)
+        .text_size(px(12.5))
 }
 
 fn save_options() -> open_deveco_core::SaveActions {
@@ -539,24 +694,35 @@ fn actions_on_save(query: Signal<String>) -> View {
             ))
             .child(view().flex_1());
         if key == "vision.reformat" {
-            line = line.child(config_menu(
-                Lucide::Code,
-                || {
-                    tr(if save_options().changed_lines_only {
-                        "vision.changed"
-                    } else {
-                        "vision.whole"
-                    })()
-                },
-                || px(172.),
-                [("vision.whole", false), ("vision.changed", true)]
-                    .into_iter()
-                    .map(|(key, val)| {
-                        menu_action(tr(key), move || update_save(|p| p.changed_lines_only = val))
-                            .into_element()
-                    })
-                    .collect(),
-            ));
+            let inactive = || !save_options().reformat;
+            line = line.child(
+                view()
+                    .test_id("save.reformat-scope")
+                    .disabled(inactive)
+                    .style_when(inactive, |s| s.opacity(0.45))
+                    .child(config_menu(
+                        Lucide::Code,
+                        || {
+                            tr(if save_options().changed_lines_only {
+                                "vision.changed"
+                            } else {
+                                "vision.whole"
+                            })()
+                        },
+                        || px(172.),
+                        [("vision.whole", false), ("vision.changed", true)]
+                            .into_iter()
+                            .map(|(key, val)| {
+                                menu_action(tr(key), move || {
+                                    if save_options().reformat {
+                                        update_save(|p| p.changed_lines_only = val);
+                                    }
+                                })
+                                .into_element()
+                            })
+                            .collect(),
+                    )),
+            );
         }
         let detail = if key == "vision.cleanup" {
             "vision.profile"
@@ -776,13 +942,11 @@ fn git(query: Signal<String>) -> View {
 }
 
 fn terminal(query: Signal<String>) -> View {
-    let key = signal(String::new());
-    let value = signal(String::new());
-    let invalid = move || {
-        key.with(|s| {
-            s.is_empty()
-                || s.starts_with(|c: char| c.is_ascii_digit())
-                || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    let draft = quality::environment();
+    let invalid = move || draft.with(|d| !d.valid());
+    let show_invalid = move || {
+        draft.with(|d| {
+            (!d.key.is_empty() || !d.value.is_empty() || d.original.is_some()) && !d.valid()
         })
     };
     let shell_mod = move || {
@@ -830,14 +994,33 @@ fn terminal(query: Signal<String>) -> View {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(text(name.clone()).flex_1().truncate())
+                    .child(text(name.clone()).flex_1().min_w(px(0.)).truncate())
+                    .child(
+                        text(move || {
+                            store::draft_pref(|p| {
+                                p.terminal_env.get(&k.get()).cloned().unwrap_or_default()
+                            })
+                        })
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate(),
+                    )
                     .child(secondary_button(tr("prefs.edit"), move || {
-                        key.set(edit.clone());
-                        value.set(store::draft_pref(|p| {
+                        let value = store::draft_pref(|p| {
                             p.terminal_env.get(&edit).cloned().unwrap_or_default()
-                        }));
+                        });
+                        draft.set(quality::Environment {
+                            key: edit.clone(),
+                            original: Some((edit.clone(), value.clone())),
+                            value,
+                        });
                     }))
                     .child(secondary_button(tr("modals.delete"), move || {
+                        if draft.with_untracked(|d| {
+                            d.original.as_ref().is_some_and(|(k, _)| k == &name)
+                        }) {
+                            draft.set(Default::default());
+                        }
                         store::edit_pref(|p| {
                             p.terminal_env.remove(&name);
                         })
@@ -855,30 +1038,32 @@ fn terminal(query: Signal<String>) -> View {
                         .flex_1()
                         .test_id("prefs-env-name")
                         .placeholder(tr_string("prefs.name"))
-                        .value(move || key.get())
-                        .on_change(move |v: &str| key.set(v.into())),
+                        .value(move || draft.with(|d| d.key.clone()))
+                        .on_submit(|_: &str| quality::stage_terminal())
+                        .on_change(move |v: &str| draft.update(|d| d.key = v.into())),
                 )
                 .child(
                     text_field()
                         .flex_1()
                         .test_id("prefs-env-value")
                         .placeholder(tr_string("prefs.value"))
-                        .value(move || value.get())
-                        .on_change(move |v: &str| value.set(v.into())),
+                        .value(move || draft.with(|d| d.value.clone()))
+                        .on_submit(|_: &str| quality::stage_terminal())
+                        .on_change(move |v: &str| draft.update(|d| d.value = v.into())),
                 )
                 .child(
-                    secondary_button(tr("prefs.add"), move || {
-                        store::edit_pref(|p| {
-                            p.terminal_env
-                                .insert(key.get_untracked(), value.get_untracked());
-                        });
-                        key.set(String::new());
-                        value.set(String::new());
-                    })
-                    .disabled(invalid)
-                    .style_when(invalid, |s| s.opacity(0.45)),
+                    secondary_button(tr("prefs.add"), quality::stage_terminal)
+                        .test_id("prefs-env-add")
+                        .disabled(invalid)
+                        .style_when(invalid, |s| s.opacity(0.45)),
                 ),
         )
+        .child(when(show_invalid, || {
+            text(tr("prefs.env_invalid"))
+                .test_id("prefs-env-invalid")
+                .text_size(px(12.))
+                .text_color(|| theme().destructive)
+        }))
 }
 
 fn languages(query: Signal<String>) -> View {
@@ -1215,97 +1400,61 @@ fn code_style(query: Signal<String>) -> View {
         )
 }
 
-fn inspections(query: Signal<String>) -> View {
-    use open_deveco_core::{DiagnosticSeverity, LintRuleInfo};
-    let root = store::current_project_root();
-    let initial = crate::services::app_services()
-        .lsp
-        .load_lint_rules(&root)
-        .unwrap_or_default();
-    let rules: Signal<Vec<LintRuleInfo>> = signal(initial);
-    let notice = signal(String::new());
-    let local_filter = signal(String::new());
-
-    let save_rules = move || {
-        let root = store::current_project_root();
-        let snapshot = rules.get_untracked();
-        match crate::services::app_services()
-            .lsp
-            .save_lint_rules(&root, &snapshot)
-        {
-            Ok(path) => {
-                store::files_written(&[path]);
-                notice.set(nsh_core::t!("settings.inspections_saved"));
-            }
-            Err(err) => notice.set(err.to_string()),
-        }
-    };
-
-    view()
-        .w_full()
-        .flex_col()
-        .gap_3()
+fn inspections() -> View {
+    if store::current_screen() != store::AppScreen::Workspace {
+        return view().w_full().child(project_required());
+    }
+    let rules = quality::inspections();
+    let panel = view().w_full().flex_col().gap_3().child(
+        text(tr("settings.inspections_desc"))
+            .text_size(px(12.5))
+            .text_color(|| theme().muted_foreground),
+    );
+    if let Some(error) = rules.with_untracked(|d| d.error.clone()) {
+        return panel.child(
+            text(error)
+                .text_color(|| theme().destructive)
+                .text_size(px(12.)),
+        );
+    }
+    // Global search selects a settings page. Only the page's own filter
+    // narrows its rules. Keep each row mounted while its values change.
+    let filter = signal(String::new());
+    let codes = rules.with_untracked(|d| {
+        d.value
+            .iter()
+            .map(|rule| (rule.group.clone(), rule.code.clone()))
+            .collect::<Vec<_>>()
+    });
+    panel
         .child(
-            text(tr("settings.inspections_desc"))
-                .text_size(px(12.5))
-                .text_color(|| theme().muted_foreground),
-        )
-        .child(
-            view()
+            text_field()
                 .w_full()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(
-                    text_field()
-                        .flex_1()
-                        .test_id("inspections-filter")
-                        .placeholder(tr_string("settings.inspections_filter"))
-                        .value(move || local_filter.get())
-                        .on_change(move |v: &str| local_filter.set(v.to_owned())),
-                )
-                .child(
-                    primary_button(tr("settings.inspections_save"), save_rules)
-                        .test_id("inspections-save"),
-                ),
+                .test_id("inspections-filter")
+                .placeholder(tr_string("settings.inspections_filter"))
+                .value(move || filter.get())
+                .on_change(move |v: &str| filter.set(v.to_owned())),
         )
-        .child(when(
-            move || !notice.with(String::is_empty),
-            move || {
-                text(move || notice.get())
-                    .text_size(px(12.))
-                    .text_color(|| theme().primary)
-            },
-        ))
         .child(dynamic(move || {
-            let filter = {
-                let lf = local_filter.get().trim().to_lowercase();
-                if !lf.is_empty() {
-                    lf
-                } else {
-                    query.get().trim().to_lowercase()
-                }
-            };
-            let list = rules.get();
-            if list.is_empty() {
-                return text(tr("settings.inspections_unavailable"))
-                    .text_size(px(12.))
-                    .text_color(|| theme().muted_foreground)
-                    .into_element();
-            }
-            let mut groups: std::collections::BTreeMap<String, Vec<(usize, LintRuleInfo)>> =
-                std::collections::BTreeMap::new();
-            for (idx, rule) in list.into_iter().enumerate() {
-                if !filter.is_empty()
-                    && !rule.code.to_lowercase().contains(&filter)
-                    && !rule.group.to_lowercase().contains(&filter)
+            let needle = filter.get().trim().to_lowercase();
+            let mut groups = std::collections::BTreeMap::<&str, Vec<(usize, &str)>>::new();
+            for (index, (group, code)) in codes.iter().enumerate() {
+                if needle.is_empty()
+                    || code.to_lowercase().contains(&needle)
+                    || group.to_lowercase().contains(&needle)
                 {
-                    continue;
+                    groups.entry(group).or_default().push((index, code));
                 }
-                groups
-                    .entry(rule.group.clone())
-                    .or_default()
-                    .push((idx, rule));
+            }
+            if groups.is_empty() {
+                return text(tr(if codes.is_empty() {
+                    "settings.inspections_unavailable"
+                } else {
+                    "settings.inspections_empty"
+                }))
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground)
+                .into_element();
             }
             let mut container = view().w_full().flex_col().gap_3();
             for (group_name, entries) in groups {
@@ -1319,81 +1468,98 @@ fn inspections(query: Signal<String>) -> View {
                     .border_1()
                     .border_color(move || theme().border)
                     .child(
-                        text(SharedString::from(group_name))
+                        text(SharedString::from(group_name.to_owned()))
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(move || theme().foreground),
                     );
-                for (idx, rule) in entries {
-                    let severity_label = match rule.severity {
-                        DiagnosticSeverity::Error => "Error",
-                        DiagnosticSeverity::Warning => "Warning",
-                        DiagnosticSeverity::Information => "Info",
-                        DiagnosticSeverity::Hint => "Hint",
-                    };
-                    let enabled = rule.enabled;
-                    let code = rule.code.clone();
-                    let modified = rule.enabled != rule.default_enabled
-                        || rule.severity != rule.default_severity;
-                    card = card.child(
-                        view()
-                            .w_full()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .pl_1()
-                            .border_l(px(2.))
-                            .border_color(move || {
-                                if modified {
-                                    theme().primary
-                                } else {
-                                    AdaptiveColor::TRANSPARENT
-                                }
-                            })
-                            .child(view().flex_1().min_w(px(0.)).child(
-                                crate::controls::labeled_checkbox(
-                                    move || SharedString::from(code.clone()),
-                                    move || enabled,
-                                    move |checked| {
-                                        rules.update(|items| {
-                                            if let Some(item) = items.get_mut(idx) {
-                                                item.enabled = checked;
-                                            }
-                                        });
-                                    },
-                                ),
-                            ))
-                            .child(config_menu(
-                                Lucide::TriangleExclamationPoint,
-                                move || SharedString::from(severity_label),
-                                || px(108.),
-                                vec![
-                                    menu_action("Error", move || {
-                                        rules.update(|items| {
-                                            if let Some(item) = items.get_mut(idx) {
-                                                item.severity = DiagnosticSeverity::Error;
-                                                item.enabled = true;
-                                            }
-                                        });
-                                    })
-                                    .into_element(),
-                                    menu_action("Warning", move || {
-                                        rules.update(|items| {
-                                            if let Some(item) = items.get_mut(idx) {
-                                                item.severity = DiagnosticSeverity::Warning;
-                                                item.enabled = true;
-                                            }
-                                        });
-                                    })
-                                    .into_element(),
-                                ],
-                            )),
-                    );
+                for (idx, code) in entries {
+                    card = card.child(inspection_rule(rules, idx, code));
                 }
                 container = container.child(card);
             }
             container.into_element()
         }))
+}
+
+fn inspection_rule(
+    rules: Signal<quality::Draft<Vec<open_deveco_core::LintRuleInfo>>>,
+    index: usize,
+    code: &str,
+) -> View {
+    use open_deveco_core::DiagnosticSeverity::*;
+    let levels = [
+        (Error, "interaction.error"),
+        (Warning, "interaction.warning"),
+        (Information, "interaction.info"),
+        (Hint, "settings.inspection_hint"),
+    ];
+    let current = move || rules.with(|d| d.value.get(index).map(|r| r.severity));
+    let code: SharedString = code.to_owned().into();
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .pl_1()
+        .border_l(px(2.))
+        .border_color(move || {
+            if rules.with(|d| {
+                d.value.get(index).is_some_and(|r| {
+                    r.enabled != r.default_enabled || r.severity != r.default_severity
+                })
+            }) {
+                theme().primary
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .child(crate::controls::labeled_checkbox(
+                    move || code.clone(),
+                    move || rules.with(|d| d.value.get(index).is_some_and(|r| r.enabled)),
+                    move |checked| {
+                        rules.update(|d| {
+                            if let Some(rule) = d.value.get_mut(index) {
+                                rule.enabled = checked;
+                            }
+                        })
+                    },
+                )),
+        )
+        .child(config_menu(
+            Lucide::TriangleExclamationPoint,
+            move || {
+                let severity = current();
+                levels
+                    .into_iter()
+                    .find(|(level, _)| Some(*level) == severity)
+                    .map(|(_, key)| tr(key)())
+                    .unwrap_or_default()
+            },
+            || px(155.),
+            levels
+                .into_iter()
+                .map(move |(level, key)| {
+                    crate::controls::icon_menu_check_action(
+                        move || current() == Some(level),
+                        tr(key),
+                        move || {
+                            rules.update(|d| {
+                                if let Some(rule) = d.value.get_mut(index) {
+                                    rule.severity = level;
+                                    rule.enabled = true;
+                                }
+                            })
+                        },
+                    )
+                    .into_element()
+                })
+                .collect(),
+        ))
 }
 
 pub(super) fn controls(p: SettingsPage, query: Signal<String>) -> View {
@@ -1403,7 +1569,7 @@ pub(super) fn controls(p: SettingsPage, query: Signal<String>) -> View {
         ActionsOnSave => actions_on_save(query),
         Font => font(query),
         CodeStyle => code_style(query),
-        Inspections => inspections(query),
+        Inspections => inspections(),
         Git => git(query),
         Terminal => terminal(query),
         Languages => languages(query),
@@ -1415,5 +1581,224 @@ pub(super) fn controls(p: SettingsPage, query: Signal<String>) -> View {
         )),
         Build => build_page(query),
         _ => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_testing::Headless;
+    use open_deveco_core::{DiagnosticSeverity, LintRuleInfo};
+
+    #[component]
+    fn QualityFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        store::select_settings_page(SettingsPage::Editor);
+        let query = signal("inspections".to_owned());
+        let active = computed(store::settings_page);
+        let mut tabs = view().w_full().flex_row();
+        for (label, page) in [
+            ("View editor", SettingsPage::Editor),
+            ("View inspections", SettingsPage::Inspections),
+            ("View terminal", SettingsPage::Terminal),
+            ("View actions", SettingsPage::ActionsOnSave),
+        ] {
+            tabs = tabs.child(secondary_button(label, move || {
+                store::select_settings_page(page)
+            }));
+        }
+        view()
+            .size_full()
+            .flex_col()
+            .child(tabs)
+            .child(
+                view()
+                    .flex_row()
+                    .child(secondary_button(
+                        "Discard edits",
+                        store::close_settings_modal,
+                    ))
+                    .child(secondary_button(
+                        "Apply edits",
+                        store::apply_toolchain_draft,
+                    ))
+                    .child(text(|| {
+                        if store::settings_changed() {
+                            "Unsaved"
+                        } else {
+                            "Saved"
+                        }
+                    }))
+                    .child(text(|| {
+                        format!("Spelling {}", store::preferences().spell_enabled)
+                    })),
+            )
+            .child(when(store::show_settings_modal, move || {
+                dynamic(move || {
+                    let page = active.get();
+                    untracked(move || {
+                        if page == SettingsPage::Inspections {
+                            let draft = quality::inspections();
+                            if draft.with_untracked(|d| d.error.is_some()) {
+                                draft.update(|d| {
+                                    d.error = None;
+                                    d.value = vec![LintRuleInfo {
+                                        code: "arkts-no-var".into(),
+                                        group: "ArkTS".into(),
+                                        enabled: true,
+                                        severity: DiagnosticSeverity::Warning,
+                                        default_enabled: true,
+                                        default_severity: DiagnosticSeverity::Warning,
+                                    }];
+                                });
+                            }
+                        }
+                        controls(page, query)
+                    })
+                })
+            }))
+    }
+
+    fn fixture() -> Headless {
+        Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(920.), px(1200.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<QualityFixture>())
+        })
+        .expect("Quality settings")
+    }
+
+    #[test]
+    fn editor_drafts_survive_navigation_and_obey_apply_and_cancel() -> Result<(), String> {
+        let mut ui = fixture();
+        ui.wait_for("id:spell.dictionary")?;
+        ui.type_text("id:spell.dictionary", "ArkUI, DevEco")?;
+        ui.type_text("id:copyright.author", "Studio")?;
+        ui.press("Check spelling in comments and Markdown")?;
+        ui.wait_for("Unsaved")?;
+        ui.wait_for("Spelling true")?;
+        ui.press("View terminal")?;
+        ui.press("View editor")?;
+        assert_eq!(
+            ui.screen().input_text("id:spell.dictionary")?,
+            Some("ArkUI, DevEco")
+        );
+        assert_eq!(
+            ui.screen().input_text("id:copyright.author")?,
+            Some("Studio")
+        );
+        ui.press("Discard edits")?;
+        ui.press("View editor")?;
+        ui.wait_for("Saved")?;
+        assert_eq!(ui.screen().input_text("id:copyright.author")?, Some(""));
+        assert_eq!(ui.screen().input_text("id:spell.dictionary")?, Some(""));
+        ui.type_text("id:spell.dictionary", "ArkUI")?;
+        ui.press("Check spelling in comments and Markdown")?;
+        ui.press("Apply edits")?;
+        ui.wait_for("Spelling false")?;
+        ui.wait_for("Saved")?;
+        ui.press("View terminal")?;
+        ui.press("View editor")?;
+        assert_eq!(
+            ui.screen().input_text("id:spell.dictionary")?,
+            Some("ArkUI")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn accepted_word_modal_supports_enter_duplicates_escape_and_remove() -> Result<(), String> {
+        let mut ui = fixture();
+        ui.wait_for("id:spell.add-word")?;
+        assert!(!ui.screen().enabled("id:spell.remove-word")?);
+        ui.press("id:spell.add-word")?;
+        ui.wait_for("id:spell.word")?;
+        assert!(!ui.screen().enabled("id:spell.confirm")?);
+        ui.type_text("id:spell.word", "ArkUI\n")?;
+        ui.wait_for_gone("id:spell.word", std::time::Duration::from_secs(1))?;
+        assert_eq!(
+            ui.screen().input_text("id:spell.dictionary")?,
+            Some("ArkUI")
+        );
+        ui.press("id:spell.add-word")?;
+        ui.type_text("id:spell.word", "arkui")?;
+        ui.wait_for("This word is already in the dictionary.")?;
+        assert!(!ui.screen().enabled("id:spell.confirm")?);
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:spell.word", std::time::Duration::from_secs(1))?;
+        ui.press("id:spell.remove-word")?;
+        ui.wait_for("Saved")?;
+        assert_eq!(ui.screen().input_text("id:spell.dictionary")?, Some(""));
+        Ok(())
+    }
+
+    #[test]
+    fn inspections_search_uses_local_filter_and_keeps_both_extra_levels() -> Result<(), String> {
+        let mut ui = fixture();
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        ui.wait_for("arkts-no-var")?;
+        ui.type_text("id:inspections-filter", "missing")?;
+        ui.wait_for("No matching inspection rules")?;
+        ui.clear("id:inspections-filter")?;
+        ui.press("Warning")?;
+        ui.press("Information")?;
+        ui.press("View terminal")?;
+        ui.press("View inspections")?;
+        ui.press("Information")?;
+        ui.press("Hint")?;
+        ui.press("View editor")?;
+        ui.press("View inspections")?;
+        ui.wait_for("Hint")
+    }
+
+    #[test]
+    fn terminal_rejects_invalid_names_and_preserves_values_on_enter_and_apply() -> Result<(), String>
+    {
+        let mut ui = fixture();
+        ui.wait_for("View terminal")?;
+        ui.press("View terminal")?;
+        ui.type_text("id:prefs-env-name", "1NAME\n")?;
+        ui.wait_for("id:prefs-env-invalid")?;
+        assert!(!ui.screen().enabled("id:prefs-env-add")?);
+        ui.press("Apply edits")?;
+        ui.wait_for("Unsaved")?;
+        ui.clear("id:prefs-env-name")?;
+        ui.type_text("id:prefs-env-name", "SDK_DIR")?;
+        ui.type_text("id:prefs-env-value", "/path with spaces\n")?;
+        ui.wait_for("SDK_DIR")?;
+        ui.wait_for("/path with spaces")?;
+        ui.press("Edit")?;
+        ui.clear("id:prefs-env-value")?;
+        ui.type_text("id:prefs-env-value", "/other dir")?;
+        ui.press("Apply edits")?;
+        ui.wait_for("Saved")?;
+        ui.wait_for("/other dir")?;
+        assert_eq!(ui.screen().input_text("id:prefs-env-value")?, Some(""));
+        Ok(())
+    }
+
+    #[test]
+    fn navigation_can_be_reset_and_reformat_scope_is_disabled_when_unchecked() -> Result<(), String>
+    {
+        let mut ui = fixture();
+        ui.wait_for("Top")?;
+        ui.press("Top")?;
+        ui.press("Bottom")?;
+        ui.press("id:reset-navigation.bar")?;
+        ui.wait_for("Top")?;
+        ui.press("View actions")?;
+        let scope = "id:save.reformat-scope";
+        ui.wait_for(scope)?;
+        assert!(!ui.screen().enabled(scope)?);
+        ui.press("Reformat code")?;
+        assert!(ui.screen().enabled(scope)?);
+        ui.press("Whole file")?;
+        ui.press("Changed lines")?;
+        ui.press("Reformat code")?;
+        assert!(!ui.screen().enabled(scope)?);
+        Ok(())
     }
 }
