@@ -65,7 +65,7 @@ impl DapManager {
         };
         let caps = client.initialize(adapter_id)?;
 
-        let attach_args = if backend == DebugBackendKind::LldbDap {
+        let mut attach_args = if backend == DebugBackendKind::LldbDap {
             crate::native::attach(config)?
         } else {
             json!({
@@ -83,6 +83,10 @@ impl DapManager {
             })
         };
         if backend != DebugBackendKind::LldbDap {
+            if config.skip_sdk_scripts {
+                attach_args["skipFiles"] =
+                    json!(["**/ets/api/**", "**/ets/kits/**", "**/oh_modules/**"]);
+            }
             client.configure_maps(config.workspace_root.as_deref(), config.product.as_deref());
         }
         let (mut buffered, initial_bps, exception_mode) = crate::adapter::Startup::attach()
@@ -221,6 +225,7 @@ impl DapManager {
                 config.workspace_root.as_deref(),
                 config.product.as_deref(),
                 config.local_test,
+                config.skip_sdk_scripts,
             )?;
         }
 

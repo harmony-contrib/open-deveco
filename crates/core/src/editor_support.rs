@@ -93,7 +93,7 @@ pub struct TodoPattern {
 
 impl TodoPattern {
     pub fn defaults() -> Vec<Self> {
-        ["TODO", "FIXME", "HACK", "XXX"]
+        ["TODO", "FIXME"]
             .into_iter()
             .map(|tag| Self {
                 name: tag.into(),

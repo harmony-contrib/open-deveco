@@ -52,7 +52,7 @@ impl Navigation {
     }
 }
 
-fn ordered_tabs(s: &IdeState) -> Vec<usize> {
+pub(super) fn ordered_tabs(s: &IdeState) -> Vec<usize> {
     let mut order = s.open_tabs.clone();
     order.sort_by_key(|&idx| {
         if s.active_file_index == Some(idx) {

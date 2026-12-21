@@ -4,6 +4,8 @@ use crate::{projects::local, services::app_services};
 use nsh_core::prelude::*;
 use open_deveco_core::{CopyrightSettings, CoreResult, LintRuleInfo};
 use std::path::PathBuf;
+pub(crate) mod profiles;
+pub(crate) use profiles::{merge_profiles, persist_preferences};
 
 #[derive(Default, Clone, PartialEq)]
 pub(crate) struct Editor {
@@ -152,7 +154,9 @@ pub(crate) fn cancel() {
 pub(crate) fn changed(page: SettingsPage) -> bool {
     match page {
         SettingsPage::Editor => local::<Draft<Editor>>().with(Draft::changed),
-        SettingsPage::Inspections => local::<Draft<Vec<LintRuleInfo>>>().with(Draft::changed),
+        SettingsPage::Inspections => {
+            local::<Draft<Vec<LintRuleInfo>>>().with(Draft::changed) || profiles::changed()
+        }
         SettingsPage::Terminal => environment().with(Environment::changed),
         _ => false,
     }
@@ -178,7 +182,15 @@ pub(crate) fn validate() -> Result<(), String> {
         return Err(nsh_core::t!("prefs.env_invalid"));
     }
     local::<Draft<Editor>>().with_untracked(validate_root)?;
-    local::<Draft<Vec<LintRuleInfo>>>().with_untracked(validate_root)
+    local::<Draft<Vec<LintRuleInfo>>>().with_untracked(|draft| {
+        if profiles::changed()
+            && (super::current_screen() != AppScreen::Workspace
+                || draft.root.as_ref() != Some(&super::current_project_root()))
+        {
+            return Err(nsh_core::t!("settings.quality_project"));
+        }
+        validate_root(draft)
+    })
 }
 
 pub(crate) fn commit() -> Result<(), String> {

@@ -6,7 +6,7 @@ use std::{cmp::Reverse, collections::BinaryHeap, ops::Range};
 use nsh_base::editor::EditorToken;
 use open_deveco_core::PluginHighlight;
 
-use super::{ColoredRanges, Colors, Hsla, Tokens};
+use super::{ColoredRanges, Colors, SyntaxStyle, Tokens};
 
 const LIMIT: usize = 32_768;
 
@@ -49,22 +49,8 @@ pub(super) fn editor_token(scope: &str) -> Option<EditorToken> {
     scope.split_ascii_whitespace().rev().find_map(scope_token)
 }
 
-/// Prefer the most specific capture name, then its parents, then the
-/// traditional seven theme keys. This happens only on the parser worker.
-fn theme_color(theme: &Colors, scope: &str, token: Option<EditorToken>) -> Option<Hsla> {
-    for name in scope.split_ascii_whitespace().rev() {
-        let mut key = name.trim_start_matches('@');
-        loop {
-            if let Some(color) = theme.get(key) {
-                return Some(*color);
-            }
-            let Some((prefix, _)) = key.rsplit_once('.') else {
-                break;
-            };
-            key = prefix;
-        }
-    }
-    let key = match token? {
+fn token_role(token: Option<EditorToken>) -> Option<&'static str> {
+    Some(match token? {
         EditorToken::Keyword => "keyword",
         EditorToken::Comment => "comment",
         EditorToken::Number => "number",
@@ -73,8 +59,48 @@ fn theme_color(theme: &Colors, scope: &str, token: Option<EditorToken>) -> Optio
         EditorToken::Attr => "attribute",
         EditorToken::Built => "builtin",
         EditorToken::Deletion => "invalid",
-    };
-    theme.get(key).copied()
+    })
+}
+
+/// Prefer the most specific capture name, then its parents, then the
+/// traditional seven theme keys. This happens only on the parser worker.
+fn theme_color<'a>(
+    theme: &'a Colors,
+    scope: &str,
+    token: Option<EditorToken>,
+) -> Option<&'a SyntaxStyle> {
+    if theme
+        .first_key_value()
+        .is_some_and(|(key, _)| key.starts_with('!'))
+    {
+        let name = match token {
+            Some(EditorToken::Keyword) => "!keyword",
+            Some(EditorToken::Comment) => "!comment",
+            Some(EditorToken::Number) => "!number",
+            Some(EditorToken::String) => "!string",
+            Some(EditorToken::Title) => "!title",
+            Some(EditorToken::Attr) => "!attribute",
+            Some(EditorToken::Built) => "!type",
+            _ => "",
+        };
+        if let Some(style) = theme.get(name) {
+            return Some(style);
+        }
+    }
+    for name in scope.split_ascii_whitespace().rev() {
+        let mut key = name.trim_start_matches('@');
+        loop {
+            if let Some(color) = theme.get(key) {
+                return Some(color);
+            }
+            let Some((prefix, _)) = key.rsplit_once('.') else {
+                break;
+            };
+            key = prefix;
+        }
+    }
+    let key = token_role(token)?;
+    theme.get(key)
 }
 
 #[derive(Default)]
@@ -125,7 +151,7 @@ impl Captures {
                 continue;
             }
             let end = range.end.min(upcoming);
-            if let Some(color) = color {
+            if let Some(color) = *color {
                 if let Some((previous, previous_color)) = colors.last_mut()
                     && previous.end == at
                     && previous_color == color
@@ -179,6 +205,7 @@ impl Captures {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nsh_core::prelude::Hsla;
 
     fn capture(range: Range<usize>, scope: &str) -> PluginHighlight {
         PluginHighlight {
@@ -219,7 +246,7 @@ mod tests {
 
     #[test]
     fn themes_see_exact_names_parent_scopes_and_scopes_without_editor_tokens() {
-        let tint = |i| Hsla::parse_hex(&format!("#{i:06x}")).unwrap();
+        let tint = |i| SyntaxStyle::from(Hsla::parse_hex(&format!("#{i:06x}")).unwrap());
         let colors = Colors::from([
             ("function".into(), tint(1)),
             ("function.method".into(), tint(2)),
@@ -249,7 +276,7 @@ mod tests {
 
     #[test]
     fn exact_colors_extend_beyond_the_first_512_ranges() {
-        let tint = Hsla::parse_hex("#11335580").unwrap();
+        let tint = SyntaxStyle::from(Hsla::parse_hex("#11335580").unwrap());
         let theme = Colors::from([("function.method".into(), tint)]);
         let spans = (0..1024)
             .map(|line| capture(line * 2..line * 2 + 1, "function.method"))

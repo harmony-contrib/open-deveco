@@ -8,9 +8,11 @@ use nsh_base::editor::{
     EditorHighlighter, EditorLanguage, EditorRange, EditorText, EditorTextEdit, EditorToken,
     EditorTokens, register_highlighter, register_language,
 };
-use nsh_core::prelude::Hsla;
+use nsh_core::prelude::{Hsla, Styled};
+use open_deveco_core::model::TodoEffect;
 use open_deveco_core::{
     LanguageId, SyntaxService,
+    model::EditorTint,
     plugin::{Catalog, PluginService},
 };
 use std::{
@@ -28,9 +30,55 @@ use overlay::Overlay;
 use plugin::Keywords;
 
 type Tokens = Vec<(Range<usize>, EditorToken)>;
-type Colors = BTreeMap<String, Hsla>;
-type ColoredRanges = Vec<(Range<usize>, Hsla)>;
-type EditorColors = Arc<[(EditorRange, Hsla)]>;
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub(crate) struct SyntaxStyle {
+    pub color: Hsla,
+    pub background: Option<Hsla>,
+    pub stripe: Option<Hsla>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub effect: Option<(TodoEffect, Hsla)>,
+}
+
+pub(crate) fn apply_todo_effect<S: Styled>(style: S, effect: TodoEffect, color: Hsla) -> S {
+    use nsh_core::prelude::px;
+    match effect {
+        TodoEffect::Underline => style.underline().text_decoration_color(color),
+        TodoEffect::BoldUnderline => style
+            .underline()
+            .text_decoration_color(color)
+            .text_decoration_thickness(px(2.)),
+        TodoEffect::Wave => style
+            .underline()
+            .text_decoration_color(color)
+            .text_decoration_wavy(),
+        TodoEffect::Border => style.border_1().border_color(color),
+        TodoEffect::Strikeout => style.line_through().text_decoration_color(color),
+        TodoEffect::Dotted => style
+            .underline()
+            .text_decoration_color(color)
+            .text_decoration_dotted(),
+        TodoEffect::Faded => style.text_color(color).opacity(0.55),
+    }
+}
+
+impl From<Hsla> for SyntaxStyle {
+    fn from(color: Hsla) -> Self {
+        Self {
+            color,
+            background: None,
+            stripe: None,
+            bold: false,
+            italic: false,
+            underline: false,
+            effect: None,
+        }
+    }
+}
+type Colors = BTreeMap<String, SyntaxStyle>;
+type ColoredRanges = Vec<(Range<usize>, SyntaxStyle)>;
+type EditorColors = Arc<[(EditorRange, SyntaxStyle)]>;
 
 static ARKTS_LANGUAGE: EditorLanguage = EditorLanguage::new("ArkTS")
     .aliases(&["arkts", "ets"])
@@ -99,6 +147,83 @@ pub(crate) fn register_ide_languages() {
     register_language(&HML_LANGUAGE);
     Overlay::initialize();
     register_plugin_languages(&app_services().plugins.catalog());
+    // Keep the global palette and worker overlays in step with Apply, not
+    // individual keystrokes in the settings preview or the editor.
+    use nsh_core::prelude::{computed, effect, untracked};
+    let colors = computed(|| crate::store::editor_pref(|p| p.customization.colors.clone()));
+    effect(move || {
+        let colors = colors.get();
+        let plugin = colors.is_empty()
+            || crate::theme::use_plugin_syntax(crate::plugins::catalog().active_theme.as_deref());
+        let tints = crate::projects::local::<Applied>();
+        if tints.with_untracked(|old| old.colors.as_slice() == colors && old.plugin == plugin) {
+            return;
+        }
+        tints.set(Applied {
+            colors: Arc::new(colors),
+            plugin,
+        });
+        untracked(|| {
+            let catalog = crate::plugins::catalog();
+            crate::theme::apply_plugin_theme(&catalog);
+            register_plugin_languages(&catalog);
+        });
+    });
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Applied {
+    colors: Arc<Vec<EditorTint>>,
+    plugin: bool,
+}
+impl Default for Applied {
+    fn default() -> Self {
+        Self {
+            colors: Arc::default(),
+            plugin: true,
+        }
+    }
+}
+
+// Keep the underlying values for Reset / Inherit previews. Reading them
+// directly from the active palette would return the last applied overrides.
+#[derive(Default)]
+struct Inherited(BTreeMap<String, nsh_core::prelude::AdaptiveColor>);
+
+pub(crate) fn inherited_color(role: &str) -> nsh_core::prelude::AdaptiveColor {
+    crate::projects::local::<Inherited>()
+        .with(|base| base.0.get(role).copied())
+        .unwrap_or_else(|| crate::theme::role(role))
+}
+
+pub(crate) fn apply_editor_tints(palette: &mut nsh_core::element::Tokens) {
+    let mut base = Inherited::default();
+    crate::projects::local::<Applied>().with_untracked(|applied| {
+        for tint in applied.colors.iter().filter(|v| v.language.is_empty()) {
+            if matches!(
+                tint.role.as_str(),
+                "editor-foreground"
+                    | "editor-background"
+                    | "editor-muted-foreground"
+                    | "editor-sidebar-primary"
+            ) && let Ok(color) = Hsla::parse_hex(&tint.color)
+            {
+                if let Some(color) = palette.color(&tint.role) {
+                    base.0.insert(tint.role.clone(), color);
+                }
+                palette.set_color(
+                    &tint.role,
+                    nsh_core::prelude::AdaptiveColor::new(color, color),
+                );
+            }
+        }
+    });
+    crate::projects::local::<Inherited>().set(base);
+}
+
+pub(crate) fn has_tints(language: &str) -> bool {
+    crate::projects::local::<Applied>()
+        .with(|applied| applied.colors.iter().any(|v| v.language == language))
 }
 
 /// The language identifier for a document service is not a grammar selector.
@@ -152,6 +277,8 @@ struct Bindings {
     syntax: Arc<dyn SyntaxService>,
     plugins: Arc<dyn PluginService>,
     generation: u64,
+    epoch: u64,
+    applied: Applied,
     styles: Option<Styles>,
 }
 
@@ -166,7 +293,8 @@ impl Bindings {
             name,
             grammar,
             (self.plugins, self.generation),
-            self.styles,
+            self.styles
+                .and_then(|s| s.for_language(name, &self.applied.colors)),
         ))
     }
 }
@@ -177,21 +305,29 @@ fn bind_languages(
     plugins: &Arc<dyn PluginService>,
 ) {
     let generation = catalog.generation;
+    let applied = crate::projects::local::<Applied>().get_untracked();
     let bindings = crate::projects::local::<Option<Bindings>>();
     if bindings.with_untracked(|binding| {
         binding.as_ref().is_some_and(|old| {
             old.generation == generation
+                && old.applied == applied
                 && Arc::ptr_eq(&old.syntax, syntax)
                 && Arc::ptr_eq(&old.plugins, plugins)
         })
     }) {
         return;
     }
+    // A late parser result for the previous color scheme must not win a
+    // race with the replacement under an unchanged plugin generation.
+    let epoch =
+        bindings.with_untracked(|old| old.as_ref().map_or(generation, |b| b.epoch.wrapping_add(1)));
     bindings.set(Some(Bindings {
         syntax: syntax.clone(),
         plugins: plugins.clone(),
         generation,
-        styles: Styles::current(catalog),
+        epoch,
+        styles: Styles::current(catalog, epoch, &applied),
+        applied,
     }));
     // A changed factory invalidates NSH's cached parser even for a native
     // language whose name stays the same across provider or theme changes.
@@ -241,28 +377,82 @@ struct Styles {
 }
 
 impl Styles {
-    fn current(catalog: &Catalog) -> Option<Self> {
-        let generation = catalog.generation;
+    fn current(catalog: &Catalog, generation: u64, applied: &Applied) -> Option<Self> {
         let overlay = Overlay::bind(generation);
         let colors = crate::theme::active_plugin_theme(catalog)
-            .filter(|theme| !theme.syntax.is_empty())
+            .filter(|theme| applied.plugin && !theme.syntax.is_empty())
             .map(|theme| {
                 Arc::new(
                     theme
                         .syntax
                         .iter()
                         .filter_map(|(name, value)| {
-                            Some((name.clone(), Hsla::parse_hex(value).ok()?))
+                            Some((name.clone(), Hsla::parse_hex(value).ok()?.into()))
                         })
                         .collect::<Colors>(),
                 )
             });
-        colors.map(|colors| Styles {
-            overlay,
-            colors,
-            generation,
-        })
+        colors
+            .or_else(|| {
+                applied
+                    .colors
+                    .iter()
+                    .any(|v| !v.language.is_empty())
+                    .then(Arc::default)
+            })
+            .map(|colors| Styles {
+                overlay,
+                colors,
+                generation,
+            })
     }
+    fn for_language(mut self, language: &str, tints: &[EditorTint]) -> Option<Self> {
+        apply_tints(&mut self.colors, language, tints);
+        (!self.colors.is_empty()).then_some(self)
+    }
+}
+
+fn apply_tints(colors: &mut Arc<Colors>, language: &str, tints: &[EditorTint]) {
+    for tint in tints.iter().filter(|v| v.language == language) {
+        if let Ok(color) = Hsla::parse_hex(&tint.color) {
+            let colors = Arc::make_mut(colors);
+            colors.insert(
+                format!("!{}", tint.role),
+                SyntaxStyle {
+                    color,
+                    background: Hsla::parse_hex(&tint.background).ok(),
+                    stripe: Hsla::parse_hex(&tint.stripe).ok(),
+                    bold: tint.bold,
+                    italic: tint.italic,
+                    underline: tint.underline,
+                    effect: None,
+                },
+            );
+        }
+    }
+}
+
+pub(crate) fn preview_styles(
+    language: &str,
+    text: &str,
+    spans: Vec<open_deveco_core::PluginHighlight>,
+    tints: &[EditorTint],
+) -> Vec<(EditorRange, SyntaxStyle)> {
+    let mut colors = Arc::<Colors>::default();
+    apply_tints(&mut colors, language, tints);
+    let mut position = nsh_base::editor::EditorPosition::default();
+    let mut cursor = 0;
+    Captures::new(text, spans, Some(&colors))
+        .colors
+        .into_iter()
+        .map(|(range, style)| {
+            crate::editor::advance(&mut position, &text[cursor..range.start]);
+            let start = position;
+            cursor = range.end;
+            crate::editor::advance(&mut position, &text[range]);
+            (EditorRange::new(start, position), style)
+        })
+        .collect()
 }
 
 struct SyntaxHighlighter {
@@ -465,7 +655,15 @@ pub(crate) fn apply_scheme(
 }
 
 pub(crate) fn syntax_colors(generation: u64, language: &str, text: &str) -> EditorColors {
-    Overlay::ranges(generation, language, text)
+    let epoch = crate::projects::local::<Option<Bindings>>().with(|binding| {
+        binding
+            .as_ref()
+            .filter(|b| b.generation == generation)
+            .map(|b| b.epoch)
+    });
+    epoch
+        .map(|epoch| Overlay::ranges(epoch, language, text))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

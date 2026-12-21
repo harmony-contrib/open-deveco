@@ -31,6 +31,14 @@ pub struct ToolRequest {
 
 pub enum ToolResult {
     Output(String),
+    /// The program exited, possibly with a nonzero status. Transport errors
+    /// and rejected grants remain errors of ToolService::run.
+    External {
+        stdout: String,
+        stderr: String,
+        success: bool,
+        status: String,
+    },
     Report(super::ToolReport),
     Debug(Box<DebugSessionSnapshot>),
 }

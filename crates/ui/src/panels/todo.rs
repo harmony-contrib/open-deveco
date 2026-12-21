@@ -13,7 +13,7 @@ use crate::{
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
-use open_deveco_core::{TodoMatch, TodoPattern};
+use open_deveco_core::{TodoMatch, TodoPattern, model::TodoIcon};
 use std::{collections::BTreeMap, path::PathBuf};
 
 fn pattern_label(pattern: &TodoPattern) -> String {
@@ -29,17 +29,32 @@ fn pattern_label(pattern: &TodoPattern) -> String {
 }
 
 fn filters() -> impl IntoElement {
+    let rules = computed(|| index().with(|s| s.rules.clone()));
     let patterns = computed(|| index().with(|s| s.patterns.clone().unwrap_or_default()));
     dynamic(move || {
         let mut menu = icon_menu(Lucide::ListFilter, "todo.filter_items", 26.)
             .child(icon_menu_check_action(
-                || index().with(|s| s.selected.is_none()),
+                || index().with(|s| s.selected.is_none() && s.selected_filter.is_none()),
                 tr("todo.show_all"),
                 || todo::choose(None),
             ))
             .child(menu_action(tr("todo.edit_filters"), || {
-                draft().update(|s| s.expanded = true);
+                if index().with_untracked(|s| s.rules.is_some()) {
+                    store::select_settings_page(store::SettingsPage::Todo);
+                } else {
+                    draft().update(|s| s.expanded = true);
+                }
             }));
+        if let Some(rules) = rules.get() {
+            for filter in rules.filters {
+                let selected = filter.clone();
+                menu = menu.child(icon_menu_check_action(
+                    move || index().with(|s| s.selected_filter.as_ref() == Some(&selected)),
+                    SharedString::from(filter.name.clone()),
+                    move || todo::choose_filter(filter.clone()),
+                ));
+            }
+        }
         for pattern in patterns.get() {
             let selected = pattern.clone();
             menu = menu.child(icon_menu_check_action(
@@ -148,9 +163,11 @@ fn patterns() -> View {
 
 pub(crate) fn todo_panel() -> impl IntoElement {
     let root = computed(store::current_project_root);
+    let rules = computed(|| store::editor_pref(|p| p.customization.todo.clone()));
     effect(move || {
         let current = root.get();
-        if index().with_untracked(|s| s.root.as_ref() != Some(&current)) {
+        let rules = rules.get();
+        if index().with_untracked(|s| s.root.as_ref() != Some(&current) || s.rules != rules) {
             untracked(todo::refresh_all);
         }
     });
@@ -244,6 +261,7 @@ fn results(filter: String) -> View {
             s.root.clone().unwrap_or_default(),
         )
     });
+    let rules = index().with(|s| s.rules.clone());
     let mut grouped: BTreeMap<PathBuf, Vec<&TodoMatch>> = BTreeMap::new();
     for item in items.iter() {
         if !filter.is_empty()
@@ -290,6 +308,35 @@ fn results(filter: String) -> View {
                 .text_color(|| theme().foreground),
         );
         for m in entries {
+            let rule = rules
+                .as_ref()
+                .and_then(|r| r.rules.iter().find(|v| v.pattern == m.name));
+            let mut label = text(if rule.is_some() {
+                m.text.clone()
+            } else {
+                format!("[{}] {}", m.name, m.text)
+            })
+            .flex_1()
+            .min_w(px(0.))
+            .text_size(px(12.))
+            .text_color(|| theme().foreground);
+            if let Some(rule) = rule {
+                if rule.italic {
+                    label = label.italic();
+                }
+                if rule.bold {
+                    label = label.font_weight(FontWeight::BOLD);
+                }
+                if let Ok(color) = Hsla::parse_hex(&rule.foreground) {
+                    label = label.text_color(color);
+                }
+                if let Ok(color) = Hsla::parse_hex(&rule.background) {
+                    label = label.bg(color);
+                }
+                if let Ok(tint) = Hsla::parse_hex(&rule.effect_color) {
+                    label = crate::highlighter::apply_todo_effect(label, rule.effect, tint);
+                }
+            }
             let jump_path = m.path.clone();
             let line = m.line;
             let col = m.column;
@@ -310,14 +357,17 @@ fn results(filter: String) -> View {
                             .text_size(px(11.5))
                             .text_color(|| theme().muted_foreground),
                     )
-                    .child(
-                        text(format!("[{}] {}", m.name, m.text))
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(|| theme().foreground),
-                    ),
+                    .child(rule.map(|rule| {
+                        text(match rule.icon {
+                            TodoIcon::Check => "✓",
+                            TodoIcon::Question => "?",
+                            TodoIcon::Important => "!",
+                        })
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(|| theme().primary)
+                    }))
+                    .child(label),
             );
         }
     }

@@ -2,7 +2,10 @@
 //! scan is in flight are replayed against its result, including deletions.
 use crate::{plugins::background_task, services::app_services};
 use nsh_core::prelude::*;
-use open_deveco_core::{TodoMatch, TodoPattern};
+use open_deveco_core::{
+    TodoMatch, TodoPattern,
+    model::{TodoFilter, TodoRule, TodoRules},
+};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -14,6 +17,8 @@ pub(crate) struct Index {
     pub root: Option<PathBuf>,
     pub patterns: Option<Vec<TodoPattern>>,
     pub selected: Option<TodoPattern>,
+    pub selected_filter: Option<TodoFilter>,
+    pub rules: Option<TodoRules>,
     pub items: Rc<Vec<TodoMatch>>,
     pub error: Option<String>,
     scan: Option<Rc<()>>,
@@ -30,6 +35,14 @@ impl Index {
     }
 
     fn scan_patterns(&self) -> Option<Vec<TodoPattern>> {
+        if let Some(filter) = &self.selected_filter {
+            return self.patterns.as_ref().map(|rows| {
+                rows.iter()
+                    .filter(|p| filter.patterns.contains(&p.name))
+                    .cloned()
+                    .collect()
+            });
+        }
         self.selected
             .as_ref()
             .map(|p| vec![p.clone()])
@@ -91,12 +104,29 @@ fn current_root() -> PathBuf {
     untracked(super::current_project_root)
 }
 
+pub(crate) fn pattern(rule: &TodoRule) -> TodoPattern {
+    TodoPattern {
+        name: rule.pattern.clone(),
+        pattern: if rule.case_sensitive {
+            rule.pattern.clone()
+        } else {
+            format!("(?i:{})", rule.pattern)
+        },
+        regex: true,
+    }
+}
+
 pub(crate) fn refresh_all() {
     let root = current_root();
     if !index().with_untracked(|s| s.owns(&root)) {
         reset();
     }
     if root.as_os_str().is_empty() {
+        return;
+    }
+    if let Some(rules) = super::editor_pref(|p| p.customization.todo.clone()) {
+        close_editor();
+        replace_patterns(root, rules.rules.iter().map(pattern).collect());
         return;
     }
     match app_services().project.load_todo_patterns(&root) {
@@ -113,16 +143,37 @@ fn replace_patterns(root: PathBuf, patterns: Vec<TodoPattern>) {
     let selected = index()
         .with_untracked(|s| s.selected.clone())
         .filter(|p| patterns.contains(p));
+    let rules = super::editor_pref(|p| p.customization.todo.clone());
+    let selected_filter = index()
+        .with_untracked(|s| s.selected_filter.clone())
+        .filter(|f| rules.as_ref().is_some_and(|r| r.filters.contains(f)));
     index().set(Index {
         root: Some(root.clone()),
         patterns: Some(patterns),
         selected,
+        rules,
+        selected_filter,
         ..Default::default()
     });
     scan(root);
 }
 
+pub(crate) fn choose_filter(filter: TodoFilter) {
+    if index().with_untracked(|s| {
+        s.rules
+            .as_ref()
+            .is_none_or(|r| !r.filters.contains(&filter))
+    }) {
+        return;
+    }
+    choose_rules(None, Some(filter));
+}
+
 pub(crate) fn choose(pattern: Option<TodoPattern>) {
+    choose_rules(pattern, None);
+}
+
+fn choose_rules(pattern: Option<TodoPattern>, filter: Option<TodoFilter>) {
     let root = current_root();
     if !index().with_untracked(|s| {
         s.owns(&root)
@@ -133,13 +184,14 @@ pub(crate) fn choose(pattern: Option<TodoPattern>) {
         return;
     }
     close_editor();
-    if index().with_untracked(|s| s.selected == pattern) {
+    if index().with_untracked(|s| s.selected == pattern && s.selected_filter == filter) {
         return;
     }
     // Scan only the requested rule. Two expressions may share a display name
     // or match the same line, so filtering a flattened result loses matches.
     index().update(|s| {
         s.selected = pattern;
+        s.selected_filter = filter;
         s.pending.clear();
         s.items = Rc::default();
         s.error = None;
@@ -172,18 +224,19 @@ fn scan(root: PathBuf) {
     let project = app_services().project;
     let target = root.clone();
     let paths = files.clone();
+    let multiline = index().with_untracked(|s| s.rules.as_ref().is_none_or(|r| r.multiline));
     background_task(
         move |_| {
             if paths.is_empty() {
                 return project
-                    .scan_todos(&target, &patterns)
+                    .scan_todo_patterns(&target, false, &patterns, multiline)
                     .map_err(|e| e.to_string());
             }
             let mut items = Vec::new();
             for path in paths {
                 items.extend(
                     project
-                        .scan_todos_in_file(&path, &patterns)
+                        .scan_todo_patterns(&path, true, &patterns, multiline)
                         .map_err(|e| e.to_string())?,
                 );
             }
@@ -340,6 +393,35 @@ mod tests {
     }
 
     #[test]
+    fn named_filters_scan_only_selected_expressions_and_preserve_case_options() {
+        let mut rules = TodoRules::default();
+        rules.rules[1].case_sensitive = true;
+        let selected = rules.rules[1].pattern.clone();
+        let mut state = Index {
+            patterns: Some(rules.rules.iter().map(pattern).collect()),
+            selected_filter: Some(TodoFilter {
+                name: "Review".to_owned(),
+                patterns: vec![selected.clone()],
+            }),
+            ..Default::default()
+        };
+        let scoped = state.scan_patterns().unwrap();
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].pattern, selected);
+        let regex = regex::Regex::new(&scoped[0].pattern).unwrap();
+        assert!(regex.is_match("fixme here"));
+        assert!(!regex.is_match("FIXME here"));
+        state.selected_filter = None;
+        let all = state.scan_patterns().unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(
+            regex::Regex::new(&all[0].pattern)
+                .unwrap()
+                .is_match("TODO this")
+        );
+    }
+
+    #[test]
     fn obsolete_scans_cannot_replace_a_reopened_project_or_its_errors() {
         let stale = Rc::new(());
         let ticket = Rc::new(());
@@ -424,8 +506,9 @@ mod tests {
     fn choosing_a_pattern_and_showing_all_do_not_modify_the_stored_rules() -> Result<(), String> {
         let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TodoHarness>());
         let mut app = Headless::start(config).unwrap();
-        app.wait_for("Scan TODO,FIXME,HACK,XXX")?;
+        app.wait_for("Scan TODO,FIXME")?;
         app.press("Filter TODO Items")?;
+        app.wait_for("FIXME")?;
         app.press("FIXME")?;
         app.wait_for("Scan FIXME")?;
         app.wait_for_gone("Edit Filters", Duration::from_secs(1))?;
@@ -433,11 +516,11 @@ mod tests {
         app.wait_for("Scan FIXME")?;
         app.press("Filter TODO Items")?;
         app.press("Show All")?;
-        app.wait_for("Scan TODO,FIXME,HACK,XXX")?;
+        app.wait_for("Scan TODO,FIXME")?;
         app.wait_for_gone("Edit Filters", Duration::from_secs(1))?;
         app.press("Filter TODO Items")?;
         app.press("Edit Filters")?;
-        app.wait_for_gone("Show All", Duration::from_secs(1))?;
+        app.wait_for_gone("Show All", Duration::from_secs(2))?;
         app.type_text("id:todo.new-pattern", "uncommitted")?;
         app.press_key("escape")?;
         app.wait_for_gone("id:todo.new-pattern", Duration::from_secs(2))
@@ -453,6 +536,7 @@ mod tests {
         app.press("Filter TODO Items")?;
         app.wait_for("Show All")?;
         app.press("Edit Filters")?;
+        app.wait_for_gone("Show All", Duration::from_secs(2))?;
         for target in [
             "id:todo.filter",
             "id:todo.refresh",
@@ -470,11 +554,12 @@ mod tests {
         app.wait_for_gone("id:todo.pattern-error", Duration::from_secs(2))?;
         app.press("Filter TODO Items")?;
         app.press("Edit Filters")?;
+        app.wait_for_gone("Show All", Duration::from_secs(2))?;
         assert!(!app.screen().enabled("id:todo.add")?);
         app.wait_for("FIXME")?;
-        assert_eq!(app.screen().count("id:todo.remove")?, 4);
+        assert_eq!(app.screen().count("id:todo.remove")?, 2);
         app.press("id:todo.remove >> nth=0")?;
-        assert_eq!(app.screen().count("id:todo.remove")?, 3);
+        assert_eq!(app.screen().count("id:todo.remove")?, 1);
         Ok(())
     }
 }

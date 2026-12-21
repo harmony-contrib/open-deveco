@@ -145,7 +145,7 @@ mod tests {
                     .on_press(move || {
                         let worker = bus.clone();
                         std::thread::spawn(move || {
-                            let tokens = vec![(0..3, Hsla::parse_hex("#334455").unwrap())];
+                            let tokens = vec![(0..3, Hsla::parse_hex("#334455").unwrap().into())];
                             worker.publish(22, "demo", "old".into(), tokens.clone());
                             worker.publish(23, "demo", "let".into(), tokens);
                         });
@@ -159,7 +159,7 @@ mod tests {
                 if Overlay::ranges(23, "demo", "let").as_ref()
                     == [(
                         EditorRange::new(EditorPosition::default(), EditorPosition::new(0, 3)),
-                        Hsla::parse_hex("#334455").unwrap(),
+                        Hsla::parse_hex("#334455").unwrap().into(),
                     )]
                 {
                     "Current colors"

@@ -177,6 +177,41 @@ impl LspService for LspManager {
         self.format_buffer(path, content, false)
     }
 
+    fn format_with_style(
+        &self,
+        path: &Path,
+        content: &str,
+        options: &open_deveco_core::EditorConfigOptions,
+        style: Option<open_deveco_core::model::LanguageStyle>,
+        synchronized: bool,
+    ) -> CoreResult<String> {
+        let Some(mut style) = style else {
+            return if synchronized {
+                self.format_document_with_options(path, content, options)
+            } else {
+                self.format_snapshot_with_options(path, content, options)
+            };
+        };
+        if !style.valid() {
+            return Err(CoreError::InvalidInput("invalid editor style".into()));
+        }
+        let (width, spaces) = options.indentation(style.tab_width.into(), style.spaces);
+        style.tab_width = width.clamp(1, 16) as u8;
+        style.spaces = spaces;
+        if let Some(width) = options.max_line_length.filter(|w| (1..=320).contains(w)) {
+            style.line_width = width as u16;
+        }
+        let mut config = options.clone();
+        config.indent_style = Some(if spaces {
+            open_deveco_core::IndentStyle::Space
+        } else {
+            open_deveco_core::IndentStyle::Tab
+        });
+        config.tab_width = Some(style.tab_width.into());
+        let formatted = self.format_styled_buffer(path, content, synchronized, Some(style))?;
+        Ok(crate::spell::apply_editorconfig(&formatted, &config))
+    }
+
     fn format_snapshot_with_options(
         &self,
         path: &Path,
@@ -710,6 +745,36 @@ impl LspService for LspManager {
         Ok(result)
     }
 
+    fn unambiguous_import(
+        &self,
+        path: &Path,
+        content: &str,
+        position: TextPosition,
+    ) -> CoreResult<Option<open_deveco_core::TextEdit>> {
+        let Some(root) = self
+            .workspace_root_snapshot()
+            .filter(|r| !r.as_os_str().is_empty() && path.starts_with(r))
+        else {
+            return Ok(None);
+        };
+        let Some(language) = LanguageId::builtin(path) else {
+            return Ok(None);
+        };
+        let Some(name) = oxc_engine::vision::unresolved(path, language, content, position) else {
+            return Ok(None);
+        };
+        let docs = self.open_docs_snapshot();
+        let target = {
+            let mut index = self
+                .workspace_index
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            index.refresh(&root);
+            index.unique_export(&root, path, &name, &docs)
+        };
+        Ok(target.and_then(|target| oxc_engine::local_import(path, &target, &name, content)))
+    }
+
     fn code_actions(
         &self,
         path: &Path,
@@ -973,6 +1038,16 @@ impl LspService for LspManager {
 
 impl LspManager {
     fn format_buffer(&self, path: &Path, content: &str, synchronized: bool) -> CoreResult<String> {
+        self.format_styled_buffer(path, content, synchronized, None)
+    }
+
+    fn format_styled_buffer(
+        &self,
+        path: &Path,
+        content: &str,
+        synchronized: bool,
+        style: Option<open_deveco_core::model::LanguageStyle>,
+    ) -> CoreResult<String> {
         let route = self.dispatch(path, content);
         let local = route.local_enabled();
         if local && let Some(tool) = self.toolchains.get(&route.kind) {
@@ -982,7 +1057,11 @@ impl LspManager {
                 .unwrap_or_else(|e| e.into_inner())
                 .settings
                 .clone();
-            match tool.format_file(path, content, &settings) {
+            let result = match style {
+                Some(style) => tool.format_file_with_style(path, content, &settings, style),
+                None => tool.format_file(path, content, &settings),
+            };
+            match result {
                 // Only an unavailable tool may fall through to an LSP provider.
                 Err(CoreError::NotImplemented(_) | CoreError::MissingFormatter(_)) => {}
                 result => return result,
@@ -992,6 +1071,15 @@ impl LspManager {
             && let Some(options) = self.policy_for(path)?.format(route.kind)?
         {
             return oxc_engine::format_with_options(path, route.kind, content, options);
+        }
+        if local
+            && let Some(style) = style
+            && matches!(
+                route.kind,
+                LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Json5
+            )
+        {
+            return oxc_engine::format_styled(path, route.kind, content, style);
         }
         if synchronized
             && let Some(result) = route.first(
@@ -1013,5 +1101,45 @@ impl LspManager {
             LanguageId::Cangjie => Err(CoreError::MissingFormatter("cjfmt")),
             language => oxc_engine::format_source_code(path, language, content),
         }
+    }
+}
+
+#[cfg(test)]
+mod auto_import_tests {
+    use super::*;
+
+    #[test]
+    fn imports_only_a_unique_unresolved_export_and_respects_unsaved_buffers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let lsp = LspManager::new();
+        *lsp.workspace_root.write().unwrap() = Some(root.into());
+        let current = root.join("Index.ets");
+        let library = root.join("foo.ts");
+        std::fs::write(&library, "export const Widget = 3;").unwrap();
+        let request = |text: &str| {
+            lsp.unambiguous_import(&current, text, TextPosition { line: 1, column: 6 })
+                .unwrap()
+        };
+        let sample = "'use strict';\nWidget";
+        let edit = request(sample).unwrap();
+        assert_eq!(edit.new_text, "import { Widget } from './foo';\n");
+        assert_eq!(edit.range.start, TextPosition { line: 1, column: 0 });
+        assert!(request("const Widget=1;\nWidget").is_none());
+        assert!(request("/*\nWidget*/").is_none());
+        assert!(request("\nWidget2").is_none());
+        lsp.open_document(
+            &root.join("other.ts"),
+            LanguageId::TypeScript,
+            "export class Widget {}",
+        )
+        .unwrap();
+        assert!(request(sample).is_none());
+        lsp.open_document(&library, LanguageId::TypeScript, "const Widget=3;")
+            .unwrap();
+        assert_eq!(
+            request(sample).unwrap().new_text,
+            "import { Widget } from './other';\n"
+        );
     }
 }

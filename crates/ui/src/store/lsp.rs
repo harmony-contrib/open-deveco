@@ -7,6 +7,8 @@ use crate::services::app_services;
 use super::*;
 
 use super::requests::{Query, Ticket};
+mod auto_import;
+pub(crate) use auto_import::request_auto_import;
 
 #[derive(Default, Clone)]
 struct Hints([Vec<InlayHint>; 2]);
@@ -307,7 +309,12 @@ fn format_problem(path: &Path, error: &CoreError) -> String {
     message
 }
 
-fn formatting_options(path: &Path) -> EditorConfigOptions {
+pub(crate) fn formatting_style(path: &Path) -> Option<open_deveco_core::model::LanguageStyle> {
+    let language = LanguageId::builtin(path)?;
+    editor_pref(|p| p.editor_options.code_style.get(language))
+}
+
+pub(crate) fn formatting_options(path: &Path) -> EditorConfigOptions {
     let root = current_project_root();
     if root.as_os_str().is_empty() {
         EditorConfigOptions::default()
@@ -328,12 +335,13 @@ pub fn format_active_file() {
         return;
     }
     let ec = formatting_options(&path);
+    let style = formatting_style(&path);
     let source = path.clone();
     query_document(
         Query::Format,
         &path,
         &text,
-        move |lsp, path, content| lsp.format_document_with_options(path, content, &ec),
+        move |lsp, path, content| lsp.format_with_style(path, content, &ec, style, true),
         move |result| {
             // Publish only after the query guard has checked the revision.
             let result = result.map_err(|error| format_problem(&source, &error));

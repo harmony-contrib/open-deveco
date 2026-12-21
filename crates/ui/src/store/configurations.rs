@@ -240,7 +240,23 @@ pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
         sign: c.sign
             || (!matches!(c.target, BuildTarget::ArkUiX(_))
                 && product(s).is_some_and(|p| p.sign_on_build)),
-        extra_args: c.extra_args.clone(),
+        extra_args: {
+            let mut args = c.extra_args.clone();
+            if native && backend == open_deveco_core::BuildBackend::Hvigor {
+                let prefs = &s.preferences.developer_tools.hvigor;
+                if prefs.offline && !args.iter().any(|a| a == "--offline") {
+                    args.push("--offline".into());
+                }
+                if let Some(level) = prefs.log_level
+                    && !args
+                        .iter()
+                        .any(|a| matches!(a.as_str(), "--debug" | "--info" | "--warn" | "--error"))
+                {
+                    args.push(level.flag().into());
+                }
+            }
+            args
+        },
         toolchain: open_deveco_core::ToolchainSettings {
             build_backend: backend,
             ..s.toolchain.clone()

@@ -6,6 +6,7 @@ pub(crate) use coverage::coverage_decorations;
 pub(super) use coverage::invalidate_coverage;
 use open_deveco_core::{
     DebugSessionHandle,
+    model::developer_tools::ToolConsole,
     plugin::{TestRequest, ToolAction, ToolRequest, ToolResult},
 };
 pub(crate) use results::{has_report, report_panel, test_document_saved};
@@ -103,9 +104,19 @@ fn start(action: ToolAction, operation: TestRequest, refresh: bool) {
             let current = owns_slot
                 && workspace == current_project_root()
                 && current_screen() == AppScreen::Workspace;
+            let local = action
+                .id
+                .starts_with(open_deveco_core::model::developer_tools::ExternalTool::PREFIX);
+            let grant = local.then(external_tools).and_then(|tools| {
+                tools.into_iter().find(|t| {
+                    let a = t.action();
+                    a.id == action.id && a.generation == action.generation
+                })
+            });
             if !current
                 || token.load(Ordering::Acquire)
-                || app_services().plugins.catalog().generation != action.generation
+                || (local && grant.is_none())
+                || (!local && app_services().plugins.catalog().generation != action.generation)
                 || (action.debugger
                     && state().with(|s| s.live_session_id().is_some() || s.activity().is_some()))
             {
@@ -151,6 +162,11 @@ fn start(action: ToolAction, operation: TestRequest, refresh: bool) {
                 results::flush_watch();
                 return;
             }
+            let failed = result.is_err()
+                || matches!(&result, Ok(ToolResult::External { success: false, .. }));
+            if !failed && grant.as_ref().is_some_and(|tool| tool.synchronize) {
+                refresh_workspace_tree();
+            }
             if action.debugger && result.is_err() {
                 crate::plugins::debug_event("failed");
             }
@@ -158,7 +174,7 @@ fn start(action: ToolAction, operation: TestRequest, refresh: bool) {
                 results::publish(action.clone(), &operation, report.clone());
             }
             state().update(|s| {
-                let status = if result.is_err() {
+                let status = if failed {
                     "plugin_tools.failed"
                 } else {
                     "plugins.done"
@@ -174,6 +190,22 @@ fn start(action: ToolAction, operation: TestRequest, refresh: bool) {
                         s.record_session(*snap);
                     }
                     Ok(ToolResult::Report(_)) => s.open_tool(BottomTab::Reports),
+                    Ok(ToolResult::External {
+                        stdout,
+                        stderr,
+                        status,
+                        ..
+                    }) => {
+                        if let Some(tool) = grant {
+                            external_output(s, tool.console, &title, &status, &stdout, &stderr);
+                        }
+                    }
+                    Err(error) if grant.is_some() => {
+                        s.status_message = StatusText::Custom(format!("{title} · {error}").into());
+                        if let Some(tool) = grant {
+                            external_output(s, tool.console, &title, &error, "", "");
+                        }
+                    }
                     Ok(ToolResult::Output(text)) | Err(text) => {
                         s.open_tool(BottomTab::BuildOutput);
                         push_log(s, format!("[{}] {title}", action.point));
@@ -186,4 +218,112 @@ fn start(action: ToolAction, operation: TestRequest, refresh: bool) {
             results::flush_watch();
         },
     );
+}
+
+fn external_output(
+    s: &mut IdeState,
+    console: ToolConsole,
+    title: &str,
+    status: &str,
+    stdout: &str,
+    stderr: &str,
+) {
+    if !console.show_output {
+        return;
+    }
+    let activate = (console.activate_stdout && !stdout.is_empty())
+        || (console.activate_stderr && !stderr.is_empty());
+    let lines = std::iter::once(format!("[{title}] {status}")).chain(
+        [("stdout", stdout), ("stderr", stderr)]
+            .into_iter()
+            .flat_map(|(name, stream)| {
+                stream.lines().take(200).map(move |line| {
+                    format!("[{name}] {}", line.chars().take(4096).collect::<String>())
+                })
+            }),
+    );
+    build_output::append_tool(s, lines, activate);
+}
+
+#[cfg(test)]
+mod external_tests {
+    use super::*;
+    use build_output::{Page, Rerun, Status};
+
+    #[component]
+    fn ExternalStreams() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        let mut policy = ToolConsole {
+            show_output: false,
+            activate_stdout: false,
+            activate_stderr: true,
+        };
+        state().update(|s| {
+            build_output::begin(s, Some(Rerun::Sync), true);
+            push_log(s, "before");
+            external_output(s, policy, "Hidden", "failed", "", "private");
+        });
+        assert!(!build_output::opened(Page::Tools));
+        assert_eq!(build_output::selected(), Page::Sync);
+        policy.show_output = true;
+        state().update(|s| external_output(s, policy, "Inspect", "ok", "one", ""));
+        assert!(build_output::opened(Page::Tools));
+        assert_eq!(build_output::selected(), Page::Sync);
+        state().update(|s| {
+            external_output(s, policy, "Inspect", "failed", "two", "three");
+            push_log(s, "after");
+        });
+        assert_eq!(build_output::selected(), Page::Tools);
+        assert_eq!(build_output::summary(Page::Sync).status, Status::Running);
+        let lines = |page| {
+            build_output::lines(page)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(Page::Sync), ["before", "after"]);
+        assert_eq!(
+            lines(Page::Tools),
+            [
+                "[Inspect] ok",
+                "[stdout] one",
+                "[Inspect] failed",
+                "[stdout] two",
+                "[stderr] three"
+            ]
+        );
+        build_output::close(Page::Tools);
+        assert_eq!(build_output::selected(), Page::Sync);
+        policy.activate_stdout = true;
+        policy.activate_stderr = false;
+        state().update(|s| {
+            s.output.finish(true, false, None);
+            build_output::begin(s, None, true);
+            push_log(s, "compiling");
+            external_output(s, policy, "Inspect", "ok", "", "warning");
+        });
+        assert_eq!(build_output::selected(), Page::Build);
+        state().update(|s| external_output(s, policy, "Inspect", "ok", "done", ""));
+        assert_eq!(build_output::selected(), Page::Tools);
+        assert_eq!(build_output::summary(Page::Build).status, Status::Running);
+        assert_eq!(lines(Page::Build), ["compiling"]);
+        crate::panels::logs_panel()
+    }
+
+    #[test]
+    fn external_stream_choices_do_not_overwrite_live_build_or_sync() -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<ExternalStreams>(),
+        ))
+        .unwrap();
+        app.wait_for("id:build-tab-settings_categories.external_tools")?;
+        app.press("id:build-copy")?;
+        assert_eq!(
+            app.screen().clipboard(),
+            Some("[Inspect] ok\n[stderr] warning\n[Inspect] ok\n[stdout] done")
+        );
+        app.press("id:close-settings_categories.external_tools")?;
+        app.wait_for("id:build-tab-toolbar.sync")
+    }
 }

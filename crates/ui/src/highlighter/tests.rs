@@ -116,7 +116,9 @@ fn SyntaxEditor() -> impl IntoElement {
             if syntax_colors(11, language.get(), "hello").as_ref()
                 == [(
                     EditorRange::new(EditorPosition::default(), EditorPosition::new(0, 5)),
-                    Hsla::parse_hex(&format!("#{:06x}", selected.get())).unwrap(),
+                    Hsla::parse_hex(&format!("#{:06x}", selected.get()))
+                        .unwrap()
+                        .into(),
                 )]
             {
                 format!("Parsed {ext}")
@@ -189,7 +191,7 @@ fn ProviderChange() -> impl IntoElement {
             if syntax_colors(gen_id, "arkts", "let").as_ref()
                 == [(
                     EditorRange::new(EditorPosition::default(), EditorPosition::new(0, 3)),
-                    Hsla::parse_hex(&format!("#{gen_id:06x}")).unwrap(),
+                    Hsla::parse_hex(&format!("#{gen_id:06x}")).unwrap().into(),
                 )]
             {
                 format!("Bound {gen_id}")
@@ -261,7 +263,7 @@ fn ThemeSwitch() -> impl IntoElement {
         let generation = catalog.generation;
         let tint = syntax_colors(generation, "arkts", "let")
             .first()
-            .map(|(_, c)| c.to_hex());
+            .map(|(_, c)| c.color.to_hex());
         let old =
             crate::projects::local::<Option<Bindings>>().with(|b| b.as_ref().map(|b| b.generation));
         if old != Some(generation) {
@@ -335,7 +337,7 @@ fn project_editor(
             let spans = syntax_colors(generation, "arkts", &source);
             if spans
                 .first()
-                .is_some_and(|(_, tint)| tint.to_hex() == color)
+                .is_some_and(|(_, tint)| tint.color.to_hex() == color)
             {
                 format!("Project {generation} colored {source}")
             } else {

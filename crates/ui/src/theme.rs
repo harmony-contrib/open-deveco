@@ -4,7 +4,7 @@ pub(crate) mod display;
 pub(crate) mod interface;
 mod palette;
 mod preferences;
-pub(crate) use controls::{combo, preference, selector};
+pub(crate) use controls::{combo, editor_scheme, preference, selector};
 #[cfg(test)]
 use nsh_base::theme_overrides;
 use nsh_core::prelude::*;

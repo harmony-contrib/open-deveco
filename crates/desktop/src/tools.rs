@@ -20,6 +20,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod external;
+
 struct Session {
     profile: String,
     handle: DebugSessionHandle,
@@ -175,6 +177,13 @@ impl ToolService for Tools {
     }
 
     fn run(&self, request: ToolRequest) -> Result<ToolResult, String> {
+        if request
+            .id
+            .starts_with(open_deveco_core::model::developer_tools::ExternalTool::PREFIX)
+        {
+            let saved = self.project.load_preferences().map_err(|e| e.to_string())?;
+            return external::run(request, &saved.developer_tools.external_tools);
+        }
         let catalog = self.host.catalog();
         if let Some(id) = request.id.strip_prefix("wasm:") {
             let action = guest_actions(&catalog)

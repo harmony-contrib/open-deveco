@@ -310,7 +310,7 @@ fn sdk_paths(sdk: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-fn sdk_check(sdk: &Path) -> Check {
+fn sdk_details(sdk: &Path) -> (String, Vec<&'static str>) {
     let mut missing = vec![];
     for (label, path) in [
         ("ets/api", "ets/api"),
@@ -340,6 +340,26 @@ fn sdk_check(sdk: &Path) -> Check {
         })
         .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
         .unwrap_or_default();
+    (api, missing)
+}
+
+pub(crate) fn project_sdk_health(root: &Path) -> Vec<(u32, Status)> {
+    let mut versions = std::collections::BTreeMap::new();
+    for dir in sdk_paths(root) {
+        let (api, missing) = sdk_details(&dir);
+        if let Ok(n) = api.parse::<u32>() {
+            if missing.is_empty() {
+                versions.insert(n, Status::Passed);
+            } else {
+                versions.entry(n).or_insert(Status::Incomplete);
+            }
+        }
+    }
+    versions.into_iter().collect()
+}
+
+fn sdk_check(sdk: &Path) -> Check {
+    let (api, missing) = sdk_details(sdk);
     row(
         Group::Sdk,
         "sdk",
@@ -717,6 +737,18 @@ mod tests {
         let paths = sdk_paths(dir.path());
         assert_eq!(paths.len(), 2);
         assert!(sdk_check(&paths[0]).detail.contains("API 12"));
+        assert_eq!(
+            project_sdk_health(dir.path()),
+            [(12, Status::Incomplete), (14, Status::Incomplete)]
+        );
+        for d in ["native/sysroot", "previewer", "toolchains"] {
+            fs::create_dir_all(paths[0].join(d)).unwrap();
+        }
+        fs::write(named(Some(&paths[0].join("toolchains")), "hdc"), "").unwrap();
+        assert_eq!(
+            project_sdk_health(dir.path()),
+            [(12, Status::Passed), (14, Status::Incomplete)]
+        );
         let check = sdk_check(&paths[1]);
         assert_eq!(check.status, Status::Incomplete);
         assert!(check.detail.contains("API 14") && check.detail.contains("native/sysroot"));

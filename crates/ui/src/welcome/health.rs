@@ -46,6 +46,7 @@ fn scan() {
         cancel();
         return;
     }
+    let _ = store::recent_templates();
     let project = app_services().project;
     let sdk = app_services().sdk;
     let settings = store::current_toolchain();
@@ -164,7 +165,7 @@ fn fix(action: Action, page: store::SettingsPage) {
     match action {
         Action::Toolchains => store::select_settings_page(page),
         Action::Sdk | Action::Proxy => store::open_sdk_settings(),
-        Action::Registry => store::open_ohpm_window(),
+        Action::Registry => store::select_settings_page(store::SettingsPage::Ohpm),
         Action::None => {}
     }
 }
@@ -405,6 +406,63 @@ fn table(report: &Report) -> View {
     list
 }
 
+fn compatibility() -> impl IntoElement {
+    dynamic(|| {
+        let mut section = view()
+            .w_full()
+            .min_w(px(0.))
+            .flex_col()
+            .gap_1()
+            .child(text(tr("developer.compatibility")).font_weight(FontWeight::SEMIBOLD));
+        let mut count = 0;
+        for project in store::recent_for_diagnosis() {
+            let Some(summary) = store::recent_summary(project.path.as_str()) else {
+                continue;
+            };
+            if summary.apis.is_empty() {
+                continue;
+            }
+            let missing = summary.missing();
+            let repairable = missing || summary.apis.iter().any(|(_, ok)| ok.is_none());
+            let mut row = view()
+                .w_full()
+                .min_w(px(0.))
+                .items_center()
+                .flex_row()
+                .gap_2()
+                .child(
+                    text(project.name)
+                        .min_w(px(60.))
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(12.)),
+                )
+                .child(
+                    text(super::api_status(&summary))
+                        .min_w(px(0.))
+                        .text_size(px(12.))
+                        .text_color(move || {
+                            if missing {
+                                theme().destructive
+                            } else {
+                                theme().muted_foreground
+                            }
+                        }),
+                );
+            if repairable {
+                row = row.child(repair(
+                    &format!("health.repair-project.{count}"),
+                    "health.sdk_manager",
+                    store::open_sdk_settings,
+                ));
+            }
+            section = section.child(row);
+            count += 1;
+        }
+        (count > 0).then_some(section)
+    })
+}
+
 pub(super) fn panel() -> impl IntoElement {
     if state().with_untracked(|s| s.report.is_none() && s.running.is_none()) {
         scan()
@@ -492,6 +550,7 @@ pub(super) fn panel() -> impl IntoElement {
         .child(dynamic(move || {
             report.get().map(|r| table(&r)).unwrap_or_else(view)
         }))
+        .child(compatibility())
 }
 
 #[cfg(test)]

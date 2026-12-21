@@ -45,28 +45,11 @@ pub(crate) fn with_entry(
 }
 
 fn version(text: &str) -> bool {
-    text.len() <= 32
-        && text
-            .split('.')
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    open_deveco_core::ProjectSdkVersion::valid_version(text)
 }
 
 pub(crate) fn api(text: &str) -> Option<u32> {
-    let n = if let Some((release, suffix)) = text.split_once('(') {
-        if !version(release) {
-            return None;
-        }
-        suffix.strip_suffix(')')?
-    } else if text.contains('.') && version(text) {
-        let major = text.split('.').next()?.parse::<u32>().ok()?;
-        return (26..1000).contains(&major).then_some(major);
-    } else {
-        text
-    };
-    if n.len() > 3 || !n.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    n.parse().ok()
+    open_deveco_core::ProjectSdkVersion::parse_api(text)
 }
 
 fn valid_identifier(name: &str) -> bool {

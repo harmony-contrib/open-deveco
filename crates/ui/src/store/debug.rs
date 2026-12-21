@@ -31,14 +31,22 @@ fn debug_config(
         bundle_name,
         enable_native_lldb: mode == DebuggerType::Native,
         dual_mode: mode == DebuggerType::Dual,
-        lldb_remote_port: Some(profile.lldb_port),
+        lldb_remote_port: Some(
+            s.preferences
+                .developer_tools
+                .debugger
+                .lldb_port
+                .unwrap_or(profile.lldb_port),
+        ),
+        skip_sdk_scripts: s.preferences.developer_tools.debugger.skip_sdk,
         native_symbol_dirs: profile
             .symbol_directories
             .iter()
             .map(PathBuf::from)
             .collect(),
         show_globals: profile.show_globals,
-        lldb_log_packets: profile.lldb_log_packets,
+        lldb_log_packets: profile.lldb_log_packets
+            || s.preferences.developer_tools.debugger.log_packets,
         workspace_root: Some(s.project.root.clone()),
         product: Some(profile.product_name.clone()),
         toolchain: Some(s.toolchain.clone()),
@@ -325,6 +333,7 @@ pub(super) fn deploy(debug: bool) {
     let no_process = nsh_core::t!("failures.no_process");
     let installed = nsh_core::t!("run_config.installed");
     let launched = nsh_core::t!("run_config.launched");
+    let auto_apply = state().with_untracked(super::build::automatic_updates);
     crate::plugins::build_started(operation);
     std::thread::spawn(move || {
         services.device.configure_toolchain(&req.toolchain);
@@ -507,7 +516,7 @@ pub(super) fn deploy(debug: bool) {
                         return Ok(note);
                     }
                     {
-                        let wait = debug || (reloadable && config.auto_apply);
+                        let wait = debug || (reloadable && auto_apply);
                         let deadline =
                             std::time::Instant::now() + std::time::Duration::from_secs(5);
                         let pid = loop {
@@ -873,6 +882,10 @@ pub fn debug_step_over() {
     dispatch(|d, id| d.step_over(id))
 }
 pub fn debug_step_into() {
+    if editor_pref(|p| p.developer_tools.debugger.smart_step) && can_smart_step() {
+        smart_step();
+        return;
+    }
     dispatch(|d, id| d.step_into(id))
 }
 pub fn debug_step_out() {
