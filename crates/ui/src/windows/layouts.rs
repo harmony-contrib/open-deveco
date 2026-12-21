@@ -81,6 +81,9 @@ fn content() -> impl IntoElement {
     let name = signal(String::new());
     let error = signal(String::new());
     let (field, input) = selected_input(String::new(), 0);
+    // A native menu can leave the editor's text input active until the
+    // dialog mounts. Route the first keystroke to the layout name.
+    nsh_core::element::after_render(move || field.focus());
     let empty = move || name.with(|name| name.trim().is_empty());
     let save = move || {
         if empty() {
@@ -209,6 +212,9 @@ mod tests {
                     .flex_col()
                     .child(app_menu::expanded_menu())
                     .child(secondary_button("Toggle tools", store::toggle_left_sidebar))
+                    .child(secondary_button("Source", || {
+                        crate::plugins::EditorTarget::Primary.focus_source()
+                    }))
                     .child(text(|| {
                         format!("Tool visible {}", store::show_left_sidebar())
                     }))
@@ -285,16 +291,20 @@ mod tests {
         let mut app = start();
         app.wait_for("Active Some(1) of 1")?;
         app.press("Toggle tools")?;
+        app.press("Source")?;
+        app.press_key("a")?;
+        app.wait_for(r#"Buffer "aalpha""#)?;
         choose(&mut app, &[SAVE_AS])?;
         app.wait_for("id:layouts.name")?;
         app.press_key("x")?;
         assert_eq!(app.screen().input_text("id:layouts.name")?, Some("x"));
+        app.wait_for(r#"Buffer "aalpha""#)?;
         app.press_key("shift+f12")?;
         app.press_key("escape")?;
         app.wait_for_gone("id:layouts.name", Duration::from_secs(1))?;
         app.wait_for("Active Some(1) of 1")?;
         app.wait_for("Tool visible false")?;
         app.press_key("z")?;
-        app.wait_for(r#"Buffer "zalpha""#)
+        app.wait_for(r#"Buffer "azalpha""#)
     }
 }
