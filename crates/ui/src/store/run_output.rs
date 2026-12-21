@@ -10,6 +10,7 @@ use std::{
 };
 
 const MAX_LINES: usize = 10_000;
+const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub(super) enum Event {
     Message(String, String),
@@ -26,6 +27,7 @@ struct Run {
     activate: bool,
     launch_only: bool,
     stopping: bool,
+    stop_serial: u64,
     stop_requested: bool,
     generation: u64,
 }
@@ -219,6 +221,10 @@ pub(crate) fn stopping() -> bool {
     observe(|run| run.stopping)
 }
 
+pub(crate) fn conflicting_busy() -> bool {
+    build_busy() || stopping()
+}
+
 pub(crate) fn can_stop() -> bool {
     if super::arkui_x::running() {
         return true;
@@ -279,6 +285,10 @@ fn stop_one(
 }
 
 pub(crate) fn stop() {
+    stop_with_timeout(STOP_TIMEOUT);
+}
+
+fn stop_with_timeout(timeout: std::time::Duration) {
     if super::arkui_x::running() {
         super::arkui_x::stop();
         return;
@@ -291,12 +301,37 @@ pub(crate) fn stop() {
         cancel_active_build();
         return;
     }
-    let (generation, bundle, launched) = change(|r| {
+    let (generation, stop_serial, bundle, launched) = change(|r| {
         r.stopping = true;
-        (r.generation, r.bundle.clone(), r.launched.clone())
+        r.stop_serial += 1;
+        (
+            r.generation,
+            r.stop_serial,
+            r.bundle.clone(),
+            r.launched.clone(),
+        )
     });
     let service = app_services().device;
     let target = bundle.clone();
+    let timeout_target = target.clone();
+    crate::plugins::app_owner().run(|| {
+        nsh_core::prelude::set_timeout(timeout, move || {
+            let timed_out =
+                peek(|r| r.stopping && r.generation == generation && r.stop_serial == stop_serial);
+            if !timed_out {
+                return;
+            }
+            let notice = nsh_core::t!("run_output.stop_timeout");
+            change(|run| {
+                run.stopping = false;
+                run.stop_serial += 1;
+                run.append(&format!("{timeout_target} · {notice}"));
+            });
+            if !build_busy() {
+                set_status_custom(format!("{timeout_target} · {notice}"));
+            }
+        });
+    });
     crate::plugins::background_task(
         move |_| {
             Ok(launched
@@ -308,7 +343,7 @@ pub(crate) fn stop() {
                 .collect::<Vec<_>>())
         },
         move |answer| {
-            if peek(|r| r.generation != generation) {
+            if peek(|r| !r.stopping || r.generation != generation || r.stop_serial != stop_serial) {
                 return;
             }
             if let Ok(results) = &answer {
@@ -320,6 +355,7 @@ pub(crate) fn stop() {
             }
             let stopped = change(|run| {
                 run.stopping = false;
+                run.stop_serial += 1;
                 match answer {
                     Err(error) => run.append(&error),
                     Ok(results) => {

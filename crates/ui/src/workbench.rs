@@ -234,8 +234,8 @@ actions! {
         "panels.build_cancel", "", "", store::can_cancel, store::cancel_active_build;
     }
     "menu.run" {
-        "toolbar.run", "shift+f10", "ctrl+f5", || idle() && store::arkui_x::allows_run(), store::trigger_run;
-        "toolbar.debug", "shift+f9", "f5", || idle() && !store::debug_active() && store::arkui_x::allows_debug(), store::trigger_debug;
+        "toolbar.run", "shift+f10", "ctrl+f5", || idle() && !store::run_output::stopping() && store::arkui_x::allows_run(), store::trigger_run;
+        "toolbar.debug", "shift+f9", "f5", || idle() && !store::run_output::stopping() && !store::debug_active() && store::arkui_x::allows_debug(), store::trigger_debug;
         "run_config.edit", "", "", always, store::configurations::open;
         "panels.debug_stop", "ctrl+f2", "shift+f5", store::can_stop_debugging, store::stop_debugging;
         "panels.debug_step_over", "f8", "f10", store::can_resume, store::debug_step_over;
@@ -244,7 +244,7 @@ actions! {
         "debugger.smart", "shift+f7", "shift+f7", store::can_smart_step, store::smart_step;
         "debugger.dump", "", "", || idle() && !store::debug_active(), crate::windows::debug_targets::core;
         "debugger.multiple", "", "", always, crate::windows::debug_targets::devices;
-        "debugger.launch", "", "", || idle() && !store::debug_active(), crate::windows::launch::open;
+        "debugger.launch", "", "", || idle() && !store::run_output::stopping() && !store::debug_active(), crate::windows::launch::open;
         "debugger.cursor", "alt+f9", "ctrl+f10", store::can_resume, store::run_to_cursor;
         "debugger.force_cursor", "mod+alt+f9", "", store::can_resume, store::force_to_cursor;
         "debugger.restart", "", "", store::can_restart, store::restart_current;

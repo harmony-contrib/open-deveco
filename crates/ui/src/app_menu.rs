@@ -539,7 +539,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
         with_shortcut(
             command(
                 store::run_action_label(key).to_string(),
-                !busy && store::arkui_x::allows_run(),
+                !busy && !store::run_output::stopping() && store::arkui_x::allows_run(),
                 run,
             ),
             key,
@@ -700,14 +700,17 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
             [
                 run_item("toolbar.run", store::trigger_run),
                 action_if(
-                    !busy && !store::debug_active(),
+                    !busy && !store::run_output::stopping() && !store::debug_active(),
                     "debugger.launch",
                     crate::windows::launch::open,
                 ),
                 with_shortcut(
                     command(
                         store::run_action_label("toolbar.debug").to_string(),
-                        !busy && !store::debug_active() && store::arkui_x::allows_debug(),
+                        !busy
+                            && !store::run_output::stopping()
+                            && !store::debug_active()
+                            && store::arkui_x::allows_debug(),
                         store::trigger_debug,
                     ),
                     "toolbar.debug",

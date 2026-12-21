@@ -3318,6 +3318,8 @@ run_output:
   launch: "啟動執行組態"
   context: "在編輯器快顯選單中選取「執行」"
   stop: "停止應用程式"
+  stopping: "正在停止應用程式…"
+  stop_timeout: "停止逾時，已恢復操作"
   clear: "清除主控台"
 
 learn:
