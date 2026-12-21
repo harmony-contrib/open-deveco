@@ -273,10 +273,7 @@ pub(crate) fn hover_reference() {
     let Some(symbol) = tip.symbol else { return };
     clear_hover_tooltip();
     focus_group(tip.split);
-    if !show_right_panel() || active_right_tab() != RightPanelTab::ApiReference {
-        select_right_stripe_tab(RightPanelTab::ApiReference);
-    }
-    crate::store::source::reference::search(symbol.to_string());
+    crate::store::source::reference::open_query(symbol.to_string());
 }
 
 #[cfg(test)]

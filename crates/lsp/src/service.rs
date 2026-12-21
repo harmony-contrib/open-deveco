@@ -100,6 +100,14 @@ impl LspService for LspManager {
     fn api_reference(&self, query: &str) -> CoreResult<Vec<ApiEntry>> {
         self.sdk_reference(query)
     }
+    fn api_reference_for(
+        &self,
+        query: &str,
+        sdk: Option<&Path>,
+        api: Option<u32>,
+    ) -> CoreResult<Option<Vec<ApiEntry>>> {
+        self.sdk_reference_for(query, sdk, api)
+    }
     fn export_docs(
         &self,
         req: &DocExport,
@@ -120,6 +128,10 @@ impl LspService for LspManager {
     }
 
     fn configure_workspace(&self, workspace_root: &Path, toolchain: &ToolchainSettings) {
+        // The SDK manager may replace components at the same location. Do
+        // not wait for an in-flight index build on the UI thread.
+        self.api_index_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
         self.configure_backends(Some(workspace_root), toolchain);
     }
 

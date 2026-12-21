@@ -5,15 +5,20 @@ use std::ops::Bound::{Excluded, Unbounded};
 use nsh_base::{ButtonElement, button, theme};
 use nsh_core::element::{KeyOptions, after_render, on_key_with};
 use nsh_core::prelude::*;
+use nsh_core::{RevealOptions, ScrollAlignment};
 
 type Entries = BTreeMap<usize, (usize, ElementRef)>;
 
 #[derive(Clone, Copy)]
-pub(crate) struct Rows(Stored<Entries>);
+pub(crate) struct Rows(Stored<Entries>, ScrollAlignment);
 
 impl Rows {
     pub fn new() -> Self {
-        Self(stored(BTreeMap::new()))
+        Self::with_alignment(ScrollAlignment::Start)
+    }
+
+    pub(crate) fn with_alignment(alignment: ScrollAlignment) -> Self {
+        Self(stored(BTreeMap::new()), alignment)
     }
 
     fn go(self, index: usize, depth: usize, key: &str) {
@@ -85,7 +90,7 @@ impl Rows {
         let focused = signal(false);
         anchor.on_focus_in(move || {
             focused.set(true);
-            anchor.reveal(Default::default());
+            anchor.reveal(RevealOptions::default().vertical(self.1));
         });
         anchor.on_focus_out(move || focused.set(false));
         effect(move || {

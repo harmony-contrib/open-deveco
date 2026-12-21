@@ -9,11 +9,13 @@ use std::{
     io::Write,
     process::Command,
     sync::{LazyLock, atomic::Ordering},
+    time::SystemTime,
 };
 
 #[derive(Default)]
 pub(crate) struct ApiIndex {
     roots: Vec<PathBuf>,
+    revisions: Vec<Option<(SystemTime, u64)>>,
     modules: Vec<Module>,
 }
 struct Module {
@@ -70,6 +72,11 @@ fn declarations(text: &str, sdk: bool) -> Vec<Declaration> {
             continue;
         };
         let id = caps.get(1).unwrap();
+        // A kit's module documentation can precede an import or re-export.
+        // The declarations themselves are indexed under the source modules.
+        if sdk && matches!(id.as_str(), "import" | "export") {
+            continue;
+        }
         let mut end = at;
         let mut balance = 0_i32;
         for part in text[at..].split_inclusive('\n').take(32) {
@@ -199,7 +206,22 @@ fn module_id(path: &Path) -> String {
         .to_owned()
 }
 impl ApiIndex {
+    // Probe the declaration directories and package revision, not the
+    // potentially thousands of declarations, on each keystroke.
+    fn revisions(roots: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
+        roots
+            .iter()
+            .flat_map(|root| {
+                ["api", "kits", "oh-uni-package.json"].map(|name| {
+                    let meta = root.join(name).metadata().ok()?;
+                    Some((meta.modified().ok()?, meta.len()))
+                })
+            })
+            .collect()
+    }
+
     fn build(roots: Vec<PathBuf>) -> CoreResult<Self> {
+        let revisions = Self::revisions(&roots);
         let mut kits = BTreeMap::new();
         let mut modules = vec![];
         let is_api = |s: &str| s.ends_with(".d.ets") || s.ends_with(".d.ts");
@@ -218,6 +240,10 @@ impl ApiIndex {
             for dir in ["kits", "api"] {
                 for path in discover(&root.join(dir), false, is_api) {
                     let text = fs::read_to_string(&path).map_err(invalid)?;
+                    let declarations = declarations(&text, true);
+                    if declarations.is_empty() {
+                        continue;
+                    }
                     let id = module_id(&path);
                     let name = kits
                         .get(&id)
@@ -226,12 +252,16 @@ impl ApiIndex {
                         path,
                         search: name.to_lowercase(),
                         name,
-                        declarations: declarations(&text, true),
+                        declarations,
                     });
                 }
             }
         }
-        Ok(Self { roots, modules })
+        Ok(Self {
+            roots,
+            revisions,
+            modules,
+        })
     }
     fn query(&self, term: &str) -> CoreResult<Vec<ApiEntry>> {
         let term = term.trim().to_lowercase();
@@ -274,11 +304,43 @@ impl LspManager {
                 "Configure the HarmonyOS SDK to browse API Reference",
             ));
         }
+        self.query_reference(query, roots)
+            .map(Option::unwrap_or_default)
+    }
+
+    pub(crate) fn sdk_reference_for(
+        &self,
+        query: &str,
+        sdk: Option<&Path>,
+        api: Option<u32>,
+    ) -> CoreResult<Option<Vec<ApiEntry>>> {
+        let roots = sdk
+            .filter(|p| p.is_absolute() && p.is_dir())
+            .map(|root| crate::migration::reference_dirs(root, api))
+            .unwrap_or_default();
+        self.query_reference(query, roots)
+    }
+
+    fn query_reference(
+        &self,
+        query: &str,
+        roots: Vec<PathBuf>,
+    ) -> CoreResult<Option<Vec<ApiEntry>>> {
         let mut index = self.api_index.lock().unwrap_or_else(|e| e.into_inner());
-        if index.roots != roots {
+        if self.api_index_dirty.swap(false, Ordering::AcqRel)
+            || index.roots != roots
+            || index.revisions != ApiIndex::revisions(&roots)
+        {
+            // A failed reload must not leave the previous revision reusable.
+            *index = ApiIndex::default();
             *index = ApiIndex::build(roots)?;
         }
-        index.query(query)
+        if index.modules.is_empty() {
+            // The SDK manager can finish installing declarations at the same path.
+            *index = ApiIndex::default();
+            return Ok(None);
+        }
+        index.query(query).map(Some)
     }
 }
 fn render(entry: &ApiEntry, html: bool) -> String {
@@ -447,6 +509,123 @@ pub(crate) fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use open_deveco_core::{LspService, ToolchainSettings};
+
+    fn install_declaration(root: &Path, name: &str) {
+        let api = root.join("ets/api");
+        fs::create_dir_all(&api).unwrap();
+        fs::write(
+            api.join(format!("{name}.d.ets")),
+            format!("export function {name}(): void;"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn reference_follows_the_selected_sdk_and_product_without_reconfiguring_the_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let sdk = dir.path().join("sdk");
+        install_declaration(&sdk.join("API12"), "twelve");
+        install_declaration(&sdk.join("API13/openharmony"), "thirteen");
+        install_declaration(&sdk.join("API13/hms"), "extension");
+        let bundled = dir.path().join("bundled");
+        install_declaration(&bundled.join("default/openharmony"), "bundled");
+        let lsp = LspManager::in_process();
+        lsp.configure_workspace(
+            dir.path(),
+            &ToolchainSettings {
+                sdk_path: Some(bundled.display().to_string()),
+                ..Default::default()
+            },
+        );
+        let names = |api| {
+            lsp.api_reference_for("", Some(&sdk), Some(api))
+                .unwrap()
+                .unwrap()
+                .into_iter()
+                .map(|item| item.site.label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(12), ["twelve"]);
+        assert_eq!(names(13), ["thirteen", "extension"]);
+        assert_eq!(names(12), ["twelve"]);
+        assert_eq!(
+            lsp.api_reference_for("", Some(&sdk), Some(14)).unwrap(),
+            None
+        );
+        assert_eq!(lsp.api_reference("").unwrap()[0].site.label, "bundled");
+    }
+
+    #[test]
+    fn reference_distinguishes_missing_declarations_from_no_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let lsp = LspManager::in_process();
+        assert!(lsp.api_reference("").is_err());
+        assert_eq!(lsp.api_reference_for("", None, None).unwrap(), None);
+        fs::create_dir_all(root.join("ets/api")).unwrap();
+        fs::write(root.join("ets/api/empty.d.ts"), "// no declarations").unwrap();
+        let lookup = |term| lsp.api_reference_for(term, Some(root), None).unwrap();
+        assert_eq!(lookup("ring"), None);
+        fs::write(root.join("ets/api/ring.d.ets"), [0xff]).unwrap();
+        assert!(lsp.api_reference_for("ring", Some(root), None).is_err());
+        install_declaration(root, "ring");
+        assert_eq!(lookup("unknown"), Some(vec![]));
+        assert_eq!(lookup("ring").unwrap()[0].site.label, "ring");
+        let direct = root.join("ets");
+        assert_eq!(
+            lsp.api_reference_for("ring", Some(&direct), None).unwrap(),
+            lookup("ring")
+        );
+    }
+
+    #[test]
+    fn reference_checks_bundled_and_direct_ets_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundled = dir.path().join("default/openharmony");
+        let ets = bundled.join("ets");
+        install_declaration(&bundled, "ring");
+        let lsp = LspManager::in_process();
+        let search = |sdk: &Path, api| lsp.api_reference_for("ring", Some(sdk), Some(api)).unwrap();
+        assert_eq!(search(dir.path(), 12).unwrap().len(), 1);
+        fs::write(ets.join("oh-uni-package.json"), r#"{"apiVersion":20}"#).unwrap();
+        for root in [dir.path(), &bundled, &ets] {
+            assert_eq!(search(root, 12), None);
+            assert_eq!(search(root, 20).unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn reference_refreshes_when_components_change_at_the_same_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let lsp = LspManager::in_process();
+        let tools = ToolchainSettings {
+            sdk_path: Some(root.display().to_string()),
+            ..Default::default()
+        };
+        lsp.configure_workspace(root, &tools);
+        let search = |term| lsp.api_reference_for(term, Some(root), None).unwrap();
+        install_declaration(root, "first");
+        assert_eq!(search("").unwrap().len(), 1);
+        let kits = root.join("ets/kits");
+        fs::create_dir(&kits).unwrap();
+        let kit = kits.join("@kit.Bell.d.ts");
+        fs::write(&kit, "export function ring(): void;").unwrap();
+        assert_eq!(search("").unwrap().len(), 2);
+        fs::remove_dir_all(root.join("ets/api")).unwrap();
+        assert_eq!(search("first"), Some(vec![]));
+        // SDK Manager notifies the service even when an upgrade rewrites
+        // the same declaration files without changing their parent directory.
+        fs::write(&kit, "export function chime(): void;").unwrap();
+        lsp.configure_workspace(root, &tools);
+        assert_eq!(search("chime").unwrap().len(), 1);
+        assert_eq!(search("ring"), Some(vec![]));
+        fs::remove_file(&kit).unwrap();
+        lsp.configure_workspace(root, &tools);
+        assert_eq!(search("chime"), None);
+    }
+
     #[test]
     fn module_export_respects_exclusions_and_existing_outputs() {
         use std::sync::atomic::AtomicBool;
@@ -487,11 +666,14 @@ mod tests {
         fs::create_dir(root.join("api")).unwrap();
         fs::write(
             root.join("kits/@kit.Bell.d.ts"),
-            "import {ring} from '@ohos.ring';",
+            "/** Bell Kit */\nimport {ring} from '@ohos.ring';\nexport { ring };",
         )
         .unwrap();
         fs::write(root.join("api/@ohos.ring.d.ets"),"/** Ring <bell>\n * @since 11\n * @syscap SystemCapability.Test\n * @permission ohos.TEST\n * @param {string} name - Label\n * @example ring('Hi')\n */\nexport function ring(name: string): void;").unwrap();
         let index = ApiIndex::build(vec![root.into()]).unwrap();
+        let entries = index.query("").unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].site.label, "ring");
         let item = index.query("@KIT.bell").unwrap().remove(0);
         assert_eq!(item.site.label, "ring");
         assert_eq!(item.since, "11");

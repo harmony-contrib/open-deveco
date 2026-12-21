@@ -96,6 +96,16 @@ pub trait LspService: Send + Sync {
     fn api_reference(&self, _query: &str) -> CoreResult<Vec<crate::source::ApiEntry>> {
         Ok(vec![])
     }
+    /// Search the saved SDK for the selected product's API level. No usable
+    /// declarations yield `None`; a valid index can have zero matches.
+    fn api_reference_for(
+        &self,
+        query: &str,
+        sdk: Option<&Path>,
+        _api: Option<u32>,
+    ) -> CoreResult<Option<Vec<crate::source::ApiEntry>>> {
+        sdk.map(|_| self.api_reference(query)).transpose()
+    }
     fn export_docs(
         &self,
         _req: &crate::source::DocExport,

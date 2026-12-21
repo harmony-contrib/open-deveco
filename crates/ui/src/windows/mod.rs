@@ -51,7 +51,8 @@ pub(crate) fn inline_tool_open() -> bool {
     inline_host()
         && (crate::store::show_device_window()
             || crate::store::show_ohpm_window()
-            || crate::welcome::help_open())
+            || crate::welcome::help_open()
+            || crate::store::source::reference::window_open())
 }
 
 pub(crate) fn dismiss_inline_on_escape(close: impl Fn() + 'static) {
@@ -107,7 +108,9 @@ pub(crate) fn tool_focused(key: &'static str) -> bool {
 pub(crate) fn track_tool_focus(key: &'static str) {
     let active = crate::projects::local::<FocusedTool>();
     let clear = move || {
-        if active.with_untracked(|current| current.0 == Some(key)) {
+        // Closing the whole project can dispose its focus signal before
+        // NSH unmounts the last separate tool window.
+        if untracked(|| active.try_get()).is_some_and(|current| current.0 == Some(key)) {
             active.set(FocusedTool(None));
         }
     };

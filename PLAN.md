@@ -187,7 +187,8 @@
 - [x] 测试用例发现、保存后自动刷新、单项运行、用户配置的单项调试绑定。
 - [x] [API 1.6](docs/phase-7-platform.md) 支持基于 Tree-sitter 节点的可写 PSI、跨文档重构预览、冲突检查和多级撤销重做。Demo Tools 提供五种有明确适用范围的变换。
 - [x] Wasm 和原生测试覆盖率、LCOV 合并与编辑器标注。扩展 Git 提供方、差异、逐行追溯、暂存、提交、分支、快进合并、需确认的非快进合并和冲突审阅。
-- [x] [ArkTS 结构化重构和层级导航](docs/module-ui.md#arkts-重构与导航) 支持组件提取、资源写入、工程内文件移动、API Reference 和 ArkTSDoc 导出。
+- [x] [ArkTS 结构化重构和层级导航](docs/module-ui.md#arkts-重构与导航) 支持组件提取、资源写入、工程内文件移动和 ArkTSDoc 导出。
+- [x] [API 参考窗口](docs/module-ui.md#arkts-重构与导航)支持按当前产品与 SDK 查询声明、浏览详情和打开 SDK 管理器。
 - [ ] 完整语义解析、跨语言类型与引用推导、通用文件移动重构、[插件接口](docs/module-plugin.md)的第三方仓库写入。
 - [x] [#84](https://github.com/harmony-contrib/open-deveco/issues/84) [MCP 服务端](docs/module-mcp.md)支持 stdio、回环 HTTP、工程工具、调用审计和执行授权。
 - [x] [#23](https://github.com/harmony-contrib/open-deveco/issues/23) [AI 助手](docs/module-ai.md)提供可选模型服务、代码上下文、行内补全与手动调用 MCP 工具。[声明式插件](docs/module-plugin.md)可扩展工程首页和 JSON5 校验。

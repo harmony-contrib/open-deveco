@@ -10,14 +10,43 @@ pub(crate) struct Reference {
     pub query: String,
     pub items: Arc<Vec<ApiEntry>>,
     pub selection: usize,
+    pub focus: u64,
+    pub back: Vec<usize>,
+    pub forward: Vec<usize>,
+    pub api: Option<u32>,
+    pub unavailable: bool,
     pub error: Option<String>,
     pub busy: bool,
 }
 pub(crate) fn browser() -> Signal<Reference> {
     crate::projects::local::<Reference>()
 }
+const TAB: RightPanelTab = RightPanelTab::ApiReference;
+
+pub(crate) fn window_open() -> bool {
+    TAB.visible() && dock::Tool::Right(TAB).mode() == dock::Mode::Window
+}
+
+pub(crate) fn dismiss_window() {
+    if window_open() {
+        select_right_stripe_tab(TAB);
+        crate::projects::after_render(|| {
+            if let Some((_, editor)) = crate::editor::editing::target().api() {
+                editor.focus();
+            }
+        });
+    }
+}
+
 pub(crate) fn open() {
-    navigation::show(RightPanelTab::ApiReference);
+    if window_open() {
+        browser().update(|s| s.focus = s.focus.wrapping_add(1));
+    } else {
+        open_selection();
+    }
+}
+
+pub(crate) fn open_selection() {
     let query = active_file_snapshot()
         .and_then(|(_, text)| {
             let range = selection();
@@ -36,32 +65,86 @@ pub(crate) fn open() {
             }
         })
         .unwrap_or_default();
-    search(query);
+    open_query(query);
 }
-pub(crate) fn search(query: String) {
+
+pub(crate) fn open_query(query: String) {
+    if !window_open() {
+        dock::Tool::Right(TAB).set_mode(dock::Mode::Window);
+    }
     browser().update(|s| {
-        s.query = query.clone();
+        s.focus = s.focus.wrapping_add(1);
+        s.query = query;
+    });
+}
+
+/// Requery a mounted browser when a different product or SDK is selected,
+/// including after installing declarations into the same SDK location.
+pub(crate) fn watch() {
+    sdk::load_sdk_config(false);
+    let target = computed(|| (sdk::reference_sdk(), show_settings_modal()));
+    let query = computed(|| browser().with(|s| s.query.clone()));
+    effect(move || {
+        let ((root, api), settings) = target.get();
+        let text = query.get();
+        if !settings {
+            untracked(|| search(text, root, api));
+        }
+    });
+}
+
+fn search(query: String, root: Option<PathBuf>, api: Option<u32>) {
+    browser().update(|s| {
         s.busy = true;
         s.error = None;
+        s.unavailable = false;
+        s.api = api;
     });
     let lsp = app_services().lsp;
     Query::Api.schedule(
-        move |_, _| lsp.api_reference(&query).map_err(|e| e.to_string()),
+        move |_, _| {
+            lsp.api_reference_for(&query, root.as_deref(), api)
+                .map_err(|e| e.to_string())
+        },
         |result| {
             browser().update(|s| {
                 s.busy = false;
                 s.selection = 0;
+                s.back.clear();
+                s.forward.clear();
+                s.items = Arc::default();
                 match result {
-                    Ok(items) => s.items = Arc::new(items),
-                    Err(err) => {
-                        s.items = Arc::default();
-                        s.error = Some(err);
-                    }
+                    Ok(Some(items)) => s.items = Arc::new(items),
+                    Ok(None) => s.unavailable = true,
+                    Err(err) => s.error = Some(err),
                 }
             })
         },
     );
 }
+
+impl Reference {
+    pub(crate) fn select(&mut self, i: usize) {
+        if i != self.selection && i < self.items.len() {
+            self.back.push(self.selection);
+            self.selection = i;
+            self.forward.clear();
+        }
+    }
+
+    pub(crate) fn navigate(&mut self, back: bool) {
+        let (from, to) = if back {
+            (&mut self.back, &mut self.forward)
+        } else {
+            (&mut self.forward, &mut self.back)
+        };
+        if let Some(i) = from.pop() {
+            to.push(self.selection);
+            self.selection = i;
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct ExportForm {
     pub visible: bool,

@@ -282,6 +282,43 @@ pub fn sdk_active_version() -> Option<String> {
     state().with(|s| s.sdk_active_version.clone())
 }
 
+/// The search index follows saved SDK settings. A draft location may refer
+/// to a different installation with its own active version.
+pub(super) fn reference_sdk() -> (Option<PathBuf>, Option<u32>) {
+    let saved = manager().with(|m| m.install_dir.as_deref().map(PathBuf::from));
+    state().with(|s| {
+        let root = s
+            .toolchain
+            .sdk_path
+            .as_deref()
+            .filter(|path| !path.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| saved.clone());
+        let product = &configurations::active(s).product_name;
+        let parse = |value: &str| {
+            let value = value.trim();
+            let value = value.strip_prefix("API").unwrap_or(value).trim();
+            ProjectSdkVersion::parse_api(value).filter(|api| *api > 0)
+        };
+        let api = s
+            .project
+            .products
+            .iter()
+            .find(|p| &p.name == product)
+            .or_else(|| s.project.products.first())
+            .and_then(|p| p.compile_sdk_version.as_deref())
+            .and_then(parse)
+            .or_else(|| {
+                if root.is_some() && root == saved {
+                    s.sdk_active_version.as_deref().and_then(parse)
+                } else {
+                    None
+                }
+            });
+        (root, api)
+    })
+}
+
 fn install_dir() -> Option<String> {
     if manager().with(|m| m.cleared) {
         return None;
@@ -1021,6 +1058,45 @@ fn finish_sdk_job(result: Result<SdkJobDone, String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[component]
+    fn ReferenceSdkHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        manager().update(|m| m.install_dir = Some("saved".into()));
+        state().update(|s| {
+            s.toolchain.sdk_path = Some("saved".into());
+            s.toolchain_draft.sdk_path = Some("not-applied".into());
+            s.sdk_active_version = Some("API18".into());
+            s.project.products = vec![
+                ProductInfo {
+                    name: "default".into(),
+                    compile_sdk_version: Some("API 12".into()),
+                    ..Default::default()
+                },
+                ProductInfo {
+                    name: "release".into(),
+                    compile_sdk_version: Some("6.0.0(20)".into()),
+                    ..Default::default()
+                },
+            ];
+            s.profiles.items[s.profiles.active].product_name = "release".into();
+        });
+        assert_eq!(reference_sdk(), (Some("saved".into()), Some(20)));
+        state().update(|s| s.project.products[1].compile_sdk_version = Some("7.0.0".into()));
+        assert_eq!(reference_sdk(), (Some("saved".into()), Some(18)));
+        state().update(|s| s.toolchain.sdk_path = Some("other".into()));
+        assert_eq!(reference_sdk(), (Some("other".into()), None));
+        text("SDK selection")
+    }
+
+    #[test]
+    fn reference_uses_the_selected_product_and_saved_sdk_only() -> Result<(), String> {
+        let cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ReferenceSdkHarness>());
+        nsh_testing::Headless::start(cfg)
+            .unwrap()
+            .wait_for("SDK selection")
+    }
 
     #[test]
     fn only_direct_managed_api_directories_offer_removal() {
