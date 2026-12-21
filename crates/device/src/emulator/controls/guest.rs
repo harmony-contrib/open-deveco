@@ -83,7 +83,39 @@ impl Guest {
                     (false, Some(0)) | (true, Some(1))
                 );
         }
+        for field in raw.split_ascii_whitespace() {
+            if field
+                .strip_prefix("thermal=")
+                .and_then(|v| v.strip_suffix('C'))
+                .and_then(|n| n.parse::<f64>().ok())
+                .is_some_and(f64::is_finite)
+            {
+                caps.sensors.push(Sensor::Thermal);
+            }
+            caps.latency |=
+                field.starts_with("net=") && field.contains(",lat=") && field.ends_with("ms)");
+            caps.camera |= field.strip_prefix("camera=").is_some_and(valid_pattern);
+        }
         if let Some((true, fields)) = section(&raw, "sensor=") {
+            if number::<f64>(fields, "prox=").is_some_and(f64::is_finite) {
+                caps.sensors.push(Sensor::Proximity);
+            }
+            if number::<f64>(fields, "baro=").is_some_and(f64::is_finite) {
+                caps.sensors.push(Sensor::Barometer);
+            }
+            if let Ok(data) = self.shell(&["cat", SENSOR_STATE])
+                && let Ok(values) = serde_json::from_str::<serde_json::Value>(&data)
+            {
+                for (field, sensor) in [("gyro", Sensor::Gyroscope), ("magnetic", Sensor::Magnetic)]
+                {
+                    if values[field]
+                        .as_array()
+                        .is_some_and(|v| v.len() == 3 && v.iter().all(serde_json::Value::is_number))
+                    {
+                        caps.sensors.push(sensor);
+                    }
+                }
+            }
             if number::<f64>(fields, "light=").is_some_and(f64::is_finite) {
                 caps.sensors.push(Sensor::Light);
             }
@@ -160,6 +192,48 @@ impl Guest {
         Err(failed("QEMU did not deliver the acceleration event"))
     }
 
+    pub(super) fn axes(&self, sensor: Sensor, axes: [f64; 3]) -> CoreResult<()> {
+        let (verb, bound) = match sensor {
+            Sensor::Gyroscope => ("GYRO", 100.0),
+            Sensor::Magnetic => ("MAGNETIC", 10000.0),
+            _ => return Err(invalid("Unsupported three-axis sensor")),
+        };
+        if !axes.iter().all(|n| n.abs() <= bound) {
+            return Err(invalid("Axis outside supported range"));
+        }
+        let [x, y, z] = axes;
+        let result = self.bridge(verb, Some(&format!("{x:.4},{y:.4},{z:.4}")))?;
+        let mut sample = result.split(',');
+        if axes
+            .into_iter()
+            .all(|v| near(sample.next().and_then(|n| n.parse().ok()), v, 0.001))
+            && sample.next().is_none()
+        {
+            Ok(())
+        } else {
+            Err(failed("QEMU returned different sensor readings"))
+        }
+    }
+    pub(super) fn camera(&self, pattern: &str) -> CoreResult<()> {
+        if !valid_pattern(pattern) {
+            return Err(invalid("Invalid camera pattern"));
+        }
+        if self.bridge("CAMERA", Some(pattern))? != pattern {
+            return Err(failed("QEMU did not update the camera pattern"));
+        }
+        Ok(())
+    }
+    pub(super) fn latency(&self, ms: u16) -> CoreResult<()> {
+        let reply = self.bridge("NETWORK", Some(&format!("latency:{ms}")))?;
+        if !reply
+            .split_ascii_whitespace()
+            .any(|s| s == format!("latency={ms}ms"))
+        {
+            return Err(failed("QEMU did not update simulated network latency"));
+        }
+        Ok(())
+    }
+
     pub(super) fn sensor(&self, sensor: Sensor, value: f64) -> CoreResult<()> {
         match sensor {
             Sensor::Light if (0.0..=100000.).contains(&value) => {
@@ -172,6 +246,22 @@ impl Guest {
                     return Ok(());
                 }
                 Err(failed("QEMU did not apply the requested light level"))
+            }
+            Sensor::Thermal | Sensor::Barometer | Sensor::Proximity => {
+                let verb = match sensor {
+                    Sensor::Thermal if (-20.0..=100.0).contains(&value) => "THERMAL",
+                    Sensor::Barometer if (0.0..=1200.).contains(&value) => "BAROMETER",
+                    Sensor::Proximity if (0.0..=1000.).contains(&value) => "PROXIMITY",
+                    _ => return Err(invalid("Invalid sensor value")),
+                };
+                if !near(
+                    self.bridge(verb, Some(&value.to_string()))?.parse().ok(),
+                    value,
+                    0.055,
+                ) {
+                    return Err(failed("QEMU did not apply the requested value"));
+                }
+                Ok(())
             }
             Sensor::Shake if value.is_finite() => {
                 let saved = self.acceleration()?;
@@ -189,4 +279,11 @@ impl Guest {
             _ => Err(invalid("Unsupported QEMU sensor or invalid value")),
         }
     }
+}
+
+fn valid_pattern(value: &str) -> bool {
+    matches!(
+        value,
+        "bars" | "smpte" | "squares" | "checkers" | "cross" | "ramp" | "noise" | "moving"
+    )
 }

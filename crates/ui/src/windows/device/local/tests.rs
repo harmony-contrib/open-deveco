@@ -168,6 +168,9 @@ fn wizard_validates_fields_and_selects_a_ready_device_after_closing() -> Result<
     app.type_text("id:emulator.name", "Atlas")?;
     app.press("id:emulator.apply")?;
     app.wait_for("Atlas")?;
+    app.type_text("id:emulator.filter", "absent")?;
+    app.wait_for("No matching devices")?;
+    app.clear("id:emulator.filter")?;
     app.wait_for("Stopped")?;
     app.wait_for("Guard false hits 0")?;
     app.press("Start")?;
@@ -198,6 +201,13 @@ fn wizard_validates_fields_and_selects_a_ready_device_after_closing() -> Result<
     );
     app.press("id:extended.snapshots")?;
     app.wait_for("id:extended.load")?;
+    app.type_text("id:extended.checkpoint", "Home")?;
+    app.press("id:extended.create")?;
+    app.wait_for("Applied")?;
+    assert_eq!(
+        devices.applied.lock().unwrap().last(),
+        Some(&EmulatorControl::CreateCheckpoint("Home".into()))
+    );
     app.press("id:extended.load")?;
     app.wait_for("id:extended.restore")?;
     app.press_key("escape")?;
@@ -241,6 +251,7 @@ fn qemu_controls_follow_the_running_guests_reported_capabilities() -> Result<(),
         .push(EmulatorInstance {
             id: "device".into(),
             spec: EmulatorSpec {
+                host_audio: false,
                 name: "Test Phone".into(),
                 provider: EmulatorBackend::OhosQemu,
                 version: "test".into(),

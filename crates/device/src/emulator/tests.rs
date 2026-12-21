@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 fn spec(image: &EmulatorImageInfo) -> EmulatorSpec {
     EmulatorSpec {
+        host_audio: false,
         name: "Atlas".into(),
         provider: EmulatorBackend::OhosQemu,
         version: image.version.clone(),

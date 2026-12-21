@@ -1,85 +1,73 @@
 //! `hdc shell hilog` 后台实时日志采集与结构化行解析。
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use open_deveco_core::{CoreError, CoreResult, HiLogEntry, HiLogLevel, ToolchainSettings};
+use open_deveco_core::{
+    CoreError, CoreResult, HiLogEntry, ToolchainSettings,
+    hilog::{DEFAULT_CAPACITY, HiLogRecord},
+};
 
 use crate::hdc::resolve_hdc;
 
-const MAX_HILOG_ENTRIES: usize = 2000;
+mod archive;
+mod capture;
+mod records;
+
+pub(crate) use archive::{archives, read_archive};
+pub(crate) use capture::{clear, open, processes};
+const MAX_LINE: u64 = 128 * 1024;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+
+fn next_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result<usize> {
+    line.clear();
+    let n = input.take(MAX_LINE + 1).read_until(b'\n', line)?;
+    if n as u64 > MAX_LINE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "HiLog line exceeds 128 KiB",
+        ));
+    }
+    Ok(n)
+}
 
 /// 解析单行 HarmonyOS / OpenHarmony `hilog` 输出。
 ///
 /// 典型格式：
 /// `12-16 09:42:10.123  1234  5678 I A03d00/JSApp: Hello Open-DevEco`
 pub fn parse_hilog_line(raw: &str) -> Option<HiLogEntry> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let mut parts = trimmed.split_whitespace();
-    let date = parts.next();
-    let time = parts.next();
-    let pid_str = parts.next();
-    let tid_str = parts.next();
-    let lvl_str = parts.next();
-    let domain_tag = parts.next();
-
-    if let (Some(d), Some(t), Some(ps), Some(ts), Some(ls), Some(dt)) =
-        (date, time, pid_str, tid_str, lvl_str, domain_tag)
-        && d.contains('-')
-        && t.contains(':')
-        && ls.len() == 1
-        && let (Ok(pid), Ok(tid), Some(level)) = (
-            ps.parse::<u32>(),
-            ts.parse::<u32>(),
-            ls.chars().next().and_then(HiLogLevel::parse_char),
-        )
-    {
-        let msg = if let Some(pos) = trimmed.find(dt) {
-            let after = &trimmed[pos + dt.len()..];
-            after.trim_start_matches(':').trim_start().to_owned()
-        } else {
-            String::new()
-        };
-        let clean_dt = dt.trim_end_matches(':');
-        let (domain, tag) = match clean_dt.split_once('/') {
-            Some((dom, tg)) => (dom.to_owned(), tg.to_owned()),
-            None => (String::new(), clean_dt.to_owned()),
-        };
-        return Some(HiLogEntry {
-            timestamp: format!("{d} {t}"),
-            pid,
-            tid,
-            level,
-            domain,
-            tag,
-            message: msg,
-            raw: trimmed.to_owned(),
-        });
-    }
-
-    Some(HiLogEntry {
-        timestamp: String::new(),
-        pid: 0,
-        tid: 0,
-        level: HiLogLevel::Info,
-        domain: String::new(),
-        tag: "hilog".to_owned(),
-        message: trimmed.to_owned(),
-        raw: trimmed.to_owned(),
-    })
+    records::parse(raw).map(|r| r.entry)
 }
 
 #[derive(Default)]
 struct Queue {
     generation: u64,
-    entries: VecDeque<HiLogEntry>,
+    entries: VecDeque<HiLogRecord>,
+    bytes: usize,
+    error: Option<String>,
+    closed: bool,
+}
+
+impl Queue {
+    fn push(&mut self, record: HiLogRecord, capacity: usize) {
+        self.bytes += record.entry.raw.len();
+        self.entries.push_back(record);
+        while self.entries.len() > capacity || self.bytes > MAX_BYTES {
+            if let Some(row) = self.entries.pop_front() {
+                self.bytes -= row.entry.raw.len();
+            }
+        }
+    }
+
+    fn take(&mut self, count: usize) -> Vec<HiLogRecord> {
+        let n = self.entries.len().min(count);
+        let rows = self.entries.drain(..n).collect::<Vec<_>>();
+        self.bytes -= rows.iter().map(|r| r.entry.raw.len()).sum::<usize>();
+        rows
+    }
 }
 
 /// 后台 HiLog 流采集器。
@@ -138,6 +126,15 @@ impl HiLogStream {
             }
         }
 
+        self.spawn(toolchain, args, DEFAULT_CAPACITY)
+    }
+
+    fn spawn(
+        &self,
+        toolchain: &ToolchainSettings,
+        args: Vec<String>,
+        capacity: usize,
+    ) -> CoreResult<()> {
         let hdc = resolve_hdc(toolchain)?;
         // Serialize concurrent start/stop requests from deployment and the
         // panel. A previous reader may still have buffered lines at EOF.
@@ -155,46 +152,77 @@ impl HiLogStream {
                 ))
             })?;
 
+        let generation = {
+            let mut state = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            *state = Queue {
+                generation: state.generation.wrapping_add(1),
+                ..Queue::default()
+            };
+            state.generation
+        };
         if let Some(stderr) = child.stderr.take() {
+            let queue = self.queue.clone();
             thread::spawn(move || {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    log::warn!("hdc hilog: {line}");
+                let mut reader = BufReader::new(stderr);
+                let mut line = Vec::new();
+                while let Ok(1..) = next_line(&mut reader, &mut line) {
+                    let mut state = queue.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.generation != generation {
+                        break;
+                    }
+                    state.error = Some(
+                        String::from_utf8_lossy(&line)
+                            .trim()
+                            .chars()
+                            .take(1024)
+                            .collect(),
+                    );
                 }
             });
         }
         if let Some(stdout) = child.stdout.take() {
-            let queue = Arc::clone(&self.queue);
-            let generation = {
-                let mut state = queue.lock().unwrap_or_else(|e| e.into_inner());
-                state.entries.clear();
-                state.generation += 1;
-                state.generation
-            };
+            let queue = self.queue.clone();
             thread::spawn(move || {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines().map_while(Result::ok) {
-                    if let Some(entry) = parse_hilog_line(&line) {
-                        let mut guard = queue.lock().unwrap_or_else(|e| e.into_inner());
-                        if guard.generation != generation {
+                let mut reader = BufReader::new(stdout);
+                let mut line = Vec::new();
+                loop {
+                    let read = next_line(&mut reader, &mut line);
+                    let row = records::parse(&String::from_utf8_lossy(&line));
+                    let mut state = queue.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.generation != generation {
+                        break;
+                    }
+                    match read {
+                        Ok(0) => {
+                            state.closed = true;
                             break;
                         }
-                        if guard.entries.len() >= MAX_HILOG_ENTRIES {
-                            guard.entries.pop_front();
+                        Err(e) => {
+                            state.error = Some(e.to_string());
+                            state.closed = true;
+                            break;
                         }
-                        guard.entries.push_back(entry);
+                        Ok(_) => {
+                            if let Some(row) = row {
+                                state.push(row, capacity);
+                            }
+                        }
                     }
                 }
             });
         }
-
         *slot = Some(child);
-        log::info!("Started HiLog stream for device '{device_id}'");
         Ok(())
     }
 
     pub fn drain(&self) -> Vec<HiLogEntry> {
-        let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        guard.entries.drain(..).collect()
+        self.queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take(usize::MAX)
+            .into_iter()
+            .map(|row| row.entry)
+            .collect()
     }
 
     pub fn stop(&self) -> CoreResult<()> {
@@ -234,5 +262,43 @@ impl open_deveco_core::services::RunLogStream for HiLogStream {
             }
         }
         Ok(entries)
+    }
+}
+
+impl open_deveco_core::services::HiLogSession for HiLogStream {
+    fn drain(&self) -> CoreResult<Vec<HiLogRecord>> {
+        let mut state = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed && state.entries.is_empty() {
+            return Err(CoreError::ProcessFailed(
+                state
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "hdc hilog stream closed".into()),
+            ));
+        }
+        Ok(state.take(2048))
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    use open_deveco_core::services::HiLogSession;
+
+    #[test]
+    fn independent_streams_drain_before_exit_and_limit_memory() {
+        let a = HiLogStream::new();
+        let b = HiLogStream::new();
+        let mut queue = a.queue.lock().unwrap();
+        for message in ["old", "first", "second"] {
+            queue.push(records::parse(message).unwrap(), 2);
+        }
+        queue.closed = true;
+        assert_eq!(queue.bytes, 11);
+        drop(queue);
+        assert_eq!(HiLogSession::drain(&a).unwrap()[0].entry.message, "first");
+        assert!(HiLogSession::drain(&a).is_err());
+        assert!(HiLogSession::drain(&b).unwrap().is_empty());
+        assert_eq!(a.queue.lock().unwrap().bytes, 0);
     }
 }

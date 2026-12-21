@@ -17,7 +17,8 @@ pub(crate) struct Form {
     pub speed: u8,
     pub repeat: bool,
     pub playback: GpxPlayback,
-    pub confirm: bool,
+    pub confirm: Option<EmulatorControl>,
+    pub name: String,
     generation: u64,
 }
 impl Default for Form {
@@ -35,7 +36,8 @@ impl Default for Form {
             speed: 1,
             repeat: false,
             playback: Default::default(),
-            confirm: false,
+            confirm: None,
+            name: String::new(),
             generation: 0,
         }
     }
@@ -175,18 +177,23 @@ pub(crate) fn send(command: Option<EmulatorControl>) {
             EmulatorControl::Rotate { .. }
                 | EmulatorControl::SetFoldState(_)
                 | EmulatorControl::LoadSnapshot
+                | EmulatorControl::RestoreCheckpoint(_)
         )
     );
     let refresh = command.is_none()
         || matches!(
             command,
             Some(
-                EmulatorControl::SaveSnapshot
+                EmulatorControl::CreateCheckpoint(_)
+                    | EmulatorControl::RestoreCheckpoint(_)
+                    | EmulatorControl::DeleteCheckpoint(_)
+                    | EmulatorControl::SaveSnapshot
                     | EmulatorControl::LoadSnapshot
                     | EmulatorControl::SetQuickBoot(_)
             )
         );
     // Playback starts a worker. Its first frame is only acknowledged later.
+    let creating = matches!(command, Some(EmulatorControl::CreateCheckpoint(_)));
     let applied =
         command.is_some() && !matches!(command, Some(EmulatorControl::PlayGpxTrack { .. }));
     let device = app_services().device;
@@ -194,7 +201,7 @@ pub(crate) fn send(command: Option<EmulatorControl>) {
     form().update(|s| {
         s.busy = true;
         s.success = false;
-        s.confirm = false
+        s.confirm = None
     });
     crate::plugins::app_owner().run(|| {
         spawn(async move {
@@ -241,6 +248,9 @@ pub(crate) fn send(command: Option<EmulatorControl>) {
                     form().update(|s| {
                         if caps.is_some() {
                             s.caps = caps;
+                        }
+                        if creating {
+                            s.name.clear();
                         }
                         s.success = applied;
                     });

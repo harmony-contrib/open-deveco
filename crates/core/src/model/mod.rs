@@ -47,9 +47,9 @@ pub use debug::{
 };
 pub use device::{
     ArkDebugTarget, BundleDetails, BundlePermission, DeviceAppearance, DeviceColorMode,
-    DeviceFileEntry, DeviceFilePreview, DeviceFoldPosture, DeviceInfo, DeviceInput, DeviceKey,
-    DeviceProcessInfo, DeviceScreen, DeviceState, FaultLogSummary, HiLogEntry, HiLogLevel,
-    InspectorEvent, InspectorOptions, InspectorSource, LaunchConfig, StateBindingEntry,
+    DeviceFileEntry, DeviceFilePreview, DeviceFoldPosture, DeviceHardware, DeviceInfo, DeviceInput,
+    DeviceKey, DeviceProcessInfo, DeviceScreen, DeviceState, FaultLogSummary, HiLogEntry,
+    HiLogLevel, InspectorEvent, InspectorOptions, InspectorSource, LaunchConfig, StateBindingEntry,
     UiInspectorNode, UiInspectorSnapshot, UiRect, hit_test_ui_nodes,
 };
 pub use event::{

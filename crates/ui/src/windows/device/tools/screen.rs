@@ -1,5 +1,5 @@
-//! Display the latest frame only. Releasing the slot on stop, close or
-//! target switch also stops capture and completes any GIF recording.
+//! Keep the latest frame per tab. Switching targets parks the stream.
+//! Closing a tab or stopping it releases its slot and finalizes the recording.
 use super::*;
 use crate::controls::{button, popup_menu};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -11,8 +11,10 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Sender},
     },
+    time::Instant,
 };
 
 #[derive(Clone)]
@@ -55,6 +57,34 @@ pub(super) struct Mirror {
     tabs: Vec<String>,
     background: BTreeMap<String, SavedSession>,
 }
+impl Mirror {
+    fn release(&mut self) {
+        self.slot = None;
+        self.input_tx = None;
+        self.input_error = None;
+        self.recording = false;
+    }
+
+    // A recorder can finish on a parked tab, or after a new recording
+    // started on the same device. Only the original stream may be released.
+    fn finish(&mut self, version: u64) -> bool {
+        if self.version == version {
+            self.release();
+            return true;
+        }
+        if let Some(tab) = self
+            .background
+            .values_mut()
+            .find(|tab| tab.version == version)
+        {
+            tab.slot = None;
+            tab.input_tx = None;
+            tab.input_error = None;
+            tab.recording = false;
+        }
+        false
+    }
+}
 pub(super) fn uri(bytes: &[u8]) -> String {
     format!("data:image/png;base64,{}", STANDARD.encode(bytes))
 }
@@ -65,12 +95,7 @@ fn recording() -> bool {
     Screen::state().with(|s| s.page.recording)
 }
 fn stop() {
-    Screen::state().update(|s| {
-        s.page.slot = None;
-        s.page.input_tx = None;
-        s.page.input_error = None;
-        s.page.recording = false;
-    });
+    Screen::state().update(|s| s.page.release());
 }
 fn ensure_tab(device: &str) {
     if device.is_empty() {
@@ -89,6 +114,8 @@ pub(super) fn switch_tab(target: String) {
     Screen::state().update(|s| {
         let prev = s.device.clone();
         if prev != target {
+            s.epoch = s.epoch.wrapping_add(1);
+            s.busy = false;
             if !prev.is_empty() && (s.page.slot.is_some() || s.page.current.is_some()) {
                 s.page.background.insert(
                     prev,
@@ -134,10 +161,11 @@ fn close_tab(target: String) {
         s.page.tabs.retain(|t| t != &target);
         s.page.background.remove(&target);
         if s.device == target {
-            s.page.slot = None;
-            s.page.input_tx = None;
-            s.page.input_error = None;
-            s.page.recording = false;
+            s.epoch = s.epoch.wrapping_add(1);
+            s.busy = false;
+            s.pending = None;
+            s.page.release();
+            s.page.version = 0;
             s.page.current = None;
             s.page.screenshot = None;
             s.device.clear();
@@ -503,15 +531,16 @@ fn start(path: Option<PathBuf>) {
         return;
     }
     ensure_tab(&device);
+    static NEXT_STREAM: AtomicU64 = AtomicU64::new(1);
+    let version = NEXT_STREAM.fetch_add(1, Ordering::Relaxed);
     Screen::state().update(|s| {
         s.page.slot = Some(slot);
         s.page.input_tx = Some(tx);
         s.page.input_error = Some(errors);
         s.page.recording = path.is_some();
-        s.page.version += 1;
+        s.page.version = version;
         s.message.clear();
     });
-    let (epoch, version) = Screen::state().with_untracked(|s| (s.epoch, s.page.version));
     background_task(
         move |_| {
             service.configure_toolchain(&toolchain);
@@ -527,13 +556,14 @@ fn start(path: Option<PathBuf>) {
             Ok(path)
         },
         move |result| {
-            if !Screen::state().with_untracked(|s| s.epoch == epoch && s.page.version == version) {
+            let mut active = false;
+            Screen::state().update(|s| active = s.page.finish(version));
+            if !active {
                 if let Err(e) = result {
                     store::set_status_custom(e);
                 }
                 return;
             }
-            stop();
             match result {
                 Ok(Some(file)) => Screen::saved(file),
                 Ok(None) => {}
@@ -792,7 +822,7 @@ pub(super) fn toolbar() -> impl IntoElement {
                     if recording() {
                         stop()
                     } else if !live() {
-                        Screen::save_as("recording.gif".into(), |p| start(Some(p)))
+                        Screen::save_as("recording.mp4".into(), |p| start(Some(p)))
                     }
                 },
             )
@@ -910,9 +940,53 @@ fn pixel(point: (f32, f32), canvas: (f32, f32), frame: (u32, u32)) -> Option<(u3
     let y = (point.1 - (canvas.1 - height * scale) / 2.) / scale;
     ((0.0..width).contains(&x) && (0.0..height).contains(&y)).then_some((x as u32, y as u32))
 }
+fn gesture(from: (u32, u32), to: (u32, u32), elapsed: Duration) -> DeviceInput {
+    if from.0.abs_diff(to.0).max(from.1.abs_diff(to.1)) >= 12 {
+        DeviceInput::Swipe { from, to }
+    } else if elapsed >= Duration::from_millis(500) {
+        DeviceInput::LongPress(to.0, to.1)
+    } else {
+        DeviceInput::Tap(to.0, to.1)
+    }
+}
+
+fn wheel((w, h): (u32, u32), delta: f32) -> Option<DeviceInput> {
+    if w == 0 || h < 4 || delta == 0. || !delta.is_finite() {
+        return None;
+    }
+    let (top, bottom) = ((w / 2, h / 4), (w / 2, h - h / 4));
+    let (from, to) = if delta.is_sign_negative() {
+        (bottom, top)
+    } else {
+        (top, bottom)
+    };
+    Some(DeviceInput::Swipe { from, to })
+}
+
+fn drop_hap(uris: &[String]) {
+    if Screen::unavailable()
+        || Screen::confirming()
+        || Screen::state().with_untracked(|s| s.device != id())
+    {
+        return;
+    }
+    if let [uri] = uris
+        && let Some(file) = browser::decode_file_uri(uri)
+        && file.is_absolute()
+        && file
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("hap"))
+    {
+        Screen::ask(Confirm::Install(file));
+    } else {
+        Screen::message(nsh_core::t!("device_tools.one_hap"));
+    }
+}
+
 pub(super) fn canvas() -> impl IntoElement {
     let bounds = signal((0f32, 0f32));
-    let pressed = signal(None::<(u32, u32)>);
+    let pressed = signal(None::<((u32, u32), Instant, (u64, u64))>);
+    let last_scroll = signal(None::<Instant>);
     let focus = element_ref();
     view()
         .w_full()
@@ -960,6 +1034,25 @@ pub(super) fn canvas() -> impl IntoElement {
                     MappedKey::Paste => paste_clipboard(),
                     MappedKey::None => {}
                 })
+                .on_file_drop(|e: &nsh_core::element::FileDropEvent| {
+                    drop_hap(&e.uris.iter().map(ToString::to_string).collect::<Vec<_>>())
+                })
+                .on_wheel(move |e: &nsh_core::WheelEvent| {
+                    if !live()
+                        || last_scroll
+                            .get_untracked()
+                            .is_some_and(|t| t.elapsed() < Duration::from_millis(240))
+                    {
+                        return;
+                    }
+                    let size =
+                        Screen::state().with_untracked(|s| s.page.current.as_ref().map(|f| f.size));
+                    if let Some(action) = size.and_then(|sz| wheel(sz, e.delta.points(px(32.)).y.0))
+                    {
+                        last_scroll.set(Some(Instant::now()));
+                        input(action);
+                    }
+                })
                 .on_touch(move |event: &TouchEvent| {
                     if event.phase == TouchPhase::Start {
                         focus.focus();
@@ -978,16 +1071,22 @@ pub(super) fn canvas() -> impl IntoElement {
                         frame,
                     );
                     match event.phase {
-                        TouchPhase::Start => pressed.set(point),
+                        TouchPhase::Start => pressed.set(point.map(|p| {
+                            (
+                                p,
+                                Instant::now(),
+                                Screen::state().with_untracked(|s| (s.epoch, s.page.version)),
+                            )
+                        })),
                         TouchPhase::Move => {}
                         TouchPhase::Cancel => pressed.set(None),
                         TouchPhase::End => {
-                            if let (Some(from), Some(to)) = (pressed.get_untracked(), point) {
-                                input(if from.0.abs_diff(to.0).max(from.1.abs_diff(to.1)) < 12 {
-                                    DeviceInput::Tap(to.0, to.1)
-                                } else {
-                                    DeviceInput::Swipe { from, to }
-                                });
+                            if let (Some((from, at, session)), Some(to)) =
+                                (pressed.get_untracked(), point)
+                                && Screen::state().with_untracked(|s| (s.epoch, s.page.version))
+                                    == session
+                            {
+                                input(gesture(from, to, at.elapsed()));
                             }
                             pressed.set(None);
                         }
@@ -998,6 +1097,57 @@ pub(super) fn canvas() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finishing_a_background_recording_leaves_the_new_stream_live() {
+        let mut mirror = Mirror {
+            slot: Some(Slot::default()),
+            recording: true,
+            version: 3,
+            ..Default::default()
+        };
+        mirror.background.insert(
+            "usb-1".into(),
+            SavedSession {
+                slot: Some(Slot::default()),
+                recording: true,
+                version: 2,
+                ..Default::default()
+            },
+        );
+        assert!(!mirror.finish(1));
+        assert!(mirror.background["usb-1"].recording);
+        assert!(!mirror.finish(2));
+        assert!(mirror.background["usb-1"].slot.is_none());
+        assert!(!mirror.background["usb-1"].recording);
+        assert!(mirror.recording && mirror.slot.is_some());
+        assert!(mirror.finish(3));
+        assert!(!mirror.recording && mirror.slot.is_none());
+    }
+
+    #[test]
+    fn stationary_long_press_and_wheel_do_not_turn_drags_into_taps() {
+        assert_eq!(
+            gesture((10, 10), (11, 12), Duration::from_millis(499)),
+            DeviceInput::Tap(11, 12)
+        );
+        assert_eq!(
+            gesture((10, 10), (11, 12), Duration::from_millis(500)),
+            DeviceInput::LongPress(11, 12)
+        );
+        assert!(matches!(
+            gesture((0, 0), (30, 30), Duration::from_secs(1)),
+            DeviceInput::Swipe { .. }
+        ));
+        assert_eq!(
+            wheel((100, 200), -1.),
+            Some(DeviceInput::Swipe {
+                from: (50, 150),
+                to: (50, 50)
+            })
+        );
+        assert!(wheel((0, 0), 10.).is_none());
+    }
 
     #[component]
     fn ToolbarFixture() -> impl IntoElement {

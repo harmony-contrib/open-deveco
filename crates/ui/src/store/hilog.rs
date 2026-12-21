@@ -1,826 +1,446 @@
-//! Keep the HDC subscription device-wide. Resolve package processes again
-//! while visible so restarting an app does not leave a dead PID subscription.
+//! One independent HiLog buffer and capture handle per tab per project.
+//! Only hosts that expose no session API use the single-stream adapter.
 use super::*;
 use crate::plugins::background_task;
 use nsh_core::file_dialog::{FileFilter, SaveDialog};
-use regex::{Regex, RegexBuilder};
-use std::{path::Path, sync::LazyLock};
+use open_deveco_core::{
+    DeviceFileEntry,
+    hilog::{HiLogOptions, HiLogPreset, HiLogRecord, MAX_CAPACITY, MIN_CAPACITY},
+    services::HiLogSession,
+};
+use regex::Regex;
+use std::{
+    path::Path,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+mod capture;
+mod query;
+pub(crate) use query::{
+    ViewFormat, append_filter_token, close_diff, close_json, explain_with_ai, extract_error_code,
+    extract_json, extract_url, kill_app, open_compare_clipboard, open_json,
+};
+mod rows;
+pub(super) use capture::{
+    append, drain, poll_streams, reset_workspace, set_running, source, started,
+};
+pub(crate) use capture::{
+    cancel_archive, clear_device, configure, list_archives, open_archive, options, poll,
+    refresh_processes,
+};
+use rows::Rows;
+pub(crate) use rows::{Filters, Process, Row};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ViewFormat {
-    pub show_timestamp: bool,
-    pub show_level: bool,
-    pub show_pid: bool,
-    pub show_tid: bool,
-    pub show_domain: bool,
-    pub show_tag: bool,
-}
-
-impl Default for ViewFormat {
-    fn default() -> Self {
-        Self::standard()
-    }
-}
-
-impl ViewFormat {
-    pub(crate) fn standard() -> Self {
-        Self {
-            show_timestamp: true,
-            show_level: true,
-            show_pid: true,
-            show_tid: false,
-            show_domain: true,
-            show_tag: true,
-        }
-    }
-
-    pub(crate) fn compact() -> Self {
-        Self {
-            show_timestamp: false,
-            show_level: true,
-            show_pid: false,
-            show_tid: false,
-            show_domain: false,
-            show_tag: true,
-        }
-    }
-
-    pub(crate) fn format_entry(&self, entry: &HiLogEntry) -> SharedString {
-        if entry.timestamp.is_empty() && *self == Self::standard() {
-            return entry.raw.clone().into();
-        }
-        let mut prefix = String::new();
-        if self.show_timestamp && !entry.timestamp.is_empty() {
-            prefix.push_str(&entry.timestamp);
-            prefix.push(' ');
-        }
-        if self.show_level {
-            prefix.push(entry.level.as_char());
-            prefix.push(' ');
-        }
-        if self.show_pid || self.show_tid {
-            prefix.push('[');
-            if self.show_pid {
-                prefix.push_str(&entry.pid.to_string());
-            }
-            if self.show_pid && self.show_tid {
-                prefix.push(':');
-            }
-            if self.show_tid {
-                prefix.push_str(&entry.tid.to_string());
-            }
-            prefix.push_str("] ");
-        }
-        if self.show_domain && !entry.domain.is_empty() {
-            prefix.push_str(&entry.domain);
-            if self.show_tag && !entry.tag.is_empty() {
-                prefix.push('/');
-            } else {
-                prefix.push_str(": ");
-            }
-        }
-        if self.show_tag && !entry.tag.is_empty() {
-            prefix.push_str(&entry.tag);
-            prefix.push_str(": ");
-        }
-        format!("{prefix}{}", entry.message).into()
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ParsedQuery {
-    pub tags: Vec<String>,
-    pub exclude_tags: Vec<String>,
-    pub domains: Vec<String>,
-    pub exclude_domains: Vec<String>,
-    pub pids: Vec<u32>,
-    pub exclude_pids: Vec<u32>,
-    pub min_level: Option<HiLogLevel>,
-    pub package_mine: bool,
-    pub packages: Vec<String>,
-    pub terms: Vec<String>,
-    pub exclude_terms: Vec<String>,
-}
-
-fn parse_level(value: &str) -> Option<HiLogLevel> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "d" | "debug" | "verbose" | "v" => Some(HiLogLevel::Debug),
-        "i" | "info" => Some(HiLogLevel::Info),
-        "w" | "warn" | "warning" => Some(HiLogLevel::Warn),
-        "e" | "error" => Some(HiLogLevel::Error),
-        "f" | "fatal" => Some(HiLogLevel::Fatal),
-        _ => None,
-    }
-}
-
-fn norm_domain(value: &str) -> String {
-    let trimmed = value.trim();
-    trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-        .unwrap_or(trimmed)
-        .to_ascii_lowercase()
-}
-
-pub(crate) fn parse_query(input: &str) -> ParsedQuery {
-    let mut parsed = ParsedQuery::default();
-    for raw in input.split_whitespace() {
-        let (negated, token) = raw
-            .strip_prefix('-')
-            .map_or((false, raw), |rest| (true, rest));
-        if let Some((key, val)) = token.split_once(':')
-            && !val.is_empty()
-        {
-            match key.to_ascii_lowercase().as_str() {
-                "tag" => {
-                    for part in val.split(',').filter(|p| !p.is_empty()) {
-                        let target = if negated {
-                            &mut parsed.exclude_tags
-                        } else {
-                            &mut parsed.tags
-                        };
-                        target.push(part.to_ascii_lowercase());
-                    }
-                    continue;
-                }
-                "domain" => {
-                    for part in val.split(',').filter(|p| !p.is_empty()) {
-                        let target = if negated {
-                            &mut parsed.exclude_domains
-                        } else {
-                            &mut parsed.domains
-                        };
-                        target.push(norm_domain(part));
-                    }
-                    continue;
-                }
-                "pid" => {
-                    for part in val.split(',').filter(|p| !p.is_empty()) {
-                        if let Ok(pid) = part.parse::<u32>() {
-                            let target = if negated {
-                                &mut parsed.exclude_pids
-                            } else {
-                                &mut parsed.pids
-                            };
-                            target.push(pid);
-                        }
-                    }
-                    continue;
-                }
-                "level" if !negated => {
-                    if let Some(level) = parse_level(val) {
-                        parsed.min_level = Some(level);
-                        continue;
-                    }
-                }
-                "package" | "pkg" if !negated => {
-                    if val.eq_ignore_ascii_case("mine") {
-                        parsed.package_mine = true;
-                    } else {
-                        parsed.packages.push(val.to_ascii_lowercase());
-                    }
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        if negated {
-            if !token.is_empty() {
-                parsed.exclude_terms.push(token.to_ascii_lowercase());
-            }
-        } else {
-            parsed.terms.push(token.to_ascii_lowercase());
-        }
-    }
-    parsed
-}
-
-pub(crate) fn extract_json(text: &str) -> Option<serde_json::Value> {
-    for (idx, ch) in text.char_indices() {
-        if ch != '{' && ch != '[' {
-            continue;
-        }
-        let open = ch;
-        let close = if open == '{' { '}' } else { ']' };
-        let mut depth = 0usize;
-        let mut in_str = false;
-        let mut escape = false;
-        for (offset, c) in text[idx..].char_indices() {
-            if in_str {
-                if escape {
-                    escape = false;
-                } else if c == '\\' {
-                    escape = true;
-                } else if c == '"' {
-                    in_str = false;
-                }
-                continue;
-            }
-            if c == '"' {
-                in_str = true;
-            } else if c == open {
-                depth += 1;
-            } else if c == close {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    let candidate = &text[idx..idx + offset + c.len_utf8()];
-                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(candidate) {
-                        return Some(value);
-                    }
-                    break;
-                }
-            }
-        }
-    }
-    None
-}
-
-pub(crate) fn extract_url(text: &str) -> Option<String> {
-    static URL_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"https?://[^\s"'<>)\]]+"#).expect("valid url regex"));
-    URL_RE.find(text).map(|m| m.as_str().to_owned())
-}
-
-pub(crate) fn extract_error_code(text: &str) -> Option<String> {
-    static CODE_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)\b(?:err(?:or)?[_\s-]?code|code)[:=\s]+(-?\d{3,10})\b|\b(\d{7,9})\b"#)
-            .expect("valid error code regex")
-    });
-    let caps = CODE_RE.captures(text)?;
-    caps.get(1)
-        .or_else(|| caps.get(2))
-        .map(|m| m.as_str().to_owned())
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct JsonModal {
-    pub title: String,
-    pub value: serde_json::Value,
-    pub pretty: String,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct DiffModal {
-    pub clipboard: String,
-    pub selection: String,
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct Filters {
-    pub domain: String,
-    pub tag: String,
-    pub current: bool,
-    pub regex: bool,
-    pub paused: bool,
-    pub format: ViewFormat,
-    pub json_modal: Option<JsonModal>,
-    pub diff_modal: Option<DiffModal>,
-    frozen: Option<Vec<HiLogEntry>>,
+pub(crate) struct Tab {
+    pub id: u64,
+    pub filters: Filters,
+    pub format: Option<ViewFormat>,
+    pub json_modal: Option<query::JsonModal>,
+    pub diff_modal: Option<query::DiffModal>,
+    pub device: Option<String>,
     pub busy: bool,
+    pub paused: bool,
+    pub running: bool,
+    pub options: HiLogOptions,
+    pub archive: Option<String>,
+    pub archives: Vec<DeviceFileEntry>,
+    pub resolving: bool,
     pub error: Option<String>,
-    pattern: Option<Result<Regex, String>>,
-    resolving: bool,
-    target: Option<(String, String)>,
-    pids: Vec<u32>,
-    source: Option<String>,
-    // A panel override must never change the devices checked in Run.
-    pub(super) device: Option<String>,
+    rows: Rows,
+    auto: bool,
     generation: u64,
-    revision: u64,
+    stream: Option<Box<dyn HiLogSession>>,
+    transfer: Option<Arc<AtomicBool>>,
 }
 
-pub(crate) fn filters() -> Signal<Filters> {
-    crate::projects::local::<Filters>()
+impl Tab {
+    fn new(id: u64) -> Self {
+        Self {
+            id,
+            filters: Filters::default(),
+            format: None,
+            json_modal: None,
+            diff_modal: None,
+            device: None,
+            busy: false,
+            paused: false,
+            running: false,
+            options: HiLogOptions::default(),
+            archive: None,
+            archives: Vec::new(),
+            resolving: false,
+            error: None,
+            rows: Rows::default(),
+            auto: false,
+            generation: 0,
+            stream: None,
+            transfer: None,
+        }
+    }
+    fn release(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.resolving = false;
+        self.running = false;
+        self.busy = false;
+        self.paused = false;
+        self.json_modal = None;
+        self.diff_modal = None;
+        self.auto = false;
+        if let Some(flag) = self.transfer.take() {
+            flag.store(true, Ordering::Release);
+        }
+        if let Some(stream) = self.stream.take() {
+            // Reaping the HDC process may block.
+            std::thread::spawn(move || drop(stream));
+        }
+    }
+    fn select_device(&mut self, id: &str) {
+        if self.device.as_deref() != Some(id) {
+            self.release();
+            self.rows = Rows::default();
+            self.archives.clear();
+            if matches!(self.filters.process, Process::Pid(..)) {
+                self.filters.process = Process::All;
+            }
+            self.error = None;
+            self.device = Some(id.to_owned());
+        }
+    }
+    pub(crate) fn transfer(&self) -> bool {
+        self.transfer.is_some()
+    }
+}
+impl Drop for Tab {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
+struct Hub {
+    tabs: Vec<Tab>,
+    active: usize,
+    serial: u64,
+}
+
+impl Default for Hub {
+    fn default() -> Self {
+        Self {
+            tabs: vec![Tab::new(1)],
+            active: 0,
+            serial: 1,
+        }
+    }
+}
+
+impl Hub {
+    fn current(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+    fn current_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+    fn find(&mut self, id: u64, generation: u64) -> Option<&mut Tab> {
+        self.tabs
+            .iter_mut()
+            .find(|s| s.id == id && s.generation == generation)
+    }
+    fn add(&mut self, options: HiLogOptions) -> &mut Tab {
+        self.serial += 1;
+        let mut tab = Tab::new(self.serial);
+        tab.options = options;
+        self.active = self.tabs.len();
+        self.tabs.push(tab);
+        self.current_mut()
+    }
+    fn remove(&mut self, id: u64) {
+        if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+            self.tabs.remove(i);
+            if self.tabs.is_empty() {
+                self.add(HiLogOptions::default());
+            } else if self.active > i || self.active >= self.tabs.len() {
+                self.active -= 1;
+            }
+        }
+    }
+}
+
+fn hub() -> Signal<std::rc::Rc<std::cell::RefCell<Hub>>> {
+    crate::projects::local()
+}
+fn observe<T>(read: impl FnOnce(&Hub) -> T) -> T {
+    hub().with(|v| read(&v.borrow()))
+}
+fn peek<T>(read: impl FnOnce(&Hub) -> T) -> T {
+    hub().with_untracked(|v| read(&v.borrow()))
+}
+fn update(f: impl FnOnce(&mut Hub)) {
+    let h = hub();
+    let value = h.get_untracked();
+    f(&mut value.borrow_mut());
+    h.set(value);
+}
+pub(crate) fn with<T>(read: impl FnOnce(&Tab) -> T) -> T {
+    observe(|h| read(h.current()))
+}
+fn change(f: impl FnOnce(&mut Tab)) {
+    update(|h| f(h.current_mut()));
+}
+pub(crate) fn edit(f: impl FnOnce(&mut Filters)) {
+    change(|tab| {
+        f(&mut tab.filters);
+        tab.filters.compile();
+        if tab.filters.parsed.package_mine {
+            tab.filters.mine = active_bundle();
+        }
+        tab.rows.refresh(&tab.filters);
+    });
+}
 pub(crate) fn active_bundle() -> String {
     state().with(configurations::active_bundle)
 }
-
-fn activate(f: &mut Filters, id: &str) {
-    f.source = Some(id.into());
-    f.target = None;
-    f.pids.clear();
-    f.error = None;
-    f.generation = f.generation.wrapping_add(1);
+pub(crate) fn selected() -> u64 {
+    with(|t| t.id)
 }
-
-pub(super) fn started(id: &str, current: bool) {
-    // A new Run/Debug session owns the subscription until a manual switch.
-    filters().update(|f| {
-        f.device = None;
-        f.busy = false;
-        f.current = current;
-        activate(f, id);
-    });
-}
-
-pub(super) fn source() -> Option<String> {
-    filters().with(|f| if f.busy { None } else { f.source.clone() })
-}
-
-pub(super) fn drain(device: &dyn open_deveco_core::DeviceService) -> Vec<HiLogEntry> {
-    // start_hilog clears the old queue and may already have buffered the first
-    // entries from the new target before the UI receives its completion.
-    if !hilog_running() || source().is_none() {
-        Vec::new()
-    } else {
-        device.drain_hilog()
-    }
-}
-
-pub(super) fn append(s: &mut IdeState, entries: Vec<HiLogEntry>) {
-    if entries.is_empty() {
-        return;
-    }
-    s.hilog_entries.extend(entries);
-    let overflow = s.hilog_entries.len().saturating_sub(2000);
-    s.hilog_entries.drain(..overflow);
-    // The ring can change even when the length stays constant.
-    filters().update(|f| f.revision = f.revision.wrapping_add(1));
-}
-
-pub(crate) fn entries() -> Memo<Vec<HiLogEntry>> {
-    // Keep cursor moves and unrelated IDE state updates from cloning the ring.
-    let inputs = computed(|| {
-        filters().with(|f| {
-            state().with(|s| {
-                let app = f.current.then(|| {
-                    (
-                        f.device.as_ref().or(s.selected_device_id.as_ref()).cloned(),
-                        configurations::active_bundle(s),
-                        f.source.clone(),
-                        f.target.clone(),
-                        f.pids.clone(),
-                    )
-                });
+pub(crate) fn tabs() -> Vec<(u64, Option<String>, bool)> {
+    observe(|h| {
+        h.tabs
+            .iter()
+            .map(|t| {
                 (
-                    f.revision,
-                    f.paused,
-                    s.hilog_entries.len(),
-                    s.hilog_min_level,
-                    s.hilog_filter.clone(),
-                    f.tag.clone(),
-                    f.domain.clone(),
-                    f.regex,
-                    app,
+                    t.id,
+                    t.archive.clone().or_else(|| {
+                        t.device.as_ref().map(|device| match &t.filters.process {
+                            Process::Current(name) | Process::Package(name) => {
+                                format!("{device} · {name}")
+                            }
+                            Process::Pid(pid, _) => format!("{device} · {pid}"),
+                            Process::All => device.clone(),
+                        })
+                    }),
+                    t.running,
                 )
             })
-        })
-    });
-    computed(move || {
-        inputs.with(|_| ());
-        untracked(|| {
-            if let Some(frozen) = filters().with_untracked(|f| f.frozen.clone()) {
-                return frozen;
-            }
-            super::filtered_hilog_entries()
-        })
+            .collect()
     })
 }
-
-pub(crate) fn toggle_pause() {
-    let was_paused = filters().with_untracked(|f| f.paused);
-    if was_paused {
-        filters().update(|f| {
-            f.paused = false;
-            f.frozen = None;
-            f.revision = f.revision.wrapping_add(1);
-        });
-    } else {
-        let snapshot = super::filtered_hilog_entries();
-        filters().update(|f| {
-            f.paused = true;
-            f.frozen = Some(snapshot);
-            f.revision = f.revision.wrapping_add(1);
-        });
-    }
-}
-
-pub(crate) fn append_filter_token(token: &str) {
-    let cur = hilog_filter();
-    let trimmed = cur.trim();
-    if trimmed.split_whitespace().any(|t| t == token) {
-        return;
-    }
-    let next = if trimmed.is_empty() {
-        token.to_owned()
-    } else {
-        format!("{trimmed} {token}")
-    };
-    set_hilog_filter(next);
-}
-
-pub(crate) fn open_json(title: String, value: serde_json::Value) {
-    let pretty = serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
-    filters().update(|f| {
-        f.json_modal = Some(JsonModal {
-            title,
-            value,
-            pretty,
-        })
+pub(crate) fn select(id: u64) {
+    update(|h| {
+        if let Some(i) = h.tabs.iter().position(|t| t.id == id) {
+            h.active = i;
+        }
     });
 }
-
-pub(crate) fn close_json() {
-    filters().update(|f| f.json_modal = None);
+fn defaults() -> HiLogOptions {
+    HiLogOptions {
+        capacity: editor_pref(|p| p.hilog.capacity.clamp(MIN_CAPACITY, MAX_CAPACITY)),
+        ..Default::default()
+    }
 }
-
-pub(crate) fn open_compare_clipboard(selection: String) {
-    crate::plugins::app_owner().run(move || {
-        spawn(async move {
-            let clipboard = clipboard_text().await;
-            filters().update(|f| {
-                f.diff_modal = Some(DiffModal {
-                    clipboard,
-                    selection,
+pub(crate) fn add() {
+    let options = defaults();
+    let device = hilog_device();
+    update(|h| h.add(options).device = device);
+}
+pub(crate) fn close(id: u64) {
+    let is_legacy = peek(|h| {
+        h.tabs
+            .iter()
+            .any(|t| t.id == id && t.running && t.stream.is_none())
+    });
+    if is_legacy {
+        let service = app_services().device;
+        if peek(|h| h.tabs.iter().any(|t| t.id == id && t.busy)) {
+            return;
+        }
+        update(|h| {
+            if let Some(t) = h.tabs.iter_mut().find(|t| t.id == id) {
+                t.busy = true;
+            }
+        });
+        background_task(
+            move |_| service.stop_hilog().map_err(|e| e.to_string()),
+            move |res| {
+                update(|h| match res {
+                    Ok(()) => h.remove(id),
+                    Err(error) => {
+                        if let Some(t) = h.tabs.iter_mut().find(|t| t.id == id) {
+                            t.error = Some(error);
+                            t.busy = false;
+                        }
+                    }
                 })
-            });
-        });
-    });
-}
-
-pub(crate) fn close_diff() {
-    filters().update(|f| f.diff_modal = None);
-}
-
-pub(crate) fn kill_app(pid: Option<u32>) {
-    let Some(device) = hilog_device() else {
-        return;
-    };
-    let fallback_bundle = active_bundle();
-    let service = app_services().device;
-    let toolchain = current_toolchain();
-    background_task(
-        move |_| {
-            service.configure_toolchain(&toolchain);
-            let bundle = if let Some(target_pid) = pid {
-                service
-                    .list_processes(&device)
-                    .ok()
-                    .and_then(|list| {
-                        list.into_iter()
-                            .find(|p| p.pid == target_pid)
-                            .map(|p| p.bundle_name)
-                    })
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| fallback_bundle.clone())
-            } else {
-                fallback_bundle.clone()
-            };
-            if bundle.is_empty() {
-                return Err(nsh_core::t!("device_tools.waiting_pid"));
-            }
-            service
-                .force_stop_bundle(&device, &bundle)
-                .map(|_| bundle)
-                .map_err(|e| e.to_string())
-        },
-        |res| match res {
-            Ok(bundle) => {
-                set_status_custom(format!("{}: {bundle}", nsh_core::t!("device_tools.stop")))
-            }
-            Err(err) => {
-                notices::post(notices::Level::Error, err.clone(), None);
-                set_status_custom(err);
-            }
-        },
-    );
-}
-
-pub(crate) fn analyze_in_faultlog(index: usize) {
-    let lines: Vec<String> = filtered()
-        .into_iter()
-        .enumerate()
-        .filter(|(i, _)| i.abs_diff(index) <= 20)
-        .map(|(_, e)| if e.raw.is_empty() { e.message } else { e.raw })
-        .collect();
-    if lines.is_empty() {
+            },
+        );
         return;
     }
-    let path = std::env::temp_dir().join(format!("open-deveco-hilog-{}.txt", std::process::id()));
-    if std::fs::write(&path, lines.join("\n")).is_ok() {
-        crate::panels::faultlog::open_file(path);
-    }
-}
-
-pub(crate) fn explain_with_ai(entry: &HiLogEntry) {
-    let prompt = format!(
-        "Explain this HarmonyOS HiLog entry and suggest how to fix any error:\n[{}] {}/{}: {}",
-        entry.level.as_char(),
-        entry.domain,
-        entry.tag,
-        entry.message
-    );
-    select_right_stripe_tab(RightPanelTab::Assistant);
-    ai::chat().update(|c| c.prompt = prompt);
-    if ai::can_send() {
-        ai::send();
-    }
-}
-
-pub(crate) fn switch_app(checked: bool) {
-    filters().update(|f| {
-        f.current = checked;
-        f.error = None;
-        f.pids.clear();
-        f.target = None;
-    });
-    poll()
-}
-
-pub(crate) fn poll() {
-    let device = hilog_device().unwrap_or_default();
-    if filters().with_untracked(|f| f.busy) {
-        return;
-    }
-    if hilog_running()
-        && filters().with_untracked(|f| f.source.as_ref().is_some_and(|id| *id != device))
-    {
-        set_running(!device.is_empty());
-        return;
-    }
-    if !hilog_running()
-        || device.is_empty()
-        || filters().with_untracked(|f| !f.current || f.resolving)
+    if !app_services().device.supports_hilog_sessions()
+        && peek(|h| h.tabs.iter().any(|t| t.id == id && t.busy))
     {
         return;
     }
-    let bundle = active_bundle();
-    if bundle.is_empty() {
+    update(|h| h.remove(id));
+}
+pub(super) fn select_device(id: String) {
+    if with(|t| t.busy || t.archive.is_some()) {
         return;
     }
-    filters().update(|f| f.resolving = true);
-    let service = app_services().device;
-    let target = (device.clone(), bundle.clone());
-    let generation = filters().with_untracked(|f| f.generation);
-    background_task(
-        move |_| {
-            service
-                .list_processes(&device)
-                .map(|rows| {
-                    rows.into_iter()
-                        .filter(|p| p.bundle_name.split(':').next() == Some(bundle.as_str()))
-                        .map(|p| p.pid)
-                        .collect::<Vec<_>>()
-                })
-                .map_err(|e| e.to_string())
-        },
-        move |answer| {
-            let active = hilog_running()
-                && hilog_device().as_ref() == Some(&target.0)
-                && active_bundle() == target.1;
-            filters().update(|f| {
-                f.resolving = false;
-                if !active || !f.current || generation != f.generation {
-                    return;
-                }
-                f.target = Some(target);
-                match answer {
-                    Ok(pids) => {
-                        f.pids = pids;
-                        f.error = None;
-                    }
-                    Err(e) => {
-                        f.error = Some(e);
-                        f.pids.clear();
-                    }
-                }
-            });
-        },
-    );
-}
-
-pub(super) fn reset_workspace() {
-    let stopping = hilog_running() || filters().with_untracked(|f| f.busy);
-    filters().update(|f| {
-        *f = Filters {
-            generation: f.generation.wrapping_add(1),
-            ..Default::default()
-        };
-    });
-    state().update(|s| {
-        s.hilog_entries.clear();
-        s.hilog_filter.clear();
-        s.hilog_running = false;
-    });
-    if stopping && let Err(e) = app_services().device.stop_hilog() {
-        log::warn!("Stopping HiLog for the previous project: {e}");
-    }
-}
-
-pub(super) fn set_running(run: bool) {
-    if filters().with_untracked(|f| f.busy) {
+    let restart = hilog_running();
+    if with(|t| t.device.as_deref() == Some(id.as_str())) {
         return;
     }
-    let target = hilog_device().unwrap_or_default();
-    if run && target.is_empty() {
-        set_status_custom(nsh_core::t!("status.no_hdc_device"));
-        return;
+    change(|t| t.select_device(&id));
+    if restart {
+        set_running(true);
     }
-    let id = target.clone();
-    let toolchain = current_toolchain();
-    let device = app_services().device;
-    let generation = filters().with_untracked(|f| f.generation);
-    filters().update(|f| f.busy = true);
-    background_task(
-        move |_| {
-            device.configure_toolchain(&toolchain);
-            if run {
-                device.start_hilog(&id, None)
-            } else {
-                device.stop_hilog()
-            }
-            .map_err(|e| e.to_string())
-        },
-        move |answer| {
-            if filters().with_untracked(|f| f.generation != generation) {
-                return;
-            }
-            filters().update(|f| f.busy = false);
-            match answer {
-                Ok(()) => {
-                    if run {
-                        let changed =
-                            filters().with_untracked(|f| f.source.as_ref() != Some(&target));
-                        if changed {
-                            clear_hilog();
-                        }
-                        filters().update(|f| activate(f, &target));
-                    }
-                    state().update(|s| {
-                        s.hilog_running = run;
-                        if run {
-                            s.open_tool(BottomTab::HiLog);
-                            s.status_message = StatusText::Custom(
-                                format!("{}{}", nsh_core::t!("status.hilog_streaming"), target)
-                                    .into(),
-                            );
-                        } else {
-                            s.status_message = StatusText::Key("status.hilog_stopped");
-                        }
-                    });
-                    if run {
-                        poll();
-                    }
-                }
-                Err(e) => {
-                    state().update(|s| {
-                        s.hilog_running = false;
-                    });
-                    let msg = format!("{} · {e}", nsh_core::t!("status.hilog_prefix"));
-                    notices::post(
-                        notices::Level::Error,
-                        msg.clone(),
-                        Some(notices::Action::Toolchain),
-                    );
-                    set_status_custom(msg);
-                }
-            }
-        },
-    );
 }
-
-pub(crate) fn compile() {
-    let text = hilog_filter();
-    filters().update(|f| {
-        f.pattern = (f.regex && !text.is_empty()).then(|| {
-            RegexBuilder::new(&text)
-                .size_limit(2 * 1024 * 1024)
-                .build()
-                .map_err(|e| e.to_string())
-        })
+pub(crate) fn clear() {
+    change(|t| t.rows.clear());
+}
+pub(crate) fn pause() {
+    change(|t| t.paused = !t.paused);
+}
+pub(crate) fn choices() -> Vec<(Process, bool)> {
+    with(|t| t.rows.choices())
+}
+pub(crate) fn choose(p: Process) {
+    edit(|f| f.process = p);
+    if with(|t| t.archive.is_none() && t.running && t.filters.process != Process::All) {
+        refresh_processes();
+    }
+}
+pub(crate) fn json(tab: u64, seq: u64) {
+    change(|t| {
+        if t.id == tab {
+            t.rows.json(seq);
+        }
     });
 }
-pub(crate) fn error_message() -> Option<String> {
-    filters().with(|f| {
-        if let Some(Err(_)) = &f.pattern {
-            Some(nsh_core::t!("device_tools.regex_error"))
+pub(crate) fn bookmark(tab: u64, seq: u64) {
+    change(|t| {
+        if t.id == tab {
+            t.rows.bookmark(seq, &t.filters);
+        }
+    });
+}
+pub(crate) fn stack(tab: u64, seq: u64) -> String {
+    with(|t| {
+        if t.id == tab {
+            t.rows.stack(seq)
         } else {
-            f.error.clone()
+            String::new()
         }
     })
 }
 
+pub(crate) fn set_format(action: impl FnOnce(&mut ViewFormat)) {
+    change(|t| action(t.format.get_or_insert_with(ViewFormat::standard)));
+}
+pub(crate) fn display(index: usize) -> Option<SharedString> {
+    with(|t| t.rows.at(index).map(|r| r.render(t.format.as_ref())))
+}
+pub(crate) fn count() -> usize {
+    with(|t| t.rows.len())
+}
+pub(crate) fn row<T>(index: usize, f: impl FnOnce(&Row) -> T) -> Option<T> {
+    with(|t| t.rows.at(index).map(f))
+}
+pub(crate) fn highlight(text: &str) -> Option<std::ops::Range<usize>> {
+    with(|t| t.filters.hit(text))
+}
+pub(crate) fn copy_all() -> String {
+    with(|t| {
+        (0..t.rows.len())
+            .filter_map(|i| t.rows.at(i))
+            .map(|r| r.render(t.format.as_ref()).to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+pub(super) fn filtered() -> Vec<HiLogEntry> {
+    with(|t| {
+        (0..t.rows.len())
+            .filter_map(|i| t.rows.at(i))
+            .map(|r| r.record.entry.clone())
+            .collect()
+    })
+}
+
+pub(crate) fn error_message() -> Option<String> {
+    with(|t| {
+        if t.filters.invalid() {
+            Some(nsh_core::t!("device_tools.regex_error"))
+        } else {
+            t.error.clone()
+        }
+    })
+}
 pub(crate) fn empty_hint() -> &'static str {
-    if state().with(|s| !s.hilog_entries.is_empty()) {
-        return "panels.hilog_no_matches";
-    }
-    if hilog_device().is_none() {
-        return "panels.hilog_waiting";
-    }
-    if !hilog_running() {
-        return "panels.hilog_stopped";
-    }
-    if filters().with(|f| f.current && f.pids.is_empty()) {
-        return "device_tools.waiting_pid";
-    }
-    if !hilog_filter().is_empty() || filters().with(|f| !f.domain.is_empty() || !f.tag.is_empty()) {
+    if with(|t| !t.rows.empty()) {
+        "panels.hilog_no_matches"
+    } else if with(|t| t.archive.is_some()) {
+        "hilog_sessions.empty_archive"
+    } else if hilog_device().is_none() {
+        "panels.hilog_waiting"
+    } else if !hilog_running() {
+        "panels.hilog_stopped"
+    } else if with(|t| t.filters.process != Process::All) {
+        "device_tools.waiting_pid"
+    } else if with(|t| {
+        let p = &t.filters.criteria;
+        !p.query.is_empty() || !p.tag.is_empty() || !p.domain.is_empty()
+    }) {
         "panels.hilog_no_matches"
     } else {
         "panels.hilog_listening"
     }
 }
 
-fn matches_field(input: &str, value: &str) -> bool {
-    input.trim().is_empty()
-        || input
-            .split(',')
-            .any(|part| !part.trim().is_empty() && value.eq_ignore_ascii_case(part.trim()))
+pub(crate) fn presets() -> Vec<String> {
+    editor_pref(|p| p.hilog.presets.keys().cloned().collect())
+}
+pub(crate) fn save_preset(name: &str) {
+    let name = name.trim();
+    if name.is_empty()
+        || name.contains(char::is_control)
+        || name.len() > 128
+        || with(|t| t.filters.invalid())
+    {
+        return;
+    }
+    let preset = with(|t| t.filters.criteria.clone());
+    quick_preference(|p| {
+        p.hilog.presets.insert(name.to_owned(), preset.clone());
+    });
+}
+pub(crate) fn apply_preset(name: &str) {
+    if let Some(criteria) = editor_pref(|p| p.hilog.presets.get(name).cloned()) {
+        edit(|f| f.criteria = criteria);
+    }
+}
+pub(crate) fn delete_preset(name: &str) {
+    quick_preference(|p| {
+        p.hilog.presets.remove(name);
+    });
 }
 
-fn accepts_query(f: &Filters, entry: &HiLogEntry, parsed: &ParsedQuery) -> bool {
-    if let Some(level) = parsed.min_level
-        && entry.level < level
-    {
-        return false;
-    }
-    if parsed.package_mine && !f.pids.is_empty() && !f.pids.contains(&entry.pid) {
-        return false;
-    }
-    if !parsed.tags.is_empty()
-        && !parsed
-            .tags
-            .iter()
-            .any(|t| entry.tag.eq_ignore_ascii_case(t))
-    {
-        return false;
-    }
-    if parsed
-        .exclude_tags
-        .iter()
-        .any(|t| entry.tag.eq_ignore_ascii_case(t))
-    {
-        return false;
-    }
-    let domain = norm_domain(&entry.domain);
-    if !parsed.domains.is_empty() && !parsed.domains.contains(&domain) {
-        return false;
-    }
-    if parsed.exclude_domains.contains(&domain) {
-        return false;
-    }
-    if !parsed.pids.is_empty() && !parsed.pids.contains(&entry.pid) {
-        return false;
-    }
-    if parsed.exclude_pids.contains(&entry.pid) {
-        return false;
-    }
-    let hay = entry.raw.to_ascii_lowercase();
-    if !parsed.packages.is_empty() && !parsed.packages.iter().any(|p| hay.contains(p)) {
-        return false;
-    }
-    if parsed.terms.iter().any(|t| !hay.contains(t)) {
-        return false;
-    }
-    if parsed.exclude_terms.iter().any(|t| hay.contains(t)) {
-        return false;
-    }
-    true
+#[cfg(test)]
+pub(super) fn seed(row: HiLogEntry) {
+    change(|tab| {
+        tab.rows
+            .push([row.into()], tab.options.capacity, &tab.filters)
+    });
+}
+#[cfg(test)]
+pub(super) fn switch_pending() {
+    change(|tab| tab.busy = true);
 }
 
-fn accepts(f: &Filters, entry: &HiLogEntry, query: &str, parsed: &ParsedQuery) -> bool {
-    (!f.current || f.pids.contains(&entry.pid))
-        && matches_field(&f.domain, &entry.domain)
-        && matches_field(&f.tag, &entry.tag)
-        && match &f.pattern {
-            Some(Ok(re)) => re.is_match(&entry.raw),
-            Some(Err(_)) => false,
-            None => {
-                if query.is_empty() {
-                    true
-                } else {
-                    accepts_query(f, entry, parsed)
-                }
-            }
-        }
-}
-pub(super) fn filtered() -> Vec<HiLogEntry> {
-    filters().with(|f| {
-        state().with(|s| {
-            let target = f.device.as_ref().or(s.selected_device_id.as_ref());
-            if f.current
-                && (f.target.as_ref().is_none_or(|(device, bundle)| {
-                    target != Some(device) || configurations::active_bundle(s) != *bundle
-                }) || f.source.as_ref() != target)
-            {
-                return vec![];
-            }
-            let query = s.hilog_filter.trim();
-            let parsed = parse_query(query);
-            s.hilog_entries
-                .iter()
-                .filter(|entry| {
-                    entry.level >= s.hilog_min_level && accepts(f, entry, query, &parsed)
-                })
-                .cloned()
-                .collect()
-        })
-    })
-}
-
+#[cfg(test)]
+mod tests;
 pub(crate) fn export() {
-    let lines = filtered();
+    let lines = super::filtered_hilog_entries();
     let project = app_services().project;
     crate::plugins::app_owner().run(move || {
         spawn(async move {
@@ -964,7 +584,7 @@ pub(crate) fn jump(Link(name, line, column): &Link) {
 }
 
 #[cfg(test)]
-mod tests {
+mod location_tests {
     use super::*;
     #[test]
     fn links_paths_with_optional_columns() {
@@ -1018,86 +638,5 @@ mod tests {
         }
         assert_eq!(location("https://example.org/lib.cxx:10"), None);
         assert_eq!(location("manifest.json:0"), None);
-    }
-    #[test]
-    fn pid_and_advanced_filters_are_conjunctive() {
-        let mut f = Filters {
-            current: true,
-            pids: vec![9],
-            tag: "OH, JSApp".into(),
-            domain: "A03d00".into(),
-            pattern: Some(Regex::new("test[0-9]+").map_err(|e| e.to_string())),
-            ..Default::default()
-        };
-        let log = HiLogEntry {
-            raw: "test42".into(),
-            pid: 9,
-            tid: 0,
-            tag: "JSApp".into(),
-            domain: "a03D00".into(),
-            level: HiLogLevel::Info,
-            message: "test42".into(),
-            timestamp: String::new(),
-        };
-        let empty = parse_query("");
-        assert!(accepts(&f, &log, "", &empty));
-        f.pids = vec![10];
-        assert!(!accepts(&f, &log, "", &empty));
-        f.pids.push(9);
-        f.pattern = Some(Err("invalid".into()));
-        assert!(!accepts(&f, &log, "", &empty));
-    }
-
-    #[test]
-    fn parses_structured_hilog_dsl_and_extracts_diagnostics() {
-        let parsed =
-            parse_query("package:mine level:error -tag:Thermal domain:0xA03D00 pid:42 fail");
-        assert!(parsed.package_mine);
-        assert_eq!(parsed.min_level, Some(HiLogLevel::Error));
-        assert_eq!(parsed.exclude_tags, vec!["thermal"]);
-        assert_eq!(parsed.domains, vec!["a03d00"]);
-        assert_eq!(parsed.pids, vec![42]);
-        assert_eq!(parsed.terms, vec!["fail"]);
-
-        let f = Filters {
-            pids: vec![42],
-            ..Default::default()
-        };
-        let err = HiLogEntry {
-            timestamp: "12-21 10:00:00.000".into(),
-            pid: 42,
-            tid: 7,
-            level: HiLogLevel::Error,
-            domain: "A03D00".into(),
-            tag: "Net".into(),
-            message: r#"fail code: 16000001 url=https://example.com/api payload={"ok":false,"items":[1,2]}"#.into(),
-            raw: "fail code: 16000001".into(),
-        };
-        assert!(accepts_query(&f, &err, &parsed));
-        let mut thermal = err.clone();
-        thermal.tag = "Thermal".into();
-        assert!(!accepts_query(&f, &thermal, &parsed));
-        let mut info = err.clone();
-        info.level = HiLogLevel::Info;
-        assert!(!accepts_query(&f, &info, &parsed));
-
-        assert_eq!(
-            extract_json(&err.message).expect("json")["ok"],
-            serde_json::json!(false)
-        );
-        assert_eq!(
-            extract_url(&err.message).as_deref(),
-            Some("https://example.com/api")
-        );
-        assert_eq!(
-            extract_error_code(&err.message).as_deref(),
-            Some("16000001")
-        );
-
-        let std_line = ViewFormat::standard().format_entry(&err);
-        let cmp_line = ViewFormat::compact().format_entry(&err);
-        assert!(std_line.contains("A03D00"));
-        assert!(!cmp_line.contains("A03D00"));
-        assert!(cmp_line.contains("Net"));
     }
 }

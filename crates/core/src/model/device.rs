@@ -87,6 +87,7 @@ pub enum DeviceKey {
 /// Coordinates refer to device pixels in the current orientation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceInput {
+    LongPress(u32, u32),
     Tap(u32, u32),
     Swipe { from: (u32, u32), to: (u32, u32) },
     Back,
@@ -183,6 +184,15 @@ pub struct DeviceInfo {
     pub name: String,
     pub is_emulator: bool,
     pub state: DeviceState,
+}
+
+/// Hardware information queried on demand for a single online target.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeviceHardware {
+    pub model: String,
+    pub api: Option<u32>,
+    pub abi: String,
+    pub resolution: Option<(u32, u32)>,
 }
 
 /// ArkUI Inspector 节点矩形（设备像素，`bounds: "[x1,y1][x2,y2]"`）。

@@ -269,6 +269,7 @@ pub fn trigger_run() {
 /// 轮询后台构建流、HiLog 流、DAP 调试快照与异步任务完成状态（UI 线程定时调用）。
 pub fn poll_runtime_streams() {
     super::tasks::poll();
+    super::hilog::poll_streams();
     super::arkui_x::poll();
     poll_reload();
     super::testing::poll();
@@ -467,9 +468,18 @@ pub fn poll_runtime_streams() {
 
     let mut jump_to_paused: Option<(PathBuf, u32, u32)> = None;
 
+    super::hilog::append(hilogs);
+    if let Some(outcome) = finished.as_ref().filter(|o| o.started_hilog)
+        && let BuildJobKind::Run { device_id, .. } | BuildJobKind::Debug { device_id, .. } =
+            &outcome.kind
+    {
+        super::hilog::started(
+            device_id,
+            matches!(outcome.kind, BuildJobKind::Debug { .. }),
+        );
+    }
     state().update(|s| {
         s.output.stream(streamed);
-        super::hilog::append(s, hilogs);
         if let Some(snap) = live_debug_snap.filter(|_| debug_changed) {
             let previous = s
                 .debug_snapshot
@@ -570,17 +580,6 @@ pub fn poll_runtime_streams() {
         }
         if let Some(outcome) = finished {
             s.job = None;
-            if outcome.started_hilog
-                && let BuildJobKind::Run { device_id, .. } | BuildJobKind::Debug { device_id, .. } =
-                    &outcome.kind
-            {
-                s.hilog_running = true;
-                s.hilog_entries.clear();
-                super::hilog::started(
-                    device_id,
-                    matches!(outcome.kind, BuildJobKind::Debug { .. }),
-                );
-            }
             if cancelled {
                 if let Some(Ok(snapshot)) = outcome.debug_session {
                     super::debug::release(snapshot.session_id);

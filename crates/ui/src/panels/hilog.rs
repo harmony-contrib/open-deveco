@@ -1,21 +1,20 @@
 //! 底部面板：HiLog 实时设备日志与级别/关键字过滤。
 
+mod menus;
 use super::console;
 use nsh_base::theme;
 use nsh_core::prelude::*;
-use open_deveco_core::{DeviceState, HiLogEntry, HiLogLevel};
+use open_deveco_core::{DeviceState, HiLogLevel};
 
 use crate::controls::{
     FloatingMenuItem, config_menu, icon_button, icon_menu, icon_menu_action,
-    icon_menu_check_action, menu_divider, modal_backdrop, modal_shell, option_checkbox,
-    primary_button, scope_chip, secondary_button, secondary_icon_button, text_field,
+    icon_menu_check_action, menu_divider, modal_backdrop, modal_shell, primary_button, scope_chip,
+    secondary_button, secondary_icon_button, text_field,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
-use crate::store::{
-    self,
-    hilog::{self, filters},
-};
+use crate::store::{self, hilog};
+#[cfg(test)]
 use std::time::Duration;
 
 fn device_picker(narrow: Signal<bool>) -> impl IntoElement {
@@ -47,7 +46,7 @@ fn device_picker(narrow: Signal<bool>) -> impl IntoElement {
                             label,
                             move || store::select_hilog_device(d.id.clone()),
                         )
-                        .disabled(|| filters().with(|f| f.busy))
+                        .disabled(|| hilog::with(|f| f.busy))
                         .into_element()
                     })
                     .collect::<Vec<_>>()
@@ -70,10 +69,6 @@ fn device_picker(narrow: Signal<bool>) -> impl IntoElement {
     )
 }
 
-fn display(entry: &HiLogEntry) -> SharedString {
-    filters().with(|f| f.format.format_entry(entry))
-}
-
 fn level_color(level: HiLogLevel) -> AdaptiveColor {
     crate::theme::role(match level {
         HiLogLevel::Fatal => "hilog-fatal",
@@ -84,145 +79,89 @@ fn level_color(level: HiLogLevel) -> AdaptiveColor {
     })
 }
 
-fn line_actions(entries: Memo<Vec<HiLogEntry>>, index: usize) -> Vec<FloatingMenuItem> {
-    let Some(entry) = entries.with_untracked(|v| v.get(index).cloned()) else {
-        return Vec::new();
-    };
-    let tag = entry.tag.clone();
-    let domain = entry.domain.clone();
-    let pid = entry.pid;
-    let selection_text = if entry.raw.is_empty() {
-        entry.message.clone()
-    } else {
-        entry.raw.clone()
-    };
-    let mut actions = vec![FloatingMenuItem::divider()];
-    if let Some(json) = hilog::extract_json(&entry.message) {
-        let title = if tag.is_empty() {
-            nsh_core::t!("hilog.show_json")
-        } else {
-            format!("{} ({tag})", nsh_core::t!("hilog.show_json"))
-        };
-        actions.push(FloatingMenuItem::action(
-            Some(Lucide::Braces),
-            nsh_core::t!("hilog.show_json"),
-            None,
-            false,
-            move || hilog::open_json(title.clone(), json.clone()),
-        ));
-    }
-    actions.push(FloatingMenuItem::action(
-        Some(Lucide::Bug),
-        nsh_core::t!("hilog.analyze_faultlog"),
-        None,
-        false,
-        move || hilog::analyze_in_faultlog(index),
-    ));
-    if let Some(code) = hilog::extract_error_code(&entry.message) {
-        let label = format!("{} ({code})", nsh_core::t!("hilog.search_error"));
-        actions.push(FloatingMenuItem::action(
-            Some(Lucide::BookOpen),
-            label,
-            None,
-            false,
-            move || store::source::reference::open_query(code.clone()),
-        ));
-    }
-    if let Some(url) = hilog::extract_url(&entry.message) {
-        actions.push(FloatingMenuItem::action(
-            Some(Lucide::Link),
-            nsh_core::t!("hilog.copy_url"),
-            None,
-            false,
-            move || store::copy_text_to_clipboard("URL", url.clone()),
-        ));
-    }
-    actions.push(FloatingMenuItem::action(
-        Some(Lucide::GitCompareArrows),
-        nsh_core::t!("hilog.compare_clipboard"),
-        None,
-        false,
-        move || hilog::open_compare_clipboard(selection_text.clone()),
-    ));
-    let ai_entry = entry.clone();
-    actions.push(FloatingMenuItem::action(
-        Some(Lucide::Sparkles),
-        nsh_core::t!("hilog.explain_ai"),
-        None,
-        false,
-        move || hilog::explain_with_ai(&ai_entry),
-    ));
-    actions.push(FloatingMenuItem::divider());
-    if !tag.is_empty() {
-        let inc = tag.clone();
-        let exc = tag;
-        actions.push(FloatingMenuItem::action(
-            Some(Lucide::Funnel),
-            nsh_core::t!("context.filter_tag"),
-            None,
-            false,
-            move || filters().update(|f| f.tag = inc.clone()),
-        ));
-        actions.push(FloatingMenuItem::action(
-            Some(Lucide::FunnelX),
-            format!("{} (-tag:{exc})", nsh_core::t!("hilog.exclude_tag")),
-            None,
-            false,
-            move || hilog::append_filter_token(&format!("-tag:{exc}")),
-        ));
-    }
-    if !domain.is_empty() {
-        actions.push(FloatingMenuItem::action(
-            Some(Lucide::Funnel),
-            nsh_core::t!("context.filter_domain"),
-            None,
-            false,
-            move || filters().update(|f| f.domain = domain.clone()),
-        ));
-    }
-    if pid > 0 {
-        actions.push(FloatingMenuItem::action(
-            Some(Lucide::Funnel),
-            format!("{} (pid:{pid})", nsh_core::t!("hilog.filter_pid")),
-            None,
-            false,
-            move || hilog::append_filter_token(&format!("pid:{pid}")),
-        ));
-    }
-    actions.push(FloatingMenuItem::divider());
-    actions.push(FloatingMenuItem::action(
-        Some(Lucide::Pause),
-        nsh_core::t!(if filters().with_untracked(|f| f.paused) {
-            "hilog.resume_output"
-        } else {
-            "hilog.pause_output"
-        }),
-        None,
-        false,
-        hilog::toggle_pause,
-    ));
-    actions.push(FloatingMenuItem::action(
-        Some(Lucide::OctagonX),
-        nsh_core::t!("hilog.kill_app"),
-        None,
-        store::hilog_device().is_none(),
-        move || hilog::kill_app((pid > 0).then_some(pid)),
-    ));
-    actions.push(FloatingMenuItem::action(
-        Some(Lucide::Eraser),
-        nsh_core::t!("panels.hilog_clear"),
-        None,
-        false,
-        store::clear_hilog,
-    ));
-    actions.push(FloatingMenuItem::action(
-        Some(Lucide::Download),
-        nsh_core::t!("device_tools.export"),
-        None,
-        false,
-        hilog::export,
-    ));
-    actions
+pub(crate) fn tabs(primary: Signal<bool>) -> impl IntoElement {
+    let titles = computed(hilog::tabs);
+    let active = computed(hilog::selected);
+    view()
+        .flex_row()
+        .items_center()
+        .child(each(
+            move || titles.get(),
+            |t| t.0,
+            move |t, _| {
+                let id = t.with_untracked(|t| t.0);
+                let selected = move || primary.get() && active.get() == id;
+                let label = move || {
+                    t.with(|(_, device, running)| {
+                        let name = tr("tabs.hilog")();
+                        let state = if *running { "● " } else { "" };
+                        match device {
+                            Some(value) if id != 1 => {
+                                format!("{state}{name} {id} · {value}").into()
+                            }
+                            Some(value) => format!("{state}{name} · {value}").into(),
+                            None if id != 1 => format!("{name} {id}").into(),
+                            None => name,
+                        }
+                    })
+                };
+                view()
+                    .flex_row()
+                    .items_center()
+                    .h(px(32.))
+                    .border_b(px(2.))
+                    .border_color(move || {
+                        if selected() {
+                            theme().ring
+                        } else {
+                            AdaptiveColor::TRANSPARENT
+                        }
+                    })
+                    .child(
+                        crate::controls::button()
+                            .test_id(&format!("hilog.tab.{id}"))
+                            .accessibility_label(label)
+                            .selected(selected)
+                            .h(px(30.))
+                            .px_2()
+                            .justify_center()
+                            .max_w(px(232.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(|| theme().foreground.opacity(0.05)))
+                            .on_press(move || {
+                                hilog::select(id);
+                                primary.set(true);
+                            })
+                            .child(text(label).truncate().text_size(px(13.))),
+                    )
+                    .child(when(
+                        move || titles.with(|v| v.len() > 1) || t.with(|t| t.1.is_some()),
+                        move || {
+                            icon_button(
+                                Lucide::X,
+                                tr("hilog_sessions.close"),
+                                || false,
+                                move || hilog::close(id),
+                            )
+                            .test_id(&format!("hilog.close.{id}"))
+                            .size(px(20.))
+                        },
+                    ))
+            },
+        ))
+        .child(
+            icon_button(
+                Lucide::Plus,
+                tr("hilog_sessions.add"),
+                || false,
+                move || {
+                    hilog::add();
+                    primary.set(true);
+                },
+            )
+            .test_id("hilog.add")
+            .size(px(24.)),
+        )
 }
 
 fn format_menu() -> impl IntoElement {
@@ -231,44 +170,44 @@ fn format_menu() -> impl IntoElement {
             Some(Lucide::LayoutList),
             tr("hilog.format_standard"),
             None,
-            || filters().update(|f| f.format = hilog::ViewFormat::standard()),
+            || hilog::set_format(|f| *f = hilog::ViewFormat::standard()),
         ))
         .child(icon_menu_action(
             Some(Lucide::Rows2),
             tr("hilog.format_compact"),
             None,
-            || filters().update(|f| f.format = hilog::ViewFormat::compact()),
+            || hilog::set_format(|f| *f = hilog::ViewFormat::compact()),
         ))
         .child(menu_divider())
         .child(icon_menu_check_action(
-            || filters().with(|f| f.format.show_timestamp),
+            || hilog::with(|f| f.format.clone().unwrap_or_default().show_timestamp),
             tr("hilog.col_timestamp"),
-            || filters().update(|f| f.format.show_timestamp = !f.format.show_timestamp),
+            || hilog::set_format(|f| f.show_timestamp = !f.show_timestamp),
         ))
         .child(icon_menu_check_action(
-            || filters().with(|f| f.format.show_level),
+            || hilog::with(|f| f.format.clone().unwrap_or_default().show_level),
             tr("hilog.col_level"),
-            || filters().update(|f| f.format.show_level = !f.format.show_level),
+            || hilog::set_format(|f| f.show_level = !f.show_level),
         ))
         .child(icon_menu_check_action(
-            || filters().with(|f| f.format.show_pid),
+            || hilog::with(|f| f.format.clone().unwrap_or_default().show_pid),
             tr("hilog.col_pid"),
-            || filters().update(|f| f.format.show_pid = !f.format.show_pid),
+            || hilog::set_format(|f| f.show_pid = !f.show_pid),
         ))
         .child(icon_menu_check_action(
-            || filters().with(|f| f.format.show_tid),
+            || hilog::with(|f| f.format.clone().unwrap_or_default().show_tid),
             tr("hilog.col_tid"),
-            || filters().update(|f| f.format.show_tid = !f.format.show_tid),
+            || hilog::set_format(|f| f.show_tid = !f.show_tid),
         ))
         .child(icon_menu_check_action(
-            || filters().with(|f| f.format.show_domain),
+            || hilog::with(|f| f.format.clone().unwrap_or_default().show_domain),
             tr("device_tools.domain"),
-            || filters().update(|f| f.format.show_domain = !f.format.show_domain),
+            || hilog::set_format(|f| f.show_domain = !f.show_domain),
         ))
         .child(icon_menu_check_action(
-            || filters().with(|f| f.format.show_tag),
+            || hilog::with(|f| f.format.clone().unwrap_or_default().show_tag),
             tr("device_tools.tag"),
-            || filters().update(|f| f.format.show_tag = !f.format.show_tag),
+            || hilog::set_format(|f| f.show_tag = !f.show_tag),
         ))
 }
 
@@ -366,9 +305,9 @@ fn json_tree(key: Option<String>, value: serde_json::Value, depth: usize) -> Any
 
 fn json_modal() -> impl IntoElement {
     when(
-        || filters().with(|f| f.json_modal.is_some()),
+        || hilog::with(|f| f.json_modal.is_some()),
         || {
-            let Some(modal) = filters().with_untracked(|f| f.json_modal.clone()) else {
+            let Some(modal) = hilog::with(|f| f.json_modal.clone()) else {
                 return view().into_element();
             };
             crate::modals::dismiss_on_escape(hilog::close_json);
@@ -416,9 +355,9 @@ fn json_modal() -> impl IntoElement {
 
 fn diff_modal() -> impl IntoElement {
     when(
-        || filters().with(|f| f.diff_modal.is_some()),
+        || hilog::with(|f| f.diff_modal.is_some()),
         || {
-            let Some(modal) = filters().with_untracked(|f| f.diff_modal.clone()) else {
+            let Some(modal) = hilog::with(|f| f.diff_modal.clone()) else {
                 return view().into_element();
             };
             crate::modals::dismiss_on_escape(hilog::close_diff);
@@ -492,10 +431,204 @@ fn diff_modal() -> impl IntoElement {
     )
 }
 
+fn line_actions(index: usize) -> Vec<FloatingMenuItem> {
+    let Some((seq, marked, entry, package, formatted)) = hilog::row(index, |r| {
+        let entry = &r.record.entry;
+        (
+            r.seq,
+            r.marked,
+            entry.clone(),
+            r.package().map(str::to_owned),
+            r.json.is_some(),
+        )
+    }) else {
+        return Vec::new();
+    };
+    let id = hilog::selected();
+    let message = &entry.message;
+    let tag = entry.tag.clone();
+    let domain = entry.domain.clone();
+    let pid = entry.pid;
+    let regex = hilog::with(|t| t.filters.criteria.regex);
+    let selection_text = if entry.raw.is_empty() {
+        entry.message.clone()
+    } else {
+        entry.raw.clone()
+    };
+    let mut actions = vec![FloatingMenuItem::divider()];
+    actions.push(FloatingMenuItem::action(
+        Some(Lucide::Star),
+        tr(if marked {
+            "hilog_sessions.unmark"
+        } else {
+            "hilog_sessions.mark"
+        })(),
+        None,
+        false,
+        move || hilog::bookmark(id, seq),
+    ));
+    if formatted
+        || serde_json::from_str::<serde_json::Value>(message)
+            .is_ok_and(|v| v.is_object() || v.is_array())
+    {
+        actions.push(FloatingMenuItem::action(
+            Some(Lucide::Code),
+            tr(if formatted {
+                "hilog_sessions.original"
+            } else {
+                "hilog_sessions.json"
+            })(),
+            None,
+            false,
+            move || hilog::json(id, seq),
+        ));
+    }
+    if let Some(json) = hilog::extract_json(&entry.message) {
+        let title = if tag.is_empty() {
+            nsh_core::t!("hilog.show_json")
+        } else {
+            format!("{} ({tag})", nsh_core::t!("hilog.show_json"))
+        };
+        actions.push(FloatingMenuItem::action(
+            Some(Lucide::Braces),
+            nsh_core::t!("hilog.show_json"),
+            None,
+            false,
+            move || hilog::open_json(title.clone(), json.clone()),
+        ));
+    }
+    if let Some(code) = hilog::extract_error_code(&entry.message) {
+        let label = format!("{} ({code})", nsh_core::t!("hilog.search_error"));
+        actions.push(FloatingMenuItem::action(
+            Some(Lucide::BookOpen),
+            label,
+            None,
+            false,
+            move || store::source::reference::open_query(code.clone()),
+        ));
+    }
+    if let Some(url) = hilog::extract_url(&entry.message) {
+        actions.push(FloatingMenuItem::action(
+            Some(Lucide::Link),
+            nsh_core::t!("hilog.copy_url"),
+            None,
+            false,
+            move || store::copy_text_to_clipboard("URL", url.clone()),
+        ));
+    }
+    actions.push(FloatingMenuItem::action(
+        Some(Lucide::GitCompareArrows),
+        nsh_core::t!("hilog.compare_clipboard"),
+        None,
+        false,
+        move || hilog::open_compare_clipboard(selection_text.clone()),
+    ));
+    let ai_entry = entry.clone();
+    actions.push(FloatingMenuItem::action(
+        Some(Lucide::Sparkles),
+        nsh_core::t!("hilog.explain_ai"),
+        None,
+        false,
+        move || hilog::explain_with_ai(&ai_entry),
+    ));
+    actions.push(FloatingMenuItem::divider());
+    actions.push(FloatingMenuItem::action(
+        Some(Lucide::ListFilter),
+        tr("fault.analyze")(),
+        None,
+        message.is_empty(),
+        move || super::faultlog::from_hilog(hilog::stack(id, seq)),
+    ));
+    if !tag.is_empty() {
+        let exclude = tag.clone();
+        actions.push(FloatingMenuItem::action(
+            Some(Lucide::Funnel),
+            tr("context.filter_tag")(),
+            None,
+            false,
+            move || hilog::edit(|f| f.criteria.tag = tag.clone()),
+        ));
+        actions.push(FloatingMenuItem::action(
+            Some(Lucide::Funnel),
+            tr("hilog_sessions.exclude")(),
+            None,
+            regex,
+            move || hilog::append_filter_token(&format!("-tag:{exclude}")),
+        ));
+    }
+    if !domain.is_empty() {
+        actions.push(FloatingMenuItem::action(
+            Some(Lucide::Funnel),
+            tr("context.filter_domain")(),
+            None,
+            false,
+            move || hilog::edit(|f| f.criteria.domain = domain.clone()),
+        ));
+    }
+    if pid > 0 {
+        actions.push(FloatingMenuItem::action(
+            Some(Lucide::Funnel),
+            format!("{} (pid:{pid})", nsh_core::t!("hilog.filter_pid")),
+            None,
+            regex,
+            move || hilog::append_filter_token(&format!("pid:{pid}")),
+        ));
+    }
+    actions.push(FloatingMenuItem::divider());
+    actions.push(FloatingMenuItem::action(
+        Some(Lucide::Pause),
+        nsh_core::t!(if hilog::with(|t| t.paused) {
+            "hilog.resume_output"
+        } else {
+            "hilog.pause_output"
+        }),
+        None,
+        false,
+        hilog::pause,
+    ));
+    actions.push(FloatingMenuItem::action(
+        Some(Lucide::OctagonX),
+        nsh_core::t!("hilog.kill_app"),
+        None,
+        pid == 0
+            || store::hilog_device().is_none()
+            || hilog::with(|t| t.archive.is_some())
+            || !package.as_ref().is_some_and(|p| p.contains('.')),
+        move || {
+            if let Some(name) = &package
+                && id == hilog::selected()
+            {
+                hilog::kill_app(pid, name);
+            }
+        },
+    ));
+    actions.push(FloatingMenuItem::action(
+        Some(Lucide::Eraser),
+        tr("panels.hilog_clear")(),
+        None,
+        false,
+        store::clear_hilog,
+    ));
+    actions.push(FloatingMenuItem::action(
+        Some(Lucide::Download),
+        tr("device_tools.export")(),
+        None,
+        false,
+        hilog::export,
+    ));
+    actions
+}
+
 pub fn hilog_panel() -> impl IntoElement {
-    let _poll = set_interval(Duration::from_secs(1), hilog::poll);
-    let entries = hilog::entries();
-    let lines = computed(move || entries.with(|v| v.iter().map(display).collect::<Vec<_>>()));
+    let selected = computed(hilog::selected);
+    dynamic(move || {
+        selected.get();
+        untracked(content)
+    })
+}
+
+fn content() -> impl IntoElement {
+    let _poll = set_interval(std::time::Duration::from_secs(2), hilog::poll);
     let query = element_ref();
     let controls = console::Controls::new()
         .prefix("hilog")
@@ -575,14 +708,28 @@ pub fn hilog_panel() -> impl IntoElement {
                                 },
                                 store::toggle_hilog,
                             )
-                            .busy(|| filters().with(|f| f.busy))
+                            .busy(|| hilog::with(|f| f.busy))
                             .disabled(|| {
-                                filters().with(|f| f.busy)
+                                hilog::with(|f| f.busy || f.archive.is_some())
                                     || (!store::hilog_running() && store::hilog_device().is_none())
                             })
                             .h(px(26.)),
                         )
-                        .child(device_picker(narrow))
+                        .child(when(
+                            || hilog::with(|t| t.archive.is_none()),
+                            move || device_picker(narrow),
+                        ))
+                        .child(
+                            icon_button(
+                                Lucide::Pause,
+                                tr("hilog_sessions.pause"),
+                                || hilog::with(|t| t.paused),
+                                hilog::pause,
+                            )
+                            .test_id("hilog.pause")
+                            .size(px(24.))
+                            .disabled(|| !store::hilog_running()),
+                        )
                         .child(when(
                             move || narrow.get(),
                             || {
@@ -605,33 +752,6 @@ pub fn hilog_panel() -> impl IntoElement {
                         .child(level_buttons.style_when(move || narrow.get(), |s| s.hidden()))
                         .child(
                             icon_button(
-                                Lucide::Pause,
-                                || {
-                                    tr(if filters().with(|f| f.paused) {
-                                        "hilog.resume_output"
-                                    } else {
-                                        "hilog.pause_output"
-                                    })()
-                                },
-                                || filters().with(|f| f.paused),
-                                hilog::toggle_pause,
-                            )
-                            .test_id("hilog.pause")
-                            .size(px(24.)),
-                        )
-                        .child(
-                            icon_button(
-                                Lucide::OctagonX,
-                                tr("hilog.kill_app"),
-                                || false,
-                                || hilog::kill_app(None),
-                            )
-                            .test_id("hilog.kill")
-                            .disabled(|| store::hilog_device().is_none())
-                            .size(px(24.)),
-                        )
-                        .child(
-                            icon_button(
                                 Lucide::Eraser,
                                 tr("panels.hilog_clear"),
                                 || false,
@@ -640,7 +760,6 @@ pub fn hilog_panel() -> impl IntoElement {
                             .test_id("hilog.clear")
                             .size(px(24.)),
                         )
-                        .child(format_menu())
                         .child(console::view_controls(controls)),
                 )
                 .child(view().flex_1())
@@ -660,11 +779,8 @@ pub fn hilog_panel() -> impl IntoElement {
                     icon_button(
                         Lucide::Regex,
                         tr("device_tools.regex"),
-                        || filters().with(|f| f.regex),
-                        || {
-                            filters().update(|f| f.regex = !f.regex);
-                            hilog::compile()
-                        },
+                        || hilog::with(|f| f.filters.criteria.regex),
+                        || hilog::edit(|f| f.criteria.regex = !f.criteria.regex),
                     )
                     .test_id("hilog.regex")
                     .size(px(24.)),
@@ -677,7 +793,7 @@ pub fn hilog_panel() -> impl IntoElement {
                         hilog::export,
                     )
                     .test_id("hilog.export")
-                    .disabled(move || entries.with(Vec::is_empty))
+                    .disabled(move || hilog::count() == 0)
                     .size(px(24.)),
                 ),
         )
@@ -692,50 +808,63 @@ pub fn hilog_panel() -> impl IntoElement {
                 .py_1()
                 .border_b_1()
                 .border_color(|| theme().border)
-                .child(option_checkbox(
-                    "device_tools.current",
-                    || filters().with(|f| f.current),
-                    hilog::switch_app,
-                ))
+                .child(menus::processes())
                 .child(
                     text_field()
                         .w(px(130.))
                         .test_id("hilog.domain")
                         .placeholder(tr_string("device_tools.domain"))
-                        .value(|| filters().with(|f| f.domain.clone()))
-                        .on_change(|v: &str| filters().update(|f| f.domain = v.to_string())),
+                        .value(|| hilog::with(|t| t.filters.criteria.domain.clone()))
+                        .on_change(|v: &str| hilog::edit(|f| f.criteria.domain = v.to_string())),
                 )
                 .child(
                     text_field()
                         .w(px(145.))
                         .test_id("hilog.tag")
                         .placeholder(tr_string("device_tools.tag"))
-                        .value(|| filters().with(|f| f.tag.clone()))
-                        .on_change(|v: &str| filters().update(|f| f.tag = v.to_string())),
+                        .value(|| hilog::with(|t| t.filters.criteria.tag.clone()))
+                        .on_change(|v: &str| hilog::edit(|f| f.criteria.tag = v.to_string())),
                 )
-                .children(
-                    [
-                        "tag:",
-                        "-tag:",
-                        "domain:",
-                        "pid:",
-                        "level:error",
-                        "package:mine",
-                    ]
-                    .into_iter()
-                    .map(|hint| {
-                        scope_chip(hint, || false, move || hilog::append_filter_token(hint))
-                            .px_1p5()
-                            .h(px(22.))
-                    }),
-                ),
+                .child(format_menu())
+                .child(menus::presets())
+                .child(
+                    icon_button(
+                        Lucide::Star,
+                        tr("hilog_sessions.marked"),
+                        || hilog::with(|t| t.filters.marked),
+                        || hilog::edit(|f| f.marked = !f.marked),
+                    )
+                    .test_id("hilog.bookmarks")
+                    .size(px(24.)),
+                )
+                .child(when(
+                    || hilog::with(|t| t.archive.is_none()),
+                    || {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(menus::acquisition())
+                            .child(menus::archives())
+                            .child(menus::clear())
+                    },
+                ))
+                .child(when(
+                    || hilog::with(|t| t.transfer()),
+                    || {
+                        crate::controls::secondary_button(
+                            tr("modals.cancel"),
+                            hilog::cancel_archive,
+                        )
+                    },
+                )),
         )
         .child(when(
             || hilog::error_message().is_some(),
             || super::error_banner(|| hilog::error_message().unwrap_or_default().into()),
         ))
         .child(when(
-            move || entries.with(Vec::is_empty) && hilog::error_message().is_none(),
+            move || hilog::count() == 0 && hilog::error_message().is_none(),
             || {
                 text(|| tr(hilog::empty_hint())())
                     .px_2()
@@ -744,16 +873,13 @@ pub fn hilog_panel() -> impl IntoElement {
                     .text_color(|| theme().muted_foreground)
             },
         ))
-        .child(console::output_with(
-            lines,
+        .child(console::hilog_output(
             controls,
-            move |index| {
-                entries.with(|v| {
-                    v.get(index)
-                        .map_or_else(|| theme().foreground, |e| level_color(e.level))
-                })
+            |i| {
+                hilog::row(i, |row| level_color(row.record.entry.level))
+                    .unwrap_or_else(|| theme().foreground)
             },
-            move |index| index.map_or_else(Vec::new, |i| line_actions(entries, i)),
+            |index| index.map_or_else(Vec::new, line_actions),
         ))
         .child(json_modal())
         .child(diff_modal())

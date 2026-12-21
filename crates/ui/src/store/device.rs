@@ -181,7 +181,7 @@ pub fn select_device(device_id: String) {
 }
 
 pub(crate) fn hilog_device() -> Option<String> {
-    let selected = super::hilog::filters().with(|f| f.device.clone());
+    let selected = super::hilog::with(|f| f.device.clone());
     if let Some(id) = selected {
         return state()
             .with(|s| {
@@ -195,7 +195,7 @@ pub(crate) fn hilog_device() -> Option<String> {
 }
 
 pub(crate) fn select_hilog_device(id: String) {
-    if super::hilog::filters().with_untracked(|f| f.busy)
+    if super::hilog::with(|f| f.busy)
         || !state().with_untracked(|s| {
             s.devices
                 .iter()
@@ -204,37 +204,31 @@ pub(crate) fn select_hilog_device(id: String) {
     {
         return;
     }
-    let switching = hilog_device().as_ref() != Some(&id);
-    super::hilog::filters().update(|f| f.device = Some(id));
-    if switching {
-        clear_hilog();
-        super::hilog::poll();
-    }
+    super::hilog::select_device(id);
 }
 
 pub fn hilog_running() -> bool {
-    state().with(|s| s.hilog_running)
+    super::hilog::with(|t| t.running)
 }
 
 pub fn hilog_min_level() -> HiLogLevel {
-    state().with(|s| s.hilog_min_level)
+    super::hilog::with(|t| t.filters.criteria.min_level)
 }
 
 pub fn set_hilog_min_level(level: HiLogLevel) {
-    state().update(|s| s.hilog_min_level = level);
+    super::hilog::edit(|f| f.criteria.min_level = level);
 }
 
 pub fn hilog_filter() -> String {
-    state().with(|s| s.hilog_filter.clone())
+    super::hilog::with(|t| t.filters.criteria.query.clone())
 }
 
 pub fn set_hilog_filter(filter: String) {
-    state().update(|s| s.hilog_filter = filter);
-    super::hilog::compile();
+    super::hilog::edit(|f| f.criteria.query = filter);
 }
 
 pub fn clear_hilog() {
-    state().update(|s| s.hilog_entries.clear());
+    super::hilog::clear();
 }
 
 pub fn filtered_hilog_entries() -> Vec<HiLogEntry> {
@@ -270,6 +264,29 @@ pub fn set_device_window_open(open: bool) {
         crate::windows::device::clear_tools();
     }
     state().update(|s| s.show_device_window = open);
+}
+
+pub(crate) fn focus_device_tool(id: String, tab: Option<BottomTab>) {
+    // Closing the manager disposes its transient row owner. Route the action
+    // on the originating project and close only after the dock has opened.
+    crate::projects::on_project(move || {
+        if !devices()
+            .iter()
+            .any(|d| d.id == id && d.state == open_deveco_core::DeviceState::Online)
+        {
+            return;
+        }
+        select_device(id);
+        #[cfg(feature = "terminal")]
+        if tab == Some(BottomTab::Terminal) {
+            terminal::open_device();
+        }
+        state().update(|s| match tab {
+            Some(tab) => s.open_tool(tab),
+            None => s.open_tool(RightPanelTab::DeviceFiles),
+        });
+        set_device_window_open(false);
+    })
 }
 
 pub fn focus_hilog_panel() {
@@ -442,8 +459,8 @@ mod tests {
             .collect();
         state().update(|s| {
             apply_devices(s, Ok(devices), false);
-            s.hilog_entries = vec![log_entry("previous phone output")];
         });
+        crate::store::hilog::seed(log_entry("previous phone output"));
         set_run_targets(vec!["a".into(), "b".into()]);
         view()
             .flex_col()
@@ -508,9 +525,8 @@ mod tests {
     #[component]
     fn StreamSwitch() -> impl IntoElement {
         use crate::store::hilog;
-        state().update(|s| s.hilog_running = true);
         hilog::started("a", false);
-        hilog::filters().update(|f| f.busy = true);
+        hilog::switch_pending();
         // HDC can already have produced rows for the new target by the
         // time the UI processes the start notification.
         let device = BufferedDevice(Mutex::new(vec![log_entry("first row on b")]));
@@ -539,8 +555,8 @@ mod tests {
         state().update(|s| {
             s.debug_console_logs = vec!["trace hello".into(), "value 42".into()];
             s.debug_eval_input = "x + 1".into();
-            s.hilog_entries = vec![log_entry("system log")];
         });
+        crate::store::hilog::seed(log_entry("system log"));
         view()
             .flex_col()
             .w_full()

@@ -40,6 +40,28 @@ impl DeviceService for Devices {
     fn install_package(&self, _: &str, _: &std::path::Path) -> CoreResult<()> {
         unreachable!()
     }
+    fn has_remote_provider(&self) -> bool {
+        true
+    }
+    fn remote_devices(
+        &self,
+        request: open_deveco_core::services::RemoteRequest,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<Vec<open_deveco_core::services::RemoteDevice>> {
+        task.check()?;
+        Ok(vec![open_deveco_core::services::RemoteDevice {
+            name: format!("{request:?} Phone"),
+            endpoint: "127.0.0.1:2444".parse().unwrap(),
+        }])
+    }
+    fn device_hardware(&self, id: &str) -> CoreResult<open_deveco_core::DeviceHardware> {
+        Ok(open_deveco_core::DeviceHardware {
+            model: format!("Model {id}"),
+            abi: "arm64-v8a".into(),
+            api: Some(26),
+            resolution: Some((1280, 2832)),
+        })
+    }
     fn list_device_files(&self, id: &str, path: &str) -> CoreResult<Vec<DeviceFileEntry>> {
         assert_eq!(id, "usb-1");
         let (name, path, is_dir) = match path {
@@ -196,6 +218,12 @@ fn Harness() -> impl IntoElement {
                 store::hilog_device()
             )
         }))
+        .child(text(|| {
+            store::hilog::with(|tab| match &tab.filters.process {
+                store::hilog::Process::Package(name) => format!("Package {name}"),
+                _ => String::new(),
+            })
+        }))
         .child(super::super::device_window())
 }
 
@@ -331,6 +359,61 @@ fn screenshot_preview_copies_retakes_saves_and_opens_hilog() -> Result<(), Strin
 }
 
 #[test]
+fn the_provider_returns_choices_and_connects_only_the_selected_endpoint() -> Result<(), String> {
+    let old = app_services();
+    let devices = Arc::new(Devices::default());
+    let _restore = Restore(old.clone());
+    set_app_services(AppServices {
+        device: devices.clone(),
+        ..old
+    });
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.viewport = Size::new(px(1300.), px(800.));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("Manager")?;
+    app.press("Manager")?;
+    app.wait_for("Fixture [usb-1]")?;
+    app.press("id:device_tools.specs-usb-1")?;
+    app.wait_for("Model usb-1")?;
+    app.wait_for("1280 × 2832")?;
+    app.press("id:device_tools.remote")?;
+    app.wait_for("id:device_tools.remote_list")?;
+    app.press("id:emulator.online")?;
+    app.wait_for("Model usb-1")?;
+    app.press("id:device_tools.remote")?;
+    for (key, name) in [
+        ("remote_list", "Catalog"),
+        ("discovery", "Discover"),
+        ("pin", "PairPin"),
+        ("qr", "PairQr"),
+    ] {
+        app.wait_for(&format!("id:device_tools.{key}"))?;
+        app.press(&format!("id:device_tools.{key}"))?;
+        app.wait_for(&format!("{name} Phone"))?;
+        assert!(devices.0.lock().unwrap().is_empty());
+    }
+    app.press("Connect")?;
+    app.wait_for_gone("Working…", Duration::from_secs(2))?;
+    assert_eq!(
+        devices.0.lock().unwrap().as_slice(),
+        ["connect 127.0.0.1:2444"]
+    );
+    app.press("id:emulator.online")?;
+    app.wait_for("id:device_tools.files-usb-1")?;
+    app.press("id:device_tools.files-usb-1")?;
+    app.wait_for_gone("id:devices.address", Duration::from_secs(2))?;
+    app.wait_for("id:files.item-/data")?;
+    app.press("Files")?;
+    app.wait_for_gone("id:files.item-/data", Duration::from_secs(1))?;
+    app.press("Manager")?;
+    app.wait_for("id:device_tools.mirror-usb-2")?;
+    app.press("id:device_tools.mirror-usb-2")?;
+    app.wait_for("id:mirror.toggle")?;
+    app.wait_for("Alternate [usb-2]")?;
+    Ok(())
+}
+
+#[test]
 fn app_inspector_preview_editor_and_mirror_tabs_work_end_to_end() -> Result<(), String> {
     let old = app_services();
     let devices = Arc::new(Devices::default());
@@ -388,6 +471,8 @@ fn app_inspector_preview_editor_and_mirror_tabs_work_end_to_end() -> Result<(), 
             .iter()
             .any(|v| v == "appearance:Some(Dark)")
     })?;
+    // The service can finish while the popover is still intercepting clicks.
+    app.wait_for_gone("id:mirror.appearance-dark", Duration::from_secs(2))?;
 
     // App Manager L3 details, permission grant, ability launch, and L4 handoff.
     app.press("Manager")?;
@@ -411,5 +496,6 @@ fn app_inspector_preview_editor_and_mirror_tabs_work_end_to_end() -> Result<(), 
     })?;
     app.press("id:device_tools.filter-hilog-org.demo")?;
     app.wait_for("HiLog true Some(\"usb-1\")")?;
+    app.wait_for("Package org.demo")?;
     Ok(())
 }

@@ -31,6 +31,52 @@ pub(in crate::emulator) struct Session {
     capabilities: Option<EmulatorCapabilities>,
 }
 
+// Physical devices and emulators share the public DMS shell commands.
+// A physical target is only queried following an explicit user action.
+fn device_display(tc: &ToolchainSettings, id: &str) -> CoreResult<Guest> {
+    crate::debug::device(id)?;
+    Ok(Guest {
+        hdc: crate::hdc::resolve_hdc(tc)?,
+        target: id.into(),
+        closing: Default::default(),
+    })
+}
+
+pub(crate) fn hardware(
+    tc: &ToolchainSettings,
+    id: &str,
+) -> CoreResult<open_deveco_core::DeviceHardware> {
+    let guest = device_display(tc, id)?;
+    let param = |key: &str| {
+        guest
+            .shell(&["param", "get", key])
+            .map(|s| s.trim().to_owned())
+    };
+    let model = param("const.product.model")?;
+    let api = param("const.ohos.apiversion")?.parse().ok();
+    let abi = param("const.product.cpu.abilist")?;
+    let resolution = guest.display_size().unwrap_or_else(|err| {
+        log::debug!("Display dimensions unavailable: {err}");
+        None
+    });
+    Ok(open_deveco_core::DeviceHardware {
+        model,
+        api,
+        abi,
+        resolution,
+    })
+}
+
+pub(crate) fn rotate_display(tc: &ToolchainSettings, id: &str) -> CoreResult<()> {
+    let guest = device_display(tc, id)?;
+    let mut cap = EmulatorCapabilities::default();
+    guest.probe_display(&mut cap);
+    if !cap.rotation {
+        return Err(invalid("Display rotation is unavailable on this device"));
+    }
+    guest.rotate(true)
+}
+
 impl Guest {
     fn shell(&self, args: &[&str]) -> CoreResult<String> {
         if self.closing.load(Ordering::Acquire) {
@@ -116,7 +162,7 @@ impl Session {
         }
         Ok(())
     }
-    fn restore(&mut self) -> CoreResult<()> {
+    fn restore(&mut self, key: &str) -> CoreResult<()> {
         // loadvm rewinds guest TCP state. Retire the host's connection
         // before the restore, then establish a fresh one even on failure.
         runtime::output(Command::new(&self.guest.hdc).args([
@@ -124,7 +170,7 @@ impl Session {
             &self.guest.target,
             "-remove",
         ]))?;
-        let result = self.qmp()?.snapshot(false);
+        let result = self.qmp()?.checkpoint("loadvm", key);
         let reconnect = runtime::connect_hdc(&self.guest.hdc, &self.guest.target);
         match (result, reconnect) {
             (Err(load), Err(hdc)) => Err(failed(format!("{load} · {hdc}"))),
@@ -174,6 +220,7 @@ impl Session {
             cap.charging = battery.contains("-u: unplug") && battery.contains("-r: reset");
             if let Some(store) = &self.store {
                 cap.snapshot = store.state()?;
+                cap.checkpoints = store.checkpoints()?;
             }
         } else {
             self.scenario(spec)?.probe(spec, &mut cap)?;
@@ -202,10 +249,15 @@ impl Session {
             SetCharging(_) => cap.charging,
             SetPowerSaver(_) => cap.power_saver,
             SetNetwork(_) => cap.network,
-            SetSensor(sensor, _) => cap.sensors.contains(&sensor),
+            SetSensor(sensor, _) | SetSensorAxes(sensor, _) => cap.sensors.contains(&sensor),
+            SetLatency(ms) => cap.latency && ms <= 5000,
+            SetCameraPattern(_) => cap.camera,
             Rotate { .. } => cap.rotation,
             SetFoldState(fold) => cap.folds.contains(&fold),
             PressKey(key) => cap.keys.contains(&key),
+            CreateCheckpoint(_) => cap.snapshot != Snapshot::Unsupported,
+            RestoreCheckpoint(ref name) => cap.checkpoints.iter().any(|(n, ok)| n == name && *ok),
+            DeleteCheckpoint(ref name) => cap.checkpoints.iter().any(|(n, _)| n == name),
             SaveSnapshot => cap.snapshot != Snapshot::Unsupported,
             LoadSnapshot | SetQuickBoot(_) => saved,
         };
@@ -262,16 +314,44 @@ impl Session {
             Rotate { clockwise } => self.guest.rotate(clockwise),
             SetFoldState(fold) => self.guest.fold(fold),
             SetSensor(sensor, value) => self.guest.sensor(sensor, value),
+            SetSensorAxes(sensor, axes) => self.guest.axes(sensor, axes),
+            SetLatency(ms) => self.guest.latency(ms),
+            SetCameraPattern(pattern) => self.guest.camera(&pattern),
             SetBattery(n) => self.set_battery(n),
             SetCharging(value) => self.set_charging(value, cap.battery),
             SetNetwork(online) => self.qmp()?.network(online),
             PressKey(key) => self.qmp()?.key(key),
+            CreateCheckpoint(name) => {
+                self.capabilities = None;
+                let store = self
+                    .store
+                    .as_ref()
+                    .ok_or_else(|| failed("No checkpoint store"))?;
+                let monitor = self
+                    .monitor
+                    .as_mut()
+                    .ok_or_else(|| failed("QEMU monitor unavailable"))?;
+                store.create(&name, |key| monitor.checkpoint("savevm", key))
+            }
+            RestoreCheckpoint(name) => {
+                self.capabilities = None;
+                self.player.stop();
+                self.restore(&snapshots::tag(&name)?)
+            }
+            DeleteCheckpoint(name) => {
+                self.capabilities = None;
+                self.qmp()?.checkpoint("delvm", &snapshots::tag(&name)?)?;
+                self.store
+                    .as_ref()
+                    .ok_or_else(|| failed("No checkpoint store"))?
+                    .forget(&name)
+            }
             SaveSnapshot | LoadSnapshot | SetQuickBoot(_) => {
                 if cmd == SaveSnapshot {
                     self.qmp()?.snapshot(true)?;
                 } else if cmd == LoadSnapshot {
                     self.player.stop();
-                    self.restore()?;
+                    self.restore("ode")?;
                 }
                 let store = self
                     .store

@@ -20,7 +20,7 @@ fn io(e: std::io::Error) -> CoreError {
     CoreError::ProcessFailed(e.to_string())
 }
 
-struct Access {
+pub(super) struct Access {
     tc: ToolchainSettings,
     id: String,
     bundle: String,
@@ -77,7 +77,7 @@ fn classify(path: &str) -> Option<SandboxFile> {
 }
 
 impl Access {
-    fn checked(tc: ToolchainSettings, id: &str, bundle: &str) -> CoreResult<Self> {
+    pub(super) fn checked(tc: ToolchainSettings, id: &str, bundle: &str) -> CoreResult<Self> {
         debug::device(id)?;
         hdc::validate_bundle(bundle)?;
         let access = Self {
@@ -103,6 +103,28 @@ impl Access {
     }
     fn shell(&self, script: &str) -> CoreResult<String> {
         self.run(&["shell", "-b", &self.bundle, script])
+    }
+    // Listing names can contain HDC error keywords. Use an explicit exit
+    // marker in files::sandbox instead of treating names as diagnostics.
+    pub(super) fn file_command(&self, script: &str) -> CoreResult<String> {
+        hdc::exec_hdc_shell(
+            &hdc::resolve_hdc(&self.tc)?,
+            &self.id,
+            &["-b", &self.bundle, script],
+            false,
+        )
+    }
+    pub(super) fn transfer(&self, remote: &str, local: &Path, upload: bool) -> CoreResult<()> {
+        let local = local
+            .to_str()
+            .filter(|s| local.is_absolute() && !s.contains(char::is_control))
+            .ok_or_else(|| invalid("Invalid local path"))?;
+        if upload {
+            self.run(&["file", "send", "-b", &self.bundle, local, remote])?;
+        } else {
+            self.run(&["file", "recv", "-b", &self.bundle, remote, local])?;
+        }
+        Ok(())
     }
     fn check(&self, path: &str, prefs: bool) -> CoreResult<()> {
         if !self

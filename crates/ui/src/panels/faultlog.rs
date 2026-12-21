@@ -791,6 +791,23 @@ pub(super) fn panes() -> impl IntoElement {
         )
 }
 
+pub(super) fn from_hilog(stack: String) {
+    if stack.trim().is_empty() {
+        return;
+    }
+    cancel();
+    sync_target();
+    switch_tab(true);
+    state().update(|s| {
+        if s.pasted.trim().is_empty() {
+            s.pasted = stack.clone();
+        }
+        s.active = Report::default();
+    });
+    analyze(Source::Text(String::new(), stack.into()));
+    crate::projects::local::<OpenArchive>().update(|s| s.0 = true);
+}
+
 pub(crate) fn open_file(path: PathBuf) {
     sync_target();
     if !store::BottomTab::HiLog.visible() {
@@ -884,11 +901,7 @@ pub(crate) fn log_panel() -> impl IntoElement {
                             view()
                                 .flex_row()
                                 .items_center()
-                                .child(super::tool_tab(
-                                    "tabs.hilog",
-                                    move || hilog.get(),
-                                    move || hilog.set(true),
-                                ))
+                                .child(super::hilog::tabs(hilog))
                                 .child(tabs(hilog)),
                         ),
                 )

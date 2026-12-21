@@ -101,6 +101,7 @@ impl Scenario {
                             Sensor::Steps => "-steps",
                             Sensor::HeartRate => "-heartrate",
                             Sensor::Shake => "-shake",
+                            _ => return false,
                         })
                     })
                     .collect()
@@ -187,6 +188,7 @@ mod tests {
     #[test]
     fn sensor_availability_tracks_installed_api_and_form_factor() {
         let mut s = EmulatorSpec {
+            host_audio: false,
             name: "test".into(),
             provider: EmulatorBackend::LocalDevEco,
             arch: "arm64".into(),

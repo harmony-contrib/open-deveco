@@ -30,6 +30,7 @@ pub(super) enum Tab {
     Online,
     Local,
     Applications,
+    Remote,
 }
 #[derive(Clone)]
 enum Confirm {
@@ -37,6 +38,7 @@ enum Confirm {
     Wireless(u16),
     Delete(Vec<String>),
     App(Action, String),
+    Install(PathBuf),
     NewFolder(String),
 }
 #[derive(Clone, Copy)]
@@ -71,6 +73,8 @@ struct Tool<Page> {
 
 #[derive(Clone, Default)]
 struct Manager {
+    remote: Option<Vec<open_deveco_core::services::RemoteDevice>>,
+    provider_task: open_deveco_core::TaskContext,
     tab: Tab,
     address: String,
     apps: Vec<String>,
@@ -230,6 +234,10 @@ impl<Page: Clone + Default + 'static> Tool<Page> {
                 move |d, id| d.enable_wireless_debugging(id, port),
                 |_| store::refresh_devices(),
             ),
+            Some(Confirm::Install(file)) => Self::run(
+                move |d, id| d.install_package(id, &file),
+                |_| Self::message(nsh_core::t!("device_tools.done")),
+            ),
             Some(Confirm::Delete(paths)) => browser::delete_many(paths),
             Some(Confirm::NewFolder(parent)) => browser::mkdir(parent, name),
             Some(Confirm::App(action, bundle)) => Self::run(
@@ -265,6 +273,9 @@ impl<Page: Clone + Default + 'static> Tool<Page> {
             ),
             Some(Confirm::NewFolder(p)) => ("device_tools.mkdir", p),
             Some(Confirm::App(a, b)) => (a.key(), b),
+            Some(Confirm::Install(file)) => {
+                ("device_tools.install_hap", file.display().to_string())
+            }
             Some(Confirm::Wireless(port)) => ("device_tools.enable_warning", port.to_string()),
             _ => ("device_tools.restart_warning", String::new()),
         };
@@ -327,29 +338,6 @@ impl<Page: Clone + Default + 'static> Tool<Page> {
         )
     }
 
-    fn mount(initialize: fn()) {
-        cleanup(Self::close);
-        let selected = computed(id);
-        effect(move || {
-            let target = selected.get();
-            untracked(|| {
-                if Self::state().with_untracked(|s| s.device == target) {
-                    return;
-                }
-                Self::close();
-                if !target.is_empty() {
-                    Self::state().update(|s| s.device = target);
-                    initialize();
-                }
-            });
-        });
-        untracked(|| {
-            if store::devices().is_empty() {
-                store::refresh_devices();
-            }
-        });
-    }
-
     fn status() -> impl IntoElement {
         when(
             || Self::busy() || Self::state().with(|s| !s.message.is_empty()),
@@ -385,6 +373,7 @@ pub(super) fn dialog_open() -> bool {
     Main::confirming()
         || Files::confirming()
         || browser::preview_open()
+        || Screen::confirming()
         || screen::screenshot_open()
 }
 
@@ -441,7 +430,7 @@ fn panel() -> View {
 }
 
 pub(super) fn files_panel() -> impl IntoElement {
-    Files::mount(|| browser::root("/".into()));
+    browser::mount();
     let tab = store::RightPanelTab::DeviceFiles;
     panel()
         .test_id("device.files-panel")
@@ -470,7 +459,7 @@ pub(super) fn files_panel() -> impl IntoElement {
 
 pub(super) fn mirror_panel() -> impl IntoElement {
     screen::mount_sessions();
-    let _timer = set_interval(Duration::from_millis(150), screen::poll);
+    let _timer = set_interval(Duration::from_millis(33), screen::poll);
     panel()
         .test_id("device.mirror-panel")
         .child(
@@ -493,9 +482,11 @@ pub(super) fn mirror_panel() -> impl IntoElement {
         .child(screen::canvas())
         .child(Screen::status())
         .child(screen::screenshot_modal())
+        .child(Screen::confirmation())
 }
 
 pub(crate) fn close() {
+    Main::state().with_untracked(|s| s.page.provider_task.cancel());
     Main::close();
 }
 
@@ -508,6 +499,7 @@ pub(super) fn tab() -> Tab {
 }
 
 pub(super) fn select(page: Tab) {
+    Main::state().with_untracked(|s| s.page.provider_task.cancel());
     store::emulator::select_local(page == Tab::Local);
     let device = id();
     Main::state().update(|s| {
@@ -538,7 +530,7 @@ pub(super) fn content() -> impl IntoElement {
         untracked(|| {
             if Main::state().with_untracked(|s| s.device != target) {
                 match tab() {
-                    Tab::Online => Main::state().update(|s| {
+                    Tab::Online | Tab::Remote => Main::state().update(|s| {
                         s.device = target;
                         s.pending = None;
                     }),
@@ -577,9 +569,73 @@ pub(super) fn content() -> impl IntoElement {
         .child(when(|| tab() == Tab::Online, super::online))
         .child(when(|| tab() == Tab::Local, super::local::list))
         .child(when(|| tab() == Tab::Applications, app_list))
+        .child(when(|| tab() == Tab::Remote, remote))
         .child(Main::status())
         .child(Main::confirmation())
 }
+fn remote() -> impl IntoElement {
+    use open_deveco_core::services::RemoteRequest;
+    let request = |key, action| {
+        secondary_button(tr(key), move || {
+            if Main::busy() {
+                return;
+            }
+            let task = open_deveco_core::TaskContext::default();
+            Main::state().update(|s| {
+                s.page.provider_task = task.clone();
+                s.page.remote = None;
+            });
+            Main::run(
+                move |d, _| d.remote_devices(action, &task),
+                |rows| Main::state().update(|s| s.page.remote = Some(rows)),
+            )
+        })
+        .test_id(key)
+        .disabled(Main::busy)
+    };
+    panel()
+        .child(
+            bar()
+                .child(request("device_tools.remote_list", RemoteRequest::Catalog))
+                .child(request("device_tools.discovery", RemoteRequest::Discover))
+                .child(request("device_tools.pin", RemoteRequest::PairPin))
+                .child(request("device_tools.qr", RemoteRequest::PairQr))
+                .child(when(Main::busy, || {
+                    secondary_button(tr("modals.cancel"), || {
+                        Main::state().with_untracked(|s| s.page.provider_task.cancel())
+                    })
+                })),
+        )
+        .child(scroll().w_full().flex_1().min_h(px(0.)).child(dynamic(|| {
+            let results = Main::state().with(|s| s.page.remote.clone());
+            let mut body = view().w_full().flex_col().p_3().gap_2();
+            let Some(rows) = results else {
+                return body.child(text(tr("device_tools.provider_hint")).text_size(px(13.)));
+            };
+            if rows.is_empty() {
+                return body.child(text(tr("panels.device_none")).text_size(px(13.)));
+            }
+            for dev in rows {
+                let addr = dev.endpoint.to_string();
+                let next = addr.clone();
+                body = body.child(
+                    row()
+                        .w_full()
+                        .child(text(dev.name).flex_1().truncate())
+                        .child(text(addr).text_size(px(13.)))
+                        .child(
+                            secondary_button(tr("device_tools.connect"), move || {
+                                Main::state().update(|s| s.page.address = next.clone());
+                                connect()
+                            })
+                            .disabled(Main::busy),
+                        ),
+                );
+            }
+            body
+        })))
+}
+
 fn connect() {
     let addr = Main::state().with_untracked(|s| s.page.address.trim().to_string());
     if addr.is_empty() {
@@ -765,16 +821,30 @@ fn launch_ability(bundle: String, ability: String) {
     );
 }
 fn open_sandbox_in_files(bundle: String) {
-    super::open_files();
-    browser::open_path(format!("/data/app/el2/100/base/{bundle}"));
+    let target = id();
+    if target.is_empty() {
+        return;
+    }
+    crate::projects::on_project(move || {
+        store::focus_device_tool(target.clone(), None);
+        if id() == target {
+            browser::open_bundle(bundle);
+        }
+    });
 }
 fn filter_hilog_by_bundle(bundle: String) {
     let device = id();
-    if !device.is_empty() {
-        store::select_hilog_device(device);
+    if device.is_empty() {
+        return;
     }
-    store::set_hilog_filter(bundle);
-    store::focus_hilog_panel();
+    crate::projects::on_project(move || {
+        // Keep any running stream and its view filters intact.
+        store::hilog::add();
+        store::select_hilog_device(device);
+        store::hilog::choose(store::hilog::Process::Package(bundle));
+        store::focus_hilog_panel();
+        store::set_device_window_open(false);
+    });
 }
 fn app_details(bundle: String) -> impl IntoElement {
     let b_files = bundle.clone();

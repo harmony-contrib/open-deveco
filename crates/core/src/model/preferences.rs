@@ -68,6 +68,7 @@ impl Default for InterfacePreferences {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IdePreferences {
+    pub hilog: crate::hilog::HiLogPreferences,
     pub editor_options: EditorOptions,
     /// Local project bindings must never be serialized into portable IDE settings.
     #[serde(default)]
@@ -111,6 +112,7 @@ pub struct IdePreferences {
 impl Default for IdePreferences {
     fn default() -> Self {
         Self {
+            hilog: Default::default(),
             editor_options: Default::default(),
             local_scopes: BTreeMap::new(),
             find_history: BTreeMap::new(),

@@ -37,6 +37,7 @@ pub(crate) fn mirror_panel() -> impl IntoElement {
     tools::mirror_panel()
 }
 pub(crate) fn clear_tools() {
+    retain_hardware(&[]);
     tools::close();
 }
 
@@ -48,7 +49,7 @@ pub fn device_window() -> impl IntoElement {
     tool_window(
         "open-deveco-device-manager",
         WindowKind::Normal,
-        (960.0, 620.0),
+        (1200.0, 736.0),
         tr_string_title(),
         store::show_device_window,
         store::set_device_window_open,
@@ -61,6 +62,10 @@ fn tr_string_title() -> impl Fn() -> String + Copy + 'static {
 }
 
 fn device_window_content() -> impl IntoElement {
+    effect(|| {
+        let devices = store::devices();
+        untracked(|| retain_hardware(&devices));
+    });
     super::track_tool_focus("tabs.device");
     super::dismiss_inline_on_escape(|| {
         if !dialog_open() {
@@ -72,7 +77,7 @@ fn device_window_content() -> impl IntoElement {
     let manager = super::project_page()
         .flex_col()
         .child(window_title_bar(
-            Lucide::Smartphone,
+            crate::icons::DEVICE_MANAGER_ICON,
             tr("panels.device_title"),
             None,
         ))
@@ -90,6 +95,84 @@ fn device_window_content() -> impl IntoElement {
         .child(manager)
         .child(local::dialog())
         .child(local::controls_dialog())
+}
+
+#[derive(Clone, Default)]
+struct Reading {
+    task: Option<open_deveco_core::TaskContext>,
+    details: Option<open_deveco_core::DeviceHardware>,
+    error: String,
+}
+type Hardware = std::collections::BTreeMap<String, Reading>;
+fn hardware() -> Signal<Hardware> {
+    crate::projects::local::<Hardware>()
+}
+
+// Keep readings across tab switches. Dropping the row (or closing the window)
+// must invalidate any outstanding reply even if the same serial returns.
+fn retain_hardware(devices: &[open_deveco_core::DeviceInfo]) {
+    let online = |id: &str| {
+        devices
+            .iter()
+            .any(|d| d.id == id && d.state == DeviceState::Online)
+    };
+    if hardware().with_untracked(|map| map.keys().any(|id| !online(id))) {
+        hardware().update(|map| {
+            map.retain(|id, row| {
+                if online(id) {
+                    return true;
+                }
+                if let Some(task) = &row.task {
+                    task.cancel();
+                }
+                false
+            })
+        })
+    }
+}
+
+fn read_hardware(id: String) {
+    let service = crate::services::app_services().device;
+    let tc = store::current_toolchain();
+    let task = open_deveco_core::TaskContext::default();
+    hardware().update(|map| {
+        let row = map.entry(id.clone()).or_default();
+        row.task = Some(task.clone());
+        row.error.clear();
+    });
+    let target = id.clone();
+    crate::plugins::background_task(
+        move |_| {
+            service.configure_toolchain(&tc);
+            service.device_hardware(&target).map_err(|e| e.to_string())
+        },
+        move |result| {
+            if task.cancelled() {
+                return;
+            }
+            hardware().update(|map| {
+                let Some(row) = map.get_mut(&id) else {
+                    return;
+                };
+                row.task = None;
+                match result {
+                    Ok(details) => row.details = Some(details),
+                    Err(error) => {
+                        row.details = None;
+                        row.error = error;
+                    }
+                }
+            });
+        },
+    );
+}
+
+fn spec_cell(value: impl Fn() -> String + Copy + 'static, width: f32) -> impl IntoElement {
+    text(value)
+        .w(px(width))
+        .truncate()
+        .text_size(px(12.))
+        .tooltip(hint_tooltip(move || SharedString::from(value())))
 }
 
 fn online() -> impl IntoElement {
@@ -183,13 +266,25 @@ fn online() -> impl IntoElement {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(|| theme().muted_foreground),
                 )
+                .gap_2()
+                .child(spec_cell(
+                    crate::i18n::tr_string("device_tools.model"),
+                    126.,
+                ))
+                .child(spec_cell(|| "API".into(), 44.))
+                .child(spec_cell(|| "ABI".into(), 100.))
+                .child(spec_cell(
+                    crate::i18n::tr_string("profiles.resolution"),
+                    102.,
+                ))
                 .child(
                     text(tr("panels.device_status"))
                         .w(px(140.))
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(|| theme().muted_foreground),
-                ),
+                )
+                .child(view().w(px(145.))),
         )
         .child(
             scroll().flex_1().w_full().min_h(px(0.)).child(
@@ -229,58 +324,174 @@ fn online() -> impl IntoElement {
                                     }
                                 })
                             };
-                            nsh_base::button()
-                                .selected(selected)
-                                .disabled(move || item.get().state != DeviceState::Online)
-                                .on_press(move || store::select_device(id.clone()))
-                                .w_full()
-                                .h(px(40.))
-                                .px_4()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .border_b_1()
-                                .border_color(|| theme().border)
-                                .bg(move || item_background(selected(), false))
-                                .hover(|s| s.bg(move || item_background(selected(), true)))
-                                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                                .child(lucide_icon(Lucide::Smartphone, 16., || {
-                                    color(theme().muted_foreground)
-                                }))
-                                .child(
-                                    text(label)
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .truncate()
-                                        .text_size(px(13.))
-                                        .text_color(|| theme().foreground)
-                                        .tooltip(hint_tooltip(label)),
+                            let offline = move || item.get().state != DeviceState::Online;
+                            let pending = move || {
+                                hardware().with(|h| {
+                                    h.get(&item.get().id).is_some_and(|row| row.task.is_some())
+                                })
+                            };
+                            let error = move || {
+                                hardware().with(|h| {
+                                    h.get(&item.get().id)
+                                        .map(|row| row.error.clone())
+                                        .unwrap_or_default()
+                                })
+                            };
+                            let fetch = move || {
+                                if !pending() && !offline() {
+                                    read_hardware(item.get_untracked().id);
+                                }
+                            };
+                            let value =
+                                move |f: fn(&open_deveco_core::DeviceHardware) -> String| {
+                                    move || {
+                                        hardware().with(|h| {
+                                            h.get(&item.get().id)
+                                                .and_then(|row| row.details.as_ref())
+                                                .map(f)
+                                                .filter(|s| !s.is_empty())
+                                                .unwrap_or_else(|| "—".into())
+                                        })
+                                    }
+                                };
+                            let shortcut = move |icon, key, tab| {
+                                crate::controls::icon_button(
+                                    icon,
+                                    tr(key),
+                                    || false,
+                                    move || store::focus_device_tool(item.get_untracked().id, tab),
                                 )
+                                .test_id(&format!("{key}-{}", item.get_untracked().id))
+                                .disabled(offline)
+                            };
+                            let shortcuts = view()
+                                .flex_row()
+                                .w(px(145.))
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    crate::controls::icon_button(
+                                        Lucide::Info,
+                                        tr("device_tools.specs"),
+                                        pending,
+                                        fetch,
+                                    )
+                                    .test_id(&format!("device_tools.specs-{id}"))
+                                    .disabled(move || offline() || pending()),
+                                )
+                                .child(shortcut(
+                                    Lucide::MonitorSmartphone,
+                                    "device_tools.mirror",
+                                    Some(store::BottomTab::ScreenMirroring),
+                                ))
+                                .child(shortcut(Lucide::Smartphone, "device_tools.files", None));
+                            #[cfg(feature = "terminal")]
+                            let shortcuts = shortcuts.child(shortcut(
+                                Lucide::Terminal,
+                                "terminal.hdc",
+                                Some(store::BottomTab::Terminal),
+                            ));
+                            view()
+                                .flex_col()
+                                .w_full()
                                 .child(
                                     view()
-                                        .w(px(140.))
+                                        .w_full()
                                         .flex_row()
                                         .gap_2()
+                                        .px_4()
                                         .items_center()
+                                        .border_b_1()
+                                        .border_color(|| theme().border)
                                         .child(
-                                            view()
-                                                .w(px(7.))
-                                                .h(px(7.))
-                                                .rounded_full()
-                                                .bg(move || status().1.color()),
-                                        )
-                                        .child(
-                                            text(move || tr(status().0)())
+                                            nsh_base::button()
+                                                .selected(selected)
+                                                .disabled(move || {
+                                                    item.get().state != DeviceState::Online
+                                                })
+                                                .on_press(move || store::select_device(id.clone()))
                                                 .flex_1()
                                                 .min_w(px(0.))
-                                                .truncate()
-                                                .text_size(px(12.5))
-                                                .text_color(|| theme().foreground),
+                                                .h(px(52.))
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2()
+                                                .bg(move || item_background(selected(), false))
+                                                .hover(|s| {
+                                                    s.bg(move || item_background(selected(), true))
+                                                })
+                                                .focus_visible(|s| {
+                                                    s.outline(px(2.)).outline_color(|| theme().ring)
+                                                })
+                                                .child(lucide_icon(Lucide::Smartphone, 16., || {
+                                                    color(theme().muted_foreground)
+                                                }))
+                                                .child(
+                                                    text(label)
+                                                        .flex_1()
+                                                        .min_w(px(0.))
+                                                        .truncate()
+                                                        .text_size(px(13.))
+                                                        .text_color(|| theme().foreground)
+                                                        .tooltip(hint_tooltip(label)),
+                                                )
+                                                .child(spec_cell(value(|h| h.model.clone()), 126.))
+                                                .child(spec_cell(
+                                                    value(|h| {
+                                                        h.api
+                                                            .map(|n| n.to_string())
+                                                            .unwrap_or_default()
+                                                    }),
+                                                    44.,
+                                                ))
+                                                .child(spec_cell(value(|h| h.abi.clone()), 100.))
+                                                .child(spec_cell(
+                                                    value(|h| {
+                                                        h.resolution
+                                                            .map(|(w, h)| format!("{w} × {h}"))
+                                                            .unwrap_or_default()
+                                                    }),
+                                                    102.,
+                                                ))
+                                                .child(
+                                                    view()
+                                                        .w(px(140.))
+                                                        .flex_row()
+                                                        .gap_2()
+                                                        .items_center()
+                                                        .child(
+                                                            view()
+                                                                .w(px(7.))
+                                                                .h(px(7.))
+                                                                .rounded_full()
+                                                                .bg(move || status().1.color()),
+                                                        )
+                                                        .child(
+                                                            text(move || tr(status().0)())
+                                                                .flex_1()
+                                                                .min_w(px(0.))
+                                                                .truncate()
+                                                                .text_size(px(12.5))
+                                                                .text_color(|| theme().foreground),
+                                                        )
+                                                        .child(when(selected, || {
+                                                            lucide_icon(Lucide::Check, 15., || {
+                                                                color(theme().ring)
+                                                            })
+                                                        })),
+                                                ),
                                         )
-                                        .child(when(selected, || {
-                                            lucide_icon(Lucide::Check, 15., || color(theme().ring))
-                                        })),
+                                        .child(shortcuts),
                                 )
+                                .child(when(
+                                    move || !error().is_empty(),
+                                    move || {
+                                        text(error)
+                                            .text_size(px(12.))
+                                            .text_color(|| theme().destructive)
+                                            .px_4()
+                                    },
+                                ))
                         },
                     )),
             ),

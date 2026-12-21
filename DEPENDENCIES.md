@@ -153,7 +153,7 @@ ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`�
 | **模拟器扩展控制** | `roxmltree`、`serde_json`、`qemu-img`、QMP | MIT 或 Apache-2.0（Rust 库）/ 用户安装的 QEMU | 解析 GPX、读取传感器能力、管理 qcow2 磁盘并发送模拟器指令 | 复用工作区依赖和本机外部工具，传感器清单由已安装的 DevEco 提供 |
 | **模拟器镜像与启动管理** | `harmony-contrib/ohos-qemu`、`qemu-system-aarch64` / `qemu-system-x86_64`、`hdc` | OpenHarmony 社区 / QEMU / 用户的 SDK | 镜像发现、下载、虚拟设备配置、启动与进程回收 | 已集成，IDE 不打包系统镜像或模拟器程序 |
 | **镜像下载与解包** | `tar` 0.4.47、`flate2` 1.1.11，复用 `ureq`、`sha2`、`base64`、`tempfile` | crates.io | 断点续传、SHA-256 校验、按白名单解包和初始化独立数据盘 | `tar` 和 `flate2` 均为 MIT OR Apache-2.0，版本由工作区统一管理 |
-| **设备屏幕投屏与控制** | 参考 `hdckit`（支持 screen snapshot）+ `[占位: ohos-screen-mirror-rs]` | `ohosvscode` / 自研 | 在 IDE 中展示设备屏幕实时投屏并发送触摸/按键事件，与 Inspector 联动高亮 | 待于 Phase 7 推进 |
+| **设备屏幕投屏与控制** | HDC、`image`、可选外部视频源、[FFmpeg](https://ffmpeg.org/) | SDK 外部工具 / MIT 或 Apache-2.0 / 用户安装的 FFmpeg（启用 libx264 的构建为 GPL） | 屏幕镜像、PNG 截屏、GIF 与 MP4 录制、触控 | FFmpeg 通过独立进程调用，仓库不分发二进制或链接其库 |
 
 ---
 

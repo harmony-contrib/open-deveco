@@ -1,6 +1,7 @@
 //! Screen Mirroring. Keep a single frame in flight and encode recordings
 //! incrementally on the caller's worker. Full resolution screenshots are
 //! independent of the scaled display stream.
+mod video;
 use crate::{debug::device, hdc, inspector::capture_image};
 use image::{Delay, DynamicImage, Frame, codecs::gif::GifEncoder};
 use open_deveco_core::{
@@ -51,18 +52,35 @@ pub(super) fn mirror(
 ) -> CoreResult<()> {
     device(id)?;
     let hdc = hdc::resolve_hdc(tc)?;
+    let mp4 =
+        recording.is_some_and(|p| p.extension().is_some_and(|v| v.eq_ignore_ascii_case("mp4")));
+    if let Some(p) = recording
+        && !mp4
+        && !p.extension().is_some_and(|v| v.eq_ignore_ascii_case("gif"))
+    {
+        return Err(CoreError::InvalidInput("Choose a .gif or .mp4 file".into()));
+    }
+    let mut source = video::Source::configured(&hdc, id)?;
     let mut file = recording
         .map(|path| tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new("."))))
         .transpose()
         .map_err(failed)?;
     {
-        let mut writer = file.as_mut().map(BufWriter::new);
+        let mut recorder = file
+            .as_ref()
+            .filter(|_| mp4)
+            .map(|f| video::Recorder::start(f.path()))
+            .transpose()?;
+        let mut writer = file.as_mut().filter(|_| !mp4).map(BufWriter::new);
         let mut gif = writer.as_mut().map(|w| GifEncoder::new_with_speed(w, 15));
         let mut last = Instant::now();
         let mut canvas = None;
         loop {
             let start = Instant::now();
-            let raw = capture_image(&hdc, id)?;
+            let raw = match &mut source {
+                Some(stream) => stream.next()?,
+                None => capture_image(&hdc, id)?,
+            };
             let (width, height) = (raw.width(), raw.height());
             let scaled = if width.max(height) > 960 {
                 raw.thumbnail(960, 960)
@@ -70,7 +88,7 @@ pub(super) fn mirror(
                 raw
             };
             let keep = present(frame(&scaled, width, height)?);
-            if let Some(enc) = gif.as_mut() {
+            if gif.is_some() || recorder.is_some() {
                 let (w, h) = *canvas.get_or_insert((scaled.width(), scaled.height()));
                 let delay = Delay::from_saturating_duration(last.elapsed());
                 last = Instant::now();
@@ -86,13 +104,22 @@ pub(super) fn mirror(
                     i64::from((w - img.width()) / 2),
                     i64::from((h - img.height()) / 2),
                 );
-                enc.encode_frame(Frame::from_parts(raster, 0, 0, delay))
-                    .map_err(failed)?;
+                if let Some(enc) = gif.as_mut() {
+                    enc.encode_frame(Frame::from_parts(raster, 0, 0, delay))
+                        .map_err(failed)?;
+                } else if let Some(rec) = recorder.as_mut() {
+                    rec.push(frame(&DynamicImage::ImageRgba8(raster), w, h)?.png)?;
+                }
             }
             if !keep {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(200).saturating_sub(start.elapsed()));
+            let interval = if source.is_some() { 33 } else { 200 };
+            std::thread::sleep(Duration::from_millis(interval).saturating_sub(start.elapsed()));
+        }
+        drop(source);
+        if let Some(r) = recorder {
+            r.finish()?;
         }
         drop(gif);
         if let Some(mut w) = writer {
@@ -134,6 +161,7 @@ fn key_token(key: DeviceKey) -> Option<&'static str> {
 fn input_commands(input: &Input) -> CoreResult<Vec<(String, bool)>> {
     let mut cmds = Vec::new();
     match input {
+        Input::LongPress(x, y) => cmds.push((format!("longClick {x} {y}"), true)),
         Input::Tap(x, y) => cmds.push((format!("click {x} {y}"), true)),
         Input::Swipe {
             from: (a, b),
@@ -208,6 +236,10 @@ mod tests {
             input_commands(&Input::Text("\0".into()))
                 .unwrap()
                 .is_empty()
+        );
+        assert_eq!(
+            input_commands(&Input::LongPress(7, 41)).unwrap(),
+            vec![("longClick 7 41".into(), true)]
         );
         assert!(input_commands(&Input::Key(DeviceKey::Rotate)).is_err());
     }

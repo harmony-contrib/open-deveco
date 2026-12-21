@@ -1876,9 +1876,29 @@ pub trait EmulatorService: Send + Sync {
     fn shutdown(&self);
 }
 
+/// Independent HiLog capture. Dropping a session releases only its reader.
+pub trait HiLogSession: Send {
+    fn drain(&self) -> CoreResult<Vec<crate::hilog::HiLogRecord>>;
+}
+
 /// A private, bounded process stream. Dropping it stops this stream only.
 pub trait RunLogStream: Send {
     fn drain(&self) -> CoreResult<Vec<HiLogEntry>>;
+}
+
+/// Host-owned pairing keeps credentials and vendor UI out of the IDE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteRequest {
+    Catalog,
+    Discover,
+    PairPin,
+    PairQr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct RemoteDevice {
+    pub name: String,
+    pub endpoint: std::net::SocketAddr,
 }
 
 /// 设备与模拟器管理抽象接口（由 `crates/device` 实现）。
@@ -1966,6 +1986,28 @@ pub trait DeviceService: Send + Sync {
     fn name(&self) -> &'static str;
     fn configure_toolchain(&self, _toolchain: &ToolchainSettings) {}
     fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>>;
+    fn has_remote_provider(&self) -> bool {
+        false
+    }
+    fn remote_devices(
+        &self,
+        _request: RemoteRequest,
+        _task: &crate::TaskContext,
+    ) -> CoreResult<Vec<RemoteDevice>> {
+        Err(crate::CoreError::NotImplemented("remote device provider"))
+    }
+    fn device_hardware(&self, _device_id: &str) -> CoreResult<crate::DeviceHardware> {
+        Err(crate::CoreError::NotImplemented("device hardware"))
+    }
+    /// Authorize the selected project's debug bundle. Never use an unscoped fallback.
+    fn open_debug_files(
+        &self,
+        _device_id: &str,
+        _bundle: &str,
+        _task: &crate::TaskContext,
+    ) -> CoreResult<Arc<dyn crate::DebugFiles>> {
+        Err(crate::CoreError::NotImplemented("debug application files"))
+    }
     fn list_device_files(&self, _device_id: &str, _path: &str) -> CoreResult<Vec<DeviceFileEntry>> {
         Err(crate::CoreError::NotImplemented("list_device_files"))
     }
@@ -2145,6 +2187,36 @@ pub trait DeviceService: Send + Sync {
     /// Open a stream independent of the user-selected HiLog panel.
     fn open_run_log(&self, _device: &str, _pid: u32) -> CoreResult<Box<dyn RunLogStream>> {
         Err(crate::CoreError::NotImplemented("open_run_log"))
+    }
+    /// Only local hosts with per-session streams should opt in. Legacy
+    /// companion nodes keep their single, explicitly negotiated subscription.
+    fn supports_hilog_sessions(&self) -> bool {
+        false
+    }
+    fn open_hilog(
+        &self,
+        _device: &str,
+        _options: crate::hilog::HiLogOptions,
+    ) -> CoreResult<Box<dyn HiLogSession>> {
+        Err(crate::CoreError::NotImplemented("open_hilog"))
+    }
+    fn list_hilog_processes(&self, device: &str) -> CoreResult<Vec<crate::DeviceProcessInfo>> {
+        self.list_processes(device)
+    }
+    fn clear_device_hilog(&self, _device: &str) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("clear_device_hilog"))
+    }
+    fn hilog_archives(&self, _device: &str) -> CoreResult<Vec<DeviceFileEntry>> {
+        Err(crate::CoreError::NotImplemented("hilog_archives"))
+    }
+    fn read_hilog_archive(
+        &self,
+        _device: &str,
+        _archive: &DeviceFileEntry,
+        _capacity: usize,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<Vec<crate::hilog::HiLogRecord>> {
+        Err(crate::CoreError::NotImplemented("read_hilog_archive"))
     }
     fn start_hilog(&self, device_id: &str, pid_or_tag: Option<&str>) -> CoreResult<()> {
         let _ = (device_id, pid_or_tag);
