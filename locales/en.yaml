@@ -2852,6 +2852,7 @@ interaction:
   clear_all: "Clear all"
   empty: "No notifications"
   search: "Search notifications"
+  recorded_at: "Recorded at"
   output: "Show Build Output"
   tools: "Toolchain Settings"
   picker: "File picker unavailable"

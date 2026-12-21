@@ -58,6 +58,54 @@ fn link(key: &'static str, run: impl Fn() + 'static) -> impl IntoElement {
         )
 }
 
+fn time_badge(n: &Notice) -> View {
+    let full_time = n.full_time.clone();
+    let label = move || {
+        SharedString::from(format!(
+            "{}: {}",
+            nsh_core::t!("interaction.recorded_at"),
+            full_time
+        ))
+    };
+    view()
+        .test_id("notice-time")
+        .accessible(true)
+        .focusable(true)
+        .flex_shrink_0()
+        .rounded(px(3.))
+        .px(px(2.))
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .label(label.clone())
+        .tooltip(hint_tooltip(label))
+        .child(
+            text(n.time.clone())
+                .text_size(px(11.))
+                .text_color(|| theme().muted_foreground),
+        )
+}
+
+fn bind_escape(field: ElementRef, on_escape: impl Fn() + 'static) {
+    let focused = signal(false);
+    let on_escape = std::rc::Rc::new(on_escape);
+    field.on_focus_in(move || focused.set(true));
+    field.on_focus_out(move || focused.set(false));
+    effect(move || {
+        if focused.get() {
+            let on_escape = on_escape.clone();
+            nsh_core::element::on_key_with(
+                "escape",
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| on_escape(),
+            );
+        }
+    });
+}
+
 fn item(n: Notice, transient: bool) -> View {
     let (icon, key) = match n.level {
         Level::Success => (Lucide::CircleCheck, "interaction.success"),
@@ -106,11 +154,7 @@ fn item(n: Notice, transient: bool) -> View {
                             .truncate()
                             .flex_1(),
                         )
-                        .child(
-                            text(n.time.clone())
-                                .text_size(px(11.))
-                                .text_color(|| theme().muted_foreground),
-                        ),
+                        .child(time_badge(&n)),
                 )
                 .child({
                     let msg = text(n.message.clone())
@@ -202,6 +246,12 @@ pub(crate) fn stack() -> impl IntoElement {
 
 pub(crate) fn timeline() -> impl IntoElement {
     let query = signal(String::new());
+    let panel_ref = element_ref();
+    let filter_ref = element_ref();
+    bind_escape(filter_ref, move || {
+        query.set(String::new());
+        panel_ref.focus();
+    });
     let rows = computed(move || {
         let needle = query.get().trim().to_lowercase();
         notices::history()
@@ -211,6 +261,8 @@ pub(crate) fn timeline() -> impl IntoElement {
     });
     view()
         .test_id("notifications")
+        .element_ref(&panel_ref)
+        .focusable(true)
         .w_full()
         .h_full()
         .flex_col()
@@ -242,6 +294,7 @@ pub(crate) fn timeline() -> impl IntoElement {
                     .child(
                         inline_input()
                             .test_id("notification-filter")
+                            .element_ref(&filter_ref)
                             .flex_1()
                             .h_full()
                             .placeholder(crate::i18n::tr_string("interaction.search"))
@@ -287,4 +340,54 @@ pub(crate) fn timeline() -> impl IntoElement {
                     )),
             ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+    use nsh_testing::Headless;
+    use std::time::Duration;
+
+    #[allow(non_snake_case)]
+    fn TimelineHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        notices::clear();
+        let day1 = chrono::Local
+            .with_ymd_and_hms(2026, 12, 20, 9, 15, 10)
+            .single()
+            .expect("valid local timestamp");
+        let day2 = chrono::Local
+            .with_ymd_and_hms(2026, 12, 21, 9, 15, 42)
+            .single()
+            .expect("valid local timestamp");
+        notices::post_at(Level::Info, "sync alpha", None, day1);
+        notices::post_at(Level::Warning, "sync beta", None, day2);
+        timeline()
+    }
+
+    #[test]
+    fn timeline_exposes_full_timestamp_and_escape_clears_filter() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TimelineHarness>());
+        config.viewport = nsh_engine::Size::new(px(420.), px(640.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("sync alpha")?;
+        app.wait_for("sync beta")?;
+        assert_eq!(app.screen().count("text:09:15")?, 2);
+        assert_eq!(app.screen().count("id:notice-time")?, 2);
+        app.wait_for("label:Recorded at: 2026-12-20 09:15:10")?;
+        app.wait_for("label:Recorded at: 2026-12-21 09:15:42")?;
+
+        app.type_text("id:notification-filter", "beta")?;
+        app.wait_for_gone("sync alpha", Duration::from_secs(1))?;
+        app.wait_for("sync beta")?;
+
+        app.press_key("escape")?;
+        app.wait_for("sync alpha")?;
+        assert_eq!(app.screen().input_text("id:notification-filter")?, Some(""));
+        Ok(())
+    }
 }
