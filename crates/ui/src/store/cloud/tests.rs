@@ -494,13 +494,7 @@ fn blank_resource_names_block_create_and_confirmation_stays_visible_while_busy()
     ui.wait_for("Offline")?;
     ui.press("id:cloud.deploy")?;
     ui.wait_for("id:cloud.cancel-confirm")?;
-    let (entered, waiting) = mpsc::channel();
-    let (release, resume) = mpsc::channel();
-    *backend.pause.lock().unwrap() = Some(Pause {
-        after: 0,
-        entered,
-        resume,
-    });
+    let (waiting, release) = pause(&backend, Step::Account);
     ui.press("Review Status")?;
     waiting
         .recv_timeout(Duration::from_secs(2))
