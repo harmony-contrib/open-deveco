@@ -2239,6 +2239,8 @@ signing:
   sent: "已上传到 AGC"
   csr_folder: "选择 CSR 保存路径"
 
+  cancelling: "正在取消…"
+  upload_non_interruptible: "当前上传适配器不支持中断进行中的上传，关闭窗口不会撤回已发起的上传。"
 debug_capabilities:
   no_targets: "当前栈帧无法使用智能步入。"
   empty_line: "当前行没有可步入的调用。"

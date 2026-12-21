@@ -8,13 +8,94 @@ use std::sync::{
 pub(super) struct Transfer {
     progress: Arc<AtomicU8>,
     cancel: Arc<AtomicBool>,
+    interruptible: bool,
 }
 pub(super) fn cancel_upload() {
-    state().with_untracked(|s| {
-        if let Some(t) = &s.transfer {
-            t.cancel.store(true, Ordering::Release)
+    let info = state().with_untracked(|s| {
+        s.transfer.as_ref().map(|t| {
+            t.cancel.store(true, Ordering::Release);
+            t.interruptible
+        })
+    });
+    if info == Some(false) {
+        let msg = nsh_core::t!("signing.upload_non_interruptible");
+        store::notices::post(store::notices::Level::Warning, msg.clone(), None);
+        state().update(|s| {
+            s.message = msg;
+            s.failed = true;
+        });
+    }
+}
+pub(super) fn working_overlay() -> AnyElement {
+    let interrupting = signal(false);
+    let _poll = set_interval(std::time::Duration::from_millis(80), move || {
+        let requested = state().with_untracked(|s| {
+            s.transfer
+                .as_ref()
+                .is_some_and(|t| t.cancel.load(Ordering::Acquire))
+        });
+        if interrupting.get_untracked() != requested {
+            interrupting.set(requested);
         }
     });
+    let interruptible =
+        state().with_untracked(|s| s.transfer.as_ref().is_some_and(|t| t.interruptible));
+    crate::modals::dismiss_on_escape(move || {
+        if interruptible {
+            cancel_upload();
+        } else {
+            cancel_upload();
+            close();
+        }
+    });
+    modal_backdrop(
+        tr("signing.working"),
+        modal_shell(420.)
+            .test_id("cloud.upload-overlay")
+            .child(
+                text(move || {
+                    tr(if interruptible && interrupting.get() {
+                        "signing.cancelling"
+                    } else {
+                        "signing.working"
+                    })()
+                })
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(14.))
+                .text_color(|| theme().foreground),
+            )
+            .child(progress())
+            .child(when(
+                move || !interruptible,
+                || {
+                    text(tr("signing.upload_non_interruptible"))
+                        .test_id("cloud.upload-non-interruptible")
+                        .text_size(px(12.))
+                        .text_color(crate::theme::warning)
+                },
+            ))
+            .child(row().justify_end().child(if interruptible {
+                secondary_button(
+                    move || {
+                        tr(if interrupting.get() {
+                            "signing.cancelling"
+                        } else {
+                            "modals.cancel"
+                        })()
+                    },
+                    cancel_upload,
+                )
+                .test_id("cloud.cancel-upload")
+                .disabled(move || interrupting.get())
+            } else {
+                secondary_button(tr("modals.close"), move || {
+                    cancel_upload();
+                    close();
+                })
+                .test_id("cloud.close-upload")
+            })),
+    )
+    .into_element()
 }
 fn progress() -> impl IntoElement {
     let percent = signal(0u8);
@@ -112,7 +193,12 @@ fn upload() {
     let service = app_services().build;
     let changed = nsh_core::t!("failures.package_changed");
     let cancelled = nsh_core::t!("failures.upload_cancelled");
-    let transfer = Transfer::default();
+    let non_interruptible = nsh_core::t!("signing.upload_non_interruptible");
+    let interruptible = service.cloud_runtime().and_then(|r| r.provider()).is_some();
+    let transfer = Transfer {
+        interruptible,
+        ..Transfer::default()
+    };
     state().update(|s| s.transfer = Some(transfer.clone()));
     run(
         move |p| {
@@ -121,18 +207,32 @@ fn upload() {
                 return Err(open_deveco_core::CoreError::InvalidInput(changed));
             }
             if transfer.cancel.load(Ordering::Acquire) {
-                return Err(open_deveco_core::CoreError::ProcessFailed(cancelled));
+                return Err(open_deveco_core::CoreError::ProcessFailed(
+                    if interruptible {
+                        cancelled
+                    } else {
+                        non_interruptible
+                    },
+                ));
             }
             if let Some(provider) = service.cloud_runtime().and_then(|r| r.provider()) {
                 provider.upload(&team, &path, &transfer.cancel, &mut |n| {
                     transfer.progress.store(n.min(99), Ordering::Release)
                 })?;
+                if transfer.cancel.load(Ordering::Acquire) {
+                    return Err(open_deveco_core::CoreError::ProcessFailed(cancelled));
+                }
             } else {
                 p.remote()
                     .ok_or(open_deveco_core::CoreError::NotImplemented(
                         "AGC RemoteSigner",
                     ))?
                     .distribute(&team, &path)?;
+                if transfer.cancel.load(Ordering::Acquire) {
+                    return Err(open_deveco_core::CoreError::ProcessFailed(
+                        non_interruptible,
+                    ));
+                }
             }
             transfer.progress.store(100, Ordering::Release);
             Ok(())
@@ -344,6 +444,64 @@ mod tests {
         assert!(app_package(&s));
         s.fields.insert("signing.package", "release.hap".into());
         assert!(!app_package(&s));
+        Ok(())
+    }
+
+    #[test]
+    fn interruptible_upload_overlay_cancels_and_non_interruptible_discloses() -> Result<(), String>
+    {
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(760.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PackageFixture>())
+        })
+        .unwrap();
+        ui.wait_for("Upload Product")?;
+        ui.press("Upload Product")?;
+        ui.wait_for("id:signing.package")?;
+
+        // 1. Interruptible upload: Cancel button stays reachable above the overlay and sets cancel token.
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let progress_flag = Arc::new(AtomicU8::new(42));
+        state().update(|s| {
+            s.busy = true;
+            s.transfer = Some(Transfer {
+                progress: progress_flag.clone(),
+                cancel: cancel_flag.clone(),
+                interruptible: true,
+            });
+        });
+        ui.wait_for("id:cloud.upload-overlay")?;
+        ui.wait_for("id:cloud.cancel-upload")?;
+        ui.wait_for("Upload Product  42%")?;
+        assert!(ui.screen().enabled("id:cloud.cancel-upload")?);
+        ui.press("id:cloud.cancel-upload")?;
+        assert!(cancel_flag.load(Ordering::Acquire));
+        ui.wait_for("Cancelling…")?;
+        assert!(!ui.screen().matches("sent to AppGallery Connect")?);
+
+        // Finish first upload before starting a non-interruptible one.
+        state().update(|s| {
+            s.busy = false;
+            s.transfer = None;
+        });
+        ui.wait_for_gone("id:cloud.upload-overlay", std::time::Duration::from_secs(1))?;
+
+        // 2. Non-interruptible adapter: overlay explicitly discloses that closing does not retract upload.
+        let non_cancel_flag = Arc::new(AtomicBool::new(false));
+        state().update(|s| {
+            s.busy = true;
+            s.failed = false;
+            s.transfer = Some(Transfer {
+                progress: Arc::new(AtomicU8::new(10)),
+                cancel: non_cancel_flag.clone(),
+                interruptible: false,
+            });
+        });
+        ui.wait_for("id:cloud.upload-non-interruptible")?;
+        ui.wait_for("id:cloud.close-upload")?;
+        ui.press("id:cloud.close-upload")?;
+        ui.wait_for_gone("id:cloud.upload-overlay", std::time::Duration::from_secs(1))?;
+        assert!(non_cancel_flag.load(Ordering::Acquire));
         Ok(())
     }
 }

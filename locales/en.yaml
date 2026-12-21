@@ -2239,6 +2239,8 @@ signing:
   sent: "Uploaded to AGC"
   csr_folder: "Select CSR save path"
 
+  cancelling: "Cancelling…"
+  upload_non_interruptible: "This upload adapter cannot interrupt an in-flight upload. Closing this window does not retract it."
 debug_capabilities:
   no_targets: "Smart Step Into is unavailable in the current stack frame."
   empty_line: "No calls to step into on this line."
