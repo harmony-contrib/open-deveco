@@ -269,7 +269,7 @@ impl Chooser {
 
 fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Chooser) -> View {
     let key = entry.key();
-    let shortcut = command_shortcut_label(key);
+    let shortcut = computed(move || command_shortcut_label(key));
     let row = element_ref();
     effect(move || {
         if selected.get() == index {
@@ -316,13 +316,14 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Choose
                         .text_size(px(12.5))
                         .text_color(|| theme().popover_foreground),
                 )
-                .when(!shortcut.is_empty(), |v| {
-                    v.child(
-                        text(shortcut)
+                .child(when(
+                    move || !shortcut.get().is_empty(),
+                    move || {
+                        text(move || shortcut.get())
                             .text_size(px(11.))
-                            .text_color(|| theme().muted_foreground),
-                    )
-                }),
+                            .text_color(|| theme().muted_foreground)
+                    },
+                )),
         )
         .child(
             nsh_base::button()

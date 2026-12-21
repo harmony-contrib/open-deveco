@@ -2,7 +2,8 @@
 //! the same actions, enabled state, checkmarks and keyboard shortcuts.
 use super::*;
 use crate::controls::{
-    app_icon, context_submenu, icon_menu, icon_menu_action, menu_divider, top_menu,
+    app_icon, context_submenu_with_state, icon_menu_action, icon_menu_with_state, menu_divider,
+    top_menu_with_state,
 };
 use crate::icons::Lucide;
 use nsh_core::element::desktop::perform_menu_role;
@@ -14,6 +15,7 @@ pub(crate) struct Item {
     role: Option<Role>,
     separator: bool,
     shortcut: Option<String>,
+    editor_only: bool,
     checked: Option<bool>,
     disabled: bool,
     run: Option<Box<dyn Fn()>>,
@@ -57,6 +59,7 @@ impl Item {
             Role::Minimize => Some("menu.minimize"),
             Role::Zoom => Some("menu.zoom"),
             Role::Close => Some("menu.close_window"),
+            Role::Quit => Some("maintenance.exit"),
             _ => None,
         };
         let label = key.map_or_else(|| role.label().to_string(), |k| tr_string(k)());
@@ -73,47 +76,75 @@ impl Item {
         self.checked = Some(value);
         self
     }
-    pub(super) fn shortcut(mut self, key: &str) -> Self {
+    pub(super) fn shortcut(mut self, key: &str, editor_only: bool) -> Self {
         self.shortcut = Some(key.to_owned());
+        self.editor_only = editor_only;
         self
     }
     pub(super) fn on_select(mut self, run: impl Fn() + 'static) -> Self {
         self.run = Some(Box::new(run));
         self
     }
-    pub(super) fn native(self) -> Native {
+    fn disabled_or_empty(&self) -> bool {
+        self.disabled || (self.children.is_empty() && self.role.is_none() && self.run.is_none())
+    }
+    pub(super) fn native(mut self) -> Native {
         if self.separator {
             return Native::separator();
         }
+        // GPUI installs every native key equivalent as an app-wide binding
+        // on macOS, bypassing NSH's shortcut_when. Keep the menu clickable
+        // and show the shortcut, but leave keyboard dispatch to source_focus.
+        // Recording also needs the keys of otherwise global app commands.
+        if nsh_core::element::os() == Os::MacOs
+            && (self.editor_only || crate::workbench::recording())
+            && let Some(key) = self.shortcut.take()
+        {
+            self.label.push('\t');
+            self.label.push_str(&key_label(&key));
+        }
+        let disabled = self.disabled_or_empty();
         let mut item = if let Some(role) = self.role {
             Native::role(role)
         } else if !self.children.is_empty() {
-            Native::submenu(self.label, self.children.into_iter().map(Self::native))
+            Native::submenu(
+                self.label,
+                self.children
+                    .into_iter()
+                    .map(|child| child.disabled(disabled).native()),
+            )
         } else {
             let entry = Native::new(self.label);
             if let Some(run) = self.run {
                 entry.on_select(run)
             } else {
-                entry.disabled(true)
+                entry
             }
         };
         if let Some(key) = self.shortcut {
             item = item.shortcut(&key);
+            if self.editor_only {
+                item = item.shortcut_when(nsh_core::keymap::When::NotEditing);
+            }
         }
         if let Some(check) = self.checked {
             item = item.checked(check);
         }
-        item.disabled(self.disabled)
+        item.disabled(disabled)
     }
     pub(crate) fn custom(self) -> AnyElement {
         if self.separator {
             return menu_divider().into_element();
         }
+        let disabled = self.disabled_or_empty();
         if !self.children.is_empty() {
-            return context_submenu(
+            return context_submenu_with_state(
                 None,
                 SharedString::from(self.label),
-                self.children.into_iter().map(Self::custom),
+                self.children
+                    .into_iter()
+                    .map(move |item| item.disabled(disabled).custom()),
+                disabled,
             )
             .into_element();
         }
@@ -122,7 +153,6 @@ impl Item {
                 .shortcut(nsh_core::element::apple_keys())
                 .map(|shortcut| shortcut.label_for(nsh_core::element::os()).into())
         });
-        let disabled = self.disabled || (self.role.is_none() && self.run.is_none());
         icon_menu_action(
             self.checked.unwrap_or(false).then_some(Lucide::Check),
             SharedString::from(self.label),
@@ -145,7 +175,9 @@ impl Item {
 
 pub(crate) fn main_menu(icon: Lucide) -> impl IntoElement {
     let groups = menus(false);
-    icon_menu(icon, "menu.main", 30.).child(dynamic(move || {
+    // Disable the trigger itself. A wrapper view can be reused as the
+    // expanded menu's measuring node with the collapsed button's width.
+    icon_menu_with_state(icon, "menu.main", 30., crate::modals::is_open).child(dynamic(move || {
         groups().into_iter().map(Item::custom).collect::<Vec<_>>()
     }))
 }
@@ -160,7 +192,7 @@ pub(crate) fn expanded_menu() -> impl IntoElement {
         move || {
             groups()
                 .into_iter()
-                .map(|group| (group.key, group.label))
+                .map(|group| (group.key, group.disabled_or_empty(), group.label))
                 .collect::<Vec<_>>()
         }
     });
@@ -173,7 +205,7 @@ pub(crate) fn expanded_menu() -> impl IntoElement {
             headings
                 .get()
                 .into_iter()
-                .map(|(key, label)| {
+                .map(|(key, disabled, label)| {
                     let groups = groups.clone();
                     let items = dynamic(move || {
                         groups()
@@ -181,10 +213,15 @@ pub(crate) fn expanded_menu() -> impl IntoElement {
                             .find(|item| item.key == key)
                             .into_iter()
                             .flat_map(|group| group.children)
-                            .map(Item::custom)
+                            .map(|item| item.disabled(disabled).custom())
                             .collect::<Vec<_>>()
                     });
-                    top_menu(SharedString::from(label), vec![items.into_element()]).into_element()
+                    top_menu_with_state(
+                        SharedString::from(label),
+                        vec![items.into_element()],
+                        disabled,
+                    )
+                    .into_element()
                 })
                 .collect::<Vec<_>>()
         }))
@@ -219,7 +256,29 @@ mod tests {
         crate::plugins::initialize();
         store::seed_plugin_editor();
         let native = menus(true)();
-        let custom = menus(false)();
+        let mut custom = menus(false)();
+        let about = &native[0].children[0];
+        assert_eq!(about.label, tr_string("maintenance.about")());
+        assert!(about.run.is_some());
+        assert_eq!(native[0].children.last().unwrap().role, Some(Role::Quit));
+        if matches!(nsh_core::element::os(), Os::Windows | Os::Linux) {
+            let file = custom
+                .iter_mut()
+                .find(|i| i.key == Some("menu.file"))
+                .unwrap();
+            let exit = file.children.pop().unwrap();
+            assert_eq!(exit.role, Some(Role::Quit));
+            assert_eq!(exit.label, tr_string("maintenance.exit")());
+            assert!(file.children.pop().unwrap().separator);
+        }
+        let help = custom
+            .iter_mut()
+            .find(|i| i.key == Some("menu.help"))
+            .unwrap();
+        let help_about = help.children.pop().unwrap();
+        assert_eq!(help_about.label, about.label);
+        assert!(help_about.run.is_some());
+        assert!(help.children.pop().unwrap().separator);
         assert_eq!(
             native.iter().skip(1).map(structure).collect::<Vec<_>>(),
             custom.iter().map(structure).collect::<Vec<_>>()
@@ -238,6 +297,228 @@ mod tests {
             );
         }
         text("Menus match")
+    }
+
+    #[component]
+    fn NativeEditorCommands() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(Default::default());
+        let edits = signal(0);
+        let saves = signal(0);
+        let actions = [
+            "editing.delete",
+            "editing.duplicate",
+            "editing.line_comment",
+            "editing.expand",
+            "editing.shrink",
+            "navigation.next_match",
+            "source.this",
+            "source.types",
+            "source.show_api",
+        ]
+        .map(|id| super::super::action(id, move || edits.update(|n| *n += 1)));
+        let mut menu = Item::submenu("Commands", actions);
+        menu.children
+            .push(super::super::action("menu.save_file", move || {
+                saves.update(|n| *n += 1)
+            }));
+        set_application_menu(vec![menu.native()]);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                crate::controls::text_field()
+                    .auto_focus(true)
+                    .test_id("search"),
+            )
+            .child(crate::controls::secondary_button("Tool window", || {}))
+            .child(text(move || {
+                format!("Edits {} saves {}", edits.get(), saves.get())
+            }))
+    }
+
+    #[test]
+    fn mac_native_menu_leaves_source_shortcuts_to_a_focused_input() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<NativeEditorCommands>());
+        config.environment.os = Os::MacOs;
+        let mut app = Headless::start(config).expect("native menu");
+        app.wait_for("id:search")?;
+        app.type_text("id:search", "query")?;
+        for key in [
+            "cmd+backspace",
+            "cmd+d",
+            "cmd+/",
+            "alt+up",
+            "alt+down",
+            "ctrl+g",
+            "ctrl+t",
+            "ctrl+h",
+            "ctrl+alt+a",
+        ] {
+            app.press_key(key)?;
+        }
+        app.press_key("cmd+s")?;
+        app.wait_for("Edits 0 saves 1")?;
+        app.press_key("tab")?;
+        // A tool window may own keys without being a native text field.
+        // When::NotEditing alone would still allow the menu to run here.
+        app.press_key("cmd+d")?;
+        app.press_key("ctrl+t")?;
+        app.press_key("cmd+s")?;
+        app.wait_for("Edits 0 saves 2")
+    }
+
+    #[component]
+    fn FocusedSource() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor_arkts("alpha");
+        let mut prefs = open_deveco_core::KeymapSettings::default();
+        prefs
+            .overrides
+            .entry(prefs.preset)
+            .or_default()
+            .insert("editing.duplicate".into(), "ctrl+shift+u".into());
+        crate::workbench::apply_keymap(prefs);
+        crate::workbench::bind(false);
+        super::super::install();
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!(
+                    "Picker {} text {:?}",
+                    store::source::visible(),
+                    store::active_content().as_str()
+                )
+            }))
+            .child(crate::controls::secondary_button("Source", || {
+                crate::plugins::EditorTarget::Primary.focus_source()
+            }))
+            .child(crate::editor::editor_pane())
+            .child(when(
+                store::source::visible,
+                crate::panels::source::editor_popup,
+            ))
+    }
+
+    #[test]
+    fn mac_source_shortcuts_follow_focus_and_keymap_overrides() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<FocusedSource>());
+        config.environment.os = Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(620.));
+        let mut app = Headless::start(config).expect("source focus and native menus");
+        app.wait_for("id:workspace-editor")?;
+        app.press("Source")?;
+        app.press_key("cmd+f")?;
+        app.wait_for("id:find.query")?;
+        app.type_text("id:find.query", "test-only")?;
+        app.press_key("cmd+backspace")?;
+        app.press_key("ctrl+shift+u")?;
+        app.wait_for(r#"Picker false text "alpha""#)?;
+        app.press_key("ctrl+t")?;
+        app.wait_for("Nothing here")?;
+        app.wait_for_gone("Extract Variable…", std::time::Duration::from_secs(1))?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:source.popup", std::time::Duration::from_secs(1))?;
+        app.wait_for("id:find.query")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:find.query", std::time::Duration::from_secs(1))?;
+        app.press_key("ctrl+shift+u")?;
+        app.wait_for(r#"Picker false text "alpha\nalpha""#)?;
+        app.press_key("ctrl+t")?;
+        app.wait_for(r#"Picker true text "alpha\nalpha""#)?;
+        app.wait_for("Extract Variable…")
+    }
+
+    #[component]
+    fn MenuState() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let mut prefs = open_deveco_core::KeymapSettings::default();
+        let ids = [
+            ("workbench.left", "menu.toggle_explorer"),
+            ("settings.sdk_manager", "menu.sdk_manager"),
+            ("welcome.toolchain_title", "menu.sdk_settings"),
+            ("menu.open_device_manager", "tabs.device"),
+            ("menu.open_ohpm", "tabs.ohpm"),
+        ];
+        let overrides = prefs.overrides.entry(prefs.preset).or_default();
+        for (index, (id, _)) in ids.iter().enumerate() {
+            overrides.insert((*id).into(), format!("ctrl+alt+{index}"));
+        }
+        crate::workbench::apply_keymap(prefs);
+        for (index, (_, label)) in ids.into_iter().enumerate() {
+            assert_eq!(
+                crate::workbench::shortcut(label),
+                Some(format!("ctrl+alt+{index}"))
+            );
+        }
+        assert!(Item::submenu("Empty", []).disabled_or_empty());
+        assert!(!Item::role(Role::ToggleFullScreen).disabled_or_empty());
+        let bar = menus(false);
+        for paused in [false, true] {
+            store::simulate(
+                None,
+                paused.then(|| open_deveco_core::DebugSessionStatus::Paused {
+                    thread_id: 1,
+                    reason: "breakpoint".into(),
+                }),
+            );
+            let items = bar();
+            let run = items.iter().find(|i| i.key == Some("menu.run")).unwrap();
+            let actions = run
+                .children
+                .iter()
+                .find(|i| i.key == Some("debugger.actions"))
+                .unwrap();
+            let eval = actions
+                .children
+                .iter()
+                .find(|i| i.label == tr_string("debugger.evaluate")())
+                .unwrap();
+            assert_eq!(eval.shortcut.as_deref(), Some("alt+f8"));
+            assert_eq!(eval.disabled, !paused);
+            assert_eq!(eval.run.is_some(), paused);
+            let build = items.iter().find(|i| i.key == Some("menu.build")).unwrap();
+            for (label, mode) in [
+                ("run_config.debug", BuildMode::Debug),
+                ("run_config.release", BuildMode::Release),
+            ] {
+                let entry = build
+                    .children
+                    .iter()
+                    .find(|i| i.label == tr_string(label)())
+                    .unwrap();
+                assert_eq!(entry.checked, Some(profiles::mode() == mode));
+            }
+        }
+        store::open_preferences();
+        assert!(bar().iter().all(Item::disabled_or_empty));
+        view()
+            .size_full()
+            .flex_col()
+            .child(expanded_menu())
+            .child(main_menu(Lucide::Menu))
+    }
+
+    #[test]
+    fn menu_tracks_run_modes_aliases_and_modal_disabled_state() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<MenuState>());
+        config.environment.os = Os::Windows;
+        config.viewport = nsh_engine::Size::new(px(1520.), px(600.));
+        let mut app = Headless::start(config).expect("menu state");
+        app.wait_for("Help")?;
+        for heading in ["File", "Edit", "View", "Run", "Window", "Help", "Main Menu"] {
+            assert!(!app.screen().enabled(heading)?, "{heading}");
+        }
+        Ok(())
     }
 
     #[component]

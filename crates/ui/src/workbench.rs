@@ -16,7 +16,7 @@ use crate::store::source::{
 use crate::theme::display;
 use open_deveco_core::source::ArkAction;
 mod keymap;
-pub(crate) use keymap::settings_page;
+pub(crate) use keymap::{recording, settings_page};
 
 pub(crate) struct Action {
     pub id: &'static str,
@@ -278,6 +278,7 @@ actions! {
         "settings.logging", "", "", always, || store::select_settings_page(SettingsPage::Logging);
     }
     "menu.help" {
+        "maintenance.about", "", "", always, crate::maintenance::show_about;
         "maintenance.check", "", "", always, crate::maintenance::manual_check;
         "maintenance.updates", "", "", always, || store::select_settings_page(SettingsPage::Updates);
         "maintenance.logs", "", "", always, crate::maintenance::logs;
@@ -412,7 +413,24 @@ pub(crate) fn settings() -> KeymapSettings {
 }
 
 pub(crate) fn shortcut(id: &str) -> Option<String> {
-    shortcut_for(id, &settings())
+    let prefs = settings();
+    // Menus and stripes have shorter labels than their registered actions.
+    let action = match id {
+        "toolbar.build" => "menu.build_target",
+        "toolbar.sync" => "menu.sync_project",
+        "vcs.git" => "vcs.open",
+        "menu.toggle_explorer" => "workbench.left",
+        "menu.sdk_manager" => "settings.sdk_manager",
+        "menu.sdk_settings" => "welcome.toolchain_title",
+        "tabs.device" => "menu.open_device_manager",
+        "tabs.ohpm" => "menu.open_ohpm",
+        _ => id,
+    };
+    shortcut_for(action, &prefs).or_else(|| match action {
+        "menu.open_ohpm" => shortcut_for("kit.ohpm", &prefs),
+        "kit.ohpm" => shortcut_for("menu.open_ohpm", &prefs),
+        _ => None,
+    })
 }
 
 fn shortcut_for(id: &str, prefs: &KeymapSettings) -> Option<String> {
@@ -471,25 +489,20 @@ pub(crate) fn released_editor_keys(bindings: &[(&Action, String, Keystroke)]) ->
         .collect()
 }
 
+// Bind these only in the focused source editor. In particular, macOS text
+// inputs own Ctrl+T, Ctrl+H and printable Option combinations. The native
+// application menu must use the same policy, including user overrides.
+pub(crate) fn editor_only(id: &str) -> bool {
+    id.starts_with("editing.")
+        || id == "navigation.next_match"
+        || (apple_keys() && matches!(id, "source.show_api" | "source.this" | "source.types"))
+}
+
 pub(crate) fn bind(welcome: bool) {
     // Each effect owns its bindings. A preset change disposes the old ones first.
     effect(move || {
         for (action, key, _) in bindings() {
-            // Source editing shortcuts must never change an editor behind
-            // another focused control. Menus can still invoke them directly.
-            if action.id.starts_with("editing.") || action.id == "navigation.next_match" {
-                continue;
-            }
-            // These macOS shortcuts also have text-editing meanings. Only
-            // bind them in the focused source editor (editor::find).
-            if apple_keys()
-                && matches!(
-                    (action.id, key.as_str()),
-                    ("source.show_api", "alt+a")
-                        | ("source.this", "ctrl+t")
-                        | ("source.types", "ctrl+h")
-                )
-            {
+            if editor_only(action.id) {
                 continue;
             }
             if !welcome

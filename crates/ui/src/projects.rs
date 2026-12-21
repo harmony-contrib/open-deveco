@@ -146,7 +146,11 @@ pub(crate) fn other_windows(f: impl Fn()) {
 pub(crate) fn save_all() {
     visit(|_, _| {
         store::session::save();
-        if let Some(service) = app_services().device.emulators() {
+        let services = app_services();
+        // Stop producers while each project's device transport is still alive.
+        services.profiler.cancel_capture();
+        services.dap.shutdown_device_sessions();
+        if let Some(service) = services.device.emulators() {
             service.shutdown();
         }
     })
@@ -437,6 +441,83 @@ mod tests {
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
     use std::time::Duration;
+
+    #[derive(Default)]
+    struct WorkspaceCapture(std::sync::atomic::AtomicBool);
+
+    impl open_deveco_core::ProfilerService for WorkspaceCapture {
+        fn name(&self) -> &'static str {
+            "test capture"
+        }
+        fn start_capture(
+            &self,
+            _: &str,
+            _: open_deveco_core::ProfileSampleKind,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn stop_capture(&self, _: &str) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn cancel_capture(&self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[component]
+    fn Shutdown() -> impl IntoElement {
+        let workspaces = [
+            Arc::new(WorkspaceCapture::default()),
+            Arc::new(WorkspaceCapture::default()),
+        ];
+        let checks = workspaces.clone();
+        let done = signal(false);
+        view()
+            .size_full()
+            .child(each(
+                || vec![0usize, 1],
+                |i| *i,
+                move |row, _| {
+                    let i = row.get_untracked();
+                    let owner = Owner::current();
+                    let id = WorkspaceId(i as u64);
+                    let mut services = default_services();
+                    services.profiler = workspaces[i].clone();
+                    provide_context(Rc::new(Scope {
+                        id,
+                        owner,
+                        services,
+                        signals: RefCell::new(HashMap::new()),
+                    }));
+                    global::<Mounted>().update(|m| {
+                        m.0.insert(id, (owner, current_window()));
+                    });
+                    view()
+                },
+            ))
+            .child(
+                nsh_base::button()
+                    .on_press(move || {
+                        save_all();
+                        done.set(
+                            checks
+                                .iter()
+                                .all(|c| c.0.load(std::sync::atomic::Ordering::SeqCst)),
+                        );
+                    })
+                    .child(text("Quit all")),
+            )
+            .child(when(move || done.get(), || text("Both stopped")))
+    }
+
+    #[test]
+    fn quit_cancels_capture_in_every_project_scope() -> Result<(), String> {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<Shutdown>());
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Quit all")?;
+        app.press("Quit all")?;
+        app.wait_for("Both stopped")
+    }
 
     #[component]
     fn MultipleFolders() -> impl IntoElement {

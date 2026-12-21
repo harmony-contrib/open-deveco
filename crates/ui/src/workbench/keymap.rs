@@ -6,7 +6,83 @@ use crate::{
     i18n::{tr, tr_string},
 };
 use nsh_base::theme;
-use nsh_core::keymap::Key;
+use nsh_core::{
+    KeyEvent,
+    keymap::{Key, shifted},
+};
+
+#[derive(Default)]
+struct Recording(bool);
+
+pub(crate) fn recording() -> bool {
+    crate::projects::local::<Recording>().with(|r| r.0)
+}
+
+// Option may report the typed glyph instead of the key name. Prefer the
+// platform's physical code. GPUI currently provides none, so recognize
+// the US Mac Option layer when that is the only information available.
+fn option_key(code: &str, glyph: &str) -> Option<char> {
+    if let Some(key) = code
+        .strip_prefix("Key")
+        .or_else(|| code.strip_prefix("Digit"))
+        && key.len() == 1
+        && key.as_bytes()[0].is_ascii_alphanumeric()
+    {
+        return key.chars().next().map(|c| c.to_ascii_lowercase());
+    }
+    Some(match code {
+        "Slash" => '/',
+        "Minus" => '-',
+        "Equal" => '=',
+        "Backslash" => '\\',
+        "Quote" => '\'',
+        "Semicolon" => ';',
+        "Comma" => ',',
+        "Period" => '.',
+        "BracketLeft" => '[',
+        "BracketRight" => ']',
+        "Backquote" => '`',
+        "Space" => ' ',
+        "" => {
+            let c = glyph.chars().next()?;
+            if glyph.len() != c.len_utf8() {
+                return None;
+            }
+            let keys = "abcdefghijklmnopqrstuvwxyz1234567890-=[];'/.,";
+            let plain = "å∫ç∂´ƒ©˙ˆ∆˚¬µ˜øπœ®ß†¨√∑≈¥Ω¡™£¢∞§¶•ªº–≠“‘…æ÷≥≤";
+            let shifted = "ÅıÇÎ´Ï˝ÓˆÔÒÂ˜Ø∏Œ‰Íˇ¨◊„˛Á¸⁄€‹›ﬁﬂ‡°·‚—±”’ÚÆ¿˘¯";
+            return keys
+                .chars()
+                .zip(plain.chars().zip(shifted.chars()))
+                .find_map(|(key, (a, b))| (c == a || c == b).then_some(key));
+        }
+        _ => return None,
+    })
+}
+
+fn recorded_stroke(event: &KeyEvent, apple: bool) -> Option<Keystroke> {
+    let mut modifiers = event.modifiers;
+    if event.repeat || event.is_composing || event.cancelled || modifiers.alt_graph {
+        return None;
+    }
+    let raw: &str = &event.key;
+    let key = if raw == " " {
+        Key::Char(' ')
+    } else if apple && modifiers.alt && (!raw.is_ascii() || raw == "Dead") {
+        Key::Char(option_key(&event.code, raw)?)
+    } else if let [typed] = raw.as_bytes()
+        && typed.is_ascii_punctuation()
+        && let Some(base) =
+            ('!'..='~').find(|c| *c != char::from(*typed) && shifted(*c) == char::from(*typed))
+    {
+        // GPUI may clear Shift after applying it to punctuation.
+        modifiers.shift = true;
+        Key::Char(base)
+    } else {
+        Keystroke::parse_with(raw, apple).ok()?.key
+    };
+    (modifiers.holds_shortcut() || matches!(key, Key::F(_))).then_some(Keystroke { key, modifiers })
+}
 
 fn settings() -> KeymapSettings {
     crate::store::draft_keymap()
@@ -120,6 +196,106 @@ impl Editor {
             self.assign(Some(draft))
         }
     }
+}
+
+fn shortcut_field(editor: Editor) -> impl IntoElement {
+    // Native inputs own printable keys (including Option) and don't bubble
+    // them. Keep recording on a focusable view. Typing a shortcut by name
+    // switches to the normal text input until focus leaves it.
+    let recording = crate::projects::local::<Recording>();
+    let typing = signal(false);
+    cleanup(move || recording.set(Recording(false)));
+    view().flex_1().min_w(px(0.)).child(dynamic(move || {
+        if typing.get() {
+            return text_field()
+                .test_id("keymap.manual")
+                .w_full()
+                .auto_focus(true)
+                .placeholder(tr_string("workbench.enter"))
+                .value(move || editor.draft.get())
+                .on_change(move |next: &str| {
+                    editor.draft.set(next.to_owned());
+                    editor.message.set(String::new());
+                })
+                .on_submit(move |_: &str| editor.apply())
+                .on_blur(move || typing.set(false))
+                .into_element();
+        }
+        let field = element_ref();
+        view()
+            .test_id("keymap.shortcut")
+            // On macOS Cmd+? would open Help search after on_key_down
+            // reports the stroke, taking subsequent keys from the recorder.
+            .capture_keys(if apple_keys() {
+                nsh_core::KeyCapture::keys([Keystroke::parse_with("cmd+shift+/", true).unwrap()])
+            } else {
+                nsh_core::KeyCapture::None
+            })
+            .accessible(true)
+            .label(tr("workbench.enter"))
+            .w_full()
+            .h(px(30.))
+            .px_2()
+            .flex_row()
+            .items_center()
+            .rounded(|| theme().radius)
+            .bg(|| theme().background)
+            .border_1()
+            .border_color(|| theme().input)
+            .focus(|s| s.border_color(|| theme().ring))
+            .element_ref(&field)
+            .focusable(true)
+            .on_press(move || field.focus())
+            .on_focus(move || recording.set(Recording(true)))
+            .on_blur(move || recording.set(Recording(false)))
+            .on_key_down(move |event: &KeyEvent| {
+                if let Some(key) = recorded_stroke(event, apple_keys()) {
+                    if !protected(key) {
+                        editor.draft.set(key.to_string());
+                        editor.message.set(String::new());
+                    }
+                } else if !event.repeat
+                    && !event.is_composing
+                    && !event.cancelled
+                    && !event.modifiers.holds_shortcut()
+                    && !event.modifiers.alt_graph
+                {
+                    let raw: &str = &event.key;
+                    if raw == "Enter" {
+                        editor.apply();
+                    } else if raw == "Backspace" || raw == "Delete" {
+                        editor.draft.set(String::new());
+                        editor.message.set(String::new());
+                    } else if raw.len() == 1 && raw.as_bytes()[0].is_ascii_graphic() {
+                        editor.draft.set(raw.to_owned());
+                        editor.message.set(String::new());
+                        recording.set(Recording(false));
+                        typing.set(true);
+                    }
+                }
+            })
+            .child(
+                text(move || {
+                    let draft = editor.draft.get();
+                    if draft.is_empty() {
+                        tr("workbench.enter")()
+                    } else {
+                        draft.into()
+                    }
+                })
+                .flex_1()
+                .truncate()
+                .text_size(px(13.))
+                .text_color(move || {
+                    if editor.draft.with(String::is_empty) {
+                        theme().muted_foreground
+                    } else {
+                        theme().foreground
+                    }
+                }),
+            )
+            .into_element()
+    }))
 }
 
 pub(crate) fn settings_page() -> impl IntoElement {
@@ -266,37 +442,7 @@ pub(crate) fn settings_page() -> impl IntoElement {
                 .flex_row()
                 .gap_1()
                 .items_center()
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .on_key_down(move |event: &nsh_core::KeyEvent| {
-                            let m = event.modifiers;
-                            if !event.repeat
-                                && let Ok(mut key) = Keystroke::parse_with(&event.key, apple_keys())
-                                && (m.ctrl || m.cmd || m.alt || matches!(key.key, Key::F(_)))
-                            {
-                                key.modifiers = m;
-                                if protected(key) {
-                                    return;
-                                }
-                                editor.draft.set(key.to_string());
-                                editor.message.set(String::new());
-                            }
-                        })
-                        .child(
-                            text_field()
-                                .w_full()
-                                .test_id("keymap.shortcut")
-                                .placeholder(tr_string("workbench.enter"))
-                                .value(move || editor.draft.get())
-                                .on_change(move |next: &str| {
-                                    editor.draft.set(next.to_owned());
-                                    editor.message.set(String::new())
-                                })
-                                .on_submit(move |_: &str| editor.apply()),
-                        ),
-                )
+                .child(shortcut_field(editor))
                 .child(primary_button(tr("workbench.assign"), move || {
                     editor.apply()
                 }))
@@ -317,6 +463,88 @@ pub(crate) fn settings_page() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorder_normalizes_typed_glyphs_with_and_without_physical_keys() {
+        for (key, code, expected) in [
+            (" ", "", "ctrl+space"),
+            ("?", "", "cmd+shift+/"),
+            ("+", "Equal", "cmd+shift+="),
+            ("+", "", "cmd+shift+="),
+            (">", "", "cmd+shift+."),
+            ("O", "", "cmd+o"),
+            ("ø", "", "alt+o"),
+            ("Ø", "KeyO", "shift+alt+o"),
+            ("∂", "KeyO", "alt+o"),
+            ("÷", "Slash", "alt+/"),
+            ("ArrowDown", "", "alt+down"),
+            ("F11", "", "f11"),
+        ] {
+            let expected = Keystroke::parse_with(expected, true).unwrap();
+            let mut event = KeyEvent::default();
+            event.key = key.into();
+            event.code = code.into();
+            event.modifiers = expected.modifiers;
+            if matches!(key, "?" | "+" | ">") {
+                event.modifiers.shift = false;
+            }
+            assert_eq!(recorded_stroke(&event, true), Some(expected), "{key}");
+            event.modifiers.alt_graph = true;
+            assert_eq!(recorded_stroke(&event, true), None);
+            event.modifiers.alt_graph = false;
+            event.repeat = true;
+            assert_eq!(recorded_stroke(&event, true), None);
+        }
+    }
+
+    #[component]
+    fn RecorderHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        let editor = Editor {
+            selected: signal(0),
+            draft: signal(String::new()),
+            message: signal(String::new()),
+        };
+        view()
+            .size_full()
+            .flex_col()
+            .child(shortcut_field(editor))
+            .child(text(move || {
+                format!("Recording {} [{}]", recording(), editor.draft.get())
+            }))
+            .child(text_field().test_id("keymap.other"))
+    }
+
+    #[test]
+    fn recorder_replaces_draft_without_typing_into_a_native_field() -> Result<(), String> {
+        // NSH headless dispatches raw key events on its simulated Linux desktop.
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RecorderHarness>());
+        config.environment.os = nsh_core::platform::Os::Linux;
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:keymap.shortcut")?;
+        app.press("id:keymap.shortcut")?;
+        app.wait_for("Recording true []")?;
+        for (key, expected) in [
+            ("ctrl+space", "ctrl+space"),
+            ("ctrl+shift+/", "ctrl+shift+/"),
+            ("cmd+shift+/", "shift+cmd+/"),
+            ("cmd+shift+=", "shift+cmd+="),
+            ("cmd+shift+.", "shift+cmd+."),
+            ("alt+o", "alt+o"),
+            ("ctrl+s", "ctrl+s"),
+        ] {
+            app.press_key(key)?;
+            app.wait_for(&format!("Recording true [{expected}]"))?;
+        }
+        app.press_key("tab")?;
+        app.wait_for("Recording false [ctrl+s]")
+    }
 
     #[component]
     fn BindingHarness() -> impl IntoElement {

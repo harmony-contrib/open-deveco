@@ -1767,6 +1767,10 @@ pub trait DebugServer: Send + Sync {
 
 /// 调试适配器抽象接口（由 `crates/dap` 实现）。
 pub trait DapService: Send + Sync {
+    /// Release all managed device sessions before a project host shuts down.
+    /// Implementations without managed sessions have nothing to release.
+    fn shutdown_device_sessions(&self) {}
+
     fn subscribe_network(
         &self,
         _device_id: &str,

@@ -194,7 +194,9 @@ pub(crate) fn notice_window() -> impl IntoElement {
         || current().is_some(),
         |open| {
             if !open {
-                close()
+                // A native close destroys the surface. Reset its open signal
+                // even when more notices were waiting behind the current one.
+                queue().update(|q| q.0.clear());
             }
         },
         content,
@@ -228,7 +230,10 @@ mod tests {
             url: "https://example.invalid/release".into(),
         }));
         show(Notice::Crash("previous-panic.txt".into()));
-        view().size_full().child(notice_window())
+        view()
+            .size_full()
+            .child(secondary_button("Request another notice", report))
+            .child(notice_window())
     }
 
     #[test]
@@ -244,6 +249,21 @@ mod tests {
         ui.press("Report a Problem…")?;
         ui.wait_for("Open Draft on GitHub")?;
         ui.press("OK")?;
+        ui.wait_for_gone("Open Draft on GitHub", Duration::from_secs(1))
+    }
+
+    #[test]
+    fn native_close_clears_the_queue_and_later_notices_open() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<NoticesHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(1060.), px(720.));
+        let mut ui = Headless::start(config).unwrap();
+        ui.wait_for("Ignore This Version")?;
+        ui.press_window_close("ide-maintenance")?;
+        ui.wait_for_gone("Ignore This Version", Duration::from_secs(1))?;
+        ui.press("Request another notice")?;
+        ui.wait_for("Open Draft on GitHub")?;
+        ui.press_key("escape")?;
         ui.wait_for_gone("Open Draft on GitHub", Duration::from_secs(1))
     }
 

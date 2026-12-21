@@ -264,17 +264,8 @@ pub(crate) fn item_color(selected: bool) -> AdaptiveColor {
     }
 }
 
-fn command_id(key: &'static str) -> &'static str {
-    match key {
-        "toolbar.build" => "menu.build_target",
-        "toolbar.sync" => "menu.sync_project",
-        "vcs.git" => "vcs.open",
-        _ => key,
-    }
-}
-
 pub(crate) fn command_shortcut_label(key: &'static str) -> SharedString {
-    crate::workbench::shortcut(command_id(key))
+    crate::workbench::shortcut(key)
         .map(|keys| key_label(&keys).into())
         .unwrap_or_default()
 }
@@ -283,7 +274,7 @@ pub(crate) fn command_shortcut_label(key: &'static str) -> SharedString {
 pub(crate) fn action_hint(key: &'static str) -> impl Fn() -> SharedString + Copy {
     move || {
         let label = nsh_core::t!(key);
-        match crate::workbench::shortcut(command_id(key)) {
+        match crate::workbench::shortcut(key) {
             Some(keys) => format!("{label}  {}", key_label(&keys)).into(),
             None => label.into(),
         }
@@ -594,11 +585,22 @@ pub(crate) fn popup_menu() -> nsh_base::MenuElement {
 
 /// Toolbar, explorer and terminal menus share keyboard and hover affordances.
 pub(crate) fn icon_menu(icon: Lucide, key: &'static str, size: f32) -> nsh_base::MenuElement {
+    icon_menu_with_state(icon, key, size, || false)
+}
+
+pub(crate) fn icon_menu_with_state(
+    icon: Lucide,
+    key: &'static str,
+    size: f32,
+    disabled: impl Fn() -> bool + 'static,
+) -> nsh_base::MenuElement {
     let label = crate::i18n::tr(key);
     popup_menu().trigger(
         view()
             .w(px(size))
             .h(px(size))
+            .disabled(disabled)
+            .disabled_style(|s| s.opacity(0.45))
             .accessible(true)
             .label(label)
             .focusable(true)
@@ -620,6 +622,14 @@ pub fn top_menu(
     label: impl IntoReactive<SharedString>,
     items: Vec<AnyElement>,
 ) -> impl IntoElement {
+    top_menu_with_state(label, items, false)
+}
+
+pub(crate) fn top_menu_with_state(
+    label: impl IntoReactive<SharedString>,
+    items: Vec<AnyElement>,
+    disabled: bool,
+) -> impl IntoElement {
     let label = label.into_reactive();
     let mut m = menu()
         .offset(px(4.0))
@@ -636,6 +646,8 @@ pub fn top_menu(
             view()
                 .accessible(true)
                 .label(label.clone())
+                .disabled(disabled)
+                .disabled_style(|s| s.opacity(0.45))
                 .focusable(true)
                 .cursor_pointer()
                 .h(px(24.0))
@@ -862,10 +874,22 @@ pub fn context_submenu(
     label: impl IntoReactive<SharedString>,
     items: impl IntoIterator<Item = AnyElement>,
 ) -> impl IntoElement {
+    context_submenu_with_state(icon, label, items, false)
+}
+
+pub(crate) fn context_submenu_with_state(
+    icon: Option<Lucide>,
+    label: impl IntoReactive<SharedString>,
+    items: impl IntoIterator<Item = AnyElement>,
+    disabled: bool,
+) -> impl IntoElement {
     submenu()
+        .disabled(disabled)
         .offset(px(2.0))
         .trigger(
             view()
+                .disabled(disabled)
+                .disabled_style(|s| s.opacity(0.45))
                 .h(px(26.0))
                 .px_2()
                 .flex_row()

@@ -31,7 +31,7 @@ use open_deveco_ui::{inspect_shell_state, set_app_services};
 
 const APP_ID: &str = "com.opendeveco.desktop";
 
-fn assemble_services() -> open_deveco_core::CoreResult<(AppServices, Arc<DapManager>)> {
+fn assemble_services() -> open_deveco_core::CoreResult<AppServices> {
     let project = Arc::new(ProjectManager::new());
     let initial_level = project
         .load_log_level()
@@ -67,7 +67,7 @@ fn assemble_services() -> open_deveco_core::CoreResult<(AppServices, Arc<DapMana
 fn assemble_workspace(
     project: Arc<ProjectManager>,
     logger: Arc<dyn open_deveco_core::LogService>,
-) -> (AppServices, Arc<DapManager>) {
+) -> AppServices {
     let device = Arc::new(DeviceManager::new());
     if let Ok(toolchain) = project.load_toolchain_settings() {
         device.configure_toolchain(&toolchain);
@@ -119,7 +119,7 @@ fn assemble_workspace(
             open_deveco_ai::Assistant::default()
         })) as Arc<dyn open_deveco_core::ai::AiService>
     });
-    let services = AppServices {
+    AppServices {
         ai,
         tests: Arc::new(open_deveco_test::HypiumRunner::new(
             build.clone(),
@@ -136,14 +136,13 @@ fn assemble_workspace(
         device: device.clone(),
         dap: dap.clone(),
         preview: Arc::new(ArkPreviewService::with_debugger(dap.clone())),
-        profiler: Arc::new(ArkProfilerService::with_sources(device, dap.clone())),
+        profiler: Arc::new(ArkProfilerService::with_sources(device, dap)),
         terminal: Arc::new(PtyTerminalManager::new()),
         log: logger,
         cj,
         rs,
         cpp,
-    };
-    (services, dap)
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -166,7 +165,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    let (services, dap) = match assemble_services() {
+    let services = match assemble_services() {
         Ok(services) => services,
         Err(err) => {
             eprintln!("Failed to start Open-DevEco: {err}");
@@ -253,10 +252,11 @@ fn main() -> ExitCode {
     let log_dir = services.log.log_dir();
     maintenance::install(log_dir.clone());
     let device = services.device.clone();
+    let dap = services.dap.clone();
     let profiler = services.profiler.clone();
     let log = services.log.clone();
     open_deveco_ui::set_workspace_factory(move || {
-        assemble_workspace(Arc::new(ProjectManager::new()), log.clone()).0
+        assemble_workspace(Arc::new(ProjectManager::new()), log.clone())
     });
     open_deveco_ui::set_mcp_factory(|services| Arc::new(open_deveco_mcp::Host(services)));
     set_app_services(services);
@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn desktop_assembles_all_independent_modules() {
-        let (services, _) = assemble_services().expect("desktop services");
+        let services = assemble_services().expect("desktop services");
         assert!(services.build.agc_adapter().is_some());
         let state = inspect_shell_state(&services).expect("assembled shell should inspect");
         assert_eq!(state.lsp_backend, "lsp-manager(oxc+json5+sidecar)");
