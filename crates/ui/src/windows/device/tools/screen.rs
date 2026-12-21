@@ -158,6 +158,11 @@ pub(super) fn mount_sessions() {
             }
         });
     });
+    untracked(|| {
+        if store::devices().is_empty() {
+            store::refresh_devices();
+        }
+    });
 }
 pub(super) fn tab_strip() -> impl IntoElement {
     let tabs = computed(|| Screen::state().with(|s| (s.device.clone(), s.page.tabs.clone())));

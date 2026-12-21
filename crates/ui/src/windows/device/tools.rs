@@ -839,102 +839,94 @@ fn app_details(bundle: String) -> impl IntoElement {
                     .text_color(|| theme().destructive)
             },
         ))
-        .child(when(
-            move || details.with(Option::is_some),
-            move || {
-                let d = details.get().expect("bundle details");
-                let mut body = view().w_full().flex_col().gap_1p5();
+        .child(dynamic(move || {
+            let Some(d) = details.get() else {
+                return view().into_element();
+            };
+            let mut body = view().w_full().flex_col().gap_1p5();
+            body = body.child(
+                text(SharedString::from(format!(
+                    "{}: {} ({})  ·  API {}/{}  ·  {}: {}  ·  {}",
+                    nsh_core::t!("device_tools.version"),
+                    d.version_name,
+                    d.version_code,
+                    d.target_api,
+                    d.min_api,
+                    nsh_core::t!("device_tools.debuggable"),
+                    d.debuggable,
+                    d.install_path
+                )))
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground),
+            );
+            if !d.abilities.is_empty() {
                 body = body.child(
-                    text(SharedString::from(format!(
-                        "{}: {} ({})  ·  API {}/{}  ·  {}: {}  ·  {}",
-                        nsh_core::t!("device_tools.version"),
-                        d.version_name,
-                        d.version_code,
-                        d.target_api,
-                        d.min_api,
-                        nsh_core::t!("device_tools.debuggable"),
-                        d.debuggable,
-                        d.install_path
-                    )))
-                    .text_size(px(12.))
-                    .text_color(|| theme().muted_foreground),
+                    text(tr("device_tools.abilities"))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD),
                 );
-                if !d.abilities.is_empty() {
+                for ab in d.abilities {
+                    let b_name = d.bundle.clone();
+                    let a_name = ab.clone();
                     body = body.child(
-                        text(tr("device_tools.abilities"))
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD),
-                    );
-                    for ab in d.abilities {
-                        let b_name = d.bundle.clone();
-                        let a_name = ab.clone();
-                        body = body.child(
-                            row()
-                                .w_full()
-                                .child(
-                                    text(SharedString::from(ab.clone()))
-                                        .flex_1()
-                                        .text_size(px(12.)),
-                                )
-                                .child(
-                                    secondary_button(tr("device_tools.launch"), move || {
-                                        launch_ability(b_name.clone(), a_name.clone())
-                                    })
-                                    .test_id(&format!("device_tools.launch-{}-{}", d.bundle, ab))
-                                    .disabled(Main::unavailable),
-                                ),
-                        );
-                    }
-                }
-                if !d.permissions.is_empty() {
-                    body = body.child(
-                        text(tr("device_tools.permissions"))
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD),
-                    );
-                    for perm in d.permissions {
-                        let b_name = d.bundle.clone();
-                        let p_name = perm.name.clone();
-                        let granted = perm.granted;
-                        body = body.child(
-                            row()
-                                .w_full()
-                                .child(
-                                    text(SharedString::from(format!(
-                                        "{} ({})",
-                                        perm.name, perm.grant_type
-                                    )))
+                        row()
+                            .w_full()
+                            .child(
+                                text(SharedString::from(ab.clone()))
                                     .flex_1()
-                                    .truncate()
                                     .text_size(px(12.)),
-                                )
-                                .child(
-                                    secondary_button(
-                                        tr(if granted {
-                                            "device_tools.revoke"
-                                        } else {
-                                            "device_tools.grant"
-                                        }),
-                                        move || {
-                                            toggle_permission(
-                                                b_name.clone(),
-                                                p_name.clone(),
-                                                !granted,
-                                            )
-                                        },
-                                    )
-                                    .test_id(&format!(
-                                        "device_tools.perm-{}-{}",
-                                        d.bundle, perm.name
-                                    ))
-                                    .disabled(Main::unavailable),
-                                ),
-                        );
-                    }
+                            )
+                            .child(
+                                secondary_button(tr("device_tools.launch"), move || {
+                                    launch_ability(b_name.clone(), a_name.clone())
+                                })
+                                .test_id(&format!("device_tools.launch-{}-{}", d.bundle, ab))
+                                .disabled(Main::unavailable),
+                            ),
+                    );
                 }
-                body
-            },
-        ))
+            }
+            if !d.permissions.is_empty() {
+                body = body.child(
+                    text(tr("device_tools.permissions"))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                );
+                for perm in d.permissions {
+                    let b_name = d.bundle.clone();
+                    let p_name = perm.name.clone();
+                    let granted = perm.granted;
+                    body = body.child(
+                        row()
+                            .w_full()
+                            .child(
+                                text(SharedString::from(format!(
+                                    "{} ({})",
+                                    perm.name, perm.grant_type
+                                )))
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(12.)),
+                            )
+                            .child(
+                                secondary_button(
+                                    tr(if granted {
+                                        "device_tools.revoke"
+                                    } else {
+                                        "device_tools.grant"
+                                    }),
+                                    move || {
+                                        toggle_permission(b_name.clone(), p_name.clone(), !granted)
+                                    },
+                                )
+                                .test_id(&format!("device_tools.perm-{}-{}", d.bundle, perm.name))
+                                .disabled(Main::unavailable),
+                            ),
+                    );
+                }
+            }
+            body.into_element()
+        }))
 }
 fn app_list() -> impl IntoElement {
     let visible = computed(|| {
