@@ -451,20 +451,19 @@ mod tests {
     fn InterruptibleFixture() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
-        let cancel_flag = signal(Arc::new(AtomicBool::new(false)));
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let poll_flag = cancel_flag.clone();
+        let start_flag = cancel_flag.clone();
         let observed = signal(String::from("cancel=false"));
         let _poll = set_interval(std::time::Duration::from_millis(50), move || {
-            let next = format!(
-                "cancel={}",
-                cancel_flag.get_untracked().load(Ordering::Acquire)
-            );
+            let next = format!("cancel={}", poll_flag.load(Ordering::Acquire));
             if observed.get_untracked() != next {
                 observed.set(next);
             }
         });
         let start = move || {
-            let flag = Arc::new(AtomicBool::new(false));
-            cancel_flag.set(flag.clone());
+            start_flag.store(false, Ordering::Release);
+            let flag = start_flag.clone();
             state().update(|s| {
                 s.busy = true;
                 s.failed = false;
@@ -488,20 +487,19 @@ mod tests {
     fn NonInterruptibleFixture() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
-        let cancel_flag = signal(Arc::new(AtomicBool::new(false)));
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let poll_flag = cancel_flag.clone();
+        let start_flag = cancel_flag.clone();
         let observed = signal(String::from("cancel=false"));
         let _poll = set_interval(std::time::Duration::from_millis(50), move || {
-            let next = format!(
-                "cancel={}",
-                cancel_flag.get_untracked().load(Ordering::Acquire)
-            );
+            let next = format!("cancel={}", poll_flag.load(Ordering::Acquire));
             if observed.get_untracked() != next {
                 observed.set(next);
             }
         });
         let start = move || {
-            let flag = Arc::new(AtomicBool::new(false));
-            cancel_flag.set(flag.clone());
+            start_flag.store(false, Ordering::Release);
+            let flag = start_flag.clone();
             state().update(|s| {
                 s.busy = true;
                 s.failed = false;
