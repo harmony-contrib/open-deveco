@@ -1262,6 +1262,15 @@ fn build_page(query: Signal<String>) -> View {
         ))
         .child(highlight(
             query,
+            "hvigor.daemon",
+            crate::controls::option_checkbox(
+                "hvigor.daemon",
+                store::hvigor_daemon_enabled,
+                store::set_hvigor_daemon_enabled,
+            ),
+        ))
+        .child(highlight(
+            query,
             "run_config.cache",
             option_checkbox(
                 "run_config.cache",

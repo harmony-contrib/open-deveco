@@ -167,6 +167,28 @@ pub(crate) fn refresh() {
     });
 }
 
+pub(crate) fn daemon(command: open_deveco_core::HvigorDaemon) {
+    if build_busy() {
+        return;
+    }
+    let (job, tx) = execution::Job::channel(Activity::Build(BuildTask::Build));
+    let (request, cancel) = start(build_output::Rerun::Daemon(command), job);
+    let services = app_services();
+    std::thread::spawn(move || {
+        let report = cancel
+            .check()
+            .and_then(|_| services.build.hvigor_daemon(&request, command))
+            .map_err(|e| e.to_string());
+        let _ = tx.send(BuildJobOutcome {
+            kind: BuildJobKind::Build,
+            report,
+            deploy_note: None,
+            started_hilog: false,
+            debug_session: None,
+        });
+    });
+}
+
 pub(crate) fn run(task: HvigorTask) {
     if build_busy() || crate::companion::needs_node() {
         return;
@@ -214,6 +236,14 @@ pub(crate) fn command(input: &str) -> bool {
         return false;
     }
     let input = input.strip_prefix("hvigor ").unwrap_or(input).trim();
+    if let Some(command) = match input {
+        "--status-daemon" => Some(open_deveco_core::HvigorDaemon::Status),
+        "--stop-daemon" => Some(open_deveco_core::HvigorDaemon::Stop),
+        _ => None,
+    } {
+        daemon(command);
+        return true;
+    }
     let mut task = HvigorTask::default();
     let name = if let Some((module, name)) = input.trim_start_matches(':').split_once(':') {
         task.module = state().with_untracked(|s| {

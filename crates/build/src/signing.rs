@@ -20,6 +20,7 @@ mod certificates;
 pub(crate) use certificates::{certificate, release_profile, verify_profile};
 mod config;
 pub(crate) use config::module_target;
+mod har;
 mod vault;
 
 fn invalid(reason: &str) -> CoreError {
@@ -200,6 +201,9 @@ impl BuildRunner {
             return Err(CoreError::ProcessFailed("signing cancelled".into()));
         }
 
+        if target == BuildTarget::Har {
+            return har::sign(self, cfg, unsigned_path);
+        }
         let profile_path = cfg.profile.ok_or_else(|| {
             CoreError::InvalidInput(format!("signingConfig '{}' is missing profile", cfg.name))
         })?;
@@ -679,7 +683,8 @@ out="$dir/outputs/mobile"
 mkdir -p "$out"
 case "$*" in
   *"--action hot-reload-compile")
-    case "$*" in *"--no-cache"*) ;; *) exit 1 ;; esac
+    case "$*" in *"--no-cache"*) exit 1 ;; esac
+    echo compile >> compiles
     echo symbol > "$dir/intermediates/loader_out/mobile/ets/symbolMap.map"
     echo "[arkdown] watching for changes"
     ;;
@@ -688,10 +693,12 @@ case "$*" in
     cp patch.hqf "$out/entry-unsigned.hqf"
     ;;
   *)
-    case "$*" in
-      *"--no-cache"*) cp base.hap "$out/entry-unsigned.hap" ;;
-      *) echo "[arkdown] package cache hit" ;;
-    esac
+    case "$*" in *"--no-cache"*) exit 1 ;; esac
+    if [ ! -f "$out/entry-unsigned.hap" ]; then
+      cp base.hap "$out/entry-unsigned.hap"
+    else
+      echo "[arkdown] package cache hit"
+    fi
     echo "[arkdown] hap packaging completed module=entry"
     echo "error: Sign failed: signing configuration error: encrypted signing password is shorter than 32 hexadecimal characters"
     exit 1
@@ -743,6 +750,12 @@ esac
             runner.verify(&patch.package).unwrap().certificate
         );
         assert!(!module.join("build/config/buildConfig.json").exists());
+        runner.patch_applied(&req, &patch).unwrap();
+        assert!(runner.build_update(&req, &hap).unwrap().is_none());
+        assert_eq!(
+            fs::read_to_string(root.join("compiles")).unwrap(),
+            "compile\n"
+        );
         // A regular cached build must never silently sign the earlier HAP.
         assert!(!runner.run_build(&req).unwrap().success);
     }

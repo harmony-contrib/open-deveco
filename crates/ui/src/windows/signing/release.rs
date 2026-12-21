@@ -4,6 +4,7 @@ use open_deveco_core::{ModuleKind, ReleaseArchive};
 #[derive(Default, Clone)]
 pub(super) struct Editor {
     products: Vec<String>,
+    mode: String,
     archives: Vec<ReleaseArchive>,
     pub(super) running: bool,
 }
@@ -13,17 +14,38 @@ impl Editor {
     pub(super) fn fixture() -> Self {
         Self {
             products: vec!["dev".into()],
+            mode: "release".into(),
             ..Default::default()
         }
     }
 }
+pub(super) fn modes() -> Vec<String> {
+    let mut modes = store::hvigor::modes().1;
+    modes.retain(|m| !m.is_empty() && !m.eq_ignore_ascii_case("debug"));
+    if !modes.iter().any(|m| m == "release") {
+        modes.insert(0, "release".into());
+    }
+    modes
+}
+
+pub(super) fn initial_mode() -> String {
+    let current = store::hvigor::modes().0;
+    if modes().contains(&current) {
+        current
+    } else {
+        "release".into()
+    }
+}
+
 pub(crate) fn open_release() {
     if store::build_busy() || is_open() {
         return;
     }
     open(Page::Release);
     load_signing(&store::current_project_root());
+    let mode = rules::selected_mode();
     state().update(|s| {
+        s.release.mode = mode;
         if let Some(p) = s.product() {
             s.release.products = vec![p.name.clone()]
         }
@@ -66,7 +88,8 @@ fn start() {
         error(nsh_core::t!("release.pending"));
         return;
     }
-    let (id, batch) = state().with_untracked(|s| (s.id, s.release.products.clone()));
+    let (id, batch, mode) =
+        state().with_untracked(|s| (s.id, s.release.products.clone(), s.release.mode.clone()));
     if batch.is_empty() {
         return error(nsh_core::t!("release.select_product"));
     }
@@ -75,7 +98,7 @@ fn start() {
         s.failed = false;
         s.message.clear();
     });
-    store::release_products(batch, move |result| {
+    store::release_products(batch, mode, move |result| {
         if state().with_untracked(|s| s.id != id) {
             return;
         }
@@ -154,7 +177,6 @@ fn targets() -> View {
             let product = selected();
             store::release_modules()
                 .into_iter()
-                .filter(|m| m.kind != ModuleKind::Har)
                 .map(|module| {
                     let targets = module
                         .targets
@@ -166,7 +188,11 @@ fn targets() -> View {
                     row()
                         .h(px(29.))
                         .px_3()
-                        .child(view().flex_1().child(muted(module.name)))
+                        .child(view().flex_1().child(muted(match module.kind {
+                            ModuleKind::Har => format!("{} · HAR", module.name),
+                            ModuleKind::Hsp => format!("{} · HSP", module.name),
+                            _ => module.name,
+                        })))
                         .child(view().flex_1().child(muted(if targets.is_empty() {
                             nsh_core::t!("release.none")
                         } else {
@@ -235,7 +261,12 @@ fn choices() -> View {
                 )))
                 .child(view().w(px(35.)))
                 .child(header("release.mode"))
-                .child(field_frame().w(px(122.)).child(muted("Release"))),
+                .child(view().w(px(162.)).child(values(
+                    "release.mode",
+                    modes,
+                    || state().with(|s| s.release.mode.clone()),
+                    |mode| state().update(|s| s.release.mode = mode),
+                ))),
         )
         .child(header("release.info"))
         .child(form_row(
@@ -274,7 +305,9 @@ fn choices() -> View {
         )
         .child(
             row()
-                .child(link("release.helper", rules::open_rules))
+                .child(link("release.helper", || {
+                    rules::open_mode(state().with_untracked(|s| s.release.mode.clone()))
+                }))
                 .child(link("signing.wizard", || {
                     crate::plugins::app_owner().run(|| {
                         close();
@@ -321,18 +354,20 @@ fn results() -> View {
                         ));
                     for module in archive.modules {
                         let path = archive.directory.join(&module);
-                        panel = panel.child(
-                            row()
-                                .w_full()
-                                .child(result_value(module))
-                                .child(muted("nameCache.json · sourceMaps.map"))
-                                .child(link("release.fault", move || {
+                        let files = archive.mappings.get(&module);
+                        let mut line = row().w_full().child(result_value(module));
+                        if let Some(files) = files {
+                            line = line.child(muted(files.join(" · ")));
+                            if files.len() == 2 {
+                                line = line.child(link("release.fault", move || {
                                     crate::plugins::app_owner().run(|| {
                                         close();
                                         crate::panels::faultlog::use_release(path.clone())
                                     })
-                                })),
-                        );
+                                }));
+                            }
+                        }
+                        panel = panel.child(line);
                     }
                     panel.into_element()
                 })

@@ -545,6 +545,7 @@ pub(super) enum BuildJobKind {
     Build,
     Run {
         request: open_deveco_core::BuildRequest,
+        additional: Vec<(open_deveco_core::BuildRequest, PathBuf)>,
         launch_pid: Option<u32>,
         profile: String,
         device_id: String,
@@ -553,6 +554,7 @@ pub(super) enum BuildJobKind {
     },
     Debug {
         request: open_deveco_core::BuildRequest,
+        additional: Vec<(open_deveco_core::BuildRequest, PathBuf)>,
         launch_pid: Option<u32>,
         profile: String,
         device_id: String,

@@ -1,5 +1,7 @@
 //! Invoke the wrapper in its project directory. Never interpret task names as
 //! command lines. The daemon is scoped by Hvigor to the project and SDK.
+mod options;
+mod unsigned;
 use crate::{
     BuildRunner,
     runner::{resolve_executable, toolchain_env_and_paths},
@@ -13,6 +15,7 @@ use std::{
     path::PathBuf,
     sync::{LazyLock, atomic::Ordering},
 };
+pub(super) use unsigned::StagedBuild;
 
 fn invalid(reason: impl Into<String>) -> CoreError {
     CoreError::InvalidInput(reason.into())
@@ -82,30 +85,8 @@ pub(super) fn args(
         format!("product={}", req.product_name),
         "-p".into(),
         format!("buildMode={}", req.build_mode.as_str()),
-        "--daemon".into(),
     ]);
-    if req.debug_line {
-        args.extend(["-p".into(), "debugLine=true".into()]);
-    }
-    if req.toolchain.disable_build_cache {
-        args.push("--no-incremental".into())
-    }
-    if req.sanitizer.is_some() || req.black_coverage || req.binxo {
-        return Err(invalid(
-            "Remove Arkdown-only instrumentation before using Hvigor",
-        ));
-    }
-    for option in &req.extra_args {
-        match option.as_str() {
-            "--parallel" | "--no-parallel" | "--stacktrace" | "--info" | "--type-check"
-            | "--analyze" => args.push(option.clone()),
-            _ => {
-                return Err(invalid(format!(
-                    "Unsupported or reserved Hvigor option {option}"
-                )));
-            }
-        }
-    }
+    options::append(req, &mut args)?;
     args.push(name.into());
     Ok(args)
 }

@@ -522,6 +522,15 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::Obfuscation> {
         scanner::obfuscation::read(root, module, file)
     }
+    fn obfuscation_for_mode(
+        &self,
+        root: &Path,
+        module: &str,
+        file: usize,
+        mode: &str,
+    ) -> CoreResult<open_deveco_core::Obfuscation> {
+        scanner::obfuscation::read_mode(root, module, file, mode)
+    }
     fn save_obfuscation(
         &self,
         root: &Path,
@@ -535,6 +544,14 @@ impl ProjectService for ProjectManager {
         product: &str,
     ) -> CoreResult<open_deveco_core::ReleasePlan> {
         scanner::obfuscation::plan(root, product)
+    }
+    fn release_plan_for_mode(
+        &self,
+        root: &Path,
+        product: &str,
+        mode: &str,
+    ) -> CoreResult<open_deveco_core::ReleasePlan> {
+        scanner::obfuscation::plan_mode(root, product, mode)
     }
 
     fn project_structure(

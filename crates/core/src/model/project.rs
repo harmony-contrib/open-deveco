@@ -249,6 +249,7 @@ pub struct ToolchainSettings {
     pub build_backend: super::BuildBackend,
     /// Optional Hvigor wrapper for builds, Stage previews, releases and Hypium tests.
     pub hvigorw_path: Option<String>,
+    pub disable_hvigor_daemon: bool,
     pub disable_build_cache: bool,
     pub build_jobs: Option<std::num::NonZeroU16>,
     pub hdc_path: Option<String>,

@@ -368,7 +368,6 @@ fn build_menu(busy: bool) -> Item {
             "release.title",
             crate::windows::signing::open_release,
         ),
-        action_if(!busy, "release.helper", crate::windows::signing::open_rules),
         action_if(
             !busy,
             "signing.upload",
@@ -965,6 +964,11 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
             if workspace {
                 tools.insert(0, action("quality.title", crate::panels::quality::open));
                 tools.extend([
+                    action_if(
+                        busy.0.is_none(),
+                        "release.helper",
+                        crate::windows::signing::open_rules,
+                    ),
                     action("migration.title", store::migration::open),
                     action("source.docs", store::source::reference::open_export),
                     action("source.api", store::source::reference::open),

@@ -673,6 +673,19 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::Obfuscation> {
         Err(crate::CoreError::NotImplemented("ArkGuard"))
     }
+    fn obfuscation_for_mode(
+        &self,
+        root: &Path,
+        module: &str,
+        file: usize,
+        mode: &str,
+    ) -> CoreResult<crate::Obfuscation> {
+        if mode == "release" {
+            self.obfuscation(root, module, file)
+        } else {
+            Err(crate::CoreError::NotImplemented("Custom ArkGuard mode"))
+        }
+    }
     fn save_obfuscation(
         &self,
         _root: &Path,
@@ -682,6 +695,18 @@ pub trait ProjectService: Send + Sync {
     }
     fn release_plan(&self, _root: &Path, _product: &str) -> CoreResult<crate::ReleasePlan> {
         Err(crate::CoreError::NotImplemented("Release"))
+    }
+    fn release_plan_for_mode(
+        &self,
+        root: &Path,
+        product: &str,
+        mode: &str,
+    ) -> CoreResult<crate::ReleasePlan> {
+        if mode == "release" {
+            self.release_plan(root, product)
+        } else {
+            Err(crate::CoreError::NotImplemented("Custom release mode"))
+        }
     }
     fn project_structure(&self, _root: &Path) -> CoreResult<crate::ProjectStructureSnapshot> {
         Err(crate::CoreError::NotImplemented("project structure"))
@@ -1356,6 +1381,13 @@ pub trait BuildService: Send + Sync {
     ) -> CoreResult<Vec<crate::HvigorTask>> {
         Err(crate::CoreError::NotImplemented("Hvigor tasks"))
     }
+    fn hvigor_daemon(
+        &self,
+        _req: &BuildRequest,
+        _command: crate::HvigorDaemon,
+    ) -> CoreResult<BuildReport> {
+        Err(crate::CoreError::NotImplemented("Hvigor daemon"))
+    }
     fn run_hvigor_task(
         &self,
         _req: &BuildRequest,
@@ -1433,6 +1465,18 @@ pub trait BuildService: Send + Sync {
         _installed: &Path,
     ) -> CoreResult<crate::HotReloadPatch> {
         Err(crate::CoreError::NotImplemented("build HQF"))
+    }
+    /// Build an update for a deployed module. An unchanged module has no HQF.
+    fn build_update(
+        &self,
+        req: &BuildRequest,
+        installed: &Path,
+    ) -> CoreResult<Option<crate::HotReloadPatch>> {
+        self.build_patch(req, installed).map(Some)
+    }
+    /// Acknowledge only after the device has accepted the signed update.
+    fn patch_applied(&self, _req: &BuildRequest, _patch: &crate::HotReloadPatch) -> CoreResult<()> {
+        Ok(())
     }
     fn run_build(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         if req.task != crate::BuildTask::Build {

@@ -128,6 +128,25 @@ impl BuildService for BuildRunner {
     ) -> CoreResult<Vec<HvigorTask>> {
         hvigor::list(self, req, modules)
     }
+    fn hvigor_daemon(
+        &self,
+        req: &BuildRequest,
+        command: open_deveco_core::HvigorDaemon,
+    ) -> CoreResult<BuildReport> {
+        use open_deveco_core::HvigorDaemon;
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        let flag = match command {
+            HvigorDaemon::Status => "--status-daemon",
+            HvigorDaemon::Stop => "--stop-daemon",
+        };
+        self.execute(
+            &req.workspace_root,
+            &req.toolchain,
+            vec![(hvigor::wrapper(req)?, vec![flag.into()])],
+            &req.environment,
+        )
+    }
+
     fn run_hvigor_task(&self, req: &BuildRequest, task: &HvigorTask) -> CoreResult<BuildReport> {
         hvigor::run(self, req, task)
     }
@@ -263,6 +282,22 @@ impl BuildService for BuildRunner {
         crate::reload::patch(self, req, installed)
     }
 
+    fn build_update(
+        &self,
+        req: &BuildRequest,
+        installed: &Path,
+    ) -> CoreResult<Option<open_deveco_core::HotReloadPatch>> {
+        crate::reload::update(self, req, installed)
+    }
+
+    fn patch_applied(
+        &self,
+        req: &BuildRequest,
+        patch: &open_deveco_core::HotReloadPatch,
+    ) -> CoreResult<()> {
+        crate::reload::applied(req, patch)
+    }
+
     fn run_build(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         self.cancel_flag.store(false, Ordering::SeqCst);
         if let Some(BuildTarget::ArkUiX(target)) = req.target {
@@ -285,31 +320,37 @@ impl BuildService for BuildRunner {
                 signing::module_target(&req.workspace_root, &req.module_name, &req.product_name)?
             };
         }
-        let config = (req.sign
-            && target != BuildTarget::Har
-            && matches!(req.task, BuildTask::Build | BuildTask::Rebuild))
-        .then(|| self.product_config(&req.workspace_root, &req.product_name))
-        .transpose()?;
-        let wrapper =
-            req.toolchain.build_backend == BuildBackend::Hvigor && req.task != BuildTask::HotReload;
-        // A vault-backed profile needs a fresh unsigned package even when
-        // the previous source state would otherwise be a cache hit.
-        if wrapper
-            && matches!(target, BuildTarget::Hap | BuildTarget::Hsp)
+        let config = (req.sign && matches!(req.task, BuildTask::Build | BuildTask::Rebuild))
+            .then(|| self.product_config(&req.workspace_root, &req.product_name))
+            .transpose()?;
+        let wrapper = req.toolchain.build_backend == BuildBackend::Hvigor;
+        if target == BuildTarget::App && req.task != BuildTask::Clean {
+            crate::paccheck::project(&req)?;
+        }
+        if req.task == BuildTask::HotReload {
+            let (_patch, program, args) = crate::hot_reload::command(&req)?;
+            return self.execute(
+                &req.workspace_root,
+                &req.toolchain,
+                vec![(program, args)],
+                &req.environment,
+            );
+        }
+        let local = wrapper
             && config
                 .as_ref()
-                .is_some_and(|cfg| hvigor::vault_profile(&req, cfg))
-        {
+                .is_some_and(|cfg| hvigor::vault_profile(&req, cfg));
+        if local {
             req.toolchain.disable_build_cache = true;
         }
+        let staging = (local && matches!(target, BuildTarget::App | BuildTarget::Har))
+            .then(|| hvigor::StagedBuild::prepare(self, &mut req))
+            .transpose()?;
         let program = if wrapper {
             hvigor::wrapper(&req)?
         } else {
             Self::resolve_arkdown(&req.toolchain, &toolchain_env_and_paths(&req.toolchain).1)?
         };
-        if target == BuildTarget::App && req.task != BuildTask::Clean {
-            crate::paccheck::project(&req)?
-        }
         let mut steps = Vec::new();
         if matches!(req.task, BuildTask::Clean | BuildTask::Rebuild) {
             steps.push((
@@ -321,18 +362,13 @@ impl BuildService for BuildRunner {
                 },
             ));
         }
-        let mut _patch = None;
         if req.task != BuildTask::Clean {
             // Validate arguments before a rebuild removes the previous outputs.
-            let mut args = if wrapper {
+            let args = if wrapper {
                 hvigor::assembly(&req)?
             } else {
                 arkdown::build_args(&req)?
             };
-            if req.task == BuildTask::HotReload {
-                _patch = crate::hot_reload::PatchConfig::prepare(&req)?;
-                args.extend(["--action".into(), "hot-reload-build".into()]);
-            }
             steps.push((program, args));
         }
         let started = SystemTime::now();
@@ -344,7 +380,10 @@ impl BuildService for BuildRunner {
         )?;
         let sign_local = |report: &mut BuildReport, cfg, path: &Path| {
             let start = Instant::now();
-            let artifact = self.sign_artifact(cfg, path, target)?;
+            let mut artifact = self.sign_artifact(cfg, path, target)?;
+            if let Some(staging) = &staging {
+                artifact.output_path = staging.publish(&req, &artifact.output_path)?;
+            }
             let elapsed_ms = start.elapsed().as_millis() as u64;
             report.append_timings(
                 vec![open_deveco_core::BuildTaskTiming {
@@ -419,7 +458,7 @@ impl BuildService for BuildRunner {
                 return Ok(report);
             }
         }
-        if !report.success || matches!(req.task, BuildTask::Clean | BuildTask::HotReload) {
+        if !report.success || req.task == BuildTask::Clean {
             return Ok(report);
         }
         let path = if wrapper {
@@ -437,6 +476,11 @@ impl BuildService for BuildRunner {
             crate::paccheck::archive(&path, config.as_ref())?
         }
         let signed = parser::signed(&path);
+        if staging.is_some() && signed {
+            return Err(CoreError::InvalidInput(
+                "Expected an unsigned staged package".into(),
+            ));
+        }
         report.artifact = Some(match config {
             Some(cfg) if !signed => sign_local(&mut report, cfg, &path)?,
             Some(cfg) => {
