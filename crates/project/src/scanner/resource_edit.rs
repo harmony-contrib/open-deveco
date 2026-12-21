@@ -1,8 +1,11 @@
+mod element;
+mod transfer;
 use super::{
     changes::{Change, commit, invalid, io},
     resources::{directories, find_key_line, index_resources},
     search,
 };
+pub(crate) use element::valid_qualifier;
 use open_deveco_core::{
     CoreResult, LayeredIconRequest, LayeredIconResult, MediaKind, MediaPreview, ProjectService,
     ResourceCatalog, ResourceDelete, ResourceEdit, ResourceTable, ResourceTableCell,
@@ -14,6 +17,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+pub(crate) use transfer::{add_qualifier, export_media, import_media};
 
 pub(crate) fn catalog(root: &Path) -> CoreResult<ResourceCatalog> {
     let root = root.canonicalize().map_err(io)?;
@@ -35,7 +39,7 @@ pub(crate) fn catalog(root: &Path) -> CoreResult<ResourceCatalog> {
     }
     catalog.qualifiers = qualifiers.into_iter().collect();
     let refs = regex::Regex::new(
-        r#"(?:\bapp\.([\w]+)\.([\w.-]+)|\$(\w+):([\w.-]+)|\$rawfile\s*\(\s*['"]([^'"]+)['"])"#,
+        r#"(?:(?:\bapp|\[[^\]]+\])\.([\w]+)\.([\w.-]+)|\$(\w+):([\w.-]+)|\$rawfile\s*\(\s*['"]([^'"]+)['"])"#,
     )
     .map_err(invalid)?;
     let options = WorkspaceSearchOptions {
@@ -51,7 +55,11 @@ pub(crate) fn catalog(root: &Path) -> CoreResult<ResourceCatalog> {
                 format!("$rawfile('{}')", raw.as_str())
             } else {
                 let i = if caps.get(1).is_some() { 1 } else { 3 };
-                format!("$r('app.{}.{}')", &caps[i], &caps[i + 1])
+                if &caps[i] == "profile" {
+                    format!("$profile:{}", &caps[i + 1])
+                } else {
+                    format!("$r('app.{}.{}')", &caps[i], &caps[i + 1])
+                }
             };
             catalog.references.insert(expr);
         }
@@ -65,8 +73,8 @@ fn valid_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Patch only the requested scalar through the shared comment-preserving editor.
-fn patch(text: &str, edit: &ResourceEdit) -> CoreResult<String> {
+/// Patch only the requested value through the shared comment-preserving editor.
+fn patch(text: &str, edit: &ResourceEdit, value: Value) -> CoreResult<String> {
     let old: Value = json5::from_str(text).map_err(invalid)?;
     let mut doc = old.clone();
     let list = doc
@@ -81,11 +89,14 @@ fn patch(text: &str, edit: &ResourceEdit) -> CoreResult<String> {
         .filter(|v| v["name"].as_str() == Some(&edit.name));
     match (matches.next(), edit.expected.as_deref()) {
         (Some(row), Some(expected))
-            if matches.next().is_none() && row["value"].as_str() == Some(expected) =>
+            if matches.next().is_none()
+                && row
+                    .get("value")
+                    .is_some_and(|v| element::display(v) == expected) =>
         {
-            row["value"] = json!(edit.value);
+            row["value"] = value;
         }
-        (None, None) => list.push(json!({"name":edit.name,"value":edit.value})),
+        (None, None) => list.push(json!({"name":edit.name,"value":value})),
         _ => {
             return Err(invalid(
                 "Resource changed or is ambiguous. Refresh and try again.",
@@ -120,13 +131,13 @@ pub(super) fn prepare(root: &Path, edit: &ResourceEdit, create: bool) -> CoreRes
             p.join("module.json5").is_file() && p.canonicalize().as_deref().ok() == Some(p)
         });
     if !(initial || directories(&root).iter().any(|(_, p)| *p == edit.directory))
-        || !valid_id(&edit.qualifier)
-        || matches!(edit.qualifier.as_str(), "rawfile" | "resfile")
-        || !matches!(edit.kind.as_str(), "string" | "color" | "float")
+        || !valid_qualifier(&edit.qualifier)
+        || !ResourceEdit::KINDS.contains(&edit.kind.as_str())
         || !valid_id(&edit.name)
     {
         return Err(invalid("Invalid resource target"));
     }
+    let value = element::parse(edit)?;
     let mut dir = edit.directory.clone();
     for component in [&edit.qualifier, "element"] {
         dir.push(component);
@@ -171,7 +182,7 @@ pub(super) fn prepare(root: &Path, edit: &ResourceEdit, create: bool) -> CoreRes
         .map_err(io)?
         .then(|| super::files::read_project_file(&path))
         .transpose()?;
-    let next = patch(original.as_deref().unwrap_or("{\n}\n"), edit)?;
+    let next = patch(original.as_deref().unwrap_or("{\n}\n"), edit, value)?;
     Ok(Change {
         path,
         original,
@@ -219,7 +230,7 @@ pub(crate) fn create_translation(
         || language
             .file_name()
             .and_then(|s| s.to_str())
-            .is_none_or(|s| !valid_id(s) || matches!(s, "base" | "rawfile" | "resfile"))
+            .is_none_or(|s| !valid_qualifier(s) || s == "base")
         || language.canonicalize().map_err(io)? != language
     {
         return Err(invalid("Invalid translation target"));
@@ -268,8 +279,28 @@ pub(crate) fn thumbnail(root: &Path, path: &Path) -> CoreResult<ResourceThumbnai
     {
         return Err(invalid("Invalid media resource"));
     }
-    let mut reader = image::ImageReader::open(path)
-        .map_err(io)?
+    let bytes = fs::read(path).map_err(io)?;
+    if path
+        .extension()
+        .is_some_and(|e| e == "json" || e == "json5")
+    {
+        return transfer::layered_thumbnail(path, &bytes);
+    }
+    image_thumbnail(path, &bytes)
+}
+
+fn image_thumbnail(path: &Path, bytes: &[u8]) -> CoreResult<ResourceThumbnail> {
+    let png;
+    let bytes = if path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("svg"))
+    {
+        png = rasterize_svg(std::str::from_utf8(bytes).map_err(invalid)?, 160)?;
+        png.as_slice()
+    } else {
+        bytes
+    };
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(io)?;
     let mut limits = image::Limits::default();
@@ -296,9 +327,9 @@ pub(crate) fn delete(
 ) -> CoreResult<PathBuf> {
     let root = root.canonicalize().map_err(io)?;
     if !directories(&root).iter().any(|(_, p)| *p == req.directory)
-        || !valid_id(&req.qualifier)
+        || !valid_qualifier(&req.qualifier)
         || !valid_id(&req.name)
-        || !matches!(req.kind.as_str(), "string" | "color" | "float")
+        || !ResourceEdit::KINDS.contains(&req.kind.as_str())
     {
         return Err(invalid("Invalid resource target"));
     }
@@ -332,9 +363,21 @@ pub(crate) fn delete(
         .get_mut(&req.kind)
         .and_then(Value::as_array_mut)
         .ok_or_else(|| invalid("Expected a resource array"))?;
+    if list
+        .iter()
+        .filter(|v| {
+            v["name"].as_str() == Some(req.name.as_str())
+                && v.get("value")
+                    .is_some_and(|value| element::display(value) == entry.value)
+        })
+        .count()
+        != 1
+    {
+        return Err(invalid("Resource changed. Refresh and try again."));
+    }
     let before = list.len();
     list.retain(|v| v["name"].as_str() != Some(req.name.as_str()));
-    if list.len() == before {
+    if list.len() + 1 != before {
         return Err(invalid("Resource not found"));
     }
     let next = open_deveco_json5_edit::patch(&original, &old, &doc).map_err(invalid)?;
@@ -353,69 +396,64 @@ pub(crate) fn delete(
 
 pub(crate) fn table(root: &Path, directory: &Path, kind: &str) -> CoreResult<ResourceTable> {
     let root = root.canonicalize().map_err(io)?;
-    if !matches!(kind, "string" | "color" | "float") {
+    if !ResourceEdit::KINDS.contains(&kind) {
         return Err(invalid("Unsupported resource table kind"));
     }
     let directory = directory.canonicalize().map_err(io)?;
     if !directories(&root).iter().any(|(_, p)| *p == directory) {
         return Err(invalid("Unknown resource directory"));
     }
-    let mut qualifiers = std::collections::BTreeSet::from(["base".to_owned()]);
-    if let Ok(entries) = fs::read_dir(&directory) {
-        for entry in entries.flatten() {
-            if entry.file_type().map_err(io)?.is_dir() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if valid_id(&name) && name != "rawfile" && name != "resfile" {
-                    qualifiers.insert(name);
-                }
-            }
-        }
-    }
+    let mut qualifiers = BTreeSet::from(["base".to_owned()]);
     let mut rows = std::collections::BTreeMap::<String, Vec<ResourceTableCell>>::new();
-    for qualifier in &qualifiers {
-        let file = directory
-            .join(qualifier)
-            .join("element")
-            .join(format!("{kind}.json"));
-        let file5 = directory
-            .join(qualifier)
-            .join("element")
-            .join(format!("{kind}.json5"));
-        let path = if file.exists() {
-            file
-        } else if file5.exists() {
-            file5
-        } else {
-            continue;
-        };
-        if path.is_symlink() {
+    for entry in fs::read_dir(&directory).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        let qualifier = entry.file_name().to_string_lossy().to_string();
+        if !entry.file_type().map_err(io)?.is_dir()
+            || !valid_id(&qualifier)
+            || matches!(qualifier.as_str(), "resfile" | "rawfile")
+        {
             continue;
         }
-        let Ok(raw) = super::files::read_project_file(&path) else {
+        qualifiers.insert(qualifier.clone());
+        let dir = entry.path().join("element");
+        if dir.is_symlink() || !dir.is_dir() {
             continue;
-        };
-        let Ok(Value::Object(map)) = json5::from_str::<Value>(&raw) else {
-            continue;
-        };
-        let Some(items) = map.get(kind).and_then(Value::as_array) else {
-            continue;
-        };
-        for item in items {
-            let Some(name) = item.get("name").and_then(Value::as_str) else {
+        }
+        for file in fs::read_dir(dir).map_err(io)? {
+            let file = file.map_err(io)?;
+            let path = file.path();
+            if !file.file_type().map_err(io)?.is_file()
+                || !matches!(
+                    path.extension().and_then(|x| x.to_str()),
+                    Some("json" | "json5")
+                )
+            {
                 continue;
-            };
-            let value = item.get("value").map(|v| match v {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            });
-            rows.entry(name.to_owned())
-                .or_default()
-                .push(ResourceTableCell {
+            }
+            let raw = super::files::read_project_file(&path)?;
+            let data: Value =
+                json5::from_str(&raw).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+            let Some(list) = data.get(kind) else { continue };
+            for item in list
+                .as_array()
+                .ok_or_else(|| invalid("Expected a resource array"))?
+            {
+                let name = item["name"]
+                    .as_str()
+                    .ok_or_else(|| invalid("Missing resource name"))?;
+                let cells = rows.entry(name.to_owned()).or_default();
+                if cells.iter().any(|c| c.qualifier == qualifier) {
+                    return Err(invalid(format!(
+                        "Duplicate {kind} resource: {qualifier}/{name}"
+                    )));
+                }
+                cells.push(ResourceTableCell {
                     qualifier: qualifier.clone(),
-                    value,
+                    value: item.get("value").map(element::display),
                     file_path: Some(path.clone()),
                     line: find_key_line(&raw, name),
                 });
+            }
         }
     }
     let mut qualifiers: Vec<String> = qualifiers.into_iter().collect();
@@ -536,7 +574,8 @@ fn svg_dimensions(svg: &str) -> (u32, u32) {
 }
 
 fn rasterize_svg(svg: &str, size: u32) -> CoreResult<Vec<u8>> {
-    let options = resvg::usvg::Options::default();
+    let mut options = resvg::usvg::Options::default();
+    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
     let tree = resvg::usvg::Tree::from_str(svg, &options).map_err(invalid)?;
     let base = tree.size();
     let (w, h) = (base.width().max(1.0), base.height().max(1.0));
@@ -623,7 +662,7 @@ pub(crate) fn layered_icon(
             .parent()
             .and_then(|q| q.file_name())
             .and_then(|n| n.to_str())
-            .is_some_and(valid_id)
+            .is_some_and(valid_qualifier)
         || !resources_dir
             .as_ref()
             .is_some_and(|dir| directories(&root).iter().any(|(_, known)| known == dir))

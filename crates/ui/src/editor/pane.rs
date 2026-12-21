@@ -36,12 +36,17 @@ pub fn editor_pane() -> impl IntoElement {
             untracked(|| {
                 super::find::clear_split();
                 diff_tabs::close_group(true);
+                crate::windows::resources::string_tabs::close_group(true);
                 store::focus_group(false);
                 crate::projects::after_render(|| EditorTarget::Primary.focus_source());
             });
         }
     });
-    let occupied = computed(|| store::active_file_index().is_some() || diff_tabs::has_tabs(false));
+    let occupied = computed(|| {
+        store::active_file_index().is_some()
+            || diff_tabs::has_tabs(false)
+            || crate::windows::resources::string_tabs::has_tabs(false)
+    });
     effect(move || {
         let _ = active.get();
         store::clear_hover_tooltip();
@@ -147,7 +152,8 @@ fn group_editor(split: bool) -> impl IntoElement {
         .child(super::group_tabs::tab_bar(split))
         // The editor instance owns selection, viewport and undo history.
         // A comparison covers the group temporarily without recreating it.
-        .child(source_editor(split).style_when(move || diff_tabs::visible(split), |s| s.hidden()))
+        .child(source_editor(split).style_when(move || super::covered(split), |s| s.hidden()))
+        .child(crate::windows::resources::string_tabs::pane(split))
         .child(when(
             move || diff_tabs::visible(split),
             move || diff_tabs::content(split),
@@ -846,6 +852,10 @@ fn code_editor_pane(
         .min_w(px(0.0))
         .min_h(px(0.0))
         .flex_col()
+        .child(crate::windows::resources::string_notice(
+            mounted_path.as_deref(),
+            split,
+        ))
         .child(super::find::bar(target))
         .font_feature_settings(font_features(false))
         .style_when(

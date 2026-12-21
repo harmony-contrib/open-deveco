@@ -57,9 +57,8 @@ fn accepts(value: &DragValue) -> bool {
 fn tab_item(tab: Tab, max_title: Memo<f32>) -> impl IntoElement {
     let Tab { index, split } = tab;
     let prefix = if split { "split-" } else { "" };
-    let active = computed(move || {
-        !plugins::vcs::diff_tabs::visible(split) && store::pane_file_index(split) == Some(index)
-    });
+    let active =
+        computed(move || !super::covered(split) && store::pane_file_index(split) == Some(index));
     let hovered = signal(false);
     let drop_before = signal(None::<bool>);
     let anchor = element_ref();
@@ -323,7 +322,8 @@ pub(super) fn tab_bar(split: bool) -> impl IntoElement {
                     )
                 },
             ))
-            .child(plugins::vcs::diff_tabs::strip(split));
+            .child(plugins::vcs::diff_tabs::strip(split))
+            .child(crate::windows::resources::string_tabs::strip(split));
         let strip = if multiline {
             scroll()
         } else {

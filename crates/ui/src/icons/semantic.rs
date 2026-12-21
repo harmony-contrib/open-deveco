@@ -252,6 +252,7 @@ impl BottomTab {
             Self::Reports => Lucide::ListChecks,
             Self::Tests => Lucide::FlaskConical,
             Self::Todo => Lucide::SquareCheck,
+            Self::Find => Lucide::Search,
         }
     }
 }

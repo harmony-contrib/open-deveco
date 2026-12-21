@@ -15,11 +15,20 @@ pub(crate) fn document(split: bool) -> Option<(PathBuf, SharedString, u64)> {
 }
 
 fn lookup<'a>(entries: &'a [ResourceEntry], module: &str, expr: &str) -> Option<&'a ResourceEntry> {
+    let qualified = expr.strip_prefix("$r('[").and_then(|s| s.split_once("]."));
+    let canonical;
+    let expr = if let Some((_, suffix)) = qualified {
+        canonical = format!("$r('app.{suffix}");
+        canonical.as_str()
+    } else {
+        expr
+    };
     // ProjectService returns the index ordered by expression and qualifier.
     let first = entries.partition_point(|e| e.resource_expr.as_str() < expr);
     entries[first..]
         .iter()
         .take_while(|e| e.resource_expr == expr)
+        .filter(|e| qualified.is_none_or(|(name, _)| name == e.module_name))
         .min_by_key(|e| (e.module_name != module, e.qualifier != "base"))
 }
 
@@ -112,6 +121,14 @@ mod tests {
             },
         );
         assert_eq!(lookup(&entries, "feature", expr), Some(&entries[1]));
+        assert_eq!(
+            lookup(&entries, "entry", "$r('[feature].color.tint')"),
+            Some(&entries[1])
+        );
+        assert_eq!(
+            lookup(&entries, "feature", "$r('[unknown].color.tint')"),
+            None
+        );
         assert_eq!(lookup(&entries, "feature", "$r('app.color.missing')"), None);
     }
 }

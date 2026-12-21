@@ -343,6 +343,12 @@ fn layered_icon_writes_assets_and_manifest() {
     assert!(config.contains("app_icon_background"));
     assert!(media.join("app_icon_foreground.png").is_file());
     assert!(media.join("app_icon_background.png").is_file());
+    assert_eq!(
+        p.resource_thumbnail(&root, &result.config_path)
+            .unwrap()
+            .width,
+        100
+    );
     for path in &result.files {
         assert!(path.is_file(), "missing {}", path.display());
     }
@@ -393,4 +399,198 @@ fn missing_translation_file_respects_module_boundaries_and_preserves_existing_da
     fs::rename(&path, locale.join("element/other.json")).unwrap();
     assert!(p.create_translation_file(&root, &path, source).is_err());
     assert!(!path.exists());
+}
+
+#[test]
+fn qualifier_columns_persist_and_typed_elements_patch_the_matching_split_file() {
+    let (_tmp, p, root) = fixture();
+    let dir = root.join("entry/src/main/resources");
+    let q = "zh_Hans_CN-horizontal-phone-dark-xldpi";
+    let target = p.add_resource_qualifier(&root, &dir, q).unwrap();
+    assert!(target.is_dir());
+    assert!(p.add_resource_qualifier(&root, &dir, q).is_err());
+    let empty = p.resource_table(&root, &dir, "integer").unwrap();
+    assert_eq!(empty.qualifiers, ["base", q]);
+    assert!(empty.rows.is_empty());
+    for invalid in [
+        "base",
+        "light-dark",
+        "dark-phone",
+        "en_US-en",
+        "../bad",
+        "resfile",
+        "rawfile",
+        "phone--sdpi",
+        "mcc1",
+    ] {
+        assert!(
+            p.add_resource_qualifier(&root, &dir, invalid).is_err(),
+            "{invalid}"
+        );
+    }
+    let split = dir.join("base/element/navigation.json5");
+    fs::write(&split,"{ // menu\n integer:[{name:'tabs',value:2,custom:true}], string:[{name:'nav',value:'Nav'}] }").unwrap();
+    fs::write(
+        dir.join("base/element/integer.json"),
+        r#"{"integer":[{"name":"width","value":3}]}"#,
+    )
+    .unwrap();
+    let table = p.resource_table(&root, &dir, "integer").unwrap();
+    assert_eq!(table.rows.len(), 2);
+    assert_eq!(table.rows[0].cells[0].file_path.as_ref(), Some(&split));
+    let mut edit = ResourceEdit {
+        directory: dir.clone(),
+        kind: "integer".into(),
+        qualifier: "base".into(),
+        name: "tabs".into(),
+        value: "4".into(),
+        expected: Some("2".into()),
+    };
+    assert_eq!(p.upsert_resource(&root, &edit).unwrap(), split);
+    assert!(p.upsert_resource(&root, &edit).is_err());
+    let raw = fs::read_to_string(&split).unwrap();
+    assert!(raw.contains("// menu") && raw.contains("custom:true") && raw.contains("value:4"));
+    edit.expected = None;
+    edit.qualifier = q.into();
+    for (kind, value) in [
+        ("boolean", "true"),
+        ("integer", "17"),
+        ("intarray", "[2,3]"),
+        ("strarray", r#"["a","b"]"#),
+        ("plural", r#"[{"quantity":"other","value":"books"}]"#),
+        ("pattern", r#"[{"name":"title","value":"hello"}]"#),
+        ("symbol", "123"),
+    ] {
+        edit.kind = kind.into();
+        edit.value = value.into();
+        let file = p.upsert_resource(&root, &edit).unwrap();
+        let data: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            data[kind][0]["value"],
+            serde_json::from_str::<serde_json::Value>(value).unwrap()
+        );
+        let table = p.resource_table(&root, &dir, kind).unwrap();
+        let cell = &table.rows.iter().find(|r| r.name == "tabs").unwrap().cells[1];
+        assert!(cell.value.is_some());
+        let delete = open_deveco_core::ResourceDelete {
+            directory: dir.clone(),
+            qualifier: q.into(),
+            kind: kind.into(),
+            name: "tabs".into(),
+            expected: cell.value.clone(),
+        };
+        p.delete_resource(&root, &delete).unwrap();
+        assert!(p.delete_resource(&root, &delete).is_err());
+    }
+    edit.qualifier = "en_US".into();
+    for (kind, bad) in [
+        ("integer", "5.1"),
+        ("boolean", "yes"),
+        ("plural", "[]"),
+        ("intarray", "[false]"),
+        ("strarray", "[1]"),
+    ] {
+        edit.kind = kind.into();
+        edit.value = bad.into();
+        assert!(p.upsert_resource(&root, &edit).is_err(), "{kind}");
+    }
+    assert!(!dir.join("en_US").exists());
+    fs::write(
+        dir.join("base/element/other.json"),
+        r#"{"integer":[{"name":"tabs","value":5}]}"#,
+    )
+    .unwrap();
+    assert!(p.resource_table(&root, &dir, "integer").is_err());
+}
+
+#[test]
+fn resfiles_are_assets_and_explicit_modules_do_not_fall_back_to_app_values() {
+    let (_tmp, p, root) = fixture();
+    let dir = root.join("entry/src/main/resources");
+    fs::create_dir_all(dir.join("resfile/element")).unwrap();
+    fs::write(
+        dir.join("resfile/element/theme.json"),
+        r#"{"string":[{"name":"hello","value":"wrong"}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("base/element/words.json"),
+        r#"{"string":[{"name":"hello","value":"hello"}]}"#,
+    )
+    .unwrap();
+    let index = p.index_resources(&root).unwrap();
+    assert_eq!(index.len(), 2);
+    assert!(
+        index
+            .iter()
+            .any(|e| e.kind == "resfile" && e.name == "element/theme.json")
+    );
+    assert!(
+        p.resolve_resource(&root, "$r('[entry].string.hello')")
+            .unwrap()
+            .unwrap()
+            .starts_with("hello (")
+    );
+    assert!(
+        p.resolve_resource(&root, "$r('[absent].string.hello')")
+            .unwrap()
+            .is_none()
+    );
+    fs::write(root.join("screen.ets"), "Text($r('[entry].string.hello'))").unwrap();
+    assert!(
+        p.resource_catalog(&root)
+            .unwrap()
+            .references
+            .contains("$r('app.string.hello')")
+    );
+    fs::write(
+        dir.join("base/element/broken.json5"),
+        "{media:[{name:'never_clean'}]}",
+    )
+    .unwrap();
+    assert!(unused::inspect(&root).unwrap().is_empty());
+    let sdk = root.join("sdk");
+    let ets = sdk.join("default/hms/ets");
+    fs::create_dir_all(&ets).unwrap();
+    let sys = ets.join("sysResource.js");
+    fs::write(&sys, "module.exports.sys = { string: {\n hello: 123\n} };").unwrap();
+    let key = resources::system_key("$r('sys.string.hello')").unwrap();
+    assert!(
+        resources::resolve_system(&sdk, key)
+            .unwrap()
+            .unwrap()
+            .starts_with("123 (")
+    );
+    fs::write(&sys, "module.exports.sys = readSomething();").unwrap();
+    assert!(resources::resolve_system(&sdk, key).unwrap().is_none());
+}
+
+#[test]
+fn media_transfer_is_byte_exact_and_never_overwrites_files() {
+    let (tmp, p, root) = fixture();
+    let dir = root.join("entry/src/main/resources");
+    let svg = tmp.path().join("logo.svg");
+    let xml = r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150"><rect width="300" height="150"/></svg>"#;
+    fs::write(&svg, xml).unwrap();
+    let dest = p.import_resource_media(&root, &dir, "dark", &svg).unwrap();
+    assert!(p.import_resource_media(&root, &dir, "dark", &svg).is_err());
+    assert!(
+        p.import_resource_media(&root, &dir, "resfile", &svg)
+            .is_err()
+    );
+    let preview = p.resource_thumbnail(&root, &dest).unwrap();
+    assert_eq!((preview.width, preview.height), (160, 80));
+    let export = tmp.path().join("copy.svg");
+    assert!(p.export_resource_media(&root, &svg, &export).is_err());
+    p.export_resource_media(&root, &dest, &export).unwrap();
+    assert_eq!(fs::read_to_string(&export).unwrap(), xml);
+    assert!(p.export_resource_media(&root, &dest, &export).is_err());
+    let fake = tmp.path().join("file.png");
+    fs::write(&fake, "not a png").unwrap();
+    assert!(
+        p.import_resource_media(&root, &dir, "light", &fake)
+            .is_err()
+    );
+    assert!(!dir.join("light").exists());
 }

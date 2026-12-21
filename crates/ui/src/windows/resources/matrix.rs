@@ -1,4 +1,7 @@
-//! Multi-qualifier string/color matrix editor window.
+//! Multi-qualifier element matrix editor window.
+pub(super) mod strings;
+pub(crate) mod tabs;
+mod tools;
 
 use std::path::PathBuf;
 
@@ -19,8 +22,10 @@ struct MatrixState {
     open: bool,
     root: Option<PathBuf>,
     directory: Option<PathBuf>,
+    directories: Vec<PathBuf>,
     kind: String,
     table: Option<ResourceTable>,
+    strings: Option<strings::Options>,
     filter: String,
     busy: bool,
     message: String,
@@ -29,6 +34,7 @@ struct MatrixState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct EditCell {
+    directory: PathBuf,
     name: String,
     qualifier: String,
     value: String,
@@ -36,11 +42,15 @@ struct EditCell {
 }
 
 fn state() -> Signal<MatrixState> {
-    crate::projects::local::<MatrixState>()
+    tabs::session()
+        .map(|t| t.state)
+        .unwrap_or_else(crate::projects::local)
 }
 
 fn editing_signal() -> Signal<Option<EditCell>> {
-    crate::projects::local::<Option<EditCell>>()
+    tabs::session()
+        .map(|t| t.edit)
+        .unwrap_or_else(crate::projects::local)
 }
 
 #[derive(Clone)]
@@ -51,7 +61,9 @@ struct PendingDelete {
 }
 
 fn pending_delete() -> Signal<Option<PendingDelete>> {
-    crate::projects::local::<Option<PendingDelete>>()
+    tabs::session()
+        .map(|t| t.delete)
+        .unwrap_or_else(crate::projects::local)
 }
 
 fn busy() -> bool {
@@ -59,10 +71,15 @@ fn busy() -> bool {
 }
 
 fn locked() -> bool {
-    busy() || editing_signal().with(Option::is_some) || pending_delete().with(Option::is_some)
+    busy()
+        || tools::creating()
+        || editing_signal().with(Option::is_some)
+        || pending_delete().with(Option::is_some)
 }
 
 pub(super) fn reset_workspace() {
+    strings::clear_selection();
+    tools::clear();
     pending_delete().set(None);
     state().update(|s| {
         *s = MatrixState {
@@ -77,7 +94,7 @@ pub(super) fn reset_workspace() {
 pub(super) fn check_window_isolation(visit: &mut impl FnMut(&mut dyn FnMut(u64))) {
     visit(&mut |id| {
         state().update(|s| s.filter = format!("filter-{id}"));
-        start_edit(&format!("title_{id}"), "en_US", None);
+        start_edit(PathBuf::new(), &format!("title_{id}"), "en_US", None);
     });
     visit(&mut |id| {
         let before = state().get_untracked();
@@ -93,30 +110,24 @@ pub(super) fn check_window_isolation(visit: &mut impl FnMut(&mut dyn FnMut(u64))
 }
 
 pub(crate) fn is_open() -> bool {
-    state().with(|s| s.open)
+    crate::projects::local::<MatrixState>().with(|s| s.open)
 }
 
 pub(crate) fn open(directory: Option<PathBuf>, kind: &str) {
+    crate::plugins::app_owner().run(|| open_mode(directory, kind, false));
+}
+
+fn open_mode(directory: Option<PathBuf>, kind: &str, strings: bool) {
+    if is_open() && locked() {
+        return;
+    }
     let root = store::current_project_root();
-    let kind = if matches!(kind, "color" | "float") {
+    let kind = if ResourceEdit::KINDS.contains(&kind) {
         kind.to_owned()
     } else {
         "string".to_owned()
     };
-    let directory = directory.or_else(|| {
-        app_services()
-            .project
-            .resource_catalog(&root)
-            .ok()
-            .and_then(|catalog| {
-                catalog
-                    .directories
-                    .iter()
-                    .find(|d| d.ends_with("src/main/resources"))
-                    .or_else(|| catalog.directories.first())
-                    .cloned()
-            })
-    });
+    tools::clear();
     state().update(|s| {
         let generation = s.generation + 1;
         *s = MatrixState {
@@ -124,6 +135,7 @@ pub(crate) fn open(directory: Option<PathBuf>, kind: &str) {
             root: Some(root),
             directory,
             kind: kind.clone(),
+            strings: strings.then(strings::Options::default),
             generation,
             ..Default::default()
         };
@@ -137,15 +149,17 @@ fn reload() {
     if locked() {
         return;
     }
-    let snapshot = state().with_untracked(|s| {
+    strings::clear_selection();
+    let (Some(root), directory, dirs, kind, generation, strings) = state().with_untracked(|s| {
         (
             s.root.clone(),
             s.directory.clone(),
+            s.directories.clone(),
             s.kind.clone(),
             s.generation,
+            s.strings.is_some(),
         )
-    });
-    let (Some(root), Some(directory), kind, generation) = snapshot else {
+    }) else {
         return;
     };
     state().update(|s| {
@@ -153,32 +167,99 @@ fn reload() {
         s.message.clear();
     });
     let project = app_services().project;
-    crate::plugins::background_task(
-        move |_| {
-            project
-                .resource_table(&root, &directory, &kind)
-                .map_err(|e| e.to_string())
-        },
-        move |result| {
-            if state().with_untracked(|s| s.generation) != generation {
-                return;
-            }
-            state().update(|s| {
-                s.busy = false;
-                match result {
-                    Ok(table) => {
-                        s.table = Some(table);
-                        s.message.clear();
-                    }
-                    Err(err) => s.message = err,
+    let empty = nsh_core::t!("explorer.no_resources");
+    tabs::owner().run(|| {
+        tabs::background(
+            move |_| {
+                let dirs = if dirs.is_empty() {
+                    project
+                        .resource_catalog(&root)
+                        .map_err(|e| e.to_string())?
+                        .directories
+                } else {
+                    dirs
+                };
+                // A notification targets one specific module. If it was deleted
+                // during refresh, never redirect edits to a different module.
+                if strings && directory.as_ref().is_none_or(|d| !dirs.contains(d)) {
+                    return Err(empty);
                 }
-            });
-        },
-    );
+                let selected = directory.filter(|d| dirs.contains(d)).or_else(|| {
+                    dirs.iter()
+                        .find(|d| d.ends_with("src/main/resources"))
+                        .or_else(|| dirs.first())
+                        .cloned()
+                });
+                let Some(directory) = selected else {
+                    return Err(empty);
+                };
+                let tables = project
+                    .resource_table(&root, &directory, &kind)
+                    .and_then(|main| {
+                        let mut siblings = Vec::new();
+                        if strings {
+                            for other in &dirs {
+                                if other != &directory
+                                    && strings::module(other) == strings::module(&directory)
+                                {
+                                    siblings.push(project.resource_table(&root, other, "string")?);
+                                }
+                            }
+                        }
+                        Ok((main, siblings))
+                    })
+                    .map_err(|err| err.to_string());
+                Ok((dirs, directory, tables))
+            },
+            move |result| {
+                if state().with_untracked(|s| s.generation) != generation {
+                    return;
+                }
+                state().update(|s| {
+                    s.busy = false;
+                    match result {
+                        Ok((dirs, directory, table)) => {
+                            s.directories = dirs;
+                            s.directory = Some(directory);
+                            match table {
+                                Ok((table, siblings)) => {
+                                    if let Some(options) = &mut s.strings {
+                                        options.loaded(&table, siblings);
+                                    }
+                                    s.table = Some(table);
+                                }
+                                Err(err) => {
+                                    s.table = None;
+                                    s.message = err;
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            s.table = None;
+                            s.message = err;
+                        }
+                    }
+                })
+            },
+        )
+    });
 }
 
-fn start_edit(row: &str, qualifier: &str, cell: Option<&ResourceTableCell>) {
+fn dirty(directory: &std::path::Path, qualifier: &str) -> bool {
+    let path = directory.join(qualifier).join("element");
+    if store::has_dirty_path(|p| p.starts_with(&path)) {
+        state().update(|s| s.message = nsh_core::t!("lookup.dirty"));
+        return true;
+    }
+    false
+}
+
+fn start_edit(directory: PathBuf, row: &str, qualifier: &str, cell: Option<&ResourceTableCell>) {
+    if locked() {
+        return;
+    }
     editing_signal().set(Some(EditCell {
+        directory,
         name: row.to_owned(),
         qualifier: qualifier.to_owned(),
         value: cell.and_then(|c| c.value.clone()).unwrap_or_default(),
@@ -190,13 +271,12 @@ fn save_edit() {
     let Some(edit) = editing_signal().with_untracked(Clone::clone) else {
         return;
     };
-    let (root, directory, kind) =
-        state().with_untracked(|s| (s.root.clone(), s.directory.clone(), s.kind.clone()));
-    let (Some(root), Some(directory)) = (root, directory) else {
+    let (root, kind) = state().with_untracked(|s| (s.root.clone(), s.kind.clone()));
+    let Some(root) = root else {
         return;
     };
     let request = ResourceEdit {
-        directory: directory.clone(),
+        directory: edit.directory.clone(),
         qualifier: edit.qualifier.clone(),
         kind: kind.clone(),
         name: edit.name.clone(),
@@ -204,27 +284,36 @@ fn save_edit() {
         value: edit.value.clone(),
     };
     let project = app_services().project;
-    write_cell(Some(edit), move || project.upsert_resource(&root, &request));
+    if dirty(&request.directory, &request.qualifier) {
+        return;
+    }
+    write_cell(Some(edit), false, move || {
+        project.upsert_resource(&root, &request)
+    });
 }
 
-fn ask_delete(anchor: ElementRef, name: &str, qualifier: &str, cell: &ResourceTableCell) {
+fn ask_delete(
+    anchor: ElementRef,
+    directory: PathBuf,
+    name: &str,
+    qualifier: &str,
+    cell: &ResourceTableCell,
+) {
     if locked() {
         return;
     }
-    let pending = state().with_untracked(|s| {
-        Some(PendingDelete {
-            anchor,
-            generation: s.generation,
-            request: ResourceDelete {
-                directory: s.directory.clone()?,
-                qualifier: qualifier.to_owned(),
-                kind: s.kind.clone(),
-                name: name.to_owned(),
-                expected: cell.value.clone(),
-            },
-        })
+    let pending = state().with_untracked(|s| PendingDelete {
+        anchor,
+        generation: s.generation,
+        request: ResourceDelete {
+            directory,
+            qualifier: qualifier.to_owned(),
+            kind: s.kind.clone(),
+            name: name.to_owned(),
+            expected: cell.value.clone(),
+        },
     });
-    pending_delete().set(pending);
+    pending_delete().set(Some(pending));
 }
 
 fn cancel_delete() {
@@ -254,13 +343,18 @@ fn delete_cell() {
     };
     let project = app_services().project;
     pending.set(None);
-    write_cell(None, move || project.delete_resource(&root, &request));
+    if dirty(&request.directory, &request.qualifier) {
+        return;
+    }
+    write_cell(None, false, move || {
+        project.delete_resource(&root, &request)
+    });
 }
 
 fn confirmation(p: PendingDelete) -> impl IntoElement {
-    // The detached table window owns both the prompt and the edit. Resolve
-    // its project before dismissing the transient confirmation controls.
-    let owner = crate::plugins::app_owner();
+    // Keep callbacks bound to the originating tab or table window,
+    // even after the transient confirmation controls have gone away.
+    let owner = tabs::owner();
     let cancel = move || owner.run(cancel_delete);
     crate::modals::dismiss_on_escape(cancel);
     let prompt = nsh_core::t!(
@@ -296,12 +390,13 @@ fn confirmation(p: PendingDelete) -> impl IntoElement {
 
 fn write_cell(
     saved: Option<EditCell>,
+    add_column: bool,
     write: impl FnOnce() -> open_deveco_core::CoreResult<PathBuf> + Send + 'static,
 ) {
     // Setting busy rebuilds every row, including the button's owner. Start
     // the write on the originating project, so its completion sees the same
     // table generation even after the row has been disposed.
-    crate::plugins::app_owner().run(|| {
+    tabs::owner().run(|| {
         let (busy, generation) = state().with_untracked(|s| (s.busy, s.generation));
         if busy {
             return;
@@ -310,7 +405,7 @@ fn write_cell(
             s.busy = true;
             s.message.clear();
         });
-        crate::plugins::background_task(
+        tabs::background(
             move |_| write().map_err(|e| e.to_string()),
             move |result| {
                 if state().with_untracked(|s| s.generation) != generation {
@@ -318,7 +413,20 @@ fn write_cell(
                 }
                 match result {
                     Ok(path) => {
-                        store::files_written(std::slice::from_ref(&path));
+                        if add_column {
+                            store::refresh_workspace_tree();
+                        } else {
+                            store::files_written(std::slice::from_ref(&path));
+                        }
+                        if tools::creating() {
+                            tools::clear();
+                            state().update(|s| {
+                                s.filter.clear();
+                                if let Some(options) = &mut s.strings {
+                                    options.clear_filters();
+                                }
+                            });
+                        }
                         if saved.is_some()
                             && editing_signal().with_untracked(|draft| *draft == saved)
                         {
@@ -340,7 +448,7 @@ fn write_cell(
 pub(crate) fn window() -> impl IntoElement {
     shell(
         "open-deveco-resource-table",
-        "media.table_title",
+        strings::title,
         Lucide::Table2,
         (980.0, 620.0),
         is_open,
@@ -403,27 +511,37 @@ fn empty_table(loading: bool, filtered: bool) -> AnyElement {
         .into_element()
 }
 
-fn content() -> AnyElement {
-    crate::modals::dismiss_on_escape(|| {
-        if pending_delete().with_untracked(Option::is_some) {
-            cancel_delete();
-        } else if !busy() {
-            if editing_signal().with_untracked(Option::is_some) {
-                editing_signal().set(None);
-            } else {
-                reset_workspace();
+fn search_field() -> impl IntoElement {
+    text_field()
+        .test_id("resource-table.filter")
+        .disabled(locked)
+        .min_w(px(112.))
+        .flex_1()
+        .placeholder(tr_string("media.table_search"))
+        .value(|| state().with(|s| s.filter.clone()))
+        .on_change(|v: &str| state().update(|s| s.filter = v.to_owned()))
+}
+
+fn refresh_button() -> impl IntoElement {
+    icon_button(
+        Lucide::RefreshCw,
+        tr("lookup.refresh"),
+        || false,
+        || {
+            if !locked() {
+                state().update(|s| s.directories.clear());
+                reload()
             }
-        }
-    });
-    let query = || state().with(|s| s.filter.to_lowercase());
+        },
+    )
+    .test_id("resource-table.refresh")
+    .disabled(locked)
+}
+
+fn generic_controls() -> View {
     view()
         .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
         .flex_col()
-        .bg(|| theme().background)
-        .text_color(|| theme().foreground)
         .child(
             view()
                 .w_full()
@@ -434,27 +552,14 @@ fn content() -> AnyElement {
                 .gap_2()
                 .border_b_1()
                 .border_color(|| theme().border)
-                .child(
-                    text_field()
-                        .test_id("resource-table.filter")
-                        .disabled(locked)
-                        .min_w(px(0.))
-                        .flex_1()
-                        .placeholder(tr_string("media.table_search"))
-                        .value(|| state().with(|s| s.filter.clone()))
-                        .on_change(|v: &str| state().update(|s| s.filter = v.to_owned())),
-                )
-                .child(icon_button(
-                    Lucide::RefreshCw,
-                    tr("lookup.refresh"),
-                    || false,
-                    reload,
-                ).test_id("resource-table.refresh").disabled(locked))
+                .child(search_field())
+                .child(refresh_button())
                 .child(when(
                     || state().with(|s| s.busy),
                     || crate::controls::spinner_icon(15.0, || color(theme().ring)),
                 )),
         )
+        .child(tools::controls())
         .child(section_header(
             move || {
                 let kind = state().with(|s| s.kind.clone());
@@ -473,6 +578,36 @@ fn content() -> AnyElement {
                 .into_element(),
             ),
         ))
+}
+
+fn content() -> AnyElement {
+    if tabs::session().is_none() {
+        crate::modals::dismiss_on_escape(|| {
+            if pending_delete().with_untracked(Option::is_some) {
+                cancel_delete();
+            } else if !busy() {
+                if tools::creating() {
+                    tools::cancel();
+                } else if editing_signal().with_untracked(Option::is_some) {
+                    editing_signal().set(None);
+                } else if strings::name_filter() {
+                    strings::close_filter();
+                } else {
+                    reset_workspace();
+                }
+            }
+        });
+    }
+    view()
+        .w_full()
+        .h_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .flex_col()
+        .bg(|| theme().background)
+        .text_color(|| theme().foreground)
+        .child(when(|| state().with(|s| s.strings.is_some()), strings::toolbar)
+            .otherwise(generic_controls))
         .child(when(
             || state().with(|s| !s.message.is_empty()),
             || {
@@ -485,31 +620,12 @@ fn content() -> AnyElement {
             },
         ))
         .child(dynamic(move || {
-            let Some(table) = state().with(|s| s.table.clone()) else {
+            let Some(strings::Grid { rows, qualifiers, is_strings, filtered }) = state().with(strings::grid) else {
                 return empty_table(busy(), false);
             };
-            let filter = query();
-            let rows: Vec<_> = table
-                .rows
-                .iter()
-                .filter(|row| {
-                    filter.is_empty()
-                        || row.name.to_lowercase().contains(&filter)
-                        || row.cells.iter().any(|cell| {
-                            cell.value
-                                .as_deref()
-                                .is_some_and(|v| v.to_lowercase().contains(&filter))
-                        })
-                })
-                .cloned()
-                .collect();
-            if rows.is_empty() {
-                return empty_table(busy(), !filter.is_empty() && !table.rows.is_empty());
-            }
-            let kind = table.kind.clone();
-            let qualifiers = table.qualifiers.clone();
+            let kind = state().with_untracked(|s|s.kind.clone());
             const COLUMN: f32 = 222.;
-            let table_width = px(140.0 + qualifiers.len() as f32 * COLUMN);
+            let table_width = px(140.0 + if is_strings {strings::FOLDER} else {0.} + qualifiers.len() as f32 * COLUMN);
             let mut body = view()
                 .flex_1()
                 .w_full()
@@ -525,15 +641,19 @@ fn content() -> AnyElement {
                 .bg(|| theme().card)
                 .border_b_1()
                 .border_color(|| theme().border)
-                .flex_shrink_0()
-                .child(
+                .flex_shrink_0();
+            header = if is_strings {
+                header.child(strings::heading(false)).child(strings::heading(true))
+            } else {
+                header.child(
                     view().w(px(140.0)).flex_shrink_0().px_2().py_1p5().child(
                         text(tr("lookup.name"))
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(|| theme().muted_foreground),
                     ),
-                );
+                )
+            };
             for q in &qualifiers {
                 header = header.child(
                     view()
@@ -551,14 +671,24 @@ fn content() -> AnyElement {
                         ),
                 );
             }
-            body = body.child(header).child(
+            body=body.child(header);
+            if rows.is_empty(){
+                if is_strings && !busy() {
+                    body=body.child(view().test_id("resource-table.empty").flex_1().w_full().items_center().justify_center().gap_2()
+                        .child(crate::controls::lucide_icon(Lucide::Table2,26.,||color(theme().muted_foreground)))
+                        .child(text(tr("string_editor.no_data")).text_color(||theme().muted_foreground)));
+                } else {
+                    body=body.child(empty_table(busy(),filtered));
+                }
+            }
+            body = body.child(
                 scroll()
                     .flex_1()
                     .w_full()
                     .min_w(table_width)
                     .min_h(px(0.0))
                     .child(view().w_full().min_w(table_width).flex_col().children(
-                        rows.into_iter().map(move |row| {
+                        rows.into_iter().map(move |(directory,row)| {
                             let name = row.name.clone();
                             let mut line = view()
                                 .w_full()
@@ -576,18 +706,21 @@ fn content() -> AnyElement {
                                             .text_color(|| theme().foreground),
                                     ),
                                 );
-                            let qualifiers = table.qualifiers.clone();
-                            for q in qualifiers {
-                                let cell = row.cells.iter().find(|c| c.qualifier == q).cloned();
+                            if is_strings {
+                                line=line.child(strings::folder_cell(&directory));
+                            }
+                            for q in &qualifiers {
+                                let cell = row.cells.iter().find(|c| c.qualifier == *q).cloned();
                                 let missing = cell.as_ref().is_none_or(|c| c.value.is_none());
                                 let is_editing = {
                                     let name = name.clone();
                                     let q = q.clone();
                                     let editing = editing_signal();
+                                    let dir = directory.clone();
                                     move || {
                                         editing.with(|e| {
                                             e.as_ref()
-                                                .is_some_and(|e| e.name == name && e.qualifier == q)
+                                                .is_some_and(|e| e.name == name && e.qualifier == q && e.directory == dir)
                                         })
                                     }
                                 };
@@ -602,7 +735,12 @@ fn content() -> AnyElement {
                                         move || missing,
                                         |s| s.bg(|| theme().destructive.opacity(0.08)),
                                     );
-                                let edit_name = name.clone();
+                                let edit_name = if is_strings {
+                                    format!("{}:{name}",strings::folder(&directory))
+                                } else {
+                                    name.clone()
+                                };
+                                let button_id=edit_name.clone();
                                 let edit_qualifier = q.clone();
                                 let display_cell = cell.clone();
                                 let display_name = name.clone();
@@ -656,17 +794,21 @@ fn content() -> AnyElement {
                                         ).disabled(busy),
                                     )
                                 };
+                                let dir = directory.clone();
                                 let display_view = move || {
                                     if let Some(value) =
                                         display_cell.as_ref().and_then(|c| c.value.clone())
                                     {
                                         let color_cell = display_kind == "color";
                                         let anchor = element_ref();
-                                        let delete_id = format!("resource-table.delete:{display_name}:{display_qualifier}");
+                                        let delete_id = format!("resource-table.delete:{button_id}:{display_qualifier}");
+                                        let edit_id = format!("resource-table.change:{button_id}:{display_qualifier}");
                                         let cell_for_edit_action = display_cell.clone();
                                         let cell_for_actions = display_cell.clone();
                                         let qualifier_for_delete = display_qualifier.clone();
                                         let row_for_delete = display_name.clone();
+                                        let for_delete = dir.clone();
+                                        let for_edit = dir.clone();
                                         let edit_name = display_name.clone();
                                         let edit_qualifier = display_qualifier.clone();
                                         view()
@@ -675,26 +817,28 @@ fn content() -> AnyElement {
                                             .items_center()
                                             .gap_1p5()
                                             .when(color_cell, |v| v.child(color_swatch(&value)))
-                                            .child(
-                                                text(SharedString::from(value.clone()))
+                                            .child(match &display_cell {
+                                                Some(cell) if is_strings=> strings::editable_value(dir.clone(),display_name.clone(),cell.clone(),value).into_element(),
+                                                _=> text(SharedString::from(value))
                                                     .flex_1()
                                                     .min_w(px(0.0))
                                                     .truncate()
                                                     .text_size(px(12.0))
-                                                    .text_color(|| theme().foreground),
-                                            )
+                                                    .text_color(|| theme().foreground).into_element(),
+                                            })
                                             .child(icon_button(
                                                 Lucide::Pencil,
                                                 tr("menu.edit"),
                                                 || false,
                                                 move || {
                                                     start_edit(
+                                                        for_edit.clone(),
                                                         &edit_name,
                                                         &edit_qualifier,
                                                         cell_for_edit_action.as_ref(),
                                                     )
                                                 },
-                                            ).disabled(locked))
+                                            ).test_id(&edit_id).disabled(locked))
                                             .child(icon_button(
                                                 Lucide::Trash,
                                                 tr("tree_menu.delete"),
@@ -703,6 +847,7 @@ fn content() -> AnyElement {
                                                     if let Some(cell) = cell_for_actions.clone() {
                                                         ask_delete(
                                                             anchor,
+                                                            for_delete.clone(),
                                                             &row_for_delete,
                                                             &qualifier_for_delete,
                                                             &cell,
@@ -715,6 +860,7 @@ fn content() -> AnyElement {
                                         let edit_name = display_name.clone();
                                         let edit_qualifier = display_qualifier.clone();
                                         let cell_for_edit = display_cell.clone();
+                                        let for_edit = dir.clone();
                                         button()
                                             .disabled(locked)
                                             .disabled_style(|s|s.opacity(0.45))
@@ -723,6 +869,7 @@ fn content() -> AnyElement {
                                             .hover(|s|s.bg(||theme().accent))
                                             .on_press(move || {
                                                 start_edit(
+                                                    for_edit.clone(),
                                                     &edit_name,
                                                     &edit_qualifier,
                                                     cell_for_edit.as_ref(),
@@ -753,6 +900,7 @@ fn content() -> AnyElement {
                 .child(body)
                 .into_element()
         }))
+        .child(when(||tools::creating() && state().with(|s|s.strings.is_some()), tools::string_form))
         .child(dynamic(|| pending_delete().get().map(confirmation)))
         .into_element()
 }
@@ -812,6 +960,8 @@ mod headless_tests {
         writes: Arc<Mutex<Vec<ResourceEdit>>>,
         deletes: Arc<Mutex<Vec<ResourceDelete>>>,
         rows: Vec<ResourceTableRow>,
+        added: Mutex<Vec<String>>,
+        extra_set: bool,
     }
 
     impl LspService for MockProject {
@@ -905,11 +1055,20 @@ mod headless_tests {
             Ok(None)
         }
         fn resource_catalog(&self, _: &Path) -> CoreResult<ResourceCatalog> {
+            let mut directories = vec![PathBuf::from("/proj/entry/src/main/resources")];
+            if self.extra_set {
+                directories.push(PathBuf::from("/proj/entry/src/demo/resources"));
+                directories.push(PathBuf::from("/proj/another/src/main/resources"));
+            }
             Ok(ResourceCatalog {
-                directories: vec![PathBuf::from("/proj/entry/src/main/resources")],
+                directories,
                 qualifiers: vec!["base".into(), "zh_CN".into(), "en_US".into()],
                 references: Default::default(),
             })
+        }
+        fn add_resource_qualifier(&self, _: &Path, dir: &Path, q: &str) -> CoreResult<PathBuf> {
+            self.added.lock().unwrap().push(q.to_owned());
+            Ok(dir.join(q))
         }
         fn upsert_resource(&self, _: &Path, edit: &ResourceEdit) -> CoreResult<PathBuf> {
             self.writes.lock().unwrap().push(edit.clone());
@@ -925,8 +1084,25 @@ mod headless_tests {
             ))
         }
         fn resource_table(&self, root: &Path, dir: &Path, kind: &str) -> CoreResult<ResourceTable> {
-            let mut rows = self.rows.clone();
-            for edit in self.writes.lock().unwrap().iter() {
+            let mut rows = if kind == "string" {
+                self.rows.clone()
+            } else {
+                Vec::new()
+            };
+            if dir.ends_with("src/demo/resources") {
+                rows.truncate(1);
+                rows[0].cells[0].value = Some("Demo variant".to_string());
+            }
+            assert!(!dir.ends_with("another/src/main/resources"));
+            let mut columns = vec!["base".to_string(), "zh_CN".into(), "en_US".into()];
+            columns.extend(self.added.lock().unwrap().iter().cloned());
+            for edit in self
+                .writes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e.directory == dir)
+            {
                 if let Some(cell) = rows
                     .iter_mut()
                     .find(|row| row.name == edit.name)
@@ -935,7 +1111,13 @@ mod headless_tests {
                     cell.value = Some(edit.value.clone());
                 }
             }
-            for item in self.deletes.lock().unwrap().iter() {
+            for item in self
+                .deletes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e.directory == dir)
+            {
                 if let Some(cell) = rows
                     .iter_mut()
                     .find(|row| row.name == item.name)
@@ -951,7 +1133,7 @@ mod headless_tests {
                     dir.to_path_buf()
                 },
                 kind: kind.to_owned(),
-                qualifiers: vec!["base".into(), "zh_CN".into(), "en_US".into()],
+                qualifiers: columns,
                 rows,
             })
         }
@@ -1145,6 +1327,7 @@ mod headless_tests {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(LanguageOption::ZhCn);
         crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
         view()
             .w(px(900.0))
             .h(px(560.0))
@@ -1159,11 +1342,46 @@ mod headless_tests {
                     })
                     .child("Open"),
             )
+            .child(strings::notice(
+                Some(Path::new(
+                    "/proj/entry/src/main/resources/base/element/string.json",
+                )),
+                false,
+            ))
+            .child(
+                button()
+                    .test_id("source-tab")
+                    .on_press(|| tabs::source(false))
+                    .child("Source"),
+            )
+            .child(
+                button()
+                    .test_id("reset-workspace")
+                    .on_press(crate::windows::resources::reset_workspace)
+                    .child("Reset"),
+            )
+            .child(
+                button()
+                    .test_id("close-command")
+                    .on_press(store::close_active_tab)
+                    .child("Close"),
+            )
+            .child(tabs::strip(false))
+            .child(tabs::pane(false))
             .child(crate::windows::resources::table_window())
     }
 
     #[test]
     fn matrix_window_renders_columns_and_edits_and_deletes_cells() -> Result<(), String> {
+        exercise_table(false)
+    }
+
+    #[test]
+    fn string_editor_notice_filters_and_edits_only_the_selected_source_set() -> Result<(), String> {
+        exercise_table(true)
+    }
+
+    fn exercise_table(strings: bool) -> Result<(), String> {
         let _lock = TABLE_TEST_LOCK.lock().unwrap();
         let prev = app_services();
         let _restore = Restore(prev.clone());
@@ -1184,6 +1402,8 @@ mod headless_tests {
         let mock = Arc::new(MockProject {
             writes: writes.clone(),
             deletes: deletes.clone(),
+            added: Mutex::default(),
+            extra_set: strings,
             rows: vec![
                 ResourceTableRow {
                     name: "title".into(),
@@ -1222,6 +1442,88 @@ mod headless_tests {
         let mut app = Headless::start(config).expect("headless table window should start");
 
         app.wait_for("Open")?;
+        if strings {
+            app.press("id:string-editor.open")?;
+            app.wait_for("字符串资源编辑器(entry)")?;
+            app.wait_for("id:string-editor.page")?;
+            let tab = app
+                .screen()
+                .accessibility(Some("id:string-editor.tab"))?
+                .unwrap();
+            assert_eq!(tab.role, Some(AccessibilityRole::Tab));
+            assert!(tab.selected);
+            app.wait_for("资源文件夹")?;
+            app.wait_for("src/main/resources")?;
+            app.wait_for("src/demo/resources")?;
+            app.wait_for("显示所有限定符")?;
+            app.wait_for("标题")?;
+            app.press("id:string-editor.filter-name")?;
+            app.type_text("id:string-editor.name-filter", "APP")?;
+            app.wait_for("标题")?;
+            app.press_key("enter")?;
+            app.wait_for_gone(
+                "id:string-editor.name-filter",
+                std::time::Duration::from_secs(1),
+            )?;
+            app.wait_for_gone("标题", std::time::Duration::from_secs(1))?;
+            app.wait_for("演示")?;
+            app.press("id:source-tab")?;
+            app.wait_for_gone("id:string-editor.page", std::time::Duration::from_secs(1))?;
+            app.wait_for("id:string-editor.tab")?;
+            app.press("id:string-editor.tab")?;
+            app.wait_for("演示")?;
+            app.wait_for_gone("标题", std::time::Duration::from_secs(1))?;
+            app.press("id:string-editor.filter-name")?;
+            app.clear("id:string-editor.name-filter")?;
+            app.press_key("enter")?;
+            app.wait_for("标题")?;
+            app.press("id:string-editor.name")?;
+            app.press("id:string-editor.folder")?;
+            app.press("id:resource-table.change:src/main/resources:title:base")?;
+            let editor = "id:resource-table.edit:src/main/resources:title:base";
+            app.wait_for(editor)?;
+            assert!(!app.screen().enabled("id:resource-table.refresh")?);
+            app.clear(editor)?;
+            app.type_text(editor, "cancel me")?;
+            app.press_key("escape")?;
+            app.wait_for_gone(editor, std::time::Duration::from_secs(1))?;
+            assert!(writes.lock().unwrap().is_empty());
+            app.press("id:resource-table.change:src/demo/resources:title:base")?;
+            let demo = "id:resource-table.edit:src/demo/resources:title:base";
+            app.wait_for(demo)?;
+            app.clear(demo)?;
+            app.type_text(demo, "Modified demo")?;
+            app.press("id:resource-table.save:src/demo/resources:title:base")?;
+            app.wait_for_gone(demo, std::time::Duration::from_secs(3))?;
+            app.wait_for("Modified demo")?;
+            app.wait_for("Title")?;
+            {
+                let saved = writes.lock().unwrap();
+                assert_eq!(saved.len(), 1);
+                assert!(saved[0].directory.ends_with("src/demo/resources"));
+                assert_eq!(saved[0].expected.as_deref(), Some("Demo variant"));
+                assert_eq!(saved[0].value, "Modified demo");
+            }
+            app.press_key("escape")?;
+            app.wait_for("id:string-editor.page")?;
+            app.press("id:string-editor.tab.close")?;
+            app.wait_for_gone(
+                "id:string-editor.full-value",
+                std::time::Duration::from_secs(1),
+            )?;
+            app.wait_for_gone("id:string-editor.tab", std::time::Duration::from_secs(1))?;
+            app.press("id:string-editor.open")?;
+            app.wait_for("标题")?;
+            app.press("id:close-command")?;
+            app.wait_for_gone("id:string-editor.tab", std::time::Duration::from_secs(1))?;
+            app.press("id:string-editor.open")?;
+            app.wait_for("id:string-editor.page")?;
+            app.press("id:reset-workspace")?;
+            app.wait_for_gone("id:string-editor.tab", std::time::Duration::from_secs(1))?;
+            app.press("id:string-editor.hide")?;
+            app.wait_for_gone("id:string-editor.open", std::time::Duration::from_secs(1))?;
+            return Ok(());
+        }
         app.press("Open")?;
         app.wait_for("资源对照表")?;
         app.wait_for("base")?;
@@ -1283,6 +1585,37 @@ mod headless_tests {
         assert_eq!(removed[0].qualifier, "en_US");
         assert_eq!(removed[0].name, "title");
         app.wait_for("标题")?;
+        app.press("id:resource-table.type:integer")?;
+        app.wait_for("当前资源目录没有可显示的条目。")?;
+        app.press("id:resource-table.new-key")?;
+        app.type_text("id:resource-table.new-name", "abandoned")?;
+        assert!(!app.screen().enabled("id:resource-table.type:string")?);
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:resource-table.new-name",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press("id:resource-table.new-column")?;
+        app.type_text("id:resource-table.new-name", "dark")?;
+        app.press("id:resource-table.create")?;
+        app.wait_for("dark")?;
+        app.press("id:resource-table.new-key")?;
+        app.type_text("id:resource-table.new-name", "count")?;
+        app.type_text("id:resource-table.new-value", "17")?;
+        app.press("id:resource-table.create")?;
+        app.wait_for_gone(
+            "id:resource-table.new-value",
+            std::time::Duration::from_secs(3),
+        )?;
+        {
+            let edits = writes.lock().unwrap();
+            assert_eq!(edits.len(), 2);
+            assert_eq!(edits[1].kind, "integer");
+            assert_eq!(edits[1].qualifier, "base");
+            assert_eq!(edits[1].name, "count");
+            assert_eq!(edits[1].value, "17");
+            assert_eq!(edits[1].expected, None);
+        }
         app.press_key("escape")?;
         app.wait_for_gone(
             "id:resource-table.filter",

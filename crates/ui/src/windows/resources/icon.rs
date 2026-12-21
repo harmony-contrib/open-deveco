@@ -309,7 +309,7 @@ fn is_hex_color(raw: &str) -> bool {
 pub(crate) fn window() -> impl IntoElement {
     shell(
         "open-deveco-layered-icon",
-        "media.icon_title",
+        crate::i18n::tr_string("media.icon_title"),
         Lucide::Layers,
         (720.0, 540.0),
         is_open,

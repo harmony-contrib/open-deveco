@@ -7,7 +7,7 @@ use open_deveco_core::{
     model::{TodoFilter, TodoRule, TodoRules},
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -23,6 +23,7 @@ pub(crate) struct Index {
     pub error: Option<String>,
     scan: Option<Rc<()>>,
     pending: BTreeSet<PathBuf>,
+    buffers: BTreeMap<PathBuf, SharedString>,
 }
 
 impl Index {
@@ -82,6 +83,7 @@ impl Index {
 pub(crate) struct Draft {
     pub filter: String,
     pub pattern: String,
+    pub editing: Option<TodoPattern>,
     pub regex: bool,
     pub expanded: bool,
     pub error: Option<String>,
@@ -102,6 +104,50 @@ pub(super) fn reset() {
 
 fn current_root() -> PathBuf {
     untracked(super::current_project_root)
+}
+
+/// Scanner columns are Unicode scalar offsets. The embedded editor addresses
+/// columns in UTF-16 code units, including surrogate pairs before a marker.
+pub(crate) fn column(source: &str, item: &TodoMatch) -> u32 {
+    source
+        .lines()
+        .nth(item.line.saturating_sub(1) as usize)
+        .map_or(item.column.saturating_sub(1), |line| {
+            line.chars()
+                .take(item.column.saturating_sub(1) as usize)
+                .map(char::len_utf16)
+                .sum::<usize>() as u32
+        })
+}
+
+pub(crate) fn navigate(item: &TodoMatch) {
+    super::open_diagnostic_location(item.path.clone(), item.line, item.column);
+    super::state().update(|s| {
+        let Some(file) = s
+            .active_file_index
+            .and_then(|i| s.files.get(i))
+            .filter(|f| f.full_path == item.path)
+        else {
+            return;
+        };
+        if let Some(content) = file.content.as_deref()
+            && s.pending_jump == Some((item.line.saturating_sub(1), item.column.saturating_sub(1)))
+        {
+            let column = column(content, item) + 1;
+            super::navigation::request(s, item.line, column);
+        }
+    });
+}
+
+pub(crate) fn buffer(path: &Path) -> Option<SharedString> {
+    super::state().with(|s| {
+        s.open_tabs
+            .iter()
+            .filter_map(|i| s.files.get(*i))
+            .find(|f| f.full_path == path)?
+            .content
+            .clone()
+    })
 }
 
 pub(crate) fn pattern(rule: &TodoRule) -> TodoPattern {
@@ -139,6 +185,60 @@ pub(crate) fn refresh_all() {
     }
 }
 
+fn buffers() -> BTreeMap<PathBuf, SharedString> {
+    super::state().with(|s| {
+        s.open_tabs
+            .iter()
+            .filter_map(|&i| {
+                let file = s.files.get(i)?;
+                if !file.dirty || !file.full_path.starts_with(&s.project.root) {
+                    return None;
+                }
+                Some((file.full_path.clone(), file.content.clone()?))
+            })
+            .collect()
+    })
+}
+
+fn changed_buffers(
+    before: &BTreeMap<PathBuf, SharedString>,
+    after: &BTreeMap<PathBuf, SharedString>,
+) -> Vec<PathBuf> {
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|p| before.get(*p) != after.get(*p))
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Reconcile on remount as well as while typing. Dropping a dirty tab must
+/// expose the on-disk markers again, including a file removed externally.
+pub(crate) fn watch_buffers() {
+    let current = computed(buffers);
+    effect(move || {
+        let snapshot = current.get();
+        let root = current_root();
+        let changed = index().with_untracked(|s| changed_buffers(&s.buffers, &snapshot));
+        if changed.is_empty() {
+            return;
+        }
+        let task = set_timeout(std::time::Duration::from_millis(140), move || {
+            if root != current_root()
+                || untracked(buffers) != snapshot
+                || !index().with_untracked(|s| s.owns(&root))
+            {
+                return;
+            }
+            index().update(|s| s.buffers = snapshot);
+            refresh_files(&changed);
+        });
+        cleanup(move || task.cancel());
+    });
+}
+
 fn replace_patterns(root: PathBuf, patterns: Vec<TodoPattern>) {
     let selected = index()
         .with_untracked(|s| s.selected.clone())
@@ -153,6 +253,7 @@ fn replace_patterns(root: PathBuf, patterns: Vec<TodoPattern>) {
         selected,
         rules,
         selected_filter,
+        buffers: untracked(buffers),
         ..Default::default()
     });
     scan(root);
@@ -193,6 +294,7 @@ fn choose_rules(pattern: Option<TodoPattern>, filter: Option<TodoFilter>) {
         s.selected = pattern;
         s.selected_filter = filter;
         s.pending.clear();
+        s.scan = None;
         s.items = Rc::default();
         s.error = None;
     });
@@ -202,6 +304,7 @@ fn choose_rules(pattern: Option<TodoPattern>, filter: Option<TodoFilter>) {
 pub(crate) fn close_editor() {
     draft().update(|s| {
         s.expanded = false;
+        s.editing = None;
         s.pattern.clear();
         s.regex = false;
         s.error = None;
@@ -224,21 +327,30 @@ fn scan(root: PathBuf) {
     let project = app_services().project;
     let target = root.clone();
     let paths = files.clone();
+    let overlays = untracked(buffers);
     let multiline = index().with_untracked(|s| s.rules.as_ref().is_none_or(|r| r.multiline));
     background_task(
         move |_| {
-            if paths.is_empty() {
-                return project
-                    .scan_todo_patterns(&target, false, &patterns, multiline)
-                    .map_err(|e| e.to_string());
-            }
             let mut items = Vec::new();
+            let paths = if paths.is_empty() {
+                items = project
+                    .scan_todo_patterns(&target, false, &patterns, multiline)
+                    .map_err(|e| e.to_string())?;
+                items.retain(|item| !overlays.contains_key(&item.path));
+                overlays.keys().cloned().collect()
+            } else {
+                paths
+            };
             for path in paths {
-                items.extend(
-                    project
-                        .scan_todo_patterns(&path, true, &patterns, multiline)
-                        .map_err(|e| e.to_string())?,
-                );
+                let scanned = if let Some(text) = overlays.get(&path) {
+                    project.scan_todo_buffer(&path, text, &patterns, multiline)
+                } else {
+                    project.scan_todo_patterns(&path, true, &patterns, multiline)
+                };
+                items.extend(scanned.map_err(|e| e.to_string())?);
+            }
+            if !overlays.is_empty() {
+                items.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
             }
             Ok(items)
         },
@@ -306,9 +418,24 @@ fn invalid(message: String) {
     draft().update(|s| s.error = Some(message));
 }
 
+pub(crate) fn edit_pattern(pattern: &TodoPattern) {
+    draft().update(|s| {
+        s.editing = Some(pattern.clone());
+        s.regex = pattern.regex;
+        s.pattern = pattern.pattern.clone();
+        s.error = None;
+    });
+}
 pub(crate) fn add_pattern() {
     let (pattern, regex) = draft().with_untracked(|s| (s.pattern.trim().to_owned(), s.regex));
     if pattern.is_empty() {
+        return;
+    }
+    let editing = draft().with_untracked(|s| s.editing.clone());
+    if let Some(old) = editing.as_ref()
+        && index().with_untracked(|s| s.patterns.as_ref().is_none_or(|rows| !rows.contains(old)))
+    {
+        invalid(nsh_core::t!("todo.changed"));
         return;
     }
     if regex && let Err(err) = regex::Regex::new(&pattern) {
@@ -316,29 +443,46 @@ pub(crate) fn add_pattern() {
         return;
     }
     if index().with_untracked(|s| {
-        s.patterns
-            .as_ref()
-            .is_some_and(|p| p.iter().any(|v| v.regex == regex && v.pattern == pattern))
+        s.patterns.as_ref().is_some_and(|p| {
+            p.iter()
+                .any(|v| Some(v) != editing.as_ref() && v.regex == regex && v.pattern == pattern)
+        })
     }) {
         invalid(nsh_core::t!("todo.duplicate").to_string());
         return;
     }
     if save(move |next| {
-        next.push(TodoPattern {
+        let item = TodoPattern {
             name: pattern.clone(),
             pattern,
             regex,
-        })
+        };
+        if let Some(old) = editing {
+            if let Some(existing) = next.iter_mut().find(|v| **v == old) {
+                *existing = item
+            }
+        } else {
+            next.push(item)
+        }
     }) {
         draft().update(|s| {
             s.pattern.clear();
+            s.editing = None;
             s.regex = false;
         });
     }
 }
 
 pub(crate) fn remove_pattern(pattern: &TodoPattern) {
-    save(|next| next.retain(|p| p != pattern));
+    if save(|next| next.retain(|p| p != pattern))
+        && draft().with_untracked(|s| s.editing.as_ref() == Some(pattern))
+    {
+        draft().update(|s| {
+            s.editing = None;
+            s.pattern.clear();
+            s.regex = false;
+        });
+    }
 }
 
 fn save(change: impl FnOnce(&mut Vec<TodoPattern>)) -> bool {
@@ -352,6 +496,10 @@ fn save(change: impl FnOnce(&mut Vec<TodoPattern>)) -> bool {
     }) else {
         return false;
     };
+    if super::has_dirty_path(|p| p == root.join(".opendeveco/editor-support.json")) {
+        invalid(nsh_core::t!("lookup.dirty"));
+        return false;
+    }
     let project = app_services().project;
     match project.load_todo_patterns(&root) {
         Ok(current) if current == patterns => {}
@@ -469,6 +617,100 @@ mod tests {
         assert_eq!(*s.items, [marker("demo/B"), marker("demo/C")]);
     }
 
+    #[test]
+    fn changed_buffers_track_edits_and_discards_and_convert_multibyte_markers() {
+        let before = BTreeMap::from([
+            (PathBuf::from("first/A"), SharedString::from("TODO initial")),
+            (PathBuf::from("first/B"), SharedString::from("FIXME")),
+        ]);
+        let mut after = before.clone();
+        after.remove(Path::new("first/B"));
+        after.insert("first/C".into(), "TODO".into());
+        assert_eq!(
+            changed_buffers(&before, &after),
+            vec![PathBuf::from("first/B"), PathBuf::from("first/C")]
+        );
+        let mut entry = marker("first/A");
+        entry.column = 6;
+        assert_eq!(column("😃 // TODO", &entry), 6);
+    }
+
+    #[component]
+    fn MarkerHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let root = PathBuf::from("demo");
+        store::state().update(|s| {
+            s.project.root = root.clone();
+            for file in &mut s.files {
+                file.full_path = root.join(&file.full_path);
+                file.content = Some("xTODO edit".into());
+            }
+        });
+        index().set(Index {
+            root: Some(root),
+            patterns: Some(TodoPattern::defaults()),
+            items: Rc::new(vec![marker("demo/active.ets"), marker("demo/inactive.rs")]),
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!("Active {}", store::active_file_index().unwrap_or(999))
+            }))
+            .child(text(|| {
+                if store::show_settings_modal()
+                    && store::settings_page() == store::SettingsPage::Todo
+                {
+                    "Settings Todo"
+                } else {
+                    "Workspace"
+                }
+            }))
+            .child(view().w_full().min_h(px(0.)).flex_1().child(todo_panel()))
+    }
+
+    #[test]
+    fn scopes_navigation_disclosure_preview_and_edit_filters_work_together() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MarkerHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(1080.), px(540.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("Found 2 TODO items in 2 files")?;
+        app.wait_for("id:todo.no-preview")?;
+        assert!(!app.screen().enabled("id:todo.previous")?);
+        app.press("id:todo.collapse")?;
+        assert_eq!(app.screen().count("id:todo.match")?, 0);
+        app.press("id:todo.expand")?;
+        app.press("id:todo.match >> nth=1")?;
+        app.wait_for("id:todo.preview-source")?;
+        app.wait_for("Active 0")?;
+        app.press("id:todo.previous")?;
+        app.press("id:todo.next")?;
+        app.wait_for("Active 1")?;
+        app.press("id:todo.preview-toggle")?;
+        app.wait_for_gone("id:todo.preview-source", Duration::from_secs(2))?;
+        app.press("id:todo.current")?;
+        app.wait_for("inactive.rs")?;
+        assert_eq!(app.screen().count("id:todo.match")?, 1);
+        assert_eq!(app.screen().count("Group By")?, 0);
+        app.press("id:todo.scope")?;
+        app.wait_for("id:scope.configure")?;
+        app.wait_for("Found 2 TODO items in 2 files")?;
+        app.press("id:todo.changelist")?;
+        app.wait_for("Found 0 TODO items in 0 files")?;
+        assert!(!app.screen().enabled("id:todo.next")?);
+        app.press("id:todo.project")?;
+        app.press("id:todo.autoscroll")?;
+        app.press("id:todo.match >> nth=0")?;
+        app.wait_for("Active 0")?;
+        app.press("Filter TODO Items")?;
+        app.press("Edit Filters")?;
+        app.wait_for("Settings Todo")
+    }
+
     #[component]
     fn TodoHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
@@ -519,11 +761,32 @@ mod tests {
         app.wait_for("Scan TODO,FIXME")?;
         app.wait_for_gone("Edit Filters", Duration::from_secs(1))?;
         app.press("Filter TODO Items")?;
-        app.press("Edit Filters")?;
+        app.press("Project Patterns…")?;
         app.wait_for_gone("Show All", Duration::from_secs(2))?;
         app.type_text("id:todo.new-pattern", "uncommitted")?;
         app.press_key("escape")?;
         app.wait_for_gone("id:todo.new-pattern", Duration::from_secs(2))
+    }
+
+    #[test]
+    fn project_marker_editor_updates_an_existing_rule_and_keeps_invalid_edits() -> Result<(), String>
+    {
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TodoHarness>());
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Scan TODO,FIXME")?;
+        app.press("Filter TODO Items")?;
+        app.press("Project Patterns…")?;
+        app.press("id:todo.edit >> nth=0")?;
+        app.clear("id:todo.new-pattern")?;
+        app.type_text("id:todo.new-pattern", "FIXME")?;
+        app.press("id:todo.add")?;
+        app.wait_for("id:todo.pattern-error")?;
+        app.clear("id:todo.new-pattern")?;
+        app.type_text("id:todo.new-pattern", "NOTE")?;
+        app.press("id:todo.add")?;
+        app.wait_for("Scan NOTE,FIXME")?;
+        assert_eq!(app.screen().count("id:todo.remove")?, 2);
+        Ok(())
     }
 
     #[test]
@@ -535,7 +798,7 @@ mod tests {
         app.wait_for("Found 0 TODO items in 0 files")?;
         app.press("Filter TODO Items")?;
         app.wait_for("Show All")?;
-        app.press("Edit Filters")?;
+        app.press("Project Patterns…")?;
         app.wait_for_gone("Show All", Duration::from_secs(2))?;
         for target in [
             "id:todo.filter",
@@ -553,7 +816,7 @@ mod tests {
         app.press("id:switch")?;
         app.wait_for_gone("id:todo.pattern-error", Duration::from_secs(2))?;
         app.press("Filter TODO Items")?;
-        app.press("Edit Filters")?;
+        app.press("Project Patterns…")?;
         app.wait_for_gone("Show All", Duration::from_secs(2))?;
         assert!(!app.screen().enabled("id:todo.add")?);
         app.wait_for("FIXME")?;

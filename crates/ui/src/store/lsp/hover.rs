@@ -4,6 +4,18 @@ use crate::plugins::EditorTarget;
 use nsh_base::editor::{EditorPosition, EditorSelection};
 use std::{cell::RefCell, time::Duration};
 
+fn system_resource(text: &str, pos: TextPosition) -> Option<&str> {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"\$r\(\s*['"](?P<name>sys\.[\w]+\.[\w.-]+)['"]\s*\)"#).unwrap()
+    });
+    let (left, _) = cursor_parts(text, pos.line, pos.column)?;
+    let line = text.lines().nth(pos.line as usize)?;
+    RE.captures_iter(line).find_map(|caps| {
+        let key = caps.name("name")?;
+        (key.start() <= left.len() && left.len() < key.end()).then(|| key.as_str())
+    })
+}
+
 // Only identifiers and dotted access are safe to evaluate in a debug session.
 fn hover_name(text: &str, line: u32, column: u32) -> Option<String> {
     let (left, right) = cursor_parts(text, line, column)?;
@@ -87,6 +99,7 @@ pub(crate) fn request_pane_hover(
     let services = app_services();
     let generation = services.plugins.catalog().generation;
     let text = source.clone();
+    let root = current_project_root();
     Query::Hover.schedule(
         move |plugins, ticket| {
             if plugins.catalog().generation != generation {
@@ -100,13 +113,27 @@ pub(crate) fn request_pane_hover(
                 return Err("superseded".into());
             }
             let symbol = symbol_word_at(&text, pos.line, pos.column);
-            let info = services
+            let mut info = services
                 .lsp
                 .hover(&file.full_path, &text, pos)
                 .unwrap_or_else(|e| {
                     log::debug!("Language server hover: {e}");
                     None
                 });
+            if info.is_none()
+                && let Some(key) = system_resource(&text, pos)
+            {
+                match services.project.resolve_resource(&root, key) {
+                    Ok(Some(details)) => {
+                        info = Some(open_deveco_core::HoverInfo {
+                            contents: format!("{key} — {details}"),
+                            range: None,
+                        })
+                    }
+                    Err(e) => log::debug!("System resource lookup: {e}"),
+                    Ok(None) => {}
+                }
+            }
             Ok((debug_var, info, symbol))
         },
         move |result| {

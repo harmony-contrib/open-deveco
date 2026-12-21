@@ -19,8 +19,18 @@ use std::{
     path::PathBuf,
 };
 
+mod dialog;
+pub(crate) use dialog::{pinned, show_window, window};
+mod scopes;
+pub(crate) use scopes::{Scope, scope_selector, scope_window};
+
+const PAGE: usize = 1000;
 #[derive(Default, Clone)]
 struct Search {
+    scope: Scope,
+    mode: dialog::Mode,
+    has_more: bool,
+    shallow: bool,
     root: Option<PathBuf>,
     options: WorkspaceSearchOptions,
     include: String,
@@ -50,6 +60,16 @@ fn replacement() -> Signal<Replacement> {
 fn state() -> Signal<Search> {
     crate::projects::local::<Search>()
 }
+pub(crate) fn reset_workspace() {
+    let job = state().with_untracked(|s| s.job.wrapping_add(1));
+    state().set(Search {
+        job,
+        ..Default::default()
+    });
+    replacement().set(Replacement::default());
+    dialog::reset_workspace();
+    scopes::reset_workspace();
+}
 fn reset(root: PathBuf) {
     state().update(|s| {
         if s.root.as_ref() != Some(&root) {
@@ -66,16 +86,52 @@ pub(crate) fn open_directory(directory: PathBuf) {
     crate::workspace::open_search(false, Some(directory));
 }
 
+// A search directory restricts the file set. History and replacement
+// transactions always belong to its containing workspace folder.
 fn search_root() -> PathBuf {
     state()
-        .with_untracked(|s| s.directory.clone())
+        .with_untracked(|s| {
+            s.directory.as_ref().and_then(|d| {
+                store::workspace_folders()
+                    .into_iter()
+                    .filter(|root| d.starts_with(root))
+                    .max_by_key(|p| p.components().count())
+            })
+        })
         .unwrap_or_else(store::current_project_root)
+}
+fn options() -> WorkspaceSearchOptions {
+    let root = search_root();
+    state().with_untracked(|s| {
+        let mut opts = s.options.clone();
+        opts.direct_children = s.mode == dialog::Mode::Directory && s.shallow;
+        opts.scope = if let Some(dir) = &s.directory {
+            Some(
+                dir.strip_prefix(&root)
+                    .ok()
+                    .map(|p| p.to_path_buf())
+                    .into_iter()
+                    .collect(),
+            )
+        } else {
+            s.scope.files(&root)
+        };
+        opts
+    })
 }
 
 pub(crate) fn open(replacing: bool, directory: Option<PathBuf>) {
     reset(store::current_project_root());
     if state().with_untracked(|s| s.directory != directory) {
-        edit(|s| s.directory = directory);
+        edit(|s| {
+            s.mode = if directory.is_some() {
+                dialog::Mode::Directory
+            } else {
+                dialog::Mode::Project
+            };
+            s.directory = directory;
+            s.scope = Scope::All
+        });
     }
     state().update(|s| {
         if s.writing {
@@ -84,6 +140,9 @@ pub(crate) fn open(replacing: bool, directory: Option<PathBuf>) {
         s.job += 1;
         s.busy = false;
         s.replacing = replacing;
+        if s.directory.is_some() {
+            s.mode = dialog::Mode::Directory;
+        }
         s.focus += 1;
         s.preview = None;
     });
@@ -99,10 +158,13 @@ fn edit(change: impl FnOnce(&mut Search)) {
         s.preview = None;
         s.error.clear();
         s.hits.clear();
+        s.has_more = false;
+        s.options.limit = PAGE + 1;
         s.searched = false;
         s.changed = None;
         s.folded.clear();
     });
+    dialog::schedule();
 }
 fn masks(text: &str) -> Vec<String> {
     let mut depth = 0usize;
@@ -178,20 +240,33 @@ fn job<T: Send + 'static>(
     );
 }
 fn search() {
-    let options = state().with_untracked(|s| s.options.clone());
+    let options = options();
     if options.query.is_empty() {
         return;
     }
+    let buffers = store::search_buffers(&search_root());
+    let next = state().with_untracked(|s| {
+        if s.has_more && options.limit > s.hits.len() + 1 {
+            s.hits.len()
+        } else {
+            0
+        }
+    });
     job(
         false,
-        move |p, root| p.search_workspace(root, &options),
-        |hits| {
+        move |p, root| p.search_workspace_buffers(root, &options, &buffers),
+        move |mut hits| {
             state().update(|s| {
+                s.has_more = hits.len() >= s.options.limit;
+                if s.has_more {
+                    hits.truncate(s.options.limit - 1);
+                }
                 s.hits = hits;
                 s.preview = None;
                 s.folded.clear();
                 s.searched = true;
-            })
+            });
+            dialog::found(next);
         },
     );
 }
@@ -199,11 +274,11 @@ fn preview(selection: Option<WorkspaceSearchMatch>) {
     if blocked() {
         return;
     }
-    let request = state().with_untracked(|s| WorkspaceReplaceRequest {
-        options: s.options.clone(),
+    let request = WorkspaceReplaceRequest {
+        options: options(),
         replacement: replacement().with_untracked(|v| v.0.clone()),
         selection,
-    });
+    };
     let original = request.clone();
     job(
         false,
@@ -232,6 +307,9 @@ fn confirm() {
     if store::has_dirty_path(|path| targets.contains(path)) {
         state().update(|s| s.error = nsh_core::t!("lookup.dirty"));
         return;
+    }
+    if dialog::visible() {
+        dialog::remember();
     }
     job(
         true,
@@ -316,6 +394,7 @@ fn header() -> View {
                     .disabled(locked)
                     .test_id("search.mode"),
                 )
+                .child(when(dialog::visible, dialog::history_button))
                 .child(
                     text_field()
                         .flex_1()
@@ -328,7 +407,12 @@ fn header() -> View {
                         .placeholder(tr_string("panels.search_placeholder"))
                         .disabled(locked)
                         .on_change(|v: &str| edit(|s| s.options.query = v.into()))
-                        .on_submit(|_: &str| search()),
+                        .on_submit(|_: &str| {
+                            if dialog::visible() {
+                                dialog::remember();
+                            }
+                            search();
+                        }),
                 )
                 .child(
                     icon_button(Lucide::ListFilter, tr("lookup.filter"), filters, || {
@@ -361,7 +445,13 @@ fn header() -> View {
                             Lucide::X,
                             tr("modals.close"),
                             || false,
-                            || edit(|s| s.directory = None),
+                            || {
+                                edit(|s| {
+                                    s.directory = None;
+                                    s.mode = dialog::Mode::Project;
+                                    s.scope = Scope::All;
+                                })
+                            },
                         )
                         .disabled(locked)
                         .test_id("search.clear_directory"),
@@ -596,12 +686,8 @@ fn results(s: &Search, rows: crate::controls::rows::Rows) -> View {
             .text_size(px(12.))
             .text_color(|| theme().muted_foreground),
     );
-    if s.hits.len() == s.options.limit {
-        list = list.child(
-            text(tr("lookup.limit"))
-                .text_size(px(11.))
-                .text_color(|| theme().muted_foreground),
-        );
+    if s.has_more {
+        list = list.child(secondary_button(tr("find_window.more"), dialog::more).disabled(busy));
     }
     let mut rank = 0;
     for (path, hits) in groups {
@@ -921,8 +1007,11 @@ mod tests {
         fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
             Ok(Vec::new())
         }
+        fn save_preferences(&self, _: &open_deveco_core::IdePreferences) -> CoreResult<()> {
+            Ok(())
+        }
         fn read_project_file(&self, _: &Path) -> CoreResult<String> {
-            Ok(String::new())
+            Ok("Text('Hello Harmony')".into())
         }
         fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
             Ok(())
@@ -1000,6 +1089,44 @@ mod tests {
                 replacements: 1,
                 changed_files: vec![self.matches[0].relative_path.clone()],
             })
+        }
+        fn search_workspace_buffers(
+            &self,
+            root: &Path,
+            opts: &WorkspaceSearchOptions,
+            buffers: &std::collections::BTreeMap<PathBuf, String>,
+        ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
+            let mut hits = self.search_workspace(root, opts)?;
+            for (path, content) in buffers {
+                let relative = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                hits.retain(|m| m.relative_path != relative);
+                for (line, text) in content.lines().enumerate() {
+                    if let Some(at) = text.find(&opts.query) {
+                        hits.push(WorkspaceSearchMatch {
+                            full_path: path.clone(),
+                            relative_path: relative.clone(),
+                            line: line as u32 + 1,
+                            column: text[..at].encode_utf16().count() as u32 + 1,
+                            preview: text.to_owned(),
+                        });
+                    }
+                }
+            }
+            Ok(hits)
+        }
+        fn search_workspace(
+            &self,
+            root: &Path,
+            opts: &WorkspaceSearchOptions,
+        ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
+            if let Some(scope) = &opts.scope {
+                assert_eq!(scope, &BTreeSet::from([PathBuf::from("entry")]));
+            }
+            self.search_workspace_text(root, &opts.query, opts.case_sensitive, opts.limit)
         }
         fn search_workspace_text(
             &self,
@@ -1200,6 +1327,93 @@ mod tests {
             ["*.{ets,ts}", "*.js", "foo/[a,b]"]
         );
     }
+    fn install_search_mock(mock: Arc<SearchMockProject>) {
+        set_app_services(AppServices {
+            ai: None,
+            tests: app_services().tests,
+            plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
+            plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),
+            syntax: Arc::new(open_deveco_core::NoSyntax),
+            lsp: mock.clone(),
+            project: mock.clone(),
+            sdk: mock.clone(),
+            build: mock.clone(),
+            device: mock.clone(),
+            dap: mock.clone(),
+            preview: mock.clone(),
+            profiler: mock.clone(),
+            terminal: mock.clone(),
+            log: mock,
+            cj: Arc::new(MockLang(LanguageId::Cangjie, "mock-cj")),
+            rs: Arc::new(MockLang(LanguageId::Rust, "mock-rs")),
+            cpp: Arc::new(MockLang(LanguageId::Cpp, "mock-cpp")),
+        });
+    }
+
+    #[component]
+    fn SearchWindowHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button("Find files", || {
+                crate::workspace::open_search(false, None)
+            }))
+            .child(window())
+            .child(scope_window())
+            .child(when(store::show_bottom_panel, pinned))
+    }
+
+    #[test]
+    fn live_find_opens_a_source_preview_and_keeps_distinct_tabs() -> Result<(), String> {
+        let _lock = SEARCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = RestoreServices(app_services());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        install_search_mock(Arc::new(SearchMockProject {
+            roots: Default::default(),
+            writes: Default::default(),
+            calls: calls.clone(),
+            matches: vec![WorkspaceSearchMatch {
+                relative_path: "entry/Index.ets".into(),
+                full_path: PathBuf::from("/tmp/Index.ets"),
+                line: 1,
+                column: 1,
+                preview: "Text('Hello Harmony')".into(),
+            }],
+        }));
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<SearchWindowHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = Size::new(px(1160.), px(840.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("Find files")?;
+        app.press("Find files")?;
+        app.wait_for("id:search.query")?;
+        app.type_text("id:search.query", "Hello")?;
+        app.wait_for("id:find.match.0")?;
+        app.wait_for("id:search.preview")?;
+        app.press("id:search.pin")?;
+        app.wait_for("id:find.tab.0")?;
+        app.wait_for("id:find.preview")?;
+        app.press("Find files")?;
+        app.wait_for("id:search.query")?;
+        app.clear("id:search.query")?;
+        app.type_text("id:search.query", "Harmony")?;
+        app.press("Open results in new tab")?;
+        app.wait_for("id:search.preview")?;
+        app.press("id:search.pin")?;
+        app.wait_for("id:find.tab.1")?;
+        app.press("id:find.tab.0")?;
+        app.press("id:find.rerun")?;
+        app.wait_for("id:find.preview")?;
+        app.press("id:find.close.1")?;
+        app.wait_for_gone("id:find.tab.1", std::time::Duration::from_secs(1))?;
+        app.wait_for("id:find.tab.0")?;
+        assert!(calls.lock().unwrap().iter().any(|v| v.0 == "Harmony"));
+        Ok(())
+    }
+
     #[component]
     fn SearchPanelHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
@@ -1240,27 +1454,7 @@ mod tests {
                 preview: "Text('Hello Harmony')".to_owned(),
             }],
         });
-        set_app_services(AppServices {
-            ai: None,
-            tests: app_services().tests,
-            plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
-            plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),
-            syntax: Arc::new(open_deveco_core::NoSyntax),
-            lsp: mock.clone(),
-            project: mock.clone(),
-            sdk: mock.clone(),
-            build: mock.clone(),
-            device: mock.clone(),
-            dap: mock.clone(),
-            preview: mock.clone(),
-            profiler: mock.clone(),
-            terminal: mock.clone(),
-            log: mock,
-            cj: Arc::new(MockLang(LanguageId::Cangjie, "mock-cj")),
-            rs: Arc::new(MockLang(LanguageId::Rust, "mock-rs")),
-            cpp: Arc::new(MockLang(LanguageId::Cpp, "mock-cpp")),
-        });
-
+        install_search_mock(mock);
         let mut app = Headless::start(EngineConfig {
             viewport: Size::new(Points(400.0), Points(520.0)),
             ..EngineConfig::new(Root::of::<SearchPanelHarness>())
@@ -1283,7 +1477,10 @@ mod tests {
         app.wait_for("Text('Hello Harmony')")?;
         {
             let recorded = calls.lock().unwrap();
-            assert_eq!(recorded.as_slice(), &[("Harmony".to_owned(), true, 200)]);
+            assert_eq!(
+                recorded.as_slice(),
+                &[("Harmony".to_owned(), true, PAGE + 1)]
+            );
         }
 
         let path = "entry/src/main/ets/pages/Index.ets";
@@ -1333,12 +1530,16 @@ mod tests {
         app.wait_for("未找到匹配结果。")?;
         {
             let recorded = roots.lock().unwrap();
-            assert_eq!(recorded.last(), Some(&recorded[0].join("entry")));
+            assert_eq!(recorded.last(), recorded.first());
         }
         app.press("id:search.clear_directory")?;
         app.wait_for_gone("id:search.directory", std::time::Duration::from_secs(1))?;
         app.press("搜索")?;
         app.wait_for("未找到匹配结果。")?;
+        app.clear("harmony")?;
+        app.type_text("在工作区中搜索文本...", "abc")?;
+        app.press("搜索")?;
+        app.wait_for("entry/src/main/ets/pages/Index.ets:1:1")?;
         let recorded = roots.lock().unwrap();
         assert_eq!(recorded.last(), recorded.first());
         Ok(())

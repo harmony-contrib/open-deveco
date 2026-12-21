@@ -1,6 +1,13 @@
 use super::WorkspaceSearchMatch;
 use std::path::PathBuf;
 
+/// Entries are always relative to the project, never absolute host paths.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct SearchScope {
+    pub name: String,
+    pub paths: std::collections::BTreeSet<PathBuf>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceSearchOptions {
     pub query: String,
@@ -10,6 +17,10 @@ pub struct WorkspaceSearchOptions {
     pub include_globs: Vec<String>,
     pub exclude_globs: Vec<String>,
     pub respect_gitignore: bool,
+    /// Optional project-relative files or directory prefixes. Some(empty) matches nothing.
+    pub scope: Option<std::collections::BTreeSet<PathBuf>>,
+    /// Restrict directory scopes to immediate children.
+    pub direct_children: bool,
     /// Maximum search rows. A replace-all preview always counts every occurrence.
     pub limit: usize,
 }
@@ -23,7 +34,9 @@ impl Default for WorkspaceSearchOptions {
             include_globs: vec![],
             exclude_globs: vec![],
             respect_gitignore: true,
-            limit: 200,
+            scope: None,
+            direct_children: false,
+            limit: 1001,
         }
     }
 }
@@ -62,10 +75,19 @@ pub struct ResourceEdit {
     pub qualifier: String,
     pub kind: String,
     pub name: String,
-    /// None means insert only. Updates compare the original scalar value.
+    /// None means insert only. Updates compare the original displayed value.
     pub expected: Option<String>,
     pub value: String,
 }
+
+impl ResourceEdit {
+    /// Supported element arrays. Structured values use JSON text in the editor.
+    pub const KINDS: [&'static str; 10] = [
+        "string", "color", "float", "boolean", "integer", "intarray", "strarray", "plural",
+        "pattern", "symbol",
+    ];
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ResourceCatalog {
     pub directories: Vec<PathBuf>,

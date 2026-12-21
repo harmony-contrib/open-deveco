@@ -135,6 +135,11 @@ pub(super) fn create_resource_file(root: &Path, path: &Path, content: &str) -> C
         target.strip_prefix(base).is_ok_and(|relative| {
             relative.components().count() == 3
                 && relative
+                    .iter()
+                    .next()
+                    .and_then(|q| q.to_str())
+                    .is_some_and(scanner::resource_edit::valid_qualifier)
+                && relative
                     .parent()
                     .and_then(Path::file_name)
                     .is_some_and(|dir| dir == "element" || dir == "profile")

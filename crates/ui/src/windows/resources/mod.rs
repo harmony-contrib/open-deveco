@@ -3,26 +3,29 @@
 
 mod icon;
 mod matrix;
+pub(crate) use matrix::tabs as string_tabs;
 
 pub(crate) use icon::open as open_layered_icon;
 pub(crate) use icon::window as layered_icon_window;
 pub(crate) use matrix::open as open_table;
+pub(crate) use matrix::strings::notice as string_notice;
 pub(crate) use matrix::window as table_window;
 
 use nsh_core::desktop::WindowKind;
 use nsh_core::prelude::*;
 
 use super::{tool_window, window_title_bar};
-use crate::i18n::tr_string;
 use crate::icons::Lucide;
 
 pub(crate) fn is_open() -> bool {
-    icon::is_open() || matrix::is_open()
+    icon::is_open() || matrix::is_open() || string_tabs::dialog()
 }
 
 /// Drop the previous project's drafts before binding a new root in this window.
 /// Each tool advances its generation to retire callbacks already in flight.
 pub(crate) fn reset_workspace() {
+    string_tabs::reset();
+    matrix::strings::clear_hidden();
     matrix::reset_workspace();
     icon::reset_workspace();
 }
@@ -36,7 +39,7 @@ pub(crate) fn check_window_isolation(visit: &mut impl FnMut(&mut dyn FnMut(u64))
 
 pub(crate) fn shell(
     id: &'static str,
-    title: &'static str,
+    title: impl Fn() -> String + Copy + 'static,
     icon: Lucide,
     size: (f32, f32),
     open: impl IntoReactive<bool>,
@@ -47,7 +50,7 @@ pub(crate) fn shell(
         id,
         WindowKind::Normal,
         size,
-        tr_string(title),
+        title,
         open,
         on_open_change,
         move || {
@@ -58,7 +61,11 @@ pub(crate) fn shell(
                 .min_w(px(0.0))
                 .min_h(px(0.0))
                 .flex_col()
-                .child(window_title_bar(icon, crate::i18n::tr(title), None))
+                .child(window_title_bar(
+                    icon,
+                    move || SharedString::from(title()),
+                    None,
+                ))
                 .child(content())
         },
     )

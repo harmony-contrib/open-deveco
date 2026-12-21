@@ -96,6 +96,7 @@ fn panel(tool: Tool) -> AnyElement {
             B::Operation => crate::panels::cloud::analyzer().into_element(),
             B::Requestor => crate::panels::cloud::requestor().into_element(),
             B::Debug => debug_panel().into_element(),
+            B::Find => crate::panels::search::pinned().into_element(),
             B::Todo => crate::panels::todo::todo_panel().into_element(),
             B::Tests => crate::panels::testing::panel().into_element(),
             B::Terminal => terminal_panel().into_element(),

@@ -38,9 +38,7 @@ pub(crate) fn open_search(replace: bool, directory: Option<std::path::PathBuf>) 
     // Switching the active tool unmounts the originating project tree row.
     // Commit its scope while the project context is still live.
     crate::panels::search::open(replace, directory);
-    if !LeftToolTab::Search.visible() {
-        store::select_left_stripe_tab(LeftToolTab::Search);
-    }
+    crate::panels::search::show_window();
 }
 
 /// 构建 DevEco Studio 工作区布局。
@@ -2343,7 +2341,10 @@ mod tests {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(LanguageOption::ZhCn);
         crate::store::seed_sample_workspace_tree();
-        workspace_shell()
+        view()
+            .size_full()
+            .child(workspace_shell())
+            .child(crate::panels::search::window())
     }
 
     #[test]

@@ -373,6 +373,7 @@ pub(super) fn select(index: usize, record: bool) {
         return;
     }
     crate::plugins::vcs::diff_tabs::source(super::split_focused());
+    crate::windows::resources::string_tabs::source(super::split_focused());
     if let Some(path) = state().with_untracked(|s| {
         let file = &s.files.get(index)?.full_path;
         file.extension()?
@@ -724,6 +725,7 @@ impl ClosePlan {
         }
         if self.mode == Closing::All {
             crate::plugins::vcs::diff_tabs::close_group(self.split);
+            crate::windows::resources::string_tabs::close_clean(self.split);
         }
         state().update(|s| {
             if !save {
@@ -819,7 +821,9 @@ pub(super) fn discard_preview(index: usize) {
 }
 
 pub fn close_active_tab() {
-    if crate::plugins::vcs::diff_tabs::close_active(super::split_focused()) {
+    if crate::plugins::vcs::diff_tabs::close_active(super::split_focused())
+        || crate::windows::resources::string_tabs::close_active(super::split_focused())
+    {
         return;
     }
     if let Some(idx) = active_file_index() {
@@ -1218,10 +1222,59 @@ pub fn open_in_terminal(index: usize) {
     }
 }
 
-pub fn open_local_history_stub(index: usize, action: &'static str) {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HistoryTarget {
+    pub root: PathBuf,
+    pub path: String,
+    pub directory: bool,
+    pub put_label: bool,
+}
+
+// Tree IDs and non-primary tabs can carry numeric prefixes or absolute
+// names. Persist only the path relative to the owning physical workspace.
+fn history_owner(s: &IdeState, path: &Path) -> Option<(PathBuf, String)> {
+    let owner = s
+        .folders
+        .iter()
+        .chain(std::iter::once(&s.project.root))
+        .filter(|root| path.starts_with(root))
+        .max_by_key(|root| root.components().count())?;
+    let relative = open_deveco_core::path::to_posix_rel_path(owner, path)?;
+    Some((owner.clone(), relative))
+}
+
+pub(crate) fn open_history_path(path: &Path, directory: bool, put_label: bool) {
     state().update(|s| {
-        s.local_history_modal = Some((index, action.to_owned()));
+        let Some((root, path)) = history_owner(s, path) else {
+            s.status_message = StatusText::Custom(nsh_core::t!("failures.workspace_root").into());
+            return;
+        };
+        s.local_history_modal = Some(HistoryTarget {
+            root,
+            path,
+            directory,
+            put_label,
+        });
     });
+}
+
+pub(crate) fn open_selected_history(put_label: bool) {
+    if let Some(node) = super::tree_ops::selected_node(&visible_tree_nodes())
+        && !super::tree_view::external(&node.id)
+        && let Some(path) = super::tree_view::path(&node.id)
+    {
+        open_history_path(&path, node.is_dir, put_label);
+    } else if let Some(path) = active_file_index().and_then(tab_file_path) {
+        open_history_path(&path, false, put_label);
+    } else {
+        open_history_path(&current_project_root(), true, put_label);
+    }
+}
+
+pub fn open_local_history_stub(index: usize, action: &'static str) {
+    if let Some(path) = tab_file_path(index) {
+        open_history_path(&path, false, action == "put_label");
+    }
 }
 
 pub fn begin_rename_tab(index: usize) {
@@ -1492,6 +1545,10 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
             return;
         }
         let changed = s.files[idx].dirty;
+        let tracked = s
+            .files
+            .get(idx)
+            .and_then(|file| history_owner(s, &file.full_path));
         let (full_path, rel_path, snapshot, write_res) = {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
@@ -1505,9 +1562,15 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
                 return;
             };
             let snapshot = requested.unwrap_or_else(|| content.clone());
-            let res = services
-                .project
-                .write_project_file(&file.full_path, snapshot.as_str());
+            let res = if let Some((owner, path)) = tracked {
+                services
+                    .project
+                    .write_history_document(&owner, Path::new(&path), snapshot.as_str())
+            } else {
+                services
+                    .project
+                    .write_project_file(&file.full_path, snapshot.as_str())
+            };
             if res.is_ok() && *content == snapshot {
                 file.dirty = false;
             }
@@ -1525,12 +1588,6 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
                 if changed {
                     super::build::saved(s, &full_path)
                 }
-                let _ = services.project.save_local_history(
-                    &s.project.root,
-                    rel_path.as_str(),
-                    snapshot.as_str(),
-                    None,
-                );
                 if !s.preview_watched {
                     s.preview_revision = s.preview_revision.wrapping_add(1);
                 }
@@ -1698,94 +1755,67 @@ pub(crate) fn active_file_snapshot() -> Option<(PathBuf, SharedString)> {
     })
 }
 
-pub fn file_info_at(idx: usize) -> Option<(PathBuf, String, LanguageId, String)> {
-    let services = app_services();
-    let existing = state().with(|s| {
-        let f = s.files.get(idx)?;
-        if open_deveco_core::MediaKind::from_path(&f.full_path).is_some() {
-            return None;
-        }
-        Some((
-            f.full_path.clone(),
-            f.path.to_string(),
-            f.language,
-            f.content.clone(),
-        ))
-    })?;
-    let content = match existing.3 {
-        Some(c) => c.to_string(),
-        None => services
-            .project
-            .read_project_file(&existing.0)
-            .unwrap_or_default(),
-    };
-    Some((existing.0, existing.1, existing.2, content))
+pub(crate) fn history_buffer(path: &Path) -> Option<String> {
+    state().with_untracked(|s| {
+        s.files
+            .iter()
+            .find(|f| f.full_path == path && f.dirty)
+            .and_then(|file| file.content.as_ref().map(ToString::to_string))
+    })
 }
 
-pub fn apply_restored_file_content(
-    idx: usize,
-    new_content: String,
-    status_msg: String,
+pub(crate) fn check_history_targets(
+    paths: &std::collections::HashSet<PathBuf>,
+    replace_file: bool,
 ) -> Result<(), String> {
-    let services = app_services();
-    let (root, file) = state().with_untracked(|s| {
-        let file = s
-            .files
-            .get(idx)
-            .ok_or_else(|| nsh_core::t!("failures.file_info"))?;
-        if super::tree_view::readonly(s, &file.full_path)
-            || open_deveco_core::MediaKind::from_path(&file.full_path).is_some()
-        {
-            return Err(nsh_core::t!("modals.history_not_editable"));
+    state().with_untracked(|s| {
+        let blocked = || nsh_core::t!("modals.history_not_editable");
+        if paths.iter().any(|path| super::tree_view::readonly(s, path)) {
+            return Err(blocked());
         }
-        Ok((s.project.root.clone(), file.clone()))
-    })?;
-    if file.dirty {
-        let current = file
-            .content
-            .as_deref()
-            .ok_or_else(|| nsh_core::t!("failures.file_info"))?;
-        services
-            .project
-            .save_local_history(
-                &root,
-                &file.path,
-                current,
-                Some(&nsh_core::t!("modals.history_before_restore")),
-            )
-            .map_err(|err| err.to_string())?;
+        for file in &s.files {
+            if paths.contains(&file.full_path)
+                && (super::format::read_only(s, file)
+                    || open_deveco_core::MediaKind::from_path(&file.full_path).is_some())
+            {
+                return Err(blocked());
+            }
+            if file.dirty
+                && file.full_path.ancestors().any(|path| paths.contains(path))
+                && (!replace_file
+                    || paths.len() != 1
+                    || !paths.contains(&file.full_path)
+                    || file.content.is_none())
+            {
+                return Err(nsh_core::t!("history_tools.unsaved"));
+            }
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn history_restored(paths: &[PathBuf], backed_up: Option<&str>) {
+    if let ([path], Some(before)) = (paths, backed_up) {
+        // Never clear edits made after the confirmation.
+        state().update(|s| {
+            if let Some(file) = s
+                .files
+                .iter_mut()
+                .find(|f| f.full_path == *path && f.dirty && f.content.as_deref() == Some(before))
+            {
+                file.dirty = false;
+            }
+        });
     }
-    services
-        .project
-        .write_project_file(&file.full_path, &new_content)
-        .map_err(|err| err.to_string())?;
-    state().update(|s| {
-        let Some(entry) = s.files.get_mut(idx) else {
-            return;
-        };
-        if s.plugin_undo
-            .as_ref()
-            .is_some_and(|history| history.contains(&entry.full_path))
-        {
-            s.plugin_undo = None;
-        }
-        crate::plugins::saved(&entry.full_path);
-        entry.content = Some(new_content.clone().into());
-        entry.dirty = false;
-        let full_path = entry.full_path.clone();
-        let language = entry.language;
-        let _ = services
-            .lsp
-            .change_document(&full_path, language, &new_content);
-        refresh_active_lsp_analysis(&services, s);
-        if !s.preview_watched {
-            s.preview_revision = s.preview_revision.wrapping_add(1);
-        }
-        s.status_message = StatusText::Custom(status_msg.clone().into());
-        push_log(s, status_msg);
-    });
-    super::todo::refresh_file(&file.full_path);
-    Ok(())
+    if let [path] = paths {
+        crate::plugins::saved(path);
+    }
+    files_written(paths);
+    set_status_custom(format!(
+        "{} ({})",
+        nsh_core::t!("history_tools.restored"),
+        paths.len()
+    ));
 }
 
 pub fn editor_cursor_pos() -> (u32, u32) {
@@ -1800,7 +1830,7 @@ pub fn set_editor_cursor_pos(line1: u32, col1: u32) {
     });
 }
 
-pub fn local_history_modal() -> Option<(usize, String)> {
+pub(crate) fn local_history_modal() -> Option<HistoryTarget> {
     state().with(|s| s.local_history_modal.clone())
 }
 
