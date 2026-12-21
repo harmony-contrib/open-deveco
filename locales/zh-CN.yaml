@@ -1539,6 +1539,7 @@ kit:
   insert: "插入"
   review: "请核对所有更改。插入后可整组撤销。"
   unavailable: "无法在当前位置插入此模板"
+  readonly: "文件已锁定为只读"
   back: "返回"
   changed: "文件或工程已改变，请重新预览。"
   applied: "已插入片段，请核对并保存更改。"

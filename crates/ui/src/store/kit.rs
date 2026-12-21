@@ -306,6 +306,36 @@ fn prepare_preview(snippet: KitSnippet, reason: String) {
     );
 }
 
+fn locked_targets(s: &IdeState, p: &Preview) -> Vec<String> {
+    p.plan
+        .edit
+        .file_edits
+        .iter()
+        .filter_map(|item| {
+            let is_locked = s
+                .files
+                .iter()
+                .find(|f| f.full_path == item.file)
+                .map_or_else(
+                    || super::tree_view::readonly(s, &item.file),
+                    |f| super::format::read_only(s, f),
+                );
+            if !is_locked {
+                return None;
+            }
+            let rel = item
+                .file
+                .strip_prefix(&p.target.project.root)
+                .unwrap_or(&item.file);
+            Some(rel.to_string_lossy().into_owned())
+        })
+        .collect()
+}
+
+pub(crate) fn locked_files(p: &Preview) -> Vec<String> {
+    state().with(|s| locked_targets(s, p))
+}
+
 fn buffers(s: &IdeState, p: &Preview) -> Option<Vec<super::lsp::PluginBuffer>> {
     if p.plan.edit.is_empty()
         || !p.plan.issues.is_empty()
@@ -325,6 +355,9 @@ fn buffers(s: &IdeState, p: &Preview) -> Option<Vec<super::lsp::PluginBuffer>> {
             .iter()
             .enumerate()
             .find(|(_, f)| f.full_path == *path)?;
+        if super::format::read_only(s, file) {
+            return None;
+        }
         let was_open = s.open_tabs.contains(&index);
         let before = if was_open {
             file.content.as_ref()?.clone()
@@ -369,6 +402,17 @@ fn apply_preview() {
     let Some(p) = preview() else {
         return;
     };
+    let locked = state().with_untracked(|s| locked_targets(s, &p));
+    if !locked.is_empty() {
+        state().update(|s| {
+            s.kit.notice = Some(format!(
+                "{}: {}",
+                nsh_core::t!("kit.readonly"),
+                locked.join(", ")
+            ));
+        });
+        return;
+    }
     let ok = active_product() == p.target.product
         && state()
             .with_untracked(|s| buffers(s, &p))

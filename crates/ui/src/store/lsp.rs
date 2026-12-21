@@ -1954,16 +1954,16 @@ fn apply_buffers(changes: Vec<PluginBuffer>, origin: EditOrigin) -> bool {
     state().update(|s| {
         if s.screen != AppScreen::Workspace
             || changes.iter().any(|c| {
-                tree_view::readonly(s, &c.path)
-                    || !s.files.get(c.index).is_some_and(|f| {
-                        f.full_path == c.path
-                            && f.dirty == c.was_dirty
-                            && s.open_tabs.contains(&c.index) == c.was_open
-                            && match &f.content {
-                                Some(text) => std::ptr::eq(c.before.as_str(), text.as_str()),
-                                None => !c.was_open && !f.dirty,
-                            }
-                    })
+                !s.files.get(c.index).is_some_and(|f| {
+                    !super::format::read_only(s, f)
+                        && f.full_path == c.path
+                        && f.dirty == c.was_dirty
+                        && s.open_tabs.contains(&c.index) == c.was_open
+                        && match &f.content {
+                            Some(text) => std::ptr::eq(c.before.as_str(), text.as_str()),
+                            None => !c.was_open && !f.dirty,
+                        }
+                })
             })
         {
             return;

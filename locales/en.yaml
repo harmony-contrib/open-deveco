@@ -1539,6 +1539,7 @@ kit:
   insert: "Insert"
   review: "Review all edits before inserting. Undo reverts the whole group."
   unavailable: "This template cannot be inserted here"
+  readonly: "File is read-only (locked)"
   back: "Back"
   changed: "Files or project changed. Preview again."
   applied: "Snippet inserted. Review and save the changed files."
