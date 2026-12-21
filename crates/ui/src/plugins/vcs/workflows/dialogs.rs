@@ -138,7 +138,9 @@ fn operations() -> View {
     // repository owns the editor. Every entry dispatches the real action.
     type Command = (&'static str, Option<&'static str>, Box<dyn Fn()>);
     let mut actions = Vec::<Command>::new();
-    let file = menus::active_file_available();
+    // Capture the command set at opening. Background status and editor
+    // notifications share the IDE signal, but must not rebuild this menu.
+    let file = untracked(menus::active_file_available);
     let mut add = |key: &'static str, keys: Option<&'static str>, action: fn()| {
         actions.push((
             key,
@@ -175,7 +177,7 @@ fn operations() -> View {
             menus::active_operation("vcs.stage")
         });
     }
-    if store::git_branch().is_some_and(|name| !name.is_empty()) {
+    if untracked(store::git_branch).is_some_and(|name| !name.is_empty()) {
         add("vcs.copy_branch", None, || {
             if let Some(name) = store::git_branch() {
                 store::copy_text_to_clipboard(&nsh_core::t!("vcs.copy_branch"), name);
@@ -210,28 +212,30 @@ fn operations() -> View {
     }
     let count = actions.len();
     let active = signal(0usize);
-    let host = element_ref();
     let actions = stored(actions);
     let execute = move |i: usize| {
         if !writing() {
             actions.with(|items| (items[i].2)());
         }
     };
-    panel::list_keys(host, move |key| {
-        let current = active.get_untracked();
-        if key == "enter" {
-            execute(current);
-        } else if let Some(next) = panel::destination(key, current, count) {
-            active.set(next);
-        }
-    });
-    crate::projects::after_render(move || host.focus());
-    let mut list = view()
-        .flex_col()
-        .w_full()
-        .element_ref(&host)
-        .focusable(true)
-        .role(AccessibilityRole::Menu);
+    // Focus and reveal only a single row. Revealing a menu taller than its
+    // scroll viewport scrolls the first item out of reach on desktop.
+    let rows = stored((0..count).map(|_| element_ref()).collect::<Vec<_>>());
+    let focus = move |index: usize| {
+        let row = rows.with(|rows| rows[index]);
+        active.set(index);
+        row.focus();
+        row.reveal(Default::default());
+    };
+    crate::projects::after_render(move || focus(0));
+    for key in ["up", "down", "home", "end"] {
+        crate::controls::popup_key(key, move || {
+            if let Some(index) = panel::destination(key, active.get_untracked(), count) {
+                focus(index);
+            }
+        });
+    }
+    let mut list = view().flex_col().w_full().role(AccessibilityRole::Menu);
     for i in 0..count {
         let (key, keys) = actions.with(|items| (items[i].0, items[i].1));
         let hint: SharedString = if let Some(keys) = keys {
@@ -245,14 +249,10 @@ fn operations() -> View {
             );
             key_label(keys).into()
         } else {
-            crate::controls::command_shortcut_label(key)
+            untracked(|| crate::controls::command_shortcut_label(key))
         };
-        let row = element_ref();
-        effect(move || {
-            if active.get() == i {
-                row.reveal(Default::default());
-            }
-        });
+        let row = rows.with(|rows| rows[i]);
+        row.on_focus_in(move || active.set(i));
         let selected = move || active.get() == i;
         list = list.child(
             crate::controls::button()
@@ -263,7 +263,7 @@ fn operations() -> View {
                 .flex_shrink_0()
                 .role(Some(AccessibilityRole::Menuitem))
                 .selected(selected)
-                .focusable(false)
+                .focusable(true)
                 .disabled(writing)
                 .px_2()
                 .rounded(px(4.))

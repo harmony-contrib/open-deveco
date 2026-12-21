@@ -442,6 +442,9 @@ mod tests {
         init_i18n(LanguageOption::En);
         crate::theme::apply_ide_theme();
         crate::plugins::initialize();
+        nsh_core::element::on_key_with("f5", Default::default(), |_| {
+            store::set_status_custom("Workspace updated");
+        });
         let root = PathBuf::from("/work/test");
         crate::projects::local::<store::git::Roots>().set(store::git::Roots {
             selected: root.clone(),
@@ -535,10 +538,16 @@ mod tests {
         app.press("Actions")?;
         let first = "id:git.operation.vcs.commit_tab";
         app.wait_for(first)?;
+        let mounted = app.screen().id(first)?;
         assert!(app.screen().selected(first)?);
         app.press_key("down")?;
         assert!(app.screen().selected("id:git.operation.vcs.branches")?);
-        app.press_key("up")?;
+        app.press_key("f5")?;
+        assert_eq!(app.screen().id(first)?, mounted);
+        app.press_key("down")?;
+        assert!(app.screen().selected("id:git.operation.vcs.push")?);
+        assert!(!app.screen().selected(first)?);
+        app.press_key("home")?;
         assert!(app.screen().selected(first)?);
         app.press_key("end")?;
         app.press_key("up")?;
