@@ -1,5 +1,6 @@
 //! One selection region per console. Data and per-line actions belong to the
 //! owning tool. The list mounts only its viewport and a scrolling margin.
+mod search;
 pub(super) mod selection;
 use crate::{
     controls::{FloatingMenuItem, icon_button, show_floating_context_menu, text_field},
@@ -22,6 +23,7 @@ pub(crate) struct Controls {
     pub(super) wrap: Signal<bool>,
     follow: Signal<bool>,
     find: Signal<bool>,
+    options: search::Options,
     query: Signal<String>,
     selection: Signal<String>,
 }
@@ -36,6 +38,7 @@ impl Controls {
             wrap: signal(false),
             follow: signal(true),
             find: signal(false),
+            options: search::Options::new(),
             query: signal(String::new()),
             selection: signal(String::new()),
         }
@@ -64,8 +67,8 @@ impl Controls {
     }
     pub(super) fn toggle_find(self) {
         if self.find.get_untracked() {
+            after_render(move || self.log.focus());
             self.find.set(false);
-            self.log.focus();
         } else {
             self.open();
         }
@@ -76,35 +79,25 @@ impl Controls {
     pub(super) fn following(self) -> bool {
         self.follow.get()
     }
-    fn filter(self, lines: Memo<Vec<SharedString>>) -> Memo<Option<Vec<usize>>> {
-        computed(move || {
-            if !self.find.get() {
-                return None;
-            }
-            let query = self.query.get().to_lowercase();
-            if query.is_empty() {
-                return None;
-            }
-            Some(lines.with(|rows| {
-                rows.iter()
-                    .enumerate()
-                    .filter_map(|(i, line)| line.to_lowercase().contains(&query).then_some(i))
-                    .collect()
-            }))
-        })
-    }
     pub(super) fn copy_visible(self, lines: Memo<Vec<SharedString>>) {
-        let query = if self.find.get_untracked() {
-            self.query.get_untracked().to_lowercase()
-        } else {
-            String::new()
-        };
-        let value = lines.with_untracked(|rows| {
-            rows.iter()
-                .filter(|s| query.is_empty() || s.to_lowercase().contains(&query))
-                .map(SharedString::as_str)
-                .collect::<Vec<_>>()
-                .join("\n")
+        let value = untracked(|| {
+            lines.with(|rows| {
+                let query = self.query.get_untracked();
+                if self.find.get() && self.options.filter.get() && !query.is_empty() {
+                    self.options
+                        .matches(&query, rows)
+                        .rows
+                        .iter()
+                        .map(|&i| rows[i].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    rows.iter()
+                        .map(SharedString::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+            })
         });
         copy(value);
     }
@@ -144,33 +137,73 @@ pub(crate) fn output(lines: Memo<Vec<SharedString>>, c: Controls) -> View {
     output_with(lines, c, |_| theme().foreground, |_| Vec::new())
 }
 
-fn row(value: SharedString, wrap: bool, tint: impl Fn() -> AdaptiveColor + 'static) -> AnyElement {
+fn row(
+    value: SharedString,
+    wrap: bool,
+    width: Signal<f32>,
+    highlight: Option<std::ops::Range<usize>>,
+    tint: impl Fn() -> AdaptiveColor + 'static,
+) -> AnyElement {
     let mut label = text("")
         .font_family("monospace")
         .text_size(px(12.5))
         .text_color(tint);
-    if let Some((span, link)) = hilog::location_range(&value) {
-        label = label
-            .child(text(value[..span.start].to_owned()))
-            .child(
-                text(value[span.clone()].to_owned())
+    let location = hilog::location_range(&value);
+    let highlight = highlight.filter(|r| value.get(r.clone()).is_some());
+    if location.is_none() && highlight.is_none() {
+        label = label.child(text(value));
+    } else {
+        // A search match can cross a source link. Split at both sets of
+        // boundaries to keep the entire location clickable.
+        let mut start = 0;
+        let mut ends = [value.len(); 5];
+        if let Some((span, _)) = &location {
+            ends[0] = span.start;
+            ends[1] = span.end;
+        }
+        if let Some(hit) = &highlight {
+            ends[2] = hit.start;
+            ends[3] = hit.end;
+        }
+        ends.sort_unstable();
+        for end in ends {
+            if end == start {
+                continue;
+            }
+            let mut part = text(value[start..end].to_owned());
+            if let Some((span, link)) = &location
+                && span.contains(&start)
+            {
+                let link = link.clone();
+                part = part
                     .text_color(crate::theme::link)
                     .underline()
                     .cursor_pointer()
-                    .on_press(move |_: &PressEvent| hilog::jump(&link)),
-            )
-            .child(text(value[span.end..].to_owned()));
-    } else {
-        label = label.child(text(value));
+                    .on_press(move |_: &PressEvent| hilog::jump(&link));
+            }
+            if highlight.as_ref().is_some_and(|hit| hit.contains(&start)) {
+                part = part.bg(|| theme().ring.opacity(0.3)).underline();
+            }
+            label = label.child(part);
+            start = end;
+        }
     }
     if wrap {
         label.w_full().into_element()
     } else {
-        scroll()
-            .horizontal()
+        // Realized rows contribute their measured width to one horizontal
+        // viewport. Keep the extent when the widest row scrolls out of view.
+        view()
+            .flex_row()
             .w_full()
-            .min_w(px(0.))
-            .child(label.flex_shrink_0().whitespace_nowrap())
+            .child(label.flex_shrink_0().whitespace_nowrap().on_layout(
+                move |b: &Bounds<Points>| {
+                    let needed = b.size.width.0.ceil() + 16.;
+                    if needed > width.get_untracked() {
+                        width.set(needed);
+                    }
+                },
+            ))
             .into_element()
     }
 }
@@ -203,9 +236,18 @@ pub(crate) fn output_with(
     lines: Memo<Vec<SharedString>>,
     c: Controls,
     tint: impl Fn(usize) -> AdaptiveColor + Copy + 'static,
-    extras: impl Fn(usize) -> Vec<FloatingMenuItem> + Copy + 'static,
+    extras: impl Fn(Option<usize>) -> Vec<FloatingMenuItem> + Copy + 'static,
 ) -> View {
-    let filtered = c.filter(lines);
+    let width = signal(0f32);
+    let viewport = signal(0f32);
+    let empty = computed(move || lines.with(Vec::is_empty));
+    effect(move || {
+        if empty.get() {
+            width.set(0.);
+        }
+    });
+    let search = search::Search::new(c, lines);
+    let filtered = search.filtered();
     let locate = move |index: usize| {
         filtered.with(|selection| {
             selection
@@ -272,9 +314,7 @@ pub(crate) fn output_with(
             false,
             move || c.end(),
         ));
-        if let Some(i) = index {
-            items.extend(extras(i));
-        }
+        items.extend(extras(index));
         show_floating_context_menu(event.page_position, items);
     };
     track_keys(c, c.log);
@@ -288,8 +328,15 @@ pub(crate) fn output_with(
             .px_2()
             .on_context_menu(move |event: &ContextMenuEvent| menu(locate(at.index()), event))
             .child(dynamic(move || {
-                item.get()
-                    .map(|(i, value)| row(value, c.wrap.get(), move || tint(i)))
+                item.get().map(|(i, value)| {
+                    row(
+                        value,
+                        c.wrap.get(),
+                        width,
+                        search.highlight(at.index()),
+                        move || tint(i),
+                    )
+                })
             }))
     })
     .test_id(&format!("{}-output-list", c.prefix))
@@ -301,9 +348,15 @@ pub(crate) fn output_with(
     .focusable(true)
     .on_press(move |_: &PressEvent| c.log.focus())
     .on_scroll(move |e: &ScrollEvent| c.follow.set(at_end(e)))
-    .flex_1()
-    .w_full()
-    .min_w(px(0.))
+    .h_full()
+    .w(move || {
+        px(if c.wrap.get() {
+            viewport.get()
+        } else {
+            viewport.get().max(width.get())
+        })
+    })
+    .flex_shrink_0()
     .min_h(px(0.));
     view()
         .flex_col()
@@ -311,34 +364,7 @@ pub(crate) fn output_with(
         .min_w(px(0.))
         .min_h(px(0.))
         .h_full()
-        .child(when(
-            move || c.find.get(),
-            move || {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .p_1()
-                    .w_full()
-                    .child(
-                        text_field()
-                            .test_id(&format!("{}-filter-field", c.prefix))
-                            .element_ref(&c.field)
-                            .auto_focus(true)
-                            .flex_1()
-                            .min_w(px(0.))
-                            .placeholder(crate::i18n::tr_string("console.find"))
-                            .value(move || c.query.get())
-                            .on_change(move |v: &str| c.query.set(v.to_owned())),
-                    )
-                    .child(icon_button(
-                        Lucide::X,
-                        tr("tab_menu.close"),
-                        || false,
-                        move || c.toggle_find(),
-                    ))
-            },
-        ))
+        .child(when(move || c.find.get(), move || search.bar()))
         .child(
             view()
                 .test_id(&format!("{}-log-text", c.prefix))
@@ -351,7 +377,17 @@ pub(crate) fn output_with(
                 .min_w(px(0.))
                 .min_h(px(0.))
                 .w_full()
-                .child(output),
+                .on_layout(move |b: &Bounds<Points>| viewport.set(b.size.width.0))
+                .child(
+                    scroll()
+                        .horizontal()
+                        .test_id(&format!("{}-hscroll", c.prefix))
+                        .w_full()
+                        .h_full()
+                        .min_w(px(0.))
+                        .min_h(px(0.))
+                        .child(output),
+                ),
         )
 }
 
@@ -417,6 +453,82 @@ mod tests {
         app.wait_for("appended")?;
         app.wait_for("Following")
     }
+    #[component]
+    fn WideLines() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let lines = computed(|| {
+            (0..100)
+                .map(|i| SharedString::from(format!("row-{i:03}-{}", "W".repeat(130))))
+                .collect::<Vec<_>>()
+        });
+        view()
+            .size_full()
+            .child(output(lines, Controls::new().prefix("wide")))
+    }
+    #[test]
+    fn a_single_horizontal_offset_survives_vertical_scrolling() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<WideLines>());
+        config.viewport = Size::new(px(430.), px(220.));
+        let mut app = Headless::start(config).unwrap();
+        let list = "id:wide-output-list";
+        app.wait_for(list)?;
+        let before = app.screen().layout(list)?.unwrap().bounds;
+        assert!(before.size.width > px(600.), "{before:?}");
+        app.wheel("id:wide-hscroll", point(px(100.), px(0.)))?;
+        let left = app.screen().layout(list)?.unwrap().bounds.origin.x;
+        assert!(left < before.origin.x);
+        app.scroll(list, px(-180.))?;
+        assert_eq!(app.screen().layout(list)?.unwrap().bounds.origin.x, left);
+        Ok(())
+    }
+
+    #[test]
+    fn escape_closes_a_filter_without_matches_and_returns_focus_to_the_output() -> Result<(), String>
+    {
+        let mut app = start();
+        app.wait_for("line-2999")?;
+        app.press("id:test-output-list")?;
+        app.press_key("mod+f")?;
+        app.type_text("id:test-filter-field", "absent-text")?;
+        app.wait_for("0 results")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:test-filter-field", Duration::from_secs(1))?;
+        app.wait_for("line-2999")?;
+        app.press_key("mod+f")?;
+        app.wait_for("id:test-filter-field")
+    }
+    #[test]
+    fn find_options_and_navigation_stay_with_the_current_console() -> Result<(), String> {
+        let mut app = start();
+        app.wait_for("line-2999")?;
+        app.press("id:test-output-list")?;
+        app.press_key("mod+f")?;
+        app.wait_for("id:test-filter-field")?;
+        app.type_text("id:test-filter-field", "LINE-299")?;
+        app.wait_for("1/10")?;
+        app.press_key("enter")?;
+        app.wait_for("2/10")?;
+        app.press_key("shift+enter")?;
+        app.wait_for("1/10")?;
+        app.press("Previous Match")?;
+        app.wait_for("10/10")?;
+        app.press("Next Match")?;
+        app.wait_for("1/10")?;
+        app.press("Match Case")?;
+        app.wait_for("0 results")?;
+        app.press("Match Case")?;
+        app.press("Match Whole Words")?;
+        app.wait_for("0 results")?;
+        app.press("Match Whole Words")?;
+        app.press("Use Regular Expression")?;
+        app.clear("id:test-filter-field")?;
+        app.type_text("id:test-filter-field", "[")?;
+        app.wait_for("Invalid regular expression")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:test-filter-field", Duration::from_secs(1))
+    }
+
     #[test]
     fn keyboard_filter_and_row_copy_refer_to_the_filtered_source() -> Result<(), String> {
         let mut app = start();

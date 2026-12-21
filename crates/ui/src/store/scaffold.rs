@@ -37,6 +37,20 @@ pub(crate) fn context(tree_dir: Option<&str>) -> Result<(ProjectInfo, PathBuf, S
     Ok((info, dir, selected))
 }
 
+/// Detection may add a fallback build product. A new module can only
+/// reference products actually declared in the profile it is going to edit.
+pub(crate) fn module_context(
+    tree_dir: Option<&str>,
+) -> Result<(ProjectInfo, PathBuf, String), String> {
+    let (mut info, dir, active) = context(tree_dir)?;
+    let structure = app_services()
+        .project
+        .project_structure(&info.root)
+        .map_err(|e| e.to_string())?;
+    info.products = structure.products;
+    Ok((info, dir, active))
+}
+
 pub(crate) enum Request {
     Module(NewModuleConfig),
     Page(NewPageConfig),

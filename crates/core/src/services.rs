@@ -812,6 +812,11 @@ pub trait ProjectService: Send + Sync {
         Err(crate::CoreError::NotImplemented("git init"))
     }
     fn take_workspace_changed(&self) -> bool;
+    /// Consume the same notifications as `take_workspace_changed`. None means
+    /// no event, and an empty batch means the affected files are unknown.
+    fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
+        self.take_workspace_changed().then(Vec::new)
+    }
     /// Consume coalesced source and resource writes, excluding build output.
     fn take_preview_changed(&self) -> bool {
         false
@@ -974,6 +979,14 @@ pub trait ProjectService: Send + Sync {
     /// Load declarative presets from a user-selected directory, file or HTTPS URL.
     fn project_templates(&self, _source: &str) -> CoreResult<Vec<crate::ProjectTemplateMeta>> {
         Err(crate::CoreError::NotImplemented("project_templates"))
+    }
+    fn project_templates_with_progress(
+        &self,
+        source: &str,
+        task: &crate::TaskContext,
+    ) -> CoreResult<Vec<crate::ProjectTemplateMeta>> {
+        task.check()?;
+        self.project_templates(source)
     }
     fn create_project(&self, _config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         Err(crate::CoreError::NotImplemented("create project template"))
@@ -1249,6 +1262,15 @@ pub trait ProjectService: Send + Sync {
     }
     fn git_clone(&self, _repo_url: &str, _target_dir: &Path) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("git clone"))
+    }
+    fn git_clone_with_progress(
+        &self,
+        repo_url: &str,
+        target_dir: &Path,
+        task: &crate::TaskContext,
+    ) -> CoreResult<()> {
+        task.check()?;
+        self.git_clone(repo_url, target_dir)
     }
     fn git_file_history(
         &self,
@@ -2075,6 +2097,7 @@ pub trait ProfilerService: Send + Sync {
         &self,
         _device: &str,
         _bundle: &str,
+        _cancel: &std::sync::atomic::AtomicBool,
     ) -> CoreResult<crate::GraphicsFrameCapture> {
         Err(crate::CoreError::NotImplemented("Graphics Profiler"))
     }

@@ -51,6 +51,27 @@ pub(super) fn stop() {
     });
 }
 
+// Keep dock geometry but retire data and pending lookups belonging to the
+// previous target. Continued frames from a live session retain zoom and pose.
+fn reset_target(s: &mut InspectorPanelState) {
+    reset_source(s);
+    s.snapshot = None;
+    s.screenshot_uri = None;
+    s.textures.clear();
+    s.nodes.clear();
+    s.filter.clear();
+    s.selected_idx = None;
+    s.hovered_idx = None;
+    s.collapsed.clear();
+    s.highlighted.clear();
+    s.rs = false;
+    s.tab = dock::Tab::Attributes;
+    s.three_d = false;
+    s.zoom = 0.;
+    s.fit = 0.;
+    depth::reset(s);
+}
+
 pub(super) fn start(live: bool) {
     stop();
     let id = device();
@@ -70,6 +91,7 @@ pub(super) fn start(live: bool) {
     inspector_state().update(|s| {
         if s.device.as_ref() != Some(&id) {
             s.process = None;
+            reset_target(s);
         }
         pid = s.process.as_ref().map(|p| p.pid);
         s.busy = true;
@@ -127,6 +149,7 @@ pub(super) fn poll() {
         inspector_state().update(|s| {
             s.process = None;
             s.device = None;
+            reset_target(s);
         });
         return;
     }
@@ -153,6 +176,9 @@ fn install(mut frame: Frame, offline: bool) {
         s.error = frame
             .warning
             .map(|reason| format!("{} · {reason}", nsh_core::t!("inspector.fallback")).into());
+        if offline {
+            reset_target(s);
+        }
         let (w, h) = snapshot_screen_size(&frame.snapshot);
         s.fit = compute_fit(s.viewport.0, s.viewport.1, w, h);
         if !offline
@@ -165,14 +191,6 @@ fn install(mut frame: Frame, offline: bool) {
             }
             events.drain(..events.len().saturating_sub(256));
             frame.snapshot.events = events;
-        }
-        if offline {
-            s.selected_idx = None;
-            s.rs = false;
-            s.filter.clear();
-            s.source_error = None;
-            s.highlighted.clear();
-            s.collapsed.clear();
         }
         s.snapshot = Some(Arc::new(frame.snapshot));
         s.screenshot_uri = frame.image;
@@ -200,6 +218,7 @@ pub(super) fn select_tree(s: &mut InspectorPanelState, render: bool) {
                 .position(|n| n.component_id.as_ref().unwrap_or(&n.id) == id)
         })
         .or_else(|| (!nodes.is_empty()).then_some(0));
+    let changed = render != s.rs || index != s.selected_idx;
     if render != s.rs {
         s.collapsed.clear();
         s.filter.clear();
@@ -207,18 +226,16 @@ pub(super) fn select_tree(s: &mut InspectorPanelState, render: bool) {
     s.rs = render;
     s.nodes.clone_from(nodes);
     s.selected_idx = index;
+    if changed {
+        reset_source(s);
+    }
 }
 
 pub(super) fn select_process(p: DeviceProcessInfo, id: String) {
     inspector_state().update(|s| {
+        reset_target(s);
         s.device = Some(id);
         s.process = Some(p);
-        s.snapshot = None;
-        s.nodes.clear();
-        s.selected_idx = None;
-        s.collapsed.clear();
-        s.highlighted.clear();
-        s.rs = false;
     });
     start(true);
 }

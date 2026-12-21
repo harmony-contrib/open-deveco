@@ -131,6 +131,8 @@ fn card(tile: Tile) -> impl IntoElement {
             })
         })
         .w(relative(0.196))
+        .min_w(px(146.))
+        .flex_shrink_0()
         .flex_col()
         .items_center()
         .gap_1p5()
@@ -154,6 +156,7 @@ fn card(tile: Tile) -> impl IntoElement {
         .child(
             text(tr(tile.title()))
                 .max_w(relative(1.))
+                .truncate()
                 .text_center()
                 .text_size(px(12.5))
                 .text_color(|| theme().foreground),

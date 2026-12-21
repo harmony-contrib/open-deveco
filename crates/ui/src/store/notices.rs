@@ -29,8 +29,17 @@ pub(crate) struct Notice {
     pub level: Level,
     pub message: SharedString,
     pub count: u32,
+    pub timestamp: chrono::DateTime<chrono::Local>,
     pub time: SharedString,
+    pub full_time: SharedString,
     pub action: Option<Action>,
+}
+
+fn format_times(recorded_at: chrono::DateTime<chrono::Local>) -> (SharedString, SharedString) {
+    (
+        recorded_at.format("%H:%M").to_string().into(),
+        recorded_at.format("%Y-%m-%d %H:%M:%S").to_string().into(),
+    )
 }
 
 #[derive(Clone)]
@@ -54,6 +63,17 @@ impl Default for Center {
 
 impl Center {
     fn add(&mut self, level: Level, message: SharedString, action: Option<Action>, at: Instant) {
+        self.add_at(level, message, action, at, chrono::Local::now());
+    }
+
+    fn add_at(
+        &mut self,
+        level: Level,
+        message: SharedString,
+        action: Option<Action>,
+        at: Instant,
+        recorded_at: chrono::DateTime<chrono::Local>,
+    ) {
         // Only a live duplicate coalesces. A retry after dismissal is a new event.
         let duplicate = self
             .manager
@@ -65,11 +85,13 @@ impl Center {
                     && n.action == action
             })
             .map(|(_, n, _)| n.clone());
-        let time = chrono::Local::now().format("%H:%M").to_string().into();
+        let (time, full_time) = format_times(recorded_at);
         let notice = if let Some(mut n) = duplicate {
             self.history.retain(|old| old.id != n.id);
             n.count += 1;
+            n.timestamp = recorded_at;
             n.time = time;
+            n.full_time = full_time;
             n
         } else {
             self.serial += 1;
@@ -78,7 +100,9 @@ impl Center {
                 level,
                 message,
                 count: 1,
+                timestamp: recorded_at,
                 time,
+                full_time,
                 action,
             }
         };
@@ -98,6 +122,20 @@ pub(crate) fn post(level: Level, message: impl Into<SharedString>, action: Optio
     let message = message.into();
     if !message.trim().is_empty() {
         crate::projects::local::<Center>().update(|c| c.add(level, message, action, now()));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn post_at(
+    level: Level,
+    message: impl Into<SharedString>,
+    action: Option<Action>,
+    recorded_at: chrono::DateTime<chrono::Local>,
+) {
+    let message = message.into();
+    if !message.trim().is_empty() {
+        crate::projects::local::<Center>()
+            .update(|c| c.add_at(level, message, action, now(), recorded_at));
     }
 }
 
@@ -198,5 +236,45 @@ mod tests {
         }
         assert_eq!(center.history.len(), 100);
         assert_eq!(center.history[0].message.as_str(), "101");
+    }
+
+    #[test]
+    fn cross_day_notices_keep_full_timestamp_and_duplicates_update_it() {
+        use chrono::TimeZone;
+
+        let day1 = chrono::Local
+            .with_ymd_and_hms(2026, 12, 20, 9, 15, 10)
+            .single()
+            .expect("valid local timestamp");
+        let day2 = chrono::Local
+            .with_ymd_and_hms(2026, 12, 21, 9, 15, 42)
+            .single()
+            .expect("valid local timestamp");
+        let updated = chrono::Local
+            .with_ymd_and_hms(2026, 12, 21, 9, 16, 5)
+            .single()
+            .expect("valid local timestamp");
+
+        let mut center = Center::default();
+        let start = now();
+        center.add_at(Level::Info, "sync alpha".into(), None, start, day1);
+        center.add_at(Level::Warning, "sync beta".into(), None, start, day2);
+
+        assert_eq!(center.history.len(), 2);
+        assert_eq!(center.history[0].time.as_str(), "09:15");
+        assert_eq!(center.history[1].time.as_str(), "09:15");
+        assert_eq!(center.history[0].full_time.as_str(), "2026-12-21 09:15:42");
+        assert_eq!(center.history[1].full_time.as_str(), "2026-12-20 09:15:10");
+        assert_eq!(center.history[0].timestamp, day2);
+        assert_eq!(center.history[1].timestamp, day1);
+        assert_ne!(center.history[0].full_time, center.history[1].full_time);
+
+        // Coalescing a live duplicate updates its full timestamp to the latest event.
+        center.add_at(Level::Warning, "sync beta".into(), None, start, updated);
+        assert_eq!(center.history.len(), 2);
+        assert_eq!(center.history[0].count, 2);
+        assert_eq!(center.history[0].timestamp, updated);
+        assert_eq!(center.history[0].time.as_str(), "09:16");
+        assert_eq!(center.history[0].full_time.as_str(), "2026-12-21 09:16:05");
     }
 }

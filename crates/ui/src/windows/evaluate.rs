@@ -22,9 +22,40 @@ pub(crate) struct EvalState {
     pub result: Option<(DebugVariable, u64)>,
     pub error: Option<String>,
     pub pending: bool,
+    generation: u64,
+    draft: String,
 }
 
 impl EvalState {
+    fn invalidate(&mut self) {
+        self.generation += 1;
+        self.pending = false;
+        self.result = None;
+        self.error = None;
+    }
+
+    fn context_changed(&mut self) {
+        if self.pending || self.result.is_some() {
+            self.invalidate();
+            self.error = Some(nsh_core::t!("debugger.eval_expired"));
+        }
+    }
+
+    fn finish(&mut self, generation: u64, reply: Result<(DebugVariable, u64), String>) {
+        if self.open && self.pending && self.generation == generation {
+            self.pending = false;
+            match reply {
+                Ok(pair) => self.result = Some(pair),
+                Err(err) => self.error = Some(err),
+            }
+        }
+    }
+
+    fn edit(&mut self, value: &str) {
+        self.expression = value.to_owned();
+        self.history_index = None;
+    }
+
     pub(crate) fn push_history(&mut self, expr: &str) {
         let trimmed = expr.trim();
         if trimmed.is_empty() {
@@ -49,9 +80,15 @@ impl EvalState {
             (Some(0), false) => None,
             (Some(i), false) => Some(i - 1),
         };
-        self.history_index = next;
-        if let Some(idx) = next {
-            self.expression = self.history[idx].clone();
+        if self.history_index.is_none() && next.is_some() {
+            self.draft.clone_from(&self.expression);
+        }
+        if next != self.history_index {
+            self.expression = next.map_or_else(
+                || std::mem::take(&mut self.draft),
+                |idx| self.history[idx].clone(),
+            );
+            self.history_index = next;
         }
     }
 }
@@ -67,16 +104,28 @@ pub(crate) fn is_open() -> bool {
 pub(crate) fn close() {
     state().update(|s| {
         s.open = false;
-        s.pending = false;
+        s.invalidate();
     });
 }
 
 fn initial_expression() -> String {
-    crate::plugins::EditorTarget::Primary
+    let split = store::split_focused();
+    let target = if split {
+        crate::plugins::EditorTarget::Split
+    } else {
+        crate::plugins::EditorTarget::Primary
+    };
+    target
         .api()
         .map(|(_, api)| api.selected_text())
         .filter(|s| !s.trim().is_empty() && !s.contains('\n'))
-        .or_else(store::hover_name_at_cursor)
+        .or_else(|| {
+            if split {
+                None
+            } else {
+                store::hover_name_at_cursor()
+            }
+        })
         .unwrap_or_default()
 }
 
@@ -84,8 +133,7 @@ pub(crate) fn open() {
     let seed = initial_expression();
     state().update(|s| {
         s.open = true;
-        s.error = None;
-        s.pending = false;
+        s.invalidate();
         if !seed.is_empty() {
             s.expression = seed;
         }
@@ -99,24 +147,13 @@ fn run_evaluate() {
         return;
     }
     state().update(|s| {
+        s.invalidate();
         s.push_history(&expr);
         s.pending = true;
-        s.error = None;
     });
-    store::evaluate_variable_async(expr, |reply| {
-        state().update(|s| {
-            s.pending = false;
-            match reply {
-                Ok(pair) => {
-                    s.result = Some(pair);
-                    s.error = None;
-                }
-                Err(err) => {
-                    s.result = None;
-                    s.error = Some(err);
-                }
-            }
-        });
+    let generation = state().with_untracked(|s| s.generation);
+    store::evaluate_variable_async(expr, move |reply| {
+        state().update(|s| s.finish(generation, reply));
     });
 }
 
@@ -134,17 +171,51 @@ pub(crate) fn dialog() -> impl IntoElement {
         },
         || {
             crate::modals::dismiss_on_escape(close);
+            // A debugger may disconnect before the adapter replies. Invalidate
+            // the request as soon as the paused frame disappears.
+            let frame = computed(|| {
+                store::read_debug(|s| {
+                    matches!(
+                        s.status,
+                        open_deveco_core::DebugSessionStatus::Paused { .. }
+                    )
+                    .then(|| (s.session_id.clone(), s.selected_frame_id))
+                })
+                .flatten()
+            });
+            let field = element_ref();
+            let editing = signal(false);
+            field.on_focus_in(move || editing.set(true));
+            field.on_focus_out(move || editing.set(false));
+            effect(move || {
+                if editing.get() {
+                    for (key, older) in [("up", true), ("down", false)] {
+                        nsh_core::element::on_key_with(
+                            key,
+                            nsh_core::element::KeyOptions {
+                                when: nsh_core::keymap::When::Always,
+                                over_focused: nsh_core::keymap::OverFocused::Always,
+                                repeat: true,
+                                ..Default::default()
+                            },
+                            move |_| state().update(|s| s.step_history(older)),
+                        );
+                    }
+                }
+            });
+            let previous = stored(frame.get_untracked());
+            effect(move || {
+                let current = frame.get();
+                if previous.replace(current.clone()) != current {
+                    state().update(EvalState::context_changed);
+                }
+            });
             view()
                 .w_full()
                 .h_full()
                 .flex_col()
                 .bg(|| theme().sidebar)
                 .text_color(|| theme().foreground)
-                .on_key_down(|e: &nsh_core::KeyEvent| match e.key.as_ref() {
-                    "ArrowUp" => state().update(|s| s.step_history(true)),
-                    "ArrowDown" => state().update(|s| s.step_history(false)),
-                    _ => {}
-                })
                 .child(window_title_bar(
                     Lucide::Calculator,
                     tr("debugger.evaluate_title"),
@@ -170,12 +241,8 @@ pub(crate) fn dialog() -> impl IntoElement {
                                         .test_id("debugger.eval_dialog_input")
                                         .placeholder(tr_string("debugger.expression"))
                                         .value(|| state().with(|s| s.expression.clone()))
-                                        .on_change(|v: &str| {
-                                            state().update(|s| {
-                                                s.expression = v.to_owned();
-                                                s.history_index = None;
-                                            })
-                                        })
+                                        .element_ref(&field)
+                                        .on_change(|v: &str| state().update(|s| s.edit(v)))
                                         .on_submit(|_: &str| run_evaluate()),
                                 )
                                 .child(
@@ -249,7 +316,7 @@ pub(crate) fn dialog() -> impl IntoElement {
                                     let mut body = view().w_full().flex_col().p_1p5();
                                     if pending {
                                         body = body.child(
-                                            text(tr("debugger.starting"))
+                                            text(tr("debugger.evaluating"))
                                                 .text_size(px(12.))
                                                 .text_color(|| theme().muted_foreground),
                                         );
@@ -295,11 +362,9 @@ pub(crate) fn dialog() -> impl IntoElement {
                                                     .border_1()
                                                     .border_color(|| theme().border)
                                                     .hover(|s| s.bg(|| theme().accent))
+                                                    .disabled(|| state().with(|s| s.pending))
                                                     .on_press(move || {
-                                                        state().update(|s| {
-                                                            s.expression = pick.clone();
-                                                            s.history_index = None;
-                                                        });
+                                                        state().update(|s| s.edit(&pick));
                                                         run_evaluate();
                                                     })
                                                     .child(
@@ -335,6 +400,80 @@ pub(crate) fn dialog() -> impl IntoElement {
 mod tests {
     use super::*;
 
+    #[component]
+    fn EvaluateHost() -> impl IntoElement {
+        use open_deveco_core::DebugSessionStatus;
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        store::simulate(
+            None,
+            Some(DebugSessionStatus::Paused {
+                thread_id: 1,
+                reason: "breakpoint".into(),
+            }),
+        );
+        nsh_core::element::on_key("f8", |_| {
+            store::simulate(None, Some(DebugSessionStatus::Stopped));
+        });
+        view()
+            .size_full()
+            .child(
+                super::super::project_page().child(primary_button("Inspect", || {
+                    open();
+                    state().update(|s| {
+                        s.push_history("counter");
+                        s.pending = true;
+                    });
+                })),
+            )
+            .child(dialog())
+    }
+
+    #[test]
+    fn stopped_session_cancels_evaluation_and_returns_the_input_draft() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EvaluateHost>());
+        config.viewport = nsh_engine::Size::new(px(920.), px(640.));
+        let mut ui = nsh_testing::Headless::start(config).unwrap();
+        ui.wait_for("Inspect")?;
+        ui.press("Inspect")?;
+        ui.wait_for("Evaluating…")?;
+        let input = "id:debugger.eval_dialog_input";
+        ui.type_text(input, "unsent")?;
+        assert!(!ui.screen().enabled("id:debugger.eval_dialog_run")?);
+        ui.press_key("f8")?;
+        ui.wait_for("The paused frame is no longer available.")?;
+        assert!(ui.screen().enabled("id:debugger.eval_dialog_run")?);
+        ui.press_key("up")?;
+        assert_eq!(ui.screen().input_text(input)?, Some("counter"));
+        ui.press_key("down")?;
+        assert_eq!(ui.screen().input_text(input)?, Some("unsent"));
+        ui.press_key("escape")?;
+        ui.wait_for_gone(input, std::time::Duration::from_secs(1))
+    }
+
+    #[test]
+    fn closed_or_superseded_dialog_drops_late_results() {
+        let mut s = EvalState {
+            open: true,
+            pending: true,
+            ..Default::default()
+        };
+        let first = s.generation;
+        s.invalidate();
+        s.pending = true;
+        s.finish(first, Err("old".into()));
+        assert!(s.pending && s.error.is_none());
+        s.finish(s.generation, Err("new".into()));
+        assert!(!s.pending);
+        assert_eq!(s.error.as_deref(), Some("new"));
+        s.invalidate();
+        s.open = false;
+        s.finish(s.generation, Err("closed".into()));
+        assert!(s.error.is_none());
+    }
+
     #[test]
     fn eval_history_deduplicates_caps_and_steps() {
         let mut s = EvalState::default();
@@ -348,6 +487,12 @@ mod tests {
         assert_eq!(s.expression, "obj.count");
         s.step_history(false);
         assert_eq!(s.expression, "a + b");
+        s.step_history(false);
+        assert!(s.expression.is_empty());
+        s.edit("unsent");
+        s.step_history(true);
+        s.step_history(false);
+        assert_eq!(s.expression, "unsent");
         for i in 0..40 {
             s.push_history(&format!("expr_{i}"));
         }

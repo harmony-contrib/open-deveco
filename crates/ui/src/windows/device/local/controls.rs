@@ -31,13 +31,58 @@ fn column() -> View {
     view().flex_col().w_full().min_w(px(0.)).gap_3()
 }
 
+fn sensor_value(raw: &str, steps: bool) -> Option<f64> {
+    let n = raw.trim().parse::<f64>().ok()?;
+    ((0.0..=100000.).contains(&n) && (!steps || n.fract() == 0.)).then_some(n)
+}
+
 fn level(
     key: &'static str,
     index: usize,
     max: f64,
-    apply: impl Fn(f64) -> Control + 'static,
+    apply: impl Fn(f64) -> Control + Copy + 'static,
 ) -> View {
     let value = move || form().with(|s| s.values[index]);
+    let precise = matches!(key, "extended.light" | "extended.steps");
+    let steps = key == "extended.steps";
+    let raw = signal(form().with_untracked(|s| s.values[index].to_string()));
+    let invalid = move || precise && raw.with(|s| sensor_value(s, steps).is_none());
+    let disabled = move || ctl::busy() || invalid();
+    let submit = move || {
+        if !disabled() {
+            ctl::send(Some(apply(value())));
+        }
+    };
+    let readout = if precise {
+        text_field()
+            .w(px(84.))
+            .label(tr(key))
+            .test_id(&format!("{key}-value"))
+            .disabled(ctl::busy)
+            .value(move || raw.get())
+            .style_when(invalid, |s| s.border_color(|| theme().destructive))
+            .tooltip(crate::controls::hint_tooltip(tr(if steps {
+                "extended.steps_range"
+            } else {
+                "extended.light_range"
+            })))
+            .on_change(move |v: &str| {
+                raw.set(v.to_owned());
+                form().update(|s| {
+                    s.success = false;
+                    if let Some(n) = sensor_value(v, steps) {
+                        s.values[index] = n;
+                    }
+                });
+            })
+            .on_submit(move |_: &str| submit())
+            .into_element()
+    } else {
+        text(move || format!("{:.0}", value()))
+            .w(px(53.))
+            .text_size(px(12.))
+            .into_element()
+    };
     actions()
         .child(view().w(px(96.)).child(caption(key)))
         .child(
@@ -45,9 +90,14 @@ fn level(
                 .min(0.)
                 .max(max)
                 .step(1.)
+                .disabled(ctl::busy)
                 .value(move || nsh_base::SliderValue::Single(value()))
                 .on_change(move |v: &nsh_base::SliderValue| {
-                    form().update(|s| s.values[index] = v.start())
+                    raw.set(v.start().to_string());
+                    form().update(|s| {
+                        s.success = false;
+                        s.values[index] = v.start()
+                    })
                 })
                 .accessibility_label(tr(key))
                 .track_style(|s| s.w(px(148.)).h(px(24.)).justify_center())
@@ -55,17 +105,11 @@ fn level(
                 .range_style(|s| s.rounded_full().bg(|| theme().ring))
                 .thumb_style(|s| s.size(px(12.)).rounded_full().bg(|| theme().ring)),
         )
+        .child(readout)
         .child(
-            text(move || format!("{:.0}", value()))
-                .w(px(53.))
-                .text_size(px(12.)),
-        )
-        .child(
-            primary_button(tr("extended.apply"), move || {
-                ctl::send(Some(apply(value())))
-            })
-            .disabled(ctl::busy)
-            .test_id(key),
+            primary_button(tr("extended.apply"), submit)
+                .disabled(disabled)
+                .test_id(key),
         )
 }
 fn device(cap: &Caps) -> View {

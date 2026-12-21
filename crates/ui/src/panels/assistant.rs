@@ -1,5 +1,6 @@
 //! The assistant is a docked tool window with a fixed composer.
 mod agent;
+mod context;
 mod history;
 mod mentions;
 mod settings;
@@ -7,8 +8,8 @@ use super::console::{at_end, copy, selection::Selection};
 use crate::controls::button;
 use crate::{
     controls::{
-        icon_button, icon_menu_action, icon_menu_check_action, inline_input, lucide_icon,
-        popup_menu, primary_button, scope_chip, secondary_button, text_field,
+        icon_button, icon_menu_check_action, inline_input, lucide_icon, popup_menu, primary_button,
+        scope_chip, secondary_button, text_field,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -134,54 +135,8 @@ fn context_key(c: Context) -> &'static str {
 }
 fn composer(log: ElementRef, follow: Signal<bool>) -> View {
     let input = element_ref();
-    let mut context = popup_menu().trigger(
-        row()
-            .accessible(true)
-            .focusable(true)
-            .h(px(24.))
-            .px_1p5()
-            .gap_1()
-            .rounded(px(4.))
-            .bg(|| theme().muted)
-            .hover(|s| s.bg(|| theme().accent))
-            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-            .child(lucide_icon(Lucide::AtSign, 13., || {
-                color(theme().foreground)
-            }))
-            .child(label(move || chat().with(|s| tr(context_key(s.context))())))
-            .child(lucide_icon(Lucide::ChevronDown, 11., || {
-                color(theme().muted_foreground)
-            })),
-    );
-    for c in [Context::File, Context::Selection, Context::None] {
-        let icon = match c {
-            Context::File => Lucide::FileCode,
-            Context::Selection => Lucide::Code,
-            Context::None => Lucide::X,
-        };
-        context = context.child(icon_menu_action(
-            Some(icon),
-            tr(if c == Context::None {
-                "ai.remove"
-            } else {
-                context_key(c)
-            }),
-            None,
-            move || {
-                chat().update(|s| {
-                    s.context = c;
-                    if c == Context::None {
-                        s.diagnostic = None;
-                        s.tool_result.clear()
-                    }
-                })
-            },
-        ));
-    }
-    let model = app_services()
-        .ai
-        .map(|s| s.settings().model)
-        .unwrap_or_default();
+    let context_open = signal(false);
+    let model = computed(|| ai::settings().model);
     col()
         .p_2()
         .gap_1()
@@ -189,6 +144,7 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
             || chat().with(|s| !s.error.is_empty()),
             || {
                 text(|| chat().with(|s| s.error.clone()))
+                    .test_id("assistant-error")
                     .text_size(px(12.))
                     .text_color(|| theme().destructive)
             },
@@ -205,7 +161,7 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
                     row()
                         .w_full()
                         .flex_wrap()
-                        .child(context)
+                        .child(context::menu(context_open, input))
                         .child(
                             scope_chip(
                                 tr("ai.agent"),
@@ -259,13 +215,14 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
                     || muted(tr("agent.notice")),
                 ))
                 .child(mentions::attachments())
-                .child(mentions::picker(input))
+                .child(mentions::picker(input, context_open))
                 .child(
                     inline_input()
                         .element_ref(&input)
                         .w_full()
                         .h(px(62.))
                         .multiline(true)
+                        .submit_behavior(SubmitBehavior::Submit)
                         .test_id("assistant-prompt")
                         .placeholder(tr_string("ai.placeholder"))
                         .value(|| chat().with(|s| s.prompt.clone()))
@@ -297,10 +254,11 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
                                 }))
                                 .child(
                                     text(move || {
+                                        let model = model.get();
                                         if model.is_empty() {
                                             nsh_core::t!("ai.model")
                                         } else {
-                                            model.clone()
+                                            model
                                         }
                                     })
                                     .flex_1()
@@ -336,6 +294,7 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
                             .otherwise(|| {
                                 icon_button(Lucide::Send, tr("ai.send"), || false, ai::send)
                                     .test_id("assistant-send")
+                                    .disabled(|| !ai::can_send())
                             }),
                         ),
                 ),
@@ -344,8 +303,7 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
 }
 
 fn landing() -> View {
-    let config = app_services().ai.map(|s| s.settings()).unwrap_or_default();
-    let mut body = col()
+    col()
         .flex_1()
         .items_center()
         .justify_center()
@@ -358,13 +316,17 @@ fn landing() -> View {
                 .font_weight(FontWeight::BOLD)
                 .text_color(|| theme().foreground),
         )
-        .child(label(tr("ai.caption")));
-    if !config.enabled {
-        body = body
-            .child(primary_button(tr("ai.configure"), || ai::page(Page::Model)))
-            .child(muted(tr("ai.off")));
-    }
-    body
+        .child(label(tr("ai.caption")))
+        .child(when(
+            || !ai::settings().enabled,
+            || {
+                col()
+                    .items_center()
+                    .gap_3()
+                    .child(primary_button(tr("ai.configure"), || ai::page(Page::Model)))
+                    .child(muted(tr("ai.off")))
+            },
+        ))
 }
 fn history() -> View {
     history::panel()
@@ -741,6 +703,49 @@ mod tests {
         Ok(())
     }
 
+    #[component]
+    fn WorkspaceChat() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::store::seed_plugin_editor();
+        crate::workbench::bind(false);
+        panel()
+    }
+
+    #[test]
+    fn enter_submits_multiline_chat_and_reports_an_unavailable_service() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<WorkspaceChat>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(520.), px(820.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let field = "id:assistant-prompt";
+        ui.wait_for(field)?;
+        assert!(!ui.screen().enabled("id:assistant-send")?);
+        ui.type_text(field, "Question")?;
+        ui.press_key("shift+enter")?;
+        ui.press_key("alt+enter")?;
+        assert_eq!(
+            ui.screen().input_text(field)?,
+            Some(
+                "Question
+
+"
+            )
+        );
+        assert!(ui.screen().enabled("id:assistant-send")?);
+        ui.press_key("enter")?;
+        ui.wait_for("AI service unavailable")?;
+        assert_eq!(
+            ui.screen().input_text(field)?,
+            Some(
+                "Question
+
+"
+            )
+        );
+        Ok(())
+    }
+
     #[test]
     fn chat_picker_keeps_the_question_and_allows_removing_context() -> Result<(), String> {
         let mut cfg =
@@ -775,10 +780,26 @@ mod tests {
                 .input_text(field)?
                 .is_some_and(|t| t.ends_with("@file"))
         );
+        ui.press_key("backspace")?;
+        ui.press_key("e")?;
+        ui.wait_for("id:assistant-choices")?;
+        // Shift+Tab leaves the field. Clicking a macOS button can keep
+        // keyboard focus in the composer.
+        ui.press_key("shift+tab")?;
+        ui.wait_for_gone("id:assistant-choices", std::time::Duration::from_secs(1))?;
+        ui.clear(field)?;
+        ui.type_text(field, "@bogus")?;
+        ui.wait_for("No matching context")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("No matching context", std::time::Duration::from_secs(1))?;
         ui.clear(field)?;
         ui.type_text(field, "/ex")?;
         ui.press("/explain")?;
         assert_eq!(ui.screen().input_text(field)?, Some(""));
+        ui.type_text(field, "@prob")?;
+        ui.press_key("enter")?;
+        ui.wait_for("@problems")?;
+        ui.wait_for_gone("id:assistant-error", std::time::Duration::from_secs(1))?;
         Ok(())
     }
 }

@@ -14,38 +14,24 @@ use crate::modals::dialogs::form_row;
 
 fn directory_input(key: &'static str) -> View {
     let browse = move || {
-        let initial = draft().with_untracked(|d| {
-            let dir = std::path::PathBuf::from(&d.directory);
-            if dir.is_absolute() {
-                dir
-            } else if let Some(project) = &d.project {
-                project.root.join(dir)
-            } else {
-                dir
-            }
-        });
+        let Some(base) = draft().with_untracked(Draft::directory_root) else {
+            return;
+        };
         let title = nsh_core::t!(key);
         let confirm = nsh_core::t!("interaction.pick_confirm_label");
         spawn(async move {
-            let mut dialog = nsh_core::file_dialog::OpenDialog::folders()
+            let dialog = nsh_core::file_dialog::OpenDialog::folders()
                 .title(title)
-                .button_label(confirm);
-            if initial.is_dir() {
-                dialog = dialog.directory(initial);
-            }
-            if let Ok(Some(paths)) = pick_paths(dialog).await
-                && let Some(path) = paths.into_iter().next()
-            {
-                change(|d| {
-                    let value = d
-                        .project
-                        .as_ref()
-                        .and_then(|p| path.strip_prefix(&p.root).ok())
-                        .unwrap_or(&path)
-                        .to_string_lossy()
-                        .replace(std::path::MAIN_SEPARATOR, "/");
-                    d.directory = value;
-                });
+                .button_label(confirm)
+                .directory(base.clone());
+            match pick_paths(dialog).await {
+                Ok(Some(paths)) => {
+                    if let Some(path) = paths.first() {
+                        change(|d| d.choose_directory(&base, path));
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => change(|d| d.error = error),
             }
         });
     };
@@ -72,7 +58,8 @@ fn directory_input(key: &'static str) -> View {
                     || false,
                     browse,
                 )
-                .test_id(&format!("{key}-browse")),
+                .test_id(&format!("{key}-browse"))
+                .disabled(|| draft().with(|d| d.busy || d.directory_root().is_none())),
             ),
     )
 }
@@ -207,6 +194,20 @@ pub(super) fn module_picker() -> View {
             .map(|m| m.name.clone())
             .collect::<Vec<_>>()
     });
+    if modules.is_empty()
+        || modules.len() == 1
+            && draft().with_untracked(|d| d.kind.is_widget() && !d.module.is_empty())
+    {
+        return form_row(
+            "run_config.module",
+            text_field()
+                .w_full()
+                .disabled(true)
+                .test_id("scaffold-module-picker")
+                .value(|| draft().with(|d| d.module.clone()))
+                .placeholder(crate::i18n::tr_string("scaffold.no_module")),
+        );
+    }
     form_row(
         "run_config.module",
         popup_menu()
@@ -333,7 +334,11 @@ fn module(tile: Tile) -> impl IntoElement {
         .child(directory_input("scaffold.parent"))
         .child(form_row("scaffold.location", path_preview()))
         .child(view().w_full().h(px(1.)).bg(|| theme().border))
-        .child(choices(true))
+        .child(
+            draft()
+                .with_untracked(|d| d.project.as_ref().is_some_and(|p| !p.products.is_empty()))
+                .then(|| choices(true)),
+        )
         .child(input(
             "run_config.target",
             false,
@@ -418,7 +423,7 @@ fn stage(kind: Kind) -> View {
         |d, v| d.name = v.into(),
     ));
     form = match kind {
-        Kind::Worker => return form,
+        Kind::Worker => form,
         Kind::Extension => form
             .child(directory_input("scaffold.directory"))
             .child(exported())

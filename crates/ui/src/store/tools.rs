@@ -29,6 +29,12 @@ pub(crate) fn cancel_tool() {
     });
 }
 
+pub(super) fn reset_workspace() {
+    cancel_tool();
+    crate::projects::local::<ActiveTool>().set(ActiveTool(None));
+    results::stop_watch();
+}
+
 pub(crate) fn launch_tool(action: ToolAction) {
     launch_operation(action, TestRequest::Run);
 }
@@ -86,9 +92,17 @@ fn start(action: ToolAction, operation: TestRequest, refresh: bool) {
     crate::plugins::background_task(
         move |_| services.plugin_tools.run(request),
         move |result| {
-            crate::projects::local::<ActiveTool>().set(ActiveTool(None));
-            let current =
-                workspace == current_project_root() && current_screen() == AppScreen::Workspace;
+            let slot = crate::projects::local::<ActiveTool>();
+            let owns_slot = slot.with_untracked(|s| {
+                s.0.as_ref()
+                    .is_some_and(|running| Arc::ptr_eq(running, &token))
+            });
+            if owns_slot {
+                slot.set(ActiveTool(None));
+            }
+            let current = owns_slot
+                && workspace == current_project_root()
+                && current_screen() == AppScreen::Workspace;
             if !current
                 || token.load(Ordering::Acquire)
                 || app_services().plugins.catalog().generation != action.generation
@@ -108,7 +122,9 @@ fn start(action: ToolAction, operation: TestRequest, refresh: bool) {
                 if current && action.debugger && state().with(|s| s.live_session_id().is_none()) {
                     crate::plugins::debug_event("stopped");
                 }
-                results::stop_watch();
+                if current {
+                    results::stop_watch();
+                }
                 if current && !refresh {
                     set_status_custom(nsh_core::t!("plugin_tools.cancelled"));
                 }

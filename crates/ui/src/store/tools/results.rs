@@ -11,7 +11,10 @@ use crate::{
 use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::plugin::{ChangeKind, TestRequest, TestStatus, ToolAction, ToolReport};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[derive(Default, Clone)]
 struct Last(Option<Arc<(ToolAction, ToolReport)>>);
@@ -350,16 +353,25 @@ impl PartialEq for Snapshot {
 }
 
 pub(crate) fn report_panel() -> impl IntoElement {
-    let filter = signal(false);
     let current = computed(|| Snapshot(live()));
     dynamic(move || {
         let Some(snapshot) = current.get().0 else {
             return text(tr("plugin_tools.no_results")).into_element();
         };
-        let (action, report) = snapshot.as_ref();
-        if let ToolReport::Coverage { files } = report {
-            return coverage::panel(action, files).into_element();
+        if let ToolReport::Coverage { files } = &snapshot.1 {
+            return coverage::panel(&snapshot.0, files);
         }
+        report_view(snapshot).into_element()
+    })
+}
+
+fn report_view(snapshot: Arc<(ToolAction, ToolReport)>) -> impl IntoElement {
+    // A filter can hide an entire suite. Its disclosure belongs to the
+    // report snapshot, not to any particular subset of the rows.
+    let filter = signal(false);
+    let collapsed = signal(BTreeSet::<String>::new());
+    dynamic(move || {
+        let (action, report) = snapshot.as_ref();
         let replay = action.clone();
         let mut header = crate::panels::panel_toolbar()
             .child(crate::controls::tool_title(
@@ -393,14 +405,17 @@ pub(crate) fn report_panel() -> impl IntoElement {
                     )))
                     .text_size(px(12.0)),
                 )
-                .child(secondary_button(
-                    tr(if filter.get() {
-                        "plugin_tools.all"
-                    } else {
-                        "plugin_tools.failures"
-                    }),
-                    move || filter.update(|f| *f = !*f),
-                ));
+                .child(
+                    secondary_button(
+                        tr(if filter.get() {
+                            "plugin_tools.all"
+                        } else {
+                            "plugin_tools.failures"
+                        }),
+                        move || filter.update(|f| *f = !*f),
+                    )
+                    .test_id("reports.filter"),
+                );
         }
         header = header.child(
             secondary_icon_button(Lucide::RefreshCw, tr("plugin_tools.rerun"), move || {
@@ -412,7 +427,7 @@ pub(crate) fn report_panel() -> impl IntoElement {
         let mut body = view().p_2().w_full().flex_col().gap_1();
         let debuggers = app_services()
             .plugin_tools
-            .actions(&store::current_project_root())
+            .actions(&untracked(store::current_project_root))
             .into_iter()
             .filter(|tool| tool.debugger && tool.test_debug.is_some())
             .collect::<Vec<_>>();
@@ -441,8 +456,9 @@ pub(crate) fn report_panel() -> impl IntoElement {
             ));
         }
         for (group, rows) in grouped {
-            let open = signal(true);
             let label = format!("{group}  ({})", rows.len());
+            let group = stored(group);
+            let open = move || collapsed.with(|s| group.with(|name| !s.contains(name.as_str())));
             body = body.child(
                 button()
                     .w_full()
@@ -454,10 +470,20 @@ pub(crate) fn report_panel() -> impl IntoElement {
                     .gap_1()
                     .hover(|s| s.bg(|| theme().accent))
                     .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring))
-                    .on_press(move || open.update(|v| *v = !*v))
+                    .test_id("reports.group")
+                    .expanded(move || Some(open()))
+                    .on_press(move || {
+                        collapsed.update(|groups| {
+                            group.with(|name| {
+                                if !groups.remove(name.as_str()) {
+                                    groups.insert(name.clone());
+                                }
+                            })
+                        })
+                    })
                     .child(crate::controls::lucide_icon(
                         move || {
-                            if open.get() {
+                            if open() {
                                 Lucide::ChevronDown
                             } else {
                                 Lucide::ChevronRight
@@ -476,7 +502,7 @@ pub(crate) fn report_panel() -> impl IntoElement {
             for row in rows {
                 list = list.child(row_view(action, row, &debuggers));
             }
-            body = body.child(list.style_when(move || !open.get(), |s| s.hidden()));
+            body = body.child(list.style_when(move || !open(), |s| s.hidden()));
         }
         view()
             .flex_col()
@@ -492,6 +518,62 @@ pub(crate) fn report_panel() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[component]
+    fn TestReport() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let action = ToolAction {
+            id: "suite".into(),
+            title: "Suite".into(),
+            point: "test.runner".into(),
+            generation: 1,
+            debugger: false,
+            test_cases: false,
+            test_coverage: false,
+            coverage_only: false,
+            test_debug: None,
+            discovery_events: vec![],
+        };
+        let report = serde_json::from_value(serde_json::json!({
+            "kind":"tests",
+            "cases":[
+                {"suite":"alpha","name":"first","status":"passed"},
+                {"suite":"beta","name":"second","status":"failed"},
+            ]
+        }))
+        .unwrap();
+        view()
+            .size_full()
+            .flex_col()
+            .child(report_view(Arc::new((action, report))))
+    }
+
+    #[test]
+    fn filtering_a_suite_out_and_back_preserves_its_disclosure() -> Result<(), String> {
+        let cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TestReport>());
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+        let first = "id:reports.group >> nth=0";
+        app.wait_for(first)?;
+        app.press(first)?;
+        assert_eq!(
+            app.screen().accessibility_state(first)?.expanded,
+            Some(false)
+        );
+        app.press("id:reports.filter")?;
+        assert_eq!(app.screen().count("id:reports.group")?, 1);
+        assert_eq!(
+            app.screen().accessibility_state(first)?.expanded,
+            Some(true)
+        );
+        app.press("id:reports.filter")?;
+        assert_eq!(app.screen().count("id:reports.group")?, 2);
+        assert_eq!(
+            app.screen().accessibility_state(first)?.expanded,
+            Some(false)
+        );
+        Ok(())
+    }
 
     #[test]
     fn rerun_keeps_other_suites_and_only_replaces_the_selected_case() {

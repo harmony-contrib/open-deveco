@@ -52,24 +52,26 @@ fn auxiliary_tools() -> View {
                 crate::windows::signing::rules_panel,
             )
             .otherwise(|| {
-                scroll().flex_1().w_full().min_h(px(0.0)).child(
-                    view()
-                        .w_full()
-                        .p_3()
-                        .flex_col()
-                        .child(when(
-                            || store::active_right_tab() == RightPanelTab::AppAnalyzer,
-                            crate::panels::quality::body,
-                        ))
-                        .child(when(
-                            || store::active_right_tab() == RightPanelTab::Hierarchy,
-                            crate::panels::source::hierarchy,
-                        ))
-                        .child(when(
-                            || store::active_right_tab() == RightPanelTab::ApiReference,
-                            crate::panels::source::api,
-                        )),
+                when(
+                    || store::active_right_tab() == RightPanelTab::ApiReference,
+                    crate::panels::source::api,
                 )
+                .otherwise(|| {
+                    scroll().flex_1().w_full().min_h(px(0.0)).child(
+                        view()
+                            .w_full()
+                            .p_3()
+                            .flex_col()
+                            .child(when(
+                                || store::active_right_tab() == RightPanelTab::AppAnalyzer,
+                                crate::panels::quality::body,
+                            ))
+                            .child(when(
+                                || store::active_right_tab() == RightPanelTab::Hierarchy,
+                                crate::panels::source::hierarchy,
+                            )),
+                    )
+                })
             }),
         )
 }
@@ -483,15 +485,17 @@ mod tests {
         app.press("移动至")?;
         app.press("底部右侧")?;
         app.wait_for("id:hilog.query")?;
-        app.wait_for("id:debugger.view")?;
+        app.wait_for("id:debugger.idle")?;
         let left = app.screen().layout("id:dock.BottomLeft")?.unwrap().bounds;
         let right = app.screen().layout("id:dock.BottomRight")?.unwrap().bounds;
         assert!(left.size.width.0 > 500. && right.size.width.0 > 500.);
         assert!(left.origin.x + left.size.width <= right.origin.x);
-        let actions = app.screen().layout("id:debugger.view")?.unwrap();
-        let evaluation = app.screen().layout("id:debugger.evaluate")?.unwrap();
-        assert!(!actions.clipped && !evaluation.clipped);
-        assert!(actions.bounds.bottom() <= evaluation.bounds.top());
+        let config = app.screen().layout("id:debugger.configure")?.unwrap();
+        let help = app.screen().layout("id:debugger.guide")?.unwrap();
+        assert!(!config.clipped && !help.clipped);
+        assert!(config.bounds.bottom() <= help.bounds.top());
+        app.press("id:debugger.guide")?;
+        app.wait_for("id:debugger.steps")?;
         drag_divider(&mut app, right.origin.x, 65.)?;
         let adjusted = app
             .screen()
@@ -502,7 +506,7 @@ mod tests {
             .width;
         assert!(adjusted > left.size.width);
         app.press(debug)?;
-        app.wait_for_gone("id:debugger.view", Duration::from_secs(1))?;
+        app.wait_for_gone("id:debugger.idle", Duration::from_secs(1))?;
         assert!(
             app.screen()
                 .layout("id:dock.BottomRight")?
@@ -528,7 +532,7 @@ mod tests {
         );
         app.press(hilog)?;
         app.wait_for_gone("id:hilog.query", Duration::from_secs(1))?;
-        app.wait_for("id:debugger.view")
+        app.wait_for("id:debugger.idle")
     }
 
     #[test]

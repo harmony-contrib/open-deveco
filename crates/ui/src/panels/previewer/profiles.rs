@@ -6,22 +6,30 @@ use nsh_base::{SliderValue, slider};
 use std::path::Path;
 
 pub(super) fn grid(panel: Panel, width: Signal<f32>, height: Signal<f32>) -> impl IntoElement {
-    dynamic(move || {
+    // Fit the grid to the pane. A narrow sidebar stacks devices so that
+    // horizontal scrolling always belongs to just the zoomed canvas.
+    let layout = computed(move || {
         let count = panel.count.get();
-        let cols = count.min(2);
+        (count, if width.get() < 440. { 1 } else { count.min(2) })
+    });
+    dynamic(move || {
+        let (count, cols) = layout.get();
         let rows = count.div_ceil(cols);
         let cell = signal(0.);
-        let cell_width =
-            move || (width.get() / cols as f32).max(if count == 1 { 1. } else { 168. });
+        let cell_width = move || (width.get() / cols as f32).max(1.);
         effect(move || {
-            cell.set((height.get() / rows as f32).max(if count == 1 { 1. } else { 200. }));
+            cell.set((height.get() / rows as f32).max(if rows == 1 { 1. } else { 200. }));
             for viewport in panel.views.iter().take(count) {
                 viewport.available.set(cell_width());
             }
         });
         let mut list = view().flex_col().w(move || px(cell_width() * cols as f32));
         for row in 0..rows {
-            let mut devices = view().flex_row().w_full().h(move || px(cell.get()));
+            let mut devices = view()
+                .flex_row()
+                .w_full()
+                .h(move || px(cell.get()))
+                .flex_shrink_0();
             for index in row * cols..((row + 1) * cols).min(count) {
                 let slot = panel.slot(index);
                 devices = devices.child(
@@ -51,12 +59,22 @@ pub(super) fn grid(panel: Panel, width: Signal<f32>, height: Signal<f32>) -> imp
             }
             list = list.child(devices);
         }
-        scroll().horizontal().flex_1().w_full().min_h(px(0.)).child(
+        if rows == 1 {
+            view()
+                .w_full()
+                .min_h(px(0.))
+                .flex_1()
+                .child(list)
+                .into_element()
+        } else {
             scroll()
-                .w(move || px(cell_width() * cols as f32))
-                .h_full()
-                .child(list),
-        )
+                .test_id("preview.grid")
+                .w_full()
+                .min_h(px(0.))
+                .flex_1()
+                .child(list)
+                .into_element()
+        }
     })
 }
 
@@ -267,13 +285,28 @@ fn remove(panel: Panel, index: usize) {
     if n <= 1 || index >= n {
         return;
     }
-    for i in index..n - 1 {
-        let next = current(panel.slot(i + 1));
-        assign(panel.slot(i), &next);
+    for i in index..n {
+        let slot = panel.slot(i);
+        // The SDK reassigns routes when a device moves. Do not present
+        // the old slot's image or hit regions under the new device name.
+        slot.clear();
+        slot.status.set(PreviewState::Stopped);
+        if i + 1 < n {
+            assign(slot, &current(panel.slot(i + 1)));
+        } else {
+            slot.views[i].name.set(None);
+            slot.views[i].radius.set(None);
+            slot.target.set(PreviewTarget::default());
+        }
     }
-    panel.slot(n - 1).clear();
     panel.count.set(n - 1);
-    panel.active.set(0);
+    panel.active.update(|active| {
+        if *active > index {
+            *active -= 1;
+        } else if *active == index {
+            *active = index.min(n - 2);
+        }
+    });
     panel.launch_mode(PreviewReload::Profiles);
 }
 fn builtin(device: PreviewDevice) -> PreviewPreset {
@@ -368,7 +401,7 @@ fn row() -> View {
         .gap_1()
         .min_w(px(0.))
 }
-fn editor(panel: Panel) -> impl IntoElement {
+fn editor(panel: Panel, room: Signal<f32>) -> impl IntoElement {
     let update = move |cb: &dyn Fn(&mut Draft)| {
         panel.draft.update(|d| {
             if let Some(d) = d {
@@ -404,7 +437,7 @@ fn editor(panel: Panel) -> impl IntoElement {
                     .with(|d| d.as_ref().map(|d| d.device).unwrap_or_default());
                 tr(DEVICES.iter().find(|(d, _)| *d == kind).unwrap().1)()
             },
-            || px(225.),
+            move || px((room.get() - 32.).clamp(60., 225.)),
             DEVICES
                 .iter()
                 .map(|&(kind, key)| {
@@ -434,7 +467,7 @@ fn editor(panel: Panel) -> impl IntoElement {
                         .into()
                 })
             },
-            || px(210.),
+            move || px((room.get() - 32.).clamp(60., 210.)),
             [
                 "zh_CN", "zh_TW", "en_US", "ru_RU", "de_DE", "fr_FR", "ja_JP", "ko_KR",
             ]
@@ -465,6 +498,7 @@ fn editor(panel: Panel) -> impl IntoElement {
         )
         .child(
             row()
+                .flex_wrap()
                 .justify_end()
                 .child(secondary_button(tr("modals.cancel"), move || {
                     panel.draft.set(None)
@@ -473,7 +507,7 @@ fn editor(panel: Panel) -> impl IntoElement {
         )
 }
 
-fn list(panel: Panel) -> impl IntoElement {
+fn list(panel: Panel, deleting: Signal<Option<String>>) -> impl IntoElement {
     dynamic(move || {
         let n = panel.count.get();
         let multi = panel.multi.get();
@@ -497,6 +531,7 @@ fn list(panel: Panel) -> impl IntoElement {
                 }))
                 .child(
                     text(move || device_label(slot))
+                        .min_w(px(0.))
                         .text_size(px(13.))
                         .flex_1()
                         .truncate()
@@ -580,16 +615,15 @@ fn list(panel: Panel) -> impl IntoElement {
                         || false,
                         move || panel.draft.set(Some(Draft::new(Some(p.clone())))),
                     ))
-                    .child(icon_button(
-                        Lucide::Trash,
-                        tr("profiles.delete"),
-                        || false,
-                        move || {
-                            let mut items = panel.custom.get_untracked();
-                            items.retain(|p| p.id != preset.id);
-                            custom(panel, items);
-                        },
-                    ));
+                    .child(
+                        icon_button(
+                            Lucide::Trash,
+                            tr("profiles.delete"),
+                            || false,
+                            move || deleting.set(Some(preset.id.clone())),
+                        )
+                        .test_id("profiles.delete"),
+                    );
             }
             content = content.child(line);
         }
@@ -623,75 +657,186 @@ fn list(panel: Panel) -> impl IntoElement {
                     ),
             );
         }
-        content.child(secondary_button(tr("profiles.new"), move || {
-            panel.draft.set(Some(Draft::new(None)))
-        }))
+        content.child(
+            secondary_button(tr("profiles.new"), move || {
+                panel.draft.set(Some(Draft::new(None)))
+            })
+            .test_id("profiles.new"),
+        )
     })
 }
-pub(super) fn manager(panel: Panel, room: Signal<f32>) -> impl IntoElement {
-    nsh_core::element::on_key_with(
-        "escape",
-        nsh_core::element::KeyOptions {
-            when: nsh_core::keymap::When::Always,
-            ..Default::default()
-        },
-        move |_| close(panel),
-    );
+fn confirm_delete(panel: Panel, deleting: Signal<Option<String>>) -> impl IntoElement {
+    let cancel = element_ref();
+    nsh_core::element::after_render(move || cancel.focus());
     view()
-        .absolute()
-        .right(px(5.))
-        .top(px(74.))
-        .z_index(40)
-        .w(move || px((room.get() - 10.).clamp(140., 330.)))
-        .max_h(relative(0.8))
-        .flex_col()
-        .p_2()
+        .w_full()
         .gap_2()
-        .rounded(px(6.))
-        .bg(|| theme().card)
-        .border_1()
-        .border_color(|| theme().border)
+        .flex_col()
         .child(
-            row()
-                .justify_between()
-                .child(
-                    text(move || {
-                        tr(
-                            match panel
-                                .draft
-                                .with(|d| d.as_ref().map(|v| v.original.is_some()))
-                            {
-                                Some(true) => "profiles.edit",
-                                Some(false) => "profiles.create",
-                                None => "profiles.title",
-                            },
-                        )()
-                    })
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(14.))
-                    .text_color(|| theme().foreground),
-                )
-                .child(icon_button(
-                    Lucide::X,
-                    tr("tab_menu.close"),
-                    || false,
-                    move || close(panel),
-                )),
+            text(move || {
+                let name = deleting.get().unwrap_or_default();
+                nsh_core::t!("profiles.confirm_delete", name = name)
+            })
+            .text_size(px(13.))
+            .w_full(),
         )
         .child(
-            scroll().w_full().min_h(px(0.)).child(
-                when(
-                    move || panel.draft.with(Option::is_some),
-                    move || editor(panel),
+            row()
+                .flex_wrap()
+                .justify_end()
+                .child(
+                    secondary_button(tr("modals.cancel"), move || deleting.set(None))
+                        .element_ref(&cancel)
+                        .test_id("profiles.cancel-delete"),
                 )
-                .otherwise(move || list(panel)),
-            ),
+                .child(
+                    primary_button(tr("modals.delete"), move || {
+                        let Some(id) = deleting.get_untracked() else {
+                            return;
+                        };
+                        let mut items = panel.custom.get_untracked();
+                        items.retain(|p| p.id != id);
+                        if custom(panel, items) {
+                            deleting.set(None);
+                        }
+                    })
+                    .test_id("profiles.confirm-delete"),
+                ),
+        )
+}
+
+pub(super) fn manager(panel: Panel, room: Signal<f32>) -> impl IntoElement {
+    let deleting = signal(None::<String>);
+    let back = move || {
+        if deleting.with_untracked(Option::is_some) {
+            deleting.set(None);
+        } else if panel.draft.with_untracked(Option::is_some) {
+            panel.draft.set(None);
+        } else {
+            close(panel);
+            panel.manager_button.focus();
+        }
+    };
+    // The top overlay owns Escape. A nested device/locale menu consumes it
+    // before the editor, and the list receives it only after the editor.
+    overlay()
+        .anchor(&panel.manager_button)
+        .placement(Placement::Bottom)
+        .align(Align::End)
+        .margin(px(5.))
+        .offset(px(4.))
+        .on_cancel(back)
+        .on_press_outside(move |_: &Point<Points>| close(panel))
+        .child(
+            view()
+                .test_id("profiles.manager")
+                .w(move || px((room.get() - 10.).clamp(1., 330.)))
+                .max_h(move || px((nsh_core::element::window().height.0 - 110.).clamp(100., 600.)))
+                .flex_col()
+                .p_2()
+                .gap_2()
+                .rounded(px(6.))
+                .bg(|| theme().card)
+                .border_1()
+                .border_color(|| theme().border)
+                .child(
+                    row()
+                        .justify_between()
+                        .child(
+                            text(move || {
+                                tr(
+                                    match panel
+                                        .draft
+                                        .with(|d| d.as_ref().map(|v| v.original.is_some()))
+                                    {
+                                        Some(true) => "profiles.edit",
+                                        Some(false) => "profiles.create",
+                                        None => "profiles.title",
+                                    },
+                                )()
+                            })
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(14.))
+                            .text_color(|| theme().foreground),
+                        )
+                        .child(icon_button(
+                            Lucide::X,
+                            tr("tab_menu.close"),
+                            || false,
+                            move || close(panel),
+                        )),
+                )
+                .child(
+                    scroll()
+                        .test_id("profiles.scroll")
+                        .w_full()
+                        .min_h(px(0.))
+                        .child(
+                            when(
+                                move || deleting.with(Option::is_some),
+                                move || confirm_delete(panel, deleting),
+                            )
+                            .otherwise(move || {
+                                when(
+                                    move || panel.draft.with(Option::is_some),
+                                    move || editor(panel, room),
+                                )
+                                .otherwise(move || list(panel, deleting))
+                            }),
+                        ),
+                ),
         )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[component]
+    fn Reassign() -> impl IntoElement {
+        let panel = Panel::new();
+        panel.multi.set(true);
+        panel.count.set(3);
+        panel.active.set(2);
+        for (index, v) in panel.views.iter().take(3).enumerate() {
+            v.name.set(Some(index.to_string()));
+            v.radius.set(Some(index as u32));
+            v.frame.set(Some(ImageSrc::rgba(1, 1, [255; 4])));
+            v.regions.set(vec![PreviewRegion {
+                file: "a.ets".into(),
+                line: 1,
+                column: 1,
+                bounds: [1.; 4],
+            }]);
+            v.status.set(PreviewState::Running);
+        }
+        remove(panel, 1);
+        assert_eq!(panel.count.get(), 2);
+        assert_eq!(panel.active.get(), 1);
+        assert!(panel.frame.with(Option::is_some));
+        assert_eq!(panel.views[1].name.get().as_deref(), Some("2"));
+        assert_eq!(panel.views[1].radius.get(), Some(2));
+        for slot in &panel.views[1..=2] {
+            assert!(slot.frame.with(Option::is_none));
+            assert!(slot.regions.with(Vec::is_empty));
+            assert_eq!(slot.status.get(), PreviewState::Stopped);
+        }
+        assert!(panel.views[2].name.get().is_none());
+        panel.select_target(PreviewTarget::default());
+        assert!(panel.views[0].name.get().is_none());
+        assert!(panel.views[0].radius.get().is_none());
+        text("slots reassigned")
+    }
+    #[test]
+    fn moved_slots_discard_stale_frames_and_target_changes_clear_overrides() -> Result<(), String> {
+        let cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Reassign>());
+        nsh_testing::Headless::start(cfg)
+            .unwrap()
+            .wait_for("slots reassigned")
+    }
     #[test]
     fn mock_generation_protects_unsaved_inputs_in_the_previewed_module() {
         let entry = Path::new("project/entry/src/main/ets/pages/Index.ets");

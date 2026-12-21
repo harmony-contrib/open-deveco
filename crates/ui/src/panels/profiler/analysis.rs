@@ -21,8 +21,8 @@ use nsh_core::{
     prelude::*,
 };
 use open_deveco_core::{
-    CoreResult, DeviceProcessInfo, DeviceState, ProfileReport, ProfileSampleKind as Kind,
-    ProfileTarget, ProfilerService,
+    CoreResult, DeviceProcessInfo, ProfileReport, ProfileSampleKind as Kind, ProfileTarget,
+    ProfilerService,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -59,12 +59,35 @@ fn error(message: impl Into<SharedString>) {
     state().update(|s| s.error = Some(message.into()))
 }
 fn device() -> Option<String> {
-    store::selected_device_id().or_else(|| {
-        store::devices()
-            .into_iter()
-            .find(|d| d.state == DeviceState::Online)
-            .map(|d| d.id)
-    })
+    store::selected_online_device()
+}
+fn bundle() -> String {
+    let name = state().with(|s| s.bundle.trim().to_owned());
+    if name.is_empty() {
+        store::attach_defaults().0.trim().to_owned()
+    } else {
+        name
+    }
+}
+fn device_changed(id: Option<&str>) {
+    let stale = state().with_untracked(|s| {
+        s.selected
+            .as_ref()
+            .is_some_and(|(old, _)| Some(old.as_str()) != id)
+            || s.processes
+                .as_ref()
+                .is_some_and(|(old, _)| Some(old.as_str()) != id)
+    });
+    if stale {
+        state().update(|s| {
+            if let Some((_, p)) = s.selected.take()
+                && p.bundle_name == s.bundle
+            {
+                s.bundle.clear();
+            }
+            s.processes = None;
+        });
+    }
 }
 
 enum Action {
@@ -145,6 +168,17 @@ fn compare_with(index: usize) {
 
 fn dispatch(action: Action) {
     if busy() {
+        return;
+    }
+    if let Action::Select(index, compare) = &action
+        && !state().with_untracked(|s| {
+            s.history.can_select(
+                *index,
+                *compare,
+                s.report.as_ref().is_some_and(|r| r.heap.is_some()),
+            )
+        })
+    {
         return;
     }
     let services = app_services();
@@ -234,6 +268,7 @@ fn toggle_process_list() {
     };
     let service = app_services().device;
     let tools = store::current_toolchain();
+    let expected = id.clone();
     state().update(|s| {
         s.busy = true;
         s.error = None;
@@ -244,9 +279,12 @@ fn toggle_process_list() {
             let rows = service.list_processes(&id).map_err(|e| e.to_string())?;
             Ok((id, Arc::<[DeviceProcessInfo]>::from(rows)))
         },
-        |result| {
+        move |result| {
             state().update(|s| {
                 s.busy = false;
+                if device().as_ref() != Some(&expected) {
+                    return;
+                }
                 match result {
                     Ok(list) => s.processes = Some(list),
                     Err(e) => s.error = Some(e.into()),
@@ -270,7 +308,9 @@ fn process_picker() -> impl IntoElement {
                 .gap_1()
                 .child(
                     text_field()
+                        .test_id("profiler.bundle")
                         .flex_1()
+                        .min_w(px(0.))
                         .placeholder(|| {
                             if process_list_open() {
                                 nsh_core::t!("attach.filter")
@@ -357,6 +397,9 @@ fn process_picker() -> impl IntoElement {
 }
 
 fn record() {
+    if busy() {
+        return;
+    }
     if crate::companion::supported() {
         error(tr("companion.desktop")());
         return;
@@ -365,15 +408,20 @@ fn record() {
         dispatch(Action::Stop(id));
         return;
     }
+    let kind = profiler_kind();
+    if kind == Kind::Network {
+        requests::toggle();
+        return;
+    }
     let Some(device_id) = device() else {
         error(tr("panels.profiler_no_device")());
         return;
     };
-    let kind = profiler_kind();
-    let mut bundle_name = state().with_untracked(|s| s.bundle.trim().to_owned());
-    if needs_process(kind) && bundle_name.is_empty() {
-        bundle_name = store::attach_defaults().0;
-    }
+    let mut bundle_name = if needs_process(kind) {
+        bundle()
+    } else {
+        state().with_untracked(|s| s.bundle.trim().to_owned())
+    };
     if needs_process(kind) && bundle_name.is_empty() {
         error(tr("panels.profiler_target")());
         return;
@@ -469,6 +517,9 @@ fn select_kind(kind: Kind) {
     if locked() {
         return;
     }
+    if kind != profiler_kind() {
+        charts::clear_chart();
+    }
     state().update(|s| {
         s.kind = Some(kind);
         s.error = None;
@@ -518,6 +569,8 @@ fn scenes() -> impl IntoElement {
             view()
                 .w_full()
                 .flex_row()
+                .flex_wrap()
+                .gap(px(2.))
                 .justify_center()
                 .items_center()
                 .child(dynamic(move || {
@@ -534,11 +587,12 @@ fn scenes() -> impl IntoElement {
                             button()
                                 .test_id(key)
                                 .w(px(70.))
-                                .min_w(px(0.))
+                                .flex_shrink_0()
                                 .flex_col()
                                 .items_center()
                                 .gap_1()
                                 .accessibility_label(tr(key))
+                                .tooltip(crate::controls::hint_tooltip(tr(key)))
                                 .selected(selected)
                                 .disabled(locked)
                                 .on_press(move || select_kind(kind))
@@ -567,6 +621,7 @@ fn scenes() -> impl IntoElement {
                                 )
                                 .child(
                                     text(tr(key))
+                                        .max_w(px(68.))
                                         .text_size(px(12.))
                                         .truncate()
                                         .text_color(|| theme().foreground),
@@ -582,6 +637,18 @@ fn scenes() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .justify_center()
+                .child(
+                    icon_button(
+                        Lucide::ChevronLeft,
+                        tr("profile_view.previous_page"),
+                        || false,
+                        move || {
+                            select_kind(PAGES[(page.get() + PAGES.len() - 1) % PAGES.len()][0].0)
+                        },
+                    )
+                    .test_id("profiler.previous")
+                    .disabled(locked),
+                )
                 .children(PAGES.iter().enumerate().map(move |(n, items)| {
                     button()
                         .test_id(&format!("profiler.page.{n}"))
@@ -601,13 +668,23 @@ fn scenes() -> impl IntoElement {
                             }
                         }))
                         .into_element()
-                })),
+                }))
+                .child(
+                    icon_button(
+                        Lucide::ChevronRight,
+                        tr("profile_view.next_page"),
+                        || false,
+                        move || select_kind(PAGES[(page.get() + 1) % PAGES.len()][0].0),
+                    )
+                    .test_id("profiler.next")
+                    .disabled(locked),
+                ),
         )
         .child(
             text(|| {
                 tr(match profiler_kind() {
                     Kind::Heap => "panels.profiler_heap_help",
-                    Kind::Network => "net_capture.authorize",
+                    Kind::Network => "profile_view.network_help",
                     Kind::Energy => "energy_view.help",
                     Kind::Launch => "panels.profiler_launch_help",
                     _ => "panels.profiler_no_report",
@@ -630,9 +707,13 @@ fn primary_label() -> SharedString {
 }
 
 fn session() -> impl IntoElement {
+    let menu_width = signal(px(288.));
     view()
         .w_full()
         .min_w(px(0.))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            menu_width.set(px((bounds.size.width.0 - 2.).clamp(80., 288.)));
+        })
         .flex_col()
         .gap_3()
         .child(
@@ -641,7 +722,7 @@ fn session() -> impl IntoElement {
                 .border_1()
                 .border_color(|| theme().input)
                 .rounded(px(4.))
-                .child(crate::workspace::device_menu(|| px(288.))),
+                .child(crate::workspace::device_menu(move || menu_width.get())),
         )
         .child(when(
             || needs_process(profiler_kind()) || profiler_kind() == Kind::Network,
@@ -650,7 +731,7 @@ fn session() -> impl IntoElement {
         .child(config_menu(
             Lucide::Activity,
             tr("panels.profiler_realtime"),
-            || px(288.),
+            move || menu_width.get(),
             [
                 (Kind::Memory, "panels.profiler_memory"),
                 (Kind::Network, "panels.profiler_network"),
@@ -726,15 +807,7 @@ fn session() -> impl IntoElement {
                             }
                         },
                         primary_label,
-                        || {
-                            if profiler_kind() == Kind::Network
-                                && !state().with_untracked(|s| s.target.is_some())
-                            {
-                                requests::toggle()
-                            } else {
-                                record()
-                            }
-                        },
+                        record,
                     )
                     .test_id("profiler.create")
                     .disabled(|| {
@@ -781,16 +854,29 @@ fn sidebar(help: Signal<bool>) -> impl IntoElement {
         .child(crate::panels::quality::graphics_button())
 }
 
-pub(super) fn body(help: Signal<bool>) -> impl IntoElement {
-    let _timer = set_interval(Duration::from_secs(1), update_live);
-    let results = view()
+// The left-hand scene chooses the next collector. Keep displaying the
+// current session until a different capture or import supersedes it.
+fn displayed_kind() -> Kind {
+    let scene = profiler_kind();
+    if scene == Kind::Network && requests::has_results() {
+        return scene;
+    }
+    state().with(|s| s.report.as_ref().and_then(|r| r.kind).unwrap_or(scene))
+}
+
+fn results(heap: bool) -> impl IntoElement {
+    view()
         .test_id("profiler-report")
         .w_full()
         .min_w(px(0.))
+        .when(heap, |v| v.h_full().min_h(px(0.)))
         .flex_col()
         .p_2()
         .gap_2()
-        .child(when(|| profiler_kind() == Kind::Heap, snapshots::markers))
+        .child(when(
+            || profiler_kind() == Kind::Heap || displayed_kind() == Kind::Heap,
+            snapshots::markers,
+        ))
         .child(when(
             || state().with(|s| s.error.is_some()),
             || error_banner(|| state().with(|s| s.error.clone().unwrap_or_default())),
@@ -798,7 +884,7 @@ pub(super) fn body(help: Signal<bool>) -> impl IntoElement {
         .child(when(|| profiler_kind() == Kind::Network, requests::body))
         .child(when(
             || {
-                profiler_kind() != Kind::Network
+                displayed_kind() != Kind::Network
                     || state().with(|s| {
                         s.report
                             .as_ref()
@@ -806,7 +892,14 @@ pub(super) fn body(help: Signal<bool>) -> impl IntoElement {
                     })
             },
             report,
-        ));
+        ))
+}
+
+pub(super) fn body(help: Signal<bool>) -> impl IntoElement {
+    let online = computed(device);
+    effect(move || device_changed(online.get().as_deref()));
+    requests::observe_target();
+    let _timer = set_interval(Duration::from_secs(1), update_live);
     // A tall side dock has room to stack the session above the report.
     let stacked = signal(false);
     view()
@@ -835,15 +928,38 @@ pub(super) fn body(help: Signal<bool>) -> impl IntoElement {
                 .child(
                     resizable_panel()
                         .min_size(move || if stacked.get() { px(124.) } else { px(216.) })
-                        .child(scroll().size_full().child(results)),
+                        .child(
+                            when(
+                                || {
+                                    displayed_kind() == Kind::Heap
+                                        && state().with(|s| {
+                                            s.report.as_ref().is_some_and(|r| r.heap.is_some())
+                                        })
+                                },
+                                || results(true),
+                            )
+                            .otherwise(|| scroll().size_full().child(results(false))),
+                        ),
                 ),
         )
 }
 
 fn report() -> impl IntoElement {
-    dynamic(|| {
-        let kind = profiler_kind();
-        let (target, report) = state().with(|s| (s.target.clone(), s.report.clone()));
+    // Scene and process editing share State with the report. Keep the
+    // rendered inspector mounted, without a deep comparison of heap data.
+    #[derive(Clone)]
+    struct Report(Arc<ProfileReport>);
+    impl PartialEq for Report {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+    let display = computed(|| {
+        let kind = displayed_kind();
+        state().with(|s| (kind, s.target.clone(), s.report.clone().map(Report)))
+    });
+    dynamic(move || {
+        let (kind, target, report) = display.get();
         let mut content = view().w_full().min_w(px(0.)).flex_col().gap_1p5();
         if let Some(t) = &target {
             content = content.child(
@@ -853,7 +969,10 @@ fn report() -> impl IntoElement {
                     .text_color(|| theme().destructive),
             );
         }
-        if let Some(r) = report.filter(|r| r.kind == Some(kind)) {
+        if let Some(Report(r)) = report.filter(|r| r.0.kind == Some(kind)) {
+            if kind == Kind::Heap && r.heap.is_some() {
+                return charts::report(r, kind).into_element();
+            }
             content = content.child(charts::report(r, kind));
         } else {
             let key = match kind {

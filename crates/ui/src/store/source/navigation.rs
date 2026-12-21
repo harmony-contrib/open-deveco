@@ -42,6 +42,7 @@ pub(crate) fn tree() -> Signal<Tree> {
 }
 pub(super) fn reset() {
     Query::Hierarchy.cancel();
+    Query::JumpToSymbol.cancel();
     tree().set(Tree::default());
 }
 pub(super) fn show(tab: RightPanelTab) {
@@ -61,17 +62,22 @@ pub(crate) fn go(action: Navigate) {
         Navigate::Types => Some(Supertypes),
         _ => None,
     };
-    if direction.is_some() {
+    // A single-target navigation should leave even an in-flight hierarchy intact.
+    let lane = if direction.is_some() {
+        Query::JumpToSymbol.cancel();
         show(RightPanelTab::Hierarchy);
-    }
+        tree().update(|s| {
+            s.busy = true;
+            s.error = None;
+            s.rows.clear();
+            s.direction = direction;
+        });
+        Query::Hierarchy
+    } else {
+        Query::JumpToSymbol
+    };
     let lsp = app_services().lsp;
-    tree().update(|s| {
-        s.busy = true;
-        s.error = None;
-        s.rows.clear();
-        s.direction = direction;
-    });
-    Query::Hierarchy.schedule(
+    lane.schedule(
         move |_, _| {
             match action {
                 Navigate::Implementation => lsp.goto_implementation(&path, &text, pos),
@@ -83,13 +89,25 @@ pub(crate) fn go(action: Navigate) {
             .map_err(|e| e.to_string())
         },
         move |result| {
-            tree().update(|s| s.busy = false);
+            let report = |message| {
+                if direction.is_some() {
+                    notice(message);
+                } else {
+                    set_status_custom(message);
+                }
+            };
             match result {
-                Ok(sites) if sites.is_empty() => notice(nsh_core::t!("source.empty").to_string()),
+                Ok(sites) if sites.is_empty() => report(nsh_core::t!("source.empty").to_string()),
                 Ok(sites) if sites.len() == 1 && direction.is_none() => jump(&sites[0]),
                 Ok(sites) => {
+                    if direction.is_none() {
+                        Query::Hierarchy.cancel();
+                    }
                     show(RightPanelTab::Hierarchy);
                     tree().update(|s| {
+                        s.busy = false;
+                        s.direction = direction;
+                        s.error = None;
                         s.rows = sites
                             .into_iter()
                             .map(|site| Row {
@@ -104,7 +122,7 @@ pub(crate) fn go(action: Navigate) {
                         toggle(0);
                     }
                 }
-                Err(err) => notice(err),
+                Err(err) => report(err),
             }
         },
     );
@@ -273,7 +291,13 @@ pub(crate) fn restore_pin() {
         }
     });
 }
+pub(crate) fn cannot_export() -> bool {
+    tree().with(|s| s.busy || s.rows.is_empty())
+}
 pub(crate) fn export_text() {
+    if cannot_export() {
+        return;
+    }
     use nsh_core::file_dialog::SaveDialog;
     let project = app_services().project;
     let mut out = String::new();
@@ -291,21 +315,23 @@ pub(crate) fn export_text() {
             .unwrap();
         }
     });
-    spawn(async move {
-        match pick_save_path(
-            SaveDialog::new()
-                .file_name("hierarchy.txt")
-                .title(nsh_core::t!("source.export_text")),
-        )
-        .await
-        {
-            Ok(Some(file)) => match project.write_project_file(&file, &out) {
-                Ok(()) => set_status_custom(file.display().to_string()),
-                Err(err) => set_status_custom(err.to_string()),
-            },
-            Ok(None) => {}
-            Err(err) => set_status_custom(err),
-        }
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            match pick_save_path(
+                SaveDialog::new()
+                    .file_name("hierarchy.txt")
+                    .title(nsh_core::t!("source.export_text")),
+            )
+            .await
+            {
+                Ok(Some(file)) => match project.write_project_file(&file, &out) {
+                    Ok(()) => set_status_custom(file.display().to_string()),
+                    Err(err) => set_status_custom(err.to_string()),
+                },
+                Ok(None) => {}
+                Err(err) => set_status_custom(err),
+            }
+        });
     });
 }
 

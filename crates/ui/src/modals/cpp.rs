@@ -72,7 +72,9 @@ fn file_type(kind: FileKind) -> View {
             .children(options.into_iter().map(move |(src, h)| {
                 menu_action(label(src, h), move || {
                     edit(|t| {
-                        t.source = src.into();
+                        if !t.header_only {
+                            t.source = src.into();
+                        }
                         t.header = h.into()
                     })
                 })
@@ -97,7 +99,13 @@ fn create(kind: FileKind) -> View {
                 .on_change(|s: &str| edit(|t| t.name = s.into()))
                 .on_submit(|_: &str| cpp::submit()),
         ))
-        .child(file_type(kind));
+        .child(
+            when(
+                move || kind == FileKind::Class && template(|t| t.header_only),
+                || file_type(FileKind::Header),
+            )
+            .otherwise(move || file_type(kind)),
+        );
     if kind != FileKind::Source {
         form = form
             .child(row(
@@ -216,6 +224,29 @@ fn members() -> View {
     list
 }
 
+fn matching_source() -> Option<usize> {
+    read(|s| {
+        let Dialog::Insert {
+            choices,
+            cmake,
+            search,
+            ..
+        } = s.dialog.as_ref()?
+        else {
+            return None;
+        };
+        let base = cmake.0.parent()?;
+        let term = search.to_lowercase();
+        choices.iter().position(|path| {
+            path.strip_prefix(base)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .to_lowercase()
+                .contains(&term)
+        })
+    })
+}
+
 fn insert() -> View {
     let mut list = view().w_full().flex_col();
     if let Some(Dialog::Insert { choices, cmake, .. }) = read(|s| s.dialog.clone())
@@ -231,13 +262,13 @@ fn insert() -> View {
             let selected = move || {
                 read(|s| matches!(s.dialog,Some(Dialog::Insert{selected:Some(i),..}) if i==index))
             };
-            list=list.child(button().w_full().px_2().h(px(26.)).rounded(px(4.)).selected(selected)
+            list=list.child(button().w_full().justify_start().px_2().h(px(26.)).rounded(px(4.)).selected(selected)
                 .style_when(move||read(|s|matches!(&s.dialog,Some(Dialog::Insert{search,..}) if !lower.contains(&search.to_lowercase()))), |s|s.hidden())
                 .bg(move||crate::controls::item_background(selected(),false))
                 .hover(move |s| s.bg(move || crate::controls::item_background(selected(), true)))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .on_press(move||update(|d|if let Dialog::Insert{selected,..}=d{*selected=Some(index);}))
-                .child(text(label).truncate().text_size(px(13.))));
+                .child(text(label).flex_1().min_w(px(0.)).truncate().text_size(px(13.)).text_color(move || if selected() {theme().sidebar_primary_foreground} else {theme().foreground})));
         }
     }
     view()
@@ -251,6 +282,18 @@ fn insert() -> View {
                 .w_full()
                 .placeholder(crate::i18n::tr_string("cpp.insert"))
                 .test_id("cpp.search")
+                .submit_behavior(SubmitBehavior::Submit)
+                .on_submit(|_: &str| {
+                    let first = matching_source();
+                    update(|d| {
+                        if let Dialog::Insert { selected, .. } = d
+                            && selected.is_none()
+                        {
+                            *selected = first;
+                        }
+                    });
+                    cpp::submit();
+                })
                 .on_change(|value: &str| {
                     update(|d| {
                         if let Dialog::Insert {
@@ -263,6 +306,10 @@ fn insert() -> View {
                     })
                 }),
         )
+        .child(when(
+            || matching_source().is_none(),
+            || text(tr("cpp.no_matches")).text_color(|| theme().muted_foreground),
+        ))
         .child(list)
 }
 
@@ -295,6 +342,10 @@ pub(crate) fn dialog() -> impl IntoElement {
                 ),
             )
             .child(scroll().max_h(px(404.)).w_full().child(form))
+            .child(when(
+                || read(|s| s.busy),
+                || text(tr("cpp.loading")).text_color(|| theme().muted_foreground),
+            ))
             .child(when(
                 || read(|s| !s.error.is_empty()),
                 || {

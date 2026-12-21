@@ -235,6 +235,7 @@ hvigor:
   changed: "所選目標已變更，請重試。"
 
 run_config:
+  invalid_port: "請輸入介於 1 和 65535 之間的連接埠號碼。"
   auto_apply: "儲存時自動套用熱重載"
   quick_actions: "執行與偵錯動作"
   manage: "管理組態"
@@ -381,6 +382,11 @@ terminal:
   select_all: "全選"
 
 explorer:
+  configuration: "設定"
+  destination_placeholder: "輸入相對於專案根目錄的路徑"
+  empty_open_files: "沒有開啟的檔案"
+  empty_problems: "找不到問題"
+  name_placeholder: "輸入新名稱"
   project_files: "專案檔案"
   open_files: "已開啟的檔案"
   problems: "問題檔案"
@@ -560,6 +566,8 @@ manifest:
   hint: "套用後更新編輯器，儲存後寫入檔案。清單項目用英文逗號分隔。"
 
 transfer:
+  hint_select_modules: "請至少選取一個模組再繼續。"
+  no_modules: "目前專案沒有可選模組。"
   import: "匯入…"
   import_module: "匯入模組"
   import_scope: "匯入 AppScope"
@@ -713,6 +721,8 @@ wizard:
   invalid_version: "請輸入數字版本號，例如 22.1.0。"
 
 modals:
+  history_before_restore: "還原本機歷程記錄前"
+  history_not_editable: "無法在此還原唯讀檔案或二進位檔案。"
   projects_home: "專案目錄"
   parent_folder: "上一層目錄"
   empty_folders: "沒有子目錄"
@@ -728,6 +738,8 @@ modals:
   plugin_rename_preview: "預覽變更"
   plugin_rename_apply: "套用變更"
   new_folder_placeholder: "例如 components"
+  parent_dir_prefix: "上層目錄: "
+  rename_placeholder: "輸入新檔案名稱"
   new_file_placeholder: "例如 Helper.ets"
   delete_title: "確認刪除"
   delete_confirm_prefix: "確定從磁碟永久刪除 "
@@ -935,6 +947,7 @@ resource_checks:
   fill: "補齊缺少的複數類別"
 
 inspection:
+  start_full: "開始完整程式碼檢查。"
   hide: "隱藏問題視窗"
   unused: "未使用的資源"
   permission: "補全權限用途與使用情境"
@@ -956,6 +969,8 @@ inspection:
   warnings: "警告"
   suggestions: "建議"
   search: "依描述或規則 ID 篩選"
+  rule_id: "依規則 ID 篩選"
+  description_filter: "依描述篩選"
   case: "區分大小寫"
   words: "全字比對"
   description: "問題描述"
@@ -1039,6 +1054,8 @@ wireless:
   port: "連接埠號碼範圍為 1025 到 65535。"
 
 device_tools:
+  item_count: "{count} 項"
+  no_matches: "沒有相符的檔案或目錄"
   actions: "裝置動作"
   troubleshoot: "排解裝置連線問題"
   address: "IP:連接埠，如 192.168.1.2:5555"
@@ -1105,6 +1122,7 @@ device_tools:
   working: "正在處理…"
 
 profiles:
+  confirm_delete: "確定刪除預覽設定檔「%{name}」嗎？"
   title: "設定檔"
   multi: "多設定檔預覽"
   running: "執行中的設定檔"
@@ -1129,6 +1147,8 @@ profiles:
   regex: "正規表示式"
 
 panels:
+  ohpm_remove_confirm: "要從模組 %{module} 的 %{scope} 移除 %{package} 嗎？"
+  ohpm_task_busy: "請等待目前工作完成後再變更相依套件。"
   device_name: "裝置名稱"
   device_status: "狀態"
   start_preview: "啟動預覽"
@@ -1142,6 +1162,9 @@ panels:
   open_hilog: "開啟 HiLog 面板"
   problems_empty: "目前工作區未偵測到問題。"
   hilog_waiting: "正在等待已連線的 HarmonyOS / OpenHarmony 裝置輸出 HiLog..."
+  hilog_listening: "正在等待記錄…"
+  hilog_no_matches: "沒有符合目前篩選條件的記錄。"
+  hilog_stopped: "HiLog 擷取已停止。"
   hilog_start: "開始擷取 HiLog"
   hilog_stop: "停止 HiLog"
   hilog_clear: "清空"
@@ -1311,6 +1334,8 @@ tasks:
   done: "所有背景工作已完成"
 
 status:
+  clipboard_requested: "已要求複製到剪貼簿"
+  path_action_failed: "無法開啟所選路徑"
   indexing: "正在建立索引…"
   host_error: "無法初始化工作區"
   ready: "就緒"
@@ -1411,6 +1436,7 @@ status:
   debug_failed: "偵錯失敗"
 
 marketplace:
+  loading_screenshot: "正在載入螢幕截圖…"
   title: "外掛程式市場"
   installed: "已安裝"
   options: "外掛程式市場選項"
@@ -1529,6 +1555,8 @@ agc:
   reset: "套用後使用環境變數中的轉接器，未設定時中斷連線。"
 
 plugins:
+  confirm_uninstall: "確定要解除安裝這個外掛程式嗎？"
+  diagnosis_loading: "正在載入外掛程式診斷資訊…"
   syntax_read: "讀取目前文件的 Tree-sitter 語法樹"
   project_read: "讀取專案與模組資訊"
   workspace_read: "讀取工作區檔案"
@@ -1671,6 +1699,25 @@ coverage:
   next: "下一頁"
 
 vcs:
+  worktree_branch: "新增分支"
+  worktree_branch_error: "請為此修訂新增分支，或選擇本機分支。"
+  jump_prompt: "輸入雜湊值、分支名稱或標籤名稱"
+  add_to_vcs: "新增至版本控制"
+  copy_branch: "複製分支名稱"
+  empty: "暫無內容"
+  replay_drop: "捨棄"
+  replay_edit: "編輯"
+  replay_first: "重定基底時，第一筆保留的提交需選擇「選取」或「編輯」。"
+  replay_fixup: "合併至上一筆提交"
+  replay_pick: "選取"
+  required_fields: "請填寫必填欄位。"
+  resolve_first: "請先解決衝突。"
+  rollback_file: "回復…"
+  select_changes: "請至少選取一項可用的變更。"
+  select_commits: "選取提交以檢視變更"
+  show_diff: "顯示差異"
+  unpin_base: "取消釘選比較基準"
+  worktree_name_error: "工作樹名稱只能包含一層目錄名稱。"
   jump_source: "跳至原始碼"
   branch_actions: "分支操作"
   rollback_lines: "回復這些行"
@@ -1943,6 +1990,8 @@ refactor:
   parameter: "輸入名稱或參數"
 
 release:
+  choose_rules: "套用變更前請選取有效的規則檔案。"
+  select_product: "請至少選取一個要建置的產品。"
   helper: "ObfuscationHelper"
   title: "建置發佈應用程式"
   modules: "模組"
@@ -1980,6 +2029,9 @@ release:
   fault: "用於 FaultLog 還原"
 
 signing:
+  bundle_required: "請先設定產品名稱和套件名稱，再新增簽章設定。"
+  password_required: "請輸入金鑰儲存庫密碼。"
+  settings_changed: "磁碟上的簽章設定已變更，請重新開啟專案結構。"
   structure: "專案結構"
   wizard: "產生金鑰與 CSR"
   upload: "上傳產品"
@@ -2069,6 +2121,20 @@ rust_tests:
   run: "在主機上執行測試"
 
 debugger:
+  intro_launch: "– 啟動"
+  guide_steps: "按一下行號旁的空白處設定中斷點，然後啟動偵錯。\n程式暫停後，選取堆疊框架查看變數或逐步執行程式碼。"
+  intro: "可透過下列方式偵錯程式碼\n– 按一下主工具列的「偵錯」\n– 在編輯器快顯功能表選取「偵錯」"
+  intro_config: "執行設定"
+  intro_help: "? 偵錯程式碼"
+  no_frames: "沒有可用的堆疊框架"
+  no_memory: "暫無資料"
+  no_variables: "沒有可用的變數"
+  no_watches: "沒有監看運算式"
+  eval_expired: "暫停時的堆疊框架已無法使用。"
+  evaluating: "正在求值…"
+  launch_empty: "在 launch.json 中找不到支援的啟動組態。"
+  launch_loading: "正在讀取 launch.json…"
+  preview_loading: "正在載入原始碼…"
   smart: "智慧步入"
   multiple: "選取多部裝置…"
   devices: "裝置"
@@ -2172,6 +2238,8 @@ debugger:
   debugger: "偵錯工具"
 
 extended:
+  light_range: "請輸入 0 至 100000 之間的光照值。"
+  steps_range: "請輸入 0 至 100000 之間的整數步數。"
   title: "擴充控制"
   wearable: "穿戴式裝置"
   device: "裝置"
@@ -2296,6 +2364,7 @@ emulator:
   confirm_image: "從磁碟永久刪除此系統映像？可再重新下載。"
 
 testing:
+  disconnected: "測試執行緒意外終止，請重新整理測試樹或重新執行測試。"
   create_local: "建立本機測試"
   create_instrument: "建立裝置測試"
   create_mock: "建立模擬測試"
@@ -2438,6 +2507,11 @@ analysis:
   none: "暫無資料"
 
 ai:
+  context_docs: "文件"
+  context_files: "檔案"
+  context_search: "搜尋"
+  mcp_empty: "沒有可用工具"
+  mcp_http: "HTTP"
   key_hint: "金鑰儲存在系統憑證庫。停用助理並儲存即可移除金鑰。"
   key_stored: "已儲存至系統憑證庫。留空可保留同一服務的金鑰。"
   key_session: "系統憑證庫無法使用，金鑰僅在本次工作階段保留。"
@@ -2631,6 +2705,7 @@ structure:
   no_data: "暫無資料"
 
 sandbox:
+  readonly: "此偏好設定為唯讀。"
   title: "資料庫檢查器"
   device: "裝置名稱"
   application: "應用程式"
@@ -2748,6 +2823,11 @@ samples:
   community: "社群範例"
 
 media:
+  icon_invalid_name: "圖示名稱只能包含英文字母、數字、連字號或底線。"
+  icon_outside: "請選擇目前專案內的圖片。"
+  table_delete: "要刪除 %{qualifier} 中的 %{name} 嗎？其他限定詞下的值將保留。"
+  table_filtered: "沒有相符的資源。"
+  table_loading: "正在載入資源…"
   image_error: "圖片載入失敗"
   repair_hint: "請嘗試在外部編輯器中開啟圖片並修正檔案格式。"
   table_title: "資源對照表"
@@ -2760,7 +2840,7 @@ media:
   kind_svg: "SVG 向量圖"
   loading: "正在載入媒體預覽…"
   icon_title: "分層圖示精靈"
-  icon_hint: "選擇前景圖與可選背景圖，產生 HarmonyOS 桌面分層圖示資源與 layered_image.json。"
+  icon_hint: "從目前專案選擇圖片，產生前景、背景與分層圖示設定檔。"
   icon_name: "圖示名稱"
   icon_foreground: "前景圖"
   icon_background: "背景圖（可選）"
@@ -2817,6 +2897,7 @@ interaction:
   clear_all: "全部清除"
   empty: "暫無通知"
   search: "搜尋通知"
+  recorded_at: "記錄時間"
   output: "檢視建置輸出"
   tools: "工具鏈設定"
   picker: "無法開啟檔案選擇器"
@@ -2826,6 +2907,9 @@ interaction:
   success: "成功"
 
 migration:
+  no_modules: "無可用模組"
+  no_version: "無可用 SDK"
+  select_modules: "選擇模組"
   title: "API 變更助手"
   all: "全部"
   differences: "掃描版本差異，從"
@@ -2843,6 +2927,14 @@ migration:
   replace: "替換已棄用的 API"
 
 inspector:
+  event_filter: "篩選"
+  event_time: "時間"
+  event_type: "事件類型"
+  event_window: "視窗 ID"
+  reset_view: "重設 3D 視角"
+  search_process: "依處理程序名稱或 PID 篩選"
+  spacing_less: "縮小圖層間距"
+  spacing_more: "增加圖層間距"
   click: "點擊"
   node_id: "識別碼"
   node_type: "元件類型"
@@ -2910,6 +3002,7 @@ quality:
   settings: "檢查設定"
   home: "返回 AppAnalyzer"
   collecting: "正在收集所選應用程式的資料…"
+  cancelling: "正在取消收集…"
   stop: "取消"
   select: "請至少選擇一個檢查項目。"
   target: "請選擇可執行的模組，裝置檢查還需要選擇線上裝置。"
@@ -3071,12 +3164,17 @@ cloud:
   intro: "建立 Stage 應用程式、本機 Node.js 雲端函式和 ArkTS 呼叫介面。"
 
 cpp:
+  close_hierarchy: "關閉包含階層"
+  collapse_node: "摺疊"
+  expand_node: "展開"
   new_class: "新增 C++ 類別"
   new_source: "新增 C/C++ 原始檔"
   new_header: "新增 C/C++ 標頭檔"
   class: "C++ 類別"
   source: "C/C++ 原始檔"
   header: "C/C++ 標頭檔"
+  loading: "正在處理…"
+  no_matches: "沒有符合的原始碼檔案。"
   name: "名稱"
   type: "類型"
   namespace: "命名空間"
@@ -3221,6 +3319,17 @@ compare:
   unified: "統一"
 
 todo:
+  edit_filters: "編輯篩選條件"
+  filter_items: "篩選 TODO 項目"
+  found: "在 {files} 個檔案中找到 {items} 個 TODO 項目"
+  show_all: "顯示全部"
+  changed: "磁碟上的模式已變更，請核對最新清單後重試。"
+  duplicate: "此模式已存在。"
+  invalid_regex: "規則運算式無效"
+  patterns: "顯示 TODO 模式"
+  remove: "刪除模式"
+  save_failed: "無法儲存 TODO 模式"
+  scan_failed: "無法掃描 TODO 項目"
   title: "TODO"
   filter: "篩選 TODO 項目…"
   pattern: "新增模式…"
@@ -3246,6 +3355,9 @@ spell:
   dictionary: "自訂字典"
 
 console:
+  filter: "篩選搜尋結果"
+  invalid: "無效的正規表示式"
+  zero: "0 個結果"
   clear: "清除主控台"
   line: "複製行"
   find: "在主控台中尋找"
@@ -3424,6 +3536,7 @@ energy_view:
 net_capture:
   inspector: "檢查器"
   hilog: "HiLog"
+  url: "網址"
   authorize: "請選擇執行中的偵錯應用程式或輸入套件名稱。錄製需取得裝置偵錯權限。"
   privacy: "已遮蔽常見憑證。要求和回應預覽仍可能含有個人資料。"
   connecting: "正在連線…"
@@ -3439,6 +3552,7 @@ net_capture:
   download: "接收回應"
 
 profile_view:
+  network_help: "查看 HTTP 請求各階段的耗時，找出網路瓶頸。"
   import: "匯入"
   open: "開啟檔案"
   create: "建立工作階段"
@@ -3448,6 +3562,9 @@ profile_view:
   markers: "標記"
   arkts: "ArkTS 快照"
   clear: "清除快照"
+  clear_confirm: "清除所有堆積快照？"
+  previous_page: "上一頁"
+  next_page: "下一頁"
   import_limit: "一次可開啟一份效能報告或最多十份堆快照。"
 
 heap_view:
@@ -3497,6 +3614,7 @@ sync_repos:
   recover: "請關閉同步，依上方列出的原分支和提交逐一核對儲存庫。解決衝突後再試。如需撤銷已推送的提交，請使用還原提交。"
 
 change_lists:
+  duplicate: "已有相同名稱的變更清單。"
   title: "變更清單"
   new: "新增變更清單"
   activate: "設為作用中變更清單"
@@ -3517,6 +3635,7 @@ change_lists:
   split: "部分變更"
 
 merge_view:
+  reset_prompt: "要重設合併結果並捨棄已做的編輯嗎？"
   chess: "顯示棋盤格"
   grid: "顯示網格"
   your_version: "你的版本"

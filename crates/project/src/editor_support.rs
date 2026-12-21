@@ -473,6 +473,7 @@ pub fn load_todo_patterns(root: &Path) -> CoreResult<Vec<TodoPattern>> {
 }
 
 pub fn save_todo_patterns(root: &Path, patterns: &[TodoPattern]) -> CoreResult<()> {
+    compile_todos(patterns)?;
     let mut cfg = read_config(root)?;
     cfg.todos = Some(patterns.to_vec());
     write_config(root, &cfg)
@@ -483,30 +484,31 @@ struct CompiledTodo {
     regex: Regex,
 }
 
-fn compile_todos(patterns: &[TodoPattern]) -> Vec<CompiledTodo> {
-    let mut compiled = Vec::new();
-    for p in patterns {
-        let trimmed = p.pattern.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let expr = if p.regex {
-            trimmed.to_owned()
-        } else {
-            format!(r"(?i)\b{}\b", regex::escape(trimmed))
-        };
-        if let Ok(regex) = Regex::new(&expr) {
-            compiled.push(CompiledTodo {
+fn compile_todos(patterns: &[TodoPattern]) -> CoreResult<Vec<CompiledTodo>> {
+    patterns
+        .iter()
+        .map(|p| {
+            let trimmed = p.pattern.trim();
+            if trimmed.is_empty() {
+                return Err(CoreError::InvalidInput("Empty TODO pattern".into()));
+            }
+            let expr = if p.regex {
+                trimmed.to_owned()
+            } else {
+                format!(r"(?i)\b{}\b", regex::escape(trimmed))
+            };
+            let regex = Regex::new(&expr).map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+            Ok(CompiledTodo {
                 name: if p.name.trim().is_empty() {
-                    trimmed.to_owned()
+                    trimmed
                 } else {
-                    p.name.trim().to_owned()
-                },
+                    p.name.trim()
+                }
+                .to_owned(),
                 regex,
-            });
-        }
-    }
-    compiled
+            })
+        })
+        .collect()
 }
 
 fn scan_text(path: &Path, content: &str, compiled: &[CompiledTodo], out: &mut Vec<TodoMatch>) {
@@ -527,29 +529,44 @@ fn scan_text(path: &Path, content: &str, compiled: &[CompiledTodo], out: &mut Ve
     }
 }
 
+fn scan_todo_file(
+    path: &Path,
+    compiled: &[CompiledTodo],
+    out: &mut Vec<TodoMatch>,
+) -> CoreResult<()> {
+    // The persisted list contains the markers themselves. Never index it.
+    if compiled.is_empty() || path.ends_with(".opendeveco/editor-support.json") {
+        return Ok(());
+    }
+    let fail = |e: std::io::Error| CoreError::Internal(format!("{}: {e}", path.display()));
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_SCAN_FILE_BYTES => {}
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(fail(e)),
+    }
+    match fs::read_to_string(path) {
+        Ok(text) if !text.contains('\0') => scan_text(path, &text, compiled, out),
+        Ok(_) => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+            ) => {}
+        Err(e) => return Err(fail(e)),
+    }
+    Ok(())
+}
+
 pub fn scan_todos_in_file(path: &Path, patterns: &[TodoPattern]) -> CoreResult<Vec<TodoMatch>> {
-    let compiled = compile_todos(patterns);
-    if compiled.is_empty() {
-        return Ok(Vec::new());
-    }
-    let meta = match fs::metadata(path) {
-        Ok(m) if m.is_file() && m.len() <= MAX_SCAN_FILE_BYTES => m,
-        _ => return Ok(Vec::new()),
-    };
-    let _ = meta;
-    let Ok(content) = fs::read_to_string(path) else {
-        return Ok(Vec::new());
-    };
-    if content.contains('\0') {
-        return Ok(Vec::new());
-    }
+    let compiled = compile_todos(patterns)?;
     let mut matches = Vec::new();
-    scan_text(path, &content, &compiled, &mut matches);
+    scan_todo_file(path, &compiled, &mut matches)?;
     Ok(matches)
 }
 
 pub fn scan_todos(root: &Path, patterns: &[TodoPattern]) -> CoreResult<Vec<TodoMatch>> {
-    let compiled = compile_todos(patterns);
+    let compiled = compile_todos(patterns)?;
     if compiled.is_empty() {
         return Ok(Vec::new());
     }
@@ -564,23 +581,11 @@ pub fn scan_todos(root: &Path, patterns: &[TodoPattern]) -> CoreResult<Vec<TodoM
             true
         })
         .build();
-    for entry in walker.flatten() {
-        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-            continue;
+    for entry in walker {
+        let entry = entry.map_err(|e| CoreError::Internal(e.to_string()))?;
+        if entry.file_type().is_some_and(|ft| ft.is_file()) {
+            scan_todo_file(entry.path(), &compiled, &mut matches)?;
         }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if meta.len() > MAX_SCAN_FILE_BYTES {
-            continue;
-        }
-        let Ok(content) = fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        if content.contains('\0') {
-            continue;
-        }
-        scan_text(entry.path(), &content, &compiled, &mut matches);
     }
     matches.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
     Ok(matches)
@@ -748,6 +753,34 @@ mod tests {
                 .updated
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn todo_validation_preserves_config_and_incremental_scans_remove_deleted_files() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let patterns = TodoPattern::defaults();
+        save_todo_patterns(root, &patterns).unwrap();
+        let invalid = [TodoPattern {
+            name: "TODO".into(),
+            pattern: "(".into(),
+            regex: true,
+        }];
+        assert!(save_todo_patterns(root, &invalid).is_err());
+        assert_eq!(load_todo_patterns(root).unwrap(), patterns);
+        assert!(scan_todos(root, &invalid).is_err());
+        assert!(scan_todos(&root.join("missing"), &patterns).is_err());
+        let path = root.join("Index.ets");
+        assert!(scan_todos_in_file(&path, &invalid).is_err());
+        fs::write(&path, "// TODO verify").unwrap();
+        fs::write(root.join("image"), [0xff, 0xf0]).unwrap();
+        let all = scan_todos(root, &patterns).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all, scan_todos_in_file(&path, &patterns).unwrap());
+        fs::remove_file(&path).unwrap();
+        assert!(scan_todos_in_file(&path, &patterns).unwrap().is_empty());
+        save_todo_patterns(root, &[]).unwrap();
+        assert!(load_todo_patterns(root).unwrap().is_empty());
     }
 
     #[test]

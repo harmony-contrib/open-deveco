@@ -1,5 +1,6 @@
 //! 基于 `notify` 的工作区磁盘文件变更监听（过滤构建缓存目录）。
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -7,15 +8,59 @@ use std::sync::{Arc, Mutex};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use open_deveco_core::{CoreError, CoreResult};
 
+/// Keep file names until the next poll. A directory operation or event storm
+/// invalidates the entire index, without accumulating an unbounded list.
+#[derive(Default)]
+struct Changes {
+    files: BTreeSet<PathBuf>,
+    all: bool,
+}
+
+impl Changes {
+    fn record(&mut self, event: &Event) {
+        if self.all {
+            return;
+        }
+        for path in event.paths.iter().filter(|p| is_source_path(p)) {
+            if matches!(
+                event.kind,
+                EventKind::Remove(notify::event::RemoveKind::Folder)
+            ) || path.is_dir()
+                || path.ends_with(".gitignore")
+                || path.ends_with(".ignore")
+            {
+                self.all = true;
+                break;
+            }
+            self.files.insert(path.clone());
+            if self.files.len() > 256 {
+                self.all = true;
+                break;
+            }
+        }
+    }
+
+    fn take(&mut self) -> Option<Vec<PathBuf>> {
+        let batch = std::mem::take(self);
+        if batch.all {
+            Some(Vec::new())
+        } else if batch.files.is_empty() {
+            None
+        } else {
+            Some(batch.files.into_iter().collect())
+        }
+    }
+}
+
 struct ActiveWatcher {
     roots: Vec<PathBuf>,
+    changes: Arc<Mutex<Changes>>,
     _watcher: RecommendedWatcher,
 }
 
 /// 线程安全的工作区文件变更监听管理器。
 #[derive(Debug)]
 pub struct WorkspaceWatcher {
-    changed: Arc<AtomicBool>,
     git_changed: Arc<AtomicBool>,
     preview_changed: Arc<AtomicBool>,
     active: Mutex<Option<ActiveWatcher>>,
@@ -38,7 +83,6 @@ impl Default for WorkspaceWatcher {
 impl WorkspaceWatcher {
     pub fn new() -> Self {
         Self {
-            changed: Arc::new(AtomicBool::new(false)),
             git_changed: Arc::new(AtomicBool::new(false)),
             preview_changed: Arc::new(AtomicBool::new(false)),
             active: Mutex::new(None),
@@ -51,12 +95,12 @@ impl WorkspaceWatcher {
 
     pub fn watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()> {
         let roots = folders.to_vec();
-        let flag = self.changed.clone();
+        let changes = Arc::new(Mutex::new(Changes::default()));
+        let pending = Arc::clone(&changes);
         let git_flag = self.git_changed.clone();
         let preview_flag = self.preview_changed.clone();
         preview_flag.store(false, Ordering::SeqCst);
         git_flag.store(false, Ordering::SeqCst);
-        flag.store(false, Ordering::SeqCst);
 
         let mut watcher = RecommendedWatcher::new(
             move |res: notify::Result<Event>| match res {
@@ -65,7 +109,10 @@ impl WorkspaceWatcher {
                         if ev.paths.iter().any(|path| is_preview_input(path)) {
                             preview_flag.store(true, Ordering::SeqCst);
                         }
-                        flag.store(true, Ordering::SeqCst);
+                        pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .record(&ev);
                     }
                     if matches!(
                         ev.kind,
@@ -93,6 +140,7 @@ impl WorkspaceWatcher {
         let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(ActiveWatcher {
             roots,
+            changes,
             _watcher: watcher,
         });
         Ok(())
@@ -107,7 +155,17 @@ impl WorkspaceWatcher {
     }
 
     pub fn take_changed(&self) -> bool {
-        self.changed.swap(false, Ordering::SeqCst)
+        self.take_changes().is_some()
+    }
+
+    pub(crate) fn take_changes(&self) -> Option<Vec<PathBuf>> {
+        let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        active
+            .as_ref()?
+            .changes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 }
 
@@ -191,4 +249,28 @@ fn preview_reloads_source_and_resources_but_ignores_compiler_outputs() {
     ] {
         assert!(!is_preview_input(Path::new(name)));
     }
+}
+
+#[test]
+fn watcher_batches_coalesce_paths_and_fall_back_for_directories() {
+    let mut changes = Changes::default();
+    let rename = Event::new(EventKind::Modify(notify::event::ModifyKind::Name(
+        notify::event::RenameMode::Both,
+    )))
+    .add_path("src/a.ets".into())
+    .add_path("src/b.ets".into())
+    .add_path("build/out.ets".into());
+    changes.record(&rename);
+    changes.record(&rename);
+    assert_eq!(
+        changes.take(),
+        Some(vec!["src/a.ets".into(), "src/b.ets".into()])
+    );
+    assert_eq!(changes.take(), None);
+    changes.record(&rename);
+    changes.record(
+        &Event::new(EventKind::Remove(notify::event::RemoveKind::Folder)).add_path("src".into()),
+    );
+    assert_eq!(changes.take(), Some(Vec::new()));
+    assert_eq!(changes.take(), None);
 }

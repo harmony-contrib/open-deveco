@@ -20,8 +20,11 @@ use std::{
 
 mod waterfall;
 
+type Target = (String, String, Option<u32>);
+
 #[derive(Default, Clone)]
 struct Session {
+    origin: Option<(std::path::PathBuf, Option<Target>)>,
     capture: Option<Arc<dyn NetworkCapture>>,
     cancel: Option<Arc<AtomicBool>>,
     hilog: bool,
@@ -107,10 +110,10 @@ impl Session {
 fn session() -> Signal<Session> {
     crate::projects::local::<Session>()
 }
-fn target() -> Option<(String, String, Option<u32>)> {
+fn target() -> Option<Target> {
     let id = device()?;
+    let bundle = super::bundle();
     state().with(|s| {
-        let bundle = s.bundle.trim();
         if id.is_empty() || bundle.is_empty() {
             return None;
         }
@@ -122,7 +125,7 @@ fn target() -> Option<(String, String, Option<u32>)> {
         } else {
             None
         };
-        Some((id, bundle.to_owned(), pid))
+        Some((id, bundle, pid))
     })
 }
 fn start() {
@@ -131,6 +134,11 @@ fn start() {
         return;
     }
     let Some((id, bundle, pid)) = target() else {
+        super::error(tr(if device().is_none() {
+            "panels.profiler_no_device"
+        } else {
+            "panels.profiler_target"
+        })());
         return;
     };
     let services = app_services();
@@ -138,6 +146,10 @@ fn start() {
     let cancel = Arc::new(AtomicBool::new(false));
     session().update(|s| {
         s.stop();
+        s.origin = Some((
+            store::current_project_root(),
+            Some((id.clone(), bundle.clone(), pid)),
+        ));
         s.cancel = Some(cancel.clone());
         s.clear();
         s.cleared_through = 0;
@@ -207,6 +219,9 @@ fn poll() {
 pub(super) fn recording() -> bool {
     session().with(|s| s.capture.is_some() || s.busy)
 }
+pub(super) fn has_results() -> bool {
+    recording() || session().with(|s| !s.events.is_empty() || !s.error.is_empty())
+}
 pub(super) fn can_toggle() -> bool {
     recording() || target().is_some()
 }
@@ -230,7 +245,7 @@ fn source(hilog: bool) -> impl IntoElement {
         move || session().with(|s| s.hilog == hilog),
         move || {
             if !recording() && session().with_untracked(|s| s.hilog != hilog) {
-                reset();
+                reset((store::current_project_root(), target()));
                 session().update(|s| s.hilog = hilog);
             }
         },
@@ -288,12 +303,19 @@ fn toolbar() -> impl IntoElement {
 }
 
 fn timeline() -> impl IntoElement {
+    const STATUS: f32 = 68.;
+    const DURATION: f32 = 86.;
     let visible = computed(|| {
-        let window = super::charts::active_window();
+        let window = state()
+            .with(|s| s.report.as_ref().and_then(|r| r.kind))
+            .filter(|&kind| kind == super::Kind::Network)
+            .and_then(|_| super::charts::active_window());
         session().with(|s| s.filtered(window))
     });
-    view()
+    let table = view()
         .w_full()
+        .min_w(px(460.))
+        .flex_shrink_0()
         .flex_col()
         .child(
             view()
@@ -302,10 +324,25 @@ fn timeline() -> impl IntoElement {
                 .bg(|| theme().muted)
                 .px_1()
                 .gap_1()
-                .child(text("URL").flex_1().text_size(px(12.)))
-                .child(text(tr("sandbox.status")).w(px(50.)).text_size(px(12.)))
-                .child(text(tr("sandbox.duration")).w(px(68.)).text_size(px(12.)))
-                .child(text(tr("sandbox.waterfall")).w(px(108.)).text_size(px(12.))),
+                .child(text(tr("net_capture.url")).flex_1().text_size(px(12.)))
+                .child(
+                    text(tr("sandbox.status"))
+                        .w(px(STATUS))
+                        .flex_shrink_0()
+                        .text_size(px(12.)),
+                )
+                .child(
+                    text(tr("sandbox.duration"))
+                        .w(px(DURATION))
+                        .flex_shrink_0()
+                        .text_size(px(12.)),
+                )
+                .child(
+                    text(tr("sandbox.waterfall"))
+                        .w(px(waterfall::WIDTH))
+                        .flex_shrink_0()
+                        .text_size(px(12.)),
+                ),
         )
         .child(scroll().max_h(px(174.)).w_full().child(dynamic(move || {
             let events = visible.get();
@@ -325,6 +362,7 @@ fn timeline() -> impl IntoElement {
                     button()
                         .test_id(&format!("network-row-{index}"))
                         .h(px(24.))
+                        .flex_shrink_0()
                         .w_full()
                         .flex_row()
                         .items_center()
@@ -350,7 +388,8 @@ fn timeline() -> impl IntoElement {
                         )
                         .child(
                             text(status(&item))
-                                .w(px(50.))
+                                .w(px(STATUS))
+                                .flex_shrink_0()
                                 .text_size(px(12.))
                                 .text_color(move || {
                                     if failed {
@@ -363,13 +402,16 @@ fn timeline() -> impl IntoElement {
                         .child(
                             text(format!("{} ms", item.duration_ms))
                                 .text_size(px(12.))
-                                .w(px(68.)),
+                                .flex_shrink_0()
+                                .w(px(DURATION))
+                                .truncate(),
                         )
                         .child(waterfall::summary(&item, first, total)),
                 );
             }
             rows
-        })))
+        })));
+    scroll().horizontal().w_full().child(table)
 }
 
 fn details() -> impl IntoElement {
@@ -461,28 +503,29 @@ fn details() -> impl IntoElement {
         ))
 }
 
-fn reset() {
+fn reset(origin: (std::path::PathBuf, Option<Target>)) {
     session().update(|s| {
         s.stop();
         *s = Session {
+            origin: Some(origin),
             epoch: s.epoch,
             hilog: s.hilog,
             ..Default::default()
         }
     });
 }
-pub(super) fn body() -> impl IntoElement {
-    let previous = signal(None);
-    effect(move || {
+pub(super) fn observe_target() {
+    effect(|| {
         let key = (store::current_project_root(), target());
-        untracked(|| {
-            if previous.get_untracked().as_ref() != Some(&key) {
-                reset();
-                previous.set(Some(key));
-            }
-        })
+        if session().with_untracked(|s| s.origin.as_ref() != Some(&key)) {
+            reset(key);
+        }
     });
-    cleanup(reset);
+    // The collector belongs to the tool window, not to a particular report
+    // layout. Opening a capture can itself replace a visible heap report.
+    cleanup(|| session().update(Session::stop));
+}
+pub(super) fn body() -> impl IntoElement {
     let _poll = set_interval(Duration::from_millis(350), poll);
     view()
         .w_full()
@@ -503,34 +546,56 @@ pub(super) fn body() -> impl IntoElement {
             when(
                 || session().with(|s| s.events.is_empty()),
                 || {
-                    text(|| {
-                        session().with(|s| {
-                            if s.capture.is_some() {
-                                tr("net_capture.waiting")()
-                            } else if s.busy {
-                                tr("net_capture.connecting")()
-                            } else if s.hilog {
-                                tr("sandbox.diagnostics")()
-                            } else {
-                                tr("net_capture.authorize")()
-                            }
-                        })
-                    })
-                    .w_full()
-                    .text_size(px(12.))
-                    .text_color(|| theme().muted_foreground)
+                    when(
+                        || super::displayed_kind() == super::Kind::Network,
+                        || {
+                            text(|| {
+                                session().with(|s| {
+                                    if s.capture.is_some() {
+                                        tr("net_capture.waiting")()
+                                    } else if s.busy {
+                                        tr("net_capture.connecting")()
+                                    } else if s.hilog {
+                                        tr("sandbox.diagnostics")()
+                                    } else {
+                                        tr("net_capture.authorize")()
+                                    }
+                                })
+                            })
+                            .w_full()
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground)
+                        },
+                    )
                 },
             )
             .otherwise(|| {
+                let narrow = signal(false);
                 view()
                     .w_full()
+                    .min_w(px(0.))
                     .flex_row()
-                    .flex_wrap()
+                    .on_layout(move |bounds: &Bounds<Points>| {
+                        narrow.set(bounds.size.width < px(800.))
+                    })
+                    .style_when(move || narrow.get(), |s| s.flex_col())
                     .gap_1()
-                    .child(view().flex_1().min_w(px(276.)).child(timeline()))
+                    .child(
+                        view()
+                            .min_w(px(0.))
+                            .w_full()
+                            .style_when(move || !narrow.get(), |s| s.flex_1())
+                            .child(timeline()),
+                    )
                     .child(when(
                         || session().with(|s| s.selected.is_some()),
-                        || view().flex_1().min_w(px(254.)).child(details()),
+                        move || {
+                            view()
+                                .min_w(px(0.))
+                                .w_full()
+                                .style_when(move || !narrow.get(), |s| s.w(relative(0.40)))
+                                .child(details())
+                        },
                     ))
             }),
         )

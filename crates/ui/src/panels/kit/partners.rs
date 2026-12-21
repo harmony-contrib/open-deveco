@@ -15,14 +15,22 @@ pub(crate) fn partners_window() -> impl IntoElement {
     )
 }
 
-fn added(pkg: &str) -> bool {
-    store::ohpm_active_module().is_some_and(|m| {
-        m.dependencies
-            .iter()
-            .chain(&m.dev_dependencies)
-            .chain(&m.dynamic_dependencies)
-            .any(|(name, _)| name == pkg)
-    })
+fn dependencies() -> BTreeSet<String> {
+    let Some(module) = store::ohpm_active_module() else {
+        return BTreeSet::new();
+    };
+    module
+        .dependencies
+        .into_iter()
+        .chain(module.dev_dependencies)
+        .chain(module.dynamic_dependencies)
+        .map(|(package, _)| package)
+        .collect()
+}
+
+fn refresh() {
+    store::refresh_ohpm_modules();
+    kit::load();
 }
 
 fn module_picker() -> impl IntoElement {
@@ -49,7 +57,7 @@ fn module_picker() -> impl IntoElement {
     )
 }
 
-fn details(item: &PartnerSdk, tab: Signal<usize>) -> AnyElement {
+fn details(item: &PartnerSdk, tab: Signal<usize>, installed: bool) -> AnyElement {
     let tabs = [
         "kit.details",
         "kit.privacy",
@@ -67,7 +75,6 @@ fn details(item: &PartnerSdk, tab: Signal<usize>) -> AnyElement {
         ));
     }
     let copy = item.clone();
-    let installed = added(&item.package);
     let content = match tab.get() {
         1 => item.permissions.join("\n"),
         2 => item.compatibility.clone(),
@@ -129,15 +136,50 @@ fn details(item: &PartnerSdk, tab: Signal<usize>) -> AnyElement {
         .into_element()
 }
 
-fn body() -> impl IntoElement {
+pub(crate) fn body() -> impl IntoElement {
     let query = signal(String::new());
     let category = signal(String::new());
     let installed = signal(false);
     let selection = signal(String::new());
     let tab = signal(0usize);
-    spawn(async {
+    kit::watch_catalog(move || {
+        category.set(String::new());
+        selection.set(String::new());
+        tab.set(0);
         store::refresh_ohpm_modules();
-        kit::load();
+    });
+    let catalog = computed(kit::catalog);
+    let packages = computed(dependencies);
+    let matches = computed(move || {
+        let term = query.get().trim().to_lowercase();
+        let category = category.get();
+        let installed = installed.get();
+        catalog.with(|data| {
+            data.partners
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    (category.is_empty() || category == p.category)
+                        && (!installed || packages.with(|deps| deps.contains(&p.package)))
+                        && [&p.name, &p.package, &p.publisher, &p.description]
+                            .iter()
+                            .any(|v| v.to_lowercase().contains(&term))
+                })
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>()
+        })
+    });
+    let active = computed(move || {
+        let selection = selection.get();
+        catalog.with(|data| {
+            matches.with(|items| {
+                items
+                    .iter()
+                    .copied()
+                    .find(|&index| data.partners[index].package == selection)
+                    .or_else(|| items.first().copied())
+            })
+        })
     });
     view()
         .w_full()
@@ -166,12 +208,10 @@ fn body() -> impl IntoElement {
                 ))
                 .child(view().flex_1())
                 .child(dynamic(|| vec![module_picker().into_element()]))
-                .child(icon_button(
-                    Lucide::RefreshCw,
-                    tr("kit.refresh"),
-                    || false,
-                    kit::load,
-                )),
+                .child(
+                    icon_button(Lucide::RefreshCw, tr("kit.refresh"), || false, refresh)
+                        .test_id("partner-refresh"),
+                ),
         )
         .child(
             view()
@@ -196,7 +236,8 @@ fn body() -> impl IntoElement {
                         )
                         .child(scroll().w_full().flex_1().min_h(px(0.)).child(dynamic(
                             move || {
-                                let cats = kit::catalog()
+                                let cats = catalog
+                                    .get()
                                     .partners
                                     .iter()
                                     .map(|p| p.category.clone())
@@ -219,93 +260,88 @@ fn body() -> impl IntoElement {
                             },
                         ))),
                 )
-                .child(dynamic(move || {
-                    let data = kit::catalog();
-                    let term = query.get().trim().to_lowercase();
-                    let items = data
-                        .partners
-                        .iter()
-                        .filter(|p| {
-                            (category.get().is_empty() || category.get() == p.category)
-                                && (!installed.get() || added(&p.package))
-                                && [&p.name, &p.package, &p.publisher, &p.description]
-                                    .iter()
-                                    .any(|v| v.to_lowercase().contains(&term))
-                        })
-                        .collect::<Vec<_>>();
-                    let active = items
-                        .iter()
-                        .find(|p| p.package == selection.get())
-                        .copied()
-                        .or_else(|| items.first().copied());
-                    let Some(item) = active else {
-                        let msg = kit::notice().unwrap_or_else(|| {
-                            nsh_core::t!(if kit::busy() {
-                                "kit.loading"
-                            } else if data.partners.is_empty() {
-                                "kit.index"
-                            } else {
-                                "kit.no_match"
-                            })
-                        });
-                        return vec![
-                            view()
-                                .flex_1()
-                                .h_full()
-                                .items_center()
-                                .justify_center()
-                                .child(note(SharedString::from(msg)))
-                                .into_element(),
-                        ];
-                    };
-                    let mut rows = view().w_full().flex_col();
-                    for p in items {
-                        let name = p.package.clone();
-                        let selected = name == item.package;
-                        rows = rows.child(
-                            button()
-                                .w_full()
-                                .flex_col()
-                                .gap_1()
-                                .p_3()
-                                .selected(selected)
-                                .bg(move || {
-                                    if selected {
-                                        theme().sidebar_primary
-                                    } else {
-                                        theme().card
-                                    }
+                // Keep both scroll views mounted. Detail tabs never rebuild the
+                // list, and selection only changes the highlight of each row.
+                .child(
+                    scroll()
+                        .test_id("partner-list")
+                        .w(relative(0.285))
+                        .h_full()
+                        .child(dynamic(move || {
+                            let data = catalog.get();
+                            let mut rows = view().w_full().flex_col();
+                            for index in matches.get() {
+                                let p = &data.partners[index];
+                                let name = p.package.clone();
+                                let selected = move || active.get() == Some(index);
+                                rows = rows.child(
+                                    button()
+                                        .test_id(&format!("partner-item-{index}"))
+                                        .w_full()
+                                        .flex_col()
+                                        .gap_1()
+                                        .p_3()
+                                        .selected(selected)
+                                        .bg(move || {
+                                            if selected() {
+                                                theme().sidebar_primary
+                                            } else {
+                                                theme().card
+                                            }
+                                        })
+                                        .hover(|s| s.bg(|| theme().accent))
+                                        .on_press(move || {
+                                            if !selected() {
+                                                selection.set(name.clone());
+                                                tab.set(0);
+                                            }
+                                        })
+                                        .child(title(SharedString::from(p.name.clone())))
+                                        .child(note(SharedString::from(format!(
+                                            "{} · {}",
+                                            p.version, p.publisher
+                                        ))))
+                                        .child(
+                                            text(SharedString::from(p.description.clone()))
+                                                .text_size(px(12.))
+                                                .truncate(),
+                                        ),
+                                );
+                            }
+                            vec![rows.into_element()]
+                        })),
+                )
+                .child(
+                    scroll()
+                        .test_id("partner-details")
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h_full()
+                        .child(dynamic(move || {
+                            let data = catalog.get();
+                            if let Some(item) = active.get().and_then(|i| data.partners.get(i)) {
+                                return vec![details(
+                                    item,
+                                    tab,
+                                    packages.with(|deps| deps.contains(&item.package)),
+                                )];
+                            }
+                            let msg = kit::notice().unwrap_or_else(|| {
+                                nsh_core::t!(if kit::busy() {
+                                    "kit.loading"
+                                } else if data.partners.is_empty() {
+                                    "kit.index"
+                                } else {
+                                    "kit.no_match"
                                 })
-                                .hover(|s| s.bg(|| theme().accent))
-                                .on_press(move || {
-                                    selection.set(name.clone());
-                                    tab.set(0);
-                                })
-                                .child(title(SharedString::from(p.name.clone())))
-                                .child(note(SharedString::from(format!(
-                                    "{} · {}",
-                                    p.version, p.publisher
-                                ))))
-                                .child(
-                                    text(SharedString::from(p.description.clone()))
-                                        .text_size(px(12.))
-                                        .truncate(),
-                                ),
-                        );
-                    }
-                    vec![
-                        scroll()
-                            .w(relative(0.285))
-                            .h_full()
-                            .child(rows)
-                            .into_element(),
-                        view()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .h_full()
-                            .child(scroll().w_full().h_full().child(details(item, tab)))
-                            .into_element(),
-                    ]
-                })),
+                            });
+                            vec![
+                                view()
+                                    .p_4()
+                                    .child(note(SharedString::from(msg)))
+                                    .into_element(),
+                            ]
+                        })),
+                ),
         )
 }

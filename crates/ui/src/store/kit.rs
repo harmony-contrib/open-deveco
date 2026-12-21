@@ -11,6 +11,7 @@ pub(super) struct State {
     pub pending: Option<Arc<Preview>>,
     busy: bool,
     loading: bool,
+    source: Option<CatalogSource>,
     pub partners: bool,
     pub(super) revision: u64,
 }
@@ -68,23 +69,70 @@ pub(crate) fn dismiss() {
     });
 }
 
-pub(crate) fn load() {
-    crate::plugins::app_owner().run(load_catalog)
+#[derive(Clone, PartialEq)]
+struct CatalogSource {
+    root: PathBuf,
+    sdk: PathBuf,
+    version: Option<String>,
+    product: String,
+    open_harmony: bool,
 }
 
-fn load_catalog() {
-    let sdk = store_sdk();
-    let product = active_product();
-    let open_harmony = state().with_untracked(|s| {
-        s.project
+fn catalog_source() -> CatalogSource {
+    state().with(|s| {
+        let product = configurations::active(s).product_name.clone();
+        let open_harmony = s
+            .project
             .products
             .iter()
             .find(|p| p.name == product)
             .or_else(|| s.project.products.first())
             .and_then(|p| p.runtime_os.as_deref())
-            .is_some_and(|v| v.eq_ignore_ascii_case("OpenHarmony"))
+            .is_some_and(|v| v.eq_ignore_ascii_case("OpenHarmony"));
+        CatalogSource {
+            root: s.project.root.clone(),
+            sdk: s
+                .toolchain
+                .sdk_path
+                .as_ref()
+                .map(PathBuf::from)
+                .unwrap_or_default(),
+            version: s.sdk_active_version.clone(),
+            product,
+            open_harmony,
+        }
+    })
+}
+
+/// The dock and the partner window can be open at the same time. Observe
+/// their shared inputs without issuing a second request for the same change.
+pub(crate) fn watch_catalog(reset: impl Fn() + 'static) {
+    let source = computed(catalog_source);
+    effect(move || {
+        let current = source.get();
+        untracked(|| {
+            reset();
+            if state().with_untracked(|s| s.kit.source.as_ref() != Some(&current)) {
+                crate::plugins::app_owner().run(|| load_catalog(current));
+            }
+        })
     });
+}
+
+pub(crate) fn load() {
+    crate::plugins::app_owner().run(|| load_catalog(catalog_source()))
+}
+
+fn load_catalog(source: CatalogSource) {
+    let sdk = source.sdk.clone();
+    let open_harmony = source.open_harmony;
     let revision = begin(true);
+    state().update(|s| {
+        if s.kit.source.as_ref() != Some(&source) {
+            s.kit.catalog = Arc::default();
+            s.kit.source = Some(source);
+        }
+    });
     let services = app_services();
     crate::plugins::background_task(
         move |plugins| {
@@ -139,16 +187,6 @@ fn load_catalog() {
             });
         },
     );
-}
-
-fn store_sdk() -> PathBuf {
-    state().with_untracked(|s| {
-        s.toolchain
-            .sdk_path
-            .as_ref()
-            .map(PathBuf::from)
-            .unwrap_or_default()
-    })
 }
 
 fn target(reason: String) -> Option<KitTarget> {

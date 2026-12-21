@@ -71,7 +71,8 @@ pub(super) fn poll() {
     }
 }
 fn start(path: Option<PathBuf>) {
-    if Screen::unavailable() {
+    // A recording destination picker may resolve after mirroring started.
+    if Screen::unavailable() || live() {
         return;
     }
     let device = id();
@@ -85,7 +86,7 @@ fn start(path: Option<PathBuf>) {
     let input_toolchain = toolchain.clone();
     let errors = Arc::new(Mutex::new(None::<String>));
     let errors_bg = errors.clone();
-    std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("device-mirror-input".into())
         .spawn(move || {
             input_service.configure_toolchain(&input_toolchain);
@@ -95,7 +96,10 @@ fn start(path: Option<PathBuf>) {
                 }
             }
         })
-        .ok();
+    {
+        Screen::message(e);
+        return;
+    }
     Screen::state().update(|s| {
         s.page.slot = Some(slot);
         s.page.input_tx = Some(tx);
@@ -167,9 +171,12 @@ fn paste_clipboard() {
     if !live() || Screen::state().with_untracked(|s| s.device != id()) {
         return;
     }
+    let session = Screen::state().with_untracked(|s| (s.epoch, s.page.version));
     spawn(async move {
         let text = clipboard_text().await;
-        if !text.is_empty() {
+        if !text.is_empty()
+            && Screen::state().with_untracked(|s| (s.epoch, s.page.version) == session)
+        {
             input(DeviceInput::Text(text));
         }
     });
@@ -180,6 +187,14 @@ enum MappedKey {
     Input(DeviceInput),
     Paste,
     None,
+}
+
+fn keyboard_action(event: &KeyEvent) -> MappedKey {
+    let m = event.modifiers;
+    if event.cancelled || event.is_composing || m.alt || m.alt_graph {
+        return MappedKey::None;
+    }
+    map_key_event(&event.key, m.ctrl || m.cmd)
 }
 
 fn map_key_event(key: &str, ctrl_or_cmd: bool) -> MappedKey {
@@ -246,12 +261,13 @@ pub(super) fn toolbar() -> impl IntoElement {
                 || {
                     if recording() {
                         stop()
-                    } else {
+                    } else if !live() {
                         Screen::save_as("recording.gif".into(), |p| start(Some(p)))
                     }
                 },
             )
-            .disabled(Screen::unavailable),
+            .test_id("mirror.record")
+            .disabled(|| Screen::unavailable() || (live() && !recording())),
         )
         .child(
             icon_button(
@@ -387,14 +403,11 @@ pub(super) fn canvas() -> impl IntoElement {
                 .inset_0()
                 .focusable(true)
                 .element_ref(&focus)
-                .on_key_down(move |e: &KeyEvent| {
-                    let ctrl_or_cmd =
-                        (e.modifiers.ctrl || e.modifiers.cmd) && !e.modifiers.alt_graph;
-                    match map_key_event(&e.key, ctrl_or_cmd) {
-                        MappedKey::Input(action) => input(action),
-                        MappedKey::Paste => paste_clipboard(),
-                        MappedKey::None => {}
-                    }
+                .focus(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .on_key_down(move |e: &KeyEvent| match keyboard_action(e) {
+                    MappedKey::Input(action) => input(action),
+                    MappedKey::Paste => paste_clipboard(),
+                    MappedKey::None => {}
                 })
                 .on_touch(move |event: &TouchEvent| {
                     if event.phase == TouchPhase::Start {
@@ -434,6 +447,57 @@ pub(super) fn canvas() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[component]
+    fn ToolbarFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        store::select_device("fixture".into());
+        Screen::state().update(|s| {
+            s.device = id();
+            s.page.slot = Some(Slot::default());
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(toolbar())
+            .child(primary_button("Recording session", || {
+                Screen::state().update(|s| s.page.recording = true)
+            }))
+    }
+
+    #[test]
+    fn recording_cannot_start_a_second_capture_and_can_always_stop_its_own() -> Result<(), String> {
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1300.), px(700.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ToolbarFixture>())
+        })
+        .unwrap();
+        ui.wait_for("id:mirror.record")?;
+        assert!(
+            ui.screen()
+                .accessibility(Some("id:mirror.record"))?
+                .unwrap()
+                .disabled
+        );
+        ui.press("Recording session")?;
+        ui.wait_for("Stop Recording")?;
+        ui.press("id:mirror.record")?;
+        assert!(
+            !ui.screen()
+                .accessibility(Some("id:mirror.record"))?
+                .unwrap()
+                .disabled
+        );
+        assert!(
+            ui.screen()
+                .accessibility(Some("id:mirror.recent"))?
+                .unwrap()
+                .disabled
+        );
+        Ok(())
+    }
+
     #[test]
     fn maps_taps_to_physical_pixels_excluding_letterbox() {
         assert_eq!(
@@ -441,6 +505,26 @@ mod tests {
             Some((540, 1200))
         );
         assert_eq!(pixel((40., 250.), (500., 500.), (1080, 2400)), None);
+    }
+
+    #[test]
+    fn composing_cancelled_and_alt_keys_never_reach_the_device() {
+        let mut event = KeyEvent::default();
+        event.key = "v".into();
+        event.modifiers.ctrl = true;
+        assert_eq!(keyboard_action(&event), MappedKey::Paste);
+        event.is_composing = true;
+        assert_eq!(keyboard_action(&event), MappedKey::None);
+        event.is_composing = false;
+        event.modifiers.ctrl = false;
+        event.modifiers.alt_graph = true;
+        assert_eq!(keyboard_action(&event), MappedKey::None);
+        event.modifiers.alt_graph = false;
+        event.modifiers.alt = true;
+        assert_eq!(keyboard_action(&event), MappedKey::None);
+        event.modifiers.alt = false;
+        event.cancelled = true;
+        assert_eq!(keyboard_action(&event), MappedKey::None);
     }
 
     #[test]

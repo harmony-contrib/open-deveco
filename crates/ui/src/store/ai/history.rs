@@ -284,49 +284,86 @@ pub(crate) fn export(id: i64) {
     let services = app_services();
     let project = services.project;
     let ai = services.ai;
-    spawn(async move {
-        let dialog = SaveDialog::new()
-            .file_name("chat.md")
-            .title(nsh_core::t!("ai.export_chat"))
-            .filter(FileFilter::new("Markdown", ["md"]));
-        match pick_save_path(dialog).await {
-            Ok(Some(mut path)) => {
-                if path.extension().is_none() {
-                    path.set_extension("md");
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let dialog = SaveDialog::new()
+                .file_name("chat.md")
+                .title(nsh_core::t!("ai.export_chat"))
+                .filter(FileFilter::new("Markdown", ["md"]));
+            match pick_save_path(dialog).await {
+                Ok(Some(mut path)) => {
+                    if path.extension().is_none() {
+                        path.set_extension("md");
+                    }
+                    let user = nsh_core::t!("ai.chat_user");
+                    let assistant = nsh_core::t!("ai.title");
+                    background_task(
+                        move |_| {
+                            let mut record = record;
+                            if let Some(ai) = ai {
+                                ai.redact_chat(Arc::make_mut(&mut record));
+                            }
+                            let content = markdown(&record, &user, &assistant);
+                            project
+                                .write_project_file(&path, &content)
+                                .map_err(|e| e.to_string())?;
+                            Ok(path)
+                        },
+                        |result| match result {
+                            Ok(path) => set_status_custom(format!(
+                                "{} · {}",
+                                nsh_core::t!("ai.export_chat"),
+                                path.display()
+                            )),
+                            Err(e) => set_status_custom(e),
+                        },
+                    );
                 }
-                let user = nsh_core::t!("ai.chat_user");
-                let assistant = nsh_core::t!("ai.title");
-                background_task(
-                    move |_| {
-                        let mut record = record;
-                        if let Some(ai) = ai {
-                            ai.redact_chat(Arc::make_mut(&mut record));
-                        }
-                        let content = markdown(&record, &user, &assistant);
-                        project
-                            .write_project_file(&path, &content)
-                            .map_err(|e| e.to_string())?;
-                        Ok(path)
-                    },
-                    |result| match result {
-                        Ok(path) => set_status_custom(format!(
-                            "{} · {}",
-                            nsh_core::t!("ai.export_chat"),
-                            path.display()
-                        )),
-                        Err(e) => set_status_custom(e),
-                    },
-                );
+                Ok(None) => {}
+                Err(e) => set_status_custom(e),
             }
-            Ok(None) => {}
-            Err(e) => set_status_custom(e),
-        }
+        });
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[component]
+    fn HistoryPanel() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        chat().update(|c| {
+            c.page = Page::History;
+            c.history.update(Arc::new(ChatRecord {
+                id: 7,
+                title: "First chat".into(),
+                ..Default::default()
+            }));
+            c.history.active = Some(7);
+        });
+        crate::panels::assistant::panel()
+    }
+
+    #[test]
+    fn active_chat_rename_takes_focus_and_escape_keeps_the_title() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<HistoryPanel>());
+        cfg.viewport = nsh_engine::Size::new(px(520.), px(820.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("First chat")?;
+        assert!(ui.screen().selected("id:assistant-history-7")?);
+        ui.press("Rename chat")?;
+        ui.wait_for("id:assistant-history-title")?;
+        ui.press_key("escape")?;
+        ui.wait_for("First chat")?;
+        ui.press("Rename chat")?;
+        ui.clear("id:assistant-history-title")?;
+        ui.wait_for("Enter a single-line title of 1 to 160 characters.")?;
+        assert!(!ui.screen().enabled("Rename chat")?);
+        ui.press_key("escape")?;
+        ui.wait_for("First chat")
+    }
+
     #[test]
     fn redaction_precedes_title_truncation_persistence_and_export() {
         let secret = "secret-key-".repeat(20);

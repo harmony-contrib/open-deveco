@@ -46,6 +46,7 @@ pub(super) enum Query {
     Refactor,
     Transform,
     Hierarchy,
+    JumpToSymbol,
     Api,
     Documentation,
     Actions,

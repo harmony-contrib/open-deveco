@@ -182,9 +182,10 @@ pub(super) fn start_request(req: std::sync::Arc<BuildRequest>) {
             BuildTask::Rebuild => StatusText::Key("run_config.rebuild"),
             BuildTask::Build => StatusText::Custom(
                 format!(
-                    "{}{} ({target:?})…",
+                    "{}{} ({})…",
                     nsh_core::t!("status.building"),
-                    req.module_name
+                    req.module_name,
+                    super::arkui_x::label(target)
                 )
                 .into(),
             ),
@@ -338,7 +339,8 @@ pub fn poll_runtime_streams() {
                     *guard = None;
                     Some(OhpmSearchOutcome {
                         source: None,
-                        append: false,
+                        root: current_project_root(),
+                        query: String::new(),
                         result: Err(nsh_core::t!("status.task_lost")),
                     })
                 }
@@ -347,7 +349,8 @@ pub fn poll_runtime_streams() {
         } else {
             None
         }
-    };
+    }
+    .filter(|out| out.root == current_project_root());
 
     let ohpm_op_done = {
         let inbox = ohpm_op_rx_slot();
@@ -368,7 +371,8 @@ pub fn poll_runtime_streams() {
         } else {
             None
         }
-    };
+    }
+    .filter(|out| out.root == current_project_root());
 
     if disconnected {
         let lost = activity();
@@ -483,17 +487,9 @@ pub fn poll_runtime_streams() {
                     s.ohpm_page = res.page;
                     s.ohpm_pages = res.pages;
                     s.ohpm_total = res.total;
-                    let append = search_out.append && search_out.source == s.ohpm_result_source;
                     s.ohpm_result_source = search_out.source;
-                    if append {
-                        for row in res.rows {
-                            if !s.ohpm_results.iter().any(|r| r.name == row.name) {
-                                s.ohpm_results.push(row);
-                            }
-                        }
-                    } else {
-                        s.ohpm_results = res.rows;
-                    }
+                    s.ohpm_result_query = search_out.query;
+                    s.ohpm_results = res.rows;
                     let msg = format!(
                         "{}{} ({}/{})",
                         nsh_core::t!("status.ohpm_search_done"),
@@ -802,7 +798,7 @@ pub fn diagnostics_counts() -> (usize, usize) {
     state().with(|s| {
         let mut errs = 0usize;
         let mut warns = 0usize;
-        for d in &s.diagnostics {
+        for d in s.native_diagnostics.iter().chain(&s.diagnostics) {
             match d.severity {
                 DiagnosticSeverity::Error => errs += 1,
                 DiagnosticSeverity::Warning => warns += 1,
@@ -943,6 +939,7 @@ fn apply(automatic: bool) {
     };
     let job = execution::Job::new(Activity::Build(BuildTask::HotReload));
     let cancel = job.token();
+    let owner = job.token();
     let started = deploy.pending.unwrap_or_else(Instant::now);
     state().update(|s| {
         if let Some(d) = s.reload.as_mut() {
@@ -977,6 +974,9 @@ fn apply(automatic: bool) {
             .await
             .map_err(|e| e.to_string())
             .and_then(|res| res.map_err(|e| e.to_string()));
+            if !owner.owns_job() {
+                return;
+            }
             let outcome = match prepared {
                 Err(error) => Err(error),
                 Ok(_)
@@ -1013,6 +1013,9 @@ fn apply(automatic: bool) {
                     .and_then(|v| v.map_err(|e| e.to_string()))
                 }
             };
+            if !owner.owns_job() {
+                return;
+            }
             state().update(|s| {
                 s.job = None;
                 let message = outcome
@@ -1071,6 +1074,7 @@ pub(crate) fn release_products(
     let services = app_services();
     super::cloud::begin_release();
     let job = execution::Job::new(Activity::Build(BuildTask::Build));
+    let owner = job.token();
     let cancel = job.token();
     state().update(|s| {
         s.job = Some(job);
@@ -1095,8 +1099,16 @@ pub(crate) fn release_products(
             .await
             .map_err(|e| e.to_string())
             .and_then(|v| v.map_err(|e| e.to_string()));
+            if !owner.owns_job() {
+                return;
+            }
+            let cancelled = owner.requested();
+            let result = if cancelled {
+                Err(nsh_core::t!("status.task_stopped"))
+            } else {
+                result
+            };
             state().update(|s| {
-                let cancelled = s.job.as_ref().is_some_and(execution::Job::cancelling);
                 s.output.finish(result.is_ok(), cancelled, None);
                 s.job = None;
                 s.status_message = match &result {
@@ -1107,7 +1119,11 @@ pub(crate) fn release_products(
                     }
                 }
             });
-            super::cloud::archives_built(result.as_deref().unwrap_or_default());
+            if let Ok(archives) = &result {
+                super::cloud::archives_built(archives);
+            } else {
+                super::cloud::discard_release();
+            }
             done(result);
         });
     });
@@ -1116,6 +1132,41 @@ pub(crate) fn release_products(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[component]
+    fn DiagnosticCounts() -> impl IntoElement {
+        let diagnostic = |severity, file: &str| Diagnostic {
+            file: file.into(),
+            line: 1,
+            column: 1,
+            severity,
+            message: String::new(),
+            code: None,
+            range: None,
+        };
+        state().update(|s| {
+            use DiagnosticSeverity::*;
+            s.diagnostics = vec![diagnostic(Error, "Index.ets"), diagnostic(Hint, "App.ets")];
+            s.native_diagnostics = vec![
+                diagnostic(Error, "app.cpp"),
+                diagnostic(Error, "main.rs"),
+                diagnostic(Warning, "lib.cj"),
+                diagnostic(Information, "main.cpp"),
+            ];
+        });
+        text(|| {
+            let (errors, warnings) = diagnostics_counts();
+            format!("errors={errors} warnings={warnings}")
+        })
+    }
+
+    #[test]
+    fn status_counts_include_native_and_source_errors_and_warnings() -> Result<(), String> {
+        let config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<DiagnosticCounts>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("errors=3 warnings=1")
+    }
 
     #[test]
     fn release_preflight_checks_each_product_and_stops_on_invalid_module() {

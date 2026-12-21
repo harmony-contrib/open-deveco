@@ -235,6 +235,7 @@ hvigor:
   changed: "所选目标已更改，请重试。"
 
 run_config:
+  invalid_port: "请输入 1 到 65535 之间的端口号。"
   auto_apply: "保存时自动应用热重载"
   quick_actions: "运行与调试操作"
   manage: "管理配置"
@@ -381,6 +382,11 @@ terminal:
   select_all: "全选"
 
 explorer:
+  configuration: "配置"
+  destination_placeholder: "输入相对于项目根目录的路径"
+  empty_open_files: "没有打开的文件"
+  empty_problems: "未发现问题"
+  name_placeholder: "输入新名称"
   project_files: "项目文件"
   open_files: "已打开的文件"
   problems: "问题文件"
@@ -560,6 +566,8 @@ manifest:
   hint: "应用后更新编辑器，保存后写入文件。列表项用英文逗号分隔。"
 
 transfer:
+  hint_select_modules: "请至少选择一个模块再继续。"
+  no_modules: "当前项目没有可选模块。"
   import: "导入…"
   import_module: "导入模块"
   import_scope: "导入 AppScope"
@@ -713,6 +721,8 @@ wizard:
   invalid_version: "请输入数字版本号，例如 22.1.0。"
 
 modals:
+  history_before_restore: "还原本地历史前"
+  history_not_editable: "无法在此还原只读文件或二进制文件。"
   projects_home: "项目目录"
   parent_folder: "上级目录"
   empty_folders: "没有子目录"
@@ -728,6 +738,8 @@ modals:
   plugin_rename_preview: "预览更改"
   plugin_rename_apply: "应用更改"
   new_folder_placeholder: "例如 components"
+  parent_dir_prefix: "父目录: "
+  rename_placeholder: "输入新文件名"
   new_file_placeholder: "例如 Helper.ets"
   delete_title: "确认删除"
   delete_confirm_prefix: "确定从磁盘永久删除 "
@@ -935,6 +947,7 @@ resource_checks:
   fill: "补齐缺失的复数类别"
 
 inspection:
+  start_full: "开始全量代码检查。"
   hide: "隐藏问题窗口"
   unused: "未使用的资源"
   permission: "补全权限用途和使用场景"
@@ -956,6 +969,8 @@ inspection:
   warnings: "警告"
   suggestions: "建议"
   search: "按描述或规则 ID 筛选"
+  rule_id: "按规则 ID 筛选"
+  description_filter: "按描述筛选"
   case: "区分大小写"
   words: "全词匹配"
   description: "问题描述"
@@ -1039,6 +1054,8 @@ wireless:
   port: "端口号范围为 1025 到 65535。"
 
 device_tools:
+  item_count: "{count} 项"
+  no_matches: "没有匹配的文件或目录"
   actions: "设备操作"
   troubleshoot: "排查设备连接问题"
   address: "IP:端口，如 192.168.1.2:5555"
@@ -1105,6 +1122,7 @@ device_tools:
   working: "正在处理…"
 
 profiles:
+  confirm_delete: "删除预览配置“%{name}”吗？"
   title: "配置"
   multi: "多配置预览"
   running: "运行中的配置"
@@ -1129,6 +1147,8 @@ profiles:
   regex: "正则表达式"
 
 panels:
+  ohpm_remove_confirm: "从模块 %{module} 的 %{scope} 中移除 %{package} 吗？"
+  ohpm_task_busy: "请等待当前任务完成后再更改依赖。"
   device_name: "设备名称"
   device_status: "状态"
   start_preview: "启动预览"
@@ -1142,6 +1162,9 @@ panels:
   open_hilog: "打开 HiLog 面板"
   problems_empty: "当前工作区未检测到问题。"
   hilog_waiting: "正在等待已连接的 HarmonyOS / OpenHarmony 设备输出 HiLog..."
+  hilog_listening: "正在等待日志…"
+  hilog_no_matches: "没有符合当前筛选条件的日志。"
+  hilog_stopped: "HiLog 采集已停止。"
   hilog_start: "开始采集 HiLog"
   hilog_stop: "停止 HiLog"
   hilog_clear: "清空"
@@ -1311,6 +1334,8 @@ tasks:
   done: "所有后台任务已完成"
 
 status:
+  clipboard_requested: "已请求复制到剪贴板"
+  path_action_failed: "无法打开所选路径"
   indexing: "正在建立索引…"
   host_error: "无法初始化工作区"
   ready: "就绪"
@@ -1411,6 +1436,7 @@ status:
   debug_failed: "调试失败"
 
 marketplace:
+  loading_screenshot: "正在加载截图…"
   title: "插件市场"
   installed: "已安装"
   options: "插件市场选项"
@@ -1529,6 +1555,8 @@ agc:
   reset: "应用后使用环境变量中的适配器，未设置时断开连接。"
 
 plugins:
+  confirm_uninstall: "确定要卸载此插件吗？"
+  diagnosis_loading: "正在加载插件诊断信息…"
   syntax_read: "读取当前文档的 Tree-sitter 语法树"
   project_read: "读取项目与模块信息"
   workspace_read: "读取工作区文件"
@@ -1671,6 +1699,25 @@ coverage:
   next: "下一页"
 
 vcs:
+  worktree_branch: "新建分支"
+  worktree_branch_error: "请为此修订新建分支，或选择本地分支。"
+  jump_prompt: "输入哈希、分支名或标签名"
+  add_to_vcs: "添加到版本控制"
+  copy_branch: "复制分支名称"
+  empty: "暂无内容"
+  replay_drop: "丢弃"
+  replay_edit: "编辑"
+  replay_first: "变基时，第一个保留的提交需选择“选取”或“编辑”。"
+  replay_fixup: "合并到上一提交"
+  replay_pick: "选取"
+  required_fields: "请填写必填项。"
+  resolve_first: "请先解决冲突。"
+  rollback_file: "回滚…"
+  select_changes: "请至少选择一项可用更改。"
+  select_commits: "选择提交以查看更改"
+  show_diff: "显示差异"
+  unpin_base: "取消固定比较基准"
+  worktree_name_error: "工作树名称只能包含一级目录名。"
   jump_source: "跳转到源码"
   branch_actions: "分支操作"
   rollback_lines: "回滚这些行"
@@ -1943,6 +1990,8 @@ refactor:
   parameter: "输入名称或参数"
 
 release:
+  choose_rules: "应用更改前请选择有效的规则文件。"
+  select_product: "请至少选择一个要构建的产品。"
   helper: "ObfuscationHelper"
   title: "构建发布应用"
   modules: "模块"
@@ -1980,6 +2029,9 @@ release:
   fault: "用于 FaultLog 反解"
 
 signing:
+  bundle_required: "请先设置产品名称和包名，再添加签名配置。"
+  password_required: "请输入密钥库密码。"
+  settings_changed: "磁盘上的签名配置已更改，请重新打开项目结构。"
   structure: "项目结构"
   wizard: "生成密钥和 CSR"
   upload: "上传产品"
@@ -2069,6 +2121,20 @@ rust_tests:
   run: "在宿主机上运行测试"
 
 debugger:
+  intro_launch: "– 启动"
+  guide_steps: "点击行号旁的空白处设置断点，然后启动调试。\n程序暂停后，选择堆栈帧查看变量或单步执行代码。"
+  intro: "可通过以下方式调试代码\n– 点击主工具栏中的“调试”\n– 在编辑器右键菜单中选择“调试”"
+  intro_config: "运行配置"
+  intro_help: "? 调试代码"
+  no_frames: "没有可用的堆栈帧"
+  no_memory: "暂无数据"
+  no_variables: "没有可用的变量"
+  no_watches: "没有监视表达式"
+  eval_expired: "暂停时的栈帧已不可用。"
+  evaluating: "正在求值…"
+  launch_empty: "在 launch.json 中未找到支持的启动配置。"
+  launch_loading: "正在读取 launch.json…"
+  preview_loading: "正在加载源码…"
   smart: "智能步入"
   multiple: "选择多个设备…"
   devices: "设备"
@@ -2172,6 +2238,8 @@ debugger:
   debugger: "调试器"
 
 extended:
+  light_range: "请输入 0 至 100000 之间的光照值。"
+  steps_range: "请输入 0 至 100000 之间的整数步数。"
   title: "扩展控制"
   wearable: "穿戴设备"
   device: "设备"
@@ -2296,6 +2364,7 @@ emulator:
   confirm_image: "从磁盘永久删除此系统镜像？需要时可以重新下载。"
 
 testing:
+  disconnected: "测试线程意外终止，请刷新测试树或重新运行测试。"
   create_local: "创建本地测试"
   create_instrument: "创建设备测试"
   create_mock: "创建模拟测试"
@@ -2438,6 +2507,11 @@ analysis:
   none: "暂无数据"
 
 ai:
+  context_docs: "文档"
+  context_files: "文件"
+  context_search: "搜索"
+  mcp_empty: "没有可用工具"
+  mcp_http: "HTTP"
   key_hint: "密钥保存在系统凭据库。禁用助手并保存可移除已存密钥。"
   key_stored: "已存入系统凭据库。留空可保留同一服务的密钥。"
   key_session: "系统凭据库不可用，密钥仅在本次会话中保留。"
@@ -2631,6 +2705,7 @@ structure:
   no_data: "暂无数据"
 
 sandbox:
+  readonly: "此首选项为只读。"
   title: "数据库检查器"
   device: "设备名称"
   application: "应用"
@@ -2748,6 +2823,11 @@ samples:
   community: "社区示例"
 
 media:
+  icon_invalid_name: "图标名称只能包含英文字母、数字、短横线或下划线。"
+  icon_outside: "请选择当前工程内的图片。"
+  table_delete: "删除 %{qualifier} 中的 %{name}？其他限定词下的值将保留。"
+  table_filtered: "没有匹配的资源。"
+  table_loading: "正在加载资源…"
   image_error: "图片加载失败"
   repair_hint: "请尝试在外部编辑器中打开图片并修复文件格式。"
   table_title: "资源对照表"
@@ -2760,7 +2840,7 @@ media:
   kind_svg: "SVG 矢量图"
   loading: "正在加载媒体预览…"
   icon_title: "分层图标向导"
-  icon_hint: "选择前景图与可选背景图，生成 HarmonyOS 桌面分层图标资源与 layered_image.json。"
+  icon_hint: "从当前工程选择图片，生成前景、背景和分层图标配置文件。"
   icon_name: "图标名称"
   icon_foreground: "前景图"
   icon_background: "背景图（可选）"
@@ -2817,6 +2897,7 @@ interaction:
   clear_all: "全部清除"
   empty: "暂无通知"
   search: "搜索通知"
+  recorded_at: "记录时间"
   output: "查看构建输出"
   tools: "工具链设置"
   picker: "无法打开文件选择器"
@@ -2826,6 +2907,9 @@ interaction:
   success: "成功"
 
 migration:
+  no_modules: "无可用模块"
+  no_version: "无可用 SDK"
+  select_modules: "选择模块"
   title: "API 变更助手"
   all: "全部"
   differences: "扫描版本差异，从"
@@ -2843,6 +2927,14 @@ migration:
   replace: "替换已废弃的 API"
 
 inspector:
+  event_filter: "筛选"
+  event_time: "时间"
+  event_type: "事件类型"
+  event_window: "窗口 ID"
+  reset_view: "重置 3D 视角"
+  search_process: "按进程名或 PID 筛选"
+  spacing_less: "减小图层间距"
+  spacing_more: "增大图层间距"
   click: "点击"
   node_id: "标识符"
   node_type: "组件类型"
@@ -2910,6 +3002,7 @@ quality:
   settings: "体检设置"
   home: "返回 AppAnalyzer"
   collecting: "正在采集所选应用的数据…"
+  cancelling: "正在取消采集…"
   stop: "取消"
   select: "请至少选择一个体检项目。"
   target: "请选择可运行的模块，设备体检还需选择在线设备。"
@@ -3071,12 +3164,17 @@ cloud:
   intro: "创建 Stage 应用、本地 Node.js 云函数和 ArkTS 调用接口。"
 
 cpp:
+  close_hierarchy: "关闭包含层次结构"
+  collapse_node: "折叠"
+  expand_node: "展开"
   new_class: "新建 C++ 类"
   new_source: "新建 C/C++ 源文件"
   new_header: "新建 C/C++ 头文件"
   class: "C++ 类"
   source: "C/C++ 源文件"
   header: "C/C++ 头文件"
+  loading: "正在处理…"
+  no_matches: "没有匹配的源文件。"
   name: "名称"
   type: "类型"
   namespace: "命名空间"
@@ -3221,6 +3319,17 @@ compare:
   unified: "统一"
 
 todo:
+  edit_filters: "编辑筛选器"
+  filter_items: "筛选 TODO 项"
+  found: "在 {files} 个文件中找到 {items} 个 TODO 项"
+  show_all: "显示全部"
+  changed: "磁盘上的模式已更改，请核对最新列表后重试。"
+  duplicate: "此模式已存在。"
+  invalid_regex: "正则表达式无效"
+  patterns: "显示 TODO 模式"
+  remove: "删除模式"
+  save_failed: "无法保存 TODO 模式"
+  scan_failed: "无法扫描 TODO 条目"
   title: "TODO"
   filter: "筛选 TODO 项…"
   pattern: "新增模式…"
@@ -3246,6 +3355,9 @@ spell:
   dictionary: "自定义词典"
 
 console:
+  filter: "筛选搜索结果"
+  invalid: "无效的正则表达式"
+  zero: "0 个结果"
   clear: "清空控制台"
   line: "复制行"
   find: "在控制台中查找"
@@ -3424,6 +3536,7 @@ energy_view:
 net_capture:
   inspector: "检查器"
   hilog: "HiLog"
+  url: "网址"
   authorize: "请选择正在运行的调试应用或输入包名。录制需获得设备调试权限。"
   privacy: "已遮蔽常见凭据。请求和响应预览仍可能含有个人信息。"
   connecting: "正在连接…"
@@ -3439,6 +3552,7 @@ net_capture:
   download: "接收响应"
 
 profile_view:
+  network_help: "查看 HTTP 请求各阶段的耗时，定位网络瓶颈。"
   import: "导入"
   open: "打开文件"
   create: "创建会话"
@@ -3448,6 +3562,9 @@ profile_view:
   markers: "标记"
   arkts: "ArkTS 快照"
   clear: "清除快照"
+  clear_confirm: "清除所有堆快照？"
+  previous_page: "上一页"
+  next_page: "下一页"
   import_limit: "一次可打开一份性能报告或最多十份堆快照。"
 
 heap_view:
@@ -3497,6 +3614,7 @@ sync_repos:
   recover: "请关闭同步，按上方列出的原分支和提交逐个核对仓库。解决冲突后再试。要撤销已推送的提交，请使用还原提交。"
 
 change_lists:
+  duplicate: "已存在同名更改列表。"
   title: "变更列表"
   new: "新建变更列表"
   activate: "设为活动变更列表"
@@ -3517,6 +3635,7 @@ change_lists:
   split: "部分变更"
 
 merge_view:
+  reset_prompt: "要重置合并结果并丢弃已做的编辑吗？"
   chess: "显示棋盘格"
   grid: "显示网格"
   your_version: "你的版本"

@@ -267,39 +267,37 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
     let project = match services.project.detect_project(folder) {
         Ok(info) => info,
         Err(err) => {
-            state().update(|s| {
-                s.welcome_notice =
-                    Some(format!("{}: {err}", nsh_core::t!("status.err_open_project")).into());
-            });
+            welcome_error(format!(
+                "{}: {err}",
+                nsh_core::t!("status.err_open_project")
+            ));
             return;
         }
     };
 
-    super::tree_ops::reset();
-    super::run_output::reset();
-    let db_err = services.project.save_recent_project(&project).err();
     let mut folders = vec![project.root.clone()];
     let scanned = extend_roots(&mut folders, rest.to_vec()).and_then(|_| scan_folders(&folders));
 
     let (tree_nodes, mut files, collapsed_dirs) = match scanned {
         Ok(tree) => tree,
         Err(err) => {
-            state().update(|s| {
-                s.welcome_notice =
-                    Some(format!("{}: {err}", nsh_core::t!("status.err_scan_project")).into());
-            });
+            welcome_error(format!(
+                "{}: {err}",
+                nsh_core::t!("status.err_scan_project")
+            ));
             return;
         }
     };
 
+    let db_err = services.project.save_recent_project(&project).err();
     let toolchain = state().with(|s| s.toolchain.clone());
     release_workspace_documents(&services);
-    crate::plugins::vcs::reset_workspace();
     services.plugins.set_workspace(Some(&project.root));
     services
         .plugins
         .set_project(&project.root, Some((&project).into()));
     super::inspection::reset();
+    super::todo::reset();
     crate::panels::quality::reset();
     super::migration::reset();
     crate::plugins::workspace_changed();
@@ -392,11 +390,6 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         .project
         .list_ohpm_modules(&project.root)
         .unwrap_or_default();
-    super::git::reset();
-    #[cfg(feature = "terminal")]
-    if current_project_root() != project.root {
-        terminal::reset();
-    }
 
     let root_display = project.root.display().to_string();
     let watches = services
@@ -406,11 +399,6 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             log::warn!("load watches: {e}");
             Vec::new()
         });
-    if current_project_root() != project.root
-        && state().with_untracked(|s| s.live_session_id().is_some())
-    {
-        debug_stop();
-    }
 
     state().update(|s| {
         if !recent_projects.is_empty() {
@@ -455,15 +443,9 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         s.pending_jump = None;
         refresh_active_lsp_analysis(&services, s);
         s.ohpm_modules = ohpm_modules;
-        s.ohpm_selected_module = 0;
-        s.ohpm_notice = None;
-        s.ohpm_confirmation = None;
-        s.ohpm_result_source = None;
-        s.ohpm_results.clear();
         let next = s.kit.revision + 1;
         s.kit = super::kit::State::default();
         s.kit.revision = next;
-        s.ohpm_auto_loaded_root = None;
         s.folders = folders;
         s.git_branch = None;
         if s.active_left_tab == LeftToolTab::Git {
@@ -885,12 +867,43 @@ fn release_workspace_documents(services: &AppServices) {
     if super::debug_active() && super::activity() != Some(super::Activity::Debug) {
         super::debug_stop();
     }
+    super::testing::reset();
+    super::transfer::reset_workspace();
+    super::tree_ops::reset();
+    super::run_output::reset();
+    super::tools::reset_workspace();
+    super::git::reset();
+    crate::plugins::vcs::reset_workspace();
+    super::hilog::reset_workspace();
+    #[cfg(feature = "terminal")]
+    terminal::reset();
+    crate::windows::ohpm::reset_workspace();
     super::requests::cancel_all();
     super::source::reset();
     state().update(|s| {
         if s.screen != AppScreen::Workspace {
             return;
         }
+        // Replace the receivers even when reopening the same directory.
+        // A result sent by the previous session must never finish a new job.
+        s.inboxes = Inboxes::default();
+        s.profile_editor = None;
+        s.job = None;
+        s.reload = None;
+        s.ohpm_modules.clear();
+        s.ohpm_selected_module = 0;
+        s.ohpm_notice = None;
+        s.ohpm_confirmation = None;
+        s.ohpm_result_source = None;
+        s.ohpm_results.clear();
+        s.ohpm_search_query.clear();
+        s.ohpm_result_query.clear();
+        s.ohpm_auto_loaded_root = None;
+        s.ohpm_busy = false;
+        s.show_ohpm_window = false;
+        s.ohpm_page = 1;
+        s.ohpm_pages = 1;
+        s.ohpm_total = 0;
         for file in s.open_tabs.iter().filter_map(|&i| s.files.get(i)) {
             if let Err(err) = services.lsp.close_document(&file.full_path) {
                 log::warn!("LSP close: {err}");
@@ -921,9 +934,9 @@ fn release_workspace_documents(services: &AppServices) {
 
 pub fn back_to_welcome() {
     super::inspection::reset();
+    super::todo::reset();
     crate::panels::quality::reset();
     super::migration::reset();
-    super::testing::reset();
     let services = app_services();
     release_workspace_documents(&services);
     if let Err(error) = services.lsp.shutdown() {
@@ -1033,7 +1046,8 @@ pub fn poll_workspace_fs_changes() {
     if services.project.take_preview_changed() {
         bump_preview_revision();
     }
-    if services.project.take_workspace_changed() {
+    if let Some(paths) = services.project.take_workspace_changes() {
+        super::todo::refresh_files(&paths);
         super::migration::profile_changed();
         refresh_workspace_tree_inner(&format!("[watch] {}", nsh_core::t!("activity.tree_change")));
         state().with_untracked(|s| super::lsp::schedule_active_analysis(&services, s));
@@ -1067,6 +1081,9 @@ pub(crate) fn has_dirty_path(matches: impl Fn(&Path) -> bool) -> bool {
 /// Bring clean editor buffers and the LSP up to date after an explicit disk edit.
 /// A new unsaved edit made during the background job always wins.
 pub(crate) fn files_written(paths: &[PathBuf]) {
+    if !paths.is_empty() {
+        super::todo::refresh_files(paths);
+    }
     let services = app_services();
     let wanted = state().with_untracked(|s| {
         s.files
@@ -1402,6 +1419,10 @@ fn restore_active_tabs(
 }
 
 pub fn begin_new_entry(parent_rel: String, is_dir: bool) {
+    if tree_view::external(&parent_rel) {
+        return;
+    }
+    super::tree_ops::cancel();
     state().update(|s| {
         s.rename_target = None;
         s.open_tool(LeftToolTab::Project);
@@ -1425,6 +1446,13 @@ pub fn begin_new_entry(parent_rel: String, is_dir: bool) {
 
 pub fn creating_in(parent: &str) -> bool {
     state().with(|s| s.creating_entry && s.new_entry_parent_dir == parent)
+}
+
+pub(crate) fn creation_parent() -> Option<SharedString> {
+    state().with(|s| {
+        s.creating_entry
+            .then(|| s.new_entry_parent_dir.clone().into())
+    })
 }
 
 pub(super) fn name_error(name: &str) -> Option<SharedString> {
@@ -1629,6 +1657,83 @@ mod tests {
     use nsh_engine::{EngineConfig, Size};
     use nsh_testing::Headless;
     use std::time::Duration;
+
+    #[component]
+    fn LeaveProjectHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        crate::controls::secondary_button("Leave workspace", || {
+            seed_sample_workspace_tree();
+            let job = execution::Job::new(Activity::Packages);
+            let cancelled = job.token();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (package_tx, package_rx) = std::sync::mpsc::channel();
+            *ohpm_search_rx_slot().lock().unwrap() = Some(rx);
+            *ohpm_op_rx_slot().lock().unwrap() = Some(package_rx);
+            let old_root = current_project_root();
+            state().update(|s| {
+                s.job = Some(job);
+                s.ohpm_busy = true;
+                s.ohpm_page = 7;
+                s.ohpm_result_query = "old request".into();
+                s.hilog_filter = "old tag".into();
+                s.show_ohpm_window = true;
+            });
+            crate::store::transfer::draft().update(|d| {
+                d.context = Some(state().with_untracked(|s| s.project.clone()));
+                d.busy = true;
+                d.applying = true;
+            });
+            assert!(cancelled.owns_job());
+            back_to_welcome();
+            assert!(cancelled.requested());
+            assert!(!cancelled.owns_job());
+            assert!(!crate::store::transfer::is_open());
+            assert!(!build_busy());
+            state().with_untracked(|s| {
+                assert_eq!(s.screen, AppScreen::Welcome);
+                assert!(!s.ohpm_busy && !s.show_ohpm_window);
+                assert!(s.ohpm_result_query.is_empty() && s.hilog_filter.is_empty());
+                assert_eq!(s.ohpm_page, 1);
+            });
+            assert!(
+                tx.send(OhpmSearchOutcome {
+                    source: None,
+                    query: String::new(),
+                    root: old_root.clone(),
+                    result: Err("old project".into())
+                })
+                .is_err()
+            );
+            assert!(
+                package_tx
+                    .send(OhpmOpOutcome {
+                        root: old_root,
+                        manifest: PathBuf::new(),
+                        pkg_name: String::new(),
+                        report: Err("old project".into())
+                    })
+                    .is_err()
+            );
+            // Even a foreground job of the same kind must have its own token.
+            state().update(|s| s.job = Some(execution::Job::new(Activity::Packages)));
+            assert!(!cancelled.owns_job());
+            state().update(|s| s.job = None);
+        })
+    }
+
+    #[test]
+    fn leaving_a_project_disconnects_old_jobs_and_resets_transfer_and_package_state()
+    -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
+            LeaveProjectHarness,
+        >()))
+        .unwrap();
+        app.wait_for("Leave workspace")?;
+        app.press("Leave workspace")
+    }
 
     #[test]
     fn deleting_the_active_file_picks_its_neighbor_and_retires_old_analysis() {

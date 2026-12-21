@@ -27,13 +27,20 @@ struct Mock {
     queries: Mutex<Vec<(String, u16, &'static str)>>,
 }
 
+#[derive(PartialEq)]
+enum Step {
+    Account,
+    Invocation,
+    Symbolication,
+    Mapping(usize),
+}
 struct Pause {
-    after: usize,
+    after: Step,
     entered: mpsc::Sender<()>,
     resume: mpsc::Receiver<()>,
 }
 impl Mock {
-    fn pause_after(&self, completed: usize) {
+    fn pause_after(&self, completed: Step) {
         let mut slot = self.pause.lock().unwrap();
         if let Some(gate) = slot.as_ref()
             && gate.after == completed
@@ -114,12 +121,13 @@ impl CloudRuntime for Mock {
         _: Arc<AtomicBool>,
         _: &mut dyn FnMut(Inspector) -> CoreResult<()>,
     ) -> CoreResult<String> {
+        self.pause_after(Step::Invocation);
         Ok(format!("{} replied {}", request.function, request.body))
     }
 }
 impl CredentialStore for Mock {
     fn account(&self, _: &AtomicBool) -> CoreResult<Option<String>> {
-        self.pause_after(0);
+        self.pause_after(Step::Account);
         if let Some(adapter) = &self.adapter {
             return Ok(adapter
                 .active_path()
@@ -195,7 +203,7 @@ impl open_deveco_core::ProfilerService for Mock {
             .push(archive.to_path_buf());
         self.traces.lock().unwrap().push(fault.fingerprint.clone());
         // Intentionally finish after cancellation, just like a slow reader.
-        self.pause_after(usize::MAX);
+        self.pause_after(Step::Symbolication);
         if self.fail_trace.swap(false, Ordering::AcqRel) {
             return Err(CoreError::ProcessFailed("Invalid mapping".into()));
         }
@@ -261,7 +269,7 @@ impl ApmProvider for Mock {
     }
     fn upload_mapping(&self, _: &App, _: &Path, _: &AtomicBool) -> CoreResult<()> {
         let completed = self.mappings.fetch_add(1, Ordering::AcqRel) + 1;
-        self.pause_after(completed);
+        self.pause_after(Step::Mapping(completed));
         Ok(())
     }
 }
@@ -303,6 +311,19 @@ fn Harness() -> impl IntoElement {
         s.cloud.loaded = true;
         s.cloud.fault_range = 1;
         s.cloud.selected = Some(resource());
+        let book = Resource {
+            name: "Book".into(),
+            kind: Kind::ObjectType,
+            path: "workspace/CloudProgram/clouddb/objecttypes/Book.json".into(),
+        };
+        let world = Resource {
+            name: "world".into(),
+            kind: Kind::Function,
+            path: "workspace/CloudProgram/cloudfunctions/world".into(),
+        };
+        s.files[0].full_path = book.path.clone();
+        s.files[1].full_path = world.path.join("index.js");
+        s.active_file_index = None;
         s.cloud.update_inventory(
             Inventory {
                 resources: vec![resource()],
@@ -311,12 +332,23 @@ fn Harness() -> impl IntoElement {
             },
             None,
         );
+        s.cloud.files.resources.extend([world, book]);
         s.open_tool(BottomTab::Requestor);
     });
     let _timer = set_interval(Duration::from_millis(20), poll);
     let body = view()
         .size_full()
         .flex_col()
+        .child(text(|| {
+            state().with(|s| {
+                let selected = s.cloud.selected.as_ref().map_or("", |r| r.name.as_str());
+                let file = s
+                    .active_file_index
+                    .map(|i| s.files[i].full_path.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                SharedString::from(format!("Selected {selected} in {file}"))
+            })
+        }))
         .child(crate::controls::secondary_button(
             "Show operation reports",
             || store::select_bottom_stripe_tab(BottomTab::Operation),
@@ -348,7 +380,8 @@ fn Harness() -> impl IntoElement {
                 assert!(!busy());
             },
         ))
-        .child(crate::windows::signing::upload());
+        .child(crate::windows::signing::upload())
+        .child(crate::controls::floating_context_menu_layer());
     if app_services().build.agc_adapter().is_some() {
         crate::app_menu::install();
         body.child(crate::windows::settings_window())
@@ -371,6 +404,7 @@ fn start_with(mock: Mock) -> (Restore, Arc<Mock>, Headless) {
     let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
     // Desktop Tab navigation includes rows as well as text inputs.
     cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
     cfg.viewport = nsh_engine::Size::new(px(1600.), px(840.));
     (restore, build, Headless::start(cfg).unwrap())
 }
@@ -380,6 +414,9 @@ fn local_requests_need_no_account_and_remote_deployment_needs_confirmation() -> 
     ui.wait_for("id:cloud.run")?;
     ui.press("id:cloud.run")?;
     ui.wait_for("hello replied {}")?;
+    ui.right_click("hello replied {}")?;
+    ui.press("Copy Visible Output")?;
+    assert_eq!(ui.screen().clipboard(), Some("hello replied {}"));
     ui.press("id:cloud.connect")?;
     ui.wait_for("Offline")?;
     ui.press("id:cloud.deploy")?;
@@ -391,6 +428,105 @@ fn local_requests_need_no_account_and_remote_deployment_needs_confirmation() -> 
     ui.press("Review Status")?;
     ui.wait_for("In review")
 }
+const BOOK: &str = "Selected Book in workspace/CloudProgram/clouddb/objecttypes/Book.json";
+const WORLD: &str = "Selected world in workspace/CloudProgram/cloudfunctions/world/index.js";
+
+#[test]
+fn resource_navigation_preserves_the_deployment_target_and_running_review() -> Result<(), String> {
+    let (_restore, backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.connect")?;
+    ui.press("id:cloud.connect")?;
+    ui.wait_for("Offline")?;
+    ui.press("id:cloud.deploy")?;
+    ui.wait_for("Deploy · hello → Demo")?;
+    ui.press("id:cloud.function.world")?;
+    ui.wait_for(WORLD)?;
+    ui.wait_for("Deploy · hello → Demo")?;
+    ui.press("id:cloud.confirm")?;
+    ui.wait_for("Operation completed")?;
+    assert!(backend.deployed.load(Ordering::Acquire));
+
+    let (waiting, release) = pause(&backend, Step::Account);
+    ui.press("Review Status")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.press("id:cloud.object.Book")?;
+    ui.wait_for(BOOK)?;
+    ui.press("id:cloud.function.world")?;
+    ui.wait_for(WORLD)?;
+    ui.wait_for("Cancel >> nth=0")?;
+    release.send(()).unwrap();
+    ui.wait_for("In review")?;
+    ui.wait_for(WORLD)?;
+    ui.press("id:cloud.object.Book")?;
+    ui.wait_for(BOOK)?;
+
+    let (waiting, release) = pause(&backend, Step::Account);
+    ui.press("Review Status")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.press("Cancel >> nth=0")?;
+    release.send(()).unwrap();
+    ui.wait_for_gone("Cancel >> nth=0", Duration::from_secs(2))?;
+    ui.press("id:cloud.function.world")?;
+    ui.wait_for(WORLD)
+}
+
+#[test]
+fn switching_functions_never_shows_another_functions_late_reply() -> Result<(), String> {
+    let (_restore, backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.run")?;
+    let (waiting, release) = pause(&backend, Step::Invocation);
+    ui.press("id:cloud.run")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.press("id:cloud.function.world")?;
+    ui.wait_for(WORLD)?;
+    release.send(()).unwrap();
+    ui.wait_for_gone("Cancel >> nth=0", Duration::from_secs(2))?;
+    assert_eq!(ui.screen().count("hello replied {}")?, 0);
+    ui.press("id:cloud.run")?;
+    ui.wait_for("world replied {}")
+}
+
+#[test]
+fn blank_resource_names_block_create_and_confirmation_stays_visible_while_busy()
+-> Result<(), String> {
+    let (_restore, backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.new")?;
+    ui.press("id:cloud.new")?;
+    ui.press("Cloud Function")?;
+    ui.wait_for("id:cloud.name")?;
+    assert!(!ui.screen().enabled("id:cloud.create")?);
+    ui.type_text("id:cloud.name", "   ")?;
+    assert!(!ui.screen().enabled("id:cloud.create")?);
+    ui.type_text("id:cloud.name", "example")?;
+    assert!(ui.screen().enabled("id:cloud.create")?);
+    ui.press("Cancel")?;
+    ui.press("id:cloud.connect")?;
+    ui.wait_for("Offline")?;
+    ui.press("id:cloud.deploy")?;
+    ui.wait_for("id:cloud.cancel-confirm")?;
+    let (waiting, release) = pause(&backend, Step::Account);
+    ui.press("Review Status")?;
+    waiting
+        .recv_timeout(Duration::from_secs(2))
+        .map_err(|e| e.to_string())?;
+    assert!(!ui.screen().enabled("id:cloud.cancel-confirm")?);
+    assert!(!ui.screen().enabled("id:cloud.confirm")?);
+    release.send(()).unwrap();
+    ui.wait_for("In review")?;
+    ui.set_viewport(nsh_engine::Size::new(px(1150.), px(325.)))?;
+    let before = ui.screen().layout("id:cloud.confirm")?.unwrap();
+    assert!(!before.clipped);
+    ui.scroll("id:cloud.sidebar-scroll", px(120.))?;
+    assert_eq!(
+        before.bounds,
+        ui.screen().layout("id:cloud.confirm")?.unwrap().bounds
+    );
+    ui.press("id:cloud.cancel-confirm")?;
+    ui.wait_for_gone("id:cloud.confirm", Duration::from_secs(1))?;
+    assert!(!backend.deployed.load(Ordering::Acquire));
+    Ok(())
+}
+
 #[test]
 fn reports_filter_freezes_by_fingerprint_and_show_metrics() -> Result<(), String> {
     let (_restore, _backend, mut ui) = start_mock();
@@ -402,6 +538,11 @@ fn reports_filter_freezes_by_fingerprint_and_show_metrics() -> Result<(), String
     ui.wait_for("Unexpected error")?;
     ui.press("id:cloud.refresh")?;
     ui.wait_for("Unexpected error")?;
+    ui.press("id:cloud.report.0")?;
+    ui.wait_for("id:cloud.stack")?;
+    ui.right_click("id:cloud.stack")?;
+    ui.press("Copy Visible Output")?;
+    assert_eq!(ui.screen().clipboard(), Some("at start"));
     ui.press("id:cloud.freeze")?;
     ui.wait_for("Blocked UI")?;
     ui.wait_for_gone("Unexpected error", Duration::from_secs(1))?;
@@ -411,10 +552,13 @@ fn reports_filter_freezes_by_fingerprint_and_show_metrics() -> Result<(), String
     ui.wait_for("60 fps")
 }
 fn pause_trace(backend: &Mock) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    pause(backend, Step::Symbolication)
+}
+fn pause(backend: &Mock, after: Step) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
     let (entered, waiting) = mpsc::channel();
     let (release, resume) = mpsc::channel();
     *backend.pause.lock().unwrap() = Some(Pause {
-        after: usize::MAX,
+        after,
         entered,
         resume,
     });
@@ -524,6 +668,9 @@ fn switching_archives_and_returning_to_raw_retires_the_old_mapping() -> Result<(
     ui.press("Raw Stack >> nth=1")?;
     ui.wait_for_gone("From alpha", Duration::from_secs(1))?;
     ui.wait_for("at start")?;
+    ui.right_click("id:cloud.stack")?;
+    ui.press("Copy Visible Output")?;
+    assert_eq!(ui.screen().clipboard(), Some("at start"));
     assert_eq!(
         backend
             .trace_archives
@@ -574,6 +721,7 @@ fn changing_apps_loads_only_the_visible_report_and_resets_search() -> Result<(),
     ui.wait_for("Unexpected error")?;
     ui.press("id:cloud.days")?;
     ui.press("Last Month")?;
+    ui.wait_for_gone("Last Week", Duration::from_secs(1))?;
     ui.wait_for("Unexpected error")?;
     ui.type_text("id:cloud.fingerprint", "CRASH-1")?;
     ui.press("id:cloud.apps >> nth=1")?;
@@ -585,6 +733,7 @@ fn changing_apps_loads_only_the_visible_report_and_resets_search() -> Result<(),
     ui.wait_for("30 fps")?;
     ui.press("id:cloud.days")?;
     ui.press("Last Month")?;
+    ui.wait_for_gone("Last Week", Duration::from_secs(1))?;
     ui.wait_for("30 fps")?;
     ui.press("id:cloud.apps >> nth=0")?;
     ui.press("Demo · org.demo")?;
@@ -613,13 +762,7 @@ fn only_a_successful_empty_report_shows_no_data() -> Result<(), String> {
     assert_eq!(ui.screen().count("No Data")?, 0);
     ui.press("id:cloud.connect >> nth=1")?;
     ui.wait_for("Unexpected error")?;
-    let (entered, waiting) = mpsc::channel();
-    let (release, resume) = mpsc::channel();
-    *backend.pause.lock().unwrap() = Some(Pause {
-        after: 0,
-        entered,
-        resume,
-    });
+    let (waiting, release) = pause(&backend, Step::Account);
     ui.press("id:cloud.apps >> nth=1")?;
     ui.press("Maps · org.maps")?;
     ui.wait_for("id:cloud.report-loading >> nth=1")?;
@@ -633,10 +776,12 @@ fn only_a_successful_empty_report_shows_no_data() -> Result<(), String> {
     assert_eq!(ui.screen().count("Maps crash")?, 0);
     ui.press("id:cloud.days")?;
     ui.press("Last Month")?;
+    ui.wait_for_gone("Last Week", Duration::from_secs(1))?;
     ui.wait_for("process failed: Access denied")?;
     assert_eq!(ui.screen().count("No Data")?, 0);
     ui.press("id:cloud.days")?;
     ui.press("Last 24 Hours")?;
+    ui.wait_for_gone("Last Week", Duration::from_secs(1))?;
     ui.wait_for("No Data >> nth=1")?;
     ui.press("id:cloud.metrics")?;
     ui.wait_for("30 fps")?;
@@ -727,17 +872,9 @@ fn changing_apps_drops_report_data_and_revokes_every_pending_grant() {
 
 #[test]
 fn revoking_upload_during_account_check_or_first_mapping_blocks_later_requests() {
-    for after in [0, 1] {
-        let (entered, waiting) = mpsc::channel();
-        let (release, resume) = mpsc::channel();
-        let backend = Arc::new(Mock {
-            pause: Mutex::new(Some(Pause {
-                after,
-                entered,
-                resume,
-            })),
-            ..Default::default()
-        });
+    for (step, count) in [(Step::Account, 0), (Step::Mapping(1), 1)] {
+        let backend = Arc::new(Mock::default());
+        let (waiting, release) = pause(&backend, step);
         let cancel = Arc::new(AtomicBool::new(false));
         let mut state = State {
             auto_upload: true,
@@ -768,7 +905,7 @@ fn revoking_upload_during_account_check_or_first_mapping_blocks_later_requests()
         state.allow_upload(true); // A new opt-in cannot revive the old task.
         release.send(()).unwrap();
         assert!(matches!(task.join().unwrap().unwrap(), Event::Interrupted));
-        assert_eq!(backend.mappings.load(Ordering::Acquire), after);
+        assert_eq!(backend.mappings.load(Ordering::Acquire), count);
     }
 }
 

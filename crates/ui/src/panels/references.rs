@@ -39,13 +39,17 @@ pub fn references_panel() -> impl IntoElement {
                             }
                         },
                     )
+                    .min_w(px(0.))
                     .flex_1(),
                 )
-                .child(secondary_icon_button(
-                    crate::icons::Lucide::Eraser,
-                    tr("panels.references_clear"),
-                    store::clear_reference_results,
-                ))
+                .child(
+                    secondary_icon_button(
+                        crate::icons::Lucide::Eraser,
+                        tr("panels.references_clear"),
+                        store::clear_reference_results,
+                    )
+                    .disabled(|| store::reference_results().is_empty()),
+                )
                 .child(super::hide_tool()),
         )
         .child(when(

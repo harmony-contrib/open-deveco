@@ -140,12 +140,13 @@ impl ProfilerService for ArkProfilerService {
         &self,
         id: &str,
         bundle: &str,
+        cancel: &std::sync::atomic::AtomicBool,
     ) -> CoreResult<open_deveco_core::GraphicsFrameCapture> {
         let sources = self
             .sources
             .as_ref()
             .ok_or(CoreError::NotImplemented("device"))?;
-        quality::graphics::capture(sources.device.as_ref(), id, bundle)
+        quality::graphics::capture(sources.device.as_ref(), id, bundle, cancel)
     }
     fn overdraw(
         &self,

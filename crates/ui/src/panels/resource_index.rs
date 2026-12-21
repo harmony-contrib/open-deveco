@@ -103,8 +103,37 @@ fn load() {
     );
 }
 
+fn can_save() -> bool {
+    !busy()
+        && draft().with(|draft| {
+            draft.as_ref().is_some_and(|edit| {
+                !edit.name.trim().is_empty() && !edit.qualifier.trim().is_empty()
+            })
+        })
+}
+
+fn cancel() {
+    if !busy() {
+        draft().set(None);
+        state().update(|m| m.message.clear());
+    }
+}
+
+fn normalized(mut edit: ResourceEdit) -> ResourceEdit {
+    edit.name = edit.name.trim().to_owned();
+    edit.qualifier = edit.qualifier.trim().to_owned();
+    // Whitespace can be meaningful in a localized string.
+    if edit.kind != "string" {
+        edit.value = edit.value.trim().to_owned();
+    }
+    edit
+}
+
 fn save() {
-    let Some(edit) = draft().get_untracked() else {
+    if !can_save() {
+        return;
+    }
+    let Some(edit) = draft().get_untracked().map(normalized) else {
         return;
     };
     let folder = edit.directory.join(&edit.qualifier).join("element");
@@ -193,8 +222,10 @@ fn form() -> View {
         .gap_1()
         .child(note(tr("lookup.name")))
         .child(
-            text_field()
+            super::escape_field(cancel)
                 .test_id("resource.name")
+                .auto_focus(!fixed_name)
+                .on_submit(|_: &str| save())
                 .w_full()
                 .disabled(move || fixed_name || busy())
                 .value(|| draft().with(|e| e.as_ref().map(|e| e.name.clone()).unwrap_or_default()))
@@ -208,8 +239,10 @@ fn form() -> View {
         )
         .child(note(tr("lookup.qualifier")))
         .child(
-            text_field()
+            super::escape_field(cancel)
                 .test_id("resource.qualifier")
+                .auto_focus(fixed_name && !fixed_variant)
+                .on_submit(|_: &str| save())
                 .w_full()
                 .disabled(move || fixed_variant || busy())
                 .placeholder("base, zh_CN, en_US, dark, tablet")
@@ -226,8 +259,10 @@ fn form() -> View {
         )
         .child(note(tr("lookup.value")))
         .child(
-            text_field()
+            super::escape_field(cancel)
                 .test_id("resource.value")
+                .auto_focus(fixed_variant)
+                .on_submit(|_: &str| save())
                 .w_full()
                 .disabled(busy)
                 .value(|| draft().with(|e| e.as_ref().map(|e| e.value.clone()).unwrap_or_default()))
@@ -241,25 +276,17 @@ fn form() -> View {
         )
         .child(
             row()
+                .flex_wrap()
                 .mt_2()
                 .child(
                     primary_button(tr("lookup.save"), save)
                         .test_id("resource.save")
-                        .disabled(|| {
-                            busy()
-                                || draft().with(|e| {
-                                    e.as_ref()
-                                        .is_none_or(|e| e.name.is_empty() || e.qualifier.is_empty())
-                                })
-                        }),
+                        .disabled(|| !can_save()),
                 )
                 .child(
-                    secondary_button(tr("modals.cancel"), || {
-                        draft().set(None);
-                        state().update(|m| m.message.clear())
-                    })
-                    .disabled(busy)
-                    .test_id("resource.cancel"),
+                    secondary_button(tr("modals.cancel"), cancel)
+                        .disabled(busy)
+                        .test_id("resource.cancel"),
                 ),
         )
 }
@@ -434,7 +461,7 @@ fn list(m: &Manager, entries: Vec<ResourceEntry>) -> View {
             groups.get(key).map(Vec::as_slice).unwrap_or_default(),
         );
     }
-    let filter = m.filter.to_lowercase();
+    let filter = m.filter.trim().to_lowercase();
     let mut count = 0;
     for (key, entries) in groups {
         let first = &entries[0];
@@ -511,6 +538,7 @@ fn directory_label(root: &Path, dir: &Path) -> SharedString {
         .into()
 }
 fn header() -> View {
+    let menu_width = signal(px(150.));
     let mut tabs = row().flex_wrap();
     for idx in 0..=KINDS.len() {
         let label = KINDS
@@ -545,7 +573,7 @@ fn header() -> View {
         .min_w(px(0.))
         .flex_col()
         .gap_1()
-        .child(dynamic(|| {
+        .child(dynamic(move || {
             state().with(|m| {
                 let root = m.root.as_deref().unwrap_or(Path::new(""));
                 let dirs = m
@@ -561,6 +589,10 @@ fn header() -> View {
                     })
                     .collect();
                 row()
+                    .on_layout(move |bounds: &Bounds<Points>| {
+                        // Reserve the refresh icon and its gap in the measured sidebar.
+                        menu_width.set(px((bounds.size.width.0 - 30.).clamp(55., 320.)));
+                    })
                     .child(config_menu(
                         Lucide::Folder,
                         || {
@@ -577,7 +609,7 @@ fn header() -> View {
                                     .unwrap_or_else(tr("lookup.target"))
                             })
                         },
-                        || px(180.),
+                        move || menu_width.get(),
                         dirs,
                     ))
                     .child(
@@ -590,6 +622,9 @@ fn header() -> View {
                                 load()
                             },
                         )
+                        .flex_shrink_0()
+                        .test_id("resource.refresh")
+                        .tooltip(crate::controls::hint_tooltip(tr("lookup.refresh")))
                         .disabled(busy),
                     )
             })
@@ -682,7 +717,11 @@ fn panel(entries: Memo<Vec<ResourceEntry>>) -> View {
         }))
         .child(when(
             || state().with(|m| !m.message.is_empty()),
-            || text(|| state().with(|m| m.message.clone())).text_color(|| theme().destructive),
+            || {
+                text(|| state().with(|m| m.message.clone()))
+                    .test_id("resource.error")
+                    .text_color(|| theme().destructive)
+            },
         ))
         .child(
             scroll()
@@ -715,6 +754,7 @@ mod tests {
     fn Resources() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
         state().set(Manager {
             root: Some("/root".into()),
             catalog: ResourceCatalog {
@@ -750,10 +790,57 @@ mod tests {
             .collect::<Vec<_>>()
         });
         view()
-            .w(px(252.))
+            .w_full()
+            .max_w(px(252.))
             .h(px(650.))
             .flex_col()
             .child(panel(entries))
+    }
+
+    #[test]
+    fn trims_identifiers_and_scalar_values_but_preserves_translation_spacing() {
+        let mut input = ResourceEdit {
+            directory: "entry/resources".into(),
+            name: "  greeting ".into(),
+            qualifier: " base  ".into(),
+            kind: "string".into(),
+            value: " Welcome ".into(),
+            expected: None,
+        };
+        let edit = normalized(input.clone());
+        assert_eq!(edit.name, "greeting");
+        assert_eq!(edit.qualifier, "base");
+        assert_eq!(edit.value, " Welcome ");
+        input.kind = "color".into();
+        input.value = " #010203  ".into();
+        assert_eq!(normalized(input).value, "#010203");
+    }
+
+    #[test]
+    fn narrow_resource_index_keeps_refresh_and_handles_submit_and_escape() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Resources>());
+        config.viewport = nsh_engine::Size::new(px(210.), px(680.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:resource.refresh")?;
+        let refresh = app.screen().layout("id:resource.refresh")?.unwrap();
+        assert!(!refresh.clipped && refresh.bounds.right() <= px(210.));
+        app.press("id:resource.new")?;
+        app.type_text("id:resource.name", "   ")?;
+        assert!(!app.screen().enabled("id:resource.save")?);
+        app.press_key("enter")?;
+        assert_eq!(app.screen().count("id:resource.error")?, 0);
+        app.type_text("id:resource.name", "greeting")?;
+        assert!(app.screen().enabled("id:resource.save")?);
+        app.type_text("id:resource.value", "Hi")?;
+        app.press_key("enter")?;
+        // The fallback service rejects edits. Enter must reach it and keep
+        // the draft available for correction or cancellation.
+        app.wait_for("id:resource.error")?;
+        app.type_text("id:resource.value", "Corrected")?;
+        app.press_key("escape")?;
+        app.wait_for("id:resource.new")?;
+        assert_eq!(app.screen().count("id:resource.error")?, 0);
+        Ok(())
     }
 
     #[test]

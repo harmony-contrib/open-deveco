@@ -213,6 +213,7 @@ fn search() -> impl IntoElement {
         .gap_1()
         .px_1()
         .h(px(32.))
+        .flex_shrink_0()
         .border_t_1()
         .border_color(|| theme().border)
         .child(lucide_icon(Lucide::Search, 14., || {
@@ -457,6 +458,7 @@ fn details(r: Arc<ProfileReport>) -> View {
 
 pub(super) fn panel(r: Arc<ProfileReport>) -> impl IntoElement {
     let width = signal(900_f32);
+    let height = signal(0_f32);
     let stacked = move || width.get() < 620.;
     let inspector = details(r.clone());
     let grid = view()
@@ -484,15 +486,21 @@ pub(super) fn panel(r: Arc<ProfileReport>) -> impl IntoElement {
             table::table(r.heap.as_ref().unwrap(), &options().get())
         }));
     view()
+        .test_id("heap-panel")
         .w_full()
         .min_w(px(0.))
+        .flex_1()
+        .min_h(px(0.))
         .flex_col()
         .on_layout(move |b: &Bounds<Points>| width.set(b.size.width.0))
         .child(tabs())
         .child(
             view()
+                .test_id("heap-grid")
                 .w_full()
-                .h(move || if stacked() { px(402.) } else { px(270.) })
+                .flex_1()
+                .min_h(px(0.))
+                .on_layout(move |b: &Bounds<Points>| height.set(b.size.height.0))
                 .child(
                     resizable_panel_group()
                         .axis(move || {
@@ -507,15 +515,31 @@ pub(super) fn panel(r: Arc<ProfileReport>) -> impl IntoElement {
                             resizable_panel()
                                 .size(move || {
                                     Some(if stacked() {
-                                        px(220.)
+                                        px(height.get() * 0.54)
                                     } else {
                                         px(width.get() * 0.63)
                                     })
                                 })
-                                .min_size(px(146.))
+                                .min_size(move || {
+                                    if stacked() {
+                                        px((height.get() * 0.35).min(146.))
+                                    } else {
+                                        px(146.)
+                                    }
+                                })
                                 .child(grid),
                         )
-                        .child(resizable_panel().min_size(px(137.)).child(inspector)),
+                        .child(
+                            resizable_panel()
+                                .min_size(move || {
+                                    if stacked() {
+                                        px((height.get() * 0.35).min(137.))
+                                    } else {
+                                        px(137.)
+                                    }
+                                })
+                                .child(inspector),
+                        ),
                 ),
         )
         .child(search())

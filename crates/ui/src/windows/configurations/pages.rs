@@ -286,6 +286,7 @@ fn environment() -> View {
                     .child(
                         text_field()
                             .flex_1()
+                            .min_w(px(0.))
                             .value(move || {
                                 profiles::draft()
                                     .config
@@ -295,12 +296,17 @@ fn environment() -> View {
                                     .unwrap_or_default()
                             })
                             .on_change(move |v: &str| {
-                                profiles::update(|d| d.config.environment[i].0 = v.into())
+                                profiles::update(|d| {
+                                    if let Some(entry) = d.config.environment.get_mut(i) {
+                                        entry.0 = v.into();
+                                    }
+                                })
                             }),
                     )
                     .child(
                         text_field()
                             .flex_1()
+                            .min_w(px(0.))
                             .value(move || {
                                 profiles::draft()
                                     .config
@@ -310,7 +316,11 @@ fn environment() -> View {
                                     .unwrap_or_default()
                             })
                             .on_change(move |v: &str| {
-                                profiles::update(|d| d.config.environment[i].1 = v.into())
+                                profiles::update(|d| {
+                                    if let Some(entry) = d.config.environment.get_mut(i) {
+                                        entry.1 = v.into();
+                                    }
+                                })
                             }),
                     )
                     .child(icon_button(
@@ -319,7 +329,9 @@ fn environment() -> View {
                         || false,
                         move || {
                             profiles::update(|d| {
-                                d.config.environment.remove(i);
+                                if i < d.config.environment.len() {
+                                    d.config.environment.remove(i);
+                                }
                             })
                         },
                     ))
@@ -368,53 +380,136 @@ pub(super) fn debugger() -> impl IntoElement {
                     .child(row(
                         "run_config.port",
                         text_field()
+                            .test_id("run_config.port")
                             .w(px(100.))
-                            .value(|| profiles::draft().config.lldb_port.to_string())
-                            .on_change(|v: &str| {
-                                if let Ok(port) = v.parse() {
-                                    profiles::update(|d| d.config.lldb_port = port)
-                                }
-                            }),
+                            .value(|| profiles::draft().port)
+                            .on_change(|v: &str| profiles::update(|d| d.port = v.to_owned())),
                     ))
                     .child(hint("run_config.lldb_hint"))
             },
         ))
 }
 
+#[derive(Clone, Copy)]
+enum SymbolAction {
+    Remove,
+    Up,
+    Down,
+}
+
+fn edit_symbols(paths: &mut Vec<String>, index: usize, action: SymbolAction) -> Option<String> {
+    if index >= paths.len() {
+        return None;
+    }
+    let next = match action {
+        SymbolAction::Remove => {
+            paths.remove(index);
+            index.min(paths.len().saturating_sub(1))
+        }
+        SymbolAction::Up if index > 0 => {
+            paths.swap(index, index - 1);
+            index - 1
+        }
+        SymbolAction::Down if index + 1 < paths.len() => {
+            paths.swap(index, index + 1);
+            index + 1
+        }
+        _ => index,
+    };
+    paths.get(next).cloned()
+}
+
 fn symbols() -> impl IntoElement {
+    // A selection belongs to a configuration and a path, never a list offset.
+    let selected = signal(None::<(usize, String)>);
+    let position = computed(move || {
+        let (owner, path) = selected.get()?;
+        if owner != profiles::rows().0 {
+            return None;
+        }
+        let paths = profiles::draft().config.symbol_directories;
+        let index = paths.iter().position(|p| *p == path)?;
+        Some((index, paths.len()))
+    });
+    let mut tools = view()
+        .w_full()
+        .flex_row()
+        .bg(|| theme().card)
+        .child(icon_button(
+            Lucide::Plus,
+            tr("run_config.add_dir"),
+            || false,
+            move || {
+                let root = store::current_project_root();
+                let owner = profiles::rows().0;
+                spawn(async move {
+                    let result = pick_paths(OpenDialog::folders()).await;
+                    if !profiles::is_open()
+                        || profiles::rows().0 != owner
+                        || store::current_project_root() != root
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok(Some(paths)) => profiles::update(|draft| {
+                            let entries = &mut draft.config.symbol_directories;
+                            for path in paths {
+                                let dir = path.display().to_string();
+                                if !entries.contains(&dir) {
+                                    entries.push(dir.clone());
+                                }
+                                selected.set(Some((owner, dir)));
+                            }
+                        }),
+                        Ok(None) => {}
+                        Err(e) => profiles::show_error(e.to_string()),
+                    }
+                });
+            },
+        ));
+    for (action, icon, key) in [
+        (SymbolAction::Remove, Lucide::Minus, "run_config.remove_dir"),
+        (SymbolAction::Up, Lucide::ArrowUp, "run_config.up"),
+        (SymbolAction::Down, Lucide::ArrowDown, "run_config.down"),
+    ] {
+        tools = tools.child(
+            icon_button(
+                icon,
+                tr(key),
+                || false,
+                move || {
+                    let Some((owner, path)) = selected.get_untracked() else {
+                        return;
+                    };
+                    if owner != profiles::rows().0 {
+                        return;
+                    }
+                    profiles::update(|draft| {
+                        let paths = &mut draft.config.symbol_directories;
+                        if let Some(index) = paths.iter().position(|item| *item == path) {
+                            let next = edit_symbols(paths, index, action);
+                            selected.set(next.map(|name| (owner, name)));
+                        }
+                    });
+                },
+            )
+            .test_id(key)
+            .disabled(move || {
+                position.get().is_none_or(|(i, n)| match action {
+                    SymbolAction::Remove => false,
+                    SymbolAction::Up => i == 0,
+                    SymbolAction::Down => i + 1 >= n,
+                })
+            }),
+        );
+    }
     view()
         .w_full()
         .flex_col()
         .border_1()
         .border_color(|| theme().border)
         .bg(|| theme().background)
-        .child(
-            view()
-                .flex_row()
-                .w_full()
-                .bg(|| theme().card)
-                .child(icon_button(
-                    Lucide::Plus,
-                    tr("run_config.add_dir"),
-                    || false,
-                    || {
-                        spawn(async move {
-                            match pick_paths(OpenDialog::folders()).await {
-                                Ok(Some(paths)) => profiles::update(|d| {
-                                    for path in paths {
-                                        let dir = path.display().to_string();
-                                        if !d.config.symbol_directories.contains(&dir) {
-                                            d.config.symbol_directories.push(dir);
-                                        }
-                                    }
-                                }),
-                                Ok(None) => {}
-                                Err(e) => profiles::show_error(e.to_string()),
-                            }
-                        });
-                    },
-                )),
-        )
+        .child(tools)
         .child(view().w_full().min_h(px(96.)).flex_col().child(each(
             || {
                 profiles::draft()
@@ -425,53 +520,34 @@ fn symbols() -> impl IntoElement {
                     .collect::<Vec<_>>()
             },
             |(i, _)| *i,
-            |item, _| {
+            move |item, _| {
                 let i = item.get_untracked().0;
-                view()
+                let active = move || position.get().is_some_and(|(index, _)| index == i);
+                button()
                     .w_full()
-                    .pl_2()
+                    .min_w(px(0.))
+                    .h(px(25.))
+                    .px_2()
                     .flex_row()
                     .items_center()
+                    .justify_start()
+                    .selected(active)
+                    .test_id(&format!("run_config.symbol.{i}"))
+                    .on_press(move || selected.set(Some((profiles::rows().0, item.get().1))))
+                    .bg(move || crate::controls::item_background(active(), false))
+                    .hover(move |s| s.bg(move || crate::controls::item_background(active(), true)))
+                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                    .tooltip(crate::controls::hint_tooltip(move || {
+                        SharedString::from(item.get().1)
+                    }))
                     .child(
                         text(move || item.get().1)
-                            .text_size(px(13.))
+                            .min_w(px(0.))
+                            .flex_1()
                             .truncate()
-                            .flex_1(),
+                            .text_size(px(13.))
+                            .text_color(move || crate::controls::item_color(active())),
                     )
-                    .child(
-                        icon_button(
-                            Lucide::ArrowUp,
-                            tr("run_config.up"),
-                            || false,
-                            move || {
-                                profiles::update(|d| d.config.symbol_directories.swap(i, i - 1))
-                            },
-                        )
-                        .disabled(move || i == 0),
-                    )
-                    .child(
-                        icon_button(
-                            Lucide::ArrowDown,
-                            tr("run_config.down"),
-                            || false,
-                            move || {
-                                profiles::update(|d| d.config.symbol_directories.swap(i, i + 1))
-                            },
-                        )
-                        .disabled(move || {
-                            i + 1 >= profiles::draft().config.symbol_directories.len()
-                        }),
-                    )
-                    .child(icon_button(
-                        Lucide::Minus,
-                        tr("run_config.remove_dir"),
-                        || false,
-                        move || {
-                            profiles::update(|d| {
-                                d.config.symbol_directories.remove(i);
-                            })
-                        },
-                    ))
             },
         )))
 }
@@ -483,14 +559,26 @@ pub(super) fn multi() -> impl IntoElement {
             || profiles::draft().config.multi_deploy,
             || {
                 form()
-                    .child(option_checkbox(
-                        "run_config.all_modules",
+                    .child(crate::controls::state_checkbox(
+                        tr("run_config.all_modules"),
                         || {
                             let c = profiles::draft().config;
-                            profiles::deployable_modules()
+                            let modules = profiles::deployable_modules();
+                            if modules.is_empty() {
+                                return nsh_core::Checked::False;
+                            }
+                            if modules
                                 .iter()
-                                .all(|m| m == &c.module_name || c.deploy_modules.contains(m))
+                                .all(|m| *m == c.module_name || c.deploy_modules.contains(m))
+                            {
+                                nsh_core::Checked::True
+                            } else if modules.iter().any(|m| c.deploy_modules.contains(m)) {
+                                nsh_core::Checked::Mixed
+                            } else {
+                                nsh_core::Checked::False
+                            }
                         },
+                        || profiles::deployable_modules().is_empty(),
                         |on| {
                             let mut modules = profiles::deployable_modules();
                             profiles::update(|d| {
@@ -564,7 +652,12 @@ pub(super) fn multi() -> impl IntoElement {
                                             16.,
                                             || color(theme().ring),
                                         ))
-                                        .child(text(move || item.get()).text_size(px(13.)))
+                                        .child(
+                                            text(move || item.get())
+                                                .min_w(px(0.))
+                                                .truncate()
+                                                .text_size(px(13.)),
+                                        )
                                 },
                             )),
                     )
@@ -612,4 +705,29 @@ pub(super) fn diagnostics() -> impl IntoElement {
                 .child(indented(check!("black", black_coverage)))
                 .child(indented(check!("binxo", binxo)))
         }))
+}
+
+#[test]
+fn symbol_actions_reject_stale_indices_and_track_the_neighbour() {
+    let mut paths = vec!["one".to_string(), "two".to_string()];
+    assert_eq!(edit_symbols(&mut paths, 2, SymbolAction::Remove), None);
+    assert_eq!(
+        edit_symbols(&mut paths, 0, SymbolAction::Up).as_deref(),
+        Some("one")
+    );
+    assert_eq!(
+        edit_symbols(&mut paths, 1, SymbolAction::Down).as_deref(),
+        Some("two")
+    );
+    assert_eq!(
+        edit_symbols(&mut paths, 1, SymbolAction::Up).as_deref(),
+        Some("two")
+    );
+    assert_eq!(paths, ["two", "one"]);
+    assert_eq!(
+        edit_symbols(&mut paths, 1, SymbolAction::Remove).as_deref(),
+        Some("two")
+    );
+    assert_eq!(edit_symbols(&mut paths, 0, SymbolAction::Remove), None);
+    assert!(paths.is_empty());
 }

@@ -33,6 +33,13 @@ pub(super) struct Cancellation {
 }
 
 impl Cancellation {
+    pub(super) fn owns_job(&self) -> bool {
+        state().with_untracked(|s| {
+            s.job
+                .as_ref()
+                .is_some_and(|j| Arc::ptr_eq(&self.flag, &j.cancel.flag))
+        })
+    }
     pub(super) fn flag(&self) -> &AtomicBool {
         &self.flag
     }

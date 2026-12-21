@@ -43,17 +43,33 @@ fn parse(mut s: QualitySettings, draft: &[String]) -> Option<QualitySettings> {
     Some(s)
 }
 
-fn apply() {
+fn dismiss() {
+    go(Page::Home);
+}
+
+fn apply(close: bool) {
     let Some(settings) = state().with_untracked(|s| parse(s.settings.clone(), &s.draft)) else {
         error(nsh_core::t!("quality.invalid"));
         return;
     };
-    state().update(|s| s.settings = settings);
-    go(Page::Home);
+    state().update(|s| {
+        s.settings = settings;
+        s.error = None;
+    });
+    if close {
+        dismiss();
+    }
 }
-fn field(index: usize) -> impl IntoElement {
+fn field(index: usize, name: &'static str, limit: Option<&'static str>) -> impl IntoElement {
     text_field()
         .w(px(78.))
+        .test_id(&format!("quality-setting-{index}"))
+        .label(move || match limit {
+            Some(key) => format!("{} · {}", tr(name)(), tr(key)()).into(),
+            None => tr(name)(),
+        })
+        .submit_behavior(SubmitBehavior::Submit)
+        .on_submit(|_: &str| apply(true))
         .value(move || state().with(|s| s.draft.get(index).cloned().unwrap_or_default()))
         .on_change(move |v: &str| {
             state().update(|s| {
@@ -65,7 +81,15 @@ fn field(index: usize) -> impl IntoElement {
 }
 
 pub(super) fn body() -> impl IntoElement {
-    let mut content = column().child(heading("quality.settings"));
+    let mut content = column().p_2().bg(|| theme().card).rounded(px(6.)).child(
+        row()
+            .justify_between()
+            .child(heading("quality.settings"))
+            .child(
+                icon_button(Lucide::X, tr("tab_menu.close"), || false, dismiss)
+                    .test_id("quality-close-settings"),
+            ),
+    );
     for (i, key) in [
         "quality.swipes",
         "quality.seconds",
@@ -79,38 +103,51 @@ pub(super) fn body() -> impl IntoElement {
             row()
                 .justify_between()
                 .child(text(tr(key)).text_size(px(12.)))
-                .child(field(i)),
+                .child(field(i, key, None)),
         );
     }
-    content = content.child(hint("quality.limits"));
+    content = content.child(hint("quality.limits")).child(
+        row()
+            .justify_end()
+            .child(text(tr("quality.pass")).w(px(78.)).text_size(px(12.)))
+            .child(text(tr("quality.warn")).w(px(78.)).text_size(px(12.))),
+    );
     for (i, threshold) in state()
         .with_untracked(|s| s.settings.thresholds.clone())
         .iter()
         .enumerate()
     {
+        let key = results::rule_key(threshold.rule);
         content = content.child(
             row()
                 .justify_between()
-                .child(text(tr(results::rule_key(threshold.rule))).text_size(px(12.)))
+                .child(text(tr(key)).text_size(px(12.)).flex_1().min_w(px(0.)))
                 .child(
                     view()
                         .flex_row()
                         .gap_1()
-                        .child(field(4 + i * 2))
-                        .child(field(5 + i * 2)),
+                        .child(field(4 + i * 2, key, Some("quality.pass")))
+                        .child(field(5 + i * 2, key, Some("quality.warn"))),
                 ),
         );
     }
     content.child(
         row()
+            .justify_end()
             .child(secondary_button(tr("quality.defaults"), || {
-                state().update(|s| s.draft = fields(&QualitySettings::default()))
+                state().update(|s| {
+                    s.draft = fields(&QualitySettings::default());
+                    s.error = None;
+                })
             }))
-            .child(primary_icon_button(
-                Lucide::Check,
-                tr("quality.apply"),
-                apply,
-            )),
+            .child(secondary_button(tr("modals.cancel"), dismiss))
+            .child(
+                secondary_button(tr("quality.apply"), || apply(false))
+                    .disabled(|| state().with(|s| s.draft == fields(&s.settings))),
+            )
+            .child(primary_icon_button(Lucide::Check, tr("modals.ok"), || {
+                apply(true)
+            })),
     )
 }
 

@@ -60,6 +60,8 @@ struct Mock {
     restarts: AtomicUsize,
     lose_focus: AtomicBool,
     alive: AtomicBool,
+    captured_tree: AtomicBool,
+    screenshots: AtomicUsize,
 }
 impl DeviceService for Mock {
     fn name(&self) -> &'static str {
@@ -109,7 +111,12 @@ impl DeviceService for Mock {
     fn display_density(&self, _: &str) -> CoreResult<f64> {
         Ok(2.)
     }
+    fn render_tree(&self, _: &str) -> CoreResult<String> {
+        self.captured_tree.store(true, Ordering::Release);
+        Ok(String::new())
+    }
     fn capture_ui_inspector(&self, _: &str) -> CoreResult<UiInspectorSnapshot> {
+        self.screenshots.fetch_add(1, Ordering::Relaxed);
         if self.lose_focus.load(Ordering::Relaxed) {
             self.alive.store(false, Ordering::Relaxed)
         }
@@ -181,6 +188,20 @@ fn automatic_run_filters_windows_and_faults_and_exports_without_private_input() 
             assert!(!text.contains("<script>"))
         }
     }
+}
+
+#[test]
+fn graphics_cancellation_between_commands_skips_the_screenshot() {
+    let device = Mock::default();
+    device.alive.store(true, Ordering::Relaxed);
+    let result = graphics::capture(&device, "demo-device", "org.demo", &device.captured_tree);
+    assert!(
+        matches!(result, Err(CoreError::ProcessFailed(message)) if message.contains("cancelled"))
+    );
+    assert_eq!(device.screenshots.load(Ordering::Relaxed), 0);
+    let frame = graphics::capture(&device, "demo-device", "org.demo", &false.into()).unwrap();
+    assert_eq!(device.screenshots.load(Ordering::Relaxed), 1);
+    assert!(frame.layout_only && !frame.steps.is_empty());
 }
 
 #[test]

@@ -10,7 +10,8 @@ fn path(index: usize) -> Option<(PathBuf, String)> {
 }
 
 pub(crate) fn compare(index: usize) {
-    if let Some((root, path)) = path(index)
+    if !writing()
+        && let Some((root, path)) = path(index)
         && store::git::select(root)
     {
         begin(Provider::git(), Operation::Compare { path, id: None });
@@ -70,8 +71,10 @@ pub(crate) fn directory_menu(path: &std::path::Path) -> AnyElement {
 }
 
 fn select_directory(root: &std::path::Path, relative: &str) -> bool {
-    store::git::locate(&root.join(relative))
-        .is_some_and(|(owner, path)| owner == root && path == relative && store::git::select(owner))
+    !writing()
+        && store::git::locate(&root.join(relative)).is_some_and(|(owner, path)| {
+            owner == root && path == relative && store::git::select(owner)
+        })
 }
 
 pub(super) fn directory_changes(
@@ -128,7 +131,7 @@ fn build_file_entries(path: String) -> [(&'static str, Operation); 8] {
 }
 
 fn dispatch_file_op(root: PathBuf, file: String, op: Operation) {
-    if !store::git::select(root) {
+    if writing() || !owned_file(&root, &file) || !store::git::select(root) {
         return;
     }
     if matches!(op, Operation::References) {
@@ -141,6 +144,20 @@ fn dispatch_file_op(root: PathBuf, file: String, op: Operation) {
     }
 }
 
+pub(super) fn active_operation(key: &'static str) {
+    if let Some((root, file)) = store::active_file_index().and_then(path)
+        && let Some((_, op)) = build_file_entries(file.clone())
+            .into_iter()
+            .find(|(name, _)| *name == key)
+    {
+        dispatch_file_op(root, file, op);
+    }
+}
+
+pub(super) fn active_file_available() -> bool {
+    store::active_file_index().and_then(path).is_some()
+}
+
 pub(crate) fn file_floating_menu(index: usize) -> Option<FloatingMenuItem> {
     let (root, path) = path(index)?;
     let items = build_file_entries(path.clone())
@@ -148,7 +165,7 @@ pub(crate) fn file_floating_menu(index: usize) -> Option<FloatingMenuItem> {
         .map(|(key, op)| {
             let file = path.clone();
             let root = root.clone();
-            FloatingMenuItem::action(None, tr(key)(), None, false, move || {
+            FloatingMenuItem::action(None, tr(key)(), None, writing(), move || {
                 dispatch_file_op(root.clone(), file.clone(), op.clone());
             })
         })
@@ -171,15 +188,9 @@ fn file_menu_items(index: usize) -> AnyElement {
         entries.into_iter().map(|(key, op)| {
             let file = path.clone();
             let root = root.clone();
-            context_menu_action(
-                None,
-                tr(key),
-                None,
-                || false,
-                move || {
-                    dispatch_file_op(root.clone(), file.clone(), op.clone());
-                },
-            )
+            context_menu_action(None, tr(key), None, writing, move || {
+                dispatch_file_op(root.clone(), file.clone(), op.clone());
+            })
             .into_element()
         }),
     )
@@ -213,4 +224,55 @@ fn scoped_changes_keep_path_boundaries_and_skip_nested_repositories_and_cross_sc
     assert_eq!(directory_changes(&root, "src", &repos, &data), data[..2]);
     assert_eq!(directory_changes(&root, "", &repos, &data), data[..4]);
     assert!(directory_changes(&root, "src/missing", &repos, &data).is_empty());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn BusyFileMenu() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        let root = PathBuf::from("/workspace");
+        crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+            selected: root.clone(),
+            repos: vec![root.clone()],
+            ready: true,
+            ..Default::default()
+        });
+        let state = crate::projects::local::<Window>();
+        state.set(Window {
+            root: Some(root.clone()),
+            provider: Some(Provider::git()),
+            operation: Some(Operation::Commit {
+                message: "write".into(),
+            }),
+            only: Some("original.ets".into()),
+            busy: true,
+            ..Default::default()
+        });
+        view()
+            .flex_col()
+            .child(secondary_button("Stale command", move || {
+                assert!(owned_file(&root, "unrelated.ets"));
+                assert!(writing());
+                dispatch_file_op(root.clone(), "unrelated.ets".into(), Operation::Status);
+                state.with_untracked(|s| {
+                    assert_eq!(s.only.as_deref(), Some("original.ets"));
+                    assert!(s.busy);
+                });
+            }))
+    }
+
+    #[test]
+    fn stale_commit_file_command_cannot_change_the_current_write_target() -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<BusyFileMenu>(),
+        ))
+        .unwrap();
+        app.wait_for("Stale command")?;
+        app.press("Stale command")
+    }
 }

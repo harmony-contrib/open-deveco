@@ -282,7 +282,11 @@ fn table() -> impl IntoElement {
 }
 
 fn content() -> impl IntoElement {
-    crate::modals::dismiss_on_escape(close);
+    let error = || {
+        address::validation_error()
+            .map(|key| tr(key)())
+            .unwrap_or_else(|| state().with(|s| s.error.clone().into()))
+    };
     dialog_surface(Lucide::Wifi, "wireless.title")
         .child(
             view()
@@ -320,16 +324,20 @@ fn content() -> impl IntoElement {
                             }),
                         ),
                 )
-                .child(
-                    view().min_h(px(22.)).w_full().justify_center().child(
-                        text(|| state().with(|s| s.error.clone()))
+                .child(view().min_h(px(22.)).w_full().justify_center().child(when(
+                    move || !error().is_empty(),
+                    move || {
+                        text(error)
+                            .test_id("wireless.error")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(3.))
+                            .bg(|| theme().destructive.opacity(0.10))
                             .text_color(|| theme().destructive)
                             .truncate()
-                            .tooltip(crate::controls::hint_tooltip(|| {
-                                state().with(|s| s.error.clone())
-                            })),
-                    ),
-                )
+                            .tooltip(crate::controls::hint_tooltip(error))
+                    },
+                )))
                 .child(
                     view()
                         .w_full()

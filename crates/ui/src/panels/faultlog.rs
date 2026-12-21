@@ -15,9 +15,7 @@ use nsh_core::{
     file_dialog::{OpenDialog, SaveDialog},
     prelude::*,
 };
-use open_deveco_core::{
-    CrashStackFrame, DeviceState, FaultLogOptions, FaultLogSummary, SymbolicatedFaultLog,
-};
+use open_deveco_core::{CrashStackFrame, FaultLogOptions, FaultLogSummary, SymbolicatedFaultLog};
 use std::{
     path::PathBuf,
     sync::{
@@ -39,14 +37,22 @@ struct State {
     paste: bool,
     pasted: String,
     error: String,
-    job: Option<Arc<AtomicBool>>,
+    job: Option<Job>,
+    device_error: bool,
     revision: u64,
     map: Option<PathBuf>,
     symbols: Option<PathBuf>,
 }
 
+#[derive(Clone)]
+struct Job {
+    cancel: Arc<AtomicBool>,
+    device_bound: bool,
+}
+
 #[derive(Clone, Default)]
 struct Report {
+    device_record: bool,
     selected: String,
     raw: Arc<str>,
     report: Option<Arc<SymbolicatedFaultLog>>,
@@ -73,30 +79,64 @@ fn busy() -> bool {
     state().with(|s| s.job.is_some())
 }
 fn device() -> String {
-    store::selected_device_id()
-        .or_else(|| {
-            store::devices()
-                .into_iter()
-                .find(|d| d.state == DeviceState::Online)
-                .map(|d| d.id)
-        })
-        .unwrap_or_default()
+    store::selected_online_device().unwrap_or_default()
+}
+
+impl State {
+    fn switch_device(&mut self, id: String) {
+        self.device = id;
+        self.logs.clear();
+        if self.job.as_ref().is_some_and(|job| job.device_bound)
+            && let Some(job) = self.job.take()
+        {
+            job.cancel.store(true, Ordering::Release);
+        }
+        if self.device_error {
+            self.error.clear();
+            self.device_error = false;
+        }
+        // The tab holding device records can be behind Analyze Stack Trace.
+        for report in [&mut self.active, &mut self.inactive] {
+            if report.device_record {
+                *report = Report::default();
+            }
+        }
+    }
+}
+
+fn sync_target() {
+    let root = store::current_project_root();
+    let id = device();
+    if state().with_untracked(|s| s.root != root) {
+        cancel();
+        state().set(State {
+            root,
+            device: id,
+            ..Default::default()
+        });
+    } else if state().with_untracked(|s| s.device != id) {
+        state().update(|s| s.switch_device(id));
+    }
 }
 
 fn cancel() {
     state().update(|s| {
-        if let Some(token) = s.job.take() {
-            token.store(true, Ordering::Relaxed)
+        if let Some(job) = s.job.take() {
+            job.cancel.store(true, Ordering::Release)
         }
     });
 }
 
-fn begin() -> Arc<AtomicBool> {
+fn begin(device_bound: bool) -> Arc<AtomicBool> {
     cancel();
     let job = Arc::new(AtomicBool::default());
     state().update(|s| {
         s.error.clear();
-        s.job = Some(job.clone());
+        s.job = Some(Job {
+            cancel: job.clone(),
+            device_bound,
+        });
+        s.device_error = false;
     });
     job
 }
@@ -107,16 +147,20 @@ fn finish(job: &Arc<AtomicBool>, result: Result<impl FnOnce(&mut State), String>
     }
     let root = store::current_project_root();
     state().update(|s| {
-        if !s.job.as_ref().is_some_and(|j| Arc::ptr_eq(j, job)) {
+        let Some(running) = s.job.as_ref().filter(|j| Arc::ptr_eq(&j.cancel, job)) else {
             return;
-        }
+        };
+        let device_bound = running.device_bound;
         s.job = None;
         if s.root != root {
             return;
         }
         match result {
             Ok(apply) => apply(s),
-            Err(err) => s.error = err,
+            Err(err) => {
+                s.device_error = device_bound;
+                s.error = err
+            }
         }
     })
 }
@@ -125,12 +169,15 @@ fn refresh() {
     switch_tab(false);
     let id = device();
     if id.is_empty() {
-        state().update(|s| s.error = nsh_core::t!("status.no_hdc_device"));
+        state().update(|s| {
+            s.device_error = true;
+            s.error = nsh_core::t!("status.no_hdc_device");
+        });
         return;
     }
     let api = app_services().device;
     let tc = store::current_toolchain();
-    let job = begin();
+    let job = begin(true);
     let target = id.clone();
     background_task(
         move |_| {
@@ -148,9 +195,9 @@ fn refresh() {
                     move |s: &mut State| {
                         s.logs = logs;
                         s.device = target;
-                        s.active.selected.clear();
-                        s.active.report = None;
-                        s.active.raw = Arc::default();
+                        if s.active.device_record {
+                            s.active = Report::default();
+                        }
                     }
                 }),
             );
@@ -167,7 +214,15 @@ fn analyze(input: Source) {
     let svc = app_services();
     let root = store::current_project_root();
     let tc = store::current_toolchain();
-    let job = begin();
+    let device_record = match &input {
+        Source::Device(id, _) if id.is_empty() || *id != device() => return,
+        Source::Device(..) => true,
+        Source::Text(name, _) if !name.is_empty() => {
+            state().with_untracked(|s| s.active.device_record)
+        }
+        _ => false,
+    };
+    let job = begin(device_record);
     let mut opts = state().with_untracked(|s| FaultLogOptions {
         file_name: String::new(),
         source_map: s.map.clone(),
@@ -213,6 +268,7 @@ fn analyze(input: Source) {
                 &job,
                 result.map(|(raw, report)| {
                     move |s: &mut State| {
+                        s.active.device_record = device_record;
                         s.active.selected = report.summary.name.clone();
                         s.active.original = report.frames.is_empty();
                         s.active.raw = raw;
@@ -378,7 +434,9 @@ fn records() -> impl IntoElement {
                         let record = item.get_untracked();
                         let name = record.name;
                         let key = name.clone();
-                        let active = move || state().with(|s| s.active.selected == key);
+                        let active = move || {
+                            state().with(|s| s.active.device_record && s.active.selected == key)
+                        };
                         button()
                             .w_full()
                             .items_start()
@@ -735,19 +793,12 @@ pub(super) fn panes() -> impl IntoElement {
 
 pub(crate) fn use_release(directory: PathBuf) {
     cancel();
-    let root = store::current_project_root();
-    let id = device();
-    if state().with_untracked(|s| s.root != root || s.device != id) {
-        state().set(State {
-            root,
-            device: id,
-            ..Default::default()
-        });
-    }
+    sync_target();
     switch_tab(true);
     state().update(|s| {
         s.map = Some(directory.join("sourceMaps.map"));
         s.cache = Some(directory.join("nameCache.json"));
+        s.symbols = None;
         s.error.clear();
         s.active = Report::default();
         s.revision = s.revision.wrapping_add(1);
@@ -762,18 +813,7 @@ pub(crate) fn use_release(directory: PathBuf) {
 struct OpenArchive(bool);
 
 pub(super) fn tabs(primary: Signal<bool>) -> impl IntoElement {
-    effect(|| {
-        let root = store::current_project_root();
-        let id = device();
-        if state().with_untracked(|s| s.root != root || s.device != id) {
-            cancel();
-            state().set(State {
-                root,
-                device: id,
-                ..Default::default()
-            });
-        }
-    });
+    effect(sync_target);
     view()
         .flex_row()
         .flex_shrink_0()
@@ -912,6 +952,43 @@ mod tests {
             .child(panes())
             .child(crate::controls::floating_context_menu_layer())
     }
+    #[test]
+    fn switching_device_preserves_imported_and_pasted_work_but_cancels_live_reads() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut s = State {
+            paste: true,
+            pasted: "unsaved input".into(),
+            map: Some("source.map".into()),
+            symbols: Some("debug".into()),
+            cache: Some("names".into()),
+            active: Report {
+                raw: "stack".into(),
+                ..Default::default()
+            },
+            inactive: Report {
+                raw: "local.log".into(),
+                ..Default::default()
+            },
+            job: Some(Job {
+                cancel: cancel.clone(),
+                device_bound: false,
+            }),
+            ..Default::default()
+        };
+        s.switch_device("target".into());
+        assert!(!cancel.load(Ordering::Acquire) && s.job.is_some());
+        assert!(s.paste && s.pasted == "unsaved input");
+        assert_eq!(s.active.raw.as_ref(), "stack");
+        assert_eq!(s.inactive.raw.as_ref(), "local.log");
+        assert!(s.map.is_some() && s.cache.is_some() && s.symbols.is_some());
+        s.inactive.device_record = true;
+        s.job.as_mut().unwrap().device_bound = true;
+        s.switch_device(String::new());
+        assert!(cancel.load(Ordering::Acquire) && s.job.is_none());
+        assert_eq!(s.active.raw.as_ref(), "stack");
+        assert!(s.inactive.raw.is_empty());
+    }
+
     #[test]
     fn paste_switch_views_and_open_verified_frame() -> Result<(), String> {
         let mut services = app_services();

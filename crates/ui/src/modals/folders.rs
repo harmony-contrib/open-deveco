@@ -43,7 +43,9 @@ pub(crate) fn choose(path: PathBuf, on_select: Option<fn(String)>) {
         on_select,
         ..Default::default()
     });
-    navigate(path);
+    navigate(open_deveco_core::path::expand_user_input_path(
+        &path.to_string_lossy(),
+    ));
 }
 
 fn navigate(path: PathBuf) {
@@ -64,7 +66,7 @@ fn navigate(path: PathBuf) {
 }
 
 fn path() -> PathBuf {
-    browser().with_untracked(|s| PathBuf::from(s.location.trim()))
+    browser().with(|s| open_deveco_core::path::expand_user_input_path(s.location.trim()))
 }
 
 fn confirm() {
@@ -101,10 +103,10 @@ fn system_picker() {
 
 fn content() -> impl IntoElement {
     let selecting = browser().with_untracked(|s| s.on_select.is_some());
+    super::dismiss_on_escape(close);
     let body = if selecting {
         dialog_surface(Lucide::FolderOpen, "modals.location")
     } else {
-        super::dismiss_on_escape(close);
         modal_shell(670.)
             .h(px(470.))
             .gap_0()
@@ -117,26 +119,32 @@ fn content() -> impl IntoElement {
             .items_center()
             .gap_1()
             .p_3()
-            .child(icon_button(
-                Lucide::House,
-                tr("modals.projects_home"),
-                || false,
-                || {
-                    if let Some(home) = app_services().project.project_directory() {
-                        navigate(home.to_path_buf());
-                    }
-                },
-            ))
-            .child(icon_button(
-                Lucide::ArrowUp,
-                tr("modals.parent_folder"),
-                || false,
-                || {
-                    if let Some(dir) = path().parent() {
-                        navigate(dir.to_path_buf());
-                    }
-                },
-            ))
+            .child(
+                icon_button(
+                    Lucide::House,
+                    tr("modals.projects_home"),
+                    || false,
+                    || {
+                        if let Some(home) = app_services().project.project_directory() {
+                            navigate(home.to_path_buf());
+                        }
+                    },
+                )
+                .disabled(|| app_services().project.project_directory().is_none()),
+            )
+            .child(
+                icon_button(
+                    Lucide::ArrowUp,
+                    tr("modals.parent_folder"),
+                    || false,
+                    || {
+                        if let Some(dir) = path().parent() {
+                            navigate(dir.to_path_buf());
+                        }
+                    },
+                )
+                .disabled(|| path().parent().is_none_or(|p| p.as_os_str().is_empty())),
+            )
             .child(
                 text_field()
                     .flex_1()
@@ -144,7 +152,9 @@ fn content() -> impl IntoElement {
                     .auto_focus(true)
                     .value(|| browser().with(|s| s.location.clone()))
                     .on_change(|value: &str| browser().update(|s| s.location = value.to_owned()))
-                    .on_submit(|value: &str| navigate(PathBuf::from(value.trim()))),
+                    .on_submit(|value: &str| {
+                        navigate(open_deveco_core::path::expand_user_input_path(value.trim()))
+                    }),
             )
             .child(secondary_button(tr("modals.browse"), system_picker)),
     )

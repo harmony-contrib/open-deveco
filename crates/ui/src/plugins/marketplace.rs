@@ -14,7 +14,10 @@ use super::{
     settings::{self, busy},
 };
 use crate::{
-    controls::{button, icon_menu, menu_action, menu_divider, primary_button, secondary_button},
+    controls::{
+        button, icon_menu_check_action, icon_menu_with_state, menu_action, menu_divider,
+        primary_button, secondary_button,
+    },
     i18n::tr,
     icons::Lucide,
     store,
@@ -131,27 +134,20 @@ fn tab(page: Signal<Page>, target: Page, label: &'static str) -> impl IntoElemen
         )
 }
 
-fn check_label(enabled: bool, key: &'static str) -> SharedString {
-    let label = nsh_core::t!(key);
-    if enabled {
-        format!("✓  {label}").into()
-    } else {
-        label.into()
-    }
-}
-
 fn options(page: Signal<Page>) -> impl IntoElement {
-    icon_menu(Lucide::Settings, "marketplace.options", 28.)
-        .child(menu_action(
-            || check_label(settings().automatic, "marketplace.auto"),
+    icon_menu_with_state(Lucide::Settings, "marketplace.options", 28., busy)
+        .child(icon_menu_check_action(
+            || settings().automatic,
+            tr("marketplace.auto"),
             || {
                 let mut s = settings();
                 s.automatic = !s.automatic;
                 configure(s);
             },
         ))
-        .child(menu_action(
-            || check_label(settings().offline, "marketplace.offline"),
+        .child(icon_menu_check_action(
+            || settings().offline,
+            tr("marketplace.offline"),
             || {
                 let mut s = settings();
                 s.offline = !s.offline;
@@ -196,10 +192,23 @@ pub(super) fn tabs() -> impl IntoElement {
                 .w_full()
                 .flex_row()
                 .items_center()
-                .child(view().flex_1().child(heading(tr("plugins.title"))))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(heading(tr("plugins.title"))),
+                )
                 .child(tab(page, Page::Market, "marketplace.title"))
                 .child(tab(page, Page::Installed, "marketplace.installed"))
-                .child(view().flex_1().justify_end().child(options(page))),
+                .child(
+                    view()
+                        .test_id("market-options")
+                        .flex_1()
+                        .min_w(px(28.))
+                        .flex_row()
+                        .justify_end()
+                        .child(options(page)),
+                ),
         )
         .child(settings::operation_status())
         .child(when(

@@ -191,16 +191,27 @@ fn market(query: Signal<String>) -> impl IntoElement {
     let source = signal(String::new());
     let loading = signal(false);
     let message = signal(String::new());
+    let failed = signal(false);
+    let task = open_deveco_core::TaskContext::default();
+    let stop = task.clone();
+    cleanup(move || stop.cancel());
     let load = move || {
         let path = source.get_untracked();
         if loading.get_untracked() || path.trim().is_empty() {
             return;
         }
         loading.set(true);
+        failed.set(false);
         message.set(String::new());
         let project = app_services().project;
+        let active = task.clone();
+        let worker = task.clone();
         spawn(async move {
-            let results = blocking(move || project.project_templates(&path)).await;
+            let results =
+                blocking(move || project.project_templates_with_progress(&path, &worker)).await;
+            if active.cancelled() {
+                return;
+            }
             match results {
                 Ok(Ok(items)) if !items.is_empty() => {
                     query.set(String::new());
@@ -210,11 +221,15 @@ fn market(query: Signal<String>) -> impl IntoElement {
                     });
                     message.set(nsh_core::t!("wizard.loaded"));
                 }
-                _ => message.set(nsh_core::t!("wizard.catalog_error")),
+                _ => {
+                    failed.set(true);
+                    message.set(nsh_core::t!("wizard.catalog_error"))
+                }
             }
             loading.set(false);
         });
     };
+    let submit = load.clone();
     view()
         .w_full()
         .flex_col()
@@ -229,9 +244,10 @@ fn market(query: Signal<String>) -> impl IntoElement {
                     styled_modal_input(
                         move || source.get(),
                         move |v| source.set(v.to_owned()),
-                        move |_| load(),
+                        move |_| submit(),
                         "wizard.source",
                     )
+                    .disabled(move || loading.get())
                     .flex_1(),
                 )
                 .child(
@@ -242,7 +258,13 @@ fn market(query: Signal<String>) -> impl IntoElement {
         .child(
             text(move || message.get())
                 .text_size(px(12.))
-                .text_color(|| theme().muted_foreground),
+                .text_color(move || {
+                    if failed.get() {
+                        theme().destructive
+                    } else {
+                        theme().muted_foreground
+                    }
+                }),
         )
 }
 

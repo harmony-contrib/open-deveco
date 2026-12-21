@@ -104,6 +104,19 @@ fn harness() -> nsh_testing::Headless {
 fn class_expansion_selects_a_real_instance_and_distinguishes_its_paths() -> Result<(), String> {
     let mut app = harness();
     app.wait_for("id:heap-class-1")?;
+    let grid_height = |app: &nsh_testing::Headless| -> Result<Points, String> {
+        Ok(app
+            .screen()
+            .layout("id:heap-grid")?
+            .unwrap()
+            .bounds
+            .size
+            .height)
+    };
+    assert!(grid_height(&app)? > px(450.));
+    app.set_viewport(Size::new(px(1450.), px(330.)))?;
+    assert!(grid_height(&app)? < px(300.));
+    app.set_viewport(Size::new(px(1450.), px(550.)))?;
     assert!(!app.screen().matches("id:heap-class-2")?);
     app.press("id:heap-class-1")?;
     app.press("id:heap-object-2")?;
@@ -123,10 +136,19 @@ fn class_expansion_selects_a_real_instance_and_distinguishes_its_paths() -> Resu
     app.press("id:heap_view.comparison")?;
     app.wait_for("+80 B")?;
     app.wait_for("-16 B")?;
+    let details = app.screen().count("text:128 B")?;
+    app.press("id:heap-class-1")?;
+    assert_eq!(app.screen().count("text:128 B")?, details + 2);
+    app.press("id:heap-object-2")?;
+    app.press("id:heap-class-1")?;
+    app.wait_for("id:heap-path-0")?;
     app.press("id:heap_view.leaks")?;
     app.wait_for("+80 B")?;
+    app.press("id:heap-class-1")?;
+    assert_eq!(app.screen().count("text:128 B")?, details + 2);
     assert!(!app.screen().matches("id:heap-class-2")?);
     app.set_viewport(Size::new(px(385.), px(620.)))?;
+    assert!(grid_height(&app)? > px(500.));
     app.wait_for("id:heap-path-0")?;
     Ok(())
 }

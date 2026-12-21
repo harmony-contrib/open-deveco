@@ -21,9 +21,42 @@ pub(in crate::plugins::vcs) fn new_list() {
     open(Page::New);
 }
 
+pub(super) fn movable(path: &str) -> bool {
+    !writing()
+        && crate::projects::local::<Window>().with_untracked(|w| {
+            current(w)
+                && w.directory.is_none()
+                && w.provider.as_ref().is_some_and(|p| p.id.is_empty())
+                && w.changes
+                    .iter()
+                    .any(|c| c.path == path && c.status != ChangeKind::Conflicted)
+        })
+}
+
 pub(in crate::plugins::vcs) fn move_to(path: String) {
-    if let Some(owner) = snapshot().files.get(&path) {
-        open(Page::Move(Item { path, block: None }, owner.list));
+    if !movable(&path) {
+        return;
+    }
+    let root = store::git::selected();
+    let state = model();
+    if !state.with_untracked(|m| m.busy) {
+        if let Some(list) = state.with_untracked(|m| {
+            m.data
+                .files
+                .get(&path)
+                .filter(|_| m.root == root)
+                .map(|owner| owner.list)
+        }) {
+            open(Page::Move(Item { path, block: None }, list));
+            return;
+        }
+        submit(ListRequest::Refresh);
+    }
+    // The regular Changes tree is interactive before list metadata arrives.
+    if state.with_untracked(|m| m.refreshing && m.root == root) {
+        state.update(|m| m.page = Some(Page::LoadingMove(path)));
+    } else {
+        error(nsh_core::t!("failures.git_expired"));
     }
 }
 
@@ -184,6 +217,24 @@ fn edit(shell: View, moving: bool, already_active: bool) -> View {
     }
     shell
         .child(name)
+        .child(when(
+            move || {
+                draft.with(|f| {
+                    let id = existing(&f.name);
+                    model().with(|m| match &m.page {
+                        Some(Page::New) => id.is_some(),
+                        Some(Page::Edit(current)) => id.is_some_and(|id| id != *current),
+                        _ => false,
+                    })
+                })
+            },
+            || {
+                text(tr("change_lists.duplicate"))
+                    .test_id("list-duplicate")
+                    .text_size(px(12.))
+                    .text_color(|| theme().destructive)
+            },
+        ))
         .child(
             view()
                 .w_full()
@@ -289,7 +340,7 @@ pub(in crate::plugins::vcs) fn dialog() -> AnyElement {
     let (key, width) = match &page {
         Page::New => ("change_lists.new", 500.),
         Page::Edit(_) => ("change_lists.edit", 500.),
-        Page::Move(..) => ("change_lists.move", 500.),
+        Page::LoadingMove(_) | Page::Move(..) => ("change_lists.move", 500.),
         Page::Delete(_) => ("change_lists.delete", 500.),
         Page::Blocks(_) => ("change_lists.blocks", 710.),
         Page::Review
@@ -316,6 +367,9 @@ pub(in crate::plugins::vcs) fn dialog() -> AnyElement {
     };
     let content = match page {
         Page::New => edit(shell, false, false),
+        Page::LoadingMove(_) => shell
+            .child(text(tr("vcs.busy")))
+            .child(secondary_button(tr("modals.cancel"), close)),
         Page::Move(..) => edit(shell, true, false),
         Page::Edit(id) => edit(shell, false, id == data.active),
         Page::Delete(id) => shell
@@ -443,6 +497,29 @@ mod tests {
     }
 
     #[test]
+    fn narrow_list_commits_retain_history_options_and_shelve() -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(218.), px(725.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ListsHarness>())
+        })
+        .unwrap();
+        app.wait_for("id:list-commit")?;
+        for id in [
+            "id:list-commit",
+            "id:list-shelve",
+            "id:git.commit.history",
+            "id:git.commit.options",
+        ] {
+            let bounds = app.screen().layout(id)?.unwrap().bounds;
+            assert!(
+                bounds.origin.x >= px(0.) && bounds.right() <= px(218.),
+                "{id}: {bounds:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn switch_submission_and_open_move_or_new_without_writing_the_index() -> Result<(), String> {
         let mut app = Headless::start(nsh_engine::EngineConfig {
             viewport: nsh_engine::Size::new(px(850.), px(690.)),
@@ -456,7 +533,13 @@ mod tests {
         app.wait_for("Target Some(1)")?;
         app.press("id:list-new")?;
         app.wait_for("New Changelist")?;
+        app.type_text("id:list-name", "fix")?;
+        app.wait_for("id:list-duplicate")?;
+        assert!(!app.screen().enabled("id:list-submit")?);
+        app.clear("id:list-name")?;
         app.type_text("id:list-name", "Feature")?;
+        assert!(!app.screen().matches("id:list-duplicate")?);
+        assert!(app.screen().enabled("id:list-submit")?);
         app.type_text("id:list-comment", "Keep separate")?;
         app.press_key("escape")?;
         app.press("Move page")?;

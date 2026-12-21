@@ -147,7 +147,7 @@ pub(crate) fn toggle() {
 pub(crate) fn writing() -> bool {
     index_busy()
         || crate::projects::local::<Window>()
-            .with_untracked(|w| w.busy && w.operation.as_ref().is_some_and(Operation::writes))
+            .with(|w| w.busy && w.operation.as_ref().is_some_and(Operation::writes))
 }
 
 // Keep index activity independent of the panel's preview, selection, and
@@ -327,9 +327,14 @@ fn target(provider: &Provider) -> Option<PathBuf> {
 }
 
 fn current(window: &Window) -> bool {
+    let Some(provider) = &window.provider else {
+        return false;
+    };
+    // Native Git belongs to the selected repository. Only plugin providers
+    // expire when the extension catalog is replaced.
     window.root.is_some()
-        && window.root == window.provider.as_ref().and_then(target)
-        && window.generation == catalog().generation
+        && window.root == target(provider)
+        && (provider.id.is_empty() || window.generation == catalog().generation)
 }
 
 pub(crate) fn live_status(answer: Result<Response, String>) {
@@ -519,7 +524,7 @@ fn submit_in_project(operation: Operation, intent: Intent) {
     if window.busy
         || (index_busy() && operation.writes())
         || !provider.supports(operation.name())
-        || !generation_is_current(window.generation)
+        || (!provider.id.is_empty() && !generation_is_current(window.generation))
         || Some(&root) != target(&provider).as_ref()
         || (window.directory.is_some()
             && operation.writes()
@@ -666,7 +671,7 @@ fn submit_in_project(operation: Operation, intent: Intent) {
                 Err(error) => (Err(error), vec![]),
             };
             if Some(&root) != target(&provider).as_ref()
-                || !generation_is_current(window.generation)
+                || (!provider.id.is_empty() && !generation_is_current(window.generation))
             {
                 return;
             }

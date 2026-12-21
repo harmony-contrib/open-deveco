@@ -196,7 +196,13 @@ fn text_results(hits: Vec<WorkspaceSearchMatch>, limit: usize) -> (Vec<Row>, boo
     (rows, more)
 }
 
-fn results(scope: Scope, raw: &str, files: &[(String, PathBuf)], limit: usize) -> (Vec<Row>, bool) {
+fn results(
+    scope: Scope,
+    raw: &str,
+    files: &[(String, PathBuf)],
+    limit: usize,
+    shortcuts: &std::collections::HashMap<String, String>,
+) -> (Vec<Row>, bool) {
     let query = raw.trim().to_lowercase();
     let mut hits = Vec::new();
     if scope.includes(Scope::Files) {
@@ -273,7 +279,8 @@ fn results(scope: Scope, raw: &str, files: &[(String, PathBuf)], limit: usize) -
                     label,
                     detail: format!(
                         "{}   {}",
-                        plugin.command.plugin_id, plugin.command.keybinding
+                        plugin.command.plugin_id,
+                        shortcuts.get(&plugin.command.id).map_or("", String::as_str)
                     ),
                     target: Target::Plugin(plugin.command.id),
                     enabled: plugin.enabled,
@@ -319,9 +326,9 @@ fn results(scope: Scope, raw: &str, files: &[(String, PathBuf)], limit: usize) -
     )
 }
 
-const ROW_HEIGHT: f32 = 29.;
+pub(super) const ROW_HEIGHT: f32 = 29.;
 
-fn visible_offset(index: usize, offset: f32, height: f32) -> f32 {
+pub(super) fn visible_offset(index: usize, offset: f32, height: f32) -> f32 {
     let top = index as f32 * ROW_HEIGHT;
     // Move only when the selected row crosses a viewport edge.
     offset.clamp((top + ROW_HEIGHT - height.max(ROW_HEIGHT)).max(0.), top)
@@ -380,13 +387,14 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
             cleanup(store::cancel_search_text);
         });
     }
+    let shortcuts = computed(super::commands::shortcut_labels);
     let model = computed(move || {
         if active_tab.get() == Scope::Text {
             matches.get()
         } else {
             query.with(|q| {
                 let (tab, term) = scope.get().resolve(q);
-                results(tab, term, &files, limit.get())
+                shortcuts.with(|keys| results(tab, term, &files, limit.get(), keys))
             })
         }
     });
@@ -769,7 +777,7 @@ mod tests {
             "entry/src/Main.ets".to_owned(),
             "/project/entry/src/Main.ets".into(),
         )];
-        let (rows, _) = results(Scope::Files, "main", &files, 1);
+        let (rows, _) = results(Scope::Files, "main", &files, 1, &Default::default());
         assert_eq!(rows[0].label, "Main.ets");
         assert_eq!(rows[0].detail, "entry/src");
         assert_eq!(rows[0].status(), "entry/src/Main.ets");

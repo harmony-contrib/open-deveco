@@ -31,8 +31,17 @@ impl History {
         self.reports.push((name, Arc::new(report)));
     }
 
+    pub(super) fn can_select(&self, index: usize, compare: bool, displayed: bool) -> bool {
+        index < self.reports.len()
+            && if compare {
+                index != self.current && self.baseline != Some(index)
+            } else {
+                index != self.current || !displayed
+            }
+    }
+
     pub(super) fn select(&mut self, index: usize, compare: bool) {
-        if index == self.current || index >= self.reports.len() {
+        if !self.can_select(index, compare, true) {
             return;
         }
         if !compare {
@@ -114,14 +123,12 @@ pub(super) fn pull() {
         error(tr("panels.profiler_no_device")());
         return;
     };
-    let bundle = state().with_untracked(|s| {
-        s.bundle
-            .trim()
-            .split(':')
-            .next()
-            .unwrap_or_default()
-            .to_owned()
-    });
+    let bundle = bundle()
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
     if bundle.is_empty() {
         error(tr("panels.profiler_target")());
         return;
@@ -137,20 +144,24 @@ pub(super) fn markers() -> impl IntoElement {
         if history.reports.is_empty() {
             return view().into_element();
         }
+        let confirming = signal(false);
+        let displaying_heap = state().with(|s| s.report.as_ref().is_some_and(|r| r.heap.is_some()));
         let mut row = view().flex_row().gap_1().items_center();
         for (i, (name, report)) in history.reports.into_iter().enumerate() {
             let bytes = report.heap.as_ref().map_or(0, |h| h.shallow_bytes);
             row = row.child(
                 scope_chip(
-                    format!("{name} · {:.1} KiB", bytes as f64 / 1024.),
-                    move || i == history.current,
+                    format!("{name} · {:.2} KB", bytes as f64 / 1024.),
+                    move || displaying_heap && i == history.current,
                     move || dispatch(Action::Select(i, false)),
                 )
+                .test_id(&format!("profiler.snapshot-{i}"))
                 .disabled(locked),
             );
         }
         view()
             .w_full()
+            .flex_shrink_0()
             .flex_col()
             .gap_1()
             .child(
@@ -179,19 +190,48 @@ pub(super) fn markers() -> impl IntoElement {
                             Lucide::X,
                             tr("profile_view.clear"),
                             || false,
-                            || {
-                                if !locked() {
-                                    state().update(|s| {
-                                        s.report = None;
-                                        s.history = History::default()
-                                    });
-                                    charts::reset();
-                                }
-                            },
+                            move || confirming.set(true),
                         )
-                        .disabled(locked),
+                        .test_id("profiler.snapshots-clear")
+                        .disabled(move || locked() || confirming.get()),
                     ),
             )
+            .child(when(
+                move || confirming.get(),
+                move || {
+                    crate::controls::popup_key("escape", move || confirming.set(false));
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(text(tr("profile_view.clear_confirm")).text_size(px(12.)))
+                        .child(
+                            crate::controls::secondary_button(tr("modals.cancel"), move || {
+                                confirming.set(false)
+                            })
+                            .test_id("profiler.snapshots-cancel"),
+                        )
+                        .child(
+                            crate::controls::primary_button(tr("profile_view.clear"), move || {
+                                if !locked() {
+                                    state().update(|s| {
+                                        if displaying_heap {
+                                            s.report = None;
+                                        }
+                                        s.history = History::default()
+                                    });
+                                    if displaying_heap {
+                                        charts::reset();
+                                    }
+                                }
+                            })
+                            .test_id("profiler.snapshots-confirm")
+                            .disabled(locked),
+                        )
+                },
+            ))
             .into_element()
     })
 }
@@ -199,6 +239,56 @@ pub(super) fn markers() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nsh_engine::{EngineConfig, Size};
+
+    #[component]
+    fn SnapshotSession() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        state().update(|s| {
+            let report = ProfileReport {
+                kind: Some(Kind::Heap),
+                heap: Some(Default::default()),
+                ..Default::default()
+            };
+            s.history.push("demo".into(), report.clone());
+            s.kind = Some(Kind::Heap);
+            s.report = Some(Arc::new(report));
+        });
+        view().size_full().flex_col().child(body(signal(false)))
+    }
+
+    #[test]
+    fn paging_keeps_the_active_heap_and_clearing_requires_confirmation() -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(EngineConfig {
+            viewport: Size::new(px(1250.), px(685.)),
+            ..EngineConfig::new(nsh_testing::windowed_root::<SnapshotSession>())
+        })
+        .unwrap();
+        app.wait_for("id:heap-grid")?;
+        let grid = app.screen().id("id:heap-grid")?;
+        app.press("id:profiler.snapshot-0")?;
+        assert_eq!(app.screen().id("id:heap-grid")?, grid);
+        app.press("id:profiler.next")?;
+        app.wait_for("id:energy_view.title")?;
+        assert_eq!(app.screen().id("id:heap-grid")?, grid);
+        app.press("id:profiler.next")?;
+        app.wait_for("id:panels.profiler_network")?;
+        assert_eq!(app.screen().id("id:heap-grid")?, grid);
+        app.press("id:profiler.previous")?;
+        app.press("id:profiler.snapshots-clear")?;
+        app.press("id:profiler.snapshots-cancel")?;
+        app.wait_for("id:profiler.snapshot-0")?;
+        app.press("id:profiler.snapshots-clear")?;
+        app.press_key("escape")?;
+        assert!(!app.screen().matches("id:profiler.snapshots-confirm")?);
+        app.press("id:profiler.snapshots-clear")?;
+        app.press("id:profiler.snapshots-confirm")?;
+        assert!(!app.screen().matches("id:profiler.snapshot-0")?);
+        assert!(!app.screen().matches("id:heap-grid")?);
+        Ok(())
+    }
+
     #[test]
     fn changing_the_snapshot_keeps_a_distinct_baseline_and_evicts_old_reports() {
         let mut h = History::default();

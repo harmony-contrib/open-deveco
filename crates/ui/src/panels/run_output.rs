@@ -1,7 +1,7 @@
 //! Application deployment and the launched process have their own console.
 use super::console;
 use crate::{
-    controls::{button, hint_tooltip, icon_button},
+    controls::{button, hint_tooltip, icon_button, spinner_icon},
     i18n::tr,
     icons::Lucide,
     store::{self, BottomTab, run_output as run},
@@ -136,6 +136,29 @@ pub(crate) fn panel() -> impl IntoElement {
                     },
                 ))
                 .child(view().flex_1())
+                .child(when(
+                    || run::stopping() || store::activity() == Some(store::Activity::Run),
+                    || {
+                        view()
+                            .test_id("run-progress")
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .child(spinner_icon(14., || color(theme().ring)))
+                            .child(
+                                text(|| {
+                                    if run::stopping() {
+                                        tr("status.build_cancelling")()
+                                    } else {
+                                        store::progress_label()
+                                    }
+                                })
+                                .text_size(px(12.))
+                                .truncate()
+                                .text_color(|| theme().muted_foreground),
+                            )
+                    },
+                ))
                 .child(super::hide_tool()),
         )
         .child(when(move || !active.get(), empty))

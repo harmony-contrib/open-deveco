@@ -23,15 +23,29 @@ pub(crate) struct Assistant {
 }
 impl Assistant {
     pub fn valid(&self) -> bool {
+        self.has_version_pair() && self.modules.iter().any(|m| !self.excluded.contains(m))
+    }
+    pub fn has_version_pair(&self) -> bool {
         self.from > 0
             && self.from < self.to
-            && self.modules.iter().any(|m| !self.excluded.contains(m))
+            && self.levels.contains_key(&self.from)
+            && self.levels.contains_key(&self.to)
+    }
+    fn sync_modules(&mut self, project: &ProjectInfo) {
+        // An explicit empty selection must not silently start scanning new modules.
+        let none =
+            !self.modules.is_empty() && self.modules.iter().all(|m| self.excluded.contains(m));
+        self.modules = project.modules.iter().map(|m| m.name.clone()).collect();
+        if none {
+            self.excluded = self.modules.iter().cloned().collect();
+        } else {
+            self.excluded.retain(|name| self.modules.contains(name));
+        }
     }
     fn configure(&mut self, project: &ProjectInfo, product: &str) {
         let (min, target) = versions(project, product);
         self.visible = true;
-        self.modules = project.modules.iter().map(|m| m.name.clone()).collect();
-        self.excluded.retain(|name| self.modules.contains(name));
+        self.sync_modules(project);
         if self.memory == 0 {
             self.memory = 3072;
         }
@@ -41,6 +55,7 @@ impl Assistant {
                 .or_insert_with(|| format!("API {level}"));
         }
         self.to = target
+            .filter(|to| self.levels.keys().any(|level| level < to))
             .or_else(|| self.levels.keys().next_back().copied())
             .unwrap_or_default();
         self.from = min
@@ -100,6 +115,7 @@ pub(crate) fn open() {
 pub(super) fn product_changed(previous: &str) {
     let product = configurations::active_product();
     if product == previous {
+        modules_changed();
         return;
     }
     let services = app_services();
@@ -130,6 +146,7 @@ fn retire_scan() -> bool {
     let old = assistant().get_untracked();
     assistant().set(Assistant {
         memory: old.memory,
+        modules: old.modules,
         excluded: old.excluded,
         settings: old.settings,
         ..Default::default()
@@ -139,10 +156,10 @@ fn retire_scan() -> bool {
 
 fn configure() {
     let product = configurations::active_product();
-    let project = state().with_untracked(|s| s.project.clone());
+    modules_changed();
     assistant().update(|a| {
-        if !a.visible || !a.valid() {
-            a.configure(&project, &product)
+        if !a.visible || !a.has_version_pair() {
+            state().with_untracked(|s| a.configure(&s.project, &product))
         }
     });
     let lsp = app_services().lsp;
@@ -152,14 +169,35 @@ fn configure() {
             assistant().update(|a| match reply {
                 Ok(versions) => {
                     a.levels.extend(versions);
-                    if !a.valid() && !a.busy {
-                        a.configure(&project, &product)
+                    if !a.has_version_pair() && !a.busy {
+                        state().with_untracked(|s| a.configure(&s.project, &product))
                     }
                 }
                 Err(err) => a.error = Some(err),
             })
         },
     );
+}
+
+// Scaffolding and profile edits can add/remove modules without changing the
+// product or its SDK levels. Keep a manually selected version pair intact.
+fn modules_changed() {
+    state().with_untracked(|s| {
+        if assistant().with_untracked(|a| {
+            a.visible
+                && a.modules
+                    .iter()
+                    .ne(s.project.modules.iter().map(|m| &m.name))
+        }) {
+            Query::Migration.cancel();
+            assistant().update(|a| {
+                a.sync_modules(&s.project);
+                a.busy = false;
+                a.error = None;
+                a.report = None;
+            });
+        }
+    });
 }
 
 // Only a changed API pair starts a scan. File saves and watcher notifications can coalesce.
@@ -177,9 +215,14 @@ pub(super) fn profile_changed() {
                 return;
             }
             if old == new {
-                // Keep the inactive products current for the next variant switch.
-                if state().with_untracked(|s| s.project.products != updated.products) {
-                    state().update(|s| s.project.products = updated.products);
+                if state().with_untracked(|s| {
+                    s.project.products != updated.products || s.project.modules != updated.modules
+                }) {
+                    state().update(|s| {
+                        s.project.products = updated.products;
+                        s.project.modules = updated.modules;
+                    });
+                    modules_changed();
                 }
                 return;
             }
@@ -208,6 +251,7 @@ pub(super) fn structure_saved(previous: &str, old: Levels) {
 
 fn rescan_changed_levels(old: Levels, new: Levels) {
     if old == new {
+        modules_changed();
         return;
     }
     let visible = retire_scan();
@@ -457,6 +501,74 @@ mod tests {
                 assistant().with(|a| format!("Levels {:?}", a.levels.keys().collect::<Vec<_>>()))
             }))
             .child(crate::panels::migration::panel())
+    }
+
+    #[component]
+    fn ModuleScreen() -> impl IntoElement {
+        seed();
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                nsh_base::button()
+                    .on_press(|| {
+                        let mut next = state().with_untracked(|s| s.project.clone());
+                        next.modules[1].name = "feature".into();
+                        next.modules[1].root = next.root.join("feature");
+                        store::refresh_structure(next);
+                    })
+                    .child(text("Rename module")),
+            )
+            .child(
+                nsh_base::button()
+                    .on_press(|| {
+                        state().update(|s| s.project.products.clear());
+                        store::set_draft_sdk_path("single-sdk".into());
+                        store::apply_toolchain_draft();
+                    })
+                    .child(text("Single SDK")),
+            )
+            .child(crate::panels::migration::panel())
+    }
+
+    #[test]
+    fn empty_selection_has_a_label_and_profile_changes_update_modules_without_resetting_versions()
+    -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        set_app_services(AppServices {
+            lsp: Arc::new(Stub::default()),
+            ..original
+        });
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ModuleScreen>());
+        config.viewport = nsh_engine::Size::new(px(1150.), px(550.));
+        let mut ui = Headless::start(config).unwrap();
+        ui.wait_for("id:migration.from")?;
+        ui.press("id:migration.from")?;
+        ui.wait_for("id:migration.from.18")?;
+        ui.press("id:migration.from.18")?;
+        ui.press("id:migration.modules")?;
+        ui.press("id:migration.module.0")?;
+        ui.press_key("escape")?;
+        ui.wait_for("Select modules")?;
+        assert!(!ui.screen().enabled("id:migration.start")?);
+        ui.press("Rename module")?;
+        ui.wait_for("Select modules")?;
+        ui.press("id:migration.modules")?;
+        ui.wait_for("role:menuitemcheckbox[feature]")?;
+        ui.press("id:migration.module.2")?;
+        ui.press_key("escape")?;
+        ui.wait_for("feature")?;
+        ui.press("id:migration.start")?;
+        ui.wait_for("Scan 18 to 26 in 1 modules with 3072 MB")?;
+        ui.press("Single SDK")?;
+        ui.wait_for("No SDK available")?;
+        ui.wait_for("API 20")?;
+        assert!(!ui.screen().enabled("id:migration.from")?);
+        assert!(!ui.screen().enabled("id:migration.to")?);
+        assert!(!ui.screen().enabled("id:migration.start")?);
+        Ok(())
     }
 
     #[test]

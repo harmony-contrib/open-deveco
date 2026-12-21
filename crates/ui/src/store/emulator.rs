@@ -363,25 +363,27 @@ pub(crate) fn action(d: EmulatorInstance, page: Page) {
 pub(crate) fn load_log() {
     let id = state().with_untracked(|s| s.id.clone());
     let device = app_services().device;
-    spawn(async move {
-        let query = id.clone();
-        let result = blocking(move || {
-            device
-                .emulators()
-                .ok_or_else(|| "Unavailable".to_string())?
-                .startup_log(&query)
-                .map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r);
-        state().update(|s| {
-            if s.id == id && s.page == Page::Log {
-                match result {
-                    Ok(log) => s.log = log,
-                    Err(e) => s.error = e,
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let query = id.clone();
+            let result = blocking(move || {
+                device
+                    .emulators()
+                    .ok_or_else(|| nsh_core::t!("health.unavailable"))?
+                    .startup_log(&query)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+            state().update(|s| {
+                if s.id == id && s.page == Page::Log {
+                    match result {
+                        Ok(log) => s.log = log,
+                        Err(e) => s.error = e,
+                    }
                 }
-            }
+            });
         });
     });
 }

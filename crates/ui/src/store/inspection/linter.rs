@@ -17,7 +17,15 @@ pub(crate) struct Results {
     pub busy: bool,
     pub error: Option<String>,
     pub items: Option<Arc<Vec<Diagnostic>>>,
-    pub selected: Option<Diagnostic>,
+}
+
+// A click updates the detail pane and row highlight without recreating the
+// result tree, the export menu or the scene list.
+#[derive(Default)]
+pub(crate) struct Selection(pub Option<Diagnostic>);
+
+pub(crate) fn selection() -> Signal<Selection> {
+    crate::projects::local::<Selection>()
 }
 
 pub(crate) fn results() -> Signal<Results> {
@@ -25,6 +33,7 @@ pub(crate) fn results() -> Signal<Results> {
 }
 pub(super) fn reset() {
     Query::CodeLinter.cancel();
+    selection().set(Selection::default());
     results().set(Results::default());
 }
 pub(crate) fn visible() -> bool {
@@ -63,6 +72,7 @@ fn run(scope: Scope) {
         store::workspace_folders()
     };
     state().update(|s| s.open_tool(BottomTab::CodeLinter));
+    selection().set(Selection::default());
     results().set(Results {
         scope: scope.clone(),
         busy: true,
@@ -150,19 +160,21 @@ pub(crate) fn generate() {
 
 pub(crate) fn import() {
     let root = store::current_project_root();
-    spawn(async move {
-        let dialog = OpenDialog::files()
-            .title(nsh_core::t!("inspection.import"))
-            .filter(FileFilter::new("SARIF", ["sarif", "json"]));
-        match pick_paths(dialog).await {
-            Ok(Some(paths)) if root == store::current_project_root() => {
-                if let Some(path) = paths.into_iter().next() {
-                    run(Scope::Sarif(path))
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let dialog = OpenDialog::files()
+                .title(nsh_core::t!("inspection.import"))
+                .filter(FileFilter::new("SARIF", ["sarif", "json"]));
+            match pick_paths(dialog).await {
+                Ok(Some(paths)) if root == store::current_project_root() => {
+                    if let Some(path) = paths.into_iter().next() {
+                        run(Scope::Sarif(path))
+                    }
                 }
+                Err(e) => set_status_custom(e),
+                _ => {}
             }
-            Err(e) => set_status_custom(e),
-            _ => {}
-        }
+        });
     });
 }
 

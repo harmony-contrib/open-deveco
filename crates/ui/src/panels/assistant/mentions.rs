@@ -55,17 +55,26 @@ pub(super) fn attachments() -> impl IntoElement {
     })
 }
 
-pub(super) fn picker(input: ElementRef) -> impl IntoElement {
+pub(super) fn picker(input: ElementRef, context_open: Signal<bool>) -> impl IntoElement {
     let prompt = computed(|| chat().with(|c| c.prompt.clone()));
     let focused = signal(false);
     input.on_focus_in(move || focused.set(true));
     input.on_focus_out(move || focused.set(false));
-    let dismissed = signal(None::<String>);
+    let dismissed = signal(false);
+    effect(move || {
+        prompt.get();
+        dismissed.set(false);
+    });
     dynamic(move || {
         let value = prompt.get();
-        if dismissed.with(|p| p.as_ref() == Some(&value)) || model::suffix(&value).is_none() {
+        if context_open.get()
+            || !focused.get()
+            || dismissed.get()
+            || model::suffix(&value).is_none()
+        {
             return vec![];
         }
+        popup_key("escape", move || dismissed.set(true));
         let choices = untracked(|| model::choices(&value));
         let len = choices.len();
         if len == 0 {
@@ -78,7 +87,7 @@ pub(super) fn picker(input: ElementRef) -> impl IntoElement {
                 .into_element(),
             ];
         }
-        let selected = signal(0usize);
+        let selected = popup_selection(move || len);
         let choices = stored(choices);
         let choose = move |i: usize| {
             if let Some(item) = choices.with(|items| items.get(i).cloned()) {
@@ -86,18 +95,8 @@ pub(super) fn picker(input: ElementRef) -> impl IntoElement {
                 input.focus();
             }
         };
-        effect(move || {
-            if !focused.get() {
-                return;
-            }
-            let index = popup_selection(move || len);
-            effect(move || selected.set(index.get()));
-            popup_key("enter", move || choose(index.get_untracked()));
-            popup_key("tab", move || choose(index.get_untracked()));
-            popup_key("escape", move || {
-                dismissed.set(Some(prompt.get_untracked()))
-            });
-        });
+        popup_key("enter", move || choose(selected.get_untracked()));
+        popup_key("tab", move || choose(selected.get_untracked()));
         let mut menu = col().gap_0p5().p_1();
         for (i, choice) in choices.with(|items| items.clone()).into_iter().enumerate() {
             let title = match choice {
@@ -119,6 +118,9 @@ pub(super) fn picker(input: ElementRef) -> impl IntoElement {
             menu = menu.child(
                 button()
                     .element_ref(&item)
+                    .test_id(&format!("assistant-choice-{i}"))
+                    .focusable(false)
+                    .selected(move || i == selected.get())
                     .accessibility_label(title.clone())
                     .on_press(move || choose(i))
                     .w_full()

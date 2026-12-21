@@ -220,14 +220,16 @@ pub(super) fn panel(action: &ToolAction, files: &[CoverageFile]) -> AnyElement {
         .min_h(px(0.))
         .w_full()
         .child(heading);
-    if crate::projects::local::<Tracking>().with(|s| s.stale) {
+    let tracking = crate::projects::local::<Tracking>();
+    // Hiding gutter decorations must not remount the report and its controls.
+    let stale = computed(move || tracking.with(|s| s.stale));
+    if stale.get() {
         return body
             .child(text(tr("coverage.stale")).p_3().text_size(px(12.)))
             .into_element();
     }
-    let hide = crate::projects::local::<Tracking>().with(|s| s.hidden);
     let filter = signal(false);
-    let page = signal(0usize);
+    let pages = [signal(0usize), signal(0usize)];
     let mut labels = view()
         .w_full()
         .px_3()
@@ -259,12 +261,14 @@ pub(super) fn panel(action: &ToolAction, files: &[CoverageFile]) -> AnyElement {
                 .flex_wrap()
                 .gap_2()
                 .child(secondary_button(
-                    tr(if hide {
-                        "coverage.show"
-                    } else {
-                        "coverage.hide"
-                    }),
-                    || crate::projects::local::<Tracking>().update(|s| s.hidden = !s.hidden),
+                    move || {
+                        tr(if tracking.with(|s| s.hidden) {
+                            "coverage.show"
+                        } else {
+                            "coverage.hide"
+                        })()
+                    },
+                    move || tracking.update(|s| s.hidden = !s.hidden),
                 ))
                 .child(secondary_button(
                     move || {
@@ -274,10 +278,7 @@ pub(super) fn panel(action: &ToolAction, files: &[CoverageFile]) -> AnyElement {
                             "coverage.misses"
                         }))
                     },
-                    move || {
-                        page.set(0);
-                        filter.update(|v| *v = !*v);
-                    },
+                    move || filter.update(|v| *v = !*v),
                 ))
                 .child(
                     text(tr("coverage.legend"))
@@ -318,6 +319,7 @@ pub(super) fn panel(action: &ToolAction, files: &[CoverageFile]) -> AnyElement {
         if visible.is_empty() {
             list = list.child(text(tr("plugin_tools.no_results")).p_2());
         }
+        let page = pages[usize::from(misses)];
         let index = page.get();
         for (path, summary, line) in visible.iter().skip(index * PAGE).take(PAGE).copied() {
             let runner = action.clone();
@@ -508,6 +510,11 @@ mod tests {
         ui.wait_for("Marks 1")?;
         ui.press("Show incomplete only")?;
         ui.wait_for_gone("inactive.rs", std::time::Duration::from_secs(1))?;
+        ui.press("Hide markers")?;
+        ui.wait_for("Marks 0")?;
+        assert_eq!(ui.screen().count("text:inactive.rs")?, 0);
+        ui.press("Show markers")?;
+        assert_eq!(ui.screen().count("text:inactive.rs")?, 0);
         ui.press("active.ets")?;
         ui.wait_for("Marks 2")?;
         ui.press("Run again")?;
@@ -515,6 +522,44 @@ mod tests {
         ui.press("Change file")?;
         ui.wait_for("Marks 0")?;
         ui.wait_for("Source files changed. Save your changes and rerun to refresh coverage.")
+    }
+
+    #[component]
+    fn PagedCoverage() -> impl IntoElement {
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        let files = (0..=PAGE)
+            .map(|index| {
+                serde_json::from_value::<CoverageFile>(json!({
+                    "path": format!("file{index:02}.ets"),
+                    "lines": [{"line": 1, "hits": 0}]
+                }))
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        view()
+            .size_full()
+            .flex_col()
+            .child(dynamic(move || panel(&runner(), &files)))
+    }
+
+    #[test]
+    fn coverage_remembers_each_page_when_toggling_markers_and_filters() -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(980.), px(480.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PagedCoverage>())
+        })
+        .unwrap();
+        app.wait_for("1 / 2")?;
+        app.press("Next")?;
+        app.wait_for("2 / 2")?;
+        app.press("Hide markers")?;
+        app.wait_for("Show markers")?;
+        app.wait_for("2 / 2")?;
+        app.press("Show incomplete only")?;
+        app.wait_for("1 / 2")?;
+        app.press("Show all")?;
+        app.wait_for("2 / 2")
     }
 
     #[test]

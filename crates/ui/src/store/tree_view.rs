@@ -43,6 +43,13 @@ pub(crate) fn mode() -> Mode {
 }
 
 pub(crate) fn set_mode(mode: Mode) {
+    // Keyboard commands may switch the projection without a focus-out event.
+    if super::creation_parent().is_some() {
+        super::cancel_new_entry();
+    }
+    if super::rename_target().is_some() || super::tree_ops::active_edit().is_some() {
+        super::cancel_rename_tab();
+    }
     super::tree_ops::reset_selection();
     state().update(|s| {
         s.tree_view.mode = mode;
@@ -127,7 +134,7 @@ pub(crate) fn revision() -> impl Clone + PartialEq {
             s.tree_view.revision,
             s.tree_nodes.len(),
             s.collapsed_dirs.len(),
-            s.ui_language,
+            nsh_core::element::locale(),
             (s.tree_view.mode == Mode::OpenFiles).then(|| s.open_tabs.clone()),
             (s.tree_view.mode == Mode::Problems).then(|| diagnostic_paths(s, false)),
         )
@@ -359,7 +366,7 @@ fn configuration(
         return None;
     }
     entries.sort_by(|a, b| a.name.cmp(&b.name));
-    let folder = group(id, "configuration");
+    let folder = group(id, nsh_core::t!("explorer.configuration"));
     children.insert(folder.id.clone(), entries);
     Some(folder)
 }
@@ -420,7 +427,7 @@ fn module_children(module: &Node, children: &mut Children) -> Vec<Node> {
     dirs.sort_by_key(|row| match row.name.as_str() {
         "ets" | "js" => 0,
         "cpp" => 1,
-        "configuration" => 2,
+        _ if row.id.starts_with(CONFIG) => 2,
         "resources" => 3,
         _ => 4,
     });
@@ -513,7 +520,7 @@ pub(super) fn project(s: &IdeState, all: bool) -> Vec<Node> {
     if view.mode == Mode::Ohos {
         ohos(s, &mut roots, &mut children);
     }
-    if !view.libraries.is_empty() && view.mode != Mode::ProjectFiles {
+    if !view.libraries.is_empty() && !matches!(view.mode, Mode::ProjectFiles | Mode::Ohos) {
         roots.push(group(
             LIBRARIES,
             nsh_core::t!("explorer.external_libraries").to_string(),
@@ -558,6 +565,11 @@ pub(super) fn project(s: &IdeState, all: bool) -> Vec<Node> {
                     let Some((parent, _)) = id.rsplit_once('/') else {
                         break;
                     };
+                    // "/libraries" is a virtual root, not a child of the
+                    // physical root whose single-project ID is empty.
+                    if parent.is_empty() {
+                        break;
+                    }
                     id = parent;
                 }
                 if !node.id.starts_with('/') && s.folders.len() <= 1 {
@@ -901,6 +913,8 @@ mod tests {
             "entries/sample/src/main/ets/pages/Index.ets",
             "entries/sample/src/main/cpp/",
             "entries/sample/src/main/resources/",
+            "entries/sample/src/main/resources/base/",
+            "entries/sample/src/main/resources/base/media/",
             "entries/sample/src/main/module.json5",
             "entries/sample/src/ohosTest/",
             "entries/sample/src/ohosTest/ets/",
@@ -934,9 +948,14 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn ohos_groups_manifest_and_tests_without_changing_file_ids() {
+    #[component]
+    fn LogicalGroups() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::LanguageOption::En);
         let mut s = sample();
+        s.tree_view.libraries.push(ExternalLibraryRoot {
+            name: "SDK".into(),
+            root: "/Sdk".into(),
+        });
         s.tree_view.mode = Mode::Ohos;
         let rows = project(&s, false);
         assert_eq!(labels(&rows, None), ["AppScope", "entry", "configuration"]);
@@ -971,6 +990,25 @@ mod tests {
         assert!(!project(&s, false).contains(test));
         reveal(&mut s, index, true);
         assert!(project(&s, false).contains(test));
+        view()
+            .flex_col()
+            .child(text(move || {
+                labels(&project(&s, false), Some("entries/sample")).join(" / ")
+            }))
+            .child(
+                nsh_base::button()
+                    .on_press(|| crate::i18n::apply_locale(crate::LanguageOption::ZhCn))
+                    .child(text("中文")),
+            )
+    }
+
+    #[test]
+    fn ohos_groups_manifest_and_tests_without_changing_file_ids() -> Result<(), String> {
+        let cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LogicalGroups>());
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+        app.wait_for("ets / cpp / configuration / resources")?;
+        app.press("中文")?;
+        app.wait_for("ets / cpp / 配置 / resources")
     }
 
     #[test]
@@ -1053,6 +1091,187 @@ mod tests {
         assert_eq!(extra.relative, Path::new("pkg"));
         s.tree_view.libraries.clear();
         assert!(readonly(&s, &declaration));
+    }
+
+    #[component]
+    fn Explorer() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        let mut s = sample();
+        s.screen = crate::store::AppScreen::Workspace;
+        s.tree_view.mode = Mode::Ohos;
+        s.tree_view.compact = true;
+        state().set(s);
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::controls::text_field().test_id("before-tree"))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(crate::panels::project_tree::left_explorer_panel()),
+            )
+            .child(crate::controls::floating_context_menu_layer())
+    }
+
+    fn start_explorer() -> nsh_testing::Headless {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Explorer>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = nsh_engine::Size::new(px(850.), px(880.));
+        nsh_testing::Headless::start(cfg).unwrap()
+    }
+
+    #[test]
+    fn logical_tree_targets_physical_manifest_directories_and_ignores_virtual_context_clicks()
+    -> Result<(), String> {
+        let mut app = start_explorer();
+        let timeout = std::time::Duration::from_secs(1);
+        let group = "id:project-node:/configuration/entries/sample";
+        let file = "id:project-node:entries/sample/src/main/module.json5";
+        let directory = Path::new("/Project").join("entries/sample/src/main");
+        app.wait_for(group)?;
+        app.right_click(group)?;
+        assert!(app.screen().selected(group)?);
+        assert_eq!(app.screen().count("role:menu")?, 0);
+        app.right_click("id:project-node:entries/sample/src/main/resources/base/media")?;
+        app.wait_for("Layered Icon Wizard")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Layered Icon Wizard", timeout)?;
+
+        app.press(file)?;
+        app.press("label:New File or Folder")?;
+        app.press("New Directory")?;
+        app.wait_for(&format!("Directory: {}", directory.display()))?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:tree-edit", timeout)?;
+
+        app.right_click(file)?;
+        app.wait_for("New")?;
+        app.hover("New")?;
+        app.wait_for("New File...")?;
+        app.press("New File...")?;
+        app.wait_for_gone("New File...", timeout)?;
+        app.wait_for("id:tree-edit")
+            .map_err(|e| format!("New File: {e}"))?;
+        app.wait_for(&format!("Directory: {}", directory.display()))?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:tree-edit", timeout)?;
+
+        // Pasting into the same directory must start Duplicate without a
+        // disk operation, even though the row appears under configuration.
+        app.right_click(file)?;
+        app.press("text:Copy")?;
+        app.wait_for_gone("text:Copy", timeout)?;
+        app.right_click(file)?;
+        app.press("text:Paste")?;
+        app.wait_for("id:tree-edit")
+            .map_err(|e| format!("Duplicate: {e}"))?;
+        assert_eq!(
+            app.screen().input_text("id:tree-edit")?,
+            Some("module copy.json5")
+        );
+        app.press_key("escape")?;
+        app.wait_for_gone("id:tree-edit", timeout)?;
+        app.right_click(file)?;
+        app.press("Find in Files…")?;
+        app.wait_for("id:search.directory")?;
+        app.wait_for(&directory.display().to_string())
+    }
+
+    #[test]
+    fn hidden_parents_still_show_new_entry_and_invalid_rename_exits_on_blur() -> Result<(), String>
+    {
+        let mut app = start_explorer();
+        let timeout = std::time::Duration::from_secs(1);
+        app.wait_for("label:New File or Folder")?;
+        app.press("label:New File or Folder")?;
+        app.press("New Directory")?;
+        app.wait_for("label:e.g. components")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:tree-edit", timeout)?;
+
+        app.right_click("id:project-node:entries/sample/src/main/module.json5")?;
+        app.press("Rename...")?;
+        app.wait_for("label:Enter new file name")?;
+        app.clear("id:tree-edit")?;
+        app.type_text("id:tree-edit", "bad/name")?;
+        app.submit("id:tree-edit")?;
+        app.wait_for("Names cannot contain path separators")?;
+        app.type_text("id:before-tree", "x")?;
+        app.wait_for_gone("id:tree-edit", timeout)?;
+
+        for (mode, empty) in [
+            ("Open Files", "No open files"),
+            ("Problems", "No problems found"),
+        ] {
+            app.type_text("id:before-tree", "x")?;
+            app.press_key("tab")?;
+            app.press_key("space")?;
+            app.wait_for("role:menuitemradio[Open Files]")?;
+            app.press(mode)?;
+            app.wait_for(empty)?;
+            if mode == "Open Files" {
+                app.right_click("id:project-tree-scroll")?;
+                app.press("New Directory...")?;
+            } else {
+                app.press("label:New File or Folder")?;
+                app.press("New File")?;
+            }
+            app.wait_for("id:tree-edit")?;
+            app.type_text("id:tree-edit", "../bad")?;
+            app.wait_for("Names cannot contain path separators")?;
+            app.type_text("id:before-tree", "x")?;
+            app.wait_for_gone("id:tree-edit", timeout)?;
+            app.wait_for(empty)?;
+        }
+        Ok(())
+    }
+
+    #[component]
+    fn LibraryFilter() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        let mut s = sample();
+        s.tree_view.libraries.push(ExternalLibraryRoot {
+            name: "SDK".into(),
+            root: "/Sdk".into(),
+        });
+        let key = SharedString::from("/libraries/0");
+        let rows = append(
+            &mut s,
+            &key,
+            vec![item("Test.d.ets", false)],
+            &HashSet::new(),
+            &mut HashMap::new(),
+        );
+        s.open_tabs.push(rows[0].file_index.unwrap());
+        s.tree_view.extra.insert(key, rows);
+        s.diagnostics.push(Diagnostic {
+            file: "/Sdk/Test.d.ets".into(),
+            severity: DiagnosticSeverity::Warning,
+            line: 1,
+            column: 1,
+            code: None,
+            message: String::new(),
+            range: None,
+        });
+        for mode in [Mode::OpenFiles, Mode::Problems] {
+            s.tree_view.mode = mode;
+            let rows = project(&s, false);
+            assert_eq!(labels(&rows, None), ["External Libraries"]);
+            assert_eq!(rows.last().unwrap().name, "Test.d.ets");
+        }
+        text("Filtered libraries")
+    }
+
+    #[test]
+    fn external_files_and_problems_do_not_leave_an_empty_project_root() -> Result<(), String> {
+        let cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LibraryFilter>());
+        nsh_testing::Headless::start(cfg)
+            .unwrap()
+            .wait_for("Filtered libraries")
     }
 
     #[component]

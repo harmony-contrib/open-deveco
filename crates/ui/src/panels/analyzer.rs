@@ -160,6 +160,12 @@ pub(super) fn panel() -> impl IntoElement {
         busy: signal(false),
     };
     model.load(false);
+    analyzer(model)
+}
+
+fn analyzer(model: Model) -> impl IntoElement {
+    let history = signal(true);
+    let narrow = signal(false);
     let all = computed(move || {
         let mut history = model.imported.get();
         history.extend(analysis::history());
@@ -175,6 +181,7 @@ pub(super) fn panel() -> impl IntoElement {
                 .child(
                     text(tr("analysis.history"))
                         .flex_1()
+                        .min_w(px(0.))
                         .text_size(px(13.))
                         .truncate()
                         .text_color(|| theme().foreground),
@@ -186,6 +193,7 @@ pub(super) fn panel() -> impl IntoElement {
                         || false,
                         move || model.load(true),
                     )
+                    .test_id("analysis.import")
                     .disabled(move || model.busy.get()),
                 )
                 .child(
@@ -195,9 +203,18 @@ pub(super) fn panel() -> impl IntoElement {
                         || false,
                         move || model.load(false),
                     )
+                    .test_id("analysis.refresh")
                     .disabled(move || model.busy.get()),
                 ),
         )
+        .child(when(
+            move || narrow.get() && model.error.with(|e| !e.is_empty()),
+            move || super::error_banner(move || model.error.get().into()),
+        ))
+        .child(when(
+            move || narrow.get() && model.busy.get(),
+            || label(tr("analysis.loading")),
+        ))
         .child(when(
             move || all.with(|v| v.is_empty()) && !model.busy.get(),
             empty,
@@ -207,6 +224,7 @@ pub(super) fn panel() -> impl IntoElement {
                 .flex_1()
                 .min_h(px(0.))
                 .w_full()
+                .style_when(move || all.with(Vec::is_empty), |s| s.hidden())
                 .child(column().px_1().child(each(
                     move || all.get().into_iter().enumerate().collect::<Vec<_>>(),
                     |(i, report)| (*i, Arc::as_ptr(report) as usize),
@@ -234,7 +252,14 @@ pub(super) fn panel() -> impl IntoElement {
                                 }
                             })
                             .hover(|s| s.bg(|| theme().accent))
-                            .on_press(move || model.index.set(index))
+                            .test_id("analysis.history-entry")
+                            .selected(selected)
+                            .on_press(move || {
+                                model.index.set(index);
+                                if narrow.get_untracked() {
+                                    history.set(false);
+                                }
+                            })
                             .child(lucide_icon(Lucide::Hammer, 15., || {
                                 color(theme().muted_foreground)
                             }))
@@ -251,6 +276,7 @@ pub(super) fn panel() -> impl IntoElement {
                                     )
                                     .child(
                                         text(title)
+                                            .truncate()
                                             .text_size(px(11.5))
                                             .text_color(|| theme().muted_foreground),
                                     ),
@@ -259,11 +285,10 @@ pub(super) fn panel() -> impl IntoElement {
                     },
                 ))),
         );
-    let history = signal(true);
     let right = column()
         .flex_1()
         .child(when(
-            move || model.error.with(|e| !e.is_empty()),
+            move || !narrow.get() && model.error.with(|e| !e.is_empty()),
             move || super::error_banner(move || model.error.get().into()),
         ))
         .child(dynamic(move || {
@@ -273,25 +298,13 @@ pub(super) fn panel() -> impl IntoElement {
                 } else {
                     column()
                         .flex_1()
+                        .items_center()
+                        .justify_center()
                         .child(
-                            row()
-                                .h(px(36.))
-                                .px_3()
-                                .border_b_1()
-                                .border_color(|| theme().border)
-                                .child(
-                                    view()
-                                        .w(px(166.))
-                                        .h(px(25.))
-                                        .px_2()
-                                        .justify_center()
-                                        .border_1()
-                                        .border_color(|| theme().border)
-                                        .rounded(px(3.))
-                                        .child(label(tr("analysis.overview"))),
-                                ),
+                            text(tr("analysis.none"))
+                                .text_size(px(13.))
+                                .text_color(|| theme().muted_foreground),
                         )
-                        .child(empty())
                         .into_element()
                 };
             };
@@ -299,7 +312,9 @@ pub(super) fn panel() -> impl IntoElement {
         }));
     view()
         .test_id("build-analysis")
+        .on_layout(move |bounds: &Bounds<Points>| narrow.set(bounds.size.width < px(470.)))
         .flex_1()
+        .min_w(px(0.))
         .min_h(px(0.))
         .w_full()
         .bg(|| theme().background)
@@ -313,7 +328,14 @@ pub(super) fn panel() -> impl IntoElement {
                         .min_size(px(173.))
                         .child(left),
                 )
-                .child(resizable_panel().min_size(px(255.)).child(right)),
+                .child(
+                    resizable_panel()
+                        .visible(move || {
+                            !narrow.get() || (!history.get() && !all.with(Vec::is_empty))
+                        })
+                        .min_size(px(175.))
+                        .child(right),
+                ),
         )
 }
 
@@ -378,12 +400,19 @@ fn detail(report: Arc<BuildAnalysis>, history: Signal<bool>) -> impl IntoElement
         }))
         .child(
             text(report.name.clone())
+                .max_w(relative(0.8))
+                .truncate()
+                .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                    report.name.clone(),
+                )))
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(|| theme().foreground),
         )
         .child(
             text(report.finished.clone())
+                .max_w(relative(0.85))
+                .truncate()
                 .text_size(px(11.5))
                 .text_color(|| theme().muted_foreground),
         )
@@ -394,6 +423,9 @@ fn detail(report: Arc<BuildAnalysis>, history: Signal<bool>) -> impl IntoElement
             move || {
                 view()
                     .flex_row()
+                    .flex_wrap()
+                    .min_w(px(0.))
+                    .max_w(relative(1.))
                     .items_center()
                     .gap_2()
                     .child(label(tr("analysis.group")))
@@ -403,6 +435,7 @@ fn detail(report: Arc<BuildAnalysis>, history: Signal<bool>) -> impl IntoElement
                     ))
                     .child(
                         text_field()
+                            .test_id("analysis.task-filter")
                             .w(px(132.))
                             .placeholder(tr_string("analysis.search"))
                             .value(move || query.get())
@@ -448,7 +481,16 @@ fn overview(report: Arc<BuildAnalysis>, mode: Signal<usize>) -> impl IntoElement
                         },
                     )),
             )
-            .child(label(report.command.clone()));
+            .child(
+                text(report.command.clone())
+                    .w_full()
+                    .truncate()
+                    .text_size(px(12.))
+                    .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                        report.command.clone(),
+                    )))
+                    .text_color(|| theme().foreground),
+            );
     }
     for (tool, version) in &report.versions {
         meta = meta.child(label(format!("{tool}    {version}")));
@@ -457,9 +499,11 @@ fn overview(report: Arc<BuildAnalysis>, mode: Signal<usize>) -> impl IntoElement
         view()
             .w_full()
             .flex_row()
+            .flex_wrap()
             .gap_3()
             .child(
                 column()
+                    .min_w(px(132.))
                     .w(relative(0.35))
                     .gap_1()
                     .child(label(tr("analysis.duration")))
@@ -491,7 +535,10 @@ fn overview(report: Arc<BuildAnalysis>, mode: Signal<usize>) -> impl IntoElement
                             })),
                     ),
             )
-            .child(meta.flex_1()),
+            .child(
+                (!report.command.is_empty() || !report.versions.is_empty())
+                    .then(|| meta.flex_1().min_w(px(150.))),
+            ),
     );
     let mut totals = BTreeMap::<String, u64>::new();
     for task in report.tasks.iter().filter(|t| !t.nested) {
@@ -533,6 +580,8 @@ fn bar(name: String, ms: u64, ratio: f64) -> View {
         .child(
             text(format!("{ms} ms   {:.1}%", ratio * 100.))
                 .w(px(135.))
+                .max_w(relative(0.48))
+                .truncate()
                 .text_size(px(12.))
                 .text_color(|| theme().foreground),
         )
@@ -605,13 +654,24 @@ fn tasks(
                     if !threads.is_empty() {
                         let mut ruler = view().flex_row().flex_1().justify_between();
                         for i in 0..=4 {
-                            ruler =
-                                ruler.child(label(format!("{} ms", span.saturating_mul(i) / 4)));
+                            ruler = ruler.child(
+                                text(format!("{} ms", span.saturating_mul(i) / 4))
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().foreground),
+                            );
                         }
                         rows = rows.child(
                             row()
                                 .h(px(24.))
-                                .child(text(tr("analysis.timeline")).w(px(115.)).text_size(px(12.)))
+                                .child(
+                                    text(tr("analysis.timeline"))
+                                        .w(px(115.))
+                                        .max_w(relative(0.35))
+                                        .truncate()
+                                        .text_size(px(12.)),
+                                )
                                 .child(ruler),
                         );
                     }
@@ -670,6 +730,7 @@ fn tasks(
                                     .child(
                                         button()
                                             .w(px(115.))
+                                            .max_w(relative(0.35))
                                             .h(px(24.))
                                             .px_1()
                                             .rounded(px(4.))
@@ -917,6 +978,61 @@ mod tests {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         detail(Arc::new(sample()), signal(true))
+    }
+
+    #[component]
+    fn AnalyzerHistory() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let items = signal(Vec::new());
+        let model = Model {
+            disk: items,
+            imported: signal(Vec::new()),
+            index: signal(0),
+            error: signal(String::new()),
+            busy: signal(false),
+        };
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                button()
+                    .test_id("seed-history")
+                    .child(text("Seed"))
+                    .on_press(move || {
+                        let mut report = sample();
+                        report.name = "entry/long-module-name/".repeat(12);
+                        report.command = "assembleHap --debug".repeat(18);
+                        items.set(vec![Arc::new(report)]);
+                    }),
+            )
+            .child(analyzer(model))
+    }
+
+    #[test]
+    fn empty_analyzer_has_no_inert_choice_and_narrow_history_opens_the_selected_build()
+    -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<AnalyzerHistory>());
+        config.viewport = nsh_engine::Size::new(px(960.), px(510.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("No History")?;
+        assert_eq!(app.screen().count("text:Overview")?, 0);
+        app.set_viewport(nsh_engine::Size::new(px(315.), px(510.)))?;
+        for target in ["id:analysis.refresh", "id:analysis.import"] {
+            let layout = app.screen().layout(target)?.unwrap();
+            assert!(!layout.clipped && layout.bounds.right() <= px(315.));
+        }
+        app.press("id:seed-history")?;
+        app.press("id:analysis.history-entry")?;
+        app.wait_for("Total build duration")?;
+        app.press("Tasks")?;
+        app.wait_for("id:analysis.task-filter")?;
+        let filter = app.screen().layout("id:analysis.task-filter")?.unwrap();
+        assert!(!filter.clipped && filter.bounds.right() <= px(315.));
+        app.press("id:toggle-build-history")?;
+        app.press("id:analysis.history-entry")?;
+        app.wait_for("id:toggle-build-history")
     }
 
     #[test]

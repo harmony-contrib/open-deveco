@@ -181,6 +181,24 @@ pub(crate) fn poll() {
     );
 }
 
+pub(super) fn reset_workspace() {
+    let stopping = hilog_running() || filters().with_untracked(|f| f.busy);
+    filters().update(|f| {
+        *f = Filters {
+            generation: f.generation.wrapping_add(1),
+            ..Default::default()
+        };
+    });
+    state().update(|s| {
+        s.hilog_entries.clear();
+        s.hilog_filter.clear();
+        s.hilog_running = false;
+    });
+    if stopping && let Err(e) = app_services().device.stop_hilog() {
+        log::warn!("Stopping HiLog for the previous project: {e}");
+    }
+}
+
 pub(super) fn set_running(run: bool) {
     if filters().with_untracked(|f| f.busy) {
         return;
@@ -264,19 +282,34 @@ pub(crate) fn compile() {
         })
     });
 }
-pub(crate) fn message() -> String {
+pub(crate) fn error_message() -> Option<String> {
     filters().with(|f| {
         if let Some(Err(_)) = &f.pattern {
-            return nsh_core::t!("device_tools.regex_error");
+            Some(nsh_core::t!("device_tools.regex_error"))
+        } else {
+            f.error.clone()
         }
-        if let Some(e) = &f.error {
-            return e.clone();
-        }
-        if f.current && f.pids.is_empty() {
-            return nsh_core::t!("device_tools.waiting_pid");
-        }
-        String::new()
     })
+}
+
+pub(crate) fn empty_hint() -> &'static str {
+    if state().with(|s| !s.hilog_entries.is_empty()) {
+        return "panels.hilog_no_matches";
+    }
+    if hilog_device().is_none() {
+        return "panels.hilog_waiting";
+    }
+    if !hilog_running() {
+        return "panels.hilog_stopped";
+    }
+    if filters().with(|f| f.current && f.pids.is_empty()) {
+        return "device_tools.waiting_pid";
+    }
+    if !hilog_filter().is_empty() || filters().with(|f| !f.domain.is_empty() || !f.tag.is_empty()) {
+        "panels.hilog_no_matches"
+    } else {
+        "panels.hilog_listening"
+    }
 }
 
 fn matches_field(input: &str, value: &str) -> bool {
@@ -320,36 +353,38 @@ pub(super) fn filtered() -> Vec<HiLogEntry> {
 pub(crate) fn export() {
     let lines = filtered();
     let project = app_services().project;
-    spawn(async move {
-        let dialog = SaveDialog::new()
-            .file_name("hilog.log")
-            .title(nsh_core::t!("device_tools.export"))
-            .filter(FileFilter::new("HiLog", ["log", "txt"]));
-        match pick_save_path(dialog).await {
-            Ok(Some(path)) => background_task(
-                move |_| {
-                    let mut content = String::new();
-                    for entry in lines {
-                        content.push_str(&entry.raw);
-                        content.push('\n');
-                    }
-                    project
-                        .write_project_file(&path, &content)
-                        .map_err(|e| e.to_string())?;
-                    Ok(path)
-                },
-                |r| match r {
-                    Ok(p) => set_status_custom(format!(
-                        "{} · {}",
-                        nsh_core::t!("device_tools.export"),
-                        p.display()
-                    )),
-                    Err(e) => set_status_custom(e),
-                },
-            ),
-            Err(e) => set_status_custom(e),
-            Ok(None) => {}
-        }
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let dialog = SaveDialog::new()
+                .file_name("hilog.log")
+                .title(nsh_core::t!("device_tools.export"))
+                .filter(FileFilter::new("HiLog", ["log", "txt"]));
+            match pick_save_path(dialog).await {
+                Ok(Some(path)) => background_task(
+                    move |_| {
+                        let mut content = String::new();
+                        for entry in lines {
+                            content.push_str(&entry.raw);
+                            content.push('\n');
+                        }
+                        project
+                            .write_project_file(&path, &content)
+                            .map_err(|e| e.to_string())?;
+                        Ok(path)
+                    },
+                    |r| match r {
+                        Ok(p) => set_status_custom(format!(
+                            "{} · {}",
+                            nsh_core::t!("device_tools.export"),
+                            p.display()
+                        )),
+                        Err(e) => set_status_custom(e),
+                    },
+                ),
+                Err(e) => set_status_custom(e),
+                Ok(None) => {}
+            }
+        });
     });
 }
 

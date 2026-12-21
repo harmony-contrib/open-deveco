@@ -30,6 +30,7 @@ struct Log {
     selected: Option<String>,
     compare: Option<String>,
     files: Arc<Vec<VcsChange>>,
+    loading_files: bool,
     error: Option<String>,
     root_errors: Vec<String>,
 }
@@ -46,6 +47,7 @@ impl Log {
         self.selected = None;
         self.compare = None;
         self.files = Arc::default();
+        self.loading_files = false;
         self.rows = Arc::default();
         self.more = false;
     }
@@ -209,6 +211,7 @@ fn load(append: bool) {
                     }) {
                         s.selected = None;
                         s.files = Arc::default();
+                        s.loading_files = false;
                         s.request += 1;
                     }
                 }
@@ -232,6 +235,7 @@ fn select(root: PathBuf, id: String) {
     let from = state.compare.filter(|s| same && s != &id);
     signal.update(|s| {
         s.request = request;
+        s.loading_files = true;
         s.files = Arc::default();
         s.selected_root = root.clone();
         if !same {
@@ -245,6 +249,7 @@ fn select(root: PathBuf, id: String) {
             if s.request != request {
                 return;
             }
+            s.loading_files = false;
             match result {
                 Ok(Response::CommitFiles { files }) => s.files = Arc::new(files),
                 Err(e) => s.error = Some(e),
@@ -269,6 +274,7 @@ fn branch_action(icon: Lucide, key: &'static str, op: Operation) -> AnyElement {
         || false,
         move || begin(Provider::git(), op.clone()),
     )
+    .disabled(writing)
     .into_element()
 }
 
@@ -384,6 +390,10 @@ fn commits() -> AnyElement {
                     .text_size(px(12.)),
             );
         }
+        if busy && rows.is_empty() {
+            list = list.child(super::super::manager::note(tr("vcs.busy")));
+        }
+        let navigation = crate::controls::rows::Rows::new();
         let mut lanes = Lanes::default();
         // Resolve once per snapshot and regenerate SVGs on an appearance change.
         let colors = crate::theme::GIT_LANES.map(|key| color(crate::theme::role(key)).to_hex());
@@ -446,7 +456,17 @@ fn commits() -> AnyElement {
                     s.selected_root == row.root && s.selected.as_ref() == Some(&row.commit.id)
                 })
             });
+            let anchor = element_ref();
+            navigation.bind(move || index, 0, anchor, || None, || {});
+            anchor.on_focus_in(move || {
+                if !active.get_untracked() {
+                    select(root.clone(), id.clone());
+                }
+            });
             let mut line = button()
+                .test_id(&format!("git.log.row.{index}"))
+                .element_ref(&anchor)
+                .selected(move || active.get())
                 .w_full()
                 .min_w(px(needed))
                 .h(px(27.))
@@ -455,7 +475,7 @@ fn commits() -> AnyElement {
                 .flex_row()
                 .items_center()
                 .gap(px(GAP))
-                .on_press(move || select(root.clone(), id.clone()))
+                .on_press(move || anchor.focus())
                 .tooltip(crate::controls::hint_tooltip(SharedString::from(caption)))
                 .bg(move || item_background(active.get(), false))
                 .hover(move |s| s.bg(move || item_background(active.get(), true)))
@@ -528,7 +548,7 @@ fn commits() -> AnyElement {
                     .text_color(|| theme().muted_foreground),
                 );
             list = list.child(crate::controls::with_context_menu(
-                line,
+                view().w_full().flex_shrink_0().child(line),
                 workflows::log_menu(&row.root, &row.commit.id),
             ));
         }
@@ -651,7 +671,12 @@ fn history_file(
 fn files() -> AnyElement {
     let s = crate::projects::local::<Log>().get();
     let Some(id) = s.selected else {
-        return view().into_element();
+        return super::super::manager::note(tr(if s.busy {
+            "vcs.busy"
+        } else {
+            "vcs.select_commits"
+        }))
+        .into_element();
     };
     let Some(row) = s
         .rows
@@ -663,8 +688,19 @@ fn files() -> AnyElement {
     let root = s.selected_root.clone();
     let source = id.clone();
     let compare = s.compare.clone();
-    let current = compare.as_ref() == Some(&id);
+    let pinned = compare.is_some();
     let mut list = view().w_full().min_w(px(0.)).flex_col().p_1();
+    if s.loading_files {
+        list = list.child(super::super::manager::note(tr("vcs.busy")));
+    } else if let Some(error) = &s.error {
+        list = list.child(
+            text(error.clone())
+                .text_color(|| theme().destructive)
+                .text_size(px(12.)),
+        );
+    } else if s.files.is_empty() {
+        list = list.child(super::super::manager::note(tr("vcs.no_diff")));
+    }
     let rows = crate::controls::rows::Rows::new();
     for (index, f) in s.files.iter().enumerate() {
         let origin = s.selected_root.clone();
@@ -703,8 +739,8 @@ fn files() -> AnyElement {
             .replace('T', " ")
     );
     let hashes = match &s.compare {
-        Some(from) => format!("{from:.8} → {id:.8}"),
-        None => format!("{id:.8}"),
+        Some(from) if *from != id => format!("{from:.8} → {id:.8}"),
+        _ => format!("{id:.8}"),
     };
     view()
         .size_full()
@@ -749,12 +785,16 @@ fn files() -> AnyElement {
                         ))
                         .child(icon_button(
                             Lucide::Pin,
-                            tr("vcs.compare_base"),
-                            move || current,
+                            tr(if pinned {
+                                "vcs.unpin_base"
+                            } else {
+                                "vcs.compare_base"
+                            }),
+                            move || pinned,
                             move || {
                                 let log = crate::projects::local::<Log>();
                                 log.update(|s| {
-                                    s.compare = if current { None } else { s.selected.clone() }
+                                    s.compare = if pinned { None } else { s.selected.clone() }
                                 });
                                 let state = log.get_untracked();
                                 if let Some(id) = state.selected {
@@ -807,6 +847,70 @@ pub(crate) fn panel() -> AnyElement {
         .into_element()
 }
 
+fn jump_picker() -> impl IntoElement {
+    let anchor = element_ref();
+    let shown = signal(false);
+    let log = crate::projects::local::<Log>();
+    view()
+        .relative()
+        .element_ref(&anchor)
+        .child(
+            icon_button(
+                Lucide::Search,
+                tr("vcs.jump"),
+                move || shown.get() || log.with(|s| s.filter.search.jump),
+                move || shown.set(true),
+            )
+            .test_id("git.log.jump"),
+        )
+        .child(when(
+            move || shown.get(),
+            move || {
+                let initial = log.with_untracked(|s| s.filter.search.text.clone());
+                let end = initial.encode_utf16().count() as u32;
+                let (_, field) = crate::controls::selected_input(initial, end);
+                crate::controls::popup(Placement::Bottom)
+                    .default_open(true)
+                    .anchor(anchor)
+                    .on_close(move || shown.set(false))
+                    .trigger(view().absolute().w(px(1.)).h(px(1.)))
+                    .child(
+                        view()
+                            .w(px(256.))
+                            .flex_col()
+                            .p_2()
+                            .gap_1()
+                            .child(
+                                text(tr("vcs.jump_prompt"))
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().popover_foreground),
+                            )
+                            .child(
+                                field
+                                    .test_id("git.log.jump_target")
+                                    .w_full()
+                                    .h(px(26.))
+                                    .label(tr("vcs.jump_prompt"))
+                                    .on_submit(move |value: &str| {
+                                        shown.set(false);
+                                        edit_search(
+                                            |f| {
+                                                f.text = value.trim().into();
+                                                f.jump = !f.text.is_empty();
+                                                if f.jump {
+                                                    f.regex = false;
+                                                    f.changes = false;
+                                                }
+                                            },
+                                            true,
+                                        );
+                                    }),
+                            ),
+                    )
+            },
+        ))
+}
+
 fn log_filters() -> impl IntoElement {
     let filter = crate::projects::local::<Log>();
     let width = signal(px(0.));
@@ -823,13 +927,18 @@ fn log_filters() -> impl IntoElement {
                 .flex_1()
                 .min_w(px(102.))
                 .h(px(26.))
-                .placeholder(tr_string("vcs.search"))
+                .placeholder(move || {
+                    tr_string(if filter.with(|s| s.filter.search.jump) {
+                        "vcs.jump"
+                    } else {
+                        "vcs.search"
+                    })()
+                })
                 .value(move || filter.with(|f| f.filter.search.text.clone()))
                 .on_change(|s: &str| {
                     edit_search(
                         |f| {
                             f.text = s.into();
-                            f.jump = false;
                         },
                         false,
                     )
@@ -870,12 +979,7 @@ fn log_filters() -> impl IntoElement {
                 )
             },
         ))
-        .child(icon_button(
-            Lucide::Search,
-            tr("vcs.jump"),
-            move || filter.with(|f| f.filter.search.jump),
-            || edit_search(|f| f.jump = !f.jump, true),
-        ))
+        .child(jump_picker())
         .child(dynamic(filters::controls));
     scroll()
         .horizontal()
@@ -898,7 +1002,13 @@ fn branch_tools(creating: Signal<bool>) -> impl IntoElement {
             Lucide::Plus,
             tr("vcs.create"),
             move || creating.get(),
-            move || creating.set(!creating.get_untracked()),
+            move || {
+                if !creating.get_untracked() {
+                    crate::projects::local::<Draft>()
+                        .update(|d| d.branch = store::git_branch().unwrap_or_default());
+                }
+                creating.set(!creating.get_untracked());
+            },
         ))
         .child(branch_action(
             Lucide::CloudDownload,
@@ -974,8 +1084,11 @@ fn workbench() -> AnyElement {
                 .flex_row()
                 .items_center()
                 .child(
-                    when(move || creating.get(), || super::panel::branch_form(true))
-                        .otherwise(references::search),
+                    when(
+                        move || creating.get(),
+                        move || super::panel::branch_form(Some(creating)),
+                    )
+                    .otherwise(references::search),
                 ),
         )
         .child(

@@ -1,6 +1,8 @@
 //! Kit Assistant tree and the editable, multi-file preview. These views
 //! consume declarations from the configured SDK through the core services.
 mod partners;
+#[cfg(test)]
+pub(crate) use partners::body as partner_body;
 pub(crate) use partners::partners_window;
 
 use crate::{
@@ -108,8 +110,26 @@ fn preview(p: &kit::Preview) -> AnyElement {
     view.into_element()
 }
 
-fn detail(item: &KitSnippet, purpose: Signal<String>) -> AnyElement {
+type Purpose = Signal<Option<(KitSnippet, String)>>;
+
+fn permission_reason(item: &KitSnippet, purpose: Purpose) -> String {
+    purpose.with(|draft| {
+        if let Some((owner, reason)) = draft
+            && owner == item
+        {
+            return reason.clone();
+        }
+        if item.permissions == ["ohos.permission.APPROXIMATELY_LOCATION"] {
+            return nsh_core::t!("kit.location_reason");
+        }
+        String::new()
+    })
+}
+
+fn detail(item: &KitSnippet, purpose: Purpose) -> AnyElement {
     let example = item.clone();
+    let owner = item.clone();
+    let reason_text = computed(move || permission_reason(&owner, purpose));
     let mut body = view()
         .w_full()
         .min_w(px(0.))
@@ -144,6 +164,7 @@ fn detail(item: &KitSnippet, purpose: Signal<String>) -> AnyElement {
         }
     }
     if !item.permissions.is_empty() {
+        let owner = item.clone();
         body = body.child(title(tr("kit.permissions")));
         for name in &item.permissions {
             body = body.child(note(SharedString::from(name.clone())));
@@ -152,17 +173,18 @@ fn detail(item: &KitSnippet, purpose: Signal<String>) -> AnyElement {
             text_field()
                 .w_full()
                 .test_id("kit-reason")
-                .value(move || purpose.get())
-                .on_change(move |s: &str| purpose.set(s.into())),
+                .value(move || reason_text.get())
+                .on_change(move |s: &str| purpose.set(Some((owner.clone(), s.into())))),
         );
     }
     let required = !item.permissions.is_empty();
     body.child(
         view().w_full().flex_row().child(
             primary_button(tr("kit.preview"), move || {
-                kit::prepare(example.clone(), purpose.get())
+                kit::prepare(example.clone(), reason_text.get())
             })
-            .disabled(move || kit::busy() || required && purpose.with(|s| s.trim().is_empty())),
+            .test_id("kit-preview")
+            .disabled(move || kit::busy() || required && reason_text.with(|s| s.trim().is_empty())),
         ),
     )
     .child(title(tr("kit.snippet")))
@@ -294,8 +316,13 @@ pub(crate) fn panel() -> impl IntoElement {
     let query = signal(String::new());
     let expanded = signal(BTreeSet::<usize>::new());
     let selected = signal(None::<(usize, Option<usize>)>);
-    let purpose = signal(nsh_core::t!("kit.location_reason"));
-    spawn(async { kit::load() });
+    let purpose = signal(None);
+    let reset = move || {
+        selected.set(None);
+        expanded.set(BTreeSet::new());
+        purpose.set(None);
+    };
+    kit::watch_catalog(reset);
     view()
         .w_full()
         .h_full()
@@ -328,7 +355,7 @@ pub(crate) fn panel() -> impl IntoElement {
                     tr("kit.refresh"),
                     || false,
                     move || {
-                        selected.set(None);
+                        reset();
                         kit::load();
                     },
                 ))

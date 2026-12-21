@@ -1,5 +1,7 @@
 //! Live ArkUI frames and source navigation. The preview service owns the SDK session.
 mod console;
+#[cfg(test)]
+mod interactions;
 mod profiles;
 use super::error_banner;
 use crate::controls::{
@@ -78,6 +80,7 @@ struct Panel {
     active: Signal<usize>,
     count: Signal<usize>,
     manager: Signal<bool>,
+    manager_button: ElementRef,
     draft: Signal<Option<profiles::Draft>>,
     custom: Signal<Vec<PreviewPreset>>,
     multi: Signal<bool>,
@@ -105,6 +108,67 @@ struct Panel {
 }
 
 impl Panel {
+    fn new() -> Self {
+        let views = std::array::from_fn(|_| Viewport::new());
+        let first = views[0];
+        Self {
+            index: 0,
+            views,
+            active: signal(0),
+            count: signal(1),
+            manager: signal(false),
+            manager_button: element_ref(),
+            draft: signal(None),
+            custom: signal(Vec::new()),
+            multi: signal(false),
+            output: console::Log::new(),
+            source: signal(None),
+            snapshot: signal(None),
+            target: first.target,
+            frame: first.frame,
+            screen: first.screen,
+            regions: first.regions,
+            hovered: first.hovered,
+            inspect: signal(false),
+            status: first.status,
+            error: first.error,
+            debugging: signal(false),
+            paused: signal(false),
+            zoom: signal(0.),
+            fit: first.fit,
+            available: first.available,
+            live: signal(true),
+            settings: signal(false),
+            mask: signal(true),
+            tree: signal(false),
+        }
+    }
+
+    fn ready(self) -> bool {
+        self.source.with(Option::is_some)
+            && self.snapshot.with(Option::is_some)
+            && self.status.get() != PreviewState::Starting
+            && !self.debugging.get()
+            && !store::build_busy()
+    }
+
+    fn can_debug(self) -> bool {
+        self.ready()
+            && !store::debug_active()
+            && !self.lite()
+            && !self.target.with(|t| t.card)
+            && self
+                .snapshot
+                .with(|s| s.as_ref().is_some_and(|s| s.rich_previewer_path.is_some()))
+    }
+
+    fn select_target(self, target: PreviewTarget) {
+        self.views[0].name.set(None);
+        self.views[0].radius.set(None);
+        self.main().target.set(target);
+        self.launch(true);
+    }
+
     fn slot(self, index: usize) -> Self {
         let v = self.views[index];
         Self {
@@ -380,38 +444,7 @@ impl Panel {
 }
 
 pub fn previewer_body() -> impl IntoElement {
-    let views = std::array::from_fn(|_| Viewport::new());
-    let first = views[0];
-    let panel = Panel {
-        index: 0,
-        views,
-        active: signal(0),
-        count: signal(1),
-        manager: signal(false),
-        draft: signal(None),
-        custom: signal(Vec::new()),
-        multi: signal(false),
-        output: console::Log::new(),
-        source: signal(None),
-        snapshot: signal(None),
-        target: first.target,
-        frame: first.frame,
-        screen: first.screen,
-        regions: first.regions,
-        hovered: first.hovered,
-        inspect: signal(false),
-        status: first.status,
-        error: first.error,
-        debugging: signal(false),
-        paused: signal(false),
-        zoom: signal(0.),
-        fit: first.fit,
-        available: first.available,
-        live: signal(true),
-        settings: signal(false),
-        mask: signal(true),
-        tree: signal(false),
-    };
+    let panel = Panel::new();
     effect(move || {
         let root = store::current_project_root();
         let revision = store::preview_revision();
@@ -452,6 +485,10 @@ pub fn previewer_body() -> impl IntoElement {
             log::warn!("Previewer: {e}");
         }
     });
+    panel_body(panel)
+}
+
+fn panel_body(panel: Panel) -> impl IntoElement {
     let room = signal(300f32);
     let height = signal(520f32);
     let width = signal(300f32);
@@ -484,6 +521,10 @@ pub fn previewer_body() -> impl IntoElement {
                         .min_w(px(0.))
                         .h_full()
                         .flex_col()
+                        .style_when(
+                            move || panel.settings.get() && room.get() < 460.,
+                            |s| s.hidden(),
+                        )
                         .on_layout(move |b: &Bounds<Points>| {
                             height.set(b.size.height.0);
                             width.set(b.size.width.0);
@@ -568,7 +609,8 @@ pub fn previewer_body() -> impl IntoElement {
                                         Lucide::Play,
                                         tr("panels.start_preview"),
                                         move || panel.launch(true),
-                                    ),
+                                    )
+                                    .disabled(move || !panel.ready()),
                                 )
                             },
                         ))
@@ -644,6 +686,8 @@ fn titlebar(panel: Panel) -> impl IntoElement {
                     || false,
                     move || panel.launch(true),
                 )
+                .test_id("preview.play")
+                .disabled(move || !panel.ready())
                 .into_element()
             } else {
                 let label = tr("panels.preview_stop");
@@ -689,34 +733,43 @@ fn titlebar(panel: Panel) -> impl IntoElement {
                     },
                 )
                 .test_id("debugger.preview")
+                .disabled(move || !panel.debugging.get() && !panel.can_debug())
             },
         ))
-        .child(icon_button(
-            Lucide::RefreshCw,
-            tr("panels.preview_refresh"),
-            || false,
-            move || {
-                panel.paused.set(false);
-                panel.launch(false);
-            },
-        ))
-        .child(icon_button(
-            Lucide::Plug,
-            move || {
-                if panel.live.get() {
-                    tr("panels.preview_live_off")()
-                } else {
-                    tr("panels.preview_live_on")()
-                }
-            },
-            move || !panel.live.get(),
-            move || {
-                panel.live.update(|v| *v = !*v);
-                if panel.live.get_untracked() && !panel.paused.get_untracked() {
+        .child(
+            icon_button(
+                Lucide::RefreshCw,
+                tr("panels.preview_refresh"),
+                || false,
+                move || {
+                    panel.paused.set(false);
                     panel.launch(false);
-                }
-            },
-        ))
+                },
+            )
+            .test_id("preview.refresh")
+            .disabled(move || !panel.ready()),
+        )
+        .child(
+            icon_button(
+                Lucide::Plug,
+                move || {
+                    if panel.live.get() {
+                        tr("panels.preview_live_off")()
+                    } else {
+                        tr("panels.preview_live_on")()
+                    }
+                },
+                move || panel.live.get(),
+                move || {
+                    panel.live.update(|v| *v = !*v);
+                    if panel.live.get_untracked() && !panel.paused.get_untracked() && panel.ready()
+                    {
+                        panel.launch(false);
+                    }
+                },
+            )
+            .test_id("preview.live"),
+        )
         .child(
             icon_menu(Lucide::EllipsisVertical, "panels.preview_options", 26.)
                 .child(menu_action(tr("panels.preview_settings"), move || {
@@ -727,7 +780,8 @@ fn titlebar(panel: Panel) -> impl IntoElement {
                 }))
                 .child(
                     menu_action(tr("profiles.mocks"), move || profiles::create_mocks(panel))
-                        .disabled(move || panel.lite()),
+                        .test_id("preview.mocks")
+                        .disabled(move || panel.lite() || !panel.ready()),
                 ),
         )
         .child(icon_button(
@@ -821,8 +875,7 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                                 .into_iter()
                                 .map(|t| {
                                     menu_action(SharedString::from(t.title.clone()), move || {
-                                        panel.target.set(t.clone());
-                                        panel.launch(true);
+                                        panel.select_target(t.clone());
                                     })
                                     .into_element()
                                 })
@@ -877,16 +930,20 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                     .rounded(px(4.))
                     .border_1()
                     .border_color(|| theme().border)
-                    .child(icon_button(
-                        Lucide::LayoutGrid,
-                        tr("panels.preview_devices"),
-                        move || panel.manager.get(),
-                        move || {
-                            panel.settings.set(false);
-                            panel.draft.set(None);
-                            panel.manager.update(|v| *v = !*v);
-                        },
-                    ))
+                    .child(
+                        icon_button(
+                            Lucide::LayoutGrid,
+                            tr("panels.preview_devices"),
+                            move || panel.manager.get(),
+                            move || {
+                                panel.settings.set(false);
+                                panel.draft.set(None);
+                                panel.manager.update(|v| *v = !*v);
+                            },
+                        )
+                        .test_id("preview.devices")
+                        .element_ref(&panel.manager_button),
+                    )
             },
         ))
         .child(when(
@@ -944,7 +1001,7 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                         button()
                             .test_id("preview.zoom-percent")
                             .accessibility_label(tr("panels.preview_fit"))
-                            .tooltip(nsh_base::tooltip().child(text(tr("panels.preview_fit"))))
+                            .tooltip(crate::controls::hint_tooltip(tr("panels.preview_fit")))
                             .h(px(26.))
                             .px_1()
                             .items_center()
@@ -966,6 +1023,7 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                     .child(
                         button()
                             .accessibility_label(tr("panels.preview_actual"))
+                            .tooltip(crate::controls::hint_tooltip(tr("panels.preview_actual")))
                             .h(px(26.))
                             .w(px(26.))
                             .items_center()
@@ -1040,7 +1098,8 @@ fn settings_panel(panel: Panel, room: Signal<f32>) -> impl IntoElement {
             .collect()
     };
     view()
-        .w(move || px(room.get().min(230.)))
+        .test_id("preview.settings")
+        .w(move || px(if room.get() < 460. { room.get() } else { 230. }))
         .h_full()
         .flex_shrink_0()
         .border_l_1()
@@ -1056,18 +1115,24 @@ fn settings_panel(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                 .justify_between()
                 .child(
                     text(move || device_label(panel))
+                        .min_w(px(0.))
+                        .flex_1()
+                        .truncate()
                         .text_size(px(14.))
                         .text_color(|| theme().foreground),
                 )
-                .child(icon_button(
-                    Lucide::X,
-                    tr("tab_menu.close"),
-                    || false,
-                    move || panel.settings.set(false),
-                )),
+                .child(
+                    icon_button(
+                        Lucide::X,
+                        tr("tab_menu.close"),
+                        || false,
+                        move || panel.settings.set(false),
+                    )
+                    .test_id("preview.settings-close"),
+                ),
         )
         .child(
-            scroll().flex_1().w_full().child(
+            scroll().flex_1().min_h(px(0.)).w_full().child(
                 view()
                     .w_full()
                     .p_3()
@@ -1107,7 +1172,7 @@ fn settings_panel(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                                                     t.profile.locale.replace('_', "-").into()
                                                 })
                                             },
-                                            || px(180.),
+                                            move || px((room.get() - 44.).clamp(60., 180.)),
                                             locales(),
                                         ))
                                 },
@@ -1125,7 +1190,7 @@ fn settings_panel(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                                                     format!("{}%", t.profile.font_scale).into()
                                                 })
                                             },
-                                            || px(180.),
+                                            move || px((room.get() - 44.).clamp(60., 180.)),
                                             sizes(),
                                         ))
                                         .child(profiles::font_slider(panel))
@@ -1208,12 +1273,19 @@ fn device_view(panel: Panel, height: Signal<f32>) -> impl IntoElement {
     let content_width = move || (width() + 24.).max(panel.available.get());
     let controls = move || {
         view()
-            .w(move || px((width() + 12.).max(286.).min(content_width())))
+            .w_full()
+            .min_w(px(0.))
+            .flex_shrink_0()
+            .px_1()
             .h(px(30.))
             .flex_row()
             .items_center()
             .child(
                 text(move || device_label(panel))
+                    .min_w(px(0.))
+                    .truncate()
+                    .max_w(move || px((panel.available.get() - 102.).clamp(10., 145.)))
+                    .tooltip(crate::controls::hint_tooltip(move || device_label(panel)))
                     .text_color(|| theme().foreground)
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM),
@@ -1278,16 +1350,19 @@ fn device_view(panel: Panel, height: Signal<f32>) -> impl IntoElement {
                     )
                 },
             ))
-            .child(icon_button(
-                Lucide::EllipsisVertical,
-                tr("panels.preview_settings"),
-                move || panel.settings.get() && panel.active.get() == panel.index,
-                move || {
-                    let same = panel.active.get_untracked() == panel.index;
-                    panel.active.set(panel.index);
-                    panel.settings.update(|v| *v = !same || !*v)
-                },
-            ))
+            .child(
+                icon_button(
+                    Lucide::EllipsisVertical,
+                    tr("panels.preview_settings"),
+                    move || panel.settings.get() && panel.active.get() == panel.index,
+                    move || {
+                        let same = panel.active.get_untracked() == panel.index;
+                        panel.active.set(panel.index);
+                        panel.settings.update(|v| *v = !same || !*v)
+                    },
+                )
+                .test_id(&format!("preview.device-settings-{}", panel.index)),
+            )
     };
     let v_scroll = element_ref();
     let h_scroll = element_ref();
@@ -1312,37 +1387,44 @@ fn device_view(panel: Panel, height: Signal<f32>) -> impl IntoElement {
                 .bg(|| color(crate::theme::role("preview-surface")))
                 .child(canvas_view(panel, width, v_scroll, h_scroll, scroll_pos)),
         );
-    scroll()
-        .w_full()
-        .flex_1()
+    view()
+        .size_full()
+        .flex_col()
         .min_h(px(0.))
-        .element_ref(&v_scroll)
-        .on_scroll(move |e: &nsh_core::element::ScrollEvent| {
-            scroll_pos.update(|p| p.1 = e.offset.y.0);
-        })
+        .min_w(px(0.))
+        .child(controls())
         .child(
             scroll()
-                .horizontal()
                 .w_full()
-                .element_ref(&h_scroll)
+                .flex_1()
+                .min_h(px(0.))
+                .element_ref(&v_scroll)
                 .on_scroll(move |e: &nsh_core::element::ScrollEvent| {
-                    scroll_pos.update(|p| p.0 = e.offset.x.0);
-                })
-                .h(move || {
-                    let (w, h) = panel.screen.get();
-                    px((width() * h as f32 / w as f32 + 94.).max(height.get()))
+                    scroll_pos.update(|p| p.1 = e.offset.y.0);
                 })
                 .child(
-                    view()
-                        .w(move || px(content_width()))
-                        .h_full()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap_1()
-                        .pb_5()
-                        .child(controls())
-                        .child(frame),
+                    scroll()
+                        .horizontal()
+                        .w_full()
+                        .element_ref(&h_scroll)
+                        .on_scroll(move |e: &nsh_core::element::ScrollEvent| {
+                            scroll_pos.update(|p| p.0 = e.offset.x.0);
+                        })
+                        .h(move || {
+                            let (w, h) = panel.screen.get();
+                            px((width() * h as f32 / w as f32 + 42.).max(height.get() - 30.))
+                        })
+                        .child(
+                            view()
+                                .w(move || px(content_width()))
+                                .h_full()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap_1()
+                                .pb_5()
+                                .child(frame),
+                        ),
                 ),
         )
 }
@@ -1442,6 +1524,10 @@ fn canvas_view(
             send(panel.index, PreviewInputEvent::Viewport(w));
         }
     });
+    focus.on_focus_out(move || {
+        space_down.set(false);
+        pan_anchor.set(None);
+    });
     let project = move |pos| project_point(pos, size.get_untracked(), panel.screen.get_untracked());
     view()
         .relative()
@@ -1534,6 +1620,7 @@ fn canvas_view(
                 .inset_0()
                 .focusable(true)
                 .element_ref(&focus)
+                .test_id(&format!("preview.canvas-{}", panel.index))
                 .on_mouse_move(move |e: &nsh_core::MouseEvent| {
                     if let Some(((start_x, start_y), (orig_h, orig_v))) = pan_anchor.get_untracked()
                     {
@@ -1633,15 +1720,17 @@ fn canvas_view(
                     }
                 })
                 .on_key_down(move |e: &KeyEvent| {
-                    if e.key == " " {
+                    if matches!(e.key.as_ref(), " " | "Space") {
                         space_down.set(true);
+                        return;
                     }
                     keyboard(panel.index, e, true);
                 })
                 .on_key_up(move |e: &KeyEvent| {
-                    if e.key == " " {
+                    if matches!(e.key.as_ref(), " " | "Space") {
                         space_down.set(false);
                         pan_anchor.set(None);
+                        return;
                     }
                     keyboard(panel.index, e, false);
                 }),
@@ -1660,6 +1749,8 @@ fn outline(panel: Panel) -> impl IntoElement {
                 .text_color(|| theme().muted_foreground),
         )
         .child(dynamic(move || {
+            // Re-render the structural tree when the application theme changes.
+            let _theme = theme();
             let snapshot = panel.snapshot.get().unwrap_or_default();
             let tree = build_preview_tree(&snapshot.nodes);
             view()
@@ -1860,6 +1951,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
             let is_textarea = kind == "TextArea";
             let is_search = kind == "Search";
             view()
+                .test_id(&format!("preview.node-{kind}"))
                 .w_full()
                 .min_w(px(0.0))
                 .when(is_textarea, |v| v.min_h(px(46.0)).items_start())
@@ -1867,7 +1959,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                 .px_2()
                 .py_1()
                 .rounded(px(border_radius.unwrap_or(8.0).clamp(2.0, 18.0)))
-                .bg(bg_color.unwrap_or_else(white))
+                .bg(bg_color.unwrap_or_else(|| color(crate::theme::role("preview-placeholder"))))
                 .border_1()
                 .border_color(color(crate::theme::role("preview-divider")))
                 .flex_row()
@@ -1974,6 +2066,19 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                 .or_else(|| extract_bool_prop(&node.label, "select"))
                 .unwrap_or(true);
             let is_switch = kind == "Toggle" && !node.label.contains("Checkbox");
+            let mark = if is_on {
+                if let Some(bg) = bg_color {
+                    if bg.luminance() < 0.18 {
+                        white()
+                    } else {
+                        black()
+                    }
+                } else {
+                    color(crate::theme::role("preview-on-button"))
+                }
+            } else {
+                color(crate::theme::role("preview-content"))
+            };
             let active_bg = if is_on {
                 bg_color.unwrap_or_else(|| color(crate::theme::role("preview-button")))
             } else {
@@ -1994,7 +2099,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                         .items_center()
                         .when(is_on, |v| v.justify_end())
                         .when(!is_on, |v| v.justify_start())
-                        .child(view().w(px(12.0)).h(px(12.0)).rounded_full().bg(white()))
+                        .child(view().w(px(12.0)).h(px(12.0)).rounded_full().bg(mark))
                         .into_element()
                 } else {
                     view()
@@ -2004,7 +2109,9 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                         .bg(active_bg)
                         .items_center()
                         .justify_center()
-                        .when(is_on, |v| v.child(lucide_icon(Lucide::Check, 10.0, white)))
+                        .when(is_on, |v| {
+                            v.child(lucide_icon(Lucide::Check, 10.0, move || mark))
+                        })
                         .into_element()
                 })
                 .child(
@@ -2050,10 +2157,9 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
             let is_horizontal = matches!(kind, "Row" | "Flex");
             let pad = padding.map(|p| (p * 0.45).clamp(4.0, 10.0)).unwrap_or(6.0);
             let container_bg = bg_color.unwrap_or_else(|| match kind {
-                "Stack" | "List" | "Scroll" | "Grid" => {
+                "Stack" | "List" | "ListItem" | "Scroll" | "Grid" | "GridItem" => {
                     color(crate::theme::role("preview-placeholder"))
                 }
-                "ListItem" | "GridItem" => white(),
                 _ => color(crate::theme::role("preview-surface")),
             });
             let tag_text = if !node.label.is_empty() && node.label.len() <= 22 {
@@ -2096,6 +2202,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                 .p(px(pad))
                 .rounded(px(border_radius.unwrap_or(6.0).clamp(2.0, 18.0)))
                 .bg(container_bg)
+                .test_id(&format!("preview.node-{kind}"))
                 .border_1()
                 .border_dashed()
                 .border_color(color(crate::theme::role("preview-divider")))

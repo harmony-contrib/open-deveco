@@ -119,6 +119,9 @@ fn cursor_movement_preserves_the_selection_and_accepting_one_hunk_is_undoable() 
     app.wait_for("id:ai-reject-1")?;
     app.press("id:ai-accept-0")?;
     app.wait_for("Buffer ONE|two|three")?;
+    // The buffer can update before the editor moves the remaining hunk to slot 0.
+    app.wait_for("1 / 1")?;
+    app.wait_for_gone("id:ai-review-1", Duration::from_secs(1))?;
     app.press("id:ai-reject-0")?;
     app.wait_for_gone("id:ai-review-0", Duration::from_secs(1))?;
     app.press_key("mod+z")?;
@@ -139,6 +142,9 @@ fn accept_all_does_not_partially_apply_a_conflicting_plan() -> Result<(), String
     app.wait_for("Buffer one|two|local")?;
     app.press("id:ai-accept-0")?;
     app.wait_for("Buffer ONE|two|local")?;
+    // The buffer can update before the editor moves the remaining hunk to slot 0.
+    app.wait_for("1 / 1")?;
+    app.wait_for_gone("id:ai-review-1", Duration::from_secs(1))?;
     app.press("id:ai-reject-0")?;
     app.wait_for_gone("id:ai-review-0", Duration::from_secs(1))
 }

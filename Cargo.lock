@@ -8507,6 +8507,7 @@ dependencies = [
  "open-deveco-core",
  "open-deveco-syntax",
  "regex",
+ "semver",
  "serde-saphyr",
  "serde_json",
  "shell-words",

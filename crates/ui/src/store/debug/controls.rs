@@ -116,7 +116,7 @@ pub(crate) fn copy_variable(parent: i64, name: String, revision: u64) {
                 return;
             }
             match result {
-                Ok(Some(value)) => drop(set_clipboard_text(value)),
+                Ok(Some(value)) => crate::store::editor::write_clipboard(value, None),
                 Ok(None) => {}
                 Err(e) => report_error(e),
             }
@@ -170,6 +170,7 @@ pub(crate) fn launch_native(launch: LaunchJsonImport) {
         )
     });
     let job = execution::Job::new(Activity::Debug);
+    let owner = job.token();
     let cancel = job.token();
     state().update(|s| {
         s.job = Some(job);
@@ -189,20 +190,29 @@ pub(crate) fn launch_native(launch: LaunchJsonImport) {
                 .ok_or_else(|| nsh_core::t!("debugger.stopped"))
         },
         move |result| {
-            let stale = cancelling()
+            if !owner.owns_job() {
+                if let Ok(snap) = result {
+                    release(snap.session_id);
+                }
+                return;
+            }
+            let cancelled = owner.requested()
                 || root != current_project_root()
                 || current_screen() != AppScreen::Workspace;
-            if activity() == Some(Activity::Debug) {
-                state().update(|s| s.job = None);
+            state().update(|s| s.job = None);
+            if cancelled {
+                if let Ok(snap) = result {
+                    release(snap.session_id);
+                }
+                set_status_custom(nsh_core::t!("status.task_stopped"));
+                return;
             }
             match result {
-                Ok(snap) if stale => release(snap.session_id),
                 Ok(snap) => state().update(|s| {
                     s.status_message = StatusText::Key("status.debug_running");
                     s.record_session(snap);
                 }),
-                Err(e) if !stale => report_error(e),
-                Err(_) => {}
+                Err(e) => report_error(e),
             }
         },
     );

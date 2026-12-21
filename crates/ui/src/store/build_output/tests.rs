@@ -108,6 +108,7 @@ fn tree_filters_and_problem_navigation_follow_visible_rows() -> Result<(), Strin
     app.press("id:build-previous")?;
     app.wait_for("active.ets:1:3")?;
     app.press("id:build-task-0")?;
+    app.wait_for("CompileArkTS   84 ms")?;
     app.press("id:build-copy")?;
     assert!(app.screen().clipboard().unwrap().contains("84 ms"));
     Ok(())
@@ -150,6 +151,7 @@ fn rerun_uses_the_selected_job_and_stop_keeps_its_output() -> Result<(), String>
     app.wait_for("Stopping task…")?;
     app.press("id:build-tab-toolbar.sync")?;
     app.wait_for("Synced packages")?;
+    assert!(!app.screen().enabled("id:build-stop")?);
     app.press("id:build-tab-analysis.output")?;
     app.wait_for("Stopping task…")
 }
@@ -190,13 +192,15 @@ fn EmptyPanel() -> impl IntoElement {
 }
 
 #[test]
-fn empty_analyzer_has_an_overview_without_a_phantom_build_tab() -> Result<(), String> {
+fn empty_analyzer_has_no_report_controls_or_phantom_build_tab() -> Result<(), String> {
     let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<EmptyPanel>());
     cfg.viewport = Size::new(px(960.), px(330.));
     let mut app = Headless::start(cfg).unwrap();
     app.wait_for("id:build-analyzer-open")?;
     app.press("id:build-analyzer-open")?;
-    app.wait_for("Overview")?;
+    app.wait_for("No History")?;
+    assert_eq!(app.screen().count("text:Overview")?, 0);
+    app.wait_for("id:analysis.import")?;
     assert!(
         app.screen()
             .layout("id:build-tab-analysis.output")?
@@ -225,6 +229,10 @@ fn file_group_limits_the_console_and_navigation_unfolds_matching_rows() -> Resul
     let mut app = start();
     app.wait_for("id:build-file-0")?;
     app.press("id:build-file-0")?;
+    app.press_key("left")?;
+    app.wait_for_gone("id:build-issue-0", Duration::from_secs(1))?;
+    app.press_key("right")?;
+    app.wait_for("id:build-issue-0")?;
     app.press("id:build-copy")?;
     let copied = app.screen().clipboard().unwrap().to_owned();
     assert!(copied.contains("active.ets:1:3") && copied.contains("active.ets:2:3"));

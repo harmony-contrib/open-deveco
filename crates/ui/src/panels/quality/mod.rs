@@ -61,6 +61,13 @@ fn state() -> Signal<State> {
 fn busy() -> bool {
     state().with(|s| s.task.is_some())
 }
+fn cancelling() -> bool {
+    state().with(|s| {
+        s.task
+            .as_ref()
+            .is_some_and(|task| task.load(Ordering::Acquire))
+    })
+}
 fn cancel() {
     state().update(|s| {
         if let Some(token) = &s.task {
@@ -130,9 +137,8 @@ fn run(mode: Option<QualityMode>) {
     if request.launch.bundle_name.is_empty()
         || request.module_root.as_os_str().is_empty()
         || (device_required
-            && !store::devices()
-                .iter()
-                .any(|d| d.id == request.launch.device_id && d.state == DeviceState::Online))
+            && store::selected_online_device().as_deref()
+                != Some(request.launch.device_id.as_str()))
     {
         error(nsh_core::t!("quality.target"));
         return;
@@ -156,7 +162,11 @@ fn run(mode: Option<QualityMode>) {
             } else {
                 services
                     .profiler
-                    .capture_graphics(&request.launch.device_id, &request.launch.bundle_name)
+                    .capture_graphics(
+                        &request.launch.device_id,
+                        &request.launch.bundle_name,
+                        &task,
+                    )
                     .map(|f| Analysis::Frame(Arc::new(f)))
             }
             .map_err(|e| e.to_string())
@@ -310,9 +320,10 @@ fn selectors() -> impl IntoElement {
                     .child(config_menu(
                         Lucide::Smartphone,
                         || {
-                            store::selected_device_id()
-                                .unwrap_or_else(|| nsh_core::t!("quality.device"))
-                                .into()
+                            store::selected_online_device()
+                                .and_then(|id| store::devices().into_iter().find(|d| d.id == id))
+                                .map(|d| store::device_label(&d.name, &d.id))
+                                .unwrap_or_else(tr("quality.device"))
                         },
                         || px(248.),
                         devices,
@@ -487,17 +498,19 @@ pub(crate) fn body() -> impl IntoElement {
         .child(
             when(busy, || {
                 column()
-                    .child(hint("quality.collecting"))
-                    .child(secondary_icon_button(
-                        Lucide::Square,
-                        tr("quality.stop"),
-                        cancel,
-                    ))
+                    .child(
+                        when(cancelling, || hint("quality.cancelling"))
+                            .otherwise(|| hint("quality.collecting")),
+                    )
+                    .child(
+                        secondary_icon_button(Lucide::Square, tr("quality.stop"), cancel)
+                            .disabled(cancelling),
+                    )
             })
             .otherwise(|| {
                 column()
                     .child(when(
-                        || state().with(|s| s.page != Page::Home),
+                        || state().with(|s| !matches!(s.page, Page::Home | Page::Settings)),
                         || {
                             row().child(secondary_icon_button(
                                 Lucide::ChevronLeft,
@@ -541,6 +554,67 @@ mod tests {
         scroll().w(px(440.)).h_full().child(body())
     }
 
+    #[component]
+    fn CaptureHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        state().update(|s| {
+            s.page = Page::Graphics;
+            s.frame = Some(Arc::new(GraphicsFrameCapture::default()));
+            s.task = Some(Arc::default());
+        });
+        column()
+            .child(secondary_button(tr("quality.clear"), || {
+                state().update(|s| s.task = None)
+            }))
+            .child(secondary_button(tr("quality.history"), || {
+                state().update(|s| {
+                    s.reports.push(Arc::new(AppQualityReport {
+                        pages: vec![open_deveco_core::UiInspectorSnapshot {
+                            screen_width: 100,
+                            screen_height: 100,
+                            ..Default::default()
+                        }],
+                        violations: vec![open_deveco_core::UxViolation {
+                            rule: Rule::Touch,
+                            component: "Button".into(),
+                            page: 0,
+                            node: 0,
+                            rect: Default::default(),
+                            source: None,
+                        }],
+                        ..Default::default()
+                    }));
+                    s.violation = Some(0);
+                    s.page = Page::Report;
+                })
+            }))
+            .child(body())
+    }
+
+    #[test]
+    fn cancelling_graphics_empty_steps_and_closing_a_screenshot() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(460.), Points(980.)),
+            ..EngineConfig::new(Root::of::<CaptureHarness>())
+        })
+        .unwrap();
+        app.wait_for("取消")?;
+        app.press("取消")?;
+        app.wait_for("正在取消采集…")?;
+        app.press("清除")?;
+        app.wait_for("将目标应用切到前台，捕获单帧后逐步查看绘制区域。")?;
+        app.press("体检历史")?;
+        app.wait_for("id:quality-close-finding")?;
+        app.press("id:quality-close-finding")?;
+        app.wait_for_gone(
+            "id:quality-close-finding",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("体检报告")?;
+        Ok(())
+    }
+
     #[test]
     fn quality_wizard_keeps_categories_and_handles_missing_devices() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig {
@@ -557,7 +631,17 @@ mod tests {
         app.wait_for("本地包体检")?;
         app.press("体检设置")?;
         app.wait_for("冷启动首帧（ms）")?;
-        app.press("应用")?;
+        app.press("id:quality-close-settings")?;
+        app.wait_for("本地包体检")?;
+        app.press("体检设置")?;
+        app.wait_for("冷启动首帧（ms）")?;
+        app.type_text("id:quality-setting-0", "99")?;
+        app.press_key("enter")?;
+        let invalid = "请检查取值范围。通过上限应为非负数，且不高于警告上限。";
+        app.wait_for(invalid)?;
+        app.press("恢复默认值")?;
+        app.wait_for_gone(invalid, std::time::Duration::from_secs(1))?;
+        app.type_text("id:quality-setting-4", "\n")?;
         app.wait_for("本地包体检")?;
         app.press("体检历史")?;
         app.wait_for("本次工程会话暂无报告。")?;

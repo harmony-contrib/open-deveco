@@ -662,7 +662,7 @@ fn code_editor_pane(
     let jump_ref = editor_ref;
     let _jump_poll = set_interval(Duration::from_millis(60), move || {
         if active()
-            && let Some((line, col)) = store::take_pending_jump()
+            && let Some((line, col, focus)) = store::take_editor_jump()
         {
             // A source location must never transfer focus to a hidden buffer.
             if !split {
@@ -677,7 +677,9 @@ fn code_editor_pane(
             store::set_editor_cursor(line, col);
             store::set_editor_cursor_pos(line.saturating_add(1), col.saturating_add(1));
             if let Some(api) = jump_ref.api::<EditorApi>() {
-                api.focus();
+                if focus {
+                    api.focus();
+                }
                 api.scroll_to_line(line);
                 api.set_selections(vec![EditorSelection::caret(EditorPosition::new(line, col))]);
             }

@@ -275,7 +275,6 @@ pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<Scaffol
             .target
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        || c.products.is_empty()
         || c.products
             .iter()
             .any(|n| !project.products.iter().any(|p| p.name == *n))
@@ -293,9 +292,22 @@ pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<Scaffol
         SharedLibrary => ("shared", "hspTasks"),
     };
     let library = matches!(kind, "har" | "shared");
-    plan.edit(project.root.join("build-profile.json5"),None,|doc|{
+    plan.edit(project.root.join("build-profile.json5"), None, |doc| {
         scanner::validate_build_profile(doc)?;
-        list(doc,"modules")?.push(json!({"name":name,"srcPath":format!("./{rel}"),"targets":[{"name":c.target,"applyToProducts":c.products}]}));
+        let mut target = json!({"name":c.target});
+        // Detection synthesizes "default" for projects without a product list.
+        // Only link a target to products explicitly declared in this profile.
+        if doc["app"]["products"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+        {
+            if c.products.is_empty() {
+                return Err(invalid("Select at least one product for this module"));
+            }
+            target["applyToProducts"] = json!(c.products);
+        }
+        list(doc, "modules")?
+            .push(json!({"name":name,"srcPath":format!("./{rel}"),"targets":[target]}));
         Ok(())
     })?;
     let mut version = hvigor::MODEL_VERSION.to_owned();

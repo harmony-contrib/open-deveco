@@ -35,7 +35,11 @@ pub(super) fn panel() -> View {
             let edit = editing.get();
             let mut list = col().gap_1();
             if !error.is_empty() {
-                list = list.child(label(error));
+                list = list.child(
+                    text(error)
+                        .text_size(px(12.))
+                        .text_color(|| theme().destructive),
+                );
             } else if loading {
                 list = list.child(muted(tr("ai.history_loading")));
             } else if records.is_empty() {
@@ -47,6 +51,15 @@ pub(super) fn panel() -> View {
             }
             for (id, name) in records {
                 if edit == Some(id) {
+                    let input = element_ref();
+                    let focused = signal(false);
+                    input.on_focus_in(move || focused.set(true));
+                    input.on_focus_out(move || focused.set(false));
+                    effect(move || {
+                        if focused.get() {
+                            crate::controls::popup_key("escape", move || editing.set(None));
+                        }
+                    });
                     let submit = move || {
                         let value = title.get_untracked();
                         if archive::valid_title(&value) {
@@ -61,6 +74,8 @@ pub(super) fn panel() -> View {
                                 .child(
                                     text_field()
                                         .test_id("assistant-history-title")
+                                        .element_ref(&input)
+                                        .auto_focus(true)
                                         .flex_1()
                                         .value(move || title.get())
                                         .on_change(move |text: &str| title.set(text.to_owned()))
@@ -84,14 +99,22 @@ pub(super) fn panel() -> View {
                         )
                         .child(when(
                             move || !archive::valid_title(&title.get()),
-                            || muted(tr("ai.history_invalid")),
+                            || {
+                                text(tr("ai.history_invalid"))
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().destructive)
+                            },
                         ));
                 } else {
+                    let active = move || ai::active_history_id() == Some(id);
                     list = list.child(
                         row()
                             .w_full()
                             .child(
                                 button()
+                                    .test_id(&format!("assistant-history-{id}"))
+                                    .selected(active)
+                                    .style_when(active, |s| s.bg(|| theme().sidebar_accent))
                                     .flex_1()
                                     .min_w(px(0.))
                                     .h(px(28.))

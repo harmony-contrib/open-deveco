@@ -737,6 +737,10 @@ impl ProjectService for ProjectManager {
         self.watcher.take_changed()
     }
 
+    fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
+        self.watcher.take_changes()
+    }
+
     fn resolve_resource(
         &self,
         workspace_root: &Path,
@@ -926,6 +930,13 @@ impl ProjectService for ProjectManager {
         source: &str,
     ) -> CoreResult<Vec<open_deveco_core::ProjectTemplateMeta>> {
         catalog::load(source)
+    }
+    fn project_templates_with_progress(
+        &self,
+        source: &str,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<Vec<open_deveco_core::ProjectTemplateMeta>> {
+        catalog::load_with_task(source, task)
     }
 
     fn create_project(&self, config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
@@ -1235,6 +1246,17 @@ impl ProjectService for ProjectManager {
             .inspect_err(|err| {
                 log::error!("git clone failed: {err}");
             })
+    }
+
+    fn git_clone_with_progress(
+        &self,
+        repo_url: &str,
+        target_dir: &Path,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<()> {
+        self.with_git_task(Some(task), || {
+            git::clone_with_task(repo_url, target_dir, task)
+        })
     }
 
     fn git_file_history(
@@ -2230,6 +2252,13 @@ mod tests {
 
         // Clone local repository
         let cloned_dir = temp_root.join("cloned_repo");
+        let task = open_deveco_core::TaskContext::default();
+        task.cancel();
+        assert!(matches!(
+            pm.git_clone_with_progress(repo.to_str().unwrap(), &cloned_dir, &task),
+            Err(CoreError::ProcessFailed(reason)) if reason.contains("cancelled")
+        ));
+        assert!(!cloned_dir.exists());
         pm.git_clone(repo.to_str().unwrap(), &cloned_dir).unwrap();
         assert_eq!(
             fs::read_to_string(cloned_dir.join(file_rel)).unwrap(),
