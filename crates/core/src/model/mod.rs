@@ -45,7 +45,8 @@ pub use debug::{
     VariableDisplayOptions, WatchAccess,
 };
 pub use device::{
-    DeviceFileEntry, DeviceFilePreview, DeviceInfo, DeviceInput, DeviceKey, DeviceProcessInfo,
+    BundleDetails, BundlePermission, DeviceAppearance, DeviceColorMode, DeviceFileEntry,
+    DeviceFilePreview, DeviceFoldPosture, DeviceInfo, DeviceInput, DeviceKey, DeviceProcessInfo,
     DeviceScreen, DeviceState, FaultLogSummary, HiLogEntry, HiLogLevel, InspectorEvent,
     InspectorOptions, InspectorSource, LaunchConfig, StateBindingEntry, UiInspectorNode,
     UiInspectorSnapshot, UiRect, hit_test_ui_nodes,

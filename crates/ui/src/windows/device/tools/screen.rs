@@ -1,12 +1,18 @@
 //! Display the latest frame only. Releasing the slot on stop, close or
 //! target switch also stops capture and completes any GIF recording.
 use super::*;
+use crate::controls::{button, popup_menu};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nsh_core::{KeyEvent, PointerEvents, TouchEvent, TouchPhase, element::ImageSrc};
-use open_deveco_core::{DeviceInput, DeviceKey, DeviceScreen};
-use std::sync::{
-    Arc, Mutex,
-    mpsc::{self, Sender},
+use open_deveco_core::{
+    DeviceAppearance, DeviceColorMode, DeviceFoldPosture, DeviceInput, DeviceKey, DeviceScreen,
+};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Sender},
+    },
 };
 
 #[derive(Clone)]
@@ -27,6 +33,15 @@ struct ScreenshotPreview {
     png: Arc<Vec<u8>>,
     frame: Frame,
 }
+#[derive(Clone, Default)]
+struct SavedSession {
+    slot: Option<Slot>,
+    input_tx: Option<Sender<DeviceInput>>,
+    input_error: Option<Arc<Mutex<Option<String>>>>,
+    recording: bool,
+    current: Option<Frame>,
+    version: u64,
+}
 type Slot = Arc<Mutex<Option<Frame>>>;
 #[derive(Clone, Default)]
 pub(super) struct Mirror {
@@ -37,6 +52,8 @@ pub(super) struct Mirror {
     current: Option<Frame>,
     screenshot: Option<ScreenshotPreview>,
     version: u64,
+    tabs: Vec<String>,
+    background: BTreeMap<String, SavedSession>,
 }
 pub(super) fn uri(bytes: &[u8]) -> String {
     format!("data:image/png;base64,{}", STANDARD.encode(bytes))
@@ -55,8 +72,220 @@ fn stop() {
         s.page.recording = false;
     });
 }
+fn ensure_tab(device: &str) {
+    if device.is_empty() {
+        return;
+    }
+    Screen::state().update(|s| {
+        if !s.page.tabs.iter().any(|t| t == device) {
+            s.page.tabs.push(device.to_string());
+        }
+    });
+}
+pub(super) fn switch_tab(target: String) {
+    if target.is_empty() {
+        return;
+    }
+    Screen::state().update(|s| {
+        let prev = s.device.clone();
+        if prev != target {
+            if !prev.is_empty() && (s.page.slot.is_some() || s.page.current.is_some()) {
+                s.page.background.insert(
+                    prev,
+                    SavedSession {
+                        slot: s.page.slot.take(),
+                        input_tx: s.page.input_tx.take(),
+                        input_error: s.page.input_error.take(),
+                        recording: s.page.recording,
+                        current: s.page.current.take(),
+                        version: s.page.version,
+                    },
+                );
+            }
+            let restored = s.page.background.remove(&target).unwrap_or_default();
+            s.page.slot = restored.slot;
+            s.page.input_tx = restored.input_tx;
+            s.page.input_error = restored.input_error;
+            s.page.recording = restored.recording;
+            s.page.current = restored.current;
+            s.page.version = restored.version;
+            s.page.screenshot = None;
+            s.device = target.clone();
+            s.pending = None;
+            s.message.clear();
+        }
+        if !s.page.tabs.iter().any(|t| t == &target) {
+            s.page.tabs.push(target.clone());
+        }
+    });
+    if id() != target {
+        store::select_device(target);
+    }
+}
+fn close_tab(target: String) {
+    let next = Screen::state().with_untracked(|s| {
+        if s.device == target {
+            s.page.tabs.iter().find(|t| **t != target).cloned()
+        } else {
+            None
+        }
+    });
+    Screen::state().update(|s| {
+        s.page.tabs.retain(|t| t != &target);
+        s.page.background.remove(&target);
+        if s.device == target {
+            s.page.slot = None;
+            s.page.input_tx = None;
+            s.page.input_error = None;
+            s.page.recording = false;
+            s.page.current = None;
+            s.page.screenshot = None;
+            s.device.clear();
+        }
+    });
+    if let Some(next) = next {
+        switch_tab(next);
+    }
+}
+pub(super) fn mount_sessions() {
+    cleanup(Screen::close);
+    let selected = computed(id);
+    effect(move || {
+        let target = selected.get();
+        untracked(|| {
+            if !target.is_empty() {
+                switch_tab(target);
+            }
+        });
+    });
+}
+pub(super) fn tab_strip() -> impl IntoElement {
+    let tabs = computed(|| Screen::state().with(|s| (s.device.clone(), s.page.tabs.clone())));
+    when(
+        move || tabs.with(|(_, list)| !list.is_empty()),
+        move || {
+            let devices = computed(store::devices);
+            row()
+                .test_id("mirror.tabs")
+                .w_full()
+                .px_2()
+                .py_0p5()
+                .gap_1()
+                .bg(|| theme().sidebar)
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(
+                    scroll()
+                        .horizontal()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(row().gap_1().child(each(
+                            move || tabs.get().1,
+                            String::clone,
+                            move |dev_id, _| {
+                                let label = {
+                                    let id = dev_id.get_untracked();
+                                    devices.with(|list| {
+                                        list.iter()
+                                            .find(|d| d.id == id)
+                                            .map(|d| store::device_label(&d.name, &d.id))
+                                            .unwrap_or_else(|| id.into())
+                                    })
+                                };
+                                let tab_id = dev_id.get_untracked();
+                                let close_id = tab_id.clone();
+                                let close_test_id = format!("mirror.tab-close-{tab_id}");
+                                let active =
+                                    move || Screen::state().with(|s| s.device == dev_id.get());
+                                let is_live = move || {
+                                    let cur = dev_id.get();
+                                    Screen::state().with(|s| {
+                                        if s.device == cur {
+                                            s.page.slot.is_some()
+                                        } else {
+                                            s.page
+                                                .background
+                                                .get(&cur)
+                                                .is_some_and(|bg| bg.slot.is_some())
+                                        }
+                                    })
+                                };
+                                row()
+                                    .test_id(&format!("mirror.tab-{tab_id}"))
+                                    .px_2()
+                                    .py_0p5()
+                                    .gap_1()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(move || {
+                                        if active() {
+                                            theme().ring
+                                        } else {
+                                            theme().border
+                                        }
+                                    })
+                                    .bg(move || {
+                                        if active() {
+                                            theme().accent
+                                        } else {
+                                            theme().card
+                                        }
+                                    })
+                                    .child(
+                                        button()
+                                            .on_press(move || switch_tab(tab_id.clone()))
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(when(is_live, || {
+                                                view()
+                                                    .w(px(6.))
+                                                    .h(px(6.))
+                                                    .rounded(px(3.))
+                                                    .bg(crate::theme::success)
+                                            }))
+                                            .child(text(label).text_size(px(12.))),
+                                    )
+                                    .child(
+                                        icon_button(
+                                            Lucide::X,
+                                            tr("modals.close"),
+                                            || false,
+                                            move || close_tab(close_id.clone()),
+                                        )
+                                        .test_id(&close_test_id)
+                                        .w(px(18.))
+                                        .h(px(18.)),
+                                    )
+                            },
+                        ))),
+                )
+                .child(config_menu(
+                    Lucide::Plus,
+                    tr("device_tools.add_mirror"),
+                    || px(200.),
+                    vec![
+                        dynamic(move || {
+                            devices
+                                .get()
+                                .into_iter()
+                                .filter(|d| d.state == DeviceState::Online)
+                                .map(|d| {
+                                    let label = store::device_label(&d.name, &d.id);
+                                    let dev = d.id.clone();
+                                    menu_action(label, move || switch_tab(dev.clone()))
+                                        .into_element()
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .into_element(),
+                    ],
+                ))
+        },
+    )
+}
 pub(super) fn poll() {
-    let (frame, err) = Screen::state().with_untracked(|s| {
+    let (active_frame, active_err, bg_frames) = Screen::state().with_untracked(|s| {
         let frame = s
             .page
             .slot
@@ -67,14 +296,176 @@ pub(super) fn poll() {
             .input_error
             .as_ref()
             .and_then(|e| e.lock().unwrap_or_else(|p| p.into_inner()).take());
-        (frame, err)
+        let bg: Vec<(String, Frame)> = s
+            .page
+            .background
+            .iter()
+            .filter_map(|(id, session)| {
+                session
+                    .slot
+                    .as_ref()
+                    .and_then(|slot| slot.lock().unwrap().take())
+                    .map(|f| (id.clone(), f))
+            })
+            .collect();
+        (frame, err, bg)
     });
-    if frame.is_some() {
-        Screen::state().update(|s| s.page.current = frame);
+    if active_frame.is_some() || !bg_frames.is_empty() {
+        Screen::state().update(|s| {
+            if let Some(frame) = active_frame {
+                s.page.current = Some(frame);
+            }
+            for (dev, frame) in bg_frames {
+                if let Some(session) = s.page.background.get_mut(&dev) {
+                    session.current = Some(frame);
+                }
+            }
+        });
     }
-    if let Some(msg) = err {
+    if let Some(msg) = active_err {
         Screen::message(msg);
     }
+}
+fn apply_appearance(appearance: DeviceAppearance) {
+    Screen::run(
+        move |d, id| d.apply_device_appearance(id, appearance),
+        |_| Screen::message(nsh_core::t!("device_tools.done")),
+    );
+}
+fn appearance_menu() -> impl IntoElement {
+    let items: Vec<AnyElement> = vec![
+        text(tr("device_tools.color_mode"))
+            .px_2()
+            .py_1()
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(|| theme().muted_foreground)
+            .into_element(),
+        menu_action(tr("device_tools.light"), || {
+            apply_appearance(DeviceAppearance {
+                color_mode: Some(DeviceColorMode::Light),
+                ..Default::default()
+            })
+        })
+        .test_id("mirror.appearance-light")
+        .into_element(),
+        menu_action(tr("device_tools.dark"), || {
+            apply_appearance(DeviceAppearance {
+                color_mode: Some(DeviceColorMode::Dark),
+                ..Default::default()
+            })
+        })
+        .test_id("mirror.appearance-dark")
+        .into_element(),
+        text(tr("device_tools.font_scale"))
+            .px_2()
+            .py_1()
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(|| theme().muted_foreground)
+            .into_element(),
+        menu_action("0.85×", || {
+            apply_appearance(DeviceAppearance {
+                font_scale: Some(0.85),
+                ..Default::default()
+            })
+        })
+        .test_id("mirror.appearance-scale-085")
+        .into_element(),
+        menu_action("1.0×", || {
+            apply_appearance(DeviceAppearance {
+                font_scale: Some(1.0),
+                ..Default::default()
+            })
+        })
+        .test_id("mirror.appearance-scale-100")
+        .into_element(),
+        menu_action("1.15×", || {
+            apply_appearance(DeviceAppearance {
+                font_scale: Some(1.15),
+                ..Default::default()
+            })
+        })
+        .test_id("mirror.appearance-scale-115")
+        .into_element(),
+        menu_action("1.3×", || {
+            apply_appearance(DeviceAppearance {
+                font_scale: Some(1.3),
+                ..Default::default()
+            })
+        })
+        .test_id("mirror.appearance-scale-130")
+        .into_element(),
+        text(tr("device_tools.fold_posture"))
+            .px_2()
+            .py_1()
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(|| theme().muted_foreground)
+            .into_element(),
+        menu_action(tr("device_tools.unfolded"), || {
+            apply_appearance(DeviceAppearance {
+                fold_posture: Some(DeviceFoldPosture::Unfolded),
+                ..Default::default()
+            })
+        })
+        .test_id("mirror.appearance-fold-unfolded")
+        .into_element(),
+        menu_action(tr("device_tools.half_folded"), || {
+            apply_appearance(DeviceAppearance {
+                fold_posture: Some(DeviceFoldPosture::HalfFolded),
+                ..Default::default()
+            })
+        })
+        .test_id("mirror.appearance-fold-half")
+        .into_element(),
+        menu_action(tr("device_tools.folded"), || {
+            apply_appearance(DeviceAppearance {
+                fold_posture: Some(DeviceFoldPosture::Folded),
+                ..Default::default()
+            })
+        })
+        .test_id("mirror.appearance-fold-folded")
+        .into_element(),
+    ];
+    let mut menu = popup_menu().trigger(
+        view()
+            .test_id("mirror.appearance")
+            .disabled(Screen::unavailable)
+            .disabled_style(|s| s.opacity(0.45))
+            .accessible(true)
+            .label(tr("device_tools.appearance"))
+            .focusable(true)
+            .cursor_pointer()
+            .h(px(28.0))
+            .px_2()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .rounded(move || theme().radius)
+            .hover(|s| s.bg(move || theme().accent))
+            .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+            .tooltip(hint_tooltip(tr("device_tools.appearance")))
+            .child(crate::controls::lucide_icon(
+                Lucide::SunMoon,
+                15.0,
+                move || color(theme().muted_foreground),
+            ))
+            .child(
+                text(tr("device_tools.appearance"))
+                    .text_size(px(12.5))
+                    .text_color(move || theme().foreground),
+            )
+            .child(crate::controls::lucide_icon(
+                Lucide::ChevronDown,
+                12.0,
+                move || color(theme().muted_foreground),
+            )),
+    );
+    for item in items {
+        menu = menu.child(item);
+    }
+    menu
 }
 fn start(path: Option<PathBuf>) {
     // A recording destination picker may resolve after mirroring started.
@@ -106,6 +497,7 @@ fn start(path: Option<PathBuf>) {
         Screen::message(e);
         return;
     }
+    ensure_tab(&device);
     Screen::state().update(|s| {
         s.page.slot = Some(slot);
         s.page.input_tx = Some(tx);
@@ -480,6 +872,7 @@ pub(super) fn toolbar() -> impl IntoElement {
             .test_id("mirror.paste")
             .disabled(|| !live()),
         )
+        .child(appearance_menu())
         .child(
             icon_button(
                 Lucide::ScanEye,
