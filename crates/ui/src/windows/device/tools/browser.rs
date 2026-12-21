@@ -61,6 +61,41 @@ impl Browser {
         }
         self.selection.retain(|k, _| !k.starts_with(&prefix));
     }
+    fn refresh(&mut self, dir: String, entries: Vec<Entry>) {
+        // Only invalidate descendants of directories that disappeared. Collapsing
+        // the refreshed parent would also discard unrelated keyboard selections.
+        let open: BTreeSet<_> = entries
+            .iter()
+            .filter(|e| e.is_dir)
+            .map(|e| e.path.as_str())
+            .collect();
+        for old in self.expanded.remove(&dir).unwrap_or_default() {
+            if old.is_dir && !open.contains(old.path.as_str()) {
+                self.collapse(&old.path);
+            }
+        }
+        let anchor = self.selected.as_ref().map(|e| e.path.clone());
+        self.selection.retain(|path, old| {
+            if parent(path) != dir {
+                return true;
+            }
+            if let Some(current) = entries
+                .iter()
+                .find(|e| e.path == *path && e.is_dir == old.is_dir)
+            {
+                old.clone_from(current);
+                true
+            } else {
+                false
+            }
+        });
+        self.selected = anchor
+            .and_then(|key| self.selection.get(&key))
+            .or_else(|| self.selection.values().next_back())
+            .cloned();
+        self.expanded.insert(dir, entries);
+    }
+
     fn rows(&self) -> Vec<(Entry, usize)> {
         fn append(
             tree: &Browser,
@@ -152,8 +187,7 @@ fn load(dir: String) {
         move |d, id| d.list_device_files(id, &dir).map(|entries| (dir, entries)),
         |(dir, entries)| {
             Files::state().update(|s| {
-                s.page.collapse(&dir);
-                s.page.expanded.insert(dir, entries);
+                s.page.refresh(dir, entries);
             });
         },
     );
@@ -390,7 +424,9 @@ impl Deleted {
         if tree.selected.is_none() {
             tree.selected = tree.selection.values().next_back().cloned();
         }
-        tree.expanded.extend(self.listings);
+        for (dir, entries) in self.listings {
+            tree.refresh(dir, entries);
+        }
         self.errors
     }
 }
@@ -887,6 +923,37 @@ mod tests {
             modified: String::new(),
             permissions: String::new(),
         }
+    }
+
+    #[test]
+    fn refresh_keeps_surviving_selections_and_discards_removed_descendants() {
+        let mut tree = Browser::default();
+        let first = file("/a");
+        let mut second = file("/b");
+        let mut folder = file("/sub");
+        folder.is_dir = true;
+        let nested = file("/sub/c");
+        tree.refresh(
+            "/".into(),
+            vec![first.clone(), second.clone(), folder.clone()],
+        );
+        tree.refresh(folder.path.clone(), vec![nested.clone()]);
+        for entry in [first.clone(), second.clone(), nested] {
+            tree.selection.insert(entry.path.clone(), entry);
+        }
+        tree.selected = Some(second.clone());
+        second.size = 20;
+        tree.refresh(
+            "/".into(),
+            vec![folder.clone(), second.clone(), first.clone()],
+        );
+        assert_eq!(tree.selected, Some(second));
+        assert_eq!(tree.selected_entries().len(), 3);
+        assert_eq!(tree.selection["/b"].size, 20);
+        tree.refresh("/".into(), vec![first.clone()]);
+        assert_eq!(tree.selected_entries(), [first.clone()]);
+        assert_eq!(tree.selected, Some(first));
+        assert!(!tree.expanded.contains_key(&folder.path));
     }
 
     #[test]
