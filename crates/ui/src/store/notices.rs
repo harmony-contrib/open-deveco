@@ -21,6 +21,7 @@ pub(crate) enum Action {
     LanguageToolchain,
     ArkUiX,
     Git,
+    CopyGuideLink,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

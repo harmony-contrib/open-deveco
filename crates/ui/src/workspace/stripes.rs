@@ -141,6 +141,11 @@ impl Entry {
     }
 }
 
+pub(super) fn tool_options(tool: Tool, label: &'static str) -> impl IntoElement {
+    crate::controls::icon_menu(Lucide::EllipsisVertical, label, 26.)
+        .children(context_actions(Entry::Panel(tool)))
+}
+
 fn context_actions(entry: Entry) -> Vec<AnyElement> {
     let mut actions = vec![
         context_menu_action(

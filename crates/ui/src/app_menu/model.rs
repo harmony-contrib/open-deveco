@@ -275,6 +275,21 @@ mod tests {
             .iter_mut()
             .find(|i| i.key == Some("menu.help"))
             .unwrap();
+        let quick_start = &help.children[0];
+        assert_eq!(quick_start.label, "Quick Start");
+        assert!(quick_start.run.is_some() && quick_start.shortcut.is_none());
+        let guide = help
+            .children
+            .iter()
+            .position(|item| item.label == "User Guide")
+            .unwrap();
+        assert!(help.children[guide - 1].separator);
+        assert!(help.children[guide].run.is_some() && help.children[guide].shortcut.is_none());
+        assert!(
+            help.children
+                .iter()
+                .any(|item| item.label == "Learn" && item.run.is_some())
+        );
         let export = help
             .children
             .iter()

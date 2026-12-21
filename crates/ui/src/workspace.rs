@@ -3,6 +3,7 @@
 //! 两侧工具条之间是三栏编辑区和共用的全宽停靠面板，底部保留全局状态栏。
 
 mod docking;
+pub(crate) mod quick_start;
 mod stripes;
 use std::time::Duration;
 

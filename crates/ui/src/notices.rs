@@ -22,6 +22,10 @@ fn action(n: &Notice, transient: bool) -> Option<AnyElement> {
                 store::select_bottom_stripe_tab(BottomTab::BuildOutput);
             }
         }),
+        Action::CopyGuideLink => (
+            "learn.copy_guide",
+            crate::workspace::quick_start::copy_guide,
+        ),
         Action::ArkUiX => ("cross.title", store::arkui_x::open_settings),
         Action::Toolchain => ("interaction.tools", store::open_toolchain_settings),
         Action::LanguageToolchain => ("interaction.tools", || {
