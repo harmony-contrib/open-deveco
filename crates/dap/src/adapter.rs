@@ -1,6 +1,5 @@
 //! User-configured native DAP sidecars. No shell, PATH lookup or workspace adapter discovery.
 use std::{
-    collections::BTreeMap,
     path::Path,
     sync::{atomic::Ordering, mpsc},
     time::{Duration, Instant},
@@ -89,7 +88,15 @@ impl Startup<'_> {
         } else {
             config.exceptions
         };
-        if done_supported || !initial.is_empty() || client.initial_exceptions(exceptions).is_some()
+        let cpp = (config.enable_native_lldb
+            && config.core_dump.is_none()
+            && config.native_exceptions != (false, false))
+            .then(|| client.cpp_filters(config.native_exceptions))
+            .transpose()?;
+        if cpp.is_some()
+            || done_supported
+            || !initial.is_empty()
+            || client.initial_exceptions(exceptions).is_some()
         {
             loop {
                 if !replied {
@@ -133,46 +140,17 @@ impl Startup<'_> {
                 }
             }
         }
-        let mut grouped = BTreeMap::<&Path, Vec<&SourceBreakpoint>>::new();
-        for bp in initial {
-            grouped.entry(&bp.file).or_default().push(bp);
-        }
         let mut applied = Vec::new();
-        for (path, points) in grouped {
-            let requested: Vec<_> = points
-                .iter()
-                .filter(|bp| bp.enabled)
-                .map(|bp| DapClient::point(bp))
-                .collect();
-            let source_name = path.file_name().unwrap_or_default().to_string_lossy();
-            let body = self.request(
-                client,
-                "setBreakpoints",
-                json!({
-                    "source": {"path": path.to_string_lossy(), "name": source_name},
-                    "breakpoints": requested,
-                    "sourceModified": false
-                }),
-            )?;
-            let mut i = 0;
-            for bp in points {
-                if !bp.enabled {
-                    applied.push(bp.clone());
-                    continue;
-                }
-                let confirmed = &body["breakpoints"][i];
-                i += 1;
-                applied.push(SourceBreakpoint {
-                    line: confirmed["line"]
-                        .as_u64()
-                        .and_then(|line| u32::try_from(line).ok())
-                        .unwrap_or(bp.line),
-                    verified: confirmed["verified"].as_bool().unwrap_or_default(),
-                    ..bp.clone()
-                });
-            }
+        for (path, points) in crate::manager::group_breakpoints(initial) {
+            applied.extend(
+                client
+                    .replace_points(&path, &points, |cmd, args| self.request(client, cmd, args))?,
+            );
         }
-        let applied_mode = if let Some(args) = client.initial_exceptions(exceptions) {
+        let applied_mode = if let Some(args) = cpp {
+            self.request(client, "setExceptionBreakpoints", args)?;
+            Default::default()
+        } else if let Some(args) = client.initial_exceptions(exceptions) {
             self.request(client, "setExceptionBreakpoints", args)?;
             exceptions
         } else {

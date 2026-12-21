@@ -792,14 +792,13 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                 with_shortcut(
                     command(
                         store::run_action_label("toolbar.debug").to_string(),
-                        !busy
-                            && !store::run_output::stopping()
-                            && !store::debug_active()
-                            && store::arkui_x::allows_debug(),
+                        store::debug_sessions::can_launch() && store::arkui_x::allows_debug(),
                         store::trigger_debug,
                     ),
                     "toolbar.debug",
                 ),
+                registered_action("run_tabs.rerun"),
+                running_list(),
                 menu(
                     "debugger.actions",
                     [
@@ -813,38 +812,25 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                             "panels.debug_step_into",
                             store::debug_step_into,
                         ),
+                        registered_action("run_tabs.force_step"),
                         action_if(store::can_smart_step(), "debugger.smart", store::smart_step),
                         action_if(
                             store::can_resume(),
                             "panels.debug_step_out",
                             store::debug_step_out,
                         ),
-                        action_if(
-                            store::can_resume(),
-                            "debugger.resume",
-                            store::debug_continue,
-                        ),
-                        registered_action("debugger.evaluate"),
-                        action_if(store::can_pause(), "panels.debug_pause", store::debug_pause),
                         action_if(store::can_resume(), "debugger.cursor", store::run_to_cursor),
                         action_if(
                             store::can_resume(),
                             "debugger.force_cursor",
                             store::force_to_cursor,
                         ),
+                        registered_action("debugger.restart"),
+                        registered_action("debugger.resume"),
+                        registered_action("debugger.evaluate"),
+                        action_if(store::can_pause(), "panels.debug_pause", store::debug_pause),
                     ]
                     .into_iter()
-                    .chain(
-                        store::read_debug(|s| s.capabilities.restart_frame)
-                            .unwrap_or(false)
-                            .then(|| {
-                                action_if(
-                                    store::can_restart(),
-                                    "debugger.restart",
-                                    store::restart_current,
-                                )
-                            }),
-                    )
                     .chain(
                         store::can_jump().then(|| action("debugger.goto", store::jump_to_cursor)),
                     ),
@@ -896,6 +882,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                 ),
                 action("debugger.multiple", crate::windows::debug_targets::devices),
                 action("debugger.view", crate::windows::breakpoints::open),
+                registered_action("run_tabs.mute").checked(store::breakpoints_muted()),
                 action_if(store::can_reload(), "debugger.apply", store::apply_changes),
                 action_if(
                     store::can_stop_debugging(),
@@ -911,6 +898,60 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
             ],
         ),
     ]
+}
+
+fn running_ids() -> (Vec<u64>, Vec<u64>) {
+    let runs = store::run_output::tabs()
+        .into_iter()
+        .filter(|&id| store::run_output::live(id))
+        .collect();
+    let debug = store::debug_sessions::tabs()
+        .into_iter()
+        .filter(|&id| store::debug_sessions::live(id))
+        .collect();
+    (runs, debug)
+}
+
+fn running_list() -> Item {
+    let (runs, debug) = running_ids();
+    let mut items = Vec::new();
+    for id in runs {
+        let label = format!(
+            "{} · {}",
+            nsh_core::t!("tabs.run"),
+            store::run_output::label(id)
+        );
+        items.push(
+            command(label, true, move || {
+                if store::run_output::live(id) {
+                    store::run_output::select(id);
+                    if !BottomTab::Run.visible() {
+                        store::select_bottom_stripe_tab(BottomTab::Run);
+                    }
+                }
+            })
+            .checked(store::run_output::selected() == Some(id)),
+        );
+    }
+    for id in debug {
+        let label = format!(
+            "{} · {}",
+            nsh_core::t!("tabs.debug"),
+            store::debug_sessions::label(id)
+        );
+        items.push(
+            command(label, !store::build_busy(), move || {
+                if store::debug_sessions::live(id) {
+                    store::debug_sessions::select(id);
+                    if !BottomTab::Debug.visible() {
+                        store::select_bottom_stripe_tab(BottomTab::Debug);
+                    }
+                }
+            })
+            .checked(store::debug_sessions::selected() == Some(id)),
+        );
+    }
+    menu("run_tabs.list", items)
 }
 
 fn layouts_menu(entries: store::layouts::Entries) -> Item {
@@ -1005,7 +1046,17 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 store::cancelling(),
                 store::debug_controls(),
                 store::can_resume(),
-                store::read_debug(|s| s.capabilities.restart_frame).unwrap_or(false),
+                (
+                    store::can_stop_debugging(),
+                    store::debug_sessions::can_launch(),
+                    store::debug_sessions::can_rerun(),
+                    store::can_force_step_into(),
+                    store::can_mute_breakpoints(),
+                    store::breakpoints_muted(),
+                    running_ids(),
+                    store::run_output::selected(),
+                    store::debug_sessions::selected(),
+                ),
                 store::run_output::can_stop(),
                 store::can_reload(),
                 (

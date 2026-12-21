@@ -22,12 +22,15 @@ fn step_targets_native_views_and_data_breakpoints_use_the_selected_stop() {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut stepped = false;
         let mut watched = false;
+        let mut written = false;
+        let mut symbols = Vec::new();
+        let mut got_hex = false;
         while let Some(req) = read_dap_frame(&mut reader).unwrap() {
             let args = &req["arguments"];
             let command = req["command"].as_str().unwrap();
             let body = match command {
                 "initialize" => {
-                    json!({"supportsReadMemoryRequest":true,"supportsDisassembleRequest":true,"supportsStepInTargetsRequest":true,"supportsDataBreakpoints":true})
+                    json!({"supportsReadMemoryRequest":true,"supportsWriteMemoryRequest":true,"supportsValueFormattingOptions":true,"supportsInstructionBreakpoints":true,"supportsFunctionBreakpoints":true,"exceptionBreakpointFilters":[{"filter":"cpp_catch"},{"filter":"cpp_throw"}],"supportsDisassembleRequest":true,"supportsStepInTargetsRequest":true,"supportsDataBreakpoints":true})
                 }
                 "attach" => {
                     write_dap_frame(&mut stream,&json!({"type":"event","event":"stopped","body":{"threadId":2,"reason":"breakpoint"}})).unwrap();
@@ -35,15 +38,55 @@ fn step_targets_native_views_and_data_breakpoints_use_the_selected_stop() {
                 }
                 "threads" => json!({"threads":[{"id":2,"name":"main"}]}),
                 "stackTrace" => {
-                    json!({"stackFrames":[{"id":4,"line":3,"column":1,"name":"add","instructionPointerReference":"0x100"}]})
+                    assert_eq!(args["levels"], 64);
+                    if args["startFrame"] == 0 {
+                        json!({"totalFrames":2,"stackFrames":[{"id":4,"line":3,"column":1,"name":"add","instructionPointerReference":"0x100"}]})
+                    } else {
+                        assert_eq!(args["startFrame"], 1);
+                        json!({"totalFrames":2,"stackFrames":[{"id":5,"line":7,"column":1,"name":"caller"}]})
+                    }
                 }
                 "scopes" => json!({"scopes":[{"name":"Registers","variablesReference":20}]}),
                 "variables" => {
-                    json!({"variables":[{"name":"pc","value":"0x100","variablesReference":0}]})
+                    assert_eq!(args["count"], 128);
+                    got_hex |= args["format"]["hex"] == true;
+                    if args["start"] == 0 {
+                        json!({"variables":(0..128).map(|i|json!({"name":if i==0{"pc".into()}else{format!("item{i}")},"value":"0x100","variablesReference":0})).collect::<Vec<_>>()})
+                    } else {
+                        assert_eq!(args["start"], 128);
+                        json!({"variables":[{"name":"last","value":"0x101","variablesReference":0}]})
+                    }
                 }
                 "readMemory" => {
                     assert_eq!(args["count"], 2);
-                    json!({"address":"0x100","data":"AQI="})
+                    json!({"address":"0x100","data":if written {"AwQ="} else {"AQI="}})
+                }
+                "writeMemory" => {
+                    assert_eq!(
+                        *args,
+                        json!({"memoryReference":"0x100","offset":0,"allowPartial":false,"data":"AwQ="})
+                    );
+                    written = true;
+                    json!({"bytesWritten":2})
+                }
+                "setExceptionBreakpoints" => {
+                    assert_eq!(args["filters"], json!(["cpp_throw"]));
+                    json!({})
+                }
+                "setFunctionBreakpoints" | "setInstructionBreakpoints" => {
+                    let bps = &args["breakpoints"];
+                    if !bps.as_array().unwrap().is_empty() {
+                        assert_eq!(
+                            bps[0],
+                            if command == "setFunctionBreakpoints" {
+                                json!({"name":"add"})
+                            } else {
+                                json!({"instructionReference":"0x100"})
+                            }
+                        );
+                    }
+                    symbols.push(bps.as_array().unwrap().len());
+                    json!({"breakpoints":[{"id":77,"verified":true}]})
                 }
                 "disassemble" => {
                     assert_eq!(args["instructionCount"], 1);
@@ -84,7 +127,8 @@ fn step_targets_native_views_and_data_breakpoints_use_the_selected_stop() {
                 break;
             }
         }
-        assert!(stepped && watched);
+        assert!(stepped && watched && written && got_hex);
+        assert_eq!(symbols, [1, 1, 0, 0, 1, 1]);
     });
     let dap = DapManager::new();
     let h = dap
@@ -109,8 +153,47 @@ fn step_targets_native_views_and_data_breakpoints_use_the_selected_stop() {
     };
     assert!(snapshot.capabilities.supports_step_in_targets);
     assert!(snapshot.capabilities.supports_data_breakpoints);
-    assert!(snapshot.capabilities.supported_exception_filters.is_empty());
+    assert_eq!(
+        snapshot.capabilities.supported_exception_filters,
+        ["cpp_catch", "cpp_throw"]
+    );
     let address = snapshot.frames[0].instruction_pointer.clone().unwrap();
+    assert_eq!(snapshot.frames.len(), 2);
+    assert_eq!(snapshot.children[&20].len(), 129);
+    use open_deveco_core::{BreakpointTarget, SourceBreakpoint};
+    let points = [
+        BreakpointTarget::CppSymbol {
+            symbol: "add".into(),
+            module: None,
+        },
+        BreakpointTarget::Instruction {
+            address: "0x100".into(),
+        },
+    ]
+    .map(|target| SourceBreakpoint {
+        target,
+        line: 0,
+        ..Default::default()
+    });
+    let updated = dap
+        .set_source_breakpoints(id, std::path::Path::new(""), &points)
+        .unwrap();
+    assert!(updated.iter().all(|p| p.verified));
+    dap.set_native_exceptions(id, false, true).unwrap();
+    assert_eq!(dap.snapshot(id).unwrap().native_exceptions, (false, true));
+    dap.mute_breakpoints(id, true).unwrap();
+    let muted = dap.snapshot(id).unwrap();
+    assert!(muted.breakpoints_muted && muted.breakpoints.iter().all(|p| p.enabled && !p.verified));
+    dap.mute_breakpoints(id, false).unwrap();
+    dap.variable_display(
+        id,
+        open_deveco_core::VariableDisplayOptions {
+            hex: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let snapshot = dap.snapshot(id).unwrap();
     let send = |cmd| dap.debug_command(id, snapshot.revision, cmd).unwrap();
     assert!(
         dap.debug_command(id, snapshot.revision + 1, Command::StepTargets)
@@ -125,6 +208,23 @@ fn step_targets_native_views_and_data_breakpoints_use_the_selected_stop() {
         Reply::Memory {
             address: address.clone(),
             bytes: vec![1, 2],
+            unreadable: 0
+        }
+    );
+    let change = Command::WriteMemory {
+        address: address.clone(),
+        offset: 0,
+        bytes: vec![3, 4],
+    };
+    assert!(
+        dap.debug_command(id, snapshot.revision + 1, change.clone())
+            .is_err()
+    );
+    assert_eq!(
+        send(change),
+        Reply::Memory {
+            address: address.clone(),
+            bytes: vec![3, 4],
             unreadable: 0
         }
     );

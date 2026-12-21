@@ -246,7 +246,10 @@ actions! {
     }
     "menu.run" {
         "toolbar.run", "shift+f10", "ctrl+f5", || idle() && !store::run_output::stopping() && store::arkui_x::allows_run(), store::trigger_run;
-        "toolbar.debug", "shift+f9", "f5", || idle() && !store::run_output::stopping() && !store::debug_active() && store::arkui_x::allows_debug(), store::trigger_debug;
+        "toolbar.debug", "shift+f9", "f5", || store::debug_sessions::can_launch() && store::arkui_x::allows_debug(), store::trigger_debug;
+        "run_tabs.rerun", "", "ctrl+shift+f5", store::debug_sessions::can_rerun, store::debug_sessions::rerun;
+        "run_tabs.mute", "", "", store::can_mute_breakpoints, store::mute_breakpoints;
+        "run_tabs.force_step", "alt+shift+f7", "", store::can_force_step_into, store::force_step_into;
         "run_config.edit", "", "", always, store::configurations::open;
         "panels.debug_stop", "ctrl+f2", "shift+f5", store::can_stop_debugging, store::stop_debugging;
         "panels.debug_step_over", "f8", "f10", store::can_resume, store::debug_step_over;
@@ -765,6 +768,10 @@ mod tests {
         let mut prefs = KeymapSettings::default();
         assert_eq!(action("run_config.edit").keys(&prefs, true), ["ctrl+alt+d"]);
         assert_eq!(action("toolbar.debug").keys(&prefs, true), ["ctrl+d"]);
+        assert_eq!(
+            action("run_tabs.force_step").keys(&prefs, true),
+            ["alt+shift+f7"]
+        );
         assert_eq!(action("editing.expand").keys(&prefs, false), ["ctrl+w"]);
         assert_eq!(action("editing.expand").keys(&prefs, true), ["alt+up"]);
         for apple in [false, true] {

@@ -44,13 +44,15 @@ impl DeviceService for Target {
         assert_eq!(args, ["uname", "-m"]);
         Ok("aarch64\n".into())
     }
-    fn start_lldb_server(
+    fn start_app_lldb_server(
         &self,
         _: &str,
+        bundle: &str,
         server: &Path,
         pid: u32,
         port: u16,
     ) -> CoreResult<Box<dyn DebugServer>> {
+        assert_eq!(bundle, "org.example");
         assert!(server.ends_with("clang/18/bin/aarch64-linux-ohos/lldb-server"));
         assert_eq!((pid, port), (42, 4040));
         self.0.lock().unwrap().push("server".into());

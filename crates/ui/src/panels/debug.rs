@@ -1,5 +1,6 @@
 //! Debug tool window. Adapter references are only valid for one pause.
 mod inspect;
+mod sessions;
 #[cfg(test)]
 mod tests;
 use super::console;
@@ -127,7 +128,7 @@ fn debug_status() -> impl IntoElement {
 fn evaluate(console: Signal<bool>, compact: bool) -> View {
     row()
         .test_id("debugger.evaluate")
-        .flex_shrink_0()
+        .style_when(move || !compact, |s| s.flex_shrink_0())
         .child(
             text_field()
                 .w(px(158.))
@@ -150,6 +151,40 @@ fn evaluate(console: Signal<bool>, compact: bool) -> View {
             .disabled(|| !paused()),
         )
         .child(when(move || compact, debug_status))
+}
+
+fn session_actions() -> View {
+    row()
+        .child(
+            command_button(
+                Lucide::RotateCw,
+                "run_tabs.rerun",
+                || false,
+                store::debug_sessions::rerun,
+            )
+            .test_id("debugger.rerun")
+            .disabled(|| !store::debug_sessions::can_rerun()),
+        )
+        .child(
+            command_button(
+                Lucide::CircleSlash,
+                "run_tabs.mute",
+                store::breakpoints_muted,
+                store::mute_breakpoints,
+            )
+            .test_id("debugger.mute-breakpoints")
+            .disabled(|| !store::can_mute_breakpoints()),
+        )
+        .child(
+            command_button(
+                Lucide::RefreshCw,
+                "debugger.apply",
+                || false,
+                store::apply_changes,
+            )
+            .test_id("debugger.apply")
+            .disabled(|| !store::can_reload()),
+        )
 }
 
 fn toolbar(console: Signal<bool>) -> impl IntoElement {
@@ -190,6 +225,16 @@ fn toolbar(console: Signal<bool>) -> impl IntoElement {
         ))
         .child(
             command_button(
+                Lucide::ChevronsDown,
+                "run_tabs.force_step",
+                || false,
+                store::force_step_into,
+            )
+            .test_id("debugger.force-step-into")
+            .disabled(|| !store::can_force_step_into()),
+        )
+        .child(
+            command_button(
                 Lucide::ArrowDown,
                 "debugger.smart",
                 || false,
@@ -217,17 +262,16 @@ fn toolbar(console: Signal<bool>) -> impl IntoElement {
             paused,
             store::run_to_cursor,
         ))
-        .child(when(
-            || store::read_debug(|s| s.capabilities.restart_frame).unwrap_or(false),
-            || {
-                command(
-                    Lucide::RotateCcw,
-                    "debugger.restart",
-                    store::can_restart,
-                    store::restart_current,
-                )
-            },
-        ))
+        .child(
+            command_button(
+                Lucide::RotateCcw,
+                "debugger.restart",
+                || false,
+                store::restart_current,
+            )
+            .test_id("debugger.reset-frame")
+            .disabled(|| !store::can_restart()),
+        )
         .child(when(store::can_jump, || {
             command(
                 Lucide::ArrowUpRight,
@@ -255,6 +299,7 @@ fn toolbar(console: Signal<bool>) -> impl IntoElement {
             )
             .test_id("debugger.view"),
         )
+        .child(when(move || !narrow.get(), session_actions))
         .child(
             button()
                 .on_press(move || console.set(false))
@@ -321,7 +366,14 @@ fn toolbar(console: Signal<bool>) -> impl IntoElement {
         )
         .child(when(
             move || narrow.get(),
-            move || evaluate(console, true).w_full().px_2p5().pb_1(),
+            move || {
+                row()
+                    .w_full()
+                    .px_2p5()
+                    .pb_1()
+                    .child(session_actions())
+                    .child(evaluate(console, true).flex_1())
+            },
         ))
 }
 
@@ -1126,6 +1178,7 @@ pub fn debug_panel() -> impl IntoElement {
     let idle = computed(|| {
         matches!(store::debug_phase(), None | Some("stopped"))
             && !store::debug_active()
+            && store::debug_sessions::selected().is_none()
             && store::debug_console_logs().is_empty()
             && store::debug_eval_input().is_empty()
     });
@@ -1247,6 +1300,7 @@ fn session_panel() -> impl IntoElement {
     let session = computed(inspect::session);
     pane()
         .flex_1()
+        .child(sessions::header())
         .child(toolbar(console))
         .child(when(
             || store::debug_phase() == Some("failed"),

@@ -277,6 +277,7 @@ pub fn poll_runtime_streams() {
     super::ai::poll();
     super::mcp::poll();
     let services = app_services();
+    debug_sessions::poll(&services.dap);
     let active_debug_sid = live_session_id();
     let live_debug_snap = active_debug_sid
         .as_deref()
@@ -310,15 +311,17 @@ pub fn poll_runtime_streams() {
     let messages = services.device.drain_launch_messages();
     let running = activity() == Some(Activity::Run);
     let launch_only = running && run_output::launch_only();
-    if !messages.is_empty() && (active_debug_sid.is_some() || activity() == Some(Activity::Debug)) {
+    let mut run_messages = Vec::new();
+    if !messages.is_empty() {
         state().update(|s| {
-            s.debug_console_logs
-                .extend(messages.into_iter().map(SharedString::from))
+            for message in messages {
+                if let Err(line) = debug_sessions::route_message(s, message) {
+                    run_messages.push(line);
+                }
+            }
         });
-        run_output::poll(Vec::new(), &hilogs);
-    } else {
-        run_output::poll(messages, &hilogs);
     }
+    run_output::poll(run_messages, &hilogs);
     let run_finished = running && finished.is_some();
     let cancelled = cancelling();
     let cross = finished
@@ -346,8 +349,8 @@ pub fn poll_runtime_streams() {
         let success = !cancelled
             && outcome.report.as_ref().is_ok_and(|report| report.success)
             && !matches!(outcome.deploy_note, Some(Err(_)));
-        let failed = matches!(outcome.kind, BuildJobKind::Debug { .. })
-            && !matches!(outcome.debug_session, Some(Ok(_)));
+        let failed = matches!(&outcome.kind, BuildJobKind::Debug { peers, .. }
+            if debug_sessions::failed(peers) || !matches!(outcome.debug_session, Some(Ok(_))));
         completed = success
             && !failed
             && (!matches!(outcome.kind, BuildJobKind::Run { .. })
@@ -473,22 +476,7 @@ pub fn poll_runtime_streams() {
                 .as_ref()
                 .map(|s| s.console_lines.as_slice())
                 .unwrap_or_default();
-            let offset = if snap.console_lines.starts_with(previous) {
-                previous.len()
-            } else {
-                (1..=previous.len().min(snap.console_lines.len()))
-                    .rev()
-                    .find(|&n| previous.ends_with(&snap.console_lines[..n]))
-                    .unwrap_or_default()
-            };
-            s.debug_console_logs.extend(
-                snap.console_lines[offset..]
-                    .iter()
-                    .cloned()
-                    .map(SharedString::from),
-            );
-            let overflow = s.debug_console_logs.len().saturating_sub(1000);
-            s.debug_console_logs.drain(..overflow);
+            debug_sessions::append_delta(&mut s.debug_console_logs, previous, &snap.console_lines);
             if s.debug_snapshot
                 .as_ref()
                 .is_none_or(|old| old.revision != snap.revision)
@@ -616,7 +604,11 @@ pub fn poll_runtime_streams() {
                         }
                         s.diagnostics = rep.diagnostics;
                     }
-                    match outcome.kind {
+                    let mut kind = outcome.kind;
+                    if let BuildJobKind::Debug { peers, .. } = &mut kind {
+                        debug_sessions::register_peers(s, std::mem::take(peers));
+                    }
+                    match kind {
                         BuildJobKind::Sync => {
                             if rep.success {
                                 s.status_message = StatusText::Custom(
@@ -714,6 +706,7 @@ pub fn poll_runtime_streams() {
                             }
                         },
                         BuildJobKind::Debug {
+                            peers: _,
                             device_id,
                             bundle_name,
                             ability_name,

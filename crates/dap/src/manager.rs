@@ -27,8 +27,8 @@ pub(super) struct ManagedDebugSession {
 /// 调试适配器会话管理器。
 #[derive(Default)]
 pub struct DapManager {
-    pub(super) next_id: AtomicU64,
-    pub(super) sessions: Mutex<HashMap<String, Arc<ManagedDebugSession>>>,
+    pub(super) next_id: Arc<AtomicU64>,
+    pub(super) sessions: Arc<Mutex<HashMap<String, Arc<ManagedDebugSession>>>>,
     // Serialize device setup and teardown with host shutdown, without blocking snapshots.
     pub(super) shutting_down: Mutex<bool>,
     pub(super) groups: Mutex<HashMap<String, crate::orchestration::Group>>,
@@ -113,6 +113,13 @@ impl DapManager {
                 session_id,
                 backend,
                 offline: config.core_dump.is_some(),
+                native_exceptions: if backend == DebugBackendKind::LldbDap
+                    && config.core_dump.is_none()
+                {
+                    config.native_exceptions
+                } else {
+                    (false, false)
+                },
                 exception_mode,
                 status: DebugSessionStatus::Running,
                 active_thread_id: Some(1),

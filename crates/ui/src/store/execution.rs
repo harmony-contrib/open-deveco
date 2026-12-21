@@ -207,6 +207,15 @@ impl IdeState {
     }
 
     pub(super) fn record_session(&mut self, snapshot: DebugSessionSnapshot) {
+        if !snapshot.consumed_breakpoints.is_empty() {
+            self.breakpoints.retain(|bp| {
+                !bp.temporary
+                    || !snapshot
+                        .consumed_breakpoints
+                        .iter()
+                        .any(|p| p.same_location(bp))
+            });
+        }
         if matches!(
             snapshot.status,
             DebugSessionStatus::Stopped | DebugSessionStatus::Error(_)
@@ -253,7 +262,9 @@ pub(crate) fn can_resume() -> bool {
 }
 
 pub(crate) fn can_stop_debugging() -> bool {
-    debug_active() && !(activity() == Some(Activity::Debug) && cancelling())
+    debug_active()
+        && !super::debug_sessions::stopping()
+        && !(activity() == Some(Activity::Debug) && cancelling())
 }
 
 pub(crate) fn stop_debugging() {

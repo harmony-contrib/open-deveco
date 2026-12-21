@@ -1008,9 +1008,7 @@ fn release_workspace_documents(services: &AppServices) {
     if super::build_busy() {
         super::cancel_active_build();
     }
-    if super::debug_active() && super::activity() != Some(super::Activity::Debug) {
-        super::debug_stop();
-    }
+    super::debug_sessions::reset();
     super::testing::reset();
     super::transfer::reset_workspace();
     super::tree_ops::reset();

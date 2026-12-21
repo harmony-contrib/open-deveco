@@ -1876,6 +1876,11 @@ pub trait EmulatorService: Send + Sync {
     fn shutdown(&self);
 }
 
+/// A private, bounded process stream. Dropping it stops this stream only.
+pub trait RunLogStream: Send {
+    fn drain(&self) -> CoreResult<Vec<HiLogEntry>>;
+}
+
 /// 设备与模拟器管理抽象接口（由 `crates/device` 实现）。
 pub trait DeviceService: Send + Sync {
     fn arkui_x_devices(
@@ -1921,6 +1926,28 @@ pub trait DeviceService: Send + Sync {
     /// An executable and literal arguments. No shell operators or scripts.
     fn exec_shell(&self, _device_id: &str, _cmd: &[&str]) -> CoreResult<String> {
         Err(crate::CoreError::NotImplemented("hdc shell"))
+    }
+    /// Attach only in the debug application selected by the user.
+    fn start_app_lldb_server(
+        &self,
+        _device_id: &str,
+        _bundle: &str,
+        _server: &Path,
+        _pid: u32,
+        _port: u16,
+    ) -> CoreResult<Box<dyn DebugServer>> {
+        Err(crate::CoreError::NotImplemented("application lldb-server"))
+    }
+    /// Monitor an application's live debug endpoints. Never falls back to release PIDs.
+    fn track_ark_targets(
+        &self,
+        _device_id: &str,
+        _bundle: &str,
+        _pid: u32,
+    ) -> CoreResult<Box<dyn ArkTargetMonitor>> {
+        Err(crate::CoreError::NotImplemented(
+            "Ark debug target monitoring",
+        ))
     }
     fn start_lldb_server(
         &self,
@@ -2094,6 +2121,31 @@ pub trait DeviceService: Send + Sync {
         let _ = (device_id, bundle_name);
         Ok(None)
     }
+    /// A nonblocking lookup for a launch owned by this host. A stale or
+    /// ambiguous PID must not confer permission to stop a bundle.
+    fn run_identity(&self, _device: &str, _bundle: &str, _pid: u32) -> Option<u64> {
+        None
+    }
+    /// Validate both the launch identity and the unique live PID immediately
+    /// before stopping. Return false if ownership has changed.
+    fn stop_run_if_current(
+        &self,
+        _device: &str,
+        _bundle: &str,
+        _pid: u32,
+        _identity: u64,
+        _cancelled: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<bool> {
+        Err(crate::CoreError::NotImplemented("stop_run_if_current"))
+    }
+    fn supports_run_log(&self) -> bool {
+        false
+    }
+
+    /// Open a stream independent of the user-selected HiLog panel.
+    fn open_run_log(&self, _device: &str, _pid: u32) -> CoreResult<Box<dyn RunLogStream>> {
+        Err(crate::CoreError::NotImplemented("open_run_log"))
+    }
     fn start_hilog(&self, device_id: &str, pid_or_tag: Option<&str>) -> CoreResult<()> {
         let _ = (device_id, pid_or_tag);
         Err(crate::CoreError::NotImplemented("hdc shell hilog"))
@@ -2217,6 +2269,12 @@ pub trait DeviceService: Send + Sync {
     }
 }
 
+/// A session-owned subscription. An error invalidates every previous endpoint.
+pub trait ArkTargetMonitor: Send + Sync {
+    fn snapshot(&self) -> CoreResult<Vec<crate::ArkDebugTarget>>;
+    fn stop(&mut self) -> CoreResult<()>;
+}
+
 /// Owns only the uploaded debugger and its temporary files, never the application.
 pub trait DebugServer: Send + Sync {
     fn stop(&mut self) -> CoreResult<()>;
@@ -2224,6 +2282,25 @@ pub trait DebugServer: Send + Sync {
 
 /// 调试适配器抽象接口（由 `crates/dap` 实现）。
 pub trait DapService: Send + Sync {
+    /// Each child has its own pause, stack and execution state.
+    fn ark_sessions(&self, _id: &str) -> Vec<(crate::ArkDebugTarget, DebugSessionHandle)> {
+        Vec::new()
+    }
+
+    fn mute_breakpoints(&self, _id: &str, _muted: bool) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("Mute breakpoints"))
+    }
+
+    fn force_step_into(&self, _id: &str) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("Force Step Into"))
+    }
+
+    fn set_native_exceptions(&self, _id: &str, _catch: bool, _throw: bool) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented(
+            "C++ exception breakpoints",
+        ))
+    }
+
     /// Release all managed device sessions before a project host shuts down.
     /// Implementations without managed sessions have nothing to release.
     fn shutdown_device_sessions(&self) {}

@@ -129,14 +129,30 @@ impl DeviceService for DeviceManager {
     fn exec_shell(&self, device_id: &str, cmd: &[&str]) -> CoreResult<String> {
         debug::shell(&self.current_toolchain(), device_id, cmd)
     }
-    fn start_lldb_server(
+    fn start_app_lldb_server(
         &self,
         device_id: &str,
+        bundle: &str,
         server: &Path,
         pid: u32,
         port: u16,
     ) -> CoreResult<Box<dyn open_deveco_core::DebugServer>> {
-        debug::start(self.current_toolchain(), device_id, server, pid, port)
+        debug::start(
+            self.current_toolchain(),
+            device_id,
+            bundle,
+            server,
+            pid,
+            port,
+        )
+    }
+    fn track_ark_targets(
+        &self,
+        device_id: &str,
+        bundle: &str,
+        pid: u32,
+    ) -> CoreResult<Box<dyn open_deveco_core::ArkTargetMonitor>> {
+        debug::track(self.current_toolchain(), device_id, bundle, pid, true)
     }
 
     fn emulators(&self) -> Option<&dyn open_deveco_core::EmulatorService> {
@@ -368,6 +384,48 @@ impl DeviceService for DeviceManager {
 
     fn resolve_pid(&self, device_id: &str, bundle_name: &str) -> CoreResult<Option<u32>> {
         hdc::resolve_pid(&self.current_toolchain(), device_id, bundle_name)
+    }
+
+    fn run_identity(&self, device: &str, bundle: &str, pid: u32) -> Option<u64> {
+        self.launches.identity(device, bundle, pid)
+    }
+
+    fn stop_run_if_current(
+        &self,
+        device: &str,
+        bundle: &str,
+        pid: u32,
+        identity: u64,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<bool> {
+        self.launches.stop_current(
+            &self.current_toolchain(),
+            device,
+            bundle,
+            pid,
+            identity,
+            cancelled,
+        )
+    }
+
+    fn supports_run_log(&self) -> bool {
+        true
+    }
+
+    fn open_run_log(
+        &self,
+        device: &str,
+        pid: u32,
+    ) -> CoreResult<Box<dyn open_deveco_core::services::RunLogStream>> {
+        debug::device(device)?;
+        if pid == 0 {
+            return Err(open_deveco_core::CoreError::InvalidInput(
+                "Invalid run PID".into(),
+            ));
+        }
+        let stream = hilog::HiLogStream::new();
+        stream.start(&self.current_toolchain(), device, Some(&pid.to_string()))?;
+        Ok(Box::new(stream))
     }
 
     fn start_hilog(&self, device_id: &str, pid_or_tag: Option<&str>) -> CoreResult<()> {

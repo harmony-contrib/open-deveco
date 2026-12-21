@@ -1,4 +1,5 @@
 //! Application deployment and the launched process have their own console.
+pub(crate) mod tabs;
 use super::console;
 use crate::{
     controls::{button, hint_tooltip, icon_button, spinner_icon},
@@ -63,9 +64,12 @@ fn stop() -> impl IntoElement {
         )
 }
 
-fn session() -> View {
-    let controls = console::Controls::new();
-    let lines = computed(run::lines);
+fn session(id: u64, controls: console::Controls) -> View {
+    let revision = computed(move || run::revision(id));
+    let lines = computed(move || {
+        let _ = revision.get();
+        run::lines(id)
+    });
     view()
         .flex_1()
         .min_w(px(0.))
@@ -100,12 +104,36 @@ fn session() -> View {
                         .disabled(move || lines.with(Vec::is_empty)),
                 ),
         )
+        .child(when(
+            move || run::confirming(id),
+            move || {
+                tabs::confirm(
+                    "run",
+                    move || run::label(id),
+                    run::cancel_close,
+                    move || run::stop_and_close(id),
+                    run::can_stop,
+                    Some((id, run::detach, run::can_detach)),
+                )
+            },
+        ))
         .child(console::output(lines, controls))
 }
 
 pub(crate) fn panel() -> impl IntoElement {
-    let title = computed(run::profile);
-    let active = computed(move || title.with(|s| !s.is_empty()));
+    let ids = computed(run::tabs);
+    let active = computed(run::selected);
+    let tabs = tabs::Tabs {
+        prefix: "run",
+        tabs: run::tabs,
+        selected: run::selected,
+        live: run::live,
+        label: run::label,
+        pinned: run::pinned,
+        toggle_pin: run::toggle_pin,
+        select: run::select,
+        close: run::ask_close,
+    };
     view()
         .size_full()
         .min_w(px(0.))
@@ -116,26 +144,7 @@ pub(crate) fn panel() -> impl IntoElement {
                 .border_b_1()
                 .border_color(|| theme().border)
                 .child(super::panel_title(BottomTab::Run))
-                .child(when(
-                    move || active.get(),
-                    move || {
-                        view()
-                            .ml_2()
-                            .px_2()
-                            .min_w(px(0.))
-                            .h(px(39.))
-                            .justify_center()
-                            .border_b(px(2.))
-                            .border_color(|| theme().ring)
-                            .child(
-                                text(move || title.get())
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .text_color(|| theme().foreground),
-                            )
-                    },
-                ))
-                .child(view().flex_1())
+                .child(tabs.strip())
                 .child(when(
                     || run::stopping() || store::activity() == Some(store::Activity::Run),
                     || {
@@ -161,6 +170,17 @@ pub(crate) fn panel() -> impl IntoElement {
                 ))
                 .child(super::hide_tool()),
         )
-        .child(when(move || !active.get(), empty))
-        .child(when(move || active.get(), session))
+        .child(when(move || active.get().is_none(), empty))
+        .child(each(
+            move || ids.get(),
+            |id| *id,
+            move |item, _| {
+                let id = item.get_untracked();
+                let controls = console::Controls::new();
+                when(
+                    move || active.get() == Some(id),
+                    move || session(id, controls),
+                )
+            },
+        ))
 }

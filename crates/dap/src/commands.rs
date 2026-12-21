@@ -132,6 +132,13 @@ fn check_stop(view: &Snapshot, live: &Snapshot, original: u64, cmd: &Command) ->
                 "Debugger does not support data breakpoints".into(),
             ))
         }
+        Command::WriteMemory { .. }
+            if offline
+                || !view.capabilities.supports_write_memory
+                || !live.capabilities.supports_write_memory =>
+        {
+            Err(error("This session cannot write memory"))
+        }
         _ => Ok(()),
     }
 }
@@ -250,6 +257,31 @@ impl DapManager {
             }
             (TransportHandle::Dap(c), command) if view.backend == DebugBackendKind::LldbDap => {
                 match command {
+                    Command::WriteMemory {
+                        address,
+                        offset,
+                        bytes,
+                    } => {
+                        let count = u32::try_from(bytes.len()).map_err(|_| invalid())?;
+                        range(address, count, 4096)?;
+                        let body = request(
+                            "writeMemory",
+                            json!({"memoryReference":address,"offset":offset,"data":STANDARD.encode(bytes),"allowPartial":false}),
+                        )?;
+                        if body["bytesWritten"]
+                            .as_u64()
+                            .is_some_and(|n| n != u64::from(count))
+                        {
+                            return Err(error("Incomplete memory write"));
+                        }
+                        decode_memory(
+                            &request(
+                                "readMemory",
+                                json!({"memoryReference":address,"offset":offset,"count":count}),
+                            )?,
+                            count,
+                        )?
+                    }
                     Command::ReadMemory {
                         address,
                         offset,
