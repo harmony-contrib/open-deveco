@@ -76,6 +76,33 @@ pub(crate) fn modal_background(blocked: impl Fn() -> bool + Copy + 'static) -> V
         })
 }
 
+#[derive(Default, Clone)]
+struct FocusedTool(Option<&'static str>);
+
+pub(crate) fn tool_focused(key: &'static str) -> bool {
+    crate::projects::local::<FocusedTool>().with(|current| current.0 == Some(key))
+}
+
+/// A separate tool window has no dock slot. Track its own native focus,
+/// including initial focus and closing while another window takes over.
+pub(crate) fn track_tool_focus(key: &'static str) {
+    let active = crate::projects::local::<FocusedTool>();
+    let clear = move || {
+        if active.with_untracked(|current| current.0 == Some(key)) {
+            active.set(FocusedTool(None));
+        }
+    };
+    let window = current_window();
+    effect(move || {
+        if window.state().is_some_and(|state| state.focused) {
+            active.set(FocusedTool(Some(key)));
+        } else {
+            clear();
+        }
+    });
+    cleanup(clear);
+}
+
 /// 创建统一样式的独立工具窗口（带隐藏系统标题栏与默认尺寸记忆）。
 pub fn tool_window<F, E>(
     id: &'static str,

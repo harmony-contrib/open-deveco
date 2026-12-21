@@ -49,6 +49,8 @@ fn task_row(task: Task) -> View {
                     v.child(
                         crate::controls::button()
                             .accessibility_label(tr("tasks.cancel"))
+                            .cursor_pointer()
+                            .tooltip(hint_tooltip(tr("tasks.cancel")))
                             .on_press(move || store::tasks::cancel(cancel.clone()))
                             .w(px(22.))
                             .h(px(22.))
@@ -109,6 +111,8 @@ fn content(open: Signal<Open>, tasks: Memo<Vec<Task>>) -> View {
                 .child(
                     crate::controls::button()
                         .accessibility_label(tr("tasks.hide"))
+                        .cursor_pointer()
+                        .tooltip(hint_tooltip(tr("tasks.hide")))
                         .w(px(24.))
                         .h(px(24.))
                         .items_center()
@@ -163,9 +167,8 @@ fn content(open: Signal<Open>, tasks: Memo<Vec<Task>>) -> View {
         )
 }
 
-pub(super) fn trigger() -> impl IntoElement {
+fn task_popup(anchor: View, tasks: Memo<Vec<Task>>) -> impl IntoElement {
     let open = crate::projects::local::<Open>();
-    let tasks = computed(pending);
     popup(Placement::Top)
         .align(Align::Start)
         .open(move || Some(open.get().0))
@@ -174,54 +177,67 @@ pub(super) fn trigger() -> impl IntoElement {
                 open.set(Open(*value));
             }
         })
-        .trigger(
+        .trigger(anchor)
+        .child(when(move || open.get().0, move || content(open, tasks)))
+}
+
+/// The Processes menu remains available when the status bar is hidden.
+/// Keep the popup attached to the bottom edge without a visible button.
+pub(super) fn without_status_bar() -> impl IntoElement {
+    view()
+        .absolute()
+        .left(px(8.))
+        .bottom(px(0.))
+        .child(task_popup(view().size(px(1.)), computed(pending)))
+}
+
+pub(super) fn trigger() -> impl IntoElement {
+    let tasks = computed(pending);
+    let anchor = view()
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .test_id("tasks.trigger")
+        .accessible(true)
+        .focusable(true)
+        .label(tr("tasks.title"))
+        .tooltip(hint_tooltip(tr("tasks.title")))
+        .cursor_pointer()
+        .h(px(24.))
+        .px_1()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .rounded(px(4.))
+        .hover(|s| s.bg(|| theme().accent))
+        .child(dynamic(move || {
+            let all = tasks.get();
+            let Some(task) = all
+                .iter()
+                .find(|t| t.progress.is_some())
+                .or_else(|| all.first())
+            else {
+                return lucide_icon(Lucide::Activity, 14., || color(theme().muted_foreground))
+                    .into_element();
+            };
             view()
-                .test_id("tasks.trigger")
-                .accessible(true)
-                .focusable(true)
-                .label(tr("tasks.title"))
-                .tooltip(hint_tooltip(tr("tasks.title")))
-                .cursor_pointer()
-                .h(px(24.))
-                .px_1()
                 .flex_row()
                 .items_center()
                 .gap_1p5()
-                .rounded(px(4.))
-                .hover(|s| s.bg(|| theme().accent))
-                .child(dynamic(move || {
-                    let all = tasks.get();
-                    let Some(task) = all
-                        .iter()
-                        .find(|t| t.progress.is_some())
-                        .or_else(|| all.first())
-                    else {
-                        return lucide_icon(Lucide::Activity, 14., || {
-                            color(theme().muted_foreground)
-                        })
-                        .into_element();
-                    };
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            text(task.name.clone())
-                                .max_w(px(118.))
-                                .truncate()
-                                .text_size(px(11.5)),
-                        )
-                        .child(text(format!("({})", all.len())).text_size(px(11.5)))
-                        .when_some(task.progress, |v, n| {
-                            v.child(view().w(px(72.)).child(meter(n)))
-                        })
-                        .when(task.progress.is_none(), |v| {
-                            v.child(spinner_icon(13., || color(theme().ring)))
-                        })
-                        .into_element()
-                })),
-        )
-        .child(when(move || open.get().0, move || content(open, tasks)))
+                .child(
+                    text(task.name.clone())
+                        .max_w(px(118.))
+                        .truncate()
+                        .text_size(px(11.5)),
+                )
+                .child(text(format!("({})", all.len())).text_size(px(11.5)))
+                .when_some(task.progress, |v, n| {
+                    v.child(view().w(px(72.)).child(meter(n)))
+                })
+                .when(task.progress.is_none(), |v| {
+                    v.child(spinner_icon(13., || color(theme().ring)))
+                })
+                .into_element()
+        }));
+    task_popup(anchor, tasks)
 }
 
 #[cfg(test)]
@@ -230,6 +246,44 @@ mod tests {
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Size};
     use nsh_testing::Headless;
+
+    #[component]
+    fn HiddenStatusBar() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        view()
+            .relative()
+            .size_full()
+            .child(crate::controls::secondary_button("Show processes", show))
+            .child(without_status_bar())
+    }
+
+    #[test]
+    fn menu_opens_processes_without_a_visible_status_trigger() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<HiddenStatusBar>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1040.), px(360.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Show processes")?;
+        for action in ["escape", "Hide"] {
+            app.press("Show processes")?;
+            app.wait_for("All background tasks completed")?;
+            assert!(app.screen().layout("id:tasks.trigger")?.is_none());
+            let bounds = app.screen().layout("id:tasks.panel")?.unwrap().bounds;
+            assert!(
+                bounds.top() >= px(0.) && bounds.bottom() <= px(360.),
+                "{bounds:?}"
+            );
+            if action == "escape" {
+                app.press_key("escape")?;
+            } else {
+                app.press(action)?;
+            }
+            app.wait_for_gone("id:tasks.panel", Duration::from_secs(1))?;
+        }
+        Ok(())
+    }
 
     #[component]
     fn Background() -> impl IntoElement {

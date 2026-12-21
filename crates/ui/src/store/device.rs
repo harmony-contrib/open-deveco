@@ -303,6 +303,65 @@ mod tests {
     }
 
     #[component]
+    fn ToolbarDevices() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        seed_plugin_editor();
+        let online = (0..25)
+            .map(|i| DeviceInfo {
+                id: format!("usb-{i}"),
+                name: format!("Phone {i}"),
+                state: DeviceState::Online,
+                is_emulator: false,
+            })
+            .collect();
+        state().update(|s| apply_devices(s, Ok(online), false));
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::workspace::device_menu(|| px(180.)))
+            .child(text(|| format!("Selected {:?}", run_targets())))
+            .child(crate::windows::troubleshoot::dialog())
+    }
+
+    #[test]
+    fn short_device_popup_dispatches_to_the_project_and_scrolls_to_last_action()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ToolbarDevices>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(360.));
+        let mut ui = Headless::start(config).unwrap();
+        let trigger = "id:toolbar.device";
+        let actions = "id:toolbar.device.actions";
+        ui.wait_for(trigger)?;
+        ui.press(trigger)?;
+        ui.wait_for(actions)?;
+        ui.press("text:Phone 2")?;
+        ui.wait_for_gone(actions, Duration::from_secs(1))?;
+        ui.wait_for(r#"Selected ["usb-2"]"#)?;
+        ui.press(trigger)?;
+        ui.wait_for(actions)?;
+        ui.scroll(actions, px(2400.))?;
+        let last = "Troubleshoot Device Connections";
+        let viewport = ui.screen().layout(actions)?.unwrap().bounds;
+        let row = ui.screen().layout(last)?.unwrap().bounds;
+        assert!(
+            viewport.top() >= px(0.) && viewport.bottom() <= px(360.),
+            "{viewport:?}"
+        );
+        assert!(
+            row.top() >= viewport.top() && row.bottom() <= viewport.bottom(),
+            "{row:?} in {viewport:?}"
+        );
+        ui.press(last)?;
+        ui.wait_for("id:hdc-ok")?;
+        ui.press("id:hdc-ok")?;
+        ui.wait_for(r#"Selected ["usb-2"]"#)
+    }
+
+    #[component]
     fn MultipleTargets() -> impl IntoElement {
         crate::i18n::init_i18n(LanguageOption::En);
         let refresh = |ids: &[&str]| {

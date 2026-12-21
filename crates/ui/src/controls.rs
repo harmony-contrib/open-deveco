@@ -388,13 +388,13 @@ pub fn icon_button<M>(
 }
 
 pub fn stripe_button(
-    focused: Signal<bool>,
+    focused: impl Fn() -> bool + Copy + 'static,
     icon: Lucide,
     key: impl Fn() -> &'static str + Copy + 'static,
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let highlighted = move || active() && focused.get();
+    let highlighted = move || active() && focused();
     button()
         .accessibility_label(move || crate::i18n::tr(key())())
         .tooltip(hint_tooltip_dynamic_key(key))
@@ -680,7 +680,7 @@ pub fn menu_action(
         )
 }
 
-fn menu_action_row<E: IntoElement>(
+pub(crate) fn menu_action_row<E: IntoElement>(
     leading: E,
     label: impl IntoReactive<SharedString>,
     shortcut: impl IntoReactive<SharedString>,
@@ -996,11 +996,25 @@ struct FloatingMenuState {
     current: Option<FloatingMenu>,
 }
 
+// Detached tools share their project store but have their own pointer
+// coordinates. A menu belongs to the surface that received the click.
+pub(crate) fn isolate_floating_menus() {
+    provide_context(signal_with(
+        FloatingMenuState::default(),
+        SignalEquals::Never,
+    ));
+}
+
+fn floating_menu_state() -> Signal<FloatingMenuState> {
+    use_context::<Signal<FloatingMenuState>>()
+        .unwrap_or_else(crate::projects::local::<FloatingMenuState>)
+}
+
 pub(crate) fn show_floating_context_menu(at: Point<Points>, items: Vec<FloatingMenuItem>) {
     if items.is_empty() {
         return;
     }
-    crate::projects::local::<FloatingMenuState>().update(|s| {
+    floating_menu_state().update(|s| {
         s.next_generation = s.next_generation.wrapping_add(1);
         s.current = Some(FloatingMenu {
             generation: s.next_generation,
@@ -1011,7 +1025,7 @@ pub(crate) fn show_floating_context_menu(at: Point<Points>, items: Vec<FloatingM
 }
 
 pub(crate) fn floating_context_menu_layer() -> impl IntoElement {
-    let host = crate::projects::local::<FloatingMenuState>();
+    let host = floating_menu_state();
     view()
         .absolute()
         .inset_0()
@@ -1124,6 +1138,7 @@ pub fn scope_chip(
         })
         .hover(|s| s.bg(move || item_background(active.get(), true)))
         .active(|s| s.opacity(0.84))
+        .disabled_style(|s| s.opacity(0.45))
         .child(
             text(label)
                 .text_size(px(12.0))
@@ -1336,6 +1351,7 @@ pub(crate) fn state_checkbox(
         .checked(move || status.get() == Checked::True)
         .indeterminate(move || status.get() == Checked::Mixed)
         .disabled(disabled)
+        .disabled_style(|s| s.opacity(0.45))
         .accessibility_label(label.clone())
         .on_change(move |value: &bool| set(*value))
         .flex_row()
@@ -1572,11 +1588,17 @@ pub(crate) fn popup_selection(len: impl Fn() -> usize + Copy + 'static) -> Signa
 }
 
 pub(crate) fn popup_tabs(fields: Vec<ElementRef>) {
+    let n = fields.len();
+    if n == 0 {
+        return;
+    }
     let index = signal(0usize);
+    for (i, field) in fields.iter().enumerate() {
+        field.on_focus_in(move || index.set(i));
+    }
     for (key, forward) in [("tab", true), ("shift+tab", false)] {
         let fields = fields.clone();
         popup_key(key, move || {
-            let n = fields.len();
             index.update(|i| *i = (*i + if forward { 1 } else { n - 1 }) % n);
             fields[index.get_untracked()].focus();
         });
@@ -1589,6 +1611,90 @@ mod tests {
     use nsh_testing::Headless;
 
     use super::*;
+
+    #[component]
+    fn PopupFields() -> impl IntoElement {
+        let fields = [element_ref(), element_ref(), element_ref()];
+        let focused = signal(0);
+        let mut form = view().size_full().flex_col();
+        for (i, field) in fields.iter().enumerate() {
+            field.on_focus_in(move || focused.set(i));
+            form = form.child(
+                text_field()
+                    .element_ref(field)
+                    .test_id(&format!("popup-field-{i}")),
+            );
+        }
+        popup_tabs(fields.to_vec());
+        form.child(text(move || format!("Focus {}", focused.get())))
+    }
+
+    #[test]
+    fn popup_tabs_follow_direct_field_focus_and_wrap_in_both_directions() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PopupFields>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:popup-field-1")?;
+        app.type_text("id:popup-field-1", "a")?;
+        app.wait_for("Focus 1")?;
+        app.press_key("tab")?;
+        app.wait_for("Focus 2")?;
+        app.press_key("tab")?;
+        app.wait_for("Focus 0")?;
+        app.press_key("shift+tab")?;
+        app.wait_for("Focus 2")?;
+        app.type_text("id:popup-field-1", "b")?;
+        app.press_key("shift+tab")?;
+        app.wait_for("Focus 0")
+    }
+
+    #[component]
+    fn DisabledOptions() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        popup_tabs(Vec::new());
+        let locked = signal(true);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                scope_chip("Scope", || false, || {})
+                    .disabled(locked)
+                    .test_id("chip"),
+            )
+            .child(state_checkbox(
+                || "Option".into(),
+                || nsh_core::Checked::Mixed,
+                move || locked.get(),
+                |_| {},
+            ))
+            .child(secondary_button("Enable", move || locked.set(false)))
+    }
+
+    #[test]
+    fn disabled_options_dim_and_empty_popup_tabs_leave_focus_alone() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DisabledOptions>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:chip")?;
+        for disabled in [true, false] {
+            if !disabled {
+                app.press_key("shift+tab")?;
+                app.press_key("return")?;
+            }
+            for target in ["id:chip", "role:checkbox"] {
+                assert_eq!(
+                    app.screen().accessibility(Some(target))?.unwrap().disabled,
+                    disabled
+                );
+                assert_eq!(
+                    app.screen().view_style(target)?.unwrap().opacity,
+                    if disabled { 0.45 } else { 1. }
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[component]
     fn KeyboardMenus() -> impl IntoElement {

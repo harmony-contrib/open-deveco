@@ -76,7 +76,10 @@ pub fn workspace_shell() -> impl IntoElement {
         .text_color(move || theme().foreground)
         .child(menu_bar_row())
         .child(docking::work_area())
-        .child(when(|| !crate::app_menu::distraction_free(), status_bar))
+        .child(
+            when(|| !crate::app_menu::distraction_free(), status_bar)
+                .otherwise(tasks::without_status_bar),
+        )
         .child(when(store::editing_symbol, symbol_field))
         .child(when(store::showing_actions, actions_popup))
         .child(when(store::cpp::visible, crate::modals::cpp::dialog))
@@ -268,6 +271,7 @@ fn toolbar_action(icon: Lucide, key: &'static str, on_press: fn()) -> nsh_base::
         .tooltip(hint_tooltip_with_shortcut(key))
         .on_press(on_press)
         .cursor_pointer()
+        .disabled_style(|s| s.opacity(0.4))
         .w(px(30.))
         .h(px(30.))
         .flex_shrink_0()
@@ -543,9 +547,7 @@ fn task_action(
                     _ => false,
                 }
         };
-        toolbar_action(icon, key, run)
-            .disabled(disabled)
-            .style_when(disabled, |s| s.opacity(0.38))
+        toolbar_action(icon, key, run).disabled(disabled)
     })
 }
 
@@ -619,20 +621,73 @@ fn inline_mini_button(
         .child(lucide_icon(icon, 13., move || color(tint())))
 }
 
+/// The popover is a transient surface. Keep dispatch and sizing on the
+/// trigger so closing it cannot move an action to a different project.
+#[derive(Clone, Copy)]
+struct ToolbarPopup {
+    owner: Owner,
+    shown: Signal<bool>,
+    room: Signal<Option<Points>>,
+}
+
+impl ToolbarPopup {
+    fn new() -> Self {
+        Self {
+            owner: Owner::current(),
+            shown: signal(false),
+            room: signal(None),
+        }
+    }
+
+    fn dispatch(self, action: impl FnOnce()) {
+        self.shown.set(false);
+        self.owner.run(action);
+    }
+
+    fn surface(self) -> nsh_base::PopoverElement {
+        popup(Placement::Bottom)
+            .align(Align::Start)
+            .open(move || Some(self.shown.get()))
+            .on_open_change(move |event: &nsh_base::PopoverEvent| {
+                if let nsh_base::PopoverEvent::OpenChange(value, _) = event {
+                    self.shown.set(*value);
+                }
+            })
+            .on_position(move |event: &nsh_base::PopoverEvent| {
+                if let nsh_base::PopoverEvent::Position(_, _, available) = event {
+                    self.room.set(Some(available.height));
+                }
+            })
+    }
+
+    fn actions(self, id: &'static str, width: f32, content: View) -> impl IntoElement {
+        scroll()
+            .test_id(id)
+            .w(px(width))
+            .max_h(move || {
+                let height = self
+                    .room
+                    .get()
+                    .unwrap_or_else(|| nsh_core::element::window().height);
+                Length::from((height - px(2.)).max(px(0.)))
+            })
+            .child(content)
+    }
+}
+
 fn popup_row_action(
     icon: Lucide,
     tint: impl Fn() -> AdaptiveColor + Copy + 'static,
     label: impl IntoReactive<SharedString>,
     shortcut: Option<SharedString>,
     disabled: impl Fn() -> bool + Copy + 'static,
-    shown: Signal<bool>,
+    menu: ToolbarPopup,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     nsh_base::button()
         .disabled(disabled)
         .on_press(move || {
-            shown.set(false);
-            on_press();
+            menu.dispatch(&on_press);
         })
         .h(px(27.))
         .w_full()
@@ -675,7 +730,7 @@ fn popup_command_action(
     icon: Lucide,
     key: &'static str,
     disabled: impl Fn() -> bool + Copy + 'static,
-    shown: Signal<bool>,
+    menu: ToolbarPopup,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let shortcut = crate::controls::command_shortcut_label(key);
@@ -685,7 +740,7 @@ fn popup_command_action(
         tr(key),
         (!shortcut.is_empty()).then_some(shortcut),
         disabled,
-        shown,
+        menu,
         on_press,
     )
 }
@@ -783,11 +838,8 @@ pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> im
 }
 
 fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl IntoElement {
-    // The popup is a separate surface. Dismissing it must not move the
-    // action into the surface globals or a different project window.
-    let owner = Owner::current();
+    let menu = ToolbarPopup::new();
     let devices = computed(store::devices);
-    let shown = signal(false);
     let has_online = computed(move || {
         devices
             .get()
@@ -806,14 +858,7 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
             .map(|d| device_form_icon(&d.name, &d.id, None))
             .unwrap_or(Lucide::Smartphone)
     };
-    popup(Placement::Bottom)
-        .align(Align::Start)
-        .open(move || Some(shown.get()))
-        .on_open_change(move |event: &nsh_base::PopoverEvent| {
-            if let nsh_base::PopoverEvent::OpenChange(v, _) = event {
-                shown.set(*v);
-            }
-        })
+    menu.surface()
         .trigger(toolbar_pill_trigger(
             "toolbar.device",
             max_width,
@@ -835,10 +880,11 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
             store::device_summary,
         ))
         .child(when(
-            move || shown.get(),
+            move || menu.shown.get(),
             move || {
-                view()
-                    .w(px(332.))
+                let content = view()
+                    .w_full()
+                    .flex_shrink_0()
                     .p_1()
                     .flex_col()
                     .gap_0p5()
@@ -889,8 +935,7 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                                 items.push(
                                     nsh_base::button()
                                         .on_press(move || {
-                                            shown.set(false);
-                                            store::select_device(id.clone());
+                                            menu.dispatch(|| store::select_device(id.clone()))
                                         })
                                         .h(px(38.))
                                         .w_full()
@@ -1066,12 +1111,13 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                                                         tr("extended.title"),
                                                         store::emulator::busy,
                                                         move || {
-                                                            shown.set(false);
-                                                            store::open_device_window();
-                                                            store::emulator::action(
-                                                                for_controls.clone(),
-                                                                store::emulator::Page::Controls,
-                                                            );
+                                                            menu.dispatch(|| {
+                                                                store::open_device_window();
+                                                                store::emulator::action(
+                                                                    for_controls.clone(),
+                                                                    store::emulator::Page::Controls,
+                                                                )
+                                                            })
                                                         },
                                                     ))
                                                     .child(inline_mini_button(
@@ -1080,12 +1126,13 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                                                         tr("emulator.stop"),
                                                         store::emulator::busy,
                                                         move || {
-                                                            shown.set(false);
-                                                            store::emulator::execute(
-                                                                EmulatorCommand::Stop(
-                                                                    stop_id.clone(),
-                                                                ),
-                                                            );
+                                                            menu.dispatch(|| {
+                                                                store::emulator::execute(
+                                                                    EmulatorCommand::Stop(
+                                                                        stop_id.clone(),
+                                                                    ),
+                                                                )
+                                                            })
                                                         },
                                                     ))
                                                 })
@@ -1096,11 +1143,12 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                                                         tr("emulator.start"),
                                                         move || !ready || store::emulator::busy(),
                                                         move || {
-                                                            shown.set(false);
-                                                            store::emulator::start(
-                                                                start_id.clone(),
-                                                                false,
-                                                            );
+                                                            menu.dispatch(|| {
+                                                                store::emulator::start(
+                                                                    start_id.clone(),
+                                                                    false,
+                                                                )
+                                                            })
                                                         },
                                                     ))
                                                     .child(inline_mini_button(
@@ -1109,11 +1157,12 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                                                         tr("emulator.cold"),
                                                         move || !ready || store::emulator::busy(),
                                                         move || {
-                                                            shown.set(false);
-                                                            store::emulator::start(
-                                                                cold_id.clone(),
-                                                                true,
-                                                            );
+                                                            menu.dispatch(|| {
+                                                                store::emulator::start(
+                                                                    cold_id.clone(),
+                                                                    true,
+                                                                )
+                                                            })
                                                         },
                                                     ))
                                                 }),
@@ -1132,8 +1181,8 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         tr("device_tools.mirror"),
                         None,
                         || false,
-                        shown,
-                        move || owner.run(crate::windows::device::open_mirror),
+                        menu,
+                        crate::windows::device::open_mirror,
                     ))
                     .child(popup_row_action(
                         Lucide::FolderOpen,
@@ -1141,8 +1190,8 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         tr("device_tools.files"),
                         None,
                         || false,
-                        shown,
-                        move || owner.run(crate::windows::device::open_files),
+                        menu,
+                        crate::windows::device::open_files,
                     ))
                     .child(popup_row_action(
                         Lucide::RefreshCw,
@@ -1150,16 +1199,16 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         tr("panels.refresh_devices"),
                         None,
                         store::devices_refreshing,
-                        shown,
-                        move || owner.run(store::refresh_devices),
+                        menu,
+                        store::refresh_devices,
                     ))
                     .child(menu_divider())
                     .child(popup_command_action(
                         Lucide::Settings2,
                         "menu.open_device_manager",
                         || false,
-                        shown,
-                        move || owner.run(store::open_device_window),
+                        menu,
+                        store::open_device_window,
                     ))
                     .child(popup_row_action(
                         Lucide::MonitorSmartphone,
@@ -1167,8 +1216,8 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         tr("debugger.multiple"),
                         None,
                         || false,
-                        shown,
-                        move || owner.run(crate::windows::debug_targets::devices),
+                        menu,
+                        crate::windows::debug_targets::devices,
                     ))
                     .child(popup_row_action(
                         Lucide::Wifi,
@@ -1176,8 +1225,8 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         tr("wireless.title"),
                         None,
                         || false,
-                        shown,
-                        move || owner.run(crate::windows::wireless::open),
+                        menu,
+                        crate::windows::wireless::open,
                     ))
                     .child(menu_divider())
                     .child(popup_row_action(
@@ -1186,9 +1235,10 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         tr("device_tools.troubleshoot"),
                         None,
                         || false,
-                        shown,
-                        move || owner.run(crate::windows::troubleshoot::open),
-                    ))
+                        menu,
+                        crate::windows::troubleshoot::open,
+                    ));
+                menu.actions("toolbar.device.actions", 332., content)
             },
         ))
 }
@@ -1236,11 +1286,8 @@ fn native_actions() -> AnyElement {
 }
 
 fn module_config_menu() -> impl IntoElement {
-    // The menu surface is dismissed before dispatch. Run its actions in the
-    // project that created the trigger, including the inline profile buttons.
-    let owner = Owner::current();
+    let menu = ToolbarPopup::new();
     let configs = computed(profiles::summaries);
-    let shown = signal(false);
     let trigger_icon = move || {
         if matches!(store::active_target(), BuildTarget::Har | BuildTarget::Hsp) {
             Lucide::Package
@@ -1248,22 +1295,7 @@ fn module_config_menu() -> impl IntoElement {
             Lucide::AppWindow
         }
     };
-    // Project actions grow with each native manifest. Use the actual space
-    // on the side chosen by the popover, including after a window resize.
-    let room = signal(None::<Points>);
-    popup(Placement::Bottom)
-        .on_position(move |event: &nsh_base::PopoverEvent| {
-            if let nsh_base::PopoverEvent::Position(_, _, available) = event {
-                room.set(Some(available.height));
-            }
-        })
-        .align(Align::Start)
-        .open(move || Some(shown.get()))
-        .on_open_change(move |event: &nsh_base::PopoverEvent| {
-            if let nsh_base::PopoverEvent::OpenChange(v, _) = event {
-                shown.set(*v);
-            }
-        })
+    menu.surface()
         .trigger(toolbar_pill_trigger(
             "toolbar.run_config",
             || px(140.),
@@ -1280,7 +1312,7 @@ fn module_config_menu() -> impl IntoElement {
             store::selected_module_label,
         ))
         .child(when(
-            move || shown.get(),
+            move || menu.shown.get(),
             move || {
                 let content = view()
                     .w_full()
@@ -1329,8 +1361,7 @@ fn module_config_menu() -> impl IntoElement {
                                             .gap_2()
                                             .cursor_pointer()
                                             .on_press(move || {
-                                                shown.set(false);
-                                                owner.run(|| profiles::choose(idx));
+                                                menu.dispatch(|| profiles::choose(idx));
                                             })
                                             .child(view().w(px(14.)).items_center().child(when(
                                                 move || active,
@@ -1384,8 +1415,7 @@ fn module_config_menu() -> impl IntoElement {
                                                 tr("toolbar.run"),
                                                 store::build_busy,
                                                 move || {
-                                                    shown.set(false);
-                                                    owner.run(|| store::run_config(idx));
+                                                    menu.dispatch(|| store::run_config(idx));
                                                 },
                                             ))
                                             .child(inline_mini_button(
@@ -1394,8 +1424,7 @@ fn module_config_menu() -> impl IntoElement {
                                                 tr("toolbar.debug"),
                                                 || store::build_busy() || store::debug_active(),
                                                 move || {
-                                                    shown.set(false);
-                                                    owner.run(|| store::debug_config(idx));
+                                                    menu.dispatch(|| store::debug_config(idx));
                                                 },
                                             ))
                                             .child(
@@ -1405,8 +1434,7 @@ fn module_config_menu() -> impl IntoElement {
                                                     tr("run_config.edit"),
                                                     || false,
                                                     move || {
-                                                        shown.set(false);
-                                                        owner.run(|| store::edit_config(idx));
+                                                        menu.dispatch(|| store::edit_config(idx));
                                                     },
                                                 )
                                                 .test_id(&format!("toolbar.edit-config.{idx}")),
@@ -1422,29 +1450,29 @@ fn module_config_menu() -> impl IntoElement {
                         Lucide::ChartNoAxesColumn,
                         "testing.with_coverage",
                         || !store::testing::can_cover(),
-                        shown,
-                        move || owner.run(store::testing::run_coverage),
+                        menu,
+                        store::testing::run_coverage,
                     ))
                     .child(popup_command_action(
                         Lucide::Play,
                         "debugger.launch",
                         || store::build_busy() || store::debug_active(),
-                        shown,
-                        move || owner.run(crate::windows::launch::open),
+                        menu,
+                        crate::windows::launch::open,
                     ))
                     .child(popup_command_action(
                         Lucide::Link,
                         "attach.menu",
                         || store::build_busy() || store::debug_active(),
-                        shown,
-                        move || owner.run(crate::windows::attach::open),
+                        menu,
+                        crate::windows::attach::open,
                     ))
                     .child(popup_command_action(
                         Lucide::FileBox,
                         "debugger.dump",
                         || store::build_busy() || store::debug_active(),
-                        shown,
-                        move || owner.run(crate::windows::debug_targets::core),
+                        menu,
+                        crate::windows::debug_targets::core,
                     ))
                     .child(menu_divider())
                     .child(project_menu_heading("run_config.manage"))
@@ -1452,8 +1480,8 @@ fn module_config_menu() -> impl IntoElement {
                         Lucide::SlidersHorizontal,
                         "run_config.edit",
                         || false,
-                        shown,
-                        move || owner.run(profiles::open),
+                        menu,
+                        profiles::open,
                     ))
                     .child(popup_row_action(
                         Lucide::Copy,
@@ -1461,8 +1489,8 @@ fn module_config_menu() -> impl IntoElement {
                         tr("run_config.copy"),
                         None,
                         || false,
-                        shown,
-                        move || owner.run(store::duplicate_active),
+                        menu,
+                        store::duplicate_active,
                     ))
                     .child(dynamic(move || {
                         let projects = store::native::projects();
@@ -1489,8 +1517,8 @@ fn module_config_menu() -> impl IntoElement {
                                         tr("cpp.refresh"),
                                         None,
                                         store::build_busy,
-                                        shown,
-                                        move || owner.run(|| store::native::refresh(&target)),
+                                        menu,
+                                        move || store::native::refresh(&target),
                                     )
                                     .into_element(),
                                 );
@@ -1504,8 +1532,8 @@ fn module_config_menu() -> impl IntoElement {
                                         tr(key),
                                         None,
                                         store::build_busy,
-                                        shown,
-                                        move || owner.run(|| store::native::start(&target, action)),
+                                        menu,
+                                        move || store::native::start(&target, action),
                                     )
                                     .into_element(),
                                 );
@@ -1513,16 +1541,7 @@ fn module_config_menu() -> impl IntoElement {
                         }
                         extra
                     }));
-                scroll()
-                    .test_id("toolbar.run_config.actions")
-                    .w(px(304.))
-                    .max_h(move || {
-                        let height = room
-                            .get()
-                            .unwrap_or_else(|| nsh_core::element::window().height);
-                        Length::from((height - px(2.)).max(px(0.)))
-                    })
-                    .child(content)
+                menu.actions("toolbar.run_config.actions", 304., content)
             },
         ))
 }
@@ -1572,6 +1591,8 @@ fn status_items() -> impl IntoElement {
                 .child(
                     crate::controls::button()
                         .accessibility_label(tr("tabs.problems"))
+                        .tooltip(hint_tooltip(tr("tabs.problems")))
+                        .cursor_pointer()
                         .on_press(|| store::select_bottom_stripe_tab(BottomTab::Problems))
                         .h(px(18.0))
                         .px_1p5()
@@ -1644,6 +1665,9 @@ fn status_items() -> impl IntoElement {
                     move || store::sdk_notice().is_some(),
                     || {
                         crate::controls::button()
+                            .accessibility_label(tr("health.sdk_manager"))
+                            .cursor_pointer()
+                            .tooltip(hint_tooltip(|| store::sdk_notice().unwrap_or_default()))
                             .on_press(store::open_sdk_manager)
                             .h(px(18.0))
                             .px_1p5()

@@ -299,7 +299,10 @@ fn detached(t: Tool, mode: Mode) -> impl IntoElement {
             }
         },
         move || {
+            crate::windows::track_tool_focus(t.key());
+            crate::controls::isolate_floating_menus();
             view()
+                .relative()
                 .size_full()
                 .min_w(px(0.))
                 .min_h(px(0.))
@@ -308,15 +311,26 @@ fn detached(t: Tool, mode: Mode) -> impl IntoElement {
                 .child(
                     crate::controls::viewport::title_bar(34.)
                         .bg(|| theme().sidebar)
-                        .child(tool_title(t.icon(), tr(t.key())).flex_1())
-                        .child(icon_button(
-                            Lucide::PanelBottom,
-                            tr("dock.dock"),
-                            || false,
-                            move || t.set_mode(Mode::Dock),
-                        )),
+                        .border_b_1()
+                        .border_color(|| theme().border)
+                        .child(
+                            view()
+                                .w_full()
+                                .h_full()
+                                .px_2()
+                                .flex_row()
+                                .items_center()
+                                .child(tool_title(t.icon(), tr(t.key())).flex_1())
+                                .child(icon_button(
+                                    Lucide::PanelBottom,
+                                    tr("dock.dock"),
+                                    || false,
+                                    move || t.set_mode(Mode::Dock),
+                                )),
+                        ),
                 )
                 .child(view().flex_1().w_full().min_h(px(0.)).child(panel(t)))
+                .child(floating_context_menu_layer())
         },
     )
 }

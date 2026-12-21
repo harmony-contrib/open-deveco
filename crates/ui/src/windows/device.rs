@@ -57,6 +57,7 @@ fn tr_string_title() -> impl Fn() -> String + Copy + 'static {
 }
 
 fn device_window_content() -> impl IntoElement {
+    super::track_tool_focus("tabs.device");
     view()
         .flex_1()
         .w_full()
