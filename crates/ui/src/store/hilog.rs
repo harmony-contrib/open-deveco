@@ -46,7 +46,7 @@ impl ViewFormat {
     }
 
     pub(crate) fn format_entry(&self, entry: &HiLogEntry) -> SharedString {
-        if entry.timestamp.is_empty() && entry.tag.is_empty() {
+        if entry.timestamp.is_empty() && *self == Self::standard() {
             return entry.raw.clone().into();
         }
         let mut prefix = String::new();
