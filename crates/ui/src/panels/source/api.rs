@@ -200,6 +200,16 @@ fn results(rows: Rows) -> impl IntoElement {
         }))
 }
 
+// The full kit path stays in the breadcrumb and tooltip. Its shared
+// prefix would hide the distinguishing name in the narrow sidebar.
+fn module_label(path: &str) -> String {
+    let module = path.rsplit_once(" / ").map_or(path, |(_, name)| name);
+    module
+        .rsplit_once('.')
+        .map_or(module, |(_, name)| name)
+        .to_owned()
+}
+
 fn module(rows: Rows, items: Arc<Vec<ApiEntry>>, start: usize, end: usize) -> View {
     let label = items[start].module.clone();
     let expanded = signal(start == 0);
@@ -237,7 +247,12 @@ fn module(rows: Rows, items: Arc<Vec<ApiEntry>>, start: usize, end: usize) -> Vi
                 14.,
                 || color(theme().muted_foreground),
             ))
-            .child(text(label).text_size(px(14.)).flex_1().truncate()),
+            .child(
+                text(module_label(&label))
+                    .text_size(px(14.))
+                    .flex_1()
+                    .truncate(),
+            ),
         )
         .child(when(
             move || expanded.get(),
@@ -288,7 +303,7 @@ fn entry(
         )
         .when(!nested, |b| {
             b.child(
-                text(module)
+                text(module_label(&module))
                     .max_w(relative(0.42))
                     .truncate()
                     .text_size(px(11.))
@@ -380,6 +395,21 @@ fn details() -> impl IntoElement {
         .child(content)
 }
 
+fn description(value: &str) -> String {
+    // SDK comments mix ArkTSDoc references and Markdown links. This
+    // offline pane shows their labels without opening external targets.
+    static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\[([^\]\n]+)\]\{@link\s+[^}\n]+\}").unwrap()
+    });
+    if !value.contains('[') {
+        return value.to_owned();
+    }
+    let markdown = LINK.replace_all(value, "$1");
+    nsh_base::text_view::Parser::new()
+        .markdown(&markdown)
+        .plain_text()
+}
+
 fn declaration(mut content: View, item: &ApiEntry) -> View {
     content = content
         .child(
@@ -398,7 +428,7 @@ fn declaration(mut content: View, item: &ApiEntry) -> View {
     if !item.summary.is_empty() {
         content = content
             .child(section("source.description"))
-            .child(text(item.summary.clone()).w_full().text_size(px(14.)));
+            .child(text(description(&item.summary)).w_full().text_size(px(14.)));
     }
     for (tag, value) in [
         ("@since", &item.since),
@@ -411,7 +441,7 @@ fn declaration(mut content: View, item: &ApiEntry) -> View {
     }
     if !item.parameters.is_empty() {
         content = content.child(section("source.parameters"));
-        for (name, description) in &item.parameters {
+        for (name, detail) in &item.parameters {
             content = content.child(
                 row()
                     .child(
@@ -419,7 +449,7 @@ fn declaration(mut content: View, item: &ApiEntry) -> View {
                             .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(text(description.clone()).flex_1().text_size(px(14.))),
+                    .child(text(description(detail)).flex_1().text_size(px(14.))),
             );
         }
     }
@@ -429,4 +459,26 @@ fn declaration(mut content: View, item: &ApiEntry) -> View {
             .child(text(item.example.clone()).w_full().text_size(px(14.)));
     }
     content
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_labels_distinguish_modules_and_render_sdk_references() {
+        assert_eq!(
+            module_label("@kit.AbilityKit / @ohos.app.ability.Ability"),
+            "Ability"
+        );
+        assert_eq!(
+            module_label("@kit.AbilityKit / @ohos.app.ability.UIAbility"),
+            "UIAbility"
+        );
+        assert_eq!(module_label("widgets"), "widgets");
+        assert_eq!(
+            description("See [UIAbility]{@link app.UIAbility} and [the guide](docroot://guide)."),
+            "See UIAbility and the guide."
+        );
+    }
 }
