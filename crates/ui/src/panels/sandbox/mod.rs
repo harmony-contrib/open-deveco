@@ -33,6 +33,7 @@ impl Query {
 #[derive(Clone)]
 struct State {
     generation: u64,
+    target: Option<(std::path::PathBuf, Option<String>, String)>,
     bundle: String,
     apps: Vec<String>,
     busy: bool,
@@ -53,6 +54,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             generation: 0,
+            target: None,
             bundle: String::new(),
             apps: vec![],
             busy: false,
@@ -73,12 +75,29 @@ impl Default for State {
 }
 
 impl State {
-    fn reset(&mut self, bundle: String) {
-        *self = Self {
-            generation: self.generation + 1,
-            bundle,
-            ..Default::default()
-        };
+    fn disconnect(&mut self) {
+        // Device handles and result sets expire with their connection. SQL
+        // editors belong to the selected application, including offline tabs.
+        self.generation += 1;
+        self.busy = false;
+        self.error.clear();
+        self.connection = None;
+        self.database = None;
+        self.path.clear();
+        self.prefs.clear();
+        self.clear_results();
+    }
+
+    fn select_app(&mut self, bundle: String) {
+        if self.bundle != bundle {
+            *self = Self {
+                generation: self.generation + 1,
+                target: self.target.take(),
+                apps: std::mem::take(&mut self.apps),
+                bundle,
+                ..Default::default()
+            };
+        }
     }
     fn clear_results(&mut self) {
         self.table = None;
@@ -88,6 +107,7 @@ impl State {
             *q = Query {
                 number: q.number,
                 sql: std::mem::take(&mut q.sql),
+                page_size: q.page_size,
                 ..Default::default()
             };
         }
@@ -243,23 +263,14 @@ fn open(path: String, prefs: bool, refresh: bool) {
                 };
                 Ok((path, db, page))
             },
-            |s, (path, db, page)| {
-                if let Some(result) = page {
-                    let previous = (
-                        s.table.clone(),
-                        s.current().executed.clone(),
-                        s.current().page_size,
-                    );
+            move |s, (path, db, page)| {
+                if !refresh || path != s.path {
                     s.clear_results();
-                    if s.active == 0 {
-                        s.table = previous.0;
-                    }
+                } else if let Some(result) = page {
+                    s.selected_cell = None;
                     let q = s.current_mut();
-                    q.executed = previous.1;
-                    q.page_size = previous.2;
+                    q.page = 0;
                     q.result = Arc::new(result);
-                } else {
-                    s.clear_results()
                 }
                 s.path = path;
                 s.database = Some(db);
@@ -332,6 +343,7 @@ fn row() -> View {
     view().flex_row().items_center().gap_1().flex_shrink_0()
 }
 fn targets() -> impl IntoElement {
+    let applications_list = computed(|| state().with(|s| s.apps.clone()));
     row()
         .w_full()
         .flex_wrap()
@@ -342,17 +354,13 @@ fn targets() -> impl IntoElement {
         .child(text(tr("sandbox.device")).text_size(px(12.)))
         .child(crate::workspace::device_menu(|| px(160.)))
         .child(text(tr("sandbox.application")).text_size(px(12.)))
-        .child(dynamic(|| {
-            let apps = state().with(|s| s.apps.clone());
-            let items = apps
+        .child(dynamic(move || {
+            let items = applications_list
+                .get()
                 .into_iter()
                 .map(|name| {
                     menu_action(name.clone(), move || {
-                        state().update(|s| {
-                            let apps = std::mem::take(&mut s.apps);
-                            s.reset(name.clone());
-                            s.apps = apps;
-                        })
+                        state().update(|s| s.select_app(name.clone()))
                     })
                     .into_element()
                 })
@@ -393,7 +401,7 @@ fn targets() -> impl IntoElement {
                 },
                 || {
                     if connected() {
-                        state().update(|s| s.reset(s.bundle.clone()))
+                        state().update(State::disconnect)
                     } else {
                         connect()
                     }
@@ -408,7 +416,6 @@ fn targets() -> impl IntoElement {
 }
 
 pub(crate) fn panel() -> impl IntoElement {
-    let previous = signal(None);
     effect(move || {
         let key = (
             store::current_project_root(),
@@ -416,16 +423,24 @@ pub(crate) fn panel() -> impl IntoElement {
             store::hilog::active_bundle(),
         );
         untracked(|| {
-            if previous.get_untracked().as_ref() != Some(&key) {
-                state().update(|s| s.reset(key.2.clone()));
-                if key.1.is_some() {
-                    applications()
-                }
-                previous.set(Some(key));
+            let changed = state().with_untracked(|s| s.target.as_ref() != Some(&key));
+            let connected_device = key.1.is_some();
+            if changed {
+                state().update(|s| {
+                    *s = State {
+                        generation: s.generation + 1,
+                        bundle: key.2.clone(),
+                        target: Some(key),
+                        ..Default::default()
+                    };
+                });
+            }
+            if connected_device && state().with_untracked(|s| s.apps.is_empty() && !s.busy) {
+                applications();
             }
         });
     });
-    cleanup(|| state().update(|s| s.reset(String::new())));
+    cleanup(|| state().update(State::disconnect));
     view()
         .test_id("sandbox.panel")
         .w_full()
@@ -470,7 +485,10 @@ pub(crate) fn panel() -> impl IntoElement {
                         resizable_panel()
                             .size(Some(px(325.)))
                             .min_size(px(196.))
-                            .child(views::workspace()),
+                            .child(crate::controls::viewport::horizontal(
+                                478.,
+                                views::workspace(),
+                            )),
                     ),
             ),
         )
@@ -521,6 +539,78 @@ mod tests {
         app.press("text:数据表")?;
         app.wait_for("总条数  0")?;
         Ok(())
+    }
+
+    #[component]
+    fn RemountHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let visible = signal(true);
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::controls::primary_button("Change tool", move || {
+                visible.update(|v| *v = !*v)
+            }))
+            .child(when(move || visible.get(), panel))
+    }
+
+    #[test]
+    fn query_text_survives_a_tool_switch_without_a_connection() -> Result<(), String> {
+        let mut ui = Headless::start(EngineConfig {
+            viewport: Size::new(px(740.), px(610.)),
+            ..EngineConfig::new(nsh_testing::windowed_root::<RemountHarness>())
+        })
+        .unwrap();
+        ui.wait_for("New Query")?;
+        ui.press("New Query")?;
+        assert!(!ui.screen().enabled("id:sandbox.database")?);
+        ui.type_text("id:sandbox.sql", "-- ProbeNote")?;
+        ui.press("text:Data Table")?;
+        ui.press("text:SQL Editor 1")?;
+        assert_eq!(
+            ui.screen().input_text("id:sandbox.sql")?,
+            Some("-- ProbeNote")
+        );
+        ui.press("Change tool")?;
+        ui.wait_for_gone("id:sandbox.sql", std::time::Duration::from_secs(1))?;
+        ui.press("Change tool")?;
+        ui.wait_for("id:sandbox.sql")?;
+        assert_eq!(
+            ui.screen().input_text("id:sandbox.sql")?,
+            Some("-- ProbeNote")
+        );
+        assert!(!ui.screen().enabled("id:sandbox.page_size")?);
+        Ok(())
+    }
+
+    #[test]
+    fn disconnect_drops_device_results_but_keeps_tabs_until_the_app_changes() {
+        let mut s = State {
+            bundle: "app.one".into(),
+            apps: vec!["app.one".into(), "app.two".into()],
+            ..Default::default()
+        };
+        s.add_query();
+        s.current_mut().sql = "SELECT 1".into();
+        s.current_mut().page_size = Some(50);
+        s.current_mut().result = Arc::new(SandboxQueryResult {
+            total: 7,
+            ..Default::default()
+        });
+        let generation = s.generation;
+        s.disconnect();
+        assert_ne!(s.generation, generation);
+        assert_eq!(s.apps, ["app.one", "app.two"]);
+        assert_eq!(s.current().sql, "SELECT 1");
+        assert_eq!(s.current().limit(), 50);
+        assert_eq!(s.current().result.total, 0);
+        s.select_app("app.one".into());
+        assert_eq!(s.active, 1);
+        s.select_app("app.two".into());
+        assert_eq!(s.active, 0);
+        assert_eq!(s.queries.len(), 1);
+        assert_eq!(s.apps.len(), 2);
     }
 
     #[test]

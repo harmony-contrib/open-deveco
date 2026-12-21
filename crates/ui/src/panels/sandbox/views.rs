@@ -39,6 +39,16 @@ fn node(
 }
 
 pub(super) fn tree() -> impl IntoElement {
+    let structure = computed(|| {
+        state().with(|s| {
+            (
+                s.connection.as_ref().map(|v| v.files().to_vec()),
+                s.path.clone(),
+                s.database.as_ref().map(|db| db.tables().to_vec()),
+                s.table.clone(),
+            )
+        })
+    });
     view()
         .size_full()
         .test_id("sandbox.tree")
@@ -67,77 +77,83 @@ pub(super) fn tree() -> impl IntoElement {
                     .disabled(busy),
                 ),
         )
-        .child(scroll().flex_1().w_full().min_h(px(0.)).child(dynamic(|| {
-            let s = state().get();
-            let mut tree = view().w_full().flex_col().px_1();
-            let Some(session) = s.connection else {
-                return tree;
-            };
-            if session.files().is_empty() {
-                return tree.child(text(tr("sandbox.empty")).text_size(px(12.)));
-            }
-            let mut section = false;
-            for file in session.files() {
-                if file.preferences && !section {
-                    section = true;
-                    tree = tree.child(
-                        text(tr("sandbox.preferences"))
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .py_1(),
-                    );
-                }
-                let path = file.path.clone();
-                let prefs = file.preferences;
-                let active = s.path == path;
-                let icon = if prefs {
-                    Lucide::ListTree
-                } else {
-                    Lucide::Database
-                };
-                let label = if session
-                    .files()
-                    .iter()
-                    .any(|other| other.path != path && basename(&other.path) == basename(&path))
-                {
-                    path.trim_start_matches("data/storage/").to_string()
-                } else {
-                    basename(&path)
-                };
-                tree = tree.child(node(label, icon, 3., active, move || {
-                    open(path.clone(), prefs, false)
-                }));
-                if active && let Some(db) = &s.database {
-                    for t in db.tables() {
-                        let name = t.name.clone();
-                        let selected = s.table.as_ref() == Some(&name);
-                        tree = tree.child(node(
-                            name.clone(),
-                            Lucide::Columns2,
-                            14.,
-                            selected,
-                            move || execute(table_query(&name), 0, Some(name.clone())),
-                        ));
-                        if selected {
-                            for (name, ty) in &t.columns {
-                                tree = tree.child(
-                                    text(format!("{name}  {ty}"))
-                                        .pl(px(27.))
-                                        .h(px(21.))
-                                        .truncate()
-                                        .text_size(px(11.))
-                                        .text_color(|| theme().muted_foreground),
-                                );
+        .child(
+            scroll()
+                .flex_1()
+                .w_full()
+                .min_h(px(0.))
+                .child(dynamic(move || {
+                    let (files, current, schema, table) = structure.get();
+                    let mut tree = view().w_full().flex_col().px_1();
+                    let Some(files) = files else {
+                        return tree;
+                    };
+                    if files.is_empty() {
+                        return tree.child(text(tr("sandbox.empty")).text_size(px(12.)));
+                    }
+                    let mut section = false;
+                    for file in &files {
+                        if file.preferences && !section {
+                            section = true;
+                            tree = tree.child(
+                                text(tr("sandbox.preferences"))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .py_1(),
+                            );
+                        }
+                        let path = file.path.clone();
+                        let prefs = file.preferences;
+                        let active = current == path;
+                        let icon = if prefs {
+                            Lucide::ListTree
+                        } else {
+                            Lucide::Database
+                        };
+                        let label = if files.iter().any(|other| {
+                            other.path != path && basename(&other.path) == basename(&path)
+                        }) {
+                            path.trim_start_matches("data/storage/").to_string()
+                        } else {
+                            basename(&path)
+                        };
+                        tree = tree.child(node(label, icon, 3., active, move || {
+                            open(path.clone(), prefs, false)
+                        }));
+                        if active && let Some(tables) = &schema {
+                            for t in tables {
+                                let name = t.name.clone();
+                                let selected = table.as_ref() == Some(&name);
+                                tree = tree.child(node(
+                                    name.clone(),
+                                    Lucide::Columns2,
+                                    14.,
+                                    selected,
+                                    move || execute(table_query(&name), 0, Some(name.clone())),
+                                ));
+                                if selected {
+                                    for (name, ty) in &t.columns {
+                                        tree = tree.child(
+                                            text(format!("{name}  {ty}"))
+                                                .pl(px(27.))
+                                                .h(px(21.))
+                                                .truncate()
+                                                .text_size(px(11.))
+                                                .text_color(|| theme().muted_foreground),
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            }
-            tree
-        })))
+                    tree
+                })),
+        )
 }
 
 fn tabs() -> impl IntoElement {
+    let numbers =
+        computed(|| state().with(|s| s.queries.iter().map(|q| q.number).collect::<Vec<_>>()));
     scroll()
         .horizontal()
         .h(px(35.))
@@ -145,13 +161,13 @@ fn tabs() -> impl IntoElement {
         .flex_shrink_0()
         .border_b_1()
         .border_color(|| theme().border)
-        .child(dynamic(|| {
+        .child(dynamic(move || {
             let mut tabs = row().px_1().h_full();
-            for (i, q) in state().get().queries.iter().enumerate() {
+            for (i, number) in numbers.get().into_iter().enumerate() {
                 let label = if i == 0 {
                     tr("sandbox.data")()
                 } else {
-                    format!("{} {}", tr("sandbox.editor")(), q.number).into()
+                    format!("{} {}", tr("sandbox.editor")(), number).into()
                 };
                 tabs = tabs.child(
                     scope_chip(
@@ -178,6 +194,18 @@ fn tabs() -> impl IntoElement {
 }
 
 fn editor() -> impl IntoElement {
+    let databases = computed(|| {
+        state().with(|s| {
+            s.connection.as_ref().map(|session| {
+                session
+                    .files()
+                    .iter()
+                    .filter(|f| !f.preferences)
+                    .map(|f| f.path.clone())
+                    .collect::<Vec<_>>()
+            })
+        })
+    });
     view()
         .w_full()
         .flex_col()
@@ -189,11 +217,10 @@ fn editor() -> impl IntoElement {
         .child(
             row()
                 .child(text(tr("sandbox.database")).text_size(px(12.)))
-                .child(dynamic(|| {
+                .child(dynamic(move || {
                     let mut options = Vec::new();
-                    if let Some(session) = state().get().connection {
-                        for file in session.files().iter().filter(|f| !f.preferences) {
-                            let path = file.path.clone();
+                    if let Some(files) = databases.get() {
+                        for path in files {
                             options.push(
                                 menu_action(basename(&path), move || {
                                     open(path.clone(), false, false)
@@ -202,20 +229,26 @@ fn editor() -> impl IntoElement {
                             );
                         }
                     }
-                    config_menu(
-                        Lucide::Database,
-                        || {
-                            state().with(|s| {
-                                if s.database.is_some() {
-                                    basename(&s.path).into()
-                                } else {
-                                    tr("sandbox.choose")()
-                                }
-                            })
-                        },
-                        || px(140.),
-                        options,
-                    )
+                    let empty = options.is_empty();
+                    view()
+                        .min_w(px(0.))
+                        .test_id("sandbox.database")
+                        .disabled(move || empty || busy())
+                        .style_when(move || empty || busy(), |s| s.opacity(0.45))
+                        .child(config_menu(
+                            Lucide::Database,
+                            || {
+                                state().with(|s| {
+                                    if s.database.is_some() {
+                                        basename(&s.path).into()
+                                    } else {
+                                        tr("sandbox.choose")()
+                                    }
+                                })
+                            },
+                            || px(140.),
+                            options,
+                        ))
                 })),
         )
         .child(
@@ -259,11 +292,12 @@ fn editor() -> impl IntoElement {
 }
 
 fn pager() -> impl IntoElement {
+    let locked = || busy() || state().with(|s| s.database.is_none());
     let sizes: Vec<AnyElement> = [20, 50, 100]
         .into_iter()
         .map(|n| {
             menu_action(n.to_string(), move || {
-                if busy() {
+                if locked() {
                     return;
                 }
                 state().update(|s| s.current_mut().page_size = Some(n));
@@ -291,6 +325,14 @@ fn pager() -> impl IntoElement {
             sizes.into_iter().fold(
                 crate::controls::popup_menu().trigger(
                     row()
+                        .test_id("sandbox.page_size")
+                        .role(AccessibilityRole::Button)
+                        .accessible(true)
+                        .label(tr("sandbox.perpage"))
+                        .focusable(true)
+                        .disabled(locked)
+                        .style_when(locked, |s| s.opacity(0.45))
+                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                         .h(px(25.))
                         .px_1()
                         .rounded(px(3.))
@@ -460,6 +502,10 @@ fn grid() -> impl IntoElement {
 }
 
 fn prefs() -> impl IntoElement {
+    let entries = computed(|| state().with(|s| s.prefs.clone()));
+    // Busy and error notifications must not replace the input's owner. The
+    // draft lasts until the selected preference changes or saving succeeds.
+    let selected = computed(|| state().with(|s| s.prefs.get(s.edit?).cloned()));
     view()
         .flex_1()
         .w_full()
@@ -480,62 +526,109 @@ fn prefs() -> impl IntoElement {
                     .disabled(busy),
                 ),
         )
-        .child(scroll().flex_1().min_h(px(0.)).w_full().child(dynamic(|| {
-            let mut list = view().w_full().flex_col();
-            for (i, item) in state().get().prefs.into_iter().enumerate() {
-                list = list.child(
-                    button()
-                        .w_full()
-                        .flex_col()
-                        .px_2()
-                        .py_1()
-                        .border_b_1()
-                        .border_color(|| theme().border)
-                        .hover(|s| s.bg(|| theme().accent))
-                        .on_press(move || state().update(|s| s.edit = Some(i)))
-                        .child(
-                            text(format!("{}  ·  {}", item.key, item.kind))
-                                .text_size(px(12.))
-                                .text_color(|| theme().muted_foreground),
-                        )
-                        .child(
-                            text(item.value)
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .child(dynamic(move || {
+                    let mut list = view().w_full().flex_col();
+                    for (i, item) in entries.get().into_iter().enumerate() {
+                        list = list.child(
+                            button()
                                 .w_full()
-                                .truncate()
-                                .text_size(px(13.))
-                                .text_color(|| theme().foreground),
-                        ),
-                );
-            }
-            list
-        })))
-        .child(dynamic(|| {
+                                .flex_col()
+                                .px_2()
+                                .py_1()
+                                .border_b_1()
+                                .border_color(|| theme().border)
+                                .hover(|s| s.bg(|| theme().accent))
+                                .disabled(busy)
+                                .on_press(move || {
+                                    state().update(|s| {
+                                        s.edit = Some(i);
+                                        s.error.clear();
+                                    })
+                                })
+                                .child(
+                                    text(format!("{}  ·  {}", item.key, item.kind))
+                                        .text_size(px(12.))
+                                        .text_color(|| theme().muted_foreground),
+                                )
+                                .child(
+                                    text(item.value)
+                                        .w_full()
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .text_color(|| theme().foreground),
+                                ),
+                        );
+                    }
+                    list
+                })),
+        )
+        .child(dynamic(move || {
             let mut form = view().w_full().flex_col().gap_1();
-            if let Some(entry) = state().with(|s| s.prefs.get(s.edit?).cloned()) {
+            if let Some(entry) = selected.get() {
                 let editable = entry.editable;
                 let draft = signal(entry.value);
-                form = form
-                    .child(text(entry.key).text_size(px(12.)))
-                    .child(
-                        text_field()
-                            .test_id("sandbox.pref")
-                            .w_full()
-                            .value(move || draft.get())
-                            .on_change(move |v: &str| draft.set(v.to_owned()))
-                            .disabled(move || !editable || busy()),
-                    )
-                    .child(
-                        row()
-                            .child(
-                                primary_button(tr("sandbox.save"), move || {
-                                    save(draft.get_untracked())
-                                })
-                                .disabled(move || !editable || busy()),
-                            )
-                            .child(secondary_button(tr("sandbox.cancel"), || {
-                                state().update(|s| s.edit = None)
-                            })),
+                let cancel = || {
+                    if !busy() {
+                        state().update(|s| {
+                            s.edit = None;
+                            s.error.clear();
+                        });
+                    }
+                };
+                let commit = move || {
+                    if editable && !busy() {
+                        save(draft.get_untracked());
+                    }
+                };
+                let field = element_ref();
+                let focused = signal(false);
+                field.on_focus_in(move || focused.set(true));
+                field.on_focus_out(move || focused.set(false));
+                effect(move || {
+                    if focused.get() && !crate::modals::is_open() {
+                        // Handle Return before the single-line input can blur.
+                        // A rejected write keeps the same draft and focus.
+                        let opts = nsh_core::element::KeyOptions {
+                            when: nsh_core::keymap::When::Always,
+                            over_focused: nsh_core::keymap::OverFocused::Always,
+                            ..Default::default()
+                        };
+                        nsh_core::element::on_key_with("escape", opts, move |_| cancel());
+                        nsh_core::element::on_key_with("enter", opts, move |_| commit());
+                    }
+                });
+                form = form.child(text(entry.key).text_size(px(12.))).child(
+                    text_field()
+                        .test_id("sandbox.pref")
+                        .element_ref(&field)
+                        .auto_focus(true)
+                        .w_full()
+                        .value(move || draft.get())
+                        .on_change(move |v: &str| draft.set(v.to_owned()))
+                        .readonly(move || !editable || busy()),
+                );
+                if !editable {
+                    form = form.child(
+                        text(tr("sandbox.readonly"))
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground),
                     );
+                }
+                form = form.child(
+                    row()
+                        .flex_wrap()
+                        .child(
+                            primary_button(tr("sandbox.save"), commit)
+                                .test_id("sandbox.save")
+                                .disabled(move || !editable || busy()),
+                        )
+                        .child(secondary_button(tr("sandbox.cancel"), cancel).disabled(busy)),
+                );
             }
             form
         }))
@@ -561,6 +654,84 @@ pub(super) fn workspace() -> impl IntoElement {
 mod tests {
     use super::*;
     use nsh_testing::Headless;
+
+    struct RejectWrite;
+
+    impl AppInspection for RejectWrite {
+        fn files(&self) -> &[open_deveco_core::SandboxFile] {
+            &[]
+        }
+        fn database(&self, _: &str) -> CoreResult<Arc<dyn SandboxDatabase>> {
+            unreachable!()
+        }
+        fn preferences(&self, _: &str) -> CoreResult<Vec<PreferencesEntry>> {
+            unreachable!()
+        }
+        fn set_preference(
+            &self,
+            _: &str,
+            _: &PreferencesEntry,
+            value: &str,
+        ) -> CoreResult<Vec<PreferencesEntry>> {
+            Err(open_deveco_core::CoreError::InvalidInput(format!(
+                "Rejected {value}"
+            )))
+        }
+    }
+
+    #[component]
+    fn PreferencesHost() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        state().update(|s| {
+            s.connection = Some(Arc::new(RejectWrite));
+            s.path = "prefs".into();
+            s.prefs = [("Editable", true), ("Locked", false)]
+                .into_iter()
+                .map(|(key, editable)| PreferencesEntry {
+                    key: key.into(),
+                    kind: "string".into(),
+                    value: "old".into(),
+                    editable,
+                })
+                .collect();
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                state().with(|s| {
+                    if s.error.contains("Rejected new") {
+                        "Failed"
+                    } else {
+                        ""
+                    }
+                })
+            }))
+            .child(prefs())
+    }
+
+    #[test]
+    fn preference_draft_survives_a_failed_save_and_escape_cancels() -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            PreferencesHost,
+        >()))
+        .unwrap();
+        app.wait_for("Editable  ·  string")?;
+        app.press("Editable  ·  string")?;
+        app.clear("id:sandbox.pref")?;
+        app.type_text("id:sandbox.pref", "new")?;
+        app.press_key("enter")?;
+        app.wait_for("Failed")?;
+        assert_eq!(app.screen().input_text("id:sandbox.pref")?, Some("new"));
+
+        app.press_key("escape")?;
+        app.wait_for_gone("id:sandbox.pref", std::time::Duration::from_secs(1))?;
+        app.press("Locked  ·  string")?;
+        app.wait_for("This preference is read-only.")?;
+        assert!(!app.screen().enabled("id:sandbox.save")?);
+        Ok(())
+    }
 
     #[component]
     fn ResultGrid() -> impl IntoElement {

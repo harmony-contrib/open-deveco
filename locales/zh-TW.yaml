@@ -1113,6 +1113,7 @@ device_tools:
   working: "正在處理…"
 
 profiles:
+  confirm_delete: "確定刪除預覽設定檔「%{name}」嗎？"
   title: "設定檔"
   multi: "多設定檔預覽"
   running: "執行中的設定檔"
@@ -2659,6 +2660,7 @@ structure:
   no_data: "暫無資料"
 
 sandbox:
+  readonly: "此偏好設定為唯讀。"
   title: "資料庫檢查器"
   device: "裝置名稱"
   application: "應用程式"
@@ -2874,6 +2876,14 @@ migration:
   replace: "替換已棄用的 API"
 
 inspector:
+  event_filter: "篩選"
+  event_time: "時間"
+  event_type: "事件類型"
+  event_window: "視窗 ID"
+  reset_view: "重設 3D 視角"
+  search_process: "依處理程序名稱或 PID 篩選"
+  spacing_less: "縮小圖層間距"
+  spacing_more: "增加圖層間距"
   click: "點擊"
   node_id: "識別碼"
   node_type: "元件類型"

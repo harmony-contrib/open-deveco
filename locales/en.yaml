@@ -1113,6 +1113,7 @@ device_tools:
   working: "Working…"
 
 profiles:
+  confirm_delete: "Delete the preview profile “%{name}”?"
   title: "Profile"
   multi: "Multi-profile preview"
   running: "Running Profiles"
@@ -2659,6 +2660,7 @@ structure:
   no_data: "No Data"
 
 sandbox:
+  readonly: "This preference is read-only."
   title: "Database Inspector"
   device: "Device Name"
   application: "Application"
@@ -2874,6 +2876,14 @@ migration:
   replace: "Replace"
 
 inspector:
+  event_filter: "Filter"
+  event_time: "Time"
+  event_type: "Event type"
+  event_window: "Window ID"
+  reset_view: "Reset 3D view"
+  search_process: "Filter by process name or PID"
+  spacing_less: "Decrease layer spacing"
+  spacing_more: "Increase layer spacing"
   click: "Click"
   node_id: "ID"
   node_type: "Component type"

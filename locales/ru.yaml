@@ -1113,6 +1113,7 @@ device_tools:
   working: "Выполнение…"
 
 profiles:
+  confirm_delete: "Удалить профиль предпросмотра «%{name}»?"
   title: "Профиль"
   multi: "Несколько профилей"
   running: "Запущенные профили"
@@ -2659,6 +2660,7 @@ structure:
   no_data: "Нет данных"
 
 sandbox:
+  readonly: "Этот параметр доступен только для чтения."
   title: "Инспектор баз данных"
   device: "Устройство"
   application: "Приложение"
@@ -2874,6 +2876,14 @@ migration:
   replace: "Заменить устаревший API"
 
 inspector:
+  event_filter: "Фильтр"
+  event_time: "Время"
+  event_type: "Тип события"
+  event_window: "ID окна"
+  reset_view: "Сбросить вид 3D"
+  search_process: "Фильтр по имени процесса или PID"
+  spacing_less: "Уменьшить расстояние между слоями"
+  spacing_more: "Увеличить расстояние между слоями"
   click: "Нажатие"
   node_id: "Идентификатор"
   node_type: "Тип компонента"
