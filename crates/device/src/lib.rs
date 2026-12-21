@@ -220,6 +220,67 @@ impl DeviceService for DeviceManager {
     fn clean_bundle_data(&self, device_id: &str, bundle: &str, cache_only: bool) -> CoreResult<()> {
         management::clean(&self.current_toolchain(), device_id, bundle, cache_only)
     }
+    fn dump_bundle(
+        &self,
+        device_id: &str,
+        bundle: &str,
+    ) -> CoreResult<open_deveco_core::BundleDetails> {
+        management::dump_bundle(&self.current_toolchain(), device_id, bundle)
+    }
+    fn set_bundle_permission(
+        &self,
+        device_id: &str,
+        bundle: &str,
+        permission: &str,
+        granted: bool,
+    ) -> CoreResult<()> {
+        management::set_bundle_permission(
+            &self.current_toolchain(),
+            device_id,
+            bundle,
+            permission,
+            granted,
+        )
+    }
+    fn apply_device_appearance(
+        &self,
+        device_id: &str,
+        appearance: open_deveco_core::DeviceAppearance,
+    ) -> CoreResult<()> {
+        if let Some(posture) = appearance.fold_posture {
+            use open_deveco_core::{EmulatorControl, EmulatorFoldState, EmulatorService};
+            let inventory = self.emulators.inventory();
+            if let Some(guest) = inventory.instances.iter().find(|i| {
+                i.hdc_port
+                    .is_some_and(|port| device_id == format!("127.0.0.1:{port}"))
+            }) {
+                let fold = match posture {
+                    open_deveco_core::DeviceFoldPosture::Unfolded => EmulatorFoldState::Open,
+                    open_deveco_core::DeviceFoldPosture::HalfFolded => EmulatorFoldState::HalfOpen,
+                    open_deveco_core::DeviceFoldPosture::Folded => EmulatorFoldState::Closed,
+                };
+                if let Ok(caps) = self.emulators.capabilities(&guest.id)
+                    && caps.folds.contains(&fold)
+                {
+                    self.emulators
+                        .control(&guest.id, EmulatorControl::SetFoldState(fold))?;
+                    let rest = open_deveco_core::DeviceAppearance {
+                        fold_posture: None,
+                        ..appearance
+                    };
+                    if rest.color_mode.is_none() && rest.font_scale.is_none() {
+                        return Ok(());
+                    }
+                    return management::apply_appearance(
+                        &self.current_toolchain(),
+                        device_id,
+                        rest,
+                    );
+                }
+            }
+        }
+        management::apply_appearance(&self.current_toolchain(), device_id, appearance)
+    }
     fn take_screenshot(&self, device_id: &str) -> CoreResult<DeviceScreen> {
         screen::capture(&self.current_toolchain(), device_id)
     }

@@ -791,6 +791,15 @@ pub(super) fn panes() -> impl IntoElement {
         )
 }
 
+pub(crate) fn open_file(path: PathBuf) {
+    sync_target();
+    if !store::BottomTab::HiLog.visible() {
+        store::select_bottom_stripe_tab(store::BottomTab::HiLog);
+    }
+    crate::projects::local::<OpenArchive>().update(|s| s.0 = true);
+    analyze(Source::File(path));
+}
+
 pub(crate) fn use_release(directory: PathBuf) {
     cancel();
     sync_target();
