@@ -198,16 +198,14 @@ fn apps() -> impl IntoElement {
                         .unwrap_or_else(tr("cloud.select_app"))
                 })
             })
-            .test_id("cloud.apps"),
+            .test_id("cloud.apps")
+            .disabled(|| get(|s| !s.can_choose_app()))
+            .disabled_style(|s| s.opacity(0.45)),
         );
         for app in get(|s| s.apps.clone()) {
             menu = menu.child(menu_action(
                 format!("{} · {}", app.name, app.bundle),
-                move || {
-                    if !busy() && get(|s| s.app.as_ref() != Some(&app)) {
-                        edit(|s| s.select_app(Some(app.clone())))
-                    }
-                },
+                move || edit(|s| s.choose_app(&app)),
             ));
         }
         menu

@@ -30,6 +30,7 @@ struct Mock {
 #[derive(PartialEq)]
 enum Step {
     Account,
+    Report,
     Invocation,
     Symbolication,
     Mapping(usize),
@@ -41,13 +42,11 @@ struct Pause {
 }
 impl Mock {
     fn pause_after(&self, completed: Step) {
-        let mut slot = self.pause.lock().unwrap();
-        if let Some(gate) = slot.as_ref()
-            && gate.after == completed
-        {
+        // Do not serialize the replacement request behind the paused one.
+        let gate = self.pause.lock().unwrap().take_if(|p| p.after == completed);
+        if let Some(gate) = gate {
             gate.entered.send(()).unwrap();
             gate.resume.recv_timeout(Duration::from_secs(5)).unwrap();
-            *slot = None;
         }
     }
 }
@@ -222,6 +221,7 @@ impl ApmProvider for Mock {
             .lock()
             .unwrap()
             .push((target.id.clone(), days, "faults"));
+        self.pause_after(Step::Report);
         if target.id == "maps" {
             return match days {
                 1 => Ok(vec![]),
@@ -260,6 +260,7 @@ impl ApmProvider for Mock {
             .lock()
             .unwrap()
             .push((target.id.clone(), days, "metrics"));
+        self.pause_after(Step::Report);
         Ok(vec![Metric {
             name: "Frame rate".into(),
             value: if target.id == "maps" { 30. } else { 60. },
@@ -751,6 +752,86 @@ fn changing_apps_loads_only_the_visible_report_and_resets_search() -> Result<(),
         ]
     );
     Ok(())
+}
+
+#[test]
+fn switching_apps_cancels_the_provider_and_discards_late_errors() {
+    let (tx, rx) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let apps = Mock::default().projects(&AtomicBool::new(false)).unwrap();
+    let next = apps[1].clone();
+    let mut state = State {
+        app: Some(app()),
+        apps,
+        faults: Report::Loading,
+        operation: Some(Operation {
+            kind: Job::Report,
+            receiver: Arc::new(Mutex::new(rx)),
+            cancel: cancel.clone(),
+        }),
+        ..Default::default()
+    };
+    state.choose_app(&app());
+    assert!(!cancel.load(Ordering::Acquire));
+    assert!(matches!(state.faults, Report::Loading));
+    state.choose_app(&next);
+    assert!(cancel.load(Ordering::Acquire));
+    assert!(tx.send(Event::Failed("Late error".into())).is_err());
+    assert_eq!(state.app.as_ref(), Some(&next));
+    assert!(state.needs_report());
+}
+
+#[test]
+fn both_selectors_replace_in_flight_reports_without_waiting_for_the_old_app() -> Result<(), String>
+{
+    let (_restore, backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.connect")?;
+    ui.press("id:cloud.connect")?;
+    ui.wait_for("Offline")?;
+    let (waiting, release) = pause(&backend, Step::Report);
+    ui.press("Show operation reports")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.press("id:cloud.apps >> nth=0")?;
+    ui.press("Maps · org.maps")?;
+    ui.wait_for("Maps crash")?;
+    assert_eq!(ui.screen().count("Maps")?, 2);
+    release.send(()).unwrap();
+
+    let (waiting, release) = pause(&backend, Step::Report);
+    ui.press("id:cloud.metrics")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.press("id:cloud.apps >> nth=1")?;
+    ui.press("Demo · org.demo")?;
+    ui.wait_for("60 fps")?;
+    assert_eq!(ui.screen().count("Demo")?, 2);
+    release.send(()).unwrap();
+    ui.press("id:cloud.crash")?;
+    ui.wait_for("Unexpected error")?;
+    ui.press("id:cloud.metrics")?;
+    ui.wait_for("60 fps")?;
+    assert_eq!(ui.screen().count("30 fps")?, 0);
+    Ok(())
+}
+
+#[test]
+fn both_app_selectors_are_unavailable_during_a_review() -> Result<(), String> {
+    let (_restore, backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.connect")?;
+    ui.press("id:cloud.connect")?;
+    ui.wait_for("Offline")?;
+    ui.press("Show operation reports")?;
+    ui.wait_for("Unexpected error")?;
+    let (waiting, release) = pause(&backend, Step::Account);
+    ui.press("Review Status")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    for selector in ["id:cloud.apps >> nth=0", "id:cloud.apps >> nth=1"] {
+        assert!(!ui.screen().enabled(selector)?);
+    }
+    release.send(()).unwrap();
+    ui.wait_for("In review")?;
+    ui.press("id:cloud.apps >> nth=1")?;
+    ui.press("Maps · org.maps")?;
+    ui.wait_for("Maps crash")
 }
 
 #[test]
