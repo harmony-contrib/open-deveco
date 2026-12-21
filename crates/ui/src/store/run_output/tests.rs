@@ -346,6 +346,9 @@ fn stop_disables_toolbar_and_config_actions_and_recovers_on_all_paths() -> Resul
     assert!(!ui.screen().enabled("id:toolbar.debug-config.0")?);
     ui.press_key("escape")?;
     let _ = release_tx.send(());
+    ui.wait_until("Normal stop logged", Duration::from_secs(3), |screen| {
+        screen.texts().iter().any(|s| s.contains("aa force-stop"))
+    })?;
     ui.wait_for("Stop idle")?;
     assert!(ui.screen().enabled("id:toolbar.run")?);
     assert!(ui.screen().enabled("id:toolbar.debug")?);
@@ -399,7 +402,7 @@ fn stop_disables_toolbar_and_config_actions_and_recovers_on_all_paths() -> Resul
             .iter()
             .filter(|s| s.contains("aa force-stop"))
             .count(),
-        1
+        0
     );
     Ok(())
 }
