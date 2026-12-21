@@ -233,10 +233,10 @@ mod refactoring {
             lsp: service.clone(),
             ..original
         });
-        // Exercise the expanded in-window menu bar.
+        // Reserve room for both the full toolbar and the expanded in-window menu.
         let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Workspace>());
         config.environment.os = nsh_core::platform::Os::Linux;
-        config.viewport = nsh_engine::Size::new(px(1320.), px(920.));
+        config.viewport = nsh_engine::Size::new(px(1970.), px(920.));
         let mut ui = Headless::start(config).expect("workspace");
         ui.wait_for("Buffers abc abc")?;
         preview(&mut ui)?;
