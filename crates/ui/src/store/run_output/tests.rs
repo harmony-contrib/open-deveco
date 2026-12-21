@@ -315,10 +315,13 @@ fn stop_disables_toolbar_and_config_actions_and_recovers_on_all_paths() -> Resul
     let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<StopHarness>());
     cfg.viewport = nsh_engine::Size::new(px(980.), px(560.));
     let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("Start stop-fixture")?;
+    ui.wait_for("id:toolbar.run")?;
 
     // Launch app so stop is available.
     ui.press("Start stop-fixture")?;
     ui.wait_for("[phone] Launched org.example/EntryAbility")?;
+    ui.wait_for("id:run-stop")?;
     ui.wait_for("Stop idle")?;
     assert!(ui.screen().enabled("id:toolbar.run")?);
     assert!(ui.screen().enabled("id:toolbar.debug")?);
@@ -353,6 +356,7 @@ fn stop_disables_toolbar_and_config_actions_and_recovers_on_all_paths() -> Resul
     ui.wait_until("Second launch", Duration::from_secs(3), |_| {
         service.launches.load(Ordering::Relaxed) == 2
     })?;
+    ui.wait_for("id:run-stop")?;
     ui.wait_for("Stop idle")?;
     service.fail_stop.store(true, Ordering::Relaxed);
     ui.press("id:run-stop")?;
@@ -364,6 +368,7 @@ fn stop_disables_toolbar_and_config_actions_and_recovers_on_all_paths() -> Resul
     assert!(ui.screen().enabled("id:toolbar.debug")?);
 
     // Path 3: Timed-out stop restores availability even while the device call is still blocked.
+    ui.wait_for("id:run-stop")?;
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     *service.stop_entered.lock().unwrap() = Some(entered_tx);
