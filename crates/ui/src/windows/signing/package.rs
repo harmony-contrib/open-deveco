@@ -447,61 +447,115 @@ mod tests {
         Ok(())
     }
 
+    #[component]
+    fn InterruptibleFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let cancel_flag = signal(Arc::new(AtomicBool::new(false)));
+        let observed = signal(String::from("cancel=false"));
+        let _poll = set_interval(std::time::Duration::from_millis(50), move || {
+            let next = format!(
+                "cancel={}",
+                cancel_flag.get_untracked().load(Ordering::Acquire)
+            );
+            if observed.get_untracked() != next {
+                observed.set(next);
+            }
+        });
+        let start = move || {
+            let flag = Arc::new(AtomicBool::new(false));
+            cancel_flag.set(flag.clone());
+            state().update(|s| {
+                s.busy = true;
+                s.failed = false;
+                s.transfer = Some(Transfer {
+                    progress: Arc::new(AtomicU8::new(42)),
+                    cancel: flag,
+                    interruptible: true,
+                });
+            });
+            open_upload();
+        };
+        view()
+            .size_full()
+            .flex_col()
+            .child(primary_button("Start Interruptible", start))
+            .child(text(move || SharedString::from(observed.get())))
+            .child(super::super::upload())
+    }
+
+    #[component]
+    fn NonInterruptibleFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let cancel_flag = signal(Arc::new(AtomicBool::new(false)));
+        let observed = signal(String::from("cancel=false"));
+        let _poll = set_interval(std::time::Duration::from_millis(50), move || {
+            let next = format!(
+                "cancel={}",
+                cancel_flag.get_untracked().load(Ordering::Acquire)
+            );
+            if observed.get_untracked() != next {
+                observed.set(next);
+            }
+        });
+        let start = move || {
+            let flag = Arc::new(AtomicBool::new(false));
+            cancel_flag.set(flag.clone());
+            state().update(|s| {
+                s.busy = true;
+                s.failed = false;
+                s.transfer = Some(Transfer {
+                    progress: Arc::new(AtomicU8::new(10)),
+                    cancel: flag,
+                    interruptible: false,
+                });
+            });
+            open_upload();
+        };
+        view()
+            .size_full()
+            .flex_col()
+            .child(primary_button("Start Non-Interruptible", start))
+            .child(text(move || SharedString::from(observed.get())))
+            .child(super::super::upload())
+    }
+
     #[test]
-    fn interruptible_upload_overlay_cancels_and_non_interruptible_discloses() -> Result<(), String>
-    {
+    fn interruptible_upload_overlay_cancels_above_backdrop() -> Result<(), String> {
         let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig {
             viewport: nsh_engine::Size::new(px(1120.), px(760.)),
-            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PackageFixture>())
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<InterruptibleFixture>())
         })
         .unwrap();
-        ui.wait_for("Upload Product")?;
-        ui.press("Upload Product")?;
-        ui.wait_for("id:signing.package")?;
-
-        // 1. Interruptible upload: Cancel button stays reachable above the overlay and sets cancel token.
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        let progress_flag = Arc::new(AtomicU8::new(42));
-        state().update(|s| {
-            s.busy = true;
-            s.transfer = Some(Transfer {
-                progress: progress_flag.clone(),
-                cancel: cancel_flag.clone(),
-                interruptible: true,
-            });
-        });
+        ui.wait_for("Start Interruptible")?;
+        ui.press("Start Interruptible")?;
         ui.wait_for("id:cloud.upload-overlay")?;
         ui.wait_for("id:cloud.cancel-upload")?;
         ui.wait_for("Upload Product  42%")?;
         assert!(ui.screen().enabled("id:cloud.cancel-upload")?);
         ui.press("id:cloud.cancel-upload")?;
-        assert!(cancel_flag.load(Ordering::Acquire));
         ui.wait_for("Cancelling…")?;
+        ui.wait_for("cancel=true")?;
         assert!(!ui.screen().matches("sent to AppGallery Connect")?);
+        Ok(())
+    }
 
-        // Finish first upload before starting a non-interruptible one.
-        state().update(|s| {
-            s.busy = false;
-            s.transfer = None;
-        });
-        ui.wait_for_gone("id:cloud.upload-overlay", std::time::Duration::from_secs(1))?;
-
-        // 2. Non-interruptible adapter: overlay explicitly discloses that closing does not retract upload.
-        let non_cancel_flag = Arc::new(AtomicBool::new(false));
-        state().update(|s| {
-            s.busy = true;
-            s.failed = false;
-            s.transfer = Some(Transfer {
-                progress: Arc::new(AtomicU8::new(10)),
-                cancel: non_cancel_flag.clone(),
-                interruptible: false,
-            });
-        });
+    #[test]
+    fn non_interruptible_upload_discloses_closing_does_not_retract() -> Result<(), String> {
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(760.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<NonInterruptibleFixture>())
+        })
+        .unwrap();
+        ui.wait_for("Start Non-Interruptible")?;
+        ui.press("Start Non-Interruptible")?;
         ui.wait_for("id:cloud.upload-non-interruptible")?;
         ui.wait_for("id:cloud.close-upload")?;
         ui.press("id:cloud.close-upload")?;
         ui.wait_for_gone("id:cloud.upload-overlay", std::time::Duration::from_secs(1))?;
-        assert!(non_cancel_flag.load(Ordering::Acquire));
+        ui.wait_for("cancel=true")?;
+        assert!(!ui.screen().matches("sent to AppGallery Connect")?);
         Ok(())
     }
 }
