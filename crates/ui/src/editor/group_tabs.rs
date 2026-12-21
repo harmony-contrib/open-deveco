@@ -425,6 +425,7 @@ mod tests {
 
     #[component]
     fn Panes() -> impl IntoElement {
+        crate::projects::test_scope();
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         plugins::initialize();

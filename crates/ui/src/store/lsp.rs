@@ -910,7 +910,7 @@ fn apply_rename(services: &AppServices, edit: WorkspaceEdit, old_name: &str, new
     let result = apply_workspace_edit(services, edit, &nsh_core::t!("status.renamed_symbol"));
     if result.is_ok() {
         Query::References.cancel();
-        nsh_core::element::after_render(|| crate::plugins::EditorTarget::active().focus_source());
+        crate::projects::after_render(|| crate::plugins::EditorTarget::active().focus_source());
     }
     state().update(|s| {
         s.plugin_preview = None;

@@ -28,7 +28,7 @@ pub(crate) fn open() {
 }
 fn cancel() {
     crate::projects::local::<Destination>().set(Destination::default());
-    nsh_core::element::after_render(|| super::editing::target().focus_source());
+    crate::projects::after_render(|| super::editing::target().focus_source());
 }
 fn target() -> Option<(u32, u32)> {
     let value = crate::projects::local::<Destination>().get().0?;

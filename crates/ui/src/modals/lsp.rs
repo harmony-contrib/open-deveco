@@ -215,7 +215,7 @@ pub fn actions_popup() -> impl IntoElement {
 }
 fn apply(i: usize) {
     store::apply_code_action(i);
-    nsh_core::element::after_render(|| EditorTarget::active().focus_source());
+    crate::projects::after_render(|| EditorTarget::active().focus_source());
 }
 
 pub(crate) fn signature() -> impl IntoElement {

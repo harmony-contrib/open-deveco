@@ -344,14 +344,22 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                                 .on_submit(|_: &str| replace(false)),
                         )
                         .child(
-                            secondary_button(tr("lookup.replace"), || replace(false))
-                                .disabled(move || empty() || locked())
-                                .test_id("find.one"),
+                            secondary_button(tr("lookup.replace"), move || {
+                                replace(false);
+                                value.focus();
+                            })
+                            .disabled(move || empty() || locked())
+                            .test_id("find.one"),
                         )
                         .child(
-                            secondary_button(tr("lookup.all"), || replace(true))
-                                .disabled(move || empty() || locked())
-                                .test_id("find.all"),
+                            secondary_button(tr("lookup.all"), move || {
+                                // The last match can disable this button immediately.
+                                // Keep Escape in the originating pane's Find bar.
+                                replace(true);
+                                value.focus();
+                            })
+                            .disabled(move || empty() || locked())
+                            .test_id("find.all"),
                         )
                 }))
                 .child(when(
@@ -431,7 +439,6 @@ mod tests {
         app.wait_for("Panes fox fox fox | abc Primary")?;
         app.press("id:find.all")?;
         app.wait_for("Panes fox fox fox | right Split")?;
-        app.press("id:split-editor-tab-1")?;
         app.press_key("escape")?;
         app.wait_for_gone("id:find.query", std::time::Duration::from_secs(1))?;
         app.press_key("ctrl+f")?;

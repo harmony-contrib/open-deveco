@@ -549,7 +549,7 @@ fn close_one(index: usize, record: bool) {
         reconcile_open_tabs(s, Some(pos), previous);
     });
     if record && active_file_index().is_some() {
-        nsh_core::element::after_render(|| {
+        crate::projects::after_render(|| {
             crate::plugins::EditorTarget::active().focus_source();
         });
     }
@@ -826,7 +826,7 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
         push_log(s, format!("[editor] {}{rel_path}", nsh_core::t!(dir_key)));
     });
     if pane_file_index(true) == Some(index) {
-        nsh_core::element::after_render(move || {
+        crate::projects::after_render(move || {
             let split = EditorTarget::Split;
             if split.index() != Some(index) || !split.visible() {
                 return;

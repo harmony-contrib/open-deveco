@@ -37,7 +37,7 @@ pub fn editor_pane() -> impl IntoElement {
                 super::find::clear_split();
                 diff_tabs::close_group(true);
                 store::focus_group(false);
-                nsh_core::element::after_render(|| EditorTarget::Primary.focus_source());
+                crate::projects::after_render(|| EditorTarget::Primary.focus_source());
             });
         }
     });
@@ -438,7 +438,7 @@ fn condition_popover(
     });
     let close = move || {
         slot.set(None);
-        nsh_core::element::after_render(move || target.focus_source());
+        crate::projects::after_render(move || target.focus_source());
     };
     overlay()
         .anchor_point(move || {
@@ -1054,7 +1054,7 @@ fn code_editor_pane(split: bool, cursor: Signal<TextPosition>) -> impl IntoEleme
 fn reveal_on_keyboard(target: EditorTarget, focused: Signal<bool>) {
     effect(move || {
         if focused.get() && nsh_core::element::keyboard_height().0 > 0. {
-            nsh_core::element::after_render(move || {
+            crate::projects::after_render(move || {
                 if focused.get_untracked()
                     && let Some((_, api)) = target.api()
                     && let Some(selection) = api.selections().first()
@@ -1074,6 +1074,8 @@ mod debug_gutter_tests {
     fn ConditionEditor() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        // The source focus guard requires a real, visible text document.
+        store::seed_plugin_editor_arkts("let x = 1;");
         let slot = signal(None::<ConditionDraft>);
         let source = EditorTarget::Primary.mount();
         let focused = signal(false);

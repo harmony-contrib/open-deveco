@@ -21,7 +21,7 @@ pub use pane::editor_pane;
 /// Wait for the selected buffer (or a plugin's custom view) to mount.
 pub(crate) fn activate_file(index: usize) {
     crate::store::select_file(index);
-    nsh_core::element::after_render(move || {
+    crate::projects::after_render(move || {
         if crate::store::active_file_index() == Some(index) && crate::plugins::source_open() {
             editing::target().focus_source();
         }
