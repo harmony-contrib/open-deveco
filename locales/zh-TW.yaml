@@ -235,6 +235,7 @@ hvigor:
   changed: "所選目標已變更，請重試。"
 
 run_config:
+  invalid_port: "請輸入介於 1 和 65535 之間的連接埠號碼。"
   auto_apply: "儲存時自動套用熱重載"
   quick_actions: "執行與偵錯動作"
   manage: "管理組態"
@@ -565,6 +566,8 @@ manifest:
   hint: "套用後更新編輯器，儲存後寫入檔案。清單項目用英文逗號分隔。"
 
 transfer:
+  hint_select_modules: "請至少選取一個模組再繼續。"
+  no_modules: "目前專案沒有可選模組。"
   import: "匯入…"
   import_module: "匯入模組"
   import_scope: "匯入 AppScope"
@@ -718,6 +721,8 @@ wizard:
   invalid_version: "請輸入數字版本號，例如 22.1.0。"
 
 modals:
+  history_before_restore: "還原本機歷程記錄前"
+  history_not_editable: "無法在此還原唯讀檔案或二進位檔案。"
   projects_home: "專案目錄"
   parent_folder: "上一層目錄"
   empty_folders: "沒有子目錄"
@@ -1049,6 +1054,8 @@ wireless:
   port: "連接埠號碼範圍為 1025 到 65535。"
 
 device_tools:
+  item_count: "{count} 項"
+  no_matches: "沒有相符的檔案或目錄"
   actions: "裝置動作"
   troubleshoot: "排解裝置連線問題"
   address: "IP:連接埠，如 192.168.1.2:5555"
@@ -1140,6 +1147,8 @@ profiles:
   regex: "正規表示式"
 
 panels:
+  ohpm_remove_confirm: "要從模組 %{module} 的 %{scope} 移除 %{package} 嗎？"
+  ohpm_task_busy: "請等待目前工作完成後再變更相依套件。"
   device_name: "裝置名稱"
   device_status: "狀態"
   start_preview: "啟動預覽"
@@ -1325,6 +1334,8 @@ tasks:
   done: "所有背景工作已完成"
 
 status:
+  clipboard_requested: "已要求複製到剪貼簿"
+  path_action_failed: "無法開啟所選路徑"
   indexing: "正在建立索引…"
   host_error: "無法初始化工作區"
   ready: "就緒"
@@ -1425,6 +1436,7 @@ status:
   debug_failed: "偵錯失敗"
 
 marketplace:
+  loading_screenshot: "正在載入螢幕截圖…"
   title: "外掛程式市場"
   installed: "已安裝"
   options: "外掛程式市場選項"
@@ -1543,6 +1555,8 @@ agc:
   reset: "套用後使用環境變數中的轉接器，未設定時中斷連線。"
 
 plugins:
+  confirm_uninstall: "確定要解除安裝這個外掛程式嗎？"
+  diagnosis_loading: "正在載入外掛程式診斷資訊…"
   syntax_read: "讀取目前文件的 Tree-sitter 語法樹"
   project_read: "讀取專案與模組資訊"
   workspace_read: "讀取工作區檔案"
@@ -1685,6 +1699,25 @@ coverage:
   next: "下一頁"
 
 vcs:
+  worktree_branch: "新增分支"
+  worktree_branch_error: "請為此修訂新增分支，或選擇本機分支。"
+  jump_prompt: "輸入雜湊值、分支名稱或標籤名稱"
+  add_to_vcs: "新增至版本控制"
+  copy_branch: "複製分支名稱"
+  empty: "暫無內容"
+  replay_drop: "捨棄"
+  replay_edit: "編輯"
+  replay_first: "重定基底時，第一筆保留的提交需選擇「選取」或「編輯」。"
+  replay_fixup: "合併至上一筆提交"
+  replay_pick: "選取"
+  required_fields: "請填寫必填欄位。"
+  resolve_first: "請先解決衝突。"
+  rollback_file: "回復…"
+  select_changes: "請至少選取一項可用的變更。"
+  select_commits: "選取提交以檢視變更"
+  show_diff: "顯示差異"
+  unpin_base: "取消釘選比較基準"
+  worktree_name_error: "工作樹名稱只能包含一層目錄名稱。"
   jump_source: "跳至原始碼"
   branch_actions: "分支操作"
   rollback_lines: "回復這些行"
@@ -1957,6 +1990,8 @@ refactor:
   parameter: "輸入名稱或參數"
 
 release:
+  choose_rules: "套用變更前請選取有效的規則檔案。"
+  select_product: "請至少選取一個要建置的產品。"
   helper: "ObfuscationHelper"
   title: "建置發佈應用程式"
   modules: "模組"
@@ -1994,6 +2029,9 @@ release:
   fault: "用於 FaultLog 還原"
 
 signing:
+  bundle_required: "請先設定產品名稱和套件名稱，再新增簽章設定。"
+  password_required: "請輸入金鑰儲存庫密碼。"
+  settings_changed: "磁碟上的簽章設定已變更，請重新開啟專案結構。"
   structure: "專案結構"
   wizard: "產生金鑰與 CSR"
   upload: "上傳產品"
@@ -2200,6 +2238,8 @@ debugger:
   debugger: "偵錯工具"
 
 extended:
+  light_range: "請輸入 0 至 100000 之間的光照值。"
+  steps_range: "請輸入 0 至 100000 之間的整數步數。"
   title: "擴充控制"
   wearable: "穿戴式裝置"
   device: "裝置"
@@ -2783,6 +2823,11 @@ samples:
   community: "社群範例"
 
 media:
+  icon_invalid_name: "圖示名稱只能包含英文字母、數字、連字號或底線。"
+  icon_outside: "請選擇目前專案內的圖片。"
+  table_delete: "要刪除 %{qualifier} 中的 %{name} 嗎？其他限定詞下的值將保留。"
+  table_filtered: "沒有相符的資源。"
+  table_loading: "正在載入資源…"
   image_error: "圖片載入失敗"
   repair_hint: "請嘗試在外部編輯器中開啟圖片並修正檔案格式。"
   table_title: "資源對照表"
@@ -2795,7 +2840,7 @@ media:
   kind_svg: "SVG 向量圖"
   loading: "正在載入媒體預覽…"
   icon_title: "分層圖示精靈"
-  icon_hint: "選擇前景圖與可選背景圖，產生 HarmonyOS 桌面分層圖示資源與 layered_image.json。"
+  icon_hint: "從目前專案選擇圖片，產生前景、背景與分層圖示設定檔。"
   icon_name: "圖示名稱"
   icon_foreground: "前景圖"
   icon_background: "背景圖（可選）"
@@ -3126,6 +3171,8 @@ cpp:
   class: "C++ 類別"
   source: "C/C++ 原始檔"
   header: "C/C++ 標頭檔"
+  loading: "正在處理…"
+  no_matches: "沒有符合的原始碼檔案。"
   name: "名稱"
   type: "類型"
   namespace: "命名空間"
@@ -3567,6 +3614,7 @@ sync_repos:
   recover: "請關閉同步，依上方列出的原分支和提交逐一核對儲存庫。解決衝突後再試。如需撤銷已推送的提交，請使用還原提交。"
 
 change_lists:
+  duplicate: "已有相同名稱的變更清單。"
   title: "變更清單"
   new: "新增變更清單"
   activate: "設為作用中變更清單"
@@ -3587,6 +3635,7 @@ change_lists:
   split: "部分變更"
 
 merge_view:
+  reset_prompt: "要重設合併結果並捨棄已做的編輯嗎？"
   chess: "顯示棋盤格"
   grid: "顯示網格"
   your_version: "你的版本"

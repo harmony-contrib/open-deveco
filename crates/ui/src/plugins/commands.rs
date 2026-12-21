@@ -317,23 +317,36 @@ pub(crate) fn bind_shortcuts() {
     // NSH unbinds handlers as their owner is disposed. Refreshing the
     // catalog disposes the previous effect before installing its new keys.
     effect(move || {
-        let mut used: Vec<_> = crate::workbench::bindings()
-            .into_iter()
-            .map(|(_, _, stroke)| stroke)
-            .collect();
-        for command in &catalog().commands {
-            let key = &command.keybinding;
-            let Some(shortcut) = acceptable_shortcut(key, apple_keys()) else {
-                continue;
-            };
-            if shortcut.reserved(os()).is_some() || used.contains(&shortcut) {
-                continue;
-            }
-            used.push(shortcut);
+        for (command, _) in shortcuts(&catalog()) {
             let id = command.id.clone();
-            crate::bind_main_shortcut(key, move || dispatch(PALETTE, &Target::focused(), &id));
+            crate::bind_main_shortcut(&command.keybinding, move || {
+                dispatch(PALETTE, &Target::focused(), &id)
+            });
         }
     });
+}
+
+fn shortcuts(
+    catalog: &open_deveco_core::plugin::Catalog,
+) -> impl Iterator<Item = (&open_deveco_core::plugin::Command, Keystroke)> {
+    let mut used: Vec<_> = crate::workbench::bindings()
+        .into_iter()
+        .map(|(_, _, stroke)| stroke)
+        .collect();
+    catalog.commands.iter().filter_map(move |command| {
+        let shortcut = acceptable_shortcut(&command.keybinding, apple_keys())?;
+        if shortcut.reserved(os()).is_some() || used.contains(&shortcut) {
+            return None;
+        }
+        used.push(shortcut);
+        Some((command, shortcut))
+    })
+}
+
+pub(super) fn shortcut_labels() -> std::collections::HashMap<String, String> {
+    shortcuts(&catalog())
+        .map(|(command, stroke)| (command.id.clone(), keystroke_label(stroke)))
+        .collect()
 }
 
 #[cfg(test)]

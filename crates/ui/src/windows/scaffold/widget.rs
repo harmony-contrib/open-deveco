@@ -11,7 +11,7 @@ use super::{
     Kind, Step,
     form::{input, module_picker},
 };
-use crate::controls::{labeled_checkbox, menu_action, popup_menu};
+use crate::controls::{menu_action, popup_menu, state_checkbox};
 use crate::modals::dialogs::form_row;
 use open_deveco_core::{NewWidgetConfig, WidgetTemplate as Template};
 
@@ -47,16 +47,34 @@ impl Draft {
         self.widget = NewWidgetConfig {
             description,
             display_name: self.name.clone(),
-            dimensions: vec!["2*2".into()],
-            default_dimension: "2*2".into(),
             dynamic,
-            template: if dynamic {
-                Template::HelloWorld
-            } else {
-                Template::ControlButton
-            },
             ..Default::default()
         };
+        self.select_widget(if dynamic {
+            Template::HelloWorld
+        } else {
+            Template::ControlButton
+        });
+    }
+    fn supported_dimensions(&self) -> &'static [&'static str] {
+        match self.widget.template {
+            Template::ControlButton => &["2*4"],
+            _ => &NewWidgetConfig::DIMENSIONS,
+        }
+    }
+    pub(super) fn select_widget(&mut self, template: Template) {
+        let was_control = self.widget.template == Template::ControlButton;
+        self.widget.template = template;
+        if self.widget.dimensions.is_empty() || was_control != (template == Template::ControlButton)
+        {
+            let default = if template == Template::ControlButton {
+                "2*4"
+            } else {
+                "2*2"
+            };
+            self.widget.dimensions = vec![default.into()];
+            self.widget.default_dimension = default.into();
+        }
     }
     fn widget_matches(&self) -> Vec<Template> {
         use Template::*;
@@ -106,10 +124,16 @@ impl Draft {
         .then_some("widget.need_size")
     }
     pub(super) fn dimension(&mut self, size: &str, checked: bool) {
+        let sizes = self.supported_dimensions();
+        if !sizes.contains(&size) || !checked && self.widget.dimensions.len() == 1 {
+            return;
+        }
         let w = &mut self.widget;
         w.dimensions.retain(|d| d != size);
         if checked {
             w.dimensions.push(size.into());
+            w.dimensions
+                .sort_by_key(|d| sizes.iter().position(|s| *s == d.as_str()));
         }
         if !w.dimensions.contains(&w.default_dimension) {
             w.default_dimension = w.dimensions.first().cloned().unwrap_or_default();
@@ -204,11 +228,13 @@ fn card(tile: Template) -> impl IntoElement {
         .on_press(move || {
             change(|d| {
                 if d.widget.template != tile {
-                    d.widget.template = tile
+                    d.select_widget(tile)
                 }
             })
         })
         .w(relative(0.196))
+        .min_w(px(146.))
+        .flex_shrink_0()
         .flex_col()
         .items_center()
         .gap_1p5()
@@ -232,6 +258,7 @@ fn card(tile: Template) -> impl IntoElement {
         .child(
             text(tr(title(tile)))
                 .max_w(relative(1.))
+                .truncate()
                 .text_center()
                 .text_size(px(12.5))
                 .text_color(|| theme().foreground),
@@ -270,7 +297,7 @@ pub(super) fn gallery() -> impl IntoElement {
                                     if !tiles.contains(&d.widget.template)
                                         && let Some(tile) = tiles.first()
                                     {
-                                        d.widget.template = *tile;
+                                        d.select_widget(*tile);
                                     }
                                 })
                             })
@@ -358,6 +385,7 @@ fn language(js: bool) -> impl IntoElement {
 
 pub(super) fn form() -> impl IntoElement {
     let dynamic_card = draft().with_untracked(|d| d.widget.dynamic);
+    let supported = draft().with_untracked(Draft::supported_dimensions);
     let dimensions = computed(|| draft().with(|d| d.widget.dimensions.clone()));
     scroll().w_full().min_h(px(0.)).flex_1().child(
         view()
@@ -403,10 +431,21 @@ pub(super) fn form() -> impl IntoElement {
                     .flex_row()
                     .items_center()
                     .gap_3()
-                    .children(NewWidgetConfig::DIMENSIONS.map(|size| {
-                        labeled_checkbox(
+                    .w_full()
+                    .flex_wrap()
+                    .children(supported.iter().copied().map(|size| {
+                        state_checkbox(
                             move || size.into(),
-                            move || draft().with(|d| d.widget.dimensions.iter().any(|s| s == size)),
+                            move || {
+                                if dimensions.with(|values| values.iter().any(|v| v == size)) {
+                                    nsh_core::Checked::True
+                                } else {
+                                    nsh_core::Checked::False
+                                }
+                            },
+                            move || {
+                                dimensions.with(|values| values.len() == 1 && values[0] == size)
+                            },
                             move |checked| change(|d| d.dimension(size, checked)),
                         )
                     })),
@@ -414,6 +453,15 @@ pub(super) fn form() -> impl IntoElement {
             .child(form_row(
                 "widget.default",
                 dynamic(move || {
+                    let choices = dimensions.get();
+                    if choices.is_empty() {
+                        return crate::controls::text_field()
+                            .test_id("widget-default")
+                            .w_full()
+                            .disabled(true)
+                            .placeholder(tr_string("widget.need_size"))
+                            .into_element();
+                    }
                     popup_menu()
                         .trigger(
                             select_trigger()
@@ -429,12 +477,13 @@ pub(super) fn form() -> impl IntoElement {
                                     color(theme().muted_foreground)
                                 })),
                         )
-                        .children(dimensions.get().into_iter().map(|s| {
+                        .children(choices.into_iter().map(|s| {
                             menu_action(s.clone(), move || {
                                 change(|d| d.widget.default_dimension = s.clone())
                             })
                             .into_element()
                         }))
+                        .into_element()
                 }),
             ))
             .child(input(

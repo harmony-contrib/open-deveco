@@ -5,8 +5,8 @@ mod scope;
 mod tests;
 use crate::{
     controls::{
-        context_menu_action, context_submenu, field_frame, item_background, labeled_checkbox,
-        lucide_icon, menu_action, popup_menu, primary_button, secondary_button, select_trigger,
+        context_menu_action, context_submenu, field_frame, item_background, lucide_icon,
+        menu_action, popup_menu, primary_button, secondary_button, select_trigger, state_checkbox,
         text_field,
     },
     i18n::{tr, tr_string},
@@ -70,6 +70,27 @@ fn title(key: &'static str) -> impl IntoElement {
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(14.))
 }
+fn busy() -> bool {
+    draft().with(|d| d.busy)
+}
+fn option(
+    label: impl Fn() -> SharedString + Clone + 'static,
+    checked: impl Fn() -> bool + 'static,
+    set: impl Fn(bool) + 'static,
+) -> impl IntoElement {
+    state_checkbox(
+        label,
+        move || {
+            if checked() {
+                nsh_core::Checked::True
+            } else {
+                nsh_core::Checked::False
+            }
+        },
+        busy,
+        set,
+    )
+}
 fn module_picker() -> impl IntoElement {
     let modules = draft().with_untracked(|d| {
         d.context
@@ -81,6 +102,10 @@ fn module_picker() -> impl IntoElement {
         .trigger(
             select_trigger()
                 .w_full()
+                .disabled({
+                    let empty = modules.is_empty();
+                    move || busy() || empty
+                })
                 .child(
                     text(|| draft().with(|d| d.modules.join(", ")))
                         .flex_1()
@@ -95,6 +120,7 @@ fn module_picker() -> impl IntoElement {
                 change(|d| d.modules = vec![name.clone()]);
                 review();
             })
+            .disabled(busy)
             .into_element()
         }))
 }
@@ -104,7 +130,9 @@ fn file_list() -> impl IntoElement {
             let Some(plan) = &d.review else {
                 return view().into_element();
             };
-            let root = &d.context.as_ref().unwrap().root;
+            let Some(root) = d.context.as_ref().map(|context| &context.root) else {
+                return view().into_element();
+            };
             scroll()
                 .flex_1()
                 .min_h(px(0.))
@@ -171,7 +199,7 @@ fn source(mode: Mode) -> View {
             ),
     );
     if mode.export() {
-        body = body.child(labeled_checkbox(
+        body = body.child(option(
             tr("transfer.zip"),
             || draft().with(|d| d.zip),
             |v| {
@@ -186,6 +214,7 @@ fn source(mode: Mode) -> View {
                 .w_full()
                 .h(px(30.))
                 .test_id("transfer-module-name")
+                .disabled(busy)
                 .placeholder(tr_string("transfer.rename"))
                 .value(|| draft().with(|d| d.rename.clone()))
                 .on_change(|s: &str| change(|d| d.rename = s.into()))
@@ -243,7 +272,14 @@ fn content(mode: Mode) -> impl IntoElement {
                                         .unwrap_or_default()
                                 })
                             }))
-                            .child(text(tr("transfer.install")))
+                            .child(when(
+                                || {
+                                    draft().with(|d| {
+                                        d.complete.as_ref().is_some_and(|r| r.install_dependencies)
+                                    })
+                                },
+                                || text(tr("transfer.install")).test_id("transfer-install"),
+                            ))
                             .into_element()
                     } else if mode == Mode::Pcid {
                         pcid::content().into_element()
@@ -267,7 +303,15 @@ fn content(mode: Mode) -> impl IntoElement {
                     move || {
                         text(move || {
                             draft().with(|d| {
-                                if d.paths.is_empty() && mode != Mode::Migrate {
+                                if matches!(mode, Mode::Pcid | Mode::ExportModule)
+                                    && d.modules.is_empty()
+                                {
+                                    tr(if d.context.as_ref().is_none_or(|p| p.modules.is_empty()) {
+                                        "transfer.no_modules"
+                                    } else {
+                                        "transfer.hint_select_modules"
+                                    })()
+                                } else if d.paths.is_empty() && mode != Mode::Migrate {
                                     tr("transfer.hint_select_path")()
                                 } else if mode == Mode::Scope
                                     && let Some(plan) = &d.review

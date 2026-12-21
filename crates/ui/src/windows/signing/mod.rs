@@ -51,14 +51,13 @@ struct Session {
     release: release::Editor,
     draft: SigningSettings,
     original: SigningSettings,
+    signing_loaded: bool,
     config: usize,
     fields: BTreeMap<&'static str, String>,
+    wizard: keys::Draft,
     wizard_open: bool,
     adding: bool,
     automatic: bool,
-    advanced: bool,
-    existing: bool,
-    step_two: bool,
     cert: Option<CertificateInfo>,
     report: Option<SignatureVerification>,
     transfer: Option<package::Transfer>,
@@ -94,6 +93,7 @@ impl Session {
             .is_some_and(|a| a.starts_with("agc:"));
     }
     fn select(&mut self, name: String) {
+        self.structure.select_product(&name);
         self.draft.selected_product = name;
         let index = self
             .draft
@@ -114,7 +114,11 @@ impl Session {
             if p.config.is_none() {
                 p.sign_on_build = false
             }
+            self.structure.bind(p);
         }
+    }
+    fn in_wizard(&self) -> bool {
+        self.page == Page::Wizard || self.wizard_open
     }
 }
 
@@ -151,14 +155,16 @@ fn open(page: Page) {
     state().update(|s| {
         s.page = page;
         s.root = root.clone();
-        s.fields.insert("signing.years", "25".into());
+        if page == Page::Wizard {
+            s.wizard = keys::Draft::new();
+        }
     });
     if page == Page::Structure {
         structure::load(&root);
         load_signing(&root);
     }
 }
-fn load_signing(root: &std::path::Path) {
+fn load_signing(root: &std::path::Path) -> bool {
     let result = app_services()
         .build
         .signing_provider()
@@ -173,36 +179,43 @@ fn load_signing(root: &std::path::Path) {
                     draft.selected_product.clone()
                 };
                 s.original = draft.clone();
+                s.original.selected_product.clone_from(&product);
                 s.draft = draft;
+                s.signing_loaded = true;
                 s.select(product);
             });
+            return true;
         }
         Some(Err(e)) => error(e.to_string()),
         None => error(nsh_core::t!("signing.unavailable")),
     }
+    false
 }
 pub(crate) fn open_structure() {
     open(Page::Structure)
 }
 pub(crate) fn close_wizard() {
-    if state().with_untracked(|s| s.page == Page::Structure) {
-        state().update(|s| {
-            s.wizard_open = false;
-            s.message.clear();
-        });
-    } else {
-        close();
+    if state().with_untracked(|s| s.page == Page::Wizard) {
+        return close();
     }
+    state().update(|s| {
+        if s.wizard_open {
+            s.id += 1;
+            s.busy = false;
+            s.wizard_open = false;
+            s.wizard = keys::Draft::default();
+        }
+    });
 }
 pub(crate) fn open_wizard() {
     if state().with_untracked(|s| s.page == Page::Structure) {
         state().update(|s| {
+            if s.busy || s.wizard_open {
+                return;
+            }
+            s.id += 1;
             s.wizard_open = true;
-            s.step_two = false;
-            s.fields
-                .entry("signing.years")
-                .or_insert_with(|| "25".into());
-            s.message.clear();
+            s.wizard = keys::Draft::new();
         });
     } else {
         open(Page::Wizard);
@@ -308,6 +321,10 @@ pub(crate) fn upload() -> impl IntoElement {
 
 fn error(message: String) {
     state().update(|s| {
+        if s.in_wizard() {
+            s.wizard.message = message;
+            return;
+        }
         s.message = message;
         s.failed = true;
     });
@@ -330,7 +347,11 @@ fn run<T: Send + 'static>(
     let id = state().with_untracked(|s| s.id);
     state().update(|s| {
         s.busy = true;
-        s.message.clear();
+        if s.in_wizard() {
+            s.wizard.message.clear();
+        } else {
+            s.message.clear();
+        }
     });
     let service = app_services().build;
     let unavailable = nsh_core::t!("signing.unavailable");
@@ -352,7 +373,9 @@ fn run<T: Send + 'static>(
             match result {
                 Ok(value) => finish(value),
                 Err(e) => {
-                    store::notices::post(store::notices::Level::Error, e.clone(), None);
+                    if !state().with_untracked(Session::in_wizard) {
+                        store::notices::post(store::notices::Level::Error, e.clone(), None);
+                    }
                     error(e)
                 }
             }
@@ -472,6 +495,8 @@ fn field(
                 .h(px(27.))
                 .text_size(px(13.))
                 .test_id(key)
+                .label(tr(key))
+                .disabled(busy)
                 .masked(secret)
                 .value(get)
                 .on_change(move |v: &str| set(v.into())),
@@ -498,7 +523,11 @@ fn field(
                                 }
                             }
                             Ok(None) => {}
-                            Err(e) => error(e.to_string()),
+                            Err(e) => {
+                                if state().with_untracked(|s| s.id == id) {
+                                    error(e.to_string());
+                                }
+                            }
                         }
                     });
                 },
@@ -525,6 +554,20 @@ fn input(key: &'static str, ext: &'static str, secret: bool) -> View {
         },
     )
 }
+fn empty_choice(key: &'static str, id: &'static str) -> View {
+    field_frame()
+        .test_id(id)
+        .accessible(true)
+        .label(tr(key))
+        .disabled(true)
+        .w_full()
+        .opacity(0.6)
+        .child(view().flex_1())
+        .child(lucide_icon(Lucide::ChevronDown, 14., || {
+            color(theme().muted_foreground)
+        }))
+}
+
 fn values(
     key: &'static str,
     options: impl Fn() -> Vec<String> + 'static,
@@ -648,6 +691,14 @@ mod tests {
                 state().set(Session {
                     page: Page::Release,
                     release: release::Editor::fixture(),
+                    draft: SigningSettings {
+                        selected_product: "dev".into(),
+                        products: vec![ProductSigning {
+                            name: "dev".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
                     ..Default::default()
                 })
             }))
@@ -663,6 +714,16 @@ mod tests {
         app.wait_for("构建发布应用")?;
         app.press("构建发布应用")?;
         app.wait_for("待构建产品")?;
+        app.press("role:checkbox")?;
+        app.wait_for("id:release.select-product")?;
+        assert!(
+            app.screen()
+                .accessibility(Some("id:release.build"))?
+                .unwrap()
+                .disabled
+        );
+        app.press("role:checkbox")?;
+        assert!(!app.screen().matches("id:release.select-product")?);
         app.press("构建")?;
         app.wait_for("id:release.error")?;
         app.press("取消")?;

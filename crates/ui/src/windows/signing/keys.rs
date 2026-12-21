@@ -1,6 +1,46 @@
 use super::*;
 use open_deveco_core::KeyRequest;
 
+#[derive(Default, Clone)]
+pub(super) struct Draft {
+    fields: BTreeMap<&'static str, String>,
+    existing: bool,
+    advanced: bool,
+    step_two: bool,
+    pub(super) message: String,
+}
+
+impl Draft {
+    pub(super) fn new() -> Self {
+        Self {
+            fields: BTreeMap::from([("signing.years", "25".into())]),
+            ..Default::default()
+        }
+    }
+    fn field(&self, key: &str) -> &str {
+        self.fields.get(key).map(String::as_str).unwrap_or_default()
+    }
+    fn switch_source(&mut self) {
+        self.existing = !self.existing;
+        self.message.clear();
+        for key in [
+            "signing.password",
+            "signing.confirm",
+            "signing.key_password",
+            "signing.csr",
+            "signing.csr_folder",
+        ] {
+            self.fields.remove(key);
+        }
+    }
+    fn csr_path(&self) -> Option<PathBuf> {
+        let folder =
+            open_deveco_core::path::expand_user_input_path(self.field("signing.csr_folder").trim());
+        let file = filename(self.field("signing.csr"), ".csr")?;
+        folder.is_absolute().then(|| folder.join(file))
+    }
+}
+
 const ADVANCED: [(&str, &str); 6] = [
     ("signing.cn", "CN"),
     ("signing.unit", "OU"),
@@ -25,14 +65,22 @@ fn resize(expanded: bool) {
     nsh_core::element::desktop::current_window().set_bounds(frame);
 }
 
-fn request(s: &Session) -> Result<KeyRequest, String> {
-    let folder = open_deveco_core::path::expand_user_input_path(&s.field("signing.folder"));
-    let alias = s.field("signing.alias");
+fn request(s: &Draft) -> Result<KeyRequest, String> {
+    let alias = s.field("signing.alias").trim();
     let password = s.field("signing.password");
     let store = if s.existing {
-        open_deveco_core::path::expand_user_input_path(&s.field("signing.store"))
+        if password.trim().is_empty() {
+            return Err(nsh_core::t!("signing.password_required"));
+        }
+        let path = open_deveco_core::path::expand_user_input_path(s.field("signing.store").trim());
+        if path.extension().is_none_or(|e| e != "p12") {
+            return Err(nsh_core::t!("signing.required"));
+        }
+        path
     } else {
-        let name = filename(&s.field("signing.keystore"), ".p12")
+        let folder =
+            open_deveco_core::path::expand_user_input_path(s.field("signing.folder").trim());
+        let name = filename(s.field("signing.keystore"), ".p12")
             .ok_or_else(tr_string("signing.required"))?;
         if password != s.field("signing.confirm") {
             return Err(nsh_core::t!("signing.mismatch"));
@@ -48,7 +96,7 @@ fn request(s: &Session) -> Result<KeyRequest, String> {
         }
         folder.join(name)
     };
-    if alias.trim().is_empty() || !folder.is_absolute() || !store.is_absolute() {
+    if alias.is_empty() || !store.is_absolute() {
         return Err(nsh_core::t!("signing.required"));
     }
     let years = s
@@ -59,16 +107,16 @@ fn request(s: &Session) -> Result<KeyRequest, String> {
         .ok_or_else(tr_string("signing.required"))?;
     let mut subject = Vec::new();
     for (key, attr) in ADVANCED {
-        let mut v = s.field(key);
-        if attr == "CN" && v.trim().is_empty() {
-            v = alias.clone()
+        let mut v = s.field(key).trim();
+        if attr == "CN" && v.is_empty() {
+            v = alias
         }
-        if !v.trim().is_empty() {
+        if !v.is_empty() {
             if attr == "C" && (v.len() != 2 || !v.chars().all(|c| c.is_ascii_alphabetic())) {
                 return Err(nsh_core::t!("signing.country"));
             }
             let mut value = String::new();
-            for ch in v.trim().chars() {
+            for ch in v.chars() {
                 if ",+\"\\<>;=#".contains(ch) {
                     value.push('\\')
                 }
@@ -77,40 +125,34 @@ fn request(s: &Session) -> Result<KeyRequest, String> {
             subject.push(format!("{attr}={value}"));
         }
     }
-    let csr_folder = if s.step_two {
-        open_deveco_core::path::expand_user_input_path(&s.field("signing.csr_folder"))
+    let csr = if s.step_two {
+        s.csr_path().ok_or_else(tr_string("signing.required"))?
     } else {
-        folder.clone()
+        store.with_extension("csr")
     };
-    if !csr_folder.is_absolute() {
-        return Err(nsh_core::t!("signing.required"));
-    }
-    let csr = filename(&s.field("signing.csr"), ".csr");
-    if s.step_two && csr.is_none() {
-        return Err(nsh_core::t!("signing.required"));
-    }
     Ok(KeyRequest {
         existing: s.existing,
         store,
-        alias,
+        alias: alias.to_owned(),
         years,
-        store_password: password,
-        key_password: s.field("signing.key_password"),
+        store_password: password.to_owned(),
+        key_password: s.field("signing.key_password").to_owned(),
         subject: subject.join(","),
-        csr: csr_folder.join(csr.unwrap_or_default()),
+        csr,
     })
 }
 
 fn next() {
-    let request = match state().with_untracked(request) {
+    let request = match state().with_untracked(|s| request(&s.wizard)) {
         Ok(r) => r,
         Err(e) => {
             error(e);
             return;
         }
     };
-    if !state().with_untracked(|s| s.step_two) {
-        state().update(|s| {
+    if !state().with_untracked(|s| s.wizard.step_two) {
+        state().update(|session| {
+            let s = &mut session.wizard;
             if s.field("signing.csr").is_empty() {
                 s.fields.insert(
                     "signing.csr",
@@ -123,8 +165,15 @@ fn next() {
                 );
             }
             if s.field("signing.csr_folder").is_empty() {
-                s.fields
-                    .insert("signing.csr_folder", s.field("signing.folder"));
+                s.fields.insert(
+                    "signing.csr_folder",
+                    request
+                        .store
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new(""))
+                        .display()
+                        .to_string(),
+                );
             }
             s.step_two = true;
             s.message.clear();
@@ -170,7 +219,20 @@ fn key_input(key: &'static str, ext: &'static str, masked: bool) -> View {
                 }))
                 .child(label(key)),
         )
-        .child(view().flex_1().min_w(px(0.)).child(input(key, ext, masked)))
+        .child(view().flex_1().min_w(px(0.)).child(field(
+            key,
+            ext,
+            masked,
+            move || state().with(|s| s.wizard.field(key).to_owned()),
+            move |value| {
+                state().update(|s| {
+                    if s.in_wizard() {
+                        s.wizard.fields.insert(key, value);
+                        s.wizard.message.clear();
+                    }
+                })
+            },
+        )))
 }
 fn first() -> View {
     view()
@@ -179,24 +241,30 @@ fn first() -> View {
         .flex_col()
         .child(
             when(
-                || state().with(|s| s.existing),
+                || state().with(|s| s.wizard.existing),
                 || key_input("signing.store", "p12", false),
             )
             .otherwise(|| key_input("signing.keystore", "", false)),
         )
-        .child(key_input("signing.folder", "folder", false))
         .child(when(
-            || state().with(|s| !s.existing && !s.field("signing.keystore").is_empty()),
+            || state().with(|s| !s.wizard.existing),
+            || key_input("signing.folder", "folder", false),
+        ))
+        .child(when(
+            || {
+                state()
+                    .with(|s| !s.wizard.existing && !s.wizard.field("signing.keystore").is_empty())
+            },
             || {
                 row().pl(px(198.)).child(
                     text(|| {
                         state().with(|s| {
-                            let file =
-                                filename(&s.field("signing.keystore"), ".p12").unwrap_or_default();
+                            let file = filename(s.wizard.field("signing.keystore"), ".p12")
+                                .unwrap_or_default();
                             SharedString::from(format!(
                                 "{}  {}",
                                 nsh_core::t!("signing.destination"),
-                                PathBuf::from(s.field("signing.folder"))
+                                PathBuf::from(s.wizard.field("signing.folder"))
                                     .join(file)
                                     .display()
                             ))
@@ -211,7 +279,7 @@ fn first() -> View {
         .child(key_input("signing.password", "", true))
         .child(
             when(
-                || state().with(|s| s.existing),
+                || state().with(|s| s.wizard.existing),
                 || key_input("signing.key_password", "", true),
             )
             .otherwise(|| key_input("signing.confirm", "", true)),
@@ -223,11 +291,11 @@ fn first() -> View {
         )
         .child(key_input("signing.alias", "", false))
         .child(link("signing.advanced", || {
-            state().update(|s| s.advanced = !s.advanced);
-            resize(state().with_untracked(|s| s.advanced));
+            state().update(|s| s.wizard.advanced = !s.wizard.advanced);
+            resize(state().with_untracked(|s| s.wizard.advanced));
         }))
         .child(when(
-            || state().with(|s| s.advanced),
+            || state().with(|s| s.wizard.advanced),
             || {
                 view()
                     .flex_col()
@@ -252,14 +320,23 @@ fn second() -> View {
         .child(key_input("signing.csr_folder", "folder", false))
         .child(label("signing.destination"))
         .child(
-            text(|| state().with(|s| SharedString::from(s.field("signing.csr_folder"))))
-                .text_size(px(13.))
-                .text_color(|| theme().foreground),
+            text(|| {
+                state().with(|s| {
+                    s.wizard
+                        .csr_path()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
+                })
+            })
+            .test_id("signing.csr_destination")
+            .w_full()
+            .text_size(px(13.))
+            .text_color(|| theme().foreground),
         )
 }
 
 fn step_two() -> bool {
-    state().with(|s| s.step_two)
+    state().with(|s| s.wizard.step_two)
 }
 fn step(key: &'static str, num: &'static str, second: bool) -> View {
     let active = move || step_two() == second;
@@ -289,6 +366,7 @@ fn step(key: &'static str, num: &'static str, second: bool) -> View {
         .child(label(key))
 }
 pub(super) fn body() -> AnyElement {
+    crate::modals::dismiss_on_escape(close_wizard);
     view()
         .flex_col()
         .flex_1()
@@ -312,8 +390,16 @@ pub(super) fn body() -> AnyElement {
             ),
         )
         .child(when(
-            || state().with(|s| !s.message.is_empty()),
-            || row().h(px(22.)).px_4().child(status()),
+            || state().with(|s| !s.wizard.message.is_empty()),
+            || {
+                row().w_full().px_4().child(
+                    text(|| state().with(|s| s.wizard.message.clone()))
+                        .test_id("signing.key_error")
+                        .w_full()
+                        .text_size(px(12.))
+                        .text_color(|| theme().destructive),
+                )
+            },
         ))
         .child(
             footer()
@@ -321,9 +407,9 @@ pub(super) fn body() -> AnyElement {
                     when(step_two, || {
                         link("signing.back", || {
                             state().update(|s| {
-                                s.step_two = false;
-                                resize(s.advanced);
-                                s.message.clear();
+                                s.wizard.step_two = false;
+                                resize(s.wizard.advanced);
+                                s.wizard.message.clear();
                             })
                         })
                     })
@@ -336,16 +422,10 @@ pub(super) fn body() -> AnyElement {
                             .justify_center()
                             .hover(|s| s.bg(|| theme().accent))
                             .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                            .on_press(|| {
-                                state().update(|s| {
-                                    s.existing = !s.existing;
-                                    s.message.clear();
-                                    s.fields.remove("signing.key_password");
-                                })
-                            })
+                            .on_press(|| state().update(|s| s.wizard.switch_source()))
                             .child(
                                 text(|| {
-                                    if state().with(|s| s.existing) {
+                                    if state().with(|s| s.wizard.existing) {
                                         tr("signing.generate")()
                                     } else {
                                         tr("signing.existing")()
@@ -369,8 +449,68 @@ pub(super) fn body() -> AnyElement {
                         },
                         next,
                     )
+                    .test_id("signing.key_next")
+                    .disabled(busy)
                     .min_w(px(82.)),
                 ),
         )
         .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn WizardHost() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        state().set(Session {
+            page: Page::Structure,
+            message: "parent status".into(),
+            failed: true,
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(primary_button("Open", open_wizard))
+            .child(text(|| {
+                state()
+                    .with(|s| format!("{} {} {}", s.message, s.failed, s.wizard.fields.is_empty()))
+            }))
+            .child(wizard())
+    }
+
+    #[test]
+    fn existing_store_derives_the_csr_path_and_dismissal_clears_the_child_only()
+    -> Result<(), String> {
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<WizardHost>(),
+        ))
+        .unwrap();
+        let path = std::env::temp_dir().join("example.p12");
+        ui.wait_for("Open")?;
+        ui.press("Open")?;
+        ui.wait_for("id:signing.folder")?;
+        ui.type_text("id:signing.password", "test-only")?;
+        ui.press("Select an existing key.")?;
+        assert!(!ui.screen().matches("id:signing.folder")?);
+        ui.type_text("id:signing.alias", "example")?;
+        ui.type_text("id:signing.store", &path.display().to_string())?;
+        ui.press("id:signing.key_next")?;
+        ui.wait_for("Enter the keystore password.")?;
+        ui.type_text("id:signing.password", "test-only")?;
+        ui.press("Advance Setting")?;
+        ui.type_text("id:signing.country", " CN ")?;
+        ui.press("id:signing.key_next")?;
+        ui.wait_for(&path.with_extension("csr").display().to_string())?;
+        ui.press_key("escape")?;
+        ui.wait_for("parent status true true")?;
+        ui.press("Open")?;
+        ui.wait_for("id:signing.confirm")?;
+        assert!(!ui.screen().matches("id:signing.key_error")?);
+        ui.press("Cancel")?;
+        ui.wait_for("parent status true true")
+    }
 }

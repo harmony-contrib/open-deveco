@@ -40,14 +40,14 @@ fn product_for_bundle(draft: &SigningSettings, bundle: &str) -> String {
     draft
         .products
         .iter()
-        .filter(|p| !p.bundle.trim().is_empty() && p.bundle == bundle)
+        .filter(|p| !p.name.trim().is_empty() && !p.bundle.trim().is_empty() && p.bundle == bundle)
         .min_by_key(|p| (p.name != draft.selected_product, p.config.is_some()))
         .map(|p| p.name.clone())
         .unwrap_or_default()
 }
 
 fn add(s: &mut Session, product: String, name: String) {
-    s.draft.selected_product = product;
+    s.select(product);
     s.draft.configs.push(SigningConfig {
         name: name.clone(),
         sign_alg: Some("SHA256withECDSA".into()),
@@ -68,7 +68,8 @@ fn remove() {
         for p in &mut s.draft.products {
             if p.config.as_ref() == Some(&old.name) {
                 p.config = None;
-                p.sign_on_build = false
+                p.sign_on_build = false;
+                s.structure.bind(p);
             }
         }
         s.change_config(s.config.min(s.draft.configs.len().saturating_sub(1)));
@@ -240,12 +241,18 @@ pub(super) fn modal() -> impl IntoElement {
         .child(config_row(
             "signing.bundle",
             true,
-            values(
-                "signing.bundle",
-                bundle_options,
-                move || bundle.get(),
-                move |v| bundle.set(v),
-            ),
+            when(
+                || bundle_options().is_empty(),
+                || empty_choice("signing.bundle", "signing.empty-bundle"),
+            )
+            .otherwise(move || {
+                values(
+                    "signing.bundle",
+                    bundle_options,
+                    move || bundle.get(),
+                    move |v| bundle.set(v),
+                )
+            }),
         ))
         .child(config_row(
             "signing.products",
@@ -262,11 +269,18 @@ pub(super) fn modal() -> impl IntoElement {
         .px_4()
         .pb_3()
         .child(view().flex_1().min_w(px(0.)).child(when(
-            move || invalid.get(),
-            || {
-                text(tr("signing.unique"))
-                    .text_size(px(12.))
-                    .text_color(|| theme().destructive)
+            move || invalid.get() || product.get().is_empty(),
+            move || {
+                text(move || {
+                    tr(if product.get().is_empty() {
+                        "signing.bundle_required"
+                    } else {
+                        "signing.unique"
+                    })()
+                })
+                .test_id("signing.add-error")
+                .text_size(px(12.))
+                .text_color(|| theme().destructive)
             },
         )))
         .child(secondary_button(tr("modals.cancel"), dismiss).min_w(px(84.)))
@@ -464,9 +478,18 @@ fn manual() -> View {
             "signing.alg",
             137.,
             field_frame().child(
-                text("SHA256withECDSA")
-                    .text_size(px(13.))
-                    .text_color(|| theme().foreground),
+                text(|| {
+                    state().with(|s| {
+                        s.draft
+                            .configs
+                            .get(s.config)
+                            .and_then(|c| c.sign_alg.clone())
+                            .unwrap_or_else(|| "—".into())
+                    })
+                })
+                .test_id("signing.algorithm")
+                .text_size(px(13.))
+                .text_color(|| theme().muted_foreground),
             ),
         ))
         .child(material(
@@ -600,7 +623,10 @@ fn editor() -> View {
                     || bound() && state().with(|s| s.product().is_some_and(|p| p.sign_on_build)),
                     || {
                         state().update(|s| {
-                            let name = s.draft.configs[s.config].name.clone();
+                            let Some(name) = s.draft.configs.get(s.config).map(|c| c.name.clone())
+                            else {
+                                return;
+                            };
                             if let Some(p) = s
                                 .draft
                                 .products
@@ -610,6 +636,7 @@ fn editor() -> View {
                                 p.sign_on_build =
                                     p.config.as_ref() != Some(&name) || !p.sign_on_build;
                                 p.config = Some(name);
+                                s.structure.bind(p);
                             }
                         })
                     },
@@ -627,7 +654,9 @@ fn editor() -> View {
                 .child(check("signing.assign", bound, || {
                     let assigned = bound();
                     state().update(|s| {
-                        s.bind((!assigned).then(|| s.draft.configs[s.config].name.clone()))
+                        if let Some(c) = s.draft.configs.get(s.config) {
+                            s.bind((!assigned).then(|| c.name.clone()))
+                        }
                     });
                 })),
         )

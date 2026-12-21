@@ -1,11 +1,12 @@
 //! Layered icon (Image Asset) wizard: foreground + background -> `layered_image.json`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use nsh_base::theme;
+use nsh_core::element::ImageSrc;
 use nsh_core::file_dialog::{FileFilter, OpenDialog};
 use nsh_core::prelude::*;
-use open_deveco_core::LayeredIconRequest;
+use open_deveco_core::{LayeredIconRequest, MediaKind, MediaPreview};
 
 use crate::controls::{icon_button, primary_button, secondary_button, text_field};
 use crate::i18n::{tr, tr_string};
@@ -15,18 +16,53 @@ use crate::store;
 
 use super::shell;
 
+#[derive(Clone, PartialEq)]
+struct Layer {
+    path: PathBuf,
+    source: ImageSrc,
+    vector: bool,
+}
+
+impl Layer {
+    fn from_preview(path: PathBuf, preview: MediaPreview) -> Option<Self> {
+        let source = match preview.kind {
+            MediaKind::Svg => ImageSrc::svg_markup(&preview.svg?),
+            MediaKind::Raster => {
+                let pixels = preview.rgba?;
+                let bytes = (preview.width as usize)
+                    .checked_mul(preview.height as usize)?
+                    .checked_mul(4)?;
+                if bytes == 0 || pixels.len() != bytes {
+                    return None;
+                }
+                ImageSrc::rgba(preview.width, preview.height, pixels)
+            }
+        };
+        Some(Self {
+            path,
+            source,
+            vector: preview.kind == MediaKind::Svg,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Slot {
+    Foreground,
+    Background,
+}
+
 #[derive(Clone, Default)]
 struct IconState {
     open: bool,
     root: Option<PathBuf>,
     media_dir: Option<PathBuf>,
     name: String,
-    foreground: Option<PathBuf>,
-    background: Option<PathBuf>,
+    foreground: Option<Layer>,
+    background: Option<Layer>,
     color: String,
     busy: bool,
-    message: String,
-    done: Option<PathBuf>,
+    result: Option<Result<PathBuf, String>>,
     generation: u64,
 }
 
@@ -70,7 +106,10 @@ pub(crate) fn is_open() -> bool {
 }
 
 pub(crate) fn open(media_dir: Option<PathBuf>) {
-    let root = store::current_project_root();
+    open_in(store::current_project_root(), media_dir);
+}
+
+fn open_in(root: PathBuf, media_dir: Option<PathBuf>) {
     let media_dir = media_dir.or_else(|| {
         app_services()
             .project
@@ -96,55 +135,114 @@ pub(crate) fn open(media_dir: Option<PathBuf>) {
     });
 }
 
-fn pick(kind: &'static str) {
+fn busy() -> bool {
+    state().with(|s| s.busy)
+}
+
+fn invalid(message: String) {
+    state().update(|s| {
+        s.busy = false;
+        s.result = Some(Err(message));
+    });
+}
+
+fn change(update: impl FnOnce(&mut IconState)) {
+    state().update(|s| {
+        if !s.busy {
+            s.result = None;
+            update(s);
+        }
+    });
+}
+
+fn load_layer(root: PathBuf, path: PathBuf, slot: Slot, generation: u64) {
+    if path.strip_prefix(&root).is_err()
+        || path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return invalid(nsh_core::t!("media.icon_outside"));
+    }
+    let project = app_services().project;
+    let error = nsh_core::t!("media.image_error");
+    crate::plugins::background_task(
+        move |_| {
+            // The project service checks the canonical path as well, including symlinks.
+            let preview = project
+                .read_media_preview(&root, &path)
+                .map_err(|e| e.to_string())?;
+            Layer::from_preview(path, preview).ok_or(error)
+        },
+        move |result| {
+            if !picker_current(generation) {
+                return;
+            }
+            match result {
+                Ok(layer) => state().update(|s| {
+                    s.busy = false;
+                    s.result = None;
+                    match slot {
+                        Slot::Foreground => {
+                            if s.name == "app_icon"
+                                && let Some(stem) = layer.path.file_stem().and_then(|v| v.to_str())
+                            {
+                                s.name = format!("{stem}_layered_image");
+                            }
+                            s.foreground = Some(layer);
+                        }
+                        Slot::Background => s.background = Some(layer),
+                    }
+                }),
+                Err(error) => invalid(error),
+            }
+        },
+    );
+}
+
+fn pick(slot: Slot) {
+    if busy() {
+        return;
+    }
+    let (Some(root), generation) = state().with_untracked(|s| (s.root.clone(), s.generation))
+    else {
+        return;
+    };
     let title = nsh_core::t!("media.pick_image");
-    let generation = state().with_untracked(|s| s.generation);
+    let images = nsh_core::t!("media.kind_image");
+    state().update(|s| s.busy = true);
     crate::plugins::app_owner().run(|| {
         spawn(async move {
+            let filter = FileFilter::new(images, ["svg", "png", "jpg", "jpeg", "webp"]);
             let dialog = OpenDialog::files()
                 .multiple(false)
+                .directory(root.clone())
                 .title(title)
-                .filter(FileFilter::new(
-                    "Images",
-                    ["svg", "png", "jpg", "jpeg", "webp"],
-                ));
+                .filter(filter.clone());
             let selected = pick_paths(dialog).await;
             if !picker_current(generation) {
                 return;
             }
-            match selected {
-                Ok(Some(paths)) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        state().update(|s| {
-                            if kind == "foreground" {
-                                if s.name == "app_icon"
-                                    && let Some(stem) = path.file_stem().and_then(|v| v.to_str())
-                                {
-                                    s.name = format!("{stem}_layered_image");
-                                }
-                                s.foreground = Some(path);
-                            } else {
-                                s.background = Some(path);
-                            }
-                            s.message.clear();
-                        });
-                    }
-                }
-                Ok(None) => {}
-                Err(err) => state().update(|s| s.message = err),
+            match selected.map(|paths| paths.and_then(|p| p.into_iter().next())) {
+                Ok(Some(path)) if filter.matches(&path) => load_layer(root, path, slot, generation),
+                Ok(Some(_)) => invalid(nsh_core::t!("media.image_error")),
+                Ok(None) => state().update(|s| s.busy = false),
+                Err(err) => invalid(err),
             }
         });
     });
 }
 
 fn submit() {
+    if busy() {
+        return;
+    }
     let snapshot = state().with_untracked(|s| {
         (
             s.root.clone(),
             s.media_dir.clone(),
             s.name.trim().to_owned(),
-            s.foreground.clone(),
-            s.background.clone(),
+            s.foreground.as_ref().map(|l| l.path.clone()),
+            s.background.as_ref().map(|l| l.path.clone()),
             s.color.trim().to_owned(),
             s.generation,
         )
@@ -152,15 +250,19 @@ fn submit() {
     let (Some(root), Some(media_dir), name, Some(foreground), background, color, generation) =
         snapshot
     else {
-        state().update(|s| s.message = nsh_core::t!("media.icon_required"));
+        invalid(nsh_core::t!("media.icon_required"));
         return;
     };
-    if name.is_empty() {
-        state().update(|s| s.message = nsh_core::t!("media.icon_required"));
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        invalid(nsh_core::t!("media.icon_invalid_name"));
         return;
     }
     if background.is_none() && !is_hex_color(&color) {
-        state().update(|s| s.message = nsh_core::t!("media.color_invalid"));
+        invalid(nsh_core::t!("media.color_invalid"));
         return;
     }
     let request = LayeredIconRequest {
@@ -173,7 +275,7 @@ fn submit() {
     let project = app_services().project;
     state().update(|s| {
         s.busy = true;
-        s.message.clear();
+        s.result = None;
     });
     crate::plugins::background_task(
         move |_| {
@@ -190,14 +292,10 @@ fn submit() {
                     store::refresh_workspace_tree();
                     state().update(|s| {
                         s.busy = false;
-                        s.done = Some(result.config_path);
-                        s.message = nsh_core::t!("media.icon_done");
+                        s.result = Some(Ok(result.config_path));
                     });
                 }
-                Err(err) => state().update(|s| {
-                    s.busy = false;
-                    s.message = err;
-                }),
+                Err(err) => invalid(err),
             }
         },
     );
@@ -217,7 +315,7 @@ pub(crate) fn window() -> impl IntoElement {
         is_open,
         |open| {
             if !open {
-                state().update(|s| s.open = false);
+                reset_workspace();
             }
         },
         content,
@@ -238,8 +336,8 @@ fn field_row(label: &'static str, body: impl IntoElement) -> impl IntoElement {
         .child(body)
 }
 
-fn path_display(path: Option<&PathBuf>) -> SharedString {
-    path.map(|p| SharedString::from(p.display().to_string()))
+fn path_display(path: Option<&Layer>) -> SharedString {
+    path.map(|p| SharedString::from(p.path.display().to_string()))
         .unwrap_or_else(|| SharedString::from(""))
 }
 
@@ -252,49 +350,78 @@ fn parse_hex_color(raw: &str) -> Option<u32> {
     }
 }
 
+fn generated_files(name: &str, dir: Option<&Path>) -> String {
+    let name = name.trim();
+    let base = name
+        .strip_suffix("_layered_image")
+        .filter(|part| !part.is_empty())
+        .unwrap_or(name);
+    let config = if name.ends_with("_layered_image") {
+        format!("{name}.json")
+    } else {
+        format!("{name}_layered_image.json")
+    };
+    let qualifier = dir
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str())
+        .unwrap_or("base");
+    format!("{qualifier}/media/{base}_foreground.png + {base}_background.png + {config}")
+}
+
+fn render_layer(slot: Slot, rounded: bool) -> impl IntoElement {
+    let selected = computed(move || {
+        state().with(|s| match slot {
+            Slot::Foreground => s.foreground.clone(),
+            Slot::Background => s.background.clone(),
+        })
+    });
+    let id = match slot {
+        Slot::Foreground => "fg",
+        Slot::Background => "bg",
+    };
+    dynamic(move || {
+        selected.get().map(|layer| {
+            let frame = view()
+                .absolute()
+                .inset_0()
+                .test_id(&format!("layered.{id}.{rounded}"));
+            if layer.vector {
+                frame.child(svg(layer.source).size_full())
+            } else {
+                frame.child(
+                    image(layer.source)
+                        .size_full()
+                        .object_fit(ResizeMode::Contain),
+                )
+            }
+        })
+    })
+}
+
 fn layered_preview() -> impl IntoElement {
     let tile = |rounded: bool| {
         let radius = if rounded { px(18.0) } else { px(6.0) };
         view()
-            .w(px(64.0))
-            .h(px(64.0))
+            .size(px(64.))
+            .flex_shrink_0()
             .rounded(radius)
             .overflow_hidden()
-            .items_center()
-            .justify_center()
             .border_1()
             .border_color(|| theme().border)
-            .bg(move || {
-                let hex = state().with(|s| s.color.clone());
-                if let Some(c) = parse_hex_color(&hex) {
-                    AdaptiveColor::from(rgb(c))
-                } else {
-                    theme().muted
-                }
+            .bg(|| {
+                state().with(|s| {
+                    if s.background.is_none()
+                        && let Some(c) = parse_hex_color(&s.color)
+                    {
+                        AdaptiveColor::from(rgb(c))
+                    } else {
+                        theme().muted
+                    }
+                })
             })
-            .child(
-                view()
-                    .w(px(42.0))
-                    .h(px(42.0))
-                    .rounded(px(8.0))
-                    .items_center()
-                    .justify_center()
-                    .bg(|| theme().primary.opacity(0.18))
-                    .child(
-                        text(move || {
-                            state().with(|s| {
-                                s.foreground
-                                    .as_ref()
-                                    .and_then(|p| p.file_stem())
-                                    .map(|f| f.to_string_lossy().chars().take(4).collect())
-                                    .unwrap_or_else(|| "FG".to_owned())
-                            })
-                        })
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(|| theme().foreground),
-                    ),
-            )
+            .child(render_layer(Slot::Background, rounded))
+            .child(render_layer(Slot::Foreground, rounded))
     };
     view()
         .test_id("layered-preview")
@@ -310,13 +437,13 @@ fn layered_preview() -> impl IntoElement {
                     let bg = s
                         .background
                         .as_ref()
-                        .and_then(|p| p.file_name())
+                        .and_then(|p| p.path.file_name())
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| s.color.clone());
                     let fg = s
                         .foreground
                         .as_ref()
-                        .and_then(|p| p.file_name())
+                        .and_then(|p| p.path.file_name())
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| nsh_core::t!("media.icon_choose"));
                     format!("{fg}  /  {bg}")
@@ -331,6 +458,11 @@ fn layered_preview() -> impl IntoElement {
 }
 
 fn content() -> AnyElement {
+    crate::modals::dismiss_on_escape(|| {
+        if !busy() {
+            reset_workspace();
+        }
+    });
     view()
         .w_full()
         .h_full()
@@ -357,7 +489,8 @@ fn content() -> AnyElement {
                             .test_id("layered.name")
                             .w_full()
                             .value(|| state().with(|s| s.name.clone()))
-                            .on_change(|v: &str| state().update(|s| s.name = v.to_owned())),
+                            .disabled(busy)
+                            .on_change(|v: &str| change(|s| s.name = v.to_owned())),
                     ))
                     .child(field_row(
                         "media.icon_foreground",
@@ -382,8 +515,11 @@ fn content() -> AnyElement {
                                 .text_color(|| theme().foreground),
                             )
                             .child(
-                                secondary_button(tr("media.icon_choose"), || pick("foreground"))
-                                    .test_id("layered.foreground"),
+                                secondary_button(tr("media.icon_choose"), || {
+                                    pick(Slot::Foreground)
+                                })
+                                .test_id("layered.foreground")
+                                .disabled(busy),
                             ),
                     ))
                     .child(field_row(
@@ -409,8 +545,11 @@ fn content() -> AnyElement {
                                 .text_color(|| theme().muted_foreground),
                             )
                             .child(
-                                secondary_button(tr("media.icon_choose"), || pick("background"))
-                                    .test_id("layered.background"),
+                                secondary_button(tr("media.icon_choose"), || {
+                                    pick(Slot::Background)
+                                })
+                                .test_id("layered.background")
+                                .disabled(busy),
                             )
                             .child(when(
                                 || state().with(|s| s.background.is_some()),
@@ -419,8 +558,10 @@ fn content() -> AnyElement {
                                         Lucide::X,
                                         tr("modals.cancel"),
                                         || false,
-                                        || state().update(|s| s.background = None),
+                                        || change(|s| s.background = None),
                                     )
+                                    .test_id("layered.clear-background")
+                                    .disabled(busy)
                                 },
                             )),
                     ))
@@ -429,10 +570,10 @@ fn content() -> AnyElement {
                         text_field()
                             .test_id("layered.color")
                             .w(px(160.0))
-                            .disabled(|| state().with(|s| s.background.is_some()))
+                            .disabled(|| state().with(|s| s.busy || s.background.is_some()))
                             .placeholder("#FFFFFF")
                             .value(|| state().with(|s| s.color.clone()))
-                            .on_change(|v: &str| state().update(|s| s.color = v.to_owned())),
+                            .on_change(|v: &str| change(|s| s.color = v.to_owned())),
                     ))
                     .child(layered_preview())
                     .child(
@@ -447,11 +588,12 @@ fn content() -> AnyElement {
                             )
                             .child(
                                 text(move || {
-                                    let name = state().with(|s| s.name.clone());
-                                    let base = name.trim_end_matches("_layered_image");
-                                    SharedString::from(format!(
-                                        "base/media/{base}_foreground.png + {base}_background.png + layered_image.json"
-                                    ))
+                                    state().with(|s| {
+                                        SharedString::from(generated_files(
+                                            &s.name,
+                                            s.media_dir.as_deref(),
+                                        ))
+                                    })
                                 })
                                 .text_size(px(11.5))
                                 .text_color(|| theme().foreground),
@@ -459,23 +601,31 @@ fn content() -> AnyElement {
                     ),
             ),
         )
-        .child(when(
-            || state().with(|s| !s.message.is_empty()),
-            || {
-                text(|| state().with(|s| s.message.clone()))
-                    .w_full()
-                    .px_4()
-                    .py_1()
-                    .text_size(px(12.0))
-                    .text_color(move || {
-                        if state().with(|s| s.done.is_some()) {
-                            crate::theme::success()
-                        } else {
-                            theme().destructive
-                        }
-                    })
-            },
-        ))
+        .child(dynamic(|| {
+            state().with(|s| s.result.clone()).map(|result| {
+                let failed = result.is_err();
+                text(SharedString::from(match result {
+                    Ok(_) => nsh_core::t!("media.icon_done"),
+                    Err(message) => message,
+                }))
+                .test_id(if failed {
+                    "layered.error"
+                } else {
+                    "layered.done"
+                })
+                .w_full()
+                .px_4()
+                .py_1()
+                .text_size(px(12.))
+                .text_color(move || {
+                    if failed {
+                        theme().destructive
+                    } else {
+                        crate::theme::success()
+                    }
+                })
+            })
+        }))
         .child(
             view()
                 .w_full()
@@ -503,11 +653,7 @@ fn content() -> AnyElement {
                     || state().with(|s| s.busy),
                     || crate::controls::spinner_icon(15.0, || color(theme().ring)),
                 ))
-                .child(
-                    secondary_button(tr("modals.cancel"), || {
-                        state().update(|s| s.open = false);
-                    }),
-                )
+                .child(secondary_button(tr("modals.cancel"), reset_workspace))
                 .child(
                     primary_button(tr("media.icon_generate"), submit)
                         .test_id("layered.generate")
@@ -520,6 +666,18 @@ fn content() -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_paths_match_the_qualifier_and_strip_only_the_final_suffix() {
+        assert_eq!(
+            generated_files("demo_layered_image", Some(Path::new("res/zh_CN/media"))),
+            "zh_CN/media/demo_foreground.png + demo_background.png + demo_layered_image.json"
+        );
+        assert_eq!(
+            generated_files("demo_layered_image_layered_image", None),
+            "base/media/demo_layered_image_foreground.png + demo_layered_image_background.png + demo_layered_image_layered_image.json"
+        );
+    }
 
     #[test]
     fn validates_hex_colors() {
@@ -644,6 +802,19 @@ mod headless_tests {
         fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
             Ok(None)
         }
+        fn read_media_preview(&self, root: &Path, file: &Path) -> CoreResult<MediaPreview> {
+            assert_eq!(root, Path::new("/proj"));
+            assert!(file.starts_with(root));
+            let kind = MediaKind::from_path(file).unwrap();
+            Ok(MediaPreview {
+                kind,
+                width:1,
+                height:1,
+                byte_len:4,
+                rgba:(kind==MediaKind::Raster).then(||vec![0,125,255,255]),
+                svg:(kind==MediaKind::Svg).then(||"<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><rect width='1' height='1'/></svg>".into()),
+            })
+        }
         fn create_layered_icon(
             &self,
             _: &Path,
@@ -700,9 +871,10 @@ mod headless_tests {
                 button()
                     .test_id("icon.open")
                     .on_press(|| {
-                        open(Some(PathBuf::from(
-                            "/proj/entry/src/main/resources/base/media",
-                        )))
+                        open_in(
+                            PathBuf::from("/proj"),
+                            Some(PathBuf::from("/proj/entry/src/main/resources/base/media")),
+                        )
                     })
                     .child("Open"),
             )
@@ -751,18 +923,27 @@ mod headless_tests {
         app.wait_for("id:layered.name")?;
         app.wait_for("app_icon")?;
         app.wait_for(
-            "base/media/app_icon_foreground.png + app_icon_background.png + layered_image.json",
+             "base/media/app_icon_foreground.png + app_icon_background.png + app_icon_layered_image.json",
         )?;
 
-        let foreground = PathBuf::from("/tmp/icon.svg");
+        app.on_pick_paths(vec![PathBuf::from("/outside/icon.svg")])?;
+        app.press("id:layered.foreground")?;
+        app.wait_for("Choose an image inside the current project.")?;
+        assert!(!app.screen().enabled("id:layered.generate")?);
+        let foreground = PathBuf::from("/proj/icon.svg");
         app.on_pick_paths(vec![foreground.clone()])?;
         app.press("id:layered.foreground")?;
-        app.wait_for("/tmp/icon.svg")?;
+        app.wait_for("/proj/icon.svg")?;
+        app.wait_for("id:layered.fg.false")?;
+        app.wait_for(
+            "base/media/icon_foreground.png + icon_background.png + icon_layered_image.json",
+        )?;
 
-        app.on_pick_paths(vec![PathBuf::from("/tmp/background.png")])?;
+        app.on_pick_paths(vec![PathBuf::from("/proj/background.png")])?;
         app.press("id:layered.background")?;
-        app.wait_for("/tmp/background.png")?;
+        app.wait_for("/proj/background.png")?;
 
+        app.wait_for("id:layered.bg.true")?;
         // With a background image selected, the hex color field is disabled.
         let disabled = !app.screen().enabled("id:layered.color")?;
         assert!(
@@ -779,12 +960,28 @@ mod headless_tests {
                 .expect("generate should call create_layered_icon");
             assert_eq!(last.name, "icon_layered_image");
             assert_eq!(last.foreground, foreground);
-            assert_eq!(last.background, Some(PathBuf::from("/tmp/background.png")));
+            assert_eq!(last.background, Some(PathBuf::from("/proj/background.png")));
             assert_eq!(
                 last.media_dir,
                 PathBuf::from("/proj/entry/src/main/resources/base/media")
             );
         }
+        app.on_pick_paths(vec![PathBuf::from("/outside/other.png")])?;
+        app.press("id:layered.background")?;
+        app.wait_for("id:layered.error")?;
+        assert!(!app.screen().matches("id:layered.done")?);
+        assert!(app.screen().matches("id:layered.bg.true")?);
+        app.press("id:layered.clear-background")?;
+        assert!(!app.screen().matches("id:layered.bg.true")?);
+        assert!(!app.screen().matches("id:layered.done")?);
+        assert!(app.screen().enabled("id:layered.color")?);
+        app.clear("id:layered.color")?;
+        app.type_text("id:layered.color", "not-a-color")?;
+        app.press("id:layered.generate")?;
+        app.wait_for("id:layered.error")?;
+        app.wait_for("Background color must use #RRGGBB.")?;
+        assert!(!app.screen().matches("id:layered.done")?);
+        assert_eq!(requests.lock().unwrap().len(), 1);
         Ok(())
     }
 }

@@ -90,11 +90,19 @@ impl ProjectService for GitProject {
 
     fn git_change_lists(
         &self,
-        _: &Path,
+        root: &Path,
         request: &open_deveco_core::change_lists::Request,
     ) -> CoreResult<open_deveco_core::change_lists::Snapshot> {
         use open_deveco_core::change_lists::{List, Request, Snapshot};
         let mut lists = vec![List::default()];
+        if root == Path::new("/work/first-move") {
+            lists[0].name = "From metadata".into();
+            return Ok(Snapshot {
+                lists,
+                files: [("Notes.txt".into(), Default::default())].into(),
+                ..Default::default()
+            });
+        }
         if let Request::Create { name, comment, .. } = request {
             lists.push(List {
                 id: 1,
@@ -177,6 +185,19 @@ impl ProjectService for GitProject {
                     Ok(Response::Preview(plan))
                 }
             }
+            Operation::Workflow(vcs::Workflow::Apply(vcs::PatchSource::Clipboard(patch))) => {
+                assert_eq!(patch, "diff --git a/note b/note");
+                assert!(request.provider.is_empty() && request.confirmation.is_none());
+                Ok(Response::Preview(Preview {
+                    provider: request.provider.clone(),
+                    generation: request.generation,
+                    operation: request.operation.clone(),
+                    detail: "Review clipboard patch".into(),
+                    patch: None,
+                    revision: "pending".into(),
+                    target_revision: None,
+                }))
+            }
             Operation::Query(vcs::Query::Progress) => {
                 Ok(Response::Snapshot(vcs::Snapshot::Progress(None)))
             }
@@ -186,31 +207,99 @@ impl ProjectService for GitProject {
 }
 
 #[component]
-fn ConflictHarness() -> impl IntoElement {
-    crate::projects::test_scope();
-    init_i18n(LanguageOption::En);
-    crate::theme::apply_ide_theme();
-    crate::plugins::initialize();
-    let root = PathBuf::from("/work/conflict");
-    crate::projects::local::<store::git::Roots>().set(store::git::Roots {
-        selected: root.clone(),
-        repos: vec![root.clone()],
-        ready: true,
-        ..Default::default()
+fn ClipboardHarness() -> impl IntoElement {
+    untracked(|| {
+        crate::projects::test_scope();
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        let root = PathBuf::from("/work/clipboard");
+        crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+            selected: root.clone(),
+            repos: vec![root.clone()],
+            ready: true,
+            ..Default::default()
+        });
+        let mut window = Window {
+            provider: Some(Provider::git()),
+            root: Some(root),
+            generation: catalog().generation.wrapping_sub(1),
+            operation: Some(Operation::Status),
+            ..Default::default()
+        };
+        assert!(current(&window));
+        window.provider.as_mut().unwrap().id = "stale-provider".into();
+        window.root = Some(store::current_project_root());
+        assert!(!current(&window));
     });
-    crate::projects::local::<Window>().set(Window {
-        root: Some(root),
-        provider: Some(Provider::git()),
-        generation: catalog().generation,
-        operation: Some(Operation::Status),
-        changes: Arc::new(vec![VcsChange {
-            path: "icon.png".into(),
-            status: ChangeKind::Conflicted,
-            previous: None,
-            staged: false,
-            message: "UU".into(),
-        }]),
-        ..Default::default()
+    view()
+        .size_full()
+        .child(
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    secondary_button(tr("vcs.apply_patch"), || {
+                        drop(set_clipboard_text("diff --git a/note b/note".to_owned()));
+                        workflows::show(workflows::Dialog::Apply);
+                    })
+                    .test_id("open-patch-dialog"),
+                )
+                .child(sidebar()),
+        )
+        .child(when(workflows::visible, || dynamic(workflows::dialog)))
+}
+
+#[test]
+fn clipboard_patch_reaches_review_after_its_dialog_closes() -> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    set_app_services(AppServices {
+        project: Arc::new(GitProject::default()),
+        ..original
+    });
+    let mut app = Headless::start(nsh_engine::EngineConfig {
+        viewport: nsh_engine::Size::new(px(980.), px(720.)),
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ClipboardHarness>())
+    })
+    .unwrap();
+    app.wait_for("id:open-patch-dialog")?;
+    app.press("id:open-patch-dialog")?;
+    app.wait_for("Apply Patch from Clipboard…")?;
+    app.press("Apply Patch from Clipboard…")?;
+    app.wait_for_gone("Apply Patch from Clipboard…", Duration::from_secs(1))?;
+    app.wait_for("Review clipboard patch")
+}
+
+#[component]
+fn ConflictHarness() -> impl IntoElement {
+    untracked(|| {
+        crate::projects::test_scope();
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        let root = PathBuf::from("/work/conflict");
+        crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+            selected: root.clone(),
+            repos: vec![root.clone()],
+            ready: true,
+            ..Default::default()
+        });
+        crate::projects::local::<Window>().set(Window {
+            root: Some(root),
+            provider: Some(Provider::git()),
+            // Simulate an unrelated extension reload after the conflict was opened.
+            generation: catalog().generation.wrapping_sub(1),
+            operation: Some(Operation::Status),
+            changes: Arc::new(vec![VcsChange {
+                path: "icon.png".into(),
+                status: ChangeKind::Conflicted,
+                previous: None,
+                staged: false,
+                message: "UU".into(),
+            }]),
+            ..Default::default()
+        });
     });
     view()
         .size_full()
@@ -325,5 +414,93 @@ fn manual_refresh_publishes_one_snapshot_and_recovers_after_failure() -> Result<
     app.wait_for_gone("Working…", Duration::from_secs(1))?;
     assert_eq!(app.screen().input_text("id:commit-message")?, Some("draft"));
     assert_eq!(project.0.load(Ordering::Relaxed), 3);
+    Ok(())
+}
+
+#[component]
+fn FirstMoveHarness() -> impl IntoElement {
+    untracked(|| {
+        crate::projects::test_scope();
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        let root = PathBuf::from("/work/first-move");
+        crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+            selected: root.clone(),
+            repos: vec![root.clone()],
+            ready: true,
+            ..Default::default()
+        });
+        let changes = vec![VcsChange {
+            path: "Notes.txt".into(),
+            status: ChangeKind::Modified,
+            previous: None,
+            staged: false,
+            message: String::new(),
+        }];
+        crate::projects::local::<Window>().set(Window {
+            root: Some(root),
+            provider: Some(Provider::git()),
+            generation: catalog().generation,
+            operation: Some(Operation::Status),
+            sidebar: Some(Arc::new(Response::Status {
+                branch: "main".into(),
+                changes: changes.clone(),
+            })),
+            changes: Arc::new(changes),
+            ..Default::default()
+        });
+    });
+    view()
+        .size_full()
+        .child(
+            view()
+                .size_full()
+                .flex_col()
+                .child(sidebar())
+                .child(text(|| {
+                    if lists::snapshot().files.contains_key("Notes.txt") {
+                        SharedString::from("Metadata loaded")
+                    } else {
+                        SharedString::from("Loading metadata")
+                    }
+                })),
+        )
+        .child(when(workflows::visible, || {
+            crate::modals::dismiss_on_escape(workflows::close);
+            dynamic(workflows::dialog)
+        }))
+}
+
+#[test]
+fn move_works_on_the_first_regular_changes_tree_by_keyboard_and_menu() -> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    set_app_services(AppServices {
+        project: Arc::new(GitProject::default()),
+        ..original
+    });
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FirstMoveHarness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    cfg.viewport = nsh_engine::Size::new(px(920.), px(680.));
+    let mut app = Headless::start(cfg).unwrap();
+    app.wait_for("Metadata loaded")?;
+    app.press("id:commit-title:vcs.status/Notes.txt")?;
+    app.press_key("mod+shift+m")?;
+    app.wait_for("id:list-name")?;
+    assert_eq!(
+        app.screen().input_text("id:list-name")?,
+        Some("From metadata")
+    );
+    app.press_key("escape")?;
+    app.wait_for_gone("id:list-name", Duration::from_secs(1))?;
+    app.right_click("id:commit-row:vcs.status/Notes.txt")?;
+    app.press("Move to Another Changelist")?;
+    app.wait_for("id:list-name")?;
+    assert_eq!(
+        app.screen().input_text("id:list-name")?,
+        Some("From metadata")
+    );
     Ok(())
 }

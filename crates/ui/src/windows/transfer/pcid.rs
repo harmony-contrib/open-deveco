@@ -2,6 +2,9 @@ use super::*;
 use crate::controls::icon_button;
 
 fn update_selection(update: impl FnOnce(&mut Vec<String>)) {
+    if busy() {
+        return;
+    }
     change(|d| update(&mut d.modules));
     if draft().with_untracked(|d| !d.paths.is_empty()) {
         review();
@@ -18,92 +21,156 @@ fn selector() -> impl IntoElement {
     let count = names.len();
     let all = names.clone();
     let checked = move || draft().with(|d| count > 0 && d.modules.len() == count);
-    popup_menu()
+    let expanded = signal(true);
+    let empty = || draft().with(|d| d.modules.is_empty());
+    let menu = popup_menu()
         .trigger(
             select_trigger()
                 .w_full()
+                .border(px(0.))
+                .px_0()
+                .h(px(26.))
+                .disabled(move || busy() || count == 0)
                 .test_id("transfer-pcid-modules")
                 .child(
                     text(move || {
-                        draft().with(|d| {
-                            if d.modules.is_empty() {
-                                tr_string("transfer.pick_modules")()
-                            } else if count == d.modules.len() {
-                                tr_string("transfer.all")()
-                            } else {
-                                d.modules.join(", ")
-                            }
-                        })
+                        if empty() {
+                            tr("transfer.pick_modules")()
+                        } else {
+                            SharedString::default()
+                        }
                     })
                     .flex_1()
                     .truncate()
-                    .text_color(|| {
-                        if draft().with(|d| d.modules.is_empty()) {
-                            theme().muted_foreground
-                        } else {
-                            theme().foreground
-                        }
-                    }),
+                    .text_color(|| theme().muted_foreground),
                 )
-                .child(when(
-                    || draft().with(|d| !d.modules.is_empty()),
-                    || {
+                .child(lucide_icon(Lucide::ChevronDown, 14., || {
+                    color(theme().muted_foreground)
+                })),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .px_1()
+                .py_1()
+                .child(
+                    button()
+                        .test_id("transfer-pcid-expand")
+                        .accessibility_label(move || {
+                            if expanded.get() {
+                                tr("hvigor.collapse")()
+                            } else {
+                                tr("hvigor.expand")()
+                            }
+                        })
+                        .on_press(move || expanded.update(|v| *v = !*v))
+                        .w(px(20.))
+                        .h(px(22.))
+                        .cursor_pointer()
+                        .items_center()
+                        .justify_center()
+                        .child(dynamic(move || {
+                            vec![
+                                lucide_icon(
+                                    if expanded.get() {
+                                        Lucide::ChevronDown
+                                    } else {
+                                        Lucide::ChevronRight
+                                    },
+                                    14.,
+                                    || color(theme().muted_foreground),
+                                )
+                                .into_element(),
+                            ]
+                        })),
+                )
+                .child(option(tr("transfer.all"), checked, move |on| {
+                    update_selection(|set| {
+                        if on {
+                            set.clone_from(&all)
+                        } else {
+                            set.clear()
+                        }
+                    })
+                })),
+        )
+        .child(when(
+            move || expanded.get(),
+            move || {
+                scroll().max_h(px(240.)).child(
+                    view().flex_col().pl_6().pr_2().py_1().gap_2().children(
+                        names.iter().cloned().map(|name| {
+                            let caption = name.clone();
+                            let value = name.clone();
+                            option(
+                                move || caption.clone().into(),
+                                move || draft().with(|d| d.modules.contains(&value)),
+                                move |on| {
+                                    update_selection(|set| {
+                                        set.retain(|s| s != &name);
+                                        if on {
+                                            set.push(name.clone());
+                                        }
+                                    })
+                                },
+                            )
+                            .into_element()
+                        }),
+                    ),
+                )
+            },
+        ));
+    // Keep the chip and opener as siblings. A click on the clear button
+    // must never bubble into the popup trigger.
+    field_frame()
+        .w_full()
+        .child(when(
+            move || !empty(),
+            move || {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .max_w(relative(0.78))
+                    .min_w(px(0.))
+                    .rounded(px(4.))
+                    .pl_1()
+                    .bg(|| theme().accent)
+                    .child(
+                        text(move || {
+                            draft().with(|d| {
+                                if count == d.modules.len() {
+                                    tr_string("transfer.all")()
+                                } else {
+                                    d.modules.join(", ")
+                                }
+                            })
+                        })
+                        .truncate()
+                        .min_w(px(0.)),
+                    )
+                    .child(
                         icon_button(
                             Lucide::X,
                             tr("transfer.clear"),
                             || false,
                             || update_selection(Vec::clear),
                         )
-                    },
-                ))
-                .child(lucide_icon(Lucide::ChevronDown, 14., || {
-                    color(theme().muted_foreground)
-                })),
-        )
-        .child(view().px_2().py_1().child(labeled_checkbox(
-            tr("transfer.all"),
-            checked,
-            move |on| {
-                update_selection(|set| {
-                    if on {
-                        set.clone_from(&all)
-                    } else {
-                        set.clear()
-                    }
-                })
+                        .w(px(20.))
+                        .h(px(22.))
+                        .flex_shrink_0()
+                        .test_id("transfer-pcid-clear")
+                        .disabled(busy),
+                    )
             },
-        )))
-        .child(
-            scroll().max_h(px(240.)).child(
-                view()
-                    .flex_col()
-                    .pl_6()
-                    .pr_2()
-                    .py_1()
-                    .gap_2()
-                    .children(names.into_iter().map(|name| {
-                        let caption = name.clone();
-                        let value = name.clone();
-                        labeled_checkbox(
-                            move || caption.clone().into(),
-                            move || draft().with(|d| d.modules.contains(&value)),
-                            move |on| {
-                                update_selection(|set| {
-                                    set.retain(|s| s != &name);
-                                    if on {
-                                        set.push(name.clone());
-                                    }
-                                })
-                            },
-                        )
-                        .into_element()
-                    })),
-            ),
-        )
+        ))
+        .child(view().flex_1().min_w(px(0.)).child(menu))
 }
 
 fn upload() -> impl IntoElement {
-    secondary_button(tr("transfer.upload"), || pick(false)).disabled(|| draft().with(|d| d.busy))
+    secondary_button(tr("transfer.upload"), || pick(false))
+        .test_id("transfer-pcid-upload")
+        .disabled(busy)
 }
 
 fn list() -> impl IntoElement {
@@ -150,6 +217,7 @@ fn list() -> impl IntoElement {
                                     .style_when(selected, |s| s.bg(|| theme().accent))
                                     .child(
                                         button()
+                                            .disabled(busy)
                                             .flex_row()
                                             .flex_1()
                                             .min_w(px(0.))
@@ -180,7 +248,8 @@ fn list() -> impl IntoElement {
                                                 }
                                             },
                                         )
-                                        .disabled(|| draft().with(|d| d.busy)),
+                                        .test_id(&format!("transfer-pcid-remove-{i}"))
+                                        .disabled(busy),
                                     )
                                     .into_element()
                             })),

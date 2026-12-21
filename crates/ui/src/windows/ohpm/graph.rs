@@ -36,6 +36,15 @@ pub(super) fn show(active: bool) {
     local_state().update(|s| s.graph = active);
 }
 
+pub(super) fn reset_workspace() {
+    state().update(|s| {
+        *s = State {
+            generation: s.generation + 1,
+            ..Default::default()
+        };
+    });
+}
+
 fn refresh() {
     let project = app_services().project;
     let root = store::current_project_root();
@@ -80,12 +89,24 @@ fn header() -> impl IntoElement {
                 .flex_1()
                 .placeholder(tr_string("ohgraph.filter"))
                 .value(|| state().with(|s| s.query.clone()))
-                .on_change(|text: &str| state().update(|s| s.query = text.to_owned())),
+                .on_change(|text: &str| {
+                    state().update(|s| {
+                        if s.query != text {
+                            s.query = text.to_owned();
+                            s.collapsed.clear();
+                        }
+                    })
+                }),
         )
         .child(scope_chip(
             tr("ohgraph.only"),
             || state().with(|s| s.only_conflicts),
-            || state().update(|s| s.only_conflicts = !s.only_conflicts),
+            || {
+                state().update(|s| {
+                    s.only_conflicts = !s.only_conflicts;
+                    s.collapsed.clear();
+                })
+            },
         ))
         .child(secondary_button(tr("ohgraph.reload"), refresh).disabled(busy))
 }
@@ -100,17 +121,33 @@ fn conflict_card(c: &Conflict) -> View {
         .p_2()
         .child(
             text(c.name.clone())
+                .w_full()
+                .min_w(px(0.))
+                .truncate()
+                .tooltip(hint_tooltip(c.name.clone()))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(13.))
                 .text_color(|| theme().destructive),
         )
         .child(
             text(c.modules.join(", "))
+                .w_full()
+                .min_w(px(0.))
+                .truncate()
+                .tooltip(hint_tooltip(c.modules.join(", ")))
                 .text_size(px(12.))
                 .text_color(|| theme().muted_foreground),
         );
     if let Some(v) = &c.current_override {
-        card = card.child(text(format!("overrides  ·  {v}")).text_size(px(12.)));
+        let value = format!("overrides  ·  {v}");
+        card = card.child(
+            text(value.clone())
+                .w_full()
+                .min_w(px(0.))
+                .truncate()
+                .tooltip(hint_tooltip(value))
+                .text_size(px(12.)),
+        );
     }
     card = card.child(
         text(tr(if c.can_override {
@@ -126,6 +163,7 @@ fn conflict_card(c: &Conflict) -> View {
         let cp = c.clone();
         let selected = (cp.name.clone(), version.clone());
         let editable = c.can_override;
+        let label = version.clone();
         choices = choices.child(
             scope_chip(
                 version.clone(),
@@ -138,6 +176,10 @@ fn conflict_card(c: &Conflict) -> View {
                 },
                 move || state().update(|s| s.pending = Some((cp.clone(), version.clone()))),
             )
+            .min_w(px(0.))
+            .max_w(relative(1.))
+            .overflow_hidden()
+            .tooltip(hint_tooltip(label))
             .disabled(move || !editable || busy()),
         );
     }
@@ -194,6 +236,9 @@ fn conflicts() -> impl IntoElement {
                                     .unwrap_or_default()
                             })
                         })
+                        .w_full()
+                        .min_w(px(0.))
+                        .truncate()
                         .text_size(px(13.)),
                     )
                     .child(text(tr("ohgraph.notice")).text_size(px(12.)))
@@ -236,7 +281,7 @@ fn branch(
     } else {
         Lucide::ChevronRight
     };
-    let pad = 6. + (path.len() - 1).min(20) as f32 * 15.;
+    let pad = 6. + (path.len() - 1).min(12) as f32 * 15.;
     button()
         .w_full()
         .min_h(px(26.))
@@ -290,10 +335,11 @@ impl Tree<'_> {
         (matching
             && (self.query.is_empty()
                 || node.name.to_lowercase().contains(&self.query)
+                || node.requested.to_lowercase().contains(&self.query)
                 || node
                     .resolved
                     .as_ref()
-                    .is_some_and(|v| v.contains(&self.query))))
+                    .is_some_and(|v| v.to_lowercase().contains(&self.query))))
             || node.children.iter().any(|c| self.matches(c))
     }
     fn append(&self, mut out: View, parent: &[usize], nodes: &[Node]) -> View {
@@ -386,14 +432,7 @@ pub(super) fn body() -> impl IntoElement {
             untracked(refresh)
         }
     });
-    cleanup(|| {
-        state().update(|s| {
-            *s = State {
-                generation: s.generation + 1,
-                ..Default::default()
-            }
-        })
-    });
+    cleanup(reset_workspace);
     view()
         .w_full()
         .min_w(px(0.))
@@ -459,6 +498,13 @@ fn filtering_on_conflicts_keeps_each_parent_visible() {
         cycle: false,
         children: vec![child],
     };
+    assert!(tree.matches(&parent));
+    parent.children[0].resolved = Some("2.1.0-RC.2".into());
+    parent.children[0].requested = "^2.1.0-Beta".into();
+    let mut tree = tree;
+    tree.query = "rc.2".into();
+    assert!(tree.matches(&parent));
+    tree.query = "beta".into();
     assert!(tree.matches(&parent));
     parent.children[0].name = "other".into();
     assert!(!tree.matches(&parent));

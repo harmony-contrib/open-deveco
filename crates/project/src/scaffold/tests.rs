@@ -41,6 +41,29 @@ fn read(path: PathBuf) -> Value {
 }
 
 #[test]
+fn targets_without_products_are_only_allowed_in_productless_projects() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let manager = ProjectManager::with_db_path(root.join("app.db"));
+    let mut cfg = config("library", ModuleTemplate::StaticLibrary);
+    cfg.products.clear();
+    assert!(manager.add_module(root, &cfg).is_err());
+    let manifest = root.join("build-profile.json5");
+    fs::write(&manifest, "{app:{products:[]},modules:[]}").unwrap();
+    manager.add_module(root, &cfg).unwrap();
+    cfg.name = "second".into();
+    cfg.products.push("default".into());
+    manager.add_module(root, &cfg).unwrap();
+    let profile = read(manifest);
+    for i in 0..2 {
+        assert_eq!(
+            profile["modules"][i]["targets"][0],
+            serde_json::json!({"name":"lite"})
+        );
+    }
+}
+
+#[test]
 fn creates_all_module_templates_and_keeps_lossless_root_registrations() {
     use ModuleTemplate::*;
     let tmp = fixture();

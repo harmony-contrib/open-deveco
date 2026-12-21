@@ -1,5 +1,5 @@
 use super::*;
-use crate::controls::{option_checkbox, state_checkbox, text_field};
+use crate::controls::{state_checkbox, text_field};
 
 fn field(
     key: &'static str,
@@ -17,6 +17,7 @@ fn field(
             text_field()
                 .test_id(id)
                 .label(tr(key))
+                .disabled(busy)
                 .w_full()
                 .placeholder(example)
                 .value(move || field.get())
@@ -196,18 +197,32 @@ pub(super) fn editor(page: Signal<Page>) -> impl IntoElement {
                         page.set(Page::Market)
                     })),
             )
-            .child(option_checkbox(
-                "marketplace.auto",
-                || settings().automatic,
+            .child(state_checkbox(
+                tr("marketplace.auto"),
+                || {
+                    if settings().automatic {
+                        nsh_core::Checked::True
+                    } else {
+                        nsh_core::Checked::False
+                    }
+                },
+                busy,
                 |flag| {
                     let mut s = settings();
                     s.automatic = flag;
                     configure(s)
                 },
             ))
-            .child(option_checkbox(
-                "marketplace.offline",
-                || settings().offline,
+            .child(state_checkbox(
+                tr("marketplace.offline"),
+                || {
+                    if settings().offline {
+                        nsh_core::Checked::True
+                    } else {
+                        nsh_core::Checked::False
+                    }
+                },
+                busy,
                 |flag| {
                     let mut s = settings();
                     s.offline = flag;

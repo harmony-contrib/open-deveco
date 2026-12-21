@@ -235,6 +235,7 @@ hvigor:
   changed: "The selected target changed. Try again."
 
 run_config:
+  invalid_port: "Enter a port number between 1 and 65535."
   auto_apply: "Apply Hot Reload on save"
   quick_actions: "Run & Debug Actions"
   manage: "Manage Configurations"
@@ -565,6 +566,8 @@ manifest:
   hint: "Apply to update the editor. Save to write the file. Separate list entries with commas."
 
 transfer:
+  hint_select_modules: "Select at least one module to continue."
+  no_modules: "This project has no modules to select."
   import: "Import..."
   import_module: "Import Module"
   import_scope: "Import AppScope"
@@ -718,6 +721,8 @@ wizard:
   invalid_version: "Enter a numeric version such as 22.1.0."
 
 modals:
+  history_before_restore: "Before restoring local history"
+  history_not_editable: "Read-only and binary files cannot be restored here."
   projects_home: "Projects directory"
   parent_folder: "Parent directory"
   empty_folders: "No subdirectories"
@@ -1049,6 +1054,8 @@ wireless:
   port: "The valid port number is in the range from 1025 to 65535."
 
 device_tools:
+  item_count: "{count} items"
+  no_matches: "No matching files or directories"
   actions: "Device Actions"
   troubleshoot: "Troubleshoot Device Connections"
   address: "IP:port (e.g. 192.168.1.2:5555)"
@@ -1140,6 +1147,8 @@ profiles:
   regex: "Regex"
 
 panels:
+  ohpm_remove_confirm: "Remove %{package} from %{module} (%{scope})?"
+  ohpm_task_busy: "Wait for the current task to finish before changing dependencies."
   device_name: "Device"
   device_status: "Status"
   start_preview: "Start Preview"
@@ -1325,6 +1334,8 @@ tasks:
   done: "All background tasks completed"
 
 status:
+  clipboard_requested: "Copy requested"
+  path_action_failed: "Cannot open the selected path"
   indexing: "Indexing…"
   host_error: "Could not initialize the workspace"
   ready: "Ready"
@@ -1425,6 +1436,7 @@ status:
   debug_failed: "Debugging failed"
 
 marketplace:
+  loading_screenshot: "Loading screenshot…"
   title: "Marketplace"
   installed: "Installed"
   options: "Marketplace options"
@@ -1543,6 +1555,8 @@ agc:
   reset: "Apply to use the environment setting or disconnect if none is set."
 
 plugins:
+  confirm_uninstall: "Uninstall this plugin?"
+  diagnosis_loading: "Loading plugin diagnostics…"
   syntax_read: "Read the current document’s Tree-sitter syntax tree"
   project_read: "Read project and module metadata"
   workspace_read: "Read workspace files"
@@ -1685,6 +1699,25 @@ coverage:
   next: "Next"
 
 vcs:
+  worktree_branch: "New branch"
+  worktree_branch_error: "Create a new branch for this revision or select a local branch."
+  jump_prompt: "Enter hash or branch/tag name"
+  add_to_vcs: "Add to VCS"
+  copy_branch: "Copy Branch Name"
+  empty: "Nothing to show"
+  replay_drop: "Drop"
+  replay_edit: "Edit"
+  replay_first: "Start the rebase with a picked or edited commit."
+  replay_fixup: "Fixup"
+  replay_pick: "Pick"
+  required_fields: "Fill in the required fields."
+  resolve_first: "Resolve conflicts before continuing."
+  rollback_file: "Rollback…"
+  select_changes: "Select at least one eligible change."
+  select_commits: "Select commits to view changes"
+  show_diff: "Show Diff"
+  unpin_base: "Unpin comparison base"
+  worktree_name_error: "Enter a single folder name for the worktree."
   jump_source: "Jump to Source"
   branch_actions: "Branch Actions"
   rollback_lines: "Rollback Lines"
@@ -1957,6 +1990,8 @@ refactor:
   parameter: "Enter a name or parameter"
 
 release:
+  choose_rules: "Select a valid rule file before applying changes."
+  select_product: "Select at least one product to build."
   helper: "ObfuscationHelper"
   title: "Build Release App"
   modules: "Modules"
@@ -1994,6 +2029,9 @@ release:
   fault: "Use in FaultLog"
 
 signing:
+  bundle_required: "Set a product name and bundle name before adding a signing config."
+  password_required: "Enter the keystore password."
+  settings_changed: "Signing settings changed on disk. Reopen Project Structure."
   structure: "Project Structure"
   wizard: "Generate Key and CSR"
   upload: "Upload Product"
@@ -2200,6 +2238,8 @@ debugger:
   debugger: "Debugger"
 
 extended:
+  light_range: "Enter a light level from 0 to 100000."
+  steps_range: "Enter a whole number of steps from 0 to 100000."
   title: "Extended Controls"
   wearable: "Wearable"
   device: "Device"
@@ -2783,6 +2823,11 @@ samples:
   community: "Community"
 
 media:
+  icon_invalid_name: "Use letters A–Z, digits, hyphens or underscores for the icon name."
+  icon_outside: "Choose an image inside the current project."
+  table_delete: "Delete %{name} for %{qualifier}? Other qualifiers will keep their values."
+  table_filtered: "No matching resources."
+  table_loading: "Loading resources…"
   image_error: "Image not loaded"
   repair_hint: "Try opening the image in an external editor to fix the file format."
   table_title: "Resource Matrix"
@@ -2795,7 +2840,7 @@ media:
   kind_svg: "SVG"
   loading: "Loading media preview…"
   icon_title: "Layered Icon Wizard"
-  icon_hint: "Pick a foreground image and optional background to generate HarmonyOS layered icon assets and layered_image.json."
+  icon_hint: "Select images from this project to generate a foreground, a background and a layered icon manifest."
   icon_name: "Icon Name"
   icon_foreground: "Foreground"
   icon_background: "Background (optional)"
@@ -3126,6 +3171,8 @@ cpp:
   class: "C++ Class"
   source: "C/C++ Source File"
   header: "C/C++ Header File"
+  loading: "Working…"
+  no_matches: "No matching source files."
   name: "Name"
   type: "Type"
   namespace: "Namespace"
@@ -3567,6 +3614,7 @@ sync_repos:
   recover: "Turn off sync and check each repository against the original branches and revisions above. Resolve conflicts before retrying. To undo a published commit, use Revert."
 
 change_lists:
+  duplicate: "A changelist with this name already exists."
   title: "Changelists"
   new: "New Changelist"
   activate: "Set Active Changelist"
@@ -3587,6 +3635,7 @@ change_lists:
   split: "Partial"
 
 merge_view:
+  reset_prompt: "Reset the merge result and discard your edits?"
   chess: "Show Chessboard"
   grid: "Show Grid"
   your_version: "Your version"

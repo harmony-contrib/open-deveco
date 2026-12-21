@@ -27,12 +27,18 @@ struct Session {
     joined: std::collections::BTreeSet<usize>,
     at: usize,
     dirty: bool,
-    cancelling: bool,
+    prompt: Option<Prompt>,
     sync: bool,
     ignored: Vec<[bool; 2]>,
     whitespace: bool,
     lines_only: bool,
     collapsed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prompt {
+    Reset,
+    Discard,
 }
 
 #[derive(Clone, Copy)]
@@ -88,6 +94,16 @@ impl Session {
         }
         s.text.push_str(&working[prev..]);
         s
+    }
+
+    fn reset_result(&mut self, doc: &MergeDocument) {
+        *self = Self {
+            sync: self.sync,
+            whitespace: self.whitespace,
+            lines_only: self.lines_only,
+            collapsed: self.collapsed,
+            ..Self::new(doc)
+        };
     }
 
     fn can_choose(&self) -> bool {
@@ -200,8 +216,10 @@ pub(super) fn reset() {
 
 fn cancel() {
     let state = crate::projects::local::<Session>();
-    if state.with_untracked(|s| s.dirty) {
-        state.update(|s| s.cancelling = true);
+    if state.with_untracked(|s| s.prompt.is_some()) {
+        state.update(|s| s.prompt = None);
+    } else if state.with_untracked(|s| s.dirty) {
+        state.update(|s| s.prompt = Some(Prompt::Discard));
     } else {
         close_detail();
     }
@@ -299,18 +317,18 @@ fn mark(first: u32, end: u32, done: bool) -> EditorDecoration {
     let mut gutter = EditorGutterMark::default();
     gutter.class = Some(
         if done {
-            "bg-green-500"
+            "bg-diff-added"
         } else {
-            "bg-orange-500"
+            "bg-icon-warning"
         }
         .into(),
     );
     d.gutter = Some(gutter);
     d.line_class = Some(
         if done {
-            "bg-green-500/20"
+            "bg-diff-added/20"
         } else {
-            "bg-red-500/15"
+            "bg-diff-removed/15"
         }
         .into(),
     );
@@ -439,7 +457,7 @@ fn pane(doc: Arc<MergeDocument>, id: usize, refs: Handles, language: SharedStrin
 
 fn navigate(refs: Handles, forward: bool) {
     let session = crate::projects::local::<Session>();
-    if session.with_untracked(|s| s.cancelling || s.spans.len() < 2) {
+    if session.with_untracked(|s| s.prompt.is_some() || s.spans.len() < 2) {
         return;
     }
     session.update(|s| {
@@ -465,6 +483,52 @@ fn navigation_keys(refs: Handles) {
             move |_| navigate(refs, forward),
         );
     }
+}
+
+fn review_resolution(op: Operation) {
+    if !writing() {
+        store::git::show();
+        run(op);
+    }
+}
+
+fn confirmation(doc: Arc<MergeDocument>) -> AnyElement {
+    let session = crate::projects::local::<Session>();
+    let reset = session.with_untracked(|s| s.prompt == Some(Prompt::Reset));
+    let prompt = if reset {
+        "merge_view.reset_prompt"
+    } else {
+        "vcs.discard_prompt"
+    };
+    let confirm = if reset {
+        "vcs.reset_result"
+    } else {
+        "vcs.discard_result"
+    };
+    crate::controls::modal_backdrop(
+        tr(prompt),
+        crate::controls::modal_shell(430.)
+            .child(text(tr(prompt)).text_color(|| theme().foreground))
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        secondary_button(tr(confirm), move || {
+                            if reset {
+                                session.update(|s| s.reset_result(&doc));
+                            } else {
+                                close_detail();
+                            }
+                        })
+                        .test_id("git.merge.confirm"),
+                    )
+                    .child(primary_button(tr("vcs.continue_merge"), cancel)),
+            ),
+    )
+    .into_element()
 }
 
 fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
@@ -572,12 +636,23 @@ fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
             move || session.with(|s| s.sync),
             move || session.update(|s| s.sync = !s.sync),
         ))
-        .child(icon_button(
-            Lucide::RotateCcw,
-            tr("vcs.reset_result"),
-            || false,
-            move || load(&original),
-        ))
+        .child(
+            icon_button(
+                Lucide::RotateCcw,
+                tr("vcs.reset_result"),
+                || false,
+                move || {
+                    session.update(|s| {
+                        if s.dirty {
+                            s.prompt = Some(Prompt::Reset);
+                        } else {
+                            s.reset_result(&original);
+                        }
+                    })
+                },
+            )
+            .test_id("git.merge.reset"),
+        )
         .child(view().flex_1())
         .child(
             text(move || {
@@ -618,8 +693,9 @@ fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
             }
         };
         secondary_button(tr(label), move || {
-            run(side.resolution(file.clone(), source.clone()));
+            review_resolution(side.resolution(file.clone(), source.clone()));
         })
+        .disabled(writing)
     };
     let footer = view()
         .h(px(48.))
@@ -633,18 +709,19 @@ fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
         .child(all(FileSide::Theirs))
         .child(view().flex_1())
         .child(secondary_button(tr("modals.cancel"), cancel));
+    let confirmation_doc = doc.clone();
     let footer = if is_binary {
         footer
     } else {
         footer.child(
             primary_button(tr("vcs.save_resolution"), move || {
-                run(Operation::SaveResolution {
+                review_resolution(Operation::SaveResolution {
                     path: path.clone(),
                     original: doc.clone(),
                     result: MergeResult::Text(session.with_untracked(|s| s.text.clone())),
                 })
             })
-            .disabled(move || session.with(|s| s.resolved.contains(&false))),
+            .disabled(move || writing() || session.with(|s| s.resolved.contains(&false))),
         )
     };
     view()
@@ -652,6 +729,7 @@ fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
         .size_full()
         .flex_col()
         .bg(|| theme().background)
+        .text_color(|| theme().foreground)
         .child(window_title_bar(
             Lucide::GitMerge,
             tr("vcs.merge_title"),
@@ -661,24 +739,8 @@ fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
         .child(body)
         .child(footer)
         .child(when(
-            move || session.with(|s| s.cancelling),
-            move || {
-                crate::controls::modal_backdrop(
-                    tr("vcs.discard_prompt"),
-                    crate::controls::modal_shell(430.)
-                        .child(text(tr("vcs.discard_prompt")).text_color(|| theme().foreground))
-                        .child(
-                            view()
-                                .flex_row()
-                                .gap_2()
-                                .justify_end()
-                                .child(secondary_button(tr("vcs.discard_result"), close_detail))
-                                .child(primary_button(tr("vcs.continue_merge"), move || {
-                                    session.update(|s| s.cancelling = false)
-                                })),
-                        ),
-                )
-            },
+            move || session.with(|s| s.prompt.is_some()),
+            move || confirmation(confirmation_doc.clone()),
         ))
         .into_element()
 }
@@ -730,6 +792,16 @@ fn choosing_a_side_preserves_manual_edits_and_other_regions() {
     s.accept(&doc, Side::Right);
     assert_eq!(s.text, "📝\na\nb\nmid\nthird\nend\n");
     assert_eq!(s.resolved, [true, true]);
+    s.sync = false;
+    s.whitespace = true;
+    s.lines_only = true;
+    s.collapsed = true;
+    s.prompt = Some(Prompt::Reset);
+    s.reset_result(&doc);
+    assert!(s.collapsed && s.whitespace && s.lines_only && !s.sync);
+    assert!(!s.dirty && s.prompt.is_none());
+    assert_eq!(s.resolved, [false, false]);
+    assert_eq!(s.text, "prefix\noriginal\nmid\noriginal\nend\n");
 }
 
 #[test]
@@ -770,7 +842,7 @@ mod tests {
             .child(
                 nsh_base::button()
                     .child(text("Request discard"))
-                    .on_press(move || session.update(|s| s.cancelling = true)),
+                    .on_press(move || session.update(|s| s.prompt = Some(Prompt::Discard))),
             )
     }
 

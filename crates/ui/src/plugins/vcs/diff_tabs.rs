@@ -19,7 +19,7 @@ struct Preview {
 
 impl Preview {
     fn path(&self) -> Option<&str> {
-        self.operation.path()
+        self.operation.path().filter(|path| !path.is_empty())
     }
 
     fn label(&self) -> String {
@@ -281,6 +281,15 @@ fn tab(split: bool, is_review: bool, title: String, path: String) -> impl IntoEl
                 theme().sidebar
             }
         })
+        .hover(move |s| {
+            s.bg(move || {
+                if active.get() {
+                    theme().background
+                } else {
+                    theme().sidebar_accent
+                }
+            })
+        })
         .border_b(px(2.))
         .border_color(move || {
             if active.get() {
@@ -312,7 +321,9 @@ fn tab(split: bool, is_review: bool, title: String, path: String) -> impl IntoEl
                 } else {
                     "git-diff-tab"
                 })
-                .tooltip(hint_tooltip(move || SharedString::from(path.clone())))
+                .when(!path.is_empty(), |v| {
+                    v.tooltip(hint_tooltip(SharedString::from(path)))
+                })
                 .h_full()
                 .flex_row()
                 .items_center()
@@ -372,12 +383,11 @@ pub(crate) fn strip(split: bool) -> impl IntoElement {
                             .unwrap_or_default()
                             .to_owned()
                     });
-                    let name = path
-                        .rsplit('/')
-                        .next()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("Git");
-                    tab(false, true, format!("Git: {name}"), path)
+                    let label = match path.rsplit('/').next().filter(|s| !s.is_empty()) {
+                        Some(name) => format!("Git: {name}"),
+                        None => nsh_core::t!("vcs.git"),
+                    };
+                    tab(false, true, label, path)
                 })
             },
         ))
@@ -415,9 +425,10 @@ fn render(split: bool, p: Preview) -> AnyElement {
     let Some(patch) = p.patch() else {
         return note(tr("vcs.no_diff")).into_element();
     };
-    let initial = p.line.or_else(|| first_change(patch)).unwrap_or(1);
+    let first = first_change(patch);
+    let initial = p.line.or(first).unwrap_or(1);
     let dv = component_ref::<DiffView>();
-    let body = if !patch.contains("\n@@ ") {
+    let body = if first.is_none() {
         super::panel::diff(patch)
     } else {
         let value = SharedString::from(patch.to_owned());
@@ -461,46 +472,58 @@ fn render(split: bool, p: Preview) -> AnyElement {
         .px_2()
         .border_b_1()
         .border_color(|| theme().border)
-        .child(icon_button(
-            Lucide::ChevronUp,
-            tr("vcs.prev_hunk"),
-            || false,
-            move || {
-                if let Some(api) = dv.api::<DiffViewApi>() {
-                    api.previous_hunk();
-                }
-            },
-        ))
-        .child(icon_button(
-            Lucide::ChevronDown,
-            tr("vcs.next_hunk"),
-            || false,
-            move || {
-                if let Some(api) = dv.api::<DiffViewApi>() {
-                    api.next_hunk();
-                }
-            },
-        ))
-        .child(icon_button(
-            if p.unified {
-                Lucide::Columns2
-            } else {
-                Lucide::Rows2
-            },
-            tr(if p.unified {
-                "vcs.split"
-            } else {
-                "vcs.unified"
-            }),
-            || false,
-            move || {
-                tabs().update(|t| {
-                    if let Some(p) = &mut t.groups[split as usize].preview {
-                        p.unified = !p.unified;
+        .child(
+            icon_button(
+                Lucide::ChevronUp,
+                tr("vcs.prev_hunk"),
+                || false,
+                move || {
+                    if let Some(api) = dv.api::<DiffViewApi>() {
+                        api.previous_hunk();
                     }
-                });
-            },
-        ))
+                },
+            )
+            .test_id("git.diff.prev")
+            .disabled(first.is_none()),
+        )
+        .child(
+            icon_button(
+                Lucide::ChevronDown,
+                tr("vcs.next_hunk"),
+                || false,
+                move || {
+                    if let Some(api) = dv.api::<DiffViewApi>() {
+                        api.next_hunk();
+                    }
+                },
+            )
+            .test_id("git.diff.next")
+            .disabled(first.is_none()),
+        )
+        .child(
+            icon_button(
+                if p.unified {
+                    Lucide::Columns2
+                } else {
+                    Lucide::Rows2
+                },
+                tr(if p.unified {
+                    "vcs.split"
+                } else {
+                    "vcs.unified"
+                }),
+                || false,
+                move || {
+                    tabs().update(|t| {
+                        if let Some(p) = &mut t.groups[split as usize].preview {
+                            p.unified = !p.unified;
+                        }
+                    });
+                },
+            )
+            .test_id("git.diff.layout")
+            .disabled(first.is_none()),
+        )
         .child(
             text(SharedString::from(
                 p.path().map(str::to_owned).unwrap_or_else(|| p.label()),
@@ -514,6 +537,7 @@ fn render(split: bool, p: Preview) -> AnyElement {
     let anchor = element_ref();
     if let Some(path) = p.path().map(str::to_owned) {
         let root = p.root.clone();
+        let missing = !owned_file(&root, &path) || !root.join(&path).is_file();
         let jump = stored(move || {
             let line = dv
                 .api::<DiffViewApi>()
@@ -532,7 +556,7 @@ fn render(split: bool, p: Preview) -> AnyElement {
         });
         anchor.on_focus_out(move || focus.set(false));
         effect(move || {
-            if focus.get() {
+            if !missing && focus.get() {
                 on_key_with(
                     "f4",
                     KeyOptions {
@@ -543,12 +567,16 @@ fn render(split: bool, p: Preview) -> AnyElement {
                 );
             }
         });
-        toolbar = toolbar.child(icon_button(
-            Lucide::FileCode,
-            tr("vcs.jump_source"),
-            || false,
-            move || jump.with(|f| f()),
-        ));
+        toolbar = toolbar.child(
+            icon_button(
+                Lucide::FileCode,
+                tr("vcs.jump_source"),
+                || false,
+                move || jump.with(|f| f()),
+            )
+            .test_id("git.diff.source")
+            .disabled(missing),
+        );
     }
     if matches!(p.operation, Operation::Inspect { .. })
         && matches!(result,Ok(r) if matches!(r.as_ref(), Response::Patch{hunks,..} if !hunks.is_empty()))
@@ -591,6 +619,46 @@ mod tests {
         assert_eq!(first_change("@@ -1 +0,0 @@\n-gone\n"), Some(1));
         assert_eq!(first_change("@@ -1,0 +2 @@\n+insert\n"), Some(2));
         assert_eq!(first_change("Binary files differ"), None);
+    }
+
+    #[component]
+    fn BinaryDiff() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        render(
+            false,
+            Preview {
+                root: "/work/old".into(),
+                operation: Operation::Inspect {
+                    path: "deleted.png".into(),
+                    staged: false,
+                },
+                line: None,
+                result: Some(Ok(Arc::new(Response::Diff {
+                    patch: "Binary files differ".into(),
+                }))),
+                unified: false,
+            },
+        )
+    }
+
+    #[test]
+    fn binary_diff_disables_hunk_and_layout_actions_and_missing_source() -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            BinaryDiff,
+        >()))
+        .unwrap();
+        app.wait_for("Binary files differ")?;
+        for id in [
+            "id:git.diff.prev",
+            "id:git.diff.next",
+            "id:git.diff.layout",
+            "id:git.diff.source",
+        ] {
+            assert!(!app.screen().enabled(id)?, "{id}");
+        }
+        Ok(())
     }
 
     #[component]

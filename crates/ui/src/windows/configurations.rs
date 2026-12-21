@@ -6,8 +6,8 @@ use nsh_core::{desktop::WindowKind, prelude::*};
 use open_deveco_core::{BuildTarget, Deployment};
 
 use crate::controls::{
-    button, field_frame, icon_button, icon_menu_action, lucide_icon, menu_action, option_checkbox,
-    popup_menu, primary_button, secondary_button, secondary_icon_button, text_field,
+    button, icon_button, icon_menu_action, lucide_icon, menu_action, option_checkbox, popup_menu,
+    primary_button, secondary_button, secondary_icon_button, select_trigger, text_field,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
@@ -20,7 +20,7 @@ pub(crate) fn window() -> impl IntoElement {
     super::tool_window(
         "run-configurations",
         WindowKind::Dialog,
-        (872., 680.),
+        (937., 678.),
         tr_string("run_config.title"),
         profiles::is_open,
         |open| {
@@ -95,17 +95,29 @@ fn details() -> impl IntoElement {
                 .pb_1()
                 .flex_row()
                 .items_center()
-                .gap_3()
-                .child(text(tr("run_config.name")).text_size(px(13.)))
+                .gap_2()
+                .flex_wrap()
+                .flex_shrink_0()
                 .child(
-                    text_field()
-                        .test_id("configuration-name")
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
                         .flex_1()
-                        .min_w(px(60.))
-                        .max_w(px(232.))
-                        .h(px(28.))
-                        .value(|| profiles::draft().config.name)
-                        .on_change(|v: &str| profiles::update(|d| d.config.name = v.into())),
+                        .min_w(px(156.))
+                        .child(text(tr("run_config.name")).text_size(px(13.)))
+                        .child(
+                            text_field()
+                                .test_id("configuration-name")
+                                .flex_1()
+                                .min_w(px(60.))
+                                .max_w(px(232.))
+                                .h(px(28.))
+                                .value(|| profiles::draft().config.name)
+                                .on_change(|v: &str| {
+                                    profiles::update(|d| d.config.name = v.into())
+                                }),
+                        ),
                 )
                 .child(option_checkbox(
                     "run_config.multiple",
@@ -124,6 +136,7 @@ fn details() -> impl IntoElement {
                 .flex_shrink_0()
                 .px_3()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .border_b_1()
                 .border_color(|| theme().border)
@@ -131,6 +144,8 @@ fn details() -> impl IntoElement {
                     let current = move || selected.get() == index;
                     button()
                         .test_id(key)
+                        .flex_shrink_0()
+                        .max_w(relative(1.))
                         .selected(current)
                         .on_press(move || selected.set(index))
                         .h(px(36.))
@@ -183,7 +198,9 @@ fn sidebar() -> impl IntoElement {
     let hot = signal(false);
     let rows = computed(profiles::rows);
     view()
-        .w(px(200.))
+        .w(relative(0.285))
+        .min_w(px(136.))
+        .max_w(px(267.))
         .h_full()
         .flex_col()
         .flex_shrink_0()
@@ -253,6 +270,9 @@ fn sidebar() -> impl IntoElement {
                 .child(lucide_icon(Lucide::Blocks, 15., || color(theme().ring)))
                 .child(
                     text(tr("run_config.group"))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
                         .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD),
                 ),
@@ -338,6 +358,9 @@ fn sidebar() -> impl IntoElement {
                             .child(lucide_icon(Lucide::RefreshCw, 15., || color(theme().ring)))
                             .child(
                                 text(tr("run_config.hot_reload"))
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::SEMIBOLD),
                             ),
@@ -373,7 +396,13 @@ fn sidebar() -> impl IntoElement {
                                     }
                                 })
                                 .child(lucide_icon(Lucide::Play, 14., || color(theme().ring)))
-                                .child(text(tr("run_config.hot_start")).text_size(px(13.)))
+                                .child(
+                                    text(tr("run_config.hot_start"))
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(13.)),
+                                )
                         },
                     )),
             ),
@@ -396,19 +425,7 @@ fn section(key: &'static str) -> View {
 }
 
 fn row(key: &'static str, content: impl IntoElement) -> View {
-    view()
-        .flex_row()
-        .items_center()
-        .w_full()
-        .gap_3()
-        .child(
-            view()
-                .w(px(122.))
-                .flex_shrink_0()
-                .items_end()
-                .child(text(tr(key)).text_size(px(13.))),
-        )
-        .child(view().min_w(px(0.)).flex_1().child(content))
+    crate::modals::dialogs::form_row(key, content)
 }
 
 fn indented(content: impl IntoElement) -> View {
@@ -416,13 +433,15 @@ fn indented(content: impl IntoElement) -> View {
 }
 
 fn trigger(key: &'static str, label: impl Fn() -> String + 'static) -> View {
-    field_frame()
+    let anchor = element_ref();
+    crate::controls::viewport::reveal_field(anchor);
+    select_trigger()
+        .element_ref(&anchor)
         .w(px(248.))
+        .max_w(relative(1.))
         .h(px(28.))
-        .accessible(true)
         .label(tr(key))
         .test_id(key)
-        .hover(|s| s.border_color(|| theme().ring))
         .child(
             text(label)
                 .flex_1()
@@ -487,6 +506,7 @@ fn footer() -> impl IntoElement {
         .border_t_1()
         .border_color(|| theme().border)
         .flex_row()
+        .flex_wrap()
         .items_center()
         .justify_end()
         .gap_2()
@@ -581,6 +601,147 @@ mod tests {
             .flex_col()
             .child(primary_button("Open", profiles::open))
             .child(window())
+    }
+
+    #[component]
+    fn NarrowEditor() -> impl IntoElement {
+        untracked(|| {
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            profiles::open();
+            profiles::update(|draft| {
+                draft.config.symbol_directories =
+                    vec!["/very-long-path".repeat(36), "/short".into()];
+                draft.config.multi_deploy = true;
+            });
+        });
+        content()
+    }
+
+    fn visible_in_width(app: &Headless, selector: &str, right: Points) -> Result<(), String> {
+        let bounds = app
+            .screen()
+            .layout(selector)?
+            .ok_or_else(|| format!("missing {selector}"))?
+            .bounds;
+        assert!(
+            bounds.size.width > px(0.)
+                && bounds.origin.x >= px(0.)
+                && bounds.origin.x + bounds.size.width <= right,
+            "{selector}: {bounds:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_configuration_keeps_name_tabs_form_and_symbol_actions_visible() -> Result<(), String>
+    {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<NarrowEditor>());
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(460.), px(760.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:configuration-name")?;
+        for selector in [
+            "id:configuration-name",
+            "id:run_config.general",
+            "id:run_config.debugger",
+            "id:run_config.multi",
+            "id:run_config.diagnostics",
+            "id:run_config.module",
+            "id:run_config.product",
+            "id:run_config.target",
+            "id:apply-profile",
+        ] {
+            visible_in_width(&app, selector, px(460.))?;
+        }
+        app.press("id:run_config.debugger")?;
+        app.wait_for("id:run_config.symbol.0")?;
+        for selector in [
+            "id:run_config.debug_type",
+            "id:run_config.symbol.0",
+            "id:run_config.remove_dir",
+            "id:run_config.up",
+            "id:run_config.down",
+            "id:run_config.port",
+        ] {
+            visible_in_width(&app, selector, px(460.))?;
+        }
+        assert!(!app.screen().enabled("id:run_config.up")?);
+        app.press("id:run_config.symbol.1")?;
+        assert!(app.screen().enabled("id:run_config.up")?);
+        assert!(!app.screen().enabled("id:run_config.down")?);
+        app.press("id:run_config.up")?;
+        assert!(app.screen().selected("id:run_config.symbol.0")?);
+        app.press("id:run_config.remove_dir")?;
+        assert!(!app.screen().matches("id:run_config.symbol.1")?);
+        let port = "id:run_config.port";
+        app.clear(port)?;
+        assert_eq!(app.screen().input_text(port)?, Some(""));
+        app.press("id:apply-profile")?;
+        app.wait_for("Enter a port number between 1 and 65535.")?;
+        app.type_text(port, "45678")?;
+        assert_eq!(app.screen().input_text(port)?, Some("45678"));
+        app.press("id:run_config.multi")?;
+        app.wait_for("All Modules")?;
+        let all = app.screen().accessibility(Some("All Modules"))?.unwrap();
+        assert_eq!(all.checked, Some(nsh_core::Checked::False));
+        assert!(all.disabled);
+        app.press("id:run_config.debugger")?;
+        app.wait_for(port)?;
+        assert_eq!(app.screen().input_text(port)?, Some("45678"));
+        Ok(())
+    }
+
+    #[component]
+    fn ConfigurationMenus() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        let keys = [
+            "run_config.module",
+            "run_config.product",
+            "run_config.target",
+            "run_config.mode",
+            "run_config.ability",
+            "run_config.deploy",
+            "run_config.debug_type",
+        ];
+        view()
+            .w_full()
+            .flex_col()
+            .child(text_field().test_id("menu.start").w(px(200.)))
+            .children(keys.map(|key| {
+                popup_menu()
+                    .trigger(trigger(key, move || key.into()))
+                    .child(menu_action(format!("Choose {key}"), || {}))
+                    .into_element()
+            }))
+    }
+
+    #[test]
+    fn tab_and_return_reach_all_configuration_menus() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ConfigurationMenus>());
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(600.), px(640.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:menu.start")?;
+        app.type_text("id:menu.start", "x")?;
+        for key in [
+            "run_config.module",
+            "run_config.product",
+            "run_config.target",
+            "run_config.mode",
+            "run_config.ability",
+            "run_config.deploy",
+            "run_config.debug_type",
+        ] {
+            app.press_key("tab")?;
+            app.press_key("return")?;
+            app.wait_for(&format!("Choose {key}"))?;
+            app.press_key("escape")?;
+        }
+        Ok(())
     }
 
     #[component]

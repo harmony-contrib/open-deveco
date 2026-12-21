@@ -14,6 +14,7 @@ pub(crate) struct Draft {
     pub build_flags: String,
     pub launch_flags: String,
     pub install_flags: String,
+    pub port: String,
 }
 
 impl From<RunConfiguration> for Draft {
@@ -21,6 +22,7 @@ impl From<RunConfiguration> for Draft {
         Self {
             build_flags: shell_words::join(&config.extra_args),
             install_flags: shell_words::join(&config.install_args),
+            port: config.lldb_port.to_string(),
             launch_flags: shell_words::join(&config.launch_args),
             config,
         }
@@ -155,6 +157,24 @@ pub(super) fn active_bundle(s: &IdeState) -> String {
         .unwrap_or_default()
 }
 
+fn deployable(module: &ModuleInfo, product: &str) -> bool {
+    module.kind != ModuleKind::Har
+        && module
+            .targets
+            .iter()
+            .any(|target| target.applies_to(product))
+}
+
+fn retain_deployable(project: &ProjectInfo, profile: &mut RunConfiguration) {
+    profile.deploy_modules.retain(|name| {
+        *name != profile.module_name
+            && project
+                .modules
+                .iter()
+                .any(|module| module.name == *name && deployable(module, &profile.product_name))
+    });
+}
+
 // A product selected in Project Structure must still support the profile's module.
 pub(super) fn choose_product(project: &ProjectInfo, profile: &mut RunConfiguration, name: &str) {
     if profile.product_name == name || !project.products.iter().any(|p| p.name == name) {
@@ -173,6 +193,7 @@ pub(super) fn choose_product(project: &ProjectInfo, profile: &mut RunConfigurati
             profile.target_name.clone_from(first);
         }
         profile.product_name = name.to_owned();
+        retain_deployable(project, profile);
     }
 }
 
@@ -320,22 +341,32 @@ pub(super) fn persist(profiles: RunConfigurations) -> bool {
     true
 }
 
-pub(crate) fn choose(i: usize) {
+fn activate(i: usize) -> bool {
     let mut profiles = state().with(|s| s.profiles.clone());
-    if i < profiles.items.len() && profiles.active != i {
-        profiles.active = i;
-        persist(profiles);
+    if i >= profiles.items.len() {
+        return false;
     }
+    if profiles.active == i {
+        return true;
+    }
+    profiles.active = i;
+    persist(profiles)
+}
+
+pub(crate) fn choose(i: usize) {
+    activate(i);
 }
 
 pub(crate) fn run_config(index: usize) {
-    choose(index);
-    super::trigger_run();
+    if activate(index) {
+        super::trigger_run();
+    }
 }
 
 pub(crate) fn debug_config(index: usize) {
-    choose(index);
-    super::trigger_debug();
+    if activate(index) {
+        super::trigger_debug();
+    }
 }
 
 pub(crate) fn edit_config(index: usize) {
@@ -403,6 +434,7 @@ pub(crate) fn switch_variant(product: &str, target: &str) {
     quick(|c| {
         c.product_name = product.to_owned();
         c.target_name = target.to_owned();
+        state().with(|s| retain_deployable(&s.project, c));
     });
 }
 
@@ -442,7 +474,7 @@ pub(crate) fn draft() -> Draft {
     state().with(|s| {
         s.profile_editor
             .as_ref()
-            .map(|e| e.rows[e.selected].clone())
+            .and_then(|e| e.rows.get(e.selected).cloned())
             .unwrap_or_else(|| active(s).clone().into())
     })
 }
@@ -461,7 +493,11 @@ fn edit(change: impl FnOnce(&mut Editor, &ProjectInfo)) {
 }
 
 pub(crate) fn update(change: impl FnOnce(&mut Draft)) {
-    edit(|e, _| change(&mut e.rows[e.selected]));
+    edit(|e, _| {
+        if let Some(draft) = e.rows.get_mut(e.selected) {
+            change(draft);
+        }
+    });
 }
 
 pub(crate) fn select(i: usize) {
@@ -533,22 +569,17 @@ pub(crate) fn options(field: Field) -> Vec<String> {
 
 pub(crate) fn set(field: Field, value: &str) {
     edit(|e, p| {
-        let c = &mut e.rows[e.selected].config;
+        let Some(row) = e.rows.get_mut(e.selected) else {
+            return;
+        };
+        let c = &mut row.config;
         match field {
             Field::Module => {
                 if let Some(module) = p.modules.iter().find(|m| m.name == value) {
                     select_module(c, module, p);
                 }
             }
-            Field::Product => {
-                c.product_name = value.into();
-                if let Some(m) = p.modules.iter().find(|m| m.name == c.module_name) {
-                    let targets = targets_for(m, value);
-                    if !targets.contains(&c.target_name) {
-                        c.target_name = targets.into_iter().next().unwrap_or_default();
-                    }
-                }
-            }
+            Field::Product => choose_product(p, c, value),
             Field::Target => c.target_name = value.into(),
             Field::Mode => c.build_mode = BuildMode::from(value),
             Field::Ability => c.ability_name = value.into(),
@@ -573,6 +604,15 @@ fn collect(e: &Editor, project: &ProjectInfo) -> Result<RunConfigurations, (usiz
         {
             return Err((i, "run_config.invalid_variant"));
         }
+        if c.debugger != open_deveco_core::DebuggerType::ArkTs {
+            c.lldb_port = row
+                .port
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port != 0 && row.port.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or((i, "run_config.invalid_port"))?;
+        }
+        retain_deployable(project, &mut c);
         c.extra_args =
             shell_words::split(&row.build_flags).map_err(|_| (i, "run_config.invalid_args"))?;
         c.install_args =
@@ -653,7 +693,7 @@ pub(crate) fn deployable_modules() -> Vec<String> {
         s.project
             .modules
             .iter()
-            .filter(|m| m.kind != ModuleKind::Har && !targets_for(m, &c.product_name).is_empty())
+            .filter(|m| deployable(m, &c.product_name))
             .map(|m| m.name.clone())
             .collect()
     })
@@ -733,6 +773,104 @@ pub(crate) fn show_error(error: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[component]
+    fn SavedSelection() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        view()
+            .flex_col()
+            .child(crate::controls::primary_button("Start", || {
+                state().update(|s| {
+                    let mut second = active(s).clone();
+                    second.name = "second".into();
+                    s.profiles.items.push(second);
+                });
+                open();
+                // The fallback project service cannot persist a new selection.
+                assert!(activate(0));
+                assert!(!activate(9));
+                assert!(!activate(1));
+                assert!(error().is_some());
+                run_config(1);
+                debug_config(1);
+                assert_eq!(choices().0, 0);
+                assert!(state().with_untracked(|s| s.job.is_none()));
+            }))
+    }
+
+    #[test]
+    fn persistence_failure_blocks_both_launch_actions() -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<SavedSelection>(),
+        ))
+        .unwrap();
+        app.wait_for("Start")?;
+        app.press("Start")
+    }
+
+    #[test]
+    fn ports_are_drafts_until_apply_and_do_not_discard_other_rows() {
+        let s = IdeState::default();
+        let mut config = active(&s).clone();
+        config.debugger = open_deveco_core::DebuggerType::Native;
+        let mut editor = Editor {
+            rows: vec![config.clone().into()],
+            selected: 0,
+            error: None,
+        };
+        for port in ["", "0", "1x", "-1", "65536"] {
+            editor.rows[0].port = port.into();
+            assert_eq!(
+                collect(&editor, &s.project).unwrap_err(),
+                (0, "run_config.invalid_port")
+            );
+            assert_eq!(editor.rows[0].config.lldb_port, config.lldb_port);
+        }
+        editor.rows[0].port = "65535".into();
+        assert_eq!(
+            collect(&editor, &s.project).unwrap().items[0].lldb_port,
+            65535
+        );
+    }
+
+    #[test]
+    fn switching_products_preserves_only_available_deployment_modules() {
+        let mut project = IdeState::default().project;
+        project.products = ["free", "paid"]
+            .into_iter()
+            .map(|name| open_deveco_core::ProductInfo {
+                name: name.into(),
+                ..Default::default()
+            })
+            .collect();
+        let module = |name: &str, kind, products: &[&str]| ModuleInfo {
+            name: name.into(),
+            kind,
+            root: name.into(),
+            targets: vec![open_deveco_core::ModuleTargetInfo {
+                name: "default".into(),
+                apply_to_products: products.iter().map(|s| s.to_string()).collect(),
+            }],
+            abilities: vec![],
+            device_types: vec![],
+        };
+        project.modules = vec![
+            module("entry", ModuleKind::Entry, &["free", "paid"]),
+            module("shared", ModuleKind::Hsp, &["free", "paid"]),
+            module("only_free", ModuleKind::Feature, &["free"]),
+            module("archive", ModuleKind::Har, &["paid"]),
+        ];
+        let mut profile = defaults(&project).items.remove(0);
+        profile.deploy_modules = ["only_free", "archive", "deleted", "shared"]
+            .map(String::from)
+            .into();
+        choose_product(&project, &mut profile, "paid");
+        assert_eq!(profile.product_name, "paid");
+        assert_eq!(profile.deploy_modules, ["shared"]);
+        choose_product(&project, &mut profile, "free");
+        assert_eq!(profile.deploy_modules, ["shared"]);
+    }
 
     #[test]
     fn switching_build_backends_preserves_options_without_sending_incompatible_flags() {

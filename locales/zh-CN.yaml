@@ -235,6 +235,7 @@ hvigor:
   changed: "所选目标已更改，请重试。"
 
 run_config:
+  invalid_port: "请输入 1 到 65535 之间的端口号。"
   auto_apply: "保存时自动应用热重载"
   quick_actions: "运行与调试操作"
   manage: "管理配置"
@@ -565,6 +566,8 @@ manifest:
   hint: "应用后更新编辑器，保存后写入文件。列表项用英文逗号分隔。"
 
 transfer:
+  hint_select_modules: "请至少选择一个模块再继续。"
+  no_modules: "当前项目没有可选模块。"
   import: "导入…"
   import_module: "导入模块"
   import_scope: "导入 AppScope"
@@ -718,6 +721,8 @@ wizard:
   invalid_version: "请输入数字版本号，例如 22.1.0。"
 
 modals:
+  history_before_restore: "还原本地历史前"
+  history_not_editable: "无法在此还原只读文件或二进制文件。"
   projects_home: "项目目录"
   parent_folder: "上级目录"
   empty_folders: "没有子目录"
@@ -1049,6 +1054,8 @@ wireless:
   port: "端口号范围为 1025 到 65535。"
 
 device_tools:
+  item_count: "{count} 项"
+  no_matches: "没有匹配的文件或目录"
   actions: "设备操作"
   troubleshoot: "排查设备连接问题"
   address: "IP:端口，如 192.168.1.2:5555"
@@ -1140,6 +1147,8 @@ profiles:
   regex: "正则表达式"
 
 panels:
+  ohpm_remove_confirm: "从模块 %{module} 的 %{scope} 中移除 %{package} 吗？"
+  ohpm_task_busy: "请等待当前任务完成后再更改依赖。"
   device_name: "设备名称"
   device_status: "状态"
   start_preview: "启动预览"
@@ -1325,6 +1334,8 @@ tasks:
   done: "所有后台任务已完成"
 
 status:
+  clipboard_requested: "已请求复制到剪贴板"
+  path_action_failed: "无法打开所选路径"
   indexing: "正在建立索引…"
   host_error: "无法初始化工作区"
   ready: "就绪"
@@ -1425,6 +1436,7 @@ status:
   debug_failed: "调试失败"
 
 marketplace:
+  loading_screenshot: "正在加载截图…"
   title: "插件市场"
   installed: "已安装"
   options: "插件市场选项"
@@ -1543,6 +1555,8 @@ agc:
   reset: "应用后使用环境变量中的适配器，未设置时断开连接。"
 
 plugins:
+  confirm_uninstall: "确定要卸载此插件吗？"
+  diagnosis_loading: "正在加载插件诊断信息…"
   syntax_read: "读取当前文档的 Tree-sitter 语法树"
   project_read: "读取项目与模块信息"
   workspace_read: "读取工作区文件"
@@ -1685,6 +1699,25 @@ coverage:
   next: "下一页"
 
 vcs:
+  worktree_branch: "新建分支"
+  worktree_branch_error: "请为此修订新建分支，或选择本地分支。"
+  jump_prompt: "输入哈希、分支名或标签名"
+  add_to_vcs: "添加到版本控制"
+  copy_branch: "复制分支名称"
+  empty: "暂无内容"
+  replay_drop: "丢弃"
+  replay_edit: "编辑"
+  replay_first: "变基时，第一个保留的提交需选择“选取”或“编辑”。"
+  replay_fixup: "合并到上一提交"
+  replay_pick: "选取"
+  required_fields: "请填写必填项。"
+  resolve_first: "请先解决冲突。"
+  rollback_file: "回滚…"
+  select_changes: "请至少选择一项可用更改。"
+  select_commits: "选择提交以查看更改"
+  show_diff: "显示差异"
+  unpin_base: "取消固定比较基准"
+  worktree_name_error: "工作树名称只能包含一级目录名。"
   jump_source: "跳转到源码"
   branch_actions: "分支操作"
   rollback_lines: "回滚这些行"
@@ -1957,6 +1990,8 @@ refactor:
   parameter: "输入名称或参数"
 
 release:
+  choose_rules: "应用更改前请选择有效的规则文件。"
+  select_product: "请至少选择一个要构建的产品。"
   helper: "ObfuscationHelper"
   title: "构建发布应用"
   modules: "模块"
@@ -1994,6 +2029,9 @@ release:
   fault: "用于 FaultLog 反解"
 
 signing:
+  bundle_required: "请先设置产品名称和包名，再添加签名配置。"
+  password_required: "请输入密钥库密码。"
+  settings_changed: "磁盘上的签名配置已更改，请重新打开项目结构。"
   structure: "项目结构"
   wizard: "生成密钥和 CSR"
   upload: "上传产品"
@@ -2200,6 +2238,8 @@ debugger:
   debugger: "调试器"
 
 extended:
+  light_range: "请输入 0 至 100000 之间的光照值。"
+  steps_range: "请输入 0 至 100000 之间的整数步数。"
   title: "扩展控制"
   wearable: "穿戴设备"
   device: "设备"
@@ -2783,6 +2823,11 @@ samples:
   community: "社区示例"
 
 media:
+  icon_invalid_name: "图标名称只能包含英文字母、数字、短横线或下划线。"
+  icon_outside: "请选择当前工程内的图片。"
+  table_delete: "删除 %{qualifier} 中的 %{name}？其他限定词下的值将保留。"
+  table_filtered: "没有匹配的资源。"
+  table_loading: "正在加载资源…"
   image_error: "图片加载失败"
   repair_hint: "请尝试在外部编辑器中打开图片并修复文件格式。"
   table_title: "资源对照表"
@@ -2795,7 +2840,7 @@ media:
   kind_svg: "SVG 矢量图"
   loading: "正在加载媒体预览…"
   icon_title: "分层图标向导"
-  icon_hint: "选择前景图与可选背景图，生成 HarmonyOS 桌面分层图标资源与 layered_image.json。"
+  icon_hint: "从当前工程选择图片，生成前景、背景和分层图标配置文件。"
   icon_name: "图标名称"
   icon_foreground: "前景图"
   icon_background: "背景图（可选）"
@@ -3126,6 +3171,8 @@ cpp:
   class: "C++ 类"
   source: "C/C++ 源文件"
   header: "C/C++ 头文件"
+  loading: "正在处理…"
+  no_matches: "没有匹配的源文件。"
   name: "名称"
   type: "类型"
   namespace: "命名空间"
@@ -3567,6 +3614,7 @@ sync_repos:
   recover: "请关闭同步，按上方列出的原分支和提交逐个核对仓库。解决冲突后再试。要撤销已推送的提交，请使用还原提交。"
 
 change_lists:
+  duplicate: "已存在同名更改列表。"
   title: "变更列表"
   new: "新建变更列表"
   activate: "设为活动变更列表"
@@ -3587,6 +3635,7 @@ change_lists:
   split: "部分变更"
 
 merge_view:
+  reset_prompt: "要重置合并结果并丢弃已做的编辑吗？"
   chess: "显示棋盘格"
   grid: "显示网格"
   your_version: "你的版本"
