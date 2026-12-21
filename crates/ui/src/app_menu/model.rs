@@ -103,6 +103,15 @@ impl Item {
             self.label.push('\t');
             self.label.push_str(&key_label(&key));
         }
+        // NSH 0.10 only carries checkmarks through to native actions. GPUI
+        // also drops submenu icons on macOS, so mark the displayed title
+        // there without changing the underlying name or the custom menu.
+        if nsh_core::element::os() == Os::MacOs
+            && !self.children.is_empty()
+            && self.checked == Some(true)
+        {
+            self.label.insert_str(0, "✓ ");
+        }
         let disabled = self.disabled_or_empty();
         let mut item = if let Some(role) = self.role {
             Native::role(role)
@@ -139,7 +148,7 @@ impl Item {
         let disabled = self.disabled_or_empty();
         if !self.children.is_empty() {
             return context_submenu_with_state(
-                None,
+                self.checked.unwrap_or(false).then_some(Lucide::Check),
                 SharedString::from(self.label),
                 self.children
                     .into_iter()
@@ -271,6 +280,21 @@ mod tests {
             assert_eq!(exit.label, tr_string("maintenance.exit")());
             assert!(file.children.pop().unwrap().separator);
         }
+        let layouts = &custom
+            .iter()
+            .find(|i| i.key == Some("menu.window"))
+            .unwrap()
+            .children[2];
+        assert_eq!(layouts.key, Some("layouts.title"));
+        let items = &layouts.children;
+        assert_eq!(items[0].label, "Default");
+        assert_eq!(items[0].checked, Some(false));
+        assert!(items[1].separator && items[3].separator);
+        assert_eq!(items[2].label, "Custom");
+        assert_eq!(items[2].checked, Some(true));
+        assert_eq!(items[2].children[0].label, "Restore");
+        assert_eq!(items[2].children[0].shortcut.as_deref(), Some("shift+f12"));
+        assert_eq!(items[4].label, "Save Current Layout as New…");
         let help = custom
             .iter_mut()
             .find(|i| i.key == Some("menu.help"))
@@ -690,6 +714,52 @@ mod tests {
         Headless::start(config)
             .expect("zoom menu model")
             .wait_for("Zoom commands checked")
+    }
+
+    #[component]
+    fn LayoutDispatch() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(Default::default());
+        let menu = super::super::layouts_menu(store::layouts::entries());
+        let restore_custom = menu.children[2].children[0].run.as_ref().unwrap();
+
+        store::toggle_left_sidebar();
+        store::layouts::save_as("Narrow").unwrap();
+        assert!(!store::show_left_sidebar());
+        restore_custom();
+        assert!(store::show_left_sidebar());
+        assert_eq!(store::layouts::entries().active, Some(1));
+
+        store::layouts::apply(2);
+        store::toggle_left_sidebar();
+        (crate::workbench::action("layouts.restore").run)();
+        assert!(!store::show_left_sidebar());
+        assert_eq!(store::layouts::entries().active, Some(2));
+        let mut prefs = crate::workbench::settings();
+        prefs
+            .overrides
+            .entry(prefs.preset)
+            .or_default()
+            .insert("menu.references".into(), "shift+f12".into());
+        crate::workbench::apply_keymap(prefs);
+        assert!(crate::workbench::shortcut("layouts.restore").is_none());
+        let commands: Vec<_> = crate::workbench::bindings()
+            .into_iter()
+            .filter(|(_, key, _)| key == "shift+f12")
+            .map(|(action, _, _)| action.id)
+            .collect();
+        assert_eq!(commands, ["menu.references"]);
+        text("Layout dispatch")
+    }
+
+    #[test]
+    fn named_layouts_menu_keeps_its_target_while_the_shortcut_follows_selection()
+    -> Result<(), String> {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<LayoutDispatch>());
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Layout dispatch")
     }
 
     #[test]

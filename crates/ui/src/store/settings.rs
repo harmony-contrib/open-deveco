@@ -1006,7 +1006,7 @@ fn right_pins() -> impl Iterator<Item = &'static str> {
     ])
 }
 
-fn default_stripe_pins() -> impl Iterator<Item = &'static str> {
+pub(super) fn default_stripe_pins() -> impl Iterator<Item = &'static str> {
     LeftToolTab::DEFAULT_PINNED
         .into_iter()
         .map(LeftToolTab::i18n_key)
@@ -1031,19 +1031,25 @@ pub fn stripe_tool_pinned(key: &str) -> bool {
     })
 }
 
+pub(super) fn inherited_pins(preferences: &IdePreferences) -> std::collections::BTreeSet<String> {
+    if let Some(legacy) = &preferences.pinned_stripe_tools {
+        legacy
+            .iter()
+            .cloned()
+            .chain(right_pins().map(str::to_owned))
+            .collect()
+    } else {
+        default_stripe_pins().map(str::to_owned).collect()
+    }
+}
+
 pub fn toggle_stripe_pin(key: &str) {
     state().update(|s| {
-        let pins = s.dock.saved.pins.get_or_insert_with(|| {
-            if let Some(legacy) = &s.preferences.pinned_stripe_tools {
-                legacy
-                    .iter()
-                    .cloned()
-                    .chain(right_pins().map(str::to_owned))
-                    .collect()
-            } else {
-                default_stripe_pins().map(str::to_owned).collect()
-            }
-        });
+        let pins = s
+            .dock
+            .saved
+            .pins
+            .get_or_insert_with(|| inherited_pins(&s.preferences));
         if !pins.remove(key) {
             pins.insert(key.to_owned());
         }
