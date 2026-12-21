@@ -11,7 +11,15 @@ enum Page {
 }
 
 pub(super) fn panel() -> impl IntoElement {
-    let page = signal(Page::Samples);
+    panel_at(Page::Samples)
+}
+
+pub(super) fn start() -> impl IntoElement {
+    panel_at(Page::Start)
+}
+
+fn panel_at(initial: Page) -> impl IntoElement {
+    let page = signal(initial);
     view()
         .test_id("welcome.learn-panel")
         .flex_1()

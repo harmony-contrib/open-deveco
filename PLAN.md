@@ -238,6 +238,7 @@
 
 - [x] [工程窗口](docs/module-ui.md)支持独立工程会话、最近项目分组与置顶、路径重定位和快速偏好设置。
 - [x] [示例库](docs/module-project.md)支持分类查找、刷新索引、阅读说明及克隆打开。
+- [x] [帮助菜单](docs/module-ui.md#工作区提示与键盘操作)分别打开快速入门工具窗口和 DevEco Studio 用户指南，支持复制指南链接。
 
 ### 发布打包与混淆（[#37](https://github.com/harmony-contrib/open-deveco/issues/37)）
 

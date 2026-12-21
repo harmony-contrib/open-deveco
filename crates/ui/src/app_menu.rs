@@ -1105,6 +1105,9 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 menu(
                     "menu.help",
                     [
+                        registered_action("learn.start"),
+                        Item::separator(),
+                        registered_action("learn.user_guide"),
                         action("welcome.learn", crate::welcome::show_learn),
                         action("maintenance.check", crate::maintenance::manual_check),
                         action("maintenance.issue", crate::maintenance::report),

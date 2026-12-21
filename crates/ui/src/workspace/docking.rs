@@ -5,7 +5,7 @@ use crate::store::dock::{self, Mode, Slot, Tool};
 use nsh_core::desktop::WindowKind;
 
 /// An open tool stays selected when another pane has keyboard focus.
-fn tool_focus() -> (ElementRef, Signal<bool>) {
+pub(super) fn tool_focus() -> (ElementRef, Signal<bool>) {
     let panel = element_ref();
     let focused = signal(false);
     panel.on_focus_in(move || focused.set(true));
@@ -111,6 +111,7 @@ fn panel(tool: Tool) -> AnyElement {
             R::IncludeHierarchy => crate::panels::cpp::panel().into_element(),
             R::Notifications => crate::notices::timeline().into_element(),
             R::Hvigor => crate::panels::hvigor::panel().into_element(),
+            R::QuickStart => quick_start::panel().into_element(),
             R::Kits => crate::panels::kit::panel().into_element(),
             R::Inspector => inspector_body().into_element(),
             R::Obfuscation | R::AppAnalyzer | R::Hierarchy | R::ApiReference => {
@@ -192,22 +193,34 @@ fn edge(first: Slot, focus: [ElementRef; 6]) -> View {
 fn main_row(focus: [ElementRef; 6]) -> View {
     use Slot::{LeftTop, RightTop};
     let width = signal(900_f32);
+    const EDITOR_MIN: f32 = 260.;
+    const LEFT_MIN: f32 = 210.;
+    const RIGHT_MIN: f32 = 220.;
     let single = move || width.get() < 500.;
+    let preferred = move |slot| {
+        dock::size(slot).unwrap_or_else(|| match dock::at(slot) {
+            Some(Tool::Right(RightPanelTab::Database)) => 510.,
+            Some(Tool::Right(RightPanelTab::Kits | RightPanelTab::QuickStart)) => 464.,
+            Some(Tool::Right(RightPanelTab::Assistant | RightPanelTab::AppAnalyzer)) => 440.,
+            _ => (width.get() * 0.35).clamp(if slot == LeftTop { 252. } else { 268. }, 462.),
+        })
+    };
     let limit = move |left: bool| {
         let w = width.get();
-        let other = if left {
-            store::show_right_panel()
+        // Fixed panels do not shrink to fit the editor. Leave one pixel
+        // per divider and fit the right panel beside the project tree.
+        if single() {
+            return px(w);
+        }
+        let available = w - EDITOR_MIN - 2.;
+        let left_max = (available - RIGHT_MIN).max(LEFT_MIN);
+        if left && store::show_right_panel() {
+            px(left_max)
+        } else if !left && store::show_left_sidebar() {
+            px((available - preferred(LeftTop).clamp(LEFT_MIN, left_max)).max(RIGHT_MIN))
         } else {
-            store::show_left_sidebar()
-        };
-        let reserve = if single() {
-            0.
-        } else if other {
-            480.
-        } else {
-            260.
-        };
-        px((w - reserve).max(0.))
+            px(w - EDITOR_MIN - 1.)
+        }
     };
     let side_panel = move |slot: Slot, left: bool| {
         let id = if left {
@@ -227,23 +240,14 @@ fn main_row(focus: [ElementRef; 6]) -> View {
                     store::show_right_panel()
                 }
             })
-            .size(move || {
-                px(dock::size(slot).unwrap_or_else(|| match dock::at(slot) {
-                    Some(Tool::Right(RightPanelTab::Database)) => 510.,
-                    Some(Tool::Right(RightPanelTab::Kits)) => 464.,
-                    Some(Tool::Right(RightPanelTab::Assistant | RightPanelTab::AppAnalyzer)) => {
-                        440.
-                    }
-                    _ => (width.get() * 0.35).clamp(if left { 252. } else { 268. }, 462.),
-                }))
-            })
+            .size(move || px(preferred(slot)))
             .min_size(move || {
                 px(if single() {
                     width.get()
                 } else if left {
-                    210.
+                    LEFT_MIN
                 } else {
-                    220.
+                    RIGHT_MIN
                 })
             })
             .max_size(move || Some(limit(left)))
@@ -276,7 +280,7 @@ fn main_row(focus: [ElementRef; 6]) -> View {
                                 || !single()
                                 || !(store::show_left_sidebar() || store::show_right_panel())
                         })
-                        .min_size(move || px(width.get().min(260.)))
+                        .min_size(move || px(width.get().min(EDITOR_MIN)))
                         .child(editor_pane()),
                 )
                 .child(side_panel(RightTop, false)),

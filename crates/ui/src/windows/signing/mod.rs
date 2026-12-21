@@ -194,6 +194,10 @@ fn load_signing(root: &std::path::Path) -> bool {
 pub(crate) fn open_structure() {
     open(Page::Structure)
 }
+pub(crate) fn open_signing_configs() {
+    open_structure();
+    structure::signing_tab();
+}
 pub(crate) fn close_wizard() {
     if state().with_untracked(|s| s.page == Page::Wizard) {
         return close();

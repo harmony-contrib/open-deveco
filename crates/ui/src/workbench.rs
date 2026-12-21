@@ -280,6 +280,8 @@ actions! {
     "menu.help" {
         "tips.title", "", "", always, crate::tips::show;
         "maintenance.about", "", "", always, crate::maintenance::show_about;
+        "learn.start", "", "", always, crate::workspace::quick_start::open;
+        "learn.user_guide", "", "", always, crate::workspace::quick_start::open_guide;
         "maintenance.check", "", "", always, crate::maintenance::manual_check;
         "maintenance.updates", "", "", always, || store::select_settings_page(SettingsPage::Updates);
         "maintenance.logs", "", "", always, crate::maintenance::logs;
@@ -513,6 +515,8 @@ pub(crate) fn bind(welcome: bool) {
                     action.id,
                     "menu.settings"
                         | "menu.open_project"
+                        | "learn.start"
+                        | "learn.user_guide"
                         | "appearance.zoom_in"
                         | "appearance.zoom_out"
                         | "appearance.zoom_reset"
