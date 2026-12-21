@@ -562,6 +562,22 @@ fn accepted_words(draft: Signal<quality::Draft<quality::Editor>>) -> View {
                 let close = move || adding.set(false);
                 crate::modals::dismiss_on_escape(close);
                 let input = signal(String::new());
+                // The input attaches before the nested dialog becomes the
+                // key window. Direct the first keystroke to the child.
+                let dialog = nsh_core::element::desktop::current_window();
+                let field = element_ref();
+                let opened = std::cell::Cell::new(false);
+                effect(move || {
+                    if let Some(state) = dialog.state()
+                        && state.visible
+                        && !opened.replace(true)
+                    {
+                        if !state.focused {
+                            dialog.focus();
+                        }
+                        nsh_core::element::after_render(move || field.focus());
+                    }
+                });
                 let duplicate = computed(move || {
                     let candidate = input.get();
                     words
@@ -604,6 +620,7 @@ fn accepted_words(draft: Signal<quality::Draft<quality::Editor>>) -> View {
                             .child(
                                 text_field()
                                     .test_id("spell.word")
+                                    .element_ref(&field)
                                     .w_full()
                                     .auto_focus(true)
                                     .label(tr("spell.enter_word"))

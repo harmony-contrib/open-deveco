@@ -166,6 +166,8 @@ fn settings_window_content() -> impl IntoElement {
         if setup.get_untracked() {
             setup.set(false);
             store::arkui_x::probe_tools(store::arkui_x::draft());
+        } else if query.with_untracked(|term| !term.is_empty()) {
+            query.set(String::new());
         } else {
             store::close_settings_modal()
         }
@@ -1388,10 +1390,14 @@ mod tests {
                 app.press_key("space")?;
                 app.press_key("a")?;
                 app.wait_for("discarded-sdk-path a")?;
+                app.press_key("escape")?;
+                app.wait_for("discarded-sdk-path a")?;
+                assert_eq!(app.screen().input_text("id:settings-search")?, Some(""));
+                app.press_key("escape")?;
             } else {
                 app.wait_for_gone("discarded-sdk-path", std::time::Duration::from_secs(1))?;
+                app.press("取消")?;
             }
-            app.press("取消")?;
             app.wait_for_gone("id:cross.location", std::time::Duration::from_secs(1))?;
         }
         Ok(())
