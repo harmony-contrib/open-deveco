@@ -1,7 +1,7 @@
 //! Build the selected product and its local shared dependencies before testing.
 use super::*;
 use open_deveco_core::ModuleKind;
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 fn modules<'a>(
     req: &'a TestRunRequest,
@@ -61,6 +61,49 @@ fn modules<'a>(
     Ok(packages)
 }
 
+// A filesystem may timestamp a newly packaged file just before the process
+// start time. Compare the actual target directory with its pre-build state
+// instead of accepting old packages within a clock tolerance.
+struct PackageSnapshot<'a> {
+    directory: &'a Path,
+    files: BTreeMap<PathBuf, (u64, SystemTime)>,
+}
+
+impl<'a> PackageSnapshot<'a> {
+    fn capture(directory: &'a Path, extension: &str) -> CoreResult<Self> {
+        let mut files = BTreeMap::new();
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => Some(entries),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(failure(e)),
+        };
+        for entry in entries.into_iter().flatten() {
+            let path = entry.map_err(failure)?.path();
+            if path.extension().is_some_and(|e| e == extension) {
+                let metadata = path.symlink_metadata().map_err(failure)?;
+                files.insert(
+                    path,
+                    (metadata.len(), metadata.modified().map_err(failure)?),
+                );
+            }
+        }
+        Ok(Self { directory, files })
+    }
+
+    fn changed(&self, path: &Path, root: &Path, started: SystemTime) -> bool {
+        // An external signer may publish outside the observed directory.
+        if path.parent() != Some(self.directory) {
+            return fresh(path, root, started);
+        }
+        path.symlink_metadata().is_ok_and(|m| {
+            m.is_file()
+                && m.len() > 0
+                && m.modified()
+                    .is_ok_and(|time| self.files.get(path) != Some(&(m.len(), time)))
+        }) && path.canonicalize().is_ok_and(|p| p.starts_with(root))
+    }
+}
+
 fn build(
     runner: &HypiumRunner,
     run: &mut Run<'_>,
@@ -107,6 +150,13 @@ fn build(
             ]);
         }
     }
+    let output = module
+        .root
+        .join("build")
+        .join(&req.product)
+        .join("outputs")
+        .join(target);
+    let before = PackageSnapshot::capture(&output, extension)?;
     let started = SystemTime::now();
     let mut local_sign = false;
     let status = process::run(req, &process::hvigor(req), &args, run.cancel, |line| {
@@ -121,16 +171,11 @@ fn build(
     if !status.success() && !local_sign {
         return Err(failure(format!("Failed to build {label}: {status}")));
     }
-    let output = module
-        .root
-        .join("build")
-        .join(&req.product)
-        .join("outputs")
-        .join(target);
     let mut packages = Vec::new();
     for entry in fs::read_dir(&output).map_err(failure)? {
         let path = entry.map_err(failure)?.path();
-        if path.extension().is_some_and(|e| e == extension) && fresh(&path, &root, started) {
+        if path.extension().is_some_and(|e| e == extension) && before.changed(&path, &root, started)
+        {
             packages.push(path);
         }
     }
@@ -153,7 +198,7 @@ fn build(
         {
             let artifact = runner.build.sign_hap(&root, &req.product, &packages[0])?;
             if !artifact.signed
-                || !fresh(&artifact.output_path, &root, started)
+                || !before.changed(&artifact.output_path, &root, started)
                 || artifact
                     .output_path
                     .extension()
@@ -204,4 +249,40 @@ pub(super) fn packages(
     let (test, started) = build(runner, run, selected, "ohosTest", true)?;
     packages.push(test);
     Ok((packages, started))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_detection_handles_coarse_timestamps_without_admitting_stale_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let output = root.join("outputs");
+        let hap = output.join("entry-signed.hap");
+        let stale = output.join("old-signed.hap");
+        let clock = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let write = |path: &Path, bytes: &[u8]| {
+            fs::write(path, bytes).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(clock)
+                .unwrap();
+        };
+        let empty = PackageSnapshot::capture(&output, "hap").unwrap();
+        fs::create_dir(&output).unwrap();
+        write(&hap, b"main");
+        write(&stale, b"old");
+        let started = clock + std::time::Duration::from_millis(1);
+        assert!(empty.changed(&hap, &root, started));
+        let before = PackageSnapshot::capture(&output, "hap").unwrap();
+        write(&hap, b"app");
+        assert!(before.changed(&hap, &root, started));
+        assert!(!before.changed(&stale, &root, started));
+        write(&hap, b"");
+        assert!(!before.changed(&hap, &root, started));
+    }
 }
