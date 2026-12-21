@@ -52,6 +52,17 @@ pub(crate) fn api(text: &str) -> Option<u32> {
     open_deveco_core::ProjectSdkVersion::parse_api(text)
 }
 
+// Hvigor switched OpenHarmony API fields to unified versions with API 26.
+pub(super) fn open_sdk(value: &str, level: u32) -> serde_json::Value {
+    if level < 26 {
+        json!(level)
+    } else if value.split('.').count() == 3 && version(value) {
+        json!(value)
+    } else {
+        json!(format!("{level}.0.0"))
+    }
+}
+
 fn valid_identifier(name: &str) -> bool {
     name.len() <= 64
         && name.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -125,7 +136,10 @@ pub(crate) fn validate(config: &NewProjectConfig) -> Result<(), ProjectInputErro
     }
     let compile = api(&opts.compile_sdk).ok_or(Sdk)?;
     let compatible = api(&opts.compatible_sdk).ok_or(Sdk)?;
-    if compatible < 4 || compatible > compile {
+    if compatible < 4
+        || compatible > compile
+        || !matches!(opts.runtime_os.as_str(), "HarmonyOS" | "OpenHarmony")
+    {
         return Err(Sdk);
     }
     if (opts.model == ProjectModel::Fa
@@ -143,7 +157,18 @@ pub(crate) fn validate(config: &NewProjectConfig) -> Result<(), ProjectInputErro
     {
         return Err(Devices);
     }
-    if opts.node_version.as_deref().is_some_and(|v| !version(v))
+    if (opts.runtime_os == "OpenHarmony"
+        && compile >= 26
+        && opts
+            .model_version
+            .split('.')
+            .next()
+            .and_then(|v| v.parse::<u32>().ok())
+            .is_none_or(|n| n < 6))
+        || [&opts.model_version, &opts.hypium_version]
+            .iter()
+            .any(|v| !version(v) || v.split('.').count() != 3)
+        || opts.node_version.as_deref().is_some_and(|v| !version(v))
         || (config.template == ProjectTemplateKind::CangjieInterop
             && !version(&opts.cangjie_version))
         || (config.template == ProjectTemplateKind::NativeCpp
@@ -153,7 +178,7 @@ pub(crate) fn validate(config: &NewProjectConfig) -> Result<(), ProjectInputErro
     }
     Ok(())
 }
-fn sanitize_crate_name(name: &str) -> String {
+pub(crate) fn sanitize_crate_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for ch in name.chars() {
         if ch.is_ascii_alphanumeric() {
@@ -203,12 +228,22 @@ fn scaffold_template_files(
     let template = config.template;
     let name = &opts.module_name;
     let module = &root.join(name);
-    let devices: Vec<_> = opts.device_types.iter().map(|d| d.id()).collect();
+    let devices: Vec<_> = opts
+        .device_types
+        .iter()
+        .map(|d| {
+            if opts.runtime_os == "OpenHarmony" && d.id() == "phone" {
+                "default"
+            } else {
+                d.id()
+            }
+        })
+        .collect();
     let atomic = template == ProjectTemplateKind::AtomicService;
     let widget = template == ProjectTemplateKind::ServiceWidget;
     let fa = opts.model == ProjectModel::Fa;
     let cpp = template == ProjectTemplateKind::NativeCpp;
-    for (path, content) in hvigor::root_files(hvigor::MODEL_VERSION) {
+    for (path, content) in hvigor::root_files(&opts.model_version) {
         write_template_file(root, path, &content)?;
     }
     write_template_file(module, ".gitignore", hvigor::MODULE_IGNORE)?;
@@ -220,21 +255,34 @@ fn scaffold_template_files(
         root,
         "oh-package.json5",
         json!({
-            "modelVersion":hvigor::MODEL_VERSION,"name":project_name,"version":"1.0.0","description":"Open-DevEco HarmonyOS project",
-            "dependencies":{},"devDependencies":{"@ohos/hypium":"1.0.19"}
+            "modelVersion":opts.model_version,"name":project_name,"version":"1.0.0","description":"Open-DevEco HarmonyOS project",
+            "dependencies":{},"devDependencies":{"@ohos/hypium":opts.hypium_version}
         }),
     )?;
+    let sdk = |value: &str| {
+        if opts.runtime_os == "OpenHarmony" {
+            open_sdk(value, api(value).expect("validated SDK"))
+        } else if value.bytes().all(|b| b.is_ascii_digit()) {
+            json!(api(value).expect("validated SDK"))
+        } else {
+            json!(value)
+        }
+    };
     let mut product = json!({
-        "name": "default", "compatibleSdkVersion": opts.compatible_sdk, "runtimeOS": "HarmonyOS"
+        "name": "default", "compatibleSdkVersion": sdk(&opts.compatible_sdk), "runtimeOS": opts.runtime_os
     });
+    if opts.runtime_os == "OpenHarmony" && api(&opts.compile_sdk).is_some_and(|api| api >= 26) {
+        product["targetSdkVersion"] = sdk(&opts.compile_sdk);
+    }
     // The default compatibility floor is portable. Pinning the compiler to
     // that same fallback SDK prevents sync on newer bundled SDKs.
     let defaults = open_deveco_core::ProjectOptions::default();
     if fa
+        || opts.runtime_os == "OpenHarmony"
         || opts.compile_sdk != defaults.compile_sdk
         || opts.compatible_sdk != defaults.compatible_sdk
     {
-        product["compileSdkVersion"] = json!(opts.compile_sdk);
+        product["compileSdkVersion"] = sdk(&opts.compile_sdk);
     }
     write_json(
         root,
@@ -425,34 +473,15 @@ fn scaffold_template_files(
             )?;
         }
         ProjectTemplateKind::NativeCpp => {
-            for (path, text) in native_sources(name) {
-                let text = if path.ends_with("CMakeLists.txt") {
-                    text.replace("cmake_minimum_required(VERSION 3.16)",&format!("cmake_minimum_required(VERSION 3.16)\nset(CMAKE_CXX_STANDARD {})\nset(CMAKE_CXX_STANDARD_REQUIRED ON)",opts.cpp_std))
-                } else {
-                    text
-                };
+            for (path, text) in native_sources(name, opts.cpp_std) {
                 write_template_file(module, &path, &text)?;
             }
-            write_template_file(
-                module,
-                "src/main/ets/pages/Index.ets",
-                &"import testNapi from 'libentry.so';\n\n@Entry\n@Component\nstruct Index {\n  @State message: string = 'Native C++ NAPI';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n        .onClick(() => {\n          this.message = `2 + 3 = ${testNapi.add(2, 3)}`;\n        })\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n".replace("libentry.so",&format!("lib{name}.so")),
-            )?;
+            write_template_file(module, "src/main/ets/pages/Index.ets", &native_page(name))?;
         }
         ProjectTemplateKind::RustNative => {
-            let crate_name = sanitize_crate_name(project_name);
-            write_template_file(
-                root,
-                "native/Cargo.toml",
-                &format!(
-                    "[package]\nname = \"{crate_name}_native\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nnapi-ohos = \"1\"\nnapi-derive-ohos = \"1\"\n"
-                ),
-            )?;
-            write_template_file(
-                root,
-                "native/src/lib.rs",
-                "use napi_derive_ohos::napi;\n\n#[napi]\npub fn add(left: i32, right: i32) -> i32 {\n    left + right\n}\n",
-            )?;
+            for (path, text) in rust_sources(project_name) {
+                write_template_file(root, path, &text)?;
+            }
             write_template_file(
                 module,
                 "src/main/ets/pages/Index.ets",
@@ -460,16 +489,9 @@ fn scaffold_template_files(
             )?;
         }
         ProjectTemplateKind::CangjieInterop => {
-            write_template_file(
-                module,
-                "src/main/cangjie/cjpm.toml",
-                &"[package]\n  cjc-version = \"0.53.13\"\n  name = \"ohos_app_cangjie_entry\"\n  version = \"1.0.0\"\n  output-type = \"dynamic\"\n\n[dependencies]\n".replace("ohos_app_cangjie_entry",&format!("ohos_app_cangjie_{name}")).replace("0.53.13",&opts.cangjie_version),
-            )?;
-            write_template_file(
-                module,
-                "src/main/cangjie/main.cj",
-                &"package ohos_app_cangjie_entry\n\nimport ohos.ark_interop.*\n\n@Interop[ArkTS]\npublic func addFromCangjie(a: Int32, b: Int32): Int32 {\n    return a + b\n}\n".replace("ohos_app_cangjie_entry",&format!("ohos_app_cangjie_{name}")),
-            )?;
+            for (path, text) in cangjie_sources(name, &opts.cangjie_version) {
+                write_template_file(module, path, &text)?;
+            }
             write_template_file(
                 module,
                 "src/main/ets/pages/Index.ets",
@@ -481,13 +503,52 @@ fn scaffold_template_files(
     Ok(())
 }
 
-pub(crate) fn native_sources(name: &str) -> Vec<(String, String)> {
+pub(crate) fn rust_sources(project_name: &str) -> [(&'static str, String); 2] {
+    let crate_name = sanitize_crate_name(project_name);
+    [
+            (
+                "native/Cargo.toml",
+                format!(
+                    "[package]\nname = \"{crate_name}_native\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nnapi-ohos = \"1\"\nnapi-derive-ohos = \"1\"\n"
+                ),
+            ),
+            (
+                "native/src/lib.rs",
+                "use napi_derive_ohos::napi;\n\n#[napi]\npub fn add(left: i32, right: i32) -> i32 {\n    left + right\n}\n".into(),
+            ),
+    ]
+}
+
+pub(crate) fn cangjie_sources(name: &str, version: &str) -> [(&'static str, String); 2] {
+    [
+            (
+                "src/main/cangjie/cjpm.toml",
+                "[package]\n  cjc-version = \"0.53.13\"\n  name = \"ohos_app_cangjie_entry\"\n  version = \"1.0.0\"\n  output-type = \"dynamic\"\n\n[dependencies]\n".replace("ohos_app_cangjie_entry",&format!("ohos_app_cangjie_{name}")).replace("0.53.13",version),
+            ),
+            (
+                "src/main/cangjie/main.cj",
+                "package ohos_app_cangjie_entry\n\nimport ohos.ark_interop.*\n\n@Interop[ArkTS]\npublic func addFromCangjie(a: Int32, b: Int32): Int32 {\n    return a + b\n}\n".replace("ohos_app_cangjie_entry",&format!("ohos_app_cangjie_{name}")),
+            ),
+    ]
+}
+
+pub(crate) fn native_page(name: &str) -> String {
+    "import testNapi from 'libentry.so';\n\n@Entry\n@Component\nstruct Index {\n  @State message: string = 'Native C++ NAPI';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n        .onClick(() => {\n          this.message = `2 + 3 = ${testNapi.add(2, 3)}`;\n        })\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n".replace("libentry.so",&format!("lib{name}.so"))
+}
+
+pub(crate) fn native_sources(name: &str, standard: u8) -> Vec<(String, String)> {
     [
         ("src/main/cpp/CMakeLists.txt", "cmake_minimum_required(VERSION 3.16)\nproject(entry)\n\nset(NATIVERENDER_ROOT_PATH ${CMAKE_CURRENT_SOURCE_DIR})\ninclude_directories(${NATIVERENDER_ROOT_PATH})\n\nadd_library(entry SHARED napi_init.cpp)\ntarget_link_libraries(entry PUBLIC libace_napi.z.so)\n"),
-        ("src/main/cpp/napi_init.cpp", "#include \"napi/native_api.h\"\n\nstatic napi_value Add(napi_env env, napi_callback_info info) {\n    size_t argc = 2;\n    napi_value args[2] = {nullptr};\n    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);\n\n    double value0 = 0.0;\n    double value1 = 0.0;\n    napi_get_value_double(env, args[0], &value0);\n    napi_get_value_double(env, args[1], &value1);\n\n    napi_value sum = nullptr;\n    napi_create_double(env, value0 + value1, &sum);\n    return sum;\n}\n\nEXTERN_C_START\nstatic napi_value Init(napi_env env, napi_value exports) {\n    napi_property_descriptor desc[] = {\n        {\"add\", nullptr, Add, nullptr, nullptr, nullptr, napi_default, nullptr}\n    };\n    napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);\n    return exports;\n}\nEXTERN_C_END\n\nstatic napi_module demoModule = {\n    .nm_version = 1,\n    .nm_flags = 0,\n    .nm_filename = nullptr,\n    .nm_register_func = Init,\n    .nm_modname = \"entry\",\n    .nm_priv = ((void*)0),\n    .reserved = {0},\n};\n\nextern \"C\" __attribute__((constructor)) void RegisterEntryModule(void) {\n    napi_module_register(&demoModule);\n}\n"),
+        ("src/main/cpp/napi_init.cpp", "#include \"napi/native_api.h\"\n\nstatic napi_value Add(napi_env env, napi_callback_info info) {\n    size_t argc = 2;\n    napi_value args[2] = {nullptr};\n    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);\n\n    double value0 = 0.0;\n    double value1 = 0.0;\n    napi_get_value_double(env, args[0], &value0);\n    napi_get_value_double(env, args[1], &value1);\n\n    napi_value sum = nullptr;\n    napi_create_double(env, value0 + value1, &sum);\n    return sum;\n}\n\nEXTERN_C_START\nstatic napi_value Init(napi_env env, napi_value exports) {\n    napi_property_descriptor desc[] = {\n        {\"add\", nullptr, Add, nullptr, nullptr, nullptr, napi_default, nullptr}\n    };\n    napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);\n    return exports;\n}\nEXTERN_C_END\n\nstatic napi_module demoModule = {};\n\nextern \"C\" __attribute__((constructor)) void RegisterEntryModule(void) {\n    demoModule.nm_version = 1;\n    demoModule.nm_register_func = Init;\n    demoModule.nm_modname = \"entry\";\n    napi_module_register(&demoModule);\n}\n"),
         ("src/main/cpp/types/libentry/index.d.ts", "export const add: (a: number, b: number) => number;\n"),
         ("src/main/cpp/types/libentry/oh-package.json5", "{\n  \"name\": \"libentry.so\",\n  \"types\": \"./index.d.ts\",\n  \"version\": \"1.0.0\",\n  \"description\": \"Native C++ NAPI declarations\"\n}\n"),
-    ].into_iter().map(|(path,text)| (path.replace("entry", name), text.replace("entry", name))).collect()
+    ].into_iter().map(|(path,text)| {
+        let mut text=text.replace("entry", name);
+        if standard!=0 && path.ends_with("CMakeLists.txt") {
+            text=text.replace("cmake_minimum_required(VERSION 3.16)",&format!("cmake_minimum_required(VERSION 3.16)\nset(CMAKE_CXX_STANDARD {standard})\nset(CMAKE_CXX_STANDARD_REQUIRED ON)"));
+        }
+        (path.replace("entry", name), text)
+    }).collect()
 }
 
 #[cfg(test)]
@@ -495,6 +556,88 @@ mod tests {
     use super::*;
     use crate::scanner::detect::project_template_hint;
     use open_deveco_core::{ProjectDevice, ProjectOptions};
+
+    #[test]
+    fn unified_openharmony_uses_a_versioned_compiler_and_a_numeric_legacy_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = NewProjectConfig {
+            parent_dir: dir.path().into(),
+            project_name: "Reader".into(),
+            bundle_name: "org.example.reader".into(),
+            template: ProjectTemplateKind::EmptyAbility,
+            options: ProjectOptions {
+                runtime_os: "OpenHarmony".into(),
+                compile_sdk: "26".into(),
+                compatible_sdk: "6.1.1(24)".into(),
+                ..Default::default()
+            },
+        };
+        assert_eq!(validate(&config), Err(ProjectInputError::Version));
+        config.options.model_version = "6.0.0".into();
+        let project = create_project(&config).unwrap();
+        let read = |path: &str| {
+            serde_json::from_slice::<serde_json::Value>(&fs::read(project.root.join(path)).unwrap())
+                .unwrap()
+        };
+        let profile = read("build-profile.json5");
+        let product = &profile["app"]["products"][0];
+        assert_eq!(product["compileSdkVersion"], "26.0.0");
+        assert_eq!(product["targetSdkVersion"], "26.0.0");
+        assert_eq!(product["compatibleSdkVersion"], 24);
+        assert_eq!(open_sdk("26.0.1", 26), "26.0.1");
+        assert_eq!(
+            read("entry/src/main/module.json5")["module"]["deviceTypes"][0],
+            "default"
+        );
+    }
+
+    #[test]
+    fn pure_openharmony_installs_and_project_versions_remain_numeric() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("ets")).unwrap();
+        fs::write(
+            dir.path().join("ets/oh-uni-package.json"),
+            r#"{"apiVersion":12}"#,
+        )
+        .unwrap();
+        let versions = crate::toolchain::project_sdk_versions(dir.path());
+        assert!(
+            versions
+                .iter()
+                .any(|sdk| sdk.installed && sdk.version == "12")
+        );
+        let mut config = NewProjectConfig {
+            parent_dir: dir.path().into(),
+            project_name: "Studio".into(),
+            bundle_name: "org.example.studio".into(),
+            template: ProjectTemplateKind::EmptyAbility,
+            options: ProjectOptions {
+                runtime_os: "OpenHarmony".into(),
+                model_version: "5.1.0".into(),
+                hypium_version: "1.0.21".into(),
+                ..Default::default()
+            },
+        };
+        config.options.hypium_version = "file:./local".into();
+        assert_eq!(validate(&config), Err(ProjectInputError::Version));
+        config.options.hypium_version = "1.0.21".into();
+        let project = create_project(&config).unwrap();
+        let read = |path: &str| {
+            serde_json::from_slice::<serde_json::Value>(&fs::read(project.root.join(path)).unwrap())
+                .unwrap()
+        };
+        let build = read("build-profile.json5");
+        let product = &build["app"]["products"][0];
+        assert_eq!(product["runtimeOS"], "OpenHarmony");
+        assert_eq!(product["compileSdkVersion"], 12);
+        assert_eq!(product["compatibleSdkVersion"], 12);
+        assert_eq!(read("hvigor/hvigor-config.json5")["modelVersion"], "5.1.0");
+        assert_eq!(read("oh-package.json5")["modelVersion"], "5.1.0");
+        assert_eq!(
+            read("oh-package.json5")["devDependencies"]["@ohos/hypium"],
+            "1.0.21"
+        );
+    }
 
     #[test]
     fn custom_modules_round_trip_sdk_targets_and_generator_options() {
@@ -506,7 +649,7 @@ mod tests {
             r#"{"apiVersion":"26"}"#,
         )
         .unwrap();
-        fs::create_dir(dir.path().join("API12")).unwrap();
+        fs::create_dir_all(dir.path().join("API12/ets")).unwrap();
         let hms = dir
             .path()
             .join("default/hms/ets/build-tools/ts-checker-hooks");
@@ -548,8 +691,8 @@ mod tests {
                 serde_json::from_slice(&fs::read(p.root.join("build-profile.json5")).unwrap())
                     .unwrap();
             assert_eq!(
-                profile["app"]["products"][0]["compatibleSdkVersion"].as_str(),
-                Some("12")
+                profile["app"]["products"][0]["compatibleSdkVersion"].as_u64(),
+                Some(12)
             );
             assert_eq!(p.modules[0].device_types, ["tablet", "2in1"]);
             assert_eq!(p.products[0].compile_sdk_version.as_deref(), Some("26"));

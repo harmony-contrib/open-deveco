@@ -1,0 +1,353 @@
+//! Read-only, module-scoped package search. Never persist an rc or redirect credentials.
+use std::{path::Path, time::Duration};
+
+use super::{parse_registry_response, percent_encode_component};
+use ohpm_core::{config::Config, constants::DEFAULT_REGISTRY, install::packument::registry_list};
+use open_deveco_core::{CoreError, CoreResult, IdePreferences, OhpmSearchResult};
+use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
+
+fn invalid(reason: &str) -> CoreError {
+    CoreError::InvalidInput(reason.into())
+}
+
+struct Endpoint {
+    base: String,
+    authorization: String,
+    proxy: Option<String>,
+}
+
+fn endpoint(config: &Config, keywords: &str, ide_proxy: &str) -> CoreResult<Endpoint> {
+    let base = registry_list(config, keywords.trim())
+        .into_iter()
+        .next()
+        .ok_or_else(|| invalid("Missing OHPM registry"))?;
+    let bad = || invalid("Invalid or insecure OHPM registry");
+    let uri = base.parse::<ureq::http::Uri>().map_err(|_| bad())?;
+    let host = uri.host().ok_or_else(bad)?;
+    let secure = uri.scheme_str() == Some("https");
+    if !(secure
+        || (uri.scheme_str() == Some("http")
+            && matches!(host, "127.0.0.1" | "localhost" | "[::1]")))
+        || base.contains(['@', '?', '#', '\\', '%', ','])
+        || uri.path().split('/').any(|p| matches!(p, "." | ".."))
+    {
+        return Err(bad());
+    }
+    // Prefer a read-only token. A registry's own _auth is valid only at its
+    // exact HTTPS base. Do not fall back to host-wide or global credentials.
+    let authorization = if secure && base != DEFAULT_REGISTRY {
+        let read = config.access_token(&base, false);
+        if read.is_empty() {
+            config.access_token(&base, true)
+        } else {
+            read
+        }
+    } else {
+        String::new()
+    };
+    let bypass = config
+        .get_string("no_proxy")
+        .split(',')
+        .map(str::trim)
+        .any(|name| {
+            let suffix = name.trim_start_matches("*.");
+            !name.is_empty()
+                && (name == "*"
+                    || host.eq_ignore_ascii_case(suffix)
+                    || host.ends_with(&format!(".{}", suffix.trim_start_matches('.'))))
+        });
+    let proxy = if bypass {
+        None
+    } else {
+        [
+            ide_proxy.trim().to_owned(),
+            config.get_string(if secure { "https_proxy" } else { "http_proxy" }),
+            config.get_string("http_proxy"),
+        ]
+        .into_iter()
+        .find(|s| !s.trim().is_empty())
+    };
+    Ok(Endpoint {
+        base,
+        authorization,
+        proxy,
+    })
+}
+
+fn certificates(config: &Config) -> CoreResult<Option<TlsConfig>> {
+    let files = config.get_string("ca_files");
+    if files.trim().is_empty() {
+        return Ok(None);
+    }
+    // A checkout must not be able to substitute a TLS trust root for a user token.
+    if matches!(config.find("ca_files"), "project" | "cwd") {
+        return Err(invalid(
+            "Set OHPM CA certificates in the user configuration",
+        ));
+    }
+    let mut certs = vec![];
+    for file in files.split(',').map(str::trim) {
+        let bad = || invalid("Invalid OHPM CA certificate");
+        let path = Path::new(file);
+        let meta = path.symlink_metadata().map_err(|_| bad())?;
+        if !path.is_absolute() || !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
+            return Err(bad());
+        }
+        let data = std::fs::read(path).map_err(|_| bad())?;
+        let before = certs.len();
+        for item in parse_pem(&data) {
+            if let PemItem::Certificate(cert) = item.map_err(|_| bad())? {
+                certs.push(cert)
+            }
+        }
+        if certs.len() == before {
+            return Err(bad());
+        }
+    }
+    Ok(Some(
+        TlsConfig::builder()
+            .root_certs(RootCerts::new_with_certs(&certs))
+            .build(),
+    ))
+}
+
+// Auto-search must not read an arbitrary file or block on a device/FIFO
+// named .ohpmrc in an untrusted module.
+fn check_rc_paths(dir: &Path) -> CoreResult<()> {
+    use ohpm_core::config::{find_local_prefix, find_project_root};
+    let project = find_project_root(dir).or_else(|| find_local_prefix(dir));
+    for root in std::iter::once(dir).chain(project.as_deref()) {
+        match root.join(".ohpmrc").symlink_metadata() {
+            Ok(meta) if meta.is_file() && meta.len() <= 1024 * 1024 => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(invalid("Expected a regular project .ohpmrc file")),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn search_ohpm_registry(
+    dir: Option<&Path>,
+    custom_host: Option<&str>,
+    keywords: &str,
+    page: u32,
+    prefs: &IdePreferences,
+) -> CoreResult<OhpmSearchResult> {
+    let mut config = Config::new();
+    if let Some(dir) = dir {
+        check_rc_paths(dir)?;
+        config.load(dir, None).map_err(|e| invalid(e.code))?;
+    }
+    if let Some(host) = custom_host.map(str::trim).filter(|host| !host.is_empty()) {
+        config.set_cli("registry", host);
+    }
+    let proxy = &prefs.developer_tools.ohpm.proxy;
+    let source = endpoint(
+        &config,
+        keywords,
+        if proxy.trim().is_empty() {
+            &prefs.http_proxy
+        } else {
+            proxy
+        },
+    )?;
+    query(&config, source, keywords, page)
+}
+
+fn query(
+    config: &Config,
+    source: Endpoint,
+    keywords: &str,
+    page: u32,
+) -> CoreResult<OhpmSearchResult> {
+    let page = page.max(1);
+    let cond = percent_encode_component(keywords.trim());
+    let custom = source.base != DEFAULT_REGISTRY;
+    let url = if custom {
+        format!(
+            "{}api/packages/search?name={cond}&currentPage={page}&pageSize=10",
+            source.base
+        )
+    } else {
+        format!(
+            "https://ohpm.openharmony.cn/ohpmweb/registry/oh-package/openapi/v1/search?condition={cond}&pageNum={page}&pageSize=10&sortedType=relevancy&isHomePage=false"
+        )
+    };
+    let mut cfg = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(8)))
+        .max_redirects(0)
+        .max_redirects_will_error(true)
+        .proxy(
+            source
+                .proxy
+                .as_deref()
+                .map(ureq::Proxy::new)
+                .transpose()
+                .map_err(|_| invalid("Invalid OHPM proxy"))?,
+        );
+    if let Some(tls) = certificates(config)? {
+        cfg = cfg.tls_config(tls);
+    }
+    let agent: ureq::Agent = cfg.build().into();
+    let mut req = agent.get(&url);
+    if !custom {
+        req = req
+            .header("Origin", "https://ohpm.openharmony.cn")
+            .header("Referer", "https://ohpm.openharmony.cn");
+    } else if !source.authorization.is_empty() {
+        req = req.header("Authorization", source.authorization);
+    }
+    let mut response = req.call().map_err(|err| {
+        let reason = match err {
+            ureq::Error::StatusCode(code) => format!("HTTP {code}"),
+            _ => "check network, proxy and TLS".into(),
+        };
+        CoreError::ProcessFailed(format!("OHPM registry request failed: {reason}"))
+    })?;
+    if !response.status().is_success() {
+        return Err(CoreError::ProcessFailed(format!(
+            "OHPM HTTP {}",
+            response.status()
+        )));
+    }
+    let body = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|_| CoreError::ProcessFailed("OHPM registry read failed".into()))?;
+    let mut result = parse_registry_response(custom, page, &body)?;
+    result.registry = Some(source.base);
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_search_rejects_non_file_rc_entries_before_loading_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let module = dir.path().join("entry");
+        std::fs::create_dir(&module).unwrap();
+        std::fs::write(dir.path().join("build-profile.json5"), "{modules:[]}").unwrap();
+        check_rc_paths(&module).unwrap();
+        let path = dir.path().join(".ohpmrc");
+        std::fs::create_dir(&path).unwrap();
+        assert!(check_rc_paths(&module).is_err());
+        #[cfg(unix)]
+        {
+            let file = dir.path().join("test.rc");
+            std::fs::write(&file, "registry=https://example.test/").unwrap();
+            std::fs::remove_dir(path).unwrap();
+            std::os::unix::fs::symlink(&file, module.join(".ohpmrc")).unwrap();
+            assert!(check_rc_paths(&module).is_err());
+        }
+    }
+
+    #[test]
+    fn scope_token_is_path_bound_and_proxy_can_be_bypassed() {
+        let mut cfg = Config::new();
+        cfg.set_cli("registry", "https://packages.test/general");
+        cfg.set_cli("@s:registry", "https://packages.test/private");
+        cfg.set_cli("//packages.test/private/:_read_auth", "fixture");
+        cfg.set_cli("https_proxy", "http://rc.test");
+        let s = endpoint(&cfg, "@s/foo", "http://ide.test").unwrap();
+        assert_eq!(s.base, "https://packages.test/private/");
+        assert_eq!(s.authorization, "fixture");
+        assert_eq!(s.proxy.as_deref(), Some("http://ide.test"));
+        let unscoped = endpoint(&cfg, "foo", "").unwrap();
+        assert_eq!(unscoped.proxy.as_deref(), Some("http://rc.test"));
+        assert!(unscoped.authorization.is_empty());
+        cfg.set_cli("no_proxy", "packages.test");
+        assert!(endpoint(&cfg, "@s/foo", "").unwrap().proxy.is_none());
+    }
+    #[test]
+    fn a_scoped_write_credential_only_applies_to_the_registered_https_path() {
+        let mut cfg = Config::new();
+        cfg.set_cli("registry", "https://packages.test/shared/");
+        cfg.set_cli("//packages.test/shared/:_auth", "fixture-write");
+        assert_eq!(
+            endpoint(&cfg, "abc", "").unwrap().authorization,
+            "fixture-write"
+        );
+        cfg.set_cli("registry", "https://packages.test/somewhere-else/");
+        assert!(endpoint(&cfg, "abc", "").unwrap().authorization.is_empty());
+        cfg.set_cli("registry", "http://127.0.0.1:8000/test/");
+        cfg.set_cli("//127.0.0.1:8000/test/:_auth", "test-no-plaintext");
+        assert!(endpoint(&cfg, "abc", "").unwrap().authorization.is_empty());
+    }
+    #[test]
+    fn scoped_page_is_requested_with_a_bounded_loopback_fixture_and_never_redirects() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        for redirect in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/r/", listener.local_addr().unwrap());
+            listener.set_nonblocking(true).unwrap();
+            let worker = std::thread::spawn(move || {
+                let start = std::time::Instant::now();
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                && start.elapsed() < Duration::from_secs(4) =>
+                        {
+                            std::thread::sleep(Duration::from_millis(10))
+                        }
+                        Err(err) => panic!("Expected loopback request: {err}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let headers = BufReader::new(&stream)
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|s| !s.is_empty())
+                    .collect::<Vec<_>>();
+                if redirect {
+                    write!(stream,"HTTP/1.1 302 Found\r\nLocation: /untrusted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                } else {
+                    let body = r#"{"data":{"total":15,"pages":2,"data":[{"name":"@s/test","latestVersion":"1.0.0"}]}}"#;
+                    write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                }
+                headers
+            });
+            let mut cfg = Config::new();
+            cfg.set_cli("@s:registry", &url);
+            let source = endpoint(&cfg, "@s/test", "").unwrap();
+            let reply = query(&cfg, source, "@s/test", 2);
+            let headers = worker.join().unwrap();
+            assert!(headers[0].starts_with(
+                "GET /r/api/packages/search?name=%40s%2Ftest&currentPage=2&pageSize=10"
+            ));
+            assert!(
+                !headers
+                    .iter()
+                    .any(|h| h.to_lowercase().starts_with("authorization:"))
+            );
+            if redirect {
+                assert!(reply.is_err())
+            } else {
+                let page = reply.unwrap();
+                assert_eq!(page.registry.as_deref(), Some(url.as_str()));
+                assert_eq!(page.page, 2);
+                assert_eq!(page.rows[0].name, "@s/test");
+            }
+        }
+    }
+    #[test]
+    fn neither_insecure_sources_nor_inline_credentials_are_accepted() {
+        let mut cfg = Config::new();
+        for value in [
+            "https://a:b@server.test",
+            "http://server.test",
+            "https://other.test/n/../",
+            "https://server.test/?x=y",
+        ] {
+            cfg.set_cli("registry", value);
+            assert!(endpoint(&cfg, "foo", "").is_err());
+        }
+    }
+}

@@ -47,6 +47,8 @@ fn identifier(name: &str) -> CoreResult<()> {
                 | "null"
                 | "true"
                 | "false"
+                | "AbilityStage"
+                | "NavDestination"
                 | "UIAbility"
                 | "FormExtensionAbility"
                 | "Component"
@@ -102,7 +104,11 @@ fn register_page(plan: &mut Plan, module: &Path, route: &str, profile: &str) -> 
         Some(json!({})),
         |doc| {
             let pages = list(doc, "src")?;
-            if pages.iter().any(|p| !p.is_string() || p == route) {
+            let name = route.rsplit('/').next();
+            if pages
+                .iter()
+                .any(|p| !p.is_string() || p.as_str().and_then(|s| s.rsplit('/').next()) == name)
+            {
                 return Err(invalid(format!("Duplicate or invalid route: {route}")));
             }
             pages.push(json!(route));
@@ -117,6 +123,35 @@ fn manifest(doc: &mut Value) -> CoreResult<&mut serde_json::Map<String, Value>> 
         .ok_or_else(|| invalid("Expected module in module.json5"))
 }
 
+pub(super) fn create_resource_file(root: &Path, path: &Path, content: &str) -> CoreResult<()> {
+    let info = scanner::detect_project(root)?;
+    let target = info.root.join(relative(path)?);
+    let mut bases = std::iter::once(info.root.join("AppScope/resources")).chain(
+        info.modules
+            .iter()
+            .map(|m| m.root.join("src/main/resources")),
+    );
+    let valid = bases.any(|base| {
+        target.strip_prefix(base).is_ok_and(|relative| {
+            relative.components().count() == 3
+                && relative
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|dir| dir == "element" || dir == "profile")
+                && relative.extension().is_some_and(|ext| ext == "json")
+        })
+    });
+    if !valid
+        || content.len() > 1024 * 1024
+        || !serde_json::from_str::<Value>(content).is_ok_and(|v| v.is_object())
+    {
+        return Err(invalid("Invalid resource descriptor"));
+    }
+    let mut plan = Plan::new(&info.root);
+    plan.create(target.clone(), content)?;
+    plan.commit(target).map(|_| ())
+}
+
 pub(super) fn add_page(root: &Path, c: &NewPageConfig) -> CoreResult<ScaffoldResult> {
     let project = scanner::detect_project(root)?;
     let m = project
@@ -126,8 +161,43 @@ pub(super) fn add_page(root: &Path, c: &NewPageConfig) -> CoreResult<ScaffoldRes
         .ok_or_else(|| invalid("Unknown module"))?;
     let mut plan = Plan::new(&project.root);
     let (file, route) = source(&m.root, &c.directory, &c.name)?;
+    if c.kind == PageKind::Navigation && matches!(c.name.as_str(), "Builder" | "Object" | "Text") {
+        return Err(invalid(
+            "Navigation component conflicts with an ArkUI template symbol",
+        ));
+    }
     plan.create(file.clone(), templates::page(&c.name, c.kind))?;
-    if c.kind == PageKind::Page {
+    if c.kind == PageKind::Navigation {
+        if !m.supports_navigation(&project.products) {
+            return Err(invalid("Navigation routes require API 12 or later"));
+        }
+        let mut profile = Value::Null;
+        plan.edit(m.root.join("src/main/module.json5"), None, |doc| {
+            profile = manifest(doc)?
+                .entry("routerMap")
+                .or_insert_with(|| json!("$profile:router_map"))
+                .clone();
+            Ok(())
+        })?;
+        let path = stage::profile_path(&m.root, &profile)?;
+        let src = format!("src/main/ets/{route}.ets");
+        plan.edit(path, Some(json!({})), |doc| {
+            let routes = list(doc, "routerMap")?;
+            if routes.iter().any(|row| {
+                row["pageSourceFile"]
+                    .as_str()
+                    .is_some_and(|s| s.trim_start_matches("./") == src)
+            }) {
+                return Err(invalid("Duplicate Navigation source"));
+            }
+            routes.push(json!({
+                "name": c.name,
+                "pageSourceFile": src,
+                "buildFunction": format!("{}Builder", c.name)
+            }));
+            crate::manifest::validate(open_deveco_core::ManifestKind::Router, doc)
+        })?;
+    } else if c.kind == PageKind::Page {
         let mut profile = String::new();
         plan.edit(m.root.join("src/main/module.json5"), None, |doc| {
             profile = manifest(doc)?
@@ -154,6 +224,7 @@ fn ability(
     let mut entry =
         json!({"name":name,"srcEntry":format!("./ets/{path}.ets"),"exported":c.exported});
     match c.kind {
+        AbilityKind::Stage => plan.create(file.clone(),format!("import {{ AbilityStage }} from '@kit.AbilityKit';\n\nexport default class {name} extends AbilityStage {{\n  onCreate(): void {{\n  }}\n}}\n"))?,
         AbilityKind::Ui => {
             let asset = format!("{}_start", name.to_ascii_lowercase());
             entry["startWindowIcon"] = json!(format!("$media:{asset}"));
@@ -230,6 +301,15 @@ pub(super) fn add_ability(root: &Path, c: &NewAbilityConfig) -> CoreResult<Scaff
             }
         }
         let key = match c.kind {
+            AbilityKind::Stage => {
+                if fields.contains_key("srcEntry") {
+                    return Err(invalid(
+                        "An AbilityStage is already registered for this module",
+                    ));
+                }
+                fields.insert("srcEntry".into(), entry["srcEntry"].clone());
+                return Ok(());
+            }
             AbilityKind::Ui => {
                 profile = Some(
                     fields
@@ -286,11 +366,31 @@ pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<Scaffol
     let mut plan = Plan::new(&project.root);
     plan.ensure_new(&module)?;
     let (kind, tasks) = match c.template {
-        EmptyAbility => ("entry", "hapTasks"),
-        FeatureAbility | ArkUiWidget => ("feature", "hapTasks"),
-        StaticLibrary | NativeCpp => ("har", "harTasks"),
-        SharedLibrary => ("shared", "hspTasks"),
+        EmptyAbility | NativeEntry(_) => ("entry", "hapTasks"),
+        FeatureAbility | NativeFeature(_) | AtomicService | ArkUiWidget => ("feature", "hapTasks"),
+        StaticLibrary | NativeCpp | NativeHar(_) | RustNative | CangjieInterop => {
+            ("har", "harTasks")
+        }
+        SharedLibrary | NativeHsp(_) => ("shared", "hspTasks"),
     };
+    let standard = match c.template {
+        NativeEntry(level) | NativeFeature(level) | NativeHsp(level) | NativeHar(level) => {
+            Some(level)
+        }
+        NativeCpp => Some(0),
+        _ => None,
+    };
+    if standard.is_some_and(|level| !matches!(level, 0 | 11 | 14 | 17 | 20 | 23)) {
+        return Err(invalid("Unsupported C++ standard"));
+    }
+    if c.template == AtomicService {
+        plan.edit(project.root.join("AppScope/app.json5"), None, |scope| {
+            if scope["app"]["bundleType"] != "atomicService" {
+                return Err(invalid("Choose an Atomic Service project for this module"));
+            }
+            Ok(())
+        })?;
+    }
     let library = matches!(kind, "har" | "shared");
     plan.edit(project.root.join("build-profile.json5"), None, |doc| {
         scanner::validate_build_profile(doc)?;
@@ -363,6 +463,15 @@ pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<Scaffol
     let mut profile = hvigor::profile("stageMode", &c.target, json!({}));
     let mut pkg = json!({"name":name,"version":"1.0.0","main":"","dependencies":{}});
     let mut manifest = json!({"name":name,"type":kind,"deviceTypes":c.device_types});
+    if let Some(level) = standard {
+        profile["buildOption"]["externalNativeOptions"] =
+            json!({"path":"./src/main/cpp/CMakeLists.txt","arguments":"","cppFlags":""});
+        pkg["dependencies"][format!("lib{name}.so")] =
+            json!(format!("file:./src/main/cpp/types/lib{name}"));
+        for (path, text) in scanner::native_sources(name, level) {
+            plan.create(module.join(path), text)?;
+        }
+    }
     let file = if library {
         if kind == "shared" {
             manifest["deliveryWithInstall"] = json!(true);
@@ -375,18 +484,44 @@ pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<Scaffol
         )?;
         pkg["main"] = json!("Index.ets");
         let index = module.join("Index.ets");
-        if c.template == NativeCpp {
-            profile["buildOption"]["externalNativeOptions"] =
-                json!({"path":"./src/main/cpp/CMakeLists.txt","arguments":"","cppFlags":""});
-            pkg["dependencies"][format!("lib{name}.so")] =
-                json!(format!("file:./src/main/cpp/types/lib{name}"));
-            for (path, text) in scanner::native_sources(name) {
-                plan.create(module.join(path), text)?;
-            }
+        if standard.is_some() {
             plan.create(
                 index.clone(),
                 format!("export {{ add }} from 'lib{name}.so';\n"),
             )?;
+        } else if matches!(c.template, RustNative | CangjieInterop) {
+            let sources = if c.template == RustNative {
+                scanner::rust_sources(name)
+            } else {
+                scanner::cangjie_sources(
+                    name,
+                    &open_deveco_core::ProjectOptions::default().cangjie_version,
+                )
+            };
+            for (path, text) in sources {
+                plan.create(module.join(path), text)?;
+            }
+            let exports = if c.template == RustNative {
+                let lib = format!("lib{}_native", scanner::sanitize_crate_name(name));
+                let types = module.join("types").join(&lib);
+                plan.json(
+                    types.join("oh-package.json5"),
+                    json!({"name":format!("{lib}.so"),"version":"1.0.0","types":"./index.d.ts"}),
+                )?;
+                plan.create(
+                    types.join("index.d.ts"),
+                    "export function add(left: number, right: number): number;\n",
+                )?;
+                pkg["dependencies"][format!("{lib}.so")] = json!(format!("file:./types/{lib}"));
+                format!(
+                    "// Build native/ with ohpm-rs build and copy the ABI libraries from dist/ to libs/.\nexport {{ add }} from '{lib}.so';\n"
+                )
+            } else {
+                format!(
+                    "// Generate @Interop bindings for src/main/cangjie before building the HAR.\nexport {{ addFromCangjie }} from 'libohos_app_cangjie_{name}.so';\n"
+                )
+            };
+            plan.create(index.clone(), exports)?;
         } else {
             plan.create(
                 index.clone(),
@@ -400,7 +535,7 @@ pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<Scaffol
         index
     } else {
         manifest["deliveryWithInstall"] = json!(true);
-        manifest["installationFree"] = json!(false);
+        manifest["installationFree"] = json!(c.template == AtomicService);
         let form = c.template == ArkUiWidget;
         let config = NewAbilityConfig {
             module: name.clone(),
@@ -417,7 +552,18 @@ pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<Scaffol
         if form {
             manifest["extensionAbilities"] = json!([entry]);
         } else {
-            if c.template == EmptyAbility && c.exported {
+            if c.template == AtomicService {
+                let form = NewAbilityConfig {
+                    module: name.clone(),
+                    name: format!("{}Form", c.ability_name),
+                    directory: "formability".into(),
+                    kind: AbilityKind::Form,
+                    exported: false,
+                };
+                let (_, entry) = ability(&mut plan, &module, &form, "")?;
+                manifest["extensionAbilities"] = json!([entry]);
+            }
+            if kind == "entry" && c.exported {
                 entry["skills"] = json!([{"entities":["entity.system.home"],"actions":["ohos.want.action.home"]}]);
             }
             manifest["mainElement"] = json!(c.ability_name);
@@ -425,7 +571,11 @@ pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<Scaffol
             manifest["pages"] = json!("$profile:main_pages");
             plan.create(
                 module.join("src/main/ets/pages/Index.ets"),
-                templates::page("Index", PageKind::Page),
+                if standard.is_some() {
+                    scanner::native_page(name)
+                } else {
+                    templates::page("Index", PageKind::Page)
+                },
             )?;
             register_page(&mut plan, &module, "pages/Index", "$profile:main_pages")?;
         }

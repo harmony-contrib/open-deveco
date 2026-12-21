@@ -15,6 +15,9 @@ pub(super) enum Tile {
     Shared,
     Static,
     Widget,
+    Rust,
+    Cangjie,
+    Atomic,
 }
 
 impl Tile {
@@ -25,23 +28,30 @@ impl Tile {
             Self::Shared => "scaffold.shared",
             Self::Static => "scaffold.static",
             Self::Widget => "scaffold.widget",
+            Self::Rust => "project_wizard.rust",
+            Self::Cangjie => "project_wizard.cangjie",
+            Self::Atomic => "project_wizard.atomic",
         }
     }
 
     fn description(self) -> &'static str {
         match self {
             Self::Empty => "scaffold.empty_hint",
-            Self::Native => "scaffold.native_hint",
+            Self::Native => "project_wizard.native_hint",
             Self::Shared => "scaffold.shared_hint",
             Self::Static => "scaffold.static_hint",
             Self::Widget => "scaffold.widget_hint",
+            Self::Rust => "project_wizard.rust_hint",
+            Self::Cangjie => "project_wizard.cangjie_hint",
+            Self::Atomic => "project_wizard.atomic_hint",
         }
     }
 
     fn icon(self) -> Lucide {
         match self {
             Self::Empty => Lucide::Smartphone,
-            Self::Native => Lucide::CodeXml,
+            Self::Native | Self::Rust | Self::Cangjie => Lucide::CodeXml,
+            Self::Atomic => Lucide::Blocks,
             Self::Shared => Lucide::Share2,
             Self::Static => Lucide::PanelsLeftBottom,
             Self::Widget => Lucide::LayoutGrid,
@@ -60,7 +70,7 @@ impl Draft {
             "hsp" => return vec![Shared],
             _ => {}
         }
-        [Empty, Native, Shared, Static, Widget]
+        [Empty, Native, Shared, Static, Widget, Rust, Cangjie, Atomic]
             .into_iter()
             .filter(|t| {
                 query.is_empty()
@@ -73,6 +83,9 @@ impl Draft {
                         Shared => "shared library hsp".contains(&query),
                         Static => "static library har".contains(&query),
                         Widget => "arkui widget".contains(&query),
+                        Rust => "rust napi".contains(&query),
+                        Cangjie => "cangjie interop".contains(&query),
+                        Atomic => "atomic service".contains(&query),
                     }
             })
             .collect()
@@ -102,20 +115,22 @@ pub(super) fn preview(tile: Tile, large: bool) -> impl IntoElement {
                 .bg(|| role("preview-button"))
                 .child(view().w(px(32.)).h(px(5.)).bg(|| role("preview-on-button")))
         }))
-        .child(if tile == Tile::Empty {
-            body.child(large.then(|| {
-                text("Hello World")
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(19.))
-                    .text_color(|| role("preview-content"))
-            }))
-        } else {
-            body.child(lucide_icon(
-                tile.icon(),
-                if large { 54. } else { 34. },
-                || color(role("preview-muted")),
-            ))
-        })
+        .child(
+            if matches!(tile, Tile::Empty | Tile::Native | Tile::Atomic) {
+                body.child(large.then(|| {
+                    text("Hello World")
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(19.))
+                        .text_color(|| role("preview-content"))
+                }))
+            } else {
+                body.child(lucide_icon(
+                    tile.icon(),
+                    if large { 54. } else { 34. },
+                    || color(role("preview-muted")),
+                ))
+            },
+        )
 }
 
 fn card(tile: Tile) -> impl IntoElement {

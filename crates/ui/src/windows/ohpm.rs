@@ -7,6 +7,7 @@
 //! - 右侧：手动添加依赖表单、已安装依赖实时过滤与按 `OhpmDepScope` 分组管理。
 
 mod graph;
+mod tools;
 use std::path::{Path, PathBuf};
 
 use nsh_base::{h_resizable, resizable_panel, theme};
@@ -46,6 +47,7 @@ pub(crate) fn reset_workspace() {
     local_state().set(Default::default());
     pending_removal().set(None);
     graph::reset_workspace();
+    store::ohpm_tools::reset();
 }
 
 #[derive(Clone)]
@@ -315,12 +317,15 @@ fn ohpm_window_content() -> impl IntoElement {
     super::track_tool_focus("tabs.ohpm");
     let pending = pending_removal();
     cleanup(move || pending.set(None));
+    let inline = super::inline_host();
     crate::modals::dismiss_on_escape(move || {
         if pending.with_untracked(Option::is_some) {
             cancel_removal();
         } else if store::pending_registry().is_some() {
             store::confirm_registry(false);
-        } else {
+        } else if tools::visible() {
+            tools::escape();
+        } else if inline {
             store::set_ohpm_window_open(false);
         }
     });
@@ -374,18 +379,34 @@ fn ohpm_window_content() -> impl IntoElement {
                 .gap_2()
                 .child(scope_chip(
                     tr("ohgraph.packages"),
-                    || !graph::visible(),
-                    || graph::show(false),
+                    || !graph::visible() && !tools::visible(),
+                    || {
+                        tools::hide();
+                        graph::show(false)
+                    },
                 ))
-                .child(scope_chip(tr("ohgraph.title"), graph::visible, || {
-                    graph::show(true)
-                })),
+                .child(scope_chip(
+                    tr("ohgraph.title"),
+                    || graph::visible() && !tools::visible(),
+                    || {
+                        tools::hide();
+                        graph::show(true)
+                    },
+                ))
+                .child(
+                    scope_chip(tr("ohpm_tools.title"), tools::visible, tools::show)
+                        .test_id("ohpm.tools"),
+                ),
         )
-        .child(when(|| !graph::visible(), ohpm_top_toolbar))
+        .child(when(
+            || !graph::visible() && !tools::visible(),
+            ohpm_top_toolbar,
+        ))
         .child(status_notice_banner())
         .child(crate::controls::viewport::horizontal(
             660.,
-            when(graph::visible, graph::body).otherwise(package_columns),
+            when(tools::visible, tools::body)
+                .otherwise(|| when(graph::visible, graph::body).otherwise(package_columns)),
         ))
         .child(dynamic(move || pending.get().map(confirmation)))
 }
@@ -628,6 +649,7 @@ fn scope_selector_bar() -> impl IntoElement {
 
 fn status_notice_banner() -> impl IntoElement {
     view()
+        .flex_shrink_0()
         .w_full()
         .min_w(px(0.0))
         .flex_col()
@@ -1307,7 +1329,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                                 Lucide::PackagePlus,
                                 tr("panels.ohpm_install"),
                                 move || {
-                                    store::ohpm_install_or_update_scoped(
+                                    store::ohpm_install_result(
                                         selected_scope(),
                                         n2.clone(),
                                         v2.clone(),
@@ -1333,7 +1355,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                                 Lucide::ArrowUp,
                                 tr("panels.ohpm_update"),
                                 move || {
-                                    store::ohpm_install_or_update_scoped(
+                                    store::ohpm_install_result(
                                         selected_scope(),
                                         n2.clone(),
                                         v2.clone(),
@@ -1886,6 +1908,96 @@ mod tests {
                 store::seed_ohpm_window(false)
             }))
             .child(ohpm_window_content())
+    }
+
+    #[component]
+    fn ReviewedTools() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            store::seed_ohpm_window(false);
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(primary_button("Fixture review", || {
+                use open_deveco_core::ohpm::{Plan, Tool, ToolRequest};
+                store::ohpm_tools::select(Tool::Pack);
+                store::ohpm_tools::draft().update(|d| {
+                    d.plan = Some(Plan {
+                        request: ToolRequest {
+                            workspace: "/different-project".into(),
+                            module: "/different-project/module".into(),
+                            tool: Tool::Pack,
+                            file: None,
+                            registry: None,
+                            tag: "latest".into(),
+                            cli: None,
+                            proxy: None,
+                        },
+                        target: "/different-project/module/demo.har".into(),
+                        details: vec!["demo@1.0.0".into()],
+                        fingerprint: [0; 32],
+                    })
+                });
+            }))
+            .child(ohpm_window_content())
+    }
+    #[test]
+    fn reviewed_plan_is_cancelled_by_escape_and_cannot_apply_to_a_different_project()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ReviewedTools>());
+        config.viewport = Size::new(px(850.), px(570.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Fixture review")?;
+        app.press("Fixture review")?;
+        app.wait_for("id:ohpm.tools.confirm")?;
+        app.wait_for("/different-project/module/demo.har")?;
+        app.press_key("escape")?;
+        app.wait_for("id:ohpm.tools.review")?;
+        assert!(!app.screen().matches("id:ohpm.tools.confirm")?);
+        app.press("Fixture review")?;
+        app.wait_for("id:ohpm.tools.confirm")?;
+        app.press("id:ohpm.tools.confirm")?;
+        app.wait_for("Review cancelled or inputs changed. Review the operation again.")?;
+        assert!(!app.screen().matches("id:ohpm.tools.confirm")?);
+        Ok(())
+    }
+
+    #[test]
+    fn package_tools_require_explicit_inputs_and_escape_never_submits() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PackageActions>());
+        config.viewport = Size::new(px(850.), px(570.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:ohpm.tools")?;
+        app.press("Finish search")?;
+        app.press("id:ohpm.tools")?;
+        let review = "id:ohpm.tools.review";
+        app.wait_for(review)?;
+        assert!(app.screen().enabled(review)?);
+        app.press("id:ohpm.tools.publish")?;
+        assert!(!app.screen().enabled(review)?);
+        app.type_text("id:ohpm.tools.path", "/test/demo.har")?;
+        assert!(!app.screen().enabled(review)?);
+        app.type_text("id:ohpm.tools.registry", "https://example.test/")?;
+        assert!(app.screen().enabled(review)?);
+        app.press("id:ohpm.tools.audit")?;
+        assert!(!app.screen().enabled(review)?);
+        assert!(!app.screen().matches("id:ohpm.tools.registry")?);
+        app.press("id:ohpm.tools.frozen")?;
+        assert!(!app.screen().matches("id:ohpm.tools.path")?);
+        app.press("id:ohpm.tools.cache")?;
+        assert!(!app.screen().matches("id:ohpm.tools.confirm")?);
+        app.press_key("escape")?;
+        app.wait_for("id:ohpm.search")?;
+        assert!(!app.screen().matches(review)?);
+        Ok(())
     }
 
     #[test]

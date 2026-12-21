@@ -1,5 +1,6 @@
 //! Form controls use JSON pointers into the draft. Parsing, grant-mode
 //! discovery and validation stay behind ProjectService.
+mod profiles;
 use super::*;
 use crate::controls::{
     labeled_checkbox, lucide_icon, menu_action, popup_menu, select_trigger, text_field,
@@ -28,8 +29,27 @@ fn change(path: &str, value: Value, structure: bool) {
     let mut invalid = false;
     edit(structure, |f| {
         let (parent, key) = path.rsplit_once('/').unwrap();
-        if parent == "/devices" && f.data.is_object() && f.data["devices"].is_null() {
-            f.data["devices"] = json!({});
+        if let Some(list) = f.data.pointer_mut(parent).and_then(Value::as_array_mut) {
+            if let Some(item) = key
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| list.get_mut(index))
+            {
+                *item = value;
+            } else {
+                invalid = true;
+            }
+            return;
+        }
+        if parent == "/devices" || parent == "/execution" || parent.starts_with("/buildOption") {
+            let mut node = &mut f.data;
+            for segment in parent.split('/').skip(1) {
+                let Some(map) = node.as_object_mut() else {
+                    invalid = true;
+                    return;
+                };
+                node = map.entry(segment).or_insert_with(|| json!({}));
+            }
         }
         let Some(obj) = f.data.pointer_mut(parent).and_then(Value::as_object_mut) else {
             invalid = true;
@@ -106,6 +126,11 @@ fn fields(mut view: View, base: &str, keys: &[&'static str]) -> View {
         let list = matches!(
             key,
             "actions"
+                | "dependencies"
+                | "executeMode"
+                | "workers"
+                | "files"
+                | "consumerFiles"
                 | "entities"
                 | "abilities"
                 | "deviceTypes"
@@ -118,6 +143,14 @@ fn fields(mut view: View, base: &str, keys: &[&'static str]) -> View {
         let row = if matches!(
             key,
             "exported"
+                | "waitOnMainThread"
+                | "excludeFromAutoStart"
+                | "required"
+                | "parallel"
+                | "incremental"
+                | "daemon"
+                | "typeCheck"
+                | "enable"
                 | "isDefault"
                 | "updateEnabled"
                 | "isDynamic"
@@ -614,6 +647,8 @@ pub(super) fn body(f: Form) -> impl IntoElement {
                         "installationFree",
                         "pages",
                         "routerMap",
+                        "srcEntry",
+                        "appStartup",
                     ],
                 ),
             }
@@ -649,6 +684,11 @@ pub(super) fn body(f: Form) -> impl IntoElement {
             json!({"name":"","pageSourceFile":"","buildFunction":""}),
             |p, _| fields(group(), p, &["name", "pageSourceFile", "buildFunction"]),
         ),
+        Kind::MainPages => profiles::pages(&f),
+        Kind::Startup => profiles::startup(&f),
+        Kind::InsightIntent => profiles::intents(&f),
+        Kind::Hvigor => profiles::hvigor(&f),
+        Kind::BuildOption => profiles::build(),
         Kind::SysCap => syscap(&f),
     };
     scroll().flex_1().w_full().min_h(px(0.)).child(

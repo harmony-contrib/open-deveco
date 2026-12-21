@@ -44,6 +44,7 @@ pub struct ProductInfo {
     pub signing_config: Option<String>,
     pub bundle_name: Option<String>,
     pub runtime_os: Option<String>,
+    pub target_sdk_version: Option<String>,
     pub compile_sdk_version: Option<String>,
     pub compatible_sdk_version: Option<String>,
 }
@@ -69,13 +70,40 @@ pub struct ProjectInfo {
     pub build_modes: Vec<String>,
 }
 
+impl ModuleInfo {
+    /// Check only product mappings for this module. A missing SDK constraint
+    /// in an older profile is not evidence of an unsupported API level.
+    pub fn supports_navigation(&self, products: &[ProductInfo]) -> bool {
+        !products.iter().any(|p| {
+            (self.targets.is_empty() || self.targets.iter().any(|t| t.applies_to(&p.name)))
+                && [
+                    p.compatible_sdk_version.as_deref(),
+                    p.compile_sdk_version.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .filter_map(super::ProjectSdkVersion::parse_api)
+                .any(|api| api < 12)
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModuleTemplate {
     EmptyAbility,
     FeatureAbility,
     StaticLibrary,
     SharedLibrary,
+    /// Legacy native HAR, using the toolchain's default C++ standard.
     NativeCpp,
+    /// The argument is the C++ standard, or zero for the toolchain default.
+    NativeEntry(u8),
+    NativeFeature(u8),
+    NativeHar(u8),
+    NativeHsp(u8),
+    RustNative,
+    CangjieInterop,
+    AtomicService,
     ArkUiWidget,
 }
 
@@ -95,12 +123,14 @@ pub struct NewModuleConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageKind {
     Page,
+    Navigation,
     Component,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbilityKind {
     Ui,
+    Stage,
     Form,
     Extension(ExtensionAbilityTemplateKind),
 }
@@ -154,6 +184,8 @@ pub struct NewWorkerConfig {
 pub struct NewStartupTaskConfig {
     pub module: String,
     pub name: String,
+    pub run_on_task_pool: bool,
+    pub dependencies: Vec<String>,
     pub wait_on_main_thread: bool,
     pub exclude_from_auto_start: bool,
 }
@@ -465,6 +497,7 @@ pub struct OhpmRegistryPackage {
 /// OHPM 仓库分页搜索结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OhpmSearchResult {
+    pub registry: Option<String>,
     pub total: usize,
     pub page: u32,
     pub pages: usize,

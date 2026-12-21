@@ -37,6 +37,11 @@ pub enum ManifestKind {
     Module,
     Form,
     Router,
+    MainPages,
+    Startup,
+    InsightIntent,
+    Hvigor,
+    BuildOption,
     SysCap,
 }
 impl ManifestKind {
@@ -46,6 +51,11 @@ impl ManifestKind {
             "module.json5" => Self::Module,
             "form_config.json" => Self::Form,
             "router_map.json" => Self::Router,
+            "main_pages.json" => Self::MainPages,
+            "startup_config.json" => Self::Startup,
+            "insight_intent.json" => Self::InsightIntent,
+            "hvigor-config.json5" => Self::Hvigor,
+            "build-profile.json5" => Self::BuildOption,
             "syscap.json" => Self::SysCap,
             s if s.starts_with("form_config_") && s.ends_with(".json") => Self::Form,
             _ => return None,

@@ -146,7 +146,15 @@ pub(crate) fn sdk_version_roots(sdk_root: &Path) -> Vec<PathBuf> {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if name.starts_with("api") {
+            // A standalone OpenHarmony SDK may install into 12/ets just as
+            // the SDK manager installs into API12/ets. Ignore unrelated
+            // numeric directories that are not component roots.
+            if name.starts_with("api")
+                || (name.bytes().all(|c| c.is_ascii_digit())
+                    && ["ets", "js", "native", "toolchains", "previewer"]
+                        .iter()
+                        .any(|part| path.join(part).is_dir()))
+            {
                 roots.push(path);
             }
         }
@@ -166,16 +174,20 @@ pub(crate) fn project_sdk_versions(root: &Path) -> Vec<open_deveco_core::Project
         root.join("default/openharmony"),
         root.join("openharmony"),
     ]) {
-        if dir
-            .file_name()
-            .is_some_and(|v| v.to_string_lossy().to_ascii_lowercase().starts_with("api"))
+        if let Some(name) = dir.file_name().and_then(|s| s.to_str())
+            && (name.to_ascii_lowercase().starts_with("api")
+                || name.bytes().all(|b| b.is_ascii_digit()))
+            && (dir.join("ets").is_dir() || dir.join("js").is_dir())
         {
             versions.insert(api_level(&dir));
         }
         for manifest in [
             "ets/oh-uni-package.json",
+            "ets/uni-package.json",
             "oh-uni-package.json",
+            "uni-package.json",
             "js/oh-uni-package.json",
+            "js/uni-package.json",
         ] {
             if let Ok(bytes) = std::fs::read(dir.join(manifest))
                 && let Ok(meta) = serde_json::from_slice::<serde_json::Value>(&bytes)
@@ -216,10 +228,11 @@ pub(crate) fn project_sdk_versions(root: &Path) -> Vec<open_deveco_core::Project
             break;
         }
     }
+    let bundled = !releases.is_empty();
     for &api in &versions {
         if (4..=maximum).contains(&api) {
             releases.entry(api).or_insert_with(|| {
-                if api == 12 {
+                if bundled && api == 12 {
                     "5.0.0(12)".into()
                 } else {
                     api.to_string()
@@ -429,6 +442,37 @@ mod tests {
             found.node_path.map(PathBuf::from),
             Some(tools.join("node/bin/node"))
         );
+    }
+
+    #[test]
+    fn project_versions_discover_numeric_roots_and_standalone_sdk_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for path in [
+            "12/ets",
+            "openharmony/14/ets",
+            "default/openharmony/ets",
+            "19",
+            "21/native",
+            "API22/native",
+        ] {
+            std::fs::create_dir_all(root.join(path)).unwrap();
+        }
+        std::fs::write(
+            root.join("default/openharmony/ets/uni-package.json"),
+            r#"{"apiVersion":"16"}"#,
+        )
+        .unwrap();
+        let versions = project_sdk_versions(root);
+        assert_eq!(
+            versions
+                .iter()
+                .filter(|v| v.installed)
+                .map(|v| v.version.as_str())
+                .collect::<Vec<_>>(),
+            ["16", "14", "12"]
+        );
+        assert!(sdk_version_roots(root).contains(&root.join("21")));
     }
 
     #[test]

@@ -287,6 +287,7 @@ pub struct BuildRequest {
     pub sign: bool,
     pub toolchain: ToolchainSettings,
     pub package_registry: Option<String>,
+    pub package_proxy: Option<String>,
     pub environment: Vec<(String, String)>,
     pub sanitizer: Option<Sanitizer>,
     /// Emit source line information with the Hvigor compiler plugin.
