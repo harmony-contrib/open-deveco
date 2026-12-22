@@ -962,7 +962,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
-    use nsh_engine::{EngineConfig, Points, Root, Size};
+    use nsh_engine::{EngineConfig, Points, Size};
     use nsh_testing::Headless;
     use open_deveco_core::{
         AppServices, BuildArtifact, BuildService, BuildTarget, CoreError, CoreResult, DapService,
@@ -1468,6 +1468,7 @@ mod tests {
             .child(secondary_button("Unsaved", || {
                 store::seed_dirty_project_file("entry/src/main/ets/pages/Index.ets")
             }))
+            .child(crate::controls::floating_context_menu_layer())
     }
 
     #[test]
@@ -1491,7 +1492,7 @@ mod tests {
             }],
         });
         install_search_mock(mock);
-        let mut config = EngineConfig::new(Root::of::<SearchPanelHarness>());
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SearchPanelHarness>());
         config.viewport = Size::new(Points(400.0), Points(520.0));
         config.environment.os = nsh_core::platform::Os::MacOs;
         config.environment.idiom = nsh_core::platform::Idiom::Desktop;
