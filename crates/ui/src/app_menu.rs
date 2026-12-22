@@ -969,7 +969,10 @@ fn layouts_menu(entries: store::layouts::Entries) -> Item {
             "layouts.apply"
         };
         let command = action(key, move || store::layouts::apply(id));
-        items.push(Item::submenu(name, [command]).checked(active));
+        let delete = action_if(!active, "layouts.delete", move || {
+            crate::windows::layouts::confirm_delete(id)
+        });
+        items.push(Item::submenu(name, [command, Item::separator(), delete]).checked(active));
     }
     items.extend([Item::separator(), registered_action("layouts.save_as")]);
     menu("layouts.title", items)

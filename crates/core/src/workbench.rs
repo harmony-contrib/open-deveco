@@ -110,6 +110,12 @@ pub enum LayoutNameError {
     Duplicate,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutDeleteError {
+    Active,
+    NotFound,
+}
+
 /// All windows in a local profile share the same ordered layouts and selection.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LayoutSettings {
@@ -158,6 +164,27 @@ impl LayoutSettings {
         });
         self.active = id;
         self.next_id = id.saturating_add(1);
+        Ok(())
+    }
+
+    /// Only inactive, named layouts can be removed. ID zero is the built-in Default.
+    pub fn deletion_target(&self, id: u64) -> Result<&NamedLayout, LayoutDeleteError> {
+        if id == 0 {
+            return Err(LayoutDeleteError::NotFound);
+        }
+        if self.active == id {
+            return Err(LayoutDeleteError::Active);
+        }
+        self.layouts
+            .iter()
+            .find(|layout| layout.id == id)
+            .ok_or(LayoutDeleteError::NotFound)
+    }
+
+    /// Remove an inactive named layout in a draft. Publish the draft after it is saved.
+    pub fn delete(&mut self, id: u64) -> Result<(), LayoutDeleteError> {
+        self.deletion_target(id)?;
+        self.layouts.retain(|layout| layout.id != id);
         Ok(())
     }
 
@@ -219,6 +246,44 @@ mod tests {
             settings.validate_name("调试"),
             Err(LayoutNameError::Duplicate)
         );
+        settings.validate().unwrap();
+    }
+
+    #[test]
+    fn inactive_layouts_delete_without_disturbing_active_or_other_snapshots() {
+        let mut settings = LayoutSettings::new("Custom".into(), WorkspaceDock::default());
+        settings.add("Debug", WorkspaceDock::default()).unwrap();
+        settings.add("Review", WorkspaceDock::default()).unwrap();
+        settings.active = 2;
+        assert!(settings.deletion_target(0).is_err());
+        assert!(settings.deletion_target(2).is_err());
+        assert!(settings.deletion_target(1).is_ok());
+        assert!(settings.deletion_target(3).is_ok());
+        assert_eq!(settings.delete(0), Err(LayoutDeleteError::NotFound));
+        assert_eq!(settings.delete(2), Err(LayoutDeleteError::Active));
+        assert_eq!(settings.delete(99), Err(LayoutDeleteError::NotFound));
+
+        settings.delete(1).unwrap();
+        assert_eq!(settings.active, 2);
+        assert_eq!(
+            settings
+                .layouts
+                .iter()
+                .map(|l| (l.id, l.name.as_str()))
+                .collect::<Vec<_>>(),
+            [(2, "Debug"), (3, "Review")]
+        );
+        settings.validate().unwrap();
+
+        settings.active = 0;
+        assert!(settings.deletion_target(2).is_ok());
+        assert!(settings.deletion_target(3).is_ok());
+        settings.delete(2).unwrap();
+        settings.delete(3).unwrap();
+        assert!(settings.layouts.is_empty());
+        assert_eq!(settings.active, 0);
+        settings.add("Fresh", WorkspaceDock::default()).unwrap();
+        assert_eq!(settings.active, 4);
         settings.validate().unwrap();
     }
 }

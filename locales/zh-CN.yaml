@@ -860,6 +860,10 @@ layouts:
   load_failed: "无法加载布局"
   save_failed: "无法保存布局"
   conflict: "其他进程已修改布局。列表已刷新，请重新操作。"
+  delete: "删除…"
+  confirm_delete: "是否删除布局“%{name}”？"
+  delete_active: "无法删除当前使用的布局"
+  missing: "该布局已不存在"
 
 workbench:
   lite_companion: "下一个 Lite 组件关联文件"

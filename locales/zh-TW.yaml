@@ -860,6 +860,10 @@ layouts:
   load_failed: "無法載入版面配置"
   save_failed: "無法儲存版面配置"
   conflict: "其他程序已變更版面配置。清單已重新整理，請再試一次。"
+  delete: "刪除…"
+  confirm_delete: "是否刪除版面配置「%{name}」？"
+  delete_active: "無法刪除使用中的版面配置"
+  missing: "此版面配置已不存在"
 
 workbench:
   lite_companion: "下一個 Lite 元件關聯檔案"

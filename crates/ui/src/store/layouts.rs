@@ -2,7 +2,7 @@
 //! snapshot only changes the dock in the window issuing the command.
 use super::{app_services, dock, notices, settings, state};
 use nsh_core::prelude::*;
-use open_deveco_core::{LayoutNameError, LayoutSettings, WorkspaceDock};
+use open_deveco_core::{LayoutDeleteError, LayoutNameError, LayoutSettings, WorkspaceDock};
 
 #[derive(Default)]
 struct Library(Option<Result<LayoutSettings, String>>);
@@ -17,7 +17,7 @@ fn capture() -> WorkspaceDock {
     })
 }
 
-fn report(message: String) {
+pub(crate) fn report(message: String) {
     notices::post(notices::Level::Error, message, None);
 }
 
@@ -92,6 +92,27 @@ pub(crate) fn save_as(name: &str) -> Result<(), String> {
         LayoutNameError::Empty => nsh_core::t!("layouts.empty"),
         LayoutNameError::Duplicate => nsh_core::t!("layouts.duplicate"),
     })?;
+    publish(&draft)
+}
+
+fn delete_error(error: LayoutDeleteError) -> String {
+    match error {
+        LayoutDeleteError::Active => nsh_core::t!("layouts.delete_active"),
+        LayoutDeleteError::NotFound => nsh_core::t!("layouts.missing"),
+    }
+}
+
+pub(crate) fn deletion_name(id: u64) -> Result<String, String> {
+    read(|s| s.deletion_target(id).map(|layout| layout.name.clone()))?.map_err(delete_error)
+}
+
+pub(crate) fn delete(id: u64, expected: &str) -> Result<(), String> {
+    // A dialog can remain open while another project updates the library.
+    let mut draft = read(Clone::clone)?;
+    if draft.deletion_target(id).map_err(delete_error)?.name != expected {
+        return Err(nsh_core::t!("layouts.conflict"));
+    }
+    draft.delete(id).map_err(delete_error)?;
     publish(&draft)
 }
 
@@ -258,7 +279,51 @@ mod tests {
         reset();
         assert_eq!(entries().names.len(), 3);
         assert_eq!(entries().active, Some(0));
+
+        // Active layouts cannot be deleted; deleting inactive ones keeps the rest.
+        assert_eq!(
+            delete(0, "Default").unwrap_err(),
+            nsh_core::t!("layouts.missing")
+        );
+        assert_eq!(deletion_name(3), Ok("Default".into()));
+        assert_eq!(
+            delete(3, "Old name").unwrap_err(),
+            nsh_core::t!("layouts.conflict")
+        );
+        delete(3, "Default").unwrap();
+        assert_eq!(entries().names.len(), 2);
+        assert_eq!(entries().active, Some(0));
+        apply(2);
+        assert_eq!(deletion_name(2), Err(nsh_core::t!("layouts.delete_active")));
+        assert_eq!(
+            delete(2, "QA").unwrap_err(),
+            nsh_core::t!("layouts.delete_active")
+        );
+        assert_eq!(capture(), saved);
+        assert_eq!(entries().names.len(), 2);
+
+        // Concurrent activation in another process rejects stale deletion.
+        let mut external = read(Clone::clone).unwrap();
+        external.active = 1;
+        project_save_external(&external);
+        assert_eq!(
+            delete(1, "Custom").unwrap_err(),
+            nsh_core::t!("layouts.conflict")
+        );
+        assert_eq!(entries().active, Some(1));
+        assert_eq!(
+            delete(1, "Custom").unwrap_err(),
+            nsh_core::t!("layouts.delete_active")
+        );
         text("Layouts restored")
+    }
+
+    fn project_save_external(settings: &LayoutSettings) {
+        app_services()
+            .project
+            .save_layouts(settings)
+            .unwrap()
+            .unwrap();
     }
 
     #[test]
