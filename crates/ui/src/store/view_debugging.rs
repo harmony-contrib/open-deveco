@@ -7,6 +7,7 @@ use super::*;
 pub(crate) struct State {
     pub(super) target: Option<String>,
     pub(super) overdraw: Option<bool>,
+    pub(super) color_cache: Option<bool>,
     pub(super) view_boundary: Option<bool>,
     pub(super) view_updates: Option<bool>,
     pub(super) revision: u64,
@@ -15,6 +16,7 @@ pub(crate) struct State {
 fn field(s: &IdeState, feature: ViewDebuggingFeature) -> Option<bool> {
     match feature {
         ViewDebuggingFeature::Overdraw => s.view_debugging.overdraw,
+        ViewDebuggingFeature::ColorCache => s.view_debugging.color_cache,
         ViewDebuggingFeature::ShowViewBoundary => s.view_debugging.view_boundary,
         ViewDebuggingFeature::ShowViewUpdates => s.view_debugging.view_updates,
     }
@@ -23,6 +25,7 @@ fn field(s: &IdeState, feature: ViewDebuggingFeature) -> Option<bool> {
 fn set_field(s: &mut IdeState, feature: ViewDebuggingFeature, value: Option<bool>) {
     match feature {
         ViewDebuggingFeature::Overdraw => s.view_debugging.overdraw = value,
+        ViewDebuggingFeature::ColorCache => s.view_debugging.color_cache = value,
         ViewDebuggingFeature::ShowViewBoundary => s.view_debugging.view_boundary = value,
         ViewDebuggingFeature::ShowViewUpdates => s.view_debugging.view_updates = value,
     }
@@ -63,13 +66,58 @@ pub(crate) fn available_target() -> Option<String> {
     state().with(|s| availability(s).ok().map(|(id, _)| id))
 }
 
-pub(crate) fn menu_detail() -> String {
+fn feature_label(feature: ViewDebuggingFeature) -> String {
+    match feature {
+        ViewDebuggingFeature::ColorCache => nsh_core::t!("view_debugging.color_cache").to_string(),
+        ViewDebuggingFeature::Overdraw => nsh_core::t!("view_debugging.overdraw").to_string(),
+        ViewDebuggingFeature::ShowViewBoundary => {
+            nsh_core::t!("view_debugging.show_view_boundary").to_string()
+        }
+        ViewDebuggingFeature::ShowViewUpdates => {
+            nsh_core::t!("view_debugging.show_view_updates").to_string()
+        }
+    }
+}
+
+fn detail(feature: ViewDebuggingFeature) -> String {
     state().with(|s| match availability(s) {
         Ok((_, label)) => {
             nsh_core::t!("view_debugging.target", device = label.as_str()).to_string()
         }
-        Err(key) => nsh_core::t!(key).to_string(),
+        Err(key) => match feature {
+            ViewDebuggingFeature::Overdraw => nsh_core::t!(key).to_string(),
+            _ => {
+                let label = feature_label(feature);
+                match key {
+                    "view_debugging.no_device" => {
+                        nsh_core::t!("view_debugging.no_device_feature", feature = label.as_str())
+                            .to_string()
+                    }
+                    "view_debugging.emulator" => {
+                        nsh_core::t!("view_debugging.emulator_feature", feature = label.as_str())
+                            .to_string()
+                    }
+                    _ => nsh_core::t!(key).to_string(),
+                }
+            }
+        },
     })
+}
+
+pub(crate) fn menu_detail() -> String {
+    detail(ViewDebuggingFeature::Overdraw)
+}
+
+pub(crate) fn view_boundary_detail() -> String {
+    detail(ViewDebuggingFeature::ShowViewBoundary)
+}
+
+pub(crate) fn view_updates_detail() -> String {
+    detail(ViewDebuggingFeature::ShowViewUpdates)
+}
+
+pub(crate) fn color_cache_detail() -> String {
+    detail(ViewDebuggingFeature::ColorCache)
 }
 
 fn feature_active(feature: ViewDebuggingFeature) -> bool {
@@ -83,6 +131,10 @@ fn feature_active(feature: ViewDebuggingFeature) -> bool {
 
 pub(crate) fn overdraw_active() -> bool {
     feature_active(ViewDebuggingFeature::Overdraw)
+}
+
+pub(crate) fn color_cache_active() -> bool {
+    feature_active(ViewDebuggingFeature::ColorCache)
 }
 
 pub(crate) fn view_boundary_active() -> bool {
@@ -104,6 +156,7 @@ pub(crate) fn sync() {
     state().update(|s| {
         s.view_debugging.target = target.clone();
         s.view_debugging.overdraw = None;
+        s.view_debugging.color_cache = None;
         s.view_debugging.view_boundary = None;
         s.view_debugging.view_updates = None;
         s.view_debugging.revision = revision;
@@ -114,51 +167,51 @@ pub(crate) fn sync() {
         crate::plugins::app_owner().run(|| {
             spawn(async move {
                 let results = blocking(move || {
-                    let overdraw = service
-                        .view_debugging_enabled(&id, ViewDebuggingFeature::Overdraw)
-                        .map_err(|error| error.to_string());
-                    let boundary = service
-                        .view_debugging_enabled(&id, ViewDebuggingFeature::ShowViewBoundary)
-                        .map_err(|error| error.to_string());
-                    let updates = service
-                        .view_debugging_enabled(&id, ViewDebuggingFeature::ShowViewUpdates)
-                        .map_err(|error| error.to_string());
-                    (overdraw, boundary, updates)
+                    [
+                        ViewDebuggingFeature::Overdraw,
+                        ViewDebuggingFeature::ColorCache,
+                        ViewDebuggingFeature::ShowViewBoundary,
+                        ViewDebuggingFeature::ShowViewUpdates,
+                    ]
+                    .map(|feature| {
+                        let result = service
+                            .view_debugging_enabled(&id, feature)
+                            .map_err(|error| error.to_string());
+                        (feature, result)
+                    })
                 })
                 .await
-                .unwrap_or_else(|error| {
-                    let error = error.to_string();
-                    (Err(error.clone()), Err(error.clone()), Err(error))
-                });
+                .map_err(|error| error.to_string());
                 state().update(|s| {
                     if s.view_debugging.revision != revision
                         || s.view_debugging.target.as_deref() != Some(device.as_str())
                     {
                         return;
                     }
-                    match results.0 {
-                        Ok(enabled) => s.view_debugging.overdraw = Some(enabled),
-                        Err(error) => {
-                            log::warn!(
-                                "view debugging overdraw query failed for {device}: {error}"
-                            );
-                            s.view_debugging.overdraw = None;
+                    match results {
+                        Ok(results) => {
+                            for (feature, result) in results {
+                                match result {
+                                    Ok(enabled) => set_field(s, feature, Some(enabled)),
+                                    Err(error) => {
+                                        log::warn!(
+                                            "view debugging query failed for {device}: {error}"
+                                        );
+                                        set_field(s, feature, None);
+                                    }
+                                }
+                            }
                         }
-                    }
-                    match results.1 {
-                        Ok(enabled) => s.view_debugging.view_boundary = Some(enabled),
                         Err(error) => {
-                            log::warn!(
-                                "view debugging boundary query failed for {device}: {error}"
-                            );
-                            s.view_debugging.view_boundary = None;
-                        }
-                    }
-                    match results.2 {
-                        Ok(enabled) => s.view_debugging.view_updates = Some(enabled),
-                        Err(error) => {
-                            log::warn!("view debugging updates query failed for {device}: {error}");
-                            s.view_debugging.view_updates = None;
+                            log::warn!("view debugging query failed for {device}: {error}");
+                            for feature in [
+                                ViewDebuggingFeature::Overdraw,
+                                ViewDebuggingFeature::ColorCache,
+                                ViewDebuggingFeature::ShowViewBoundary,
+                                ViewDebuggingFeature::ShowViewUpdates,
+                            ] {
+                                set_field(s, feature, None);
+                            }
                         }
                     }
                 });
@@ -235,6 +288,13 @@ pub(crate) fn toggle_view_updates() {
     );
 }
 
+pub(crate) fn toggle_color_cache() {
+    toggle_feature(
+        ViewDebuggingFeature::ColorCache,
+        "view_debugging.color_cache_failed",
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,7 +317,7 @@ mod tests {
     struct MockDevice {
         states: Mutex<HashMap<(String, ViewDebuggingFeature), bool>>,
         queries: Mutex<Vec<(String, ViewDebuggingFeature)>>,
-        sets: Mutex<Vec<(String, bool)>>,
+        sets: Mutex<Vec<(String, ViewDebuggingFeature, bool)>>,
         fail: AtomicBool,
     }
     impl MockDevice {
@@ -307,7 +367,10 @@ mod tests {
             feature: ViewDebuggingFeature,
             enabled: bool,
         ) -> CoreResult<()> {
-            self.sets.lock().unwrap().push((device_id.into(), enabled));
+            self.sets
+                .lock()
+                .unwrap()
+                .push((device_id.into(), feature, enabled));
             if self.fail.load(Ordering::SeqCst) {
                 return Err(CoreError::ProcessFailed("simulated denial".into()));
             }
@@ -398,6 +461,11 @@ mod tests {
                     .on_press(toggle_view_updates)
                     .child(text("Toggle Updates")),
             )
+            .child(
+                nsh_base::button()
+                    .on_press(toggle_color_cache)
+                    .child(text("Toggle Color Cache")),
+            )
             .child(text(move || {
                 format!(
                     "Stored {:?}/{:?}/{:?} | Checked {}/{}/{} | Detail {}",
@@ -408,6 +476,14 @@ mod tests {
                     view_boundary_active(),
                     view_updates_active(),
                     menu_detail()
+                )
+            }))
+            .child(text(move || {
+                format!(
+                    "Cache {:?} | Checked {} | Detail {}",
+                    state().with(|s| s.view_debugging.color_cache),
+                    color_cache_active(),
+                    color_cache_detail()
                 )
             }))
             .child(text(move || {
@@ -448,7 +524,7 @@ mod tests {
         app.wait_for(
             "Stored Some(false)/Some(true)/Some(true) | Checked false/true/true | Detail Live device: Phone B [b]",
         )?;
-        assert_eq!(mock.queries.lock().unwrap().len(), 6);
+        assert_eq!(mock.queries.lock().unwrap().len(), 8);
 
         app.press("Use Emulator")?;
         app.wait_for(
@@ -456,7 +532,7 @@ mod tests {
         )?;
         app.press("Use Offline")?;
         app.wait_for("Stored None/None/None | Checked false/false/false | Detail Select an online HarmonyOS device to toggle Overdraw.")?;
-        assert_eq!(mock.queries.lock().unwrap().len(), 6);
+        assert_eq!(mock.queries.lock().unwrap().len(), 8);
 
         app.press("Use B")?;
         app.wait_for(
@@ -468,7 +544,10 @@ mod tests {
             "Stored Some(false)/Some(true)/Some(true) | Checked false/true/true | Detail Live device: Phone B [b]",
         )?;
         app.wait_for("Notice Could not change Overdraw · process failed: simulated denial")?;
-        assert_eq!(mock.sets.lock().unwrap().as_slice(), [("b".into(), true)]);
+        assert_eq!(
+            mock.sets.lock().unwrap().as_slice(),
+            [("b".to_owned(), ViewDebuggingFeature::Overdraw, true)]
+        );
 
         mock.fail.store(false, Ordering::SeqCst);
         app.press("Toggle Overdraw")?;
@@ -477,20 +556,93 @@ mod tests {
         )?;
         assert_eq!(
             mock.sets.lock().unwrap().as_slice(),
-            [("b".to_owned(), true), ("b".to_owned(), true)]
+            [
+                ("b".to_owned(), ViewDebuggingFeature::Overdraw, true),
+                ("b".to_owned(), ViewDebuggingFeature::Overdraw, true)
+            ]
         );
         app.press("Toggle Updates")?;
         app.wait_for(
             "Stored Some(true)/Some(true)/Some(false) | Checked true/true/false | Detail Live device: Phone B [b]",
         )?;
         assert_eq!(mock.sets.lock().unwrap().len(), 3);
-        assert!(!mock.sets.lock().unwrap().last().unwrap().1);
+        assert_eq!(
+            mock.sets.lock().unwrap().last().unwrap().1,
+            ViewDebuggingFeature::ShowViewUpdates
+        );
+        assert!(!mock.sets.lock().unwrap().last().unwrap().2);
         app.press("Toggle Boundary")?;
         app.wait_for(
             "Stored Some(true)/Some(false)/Some(false) | Checked true/false/false | Detail Live device: Phone B [b]",
         )?;
         assert_eq!(mock.sets.lock().unwrap().len(), 4);
-        assert!(!mock.sets.lock().unwrap().last().unwrap().1);
+        assert_eq!(
+            mock.sets.lock().unwrap().last().unwrap().1,
+            ViewDebuggingFeature::ShowViewBoundary
+        );
+        assert!(!mock.sets.lock().unwrap().last().unwrap().2);
+        Ok(())
+    }
+
+    #[test]
+    fn color_cache_follows_target_and_does_not_mix_with_overdraw() -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let mock = Arc::new(MockDevice::new(&[
+            ("a", ViewDebuggingFeature::Overdraw, true),
+            ("a", ViewDebuggingFeature::ColorCache, false),
+            ("b", ViewDebuggingFeature::Overdraw, false),
+            ("b", ViewDebuggingFeature::ColorCache, true),
+        ]));
+        set_app_services(AppServices {
+            device: mock.clone(),
+            ..original
+        });
+        let mut app =
+            Headless::start(EngineConfig::new(nsh_testing::windowed_root::<Harness>())).unwrap();
+        app.wait_for("Start devices")?;
+        app.wait_for("Cache None | Checked false | Detail Select an online HarmonyOS device to toggle Color Cache Rendered.")?;
+        app.press("Start devices")?;
+        app.wait_for("Stored Some(true)/Some(false)/Some(false) | Checked true/false/false | Detail Live device: Phone A [a]")?;
+        app.wait_for("Cache Some(false) | Checked false | Detail Live device: Phone A [a]")?;
+
+        app.press("Toggle Color Cache")?;
+        app.wait_for("Cache Some(true) | Checked true | Detail Live device: Phone A [a]")?;
+        app.wait_for("Stored Some(true)/Some(false)/Some(false) | Checked true/false/false | Detail Live device: Phone A [a]")?;
+        assert_eq!(
+            mock.sets.lock().unwrap().as_slice(),
+            [("a".to_owned(), ViewDebuggingFeature::ColorCache, true)]
+        );
+
+        mock.fail.store(true, Ordering::SeqCst);
+        app.press("Toggle Color Cache")?;
+        app.wait_for("Cache Some(true) | Checked true | Detail Live device: Phone A [a]")?;
+        app.wait_for(
+            "Notice Could not change Color Cache Rendered · process failed: simulated denial",
+        )?;
+        assert_eq!(
+            mock.sets.lock().unwrap().as_slice(),
+            [
+                ("a".to_owned(), ViewDebuggingFeature::ColorCache, true),
+                ("a".to_owned(), ViewDebuggingFeature::ColorCache, false)
+            ]
+        );
+
+        mock.fail.store(false, Ordering::SeqCst);
+        app.press("Toggle Color Cache")?;
+        app.wait_for("Cache Some(false) | Checked false | Detail Live device: Phone A [a]")?;
+        app.wait_for("Stored Some(true)/Some(false)/Some(false) | Checked true/false/false | Detail Live device: Phone A [a]")?;
+
+        app.press("Use B")?;
+        app.wait_for("Cache Some(true) | Checked true | Detail Live device: Phone B [b]")?;
+        app.wait_for("Stored Some(false)/Some(false)/Some(false) | Checked false/false/false | Detail Live device: Phone B [b]")?;
+        app.press("Use Emulator")?;
+        app.wait_for(
+            "Cache None | Checked false | Detail Color Cache Rendered is unavailable on emulators.",
+        )?;
+        app.press("Use Offline")?;
+        app.wait_for("Cache None | Checked false | Detail Select an online HarmonyOS device to toggle Color Cache Rendered.")?;
+        assert_eq!(mock.queries.lock().unwrap().len(), 8);
         Ok(())
     }
 }

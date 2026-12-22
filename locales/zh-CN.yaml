@@ -880,9 +880,13 @@ view_debugging:
   show_view_updates: "显示刷新区域"
   show_view_updates_failed: "无法切换显示刷新区域"
   overdraw: "过度绘制"
+  color_cache: "缓存是否命中检测"
+  color_cache_failed: "无法切换缓存是否命中检测"
   target: "当前设备：%{device}"
   no_device: "请选择在线 HarmonyOS 设备以切换过度绘制。"
+  no_device_feature: "请选择在线 HarmonyOS 设备以切换%{feature}。"
   emulator: "模拟器不支持过度绘制。"
+  emulator_feature: "模拟器不支持%{feature}。"
   failed: "无法切换过度绘制"
 
 workbench:

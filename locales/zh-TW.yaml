@@ -880,9 +880,13 @@ view_debugging:
   show_view_updates: "顯示重新整理區域"
   show_view_updates_failed: "無法切換顯示重新整理區域"
   overdraw: "過度繪製"
+  color_cache: "快取是否命中檢測"
+  color_cache_failed: "無法切換快取是否命中檢測"
   target: "目前裝置：%{device}"
   no_device: "請選擇在線 HarmonyOS 裝置以切換過度繪製。"
+  no_device_feature: "請選擇在線 HarmonyOS 裝置以切換%{feature}。"
   emulator: "模擬器不支援過度繪製。"
+  emulator_feature: "模擬器不支援%{feature}。"
   failed: "無法切換過度繪製"
 
 workbench:
