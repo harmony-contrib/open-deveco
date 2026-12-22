@@ -137,6 +137,11 @@ impl Assistant {
             .unwrap_or_else(|e| e.into_inner());
         session.settings.mcp_command.clear();
         session.settings.mcp_args.clear();
+        session.settings.mcp_env.clear();
+        session
+            .settings
+            .mcp_servers
+            .retain(|s| s.command.is_empty());
         Ok(assistant)
     }
 
@@ -183,13 +188,21 @@ impl Assistant {
         mut key: String,
         mut mcp_key: String,
     ) -> CoreResult<()> {
-        if self.sandboxed && (!settings.mcp_command.is_empty() || !settings.mcp_args.is_empty()) {
+        if self.sandboxed
+            && (!settings.mcp_command.is_empty()
+                || !settings.mcp_args.is_empty()
+                || settings.mcp_servers.iter().any(|s| !s.command.is_empty()))
+        {
             return Err(invalid(
                 "Only HTTP MCP servers are available in the app sandbox",
             ));
         }
         settings.endpoint = settings.endpoint.trim().trim_end_matches('/').to_owned();
         settings.model = settings.model.trim().to_owned();
+        settings.completion_model = settings.completion_model.trim().to_owned();
+        if settings.max_turns > 32 || settings.completion_model.len() > 256 {
+            return Err(invalid("Invalid completion model or agent turn limit"));
+        }
         settings.mcp_endpoint = settings.mcp_endpoint.trim().to_owned();
         settings.mcp_header = settings.mcp_header.trim().to_owned();
         if settings.enabled || !settings.endpoint.is_empty() {
@@ -228,11 +241,19 @@ impl Assistant {
                 &settings.mcp_header,
                 &settings.instructions,
                 &settings.model,
+                &settings.completion_model,
                 &settings.mcp_command,
             ];
             if settings
                 .mcp_args
                 .iter()
+                .chain(&settings.mcp_env)
+                .chain(settings.mcp_servers.iter().flat_map(|s| {
+                    [&s.name, &s.endpoint, &s.command]
+                        .into_iter()
+                        .chain(&s.args)
+                        .chain(&s.env)
+                }))
                 .any(|arg| arg.contains(secret.as_str()))
                 || public_fields.iter().any(|field| {
                     *field == secret || (secret.len() >= 8 && field.contains(secret.as_str()))
@@ -352,6 +373,7 @@ impl Assistant {
             key,
             mcp_key,
             credentials,
+            clients: Default::default(),
         };
         Ok(())
     }

@@ -7,7 +7,7 @@ pub(crate) use edit::{Part, Snapshot, parts};
 use super::*;
 use crate::plugins::{EditorTarget, byte_at};
 use nsh_base::editor::EditorInlineCompletionRequest;
-use open_deveco_core::ai::{AiContext, AiRequest, AiSettings, Task};
+use open_deveco_core::ai::{AiContext, AiRequest, AiSettings, AiUsage, Task};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -18,6 +18,7 @@ use std::sync::{
 pub(crate) struct Turn {
     pub prompt: String,
     pub reply: String,
+    pub usage: AiUsage,
     pub complete: bool,
     pub snapshot: Option<Snapshot>,
     pub whole: bool,
@@ -318,8 +319,10 @@ pub(crate) fn send() {
     } else {
         None
     };
-    let external =
-        active && (!settings.mcp_endpoint.is_empty() || !settings.mcp_command.is_empty());
+    let external = active
+        && (!settings.mcp_servers.is_empty()
+            || !settings.mcp_endpoint.is_empty()
+            || !settings.mcp_command.is_empty());
     let (tx, rx) = mpsc::sync_channel(512);
     let cancel = Arc::new(AtomicBool::new(false));
     chat().update(|s| {
@@ -403,6 +406,7 @@ pub(crate) fn inline(target: EditorTarget, req: &EditorInlineCompletionRequest) 
     let Some(service) = app_services().ai else {
         return;
     };
+    let include_imports = service.settings().completion_imports;
     let Ok(service) = service.provider() else {
         return;
     };
@@ -426,11 +430,20 @@ pub(crate) fn inline(target: EditorTarget, req: &EditorInlineCompletionRequest) 
     };
     let prefix = &source[..offset];
     let start = prefix.ceil_char_boundary(prefix.len().saturating_sub(8192));
-    let request = AiRequest {
+    let imports = (include_imports && source.len() <= 256 * 1024).then(|| {
+        (
+            app_services().lsp,
+            file.full_path.clone(),
+            source.to_string(),
+        )
+    });
+    let mut request = AiRequest {
         task: Task::Complete,
         context: AiContext {
             file_name: file.display_name.to_string(),
             code: prefix[start..].to_owned(),
+            suffix: source[offset..source.floor_char_boundary((offset + 4096).min(source.len()))]
+                .to_owned(),
             ..Default::default()
         },
         ..Default::default()
@@ -450,6 +463,12 @@ pub(crate) fn inline(target: EditorTarget, req: &EditorInlineCompletionRequest) 
     let worker = cancel.clone();
     spawn(async move {
         let answer = blocking(move || {
+            if let Some((lsp, path, source)) = imports {
+                request
+                    .context
+                    .code
+                    .insert_str(0, &lsp.completion_imports(&path, &source));
+            }
             let mut text = String::new();
             service
                 .stream(&request, &worker, &mut |s| text.push_str(s))

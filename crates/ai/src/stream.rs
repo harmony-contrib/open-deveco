@@ -7,7 +7,7 @@ use std::{
     io::{BufRead, BufReader, Read},
 };
 
-pub(super) const MAX_ARGUMENTS: usize = 64 * 1024;
+pub(super) const MAX_ARGUMENTS: usize = 512 * 1024;
 pub(super) const MAX_CALLS: usize = 24;
 
 #[derive(Default)]
@@ -30,6 +30,7 @@ pub(super) struct Turn {
     pub calls: Vec<Call>,
     pub blocks: Vec<Value>,
     pub bytes: u64,
+    pub usage: AiUsage,
 }
 
 #[derive(Default)]
@@ -89,7 +90,7 @@ impl Parser {
                 _ => return Err(invalid("Invalid tool arguments")),
             }
             if pending.fragments.len() > MAX_ARGUMENTS {
-                return Err(invalid("Tool arguments exceed 64 KiB"));
+                return Err(invalid("Tool arguments exceed 512 KiB"));
             }
         }
         Ok(())
@@ -126,7 +127,7 @@ impl Parser {
                             .ok_or_else(|| invalid("Invalid JSON fragment"))?,
                     );
                     if pending.fragments.len() > MAX_ARGUMENTS {
-                        return Err(invalid("Tool arguments exceed 64 KiB"));
+                        return Err(invalid("Tool arguments exceed 512 KiB"));
                     }
                 } else {
                     let key = match delta["type"].as_str() {
@@ -207,6 +208,7 @@ pub(super) fn read(
     let mut line = String::new();
     let mut event = String::new();
     let mut state = Parser::default();
+    let mut finished = false;
     loop {
         check(cancel)?;
         line.clear();
@@ -232,6 +234,9 @@ pub(super) fn read(
             Provider::Ollama => s.to_owned(),
         };
         if count == 0 && raw.is_empty() {
+            if finished {
+                break;
+            }
             return Err(failed("Incomplete assistant response"));
         }
         if raw.trim() == "[DONE]" && provider == Provider::OpenAi {
@@ -243,6 +248,44 @@ pub(super) fn read(
         let chunk: Value = serde_json::from_str(&raw).map_err(invalid)?;
         if !chunk["error"].is_null() {
             return Err(failed("Provider reported an error"));
+        }
+        let usage = &mut state.result.usage;
+        let (input, output, summary) = match provider {
+            Provider::OpenAi => (
+                &chunk["usage"]["prompt_tokens"],
+                &chunk["usage"]["completion_tokens"],
+                &chunk["choices"][0]["delta"]["reasoning_summary"],
+            ),
+            Provider::Ollama => (
+                &chunk["prompt_eval_count"],
+                &chunk["eval_count"],
+                &chunk["message"]["thinking_summary"],
+            ),
+            Provider::Anthropic => (
+                &chunk["message"]["usage"]["input_tokens"],
+                &chunk["usage"]["output_tokens"],
+                &chunk["delta"]["thinking_summary"],
+            ),
+        };
+        usage.input = input.as_u64().or(usage.input);
+        usage.output = output.as_u64().or(usage.output);
+        // Never surface internal reasoning_content, thinking or signed blocks.
+        if let Some(text) = summary.as_str() {
+            let room = 1024usize
+                .saturating_sub(usage.summary.len())
+                .min(text.len());
+            usage
+                .summary
+                .push_str(&text[..text.floor_char_boundary(room)]);
+        }
+        if finished {
+            if chunk["choices"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+            {
+                return Err(invalid("Unexpected content after completion"));
+            }
+            continue;
         }
         let (content, done) = match provider {
             Provider::OpenAi => {
@@ -256,7 +299,13 @@ pub(super) fn read(
                     Some("tool_calls") if !state.pending.is_empty() => {}
                     _ => return Err(failed("Incomplete assistant response")),
                 }
-                (delta["content"].as_str(), reason.is_some())
+                finished = reason.is_some();
+                (
+                    delta["content"]
+                        .as_str()
+                        .or_else(|| choice["text"].as_str()),
+                    false,
+                )
             }
             Provider::Ollama => {
                 if chunk["done_reason"]
@@ -266,7 +315,12 @@ pub(super) fn read(
                     return Err(failed("Incomplete assistant response"));
                 }
                 state.function_calls(&chunk["message"]["tool_calls"], true)?;
-                (chunk["message"]["content"].as_str(), chunk["done"] == true)
+                (
+                    chunk["message"]["content"]
+                        .as_str()
+                        .or_else(|| chunk["response"].as_str()),
+                    chunk["done"] == true,
+                )
             }
             Provider::Anthropic => state.anthropic(&chunk)?,
         };

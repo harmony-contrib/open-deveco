@@ -15,6 +15,19 @@ use std::{
 };
 
 pub(crate) const VERSION: &str = "2025-06-18";
+const FILE_URI: &str = "deveco://project/file/";
+const PROMPTS: &[(&str, &str, &str)] = &[
+    (
+        "explain_diagnostics",
+        "get_project_problems",
+        "Use get_project_problems to explain the current workspace diagnostics and suggest focused fixes. Ask before making changes.",
+    ),
+    (
+        "review_build",
+        "get_build_log",
+        "Inspect get_build_log and identify the first actionable build failure. Do not execute commands.",
+    ),
+];
 const RESOURCES: &[(&str, &str, &str)] = &[
     (
         "deveco://project/modules",
@@ -163,7 +176,7 @@ impl Client {
             }
             *phase = Phase::Negotiated;
             return reply(
-                json!({"protocolVersion":VERSION,"capabilities":{"tools":{},"resources":{}},
+                json!({"protocolVersion":VERSION,"capabilities":{"tools":{},"resources":{},"prompts":{}},
                 "serverInfo":{"name":"open-deveco","version":env!("CARGO_PKG_VERSION")}}),
             );
         }
@@ -181,12 +194,44 @@ impl Client {
             "resources/list" => reply(
                 json!({"resources":RESOURCES.iter().filter(|(_,_,t)|exposed(t)).map(|(uri,name,_)|json!({"uri":uri,"name":name,"mimeType":"application/json"})).collect::<Vec<_>>()}),
             ),
-            "resources/templates/list" => reply(json!({"resourceTemplates":[]})),
+            "prompts/list" => reply(
+                json!({"prompts":PROMPTS.iter().filter(|(_,tool,_)|exposed(tool)).map(|(name,_,description)|json!({"name":name,"description":description,"arguments":[]})).collect::<Vec<_>>()}),
+            ),
+            "prompts/get" => {
+                let Some((_, _, prompt)) = PROMPTS
+                    .iter()
+                    .find(|(name, tool, _)| params["name"] == *name && exposed(tool))
+                else {
+                    return invalid();
+                };
+                if params
+                    .get("arguments")
+                    .is_some_and(|args| args.as_object().is_none_or(|obj| !obj.is_empty()))
+                {
+                    return invalid();
+                }
+                reply(json!({"messages":[{"role":"user","content":{"type":"text","text":prompt}}]}))
+            }
+            "resources/templates/list" => {
+                let templates = exposed("read_file").then(||json!({"name":"Project source","uriTemplate":"deveco://project/file/{+path}","mimeType":"application/json"}));
+                reply(json!({"resourceTemplates":templates.into_iter().collect::<Vec<_>>()}))
+            }
             "tools/call" | "resources/read" => {
                 let start = Instant::now();
                 let is_resource = method == "resources/read";
                 let empty = json!({});
-                let (name, args) = if is_resource {
+                let file;
+                let (name, args) = if is_resource
+                    && let Some(path) = params["uri"]
+                        .as_str()
+                        .and_then(|uri| uri.strip_prefix(FILE_URI))
+                {
+                    if !crate::files::allowed(path) {
+                        return invalid();
+                    }
+                    file = json!({"path":path});
+                    ("read_file", &file)
+                } else if is_resource {
                     let Some((_, _, tool)) =
                         RESOURCES.iter().find(|(uri, _, _)| params["uri"] == *uri)
                     else {

@@ -1,4 +1,4 @@
-//! A private newline-delimited JSON-RPC connection for one tool operation.
+//! A private newline-delimited JSON-RPC connection per configured server.
 //! Only the configured executable and its explicit argument vector are used.
 use super::*;
 use std::{
@@ -23,7 +23,6 @@ pub(super) struct Pipe {
     _child: Process,
     request: mpsc::SyncSender<(String, Option<u32>)>,
     reply: mpsc::Receiver<CoreResult<Value>>,
-    started: Instant,
 }
 
 impl Pipe {
@@ -50,6 +49,11 @@ impl Pipe {
                 command.env(name, value);
             }
         }
+        for name in &settings.mcp_env {
+            let value = std::env::var_os(name)
+                .ok_or_else(|| invalid("Missing MCP environment variable"))?;
+            command.env(name, value);
+        }
         let mut child = Process(command.spawn().map_err(failed)?);
         let mut input = child
             .0
@@ -68,19 +72,20 @@ impl Pipe {
         thread::Builder::new()
             .name("mcp-stdio".into())
             .spawn(move || {
-                let mut reader = BufReader::new(output.take(MAX_REPLY + 1));
+                let mut reader = BufReader::new(output);
                 for (data, id) in requests {
                     let result = (|| {
                         writeln!(input, "{data}").map_err(failed)?;
                         input.flush().map_err(failed)?;
                         let Some(id) = id else { return Ok(Value::Null) };
+                        let mut packet = (&mut reader).take(MAX_REPLY + 1);
                         let mut line = String::new();
                         loop {
                             line.clear();
-                            if reader.read_line(&mut line).map_err(failed)? == 0 {
+                            if packet.read_line(&mut line).map_err(failed)? == 0 {
                                 return Err(failed("MCP server closed its output"));
                             }
-                            if reader.get_ref().limit() == 0 {
+                            if packet.limit() == 0 {
                                 return Err(failed("MCP response exceeds 4 MiB"));
                             }
                             let item: Value = serde_json::from_str(&line).map_err(invalid)?;
@@ -103,7 +108,6 @@ impl Pipe {
             _child: child,
             request,
             reply,
-            started: Instant::now(),
         })
     }
 
@@ -114,12 +118,13 @@ impl Pipe {
         cancel: &AtomicBool,
     ) -> CoreResult<Value> {
         check(cancel)?;
+        let started = Instant::now();
         self.request
             .send((data, id))
             .map_err(|_| failed("MCP server stopped"))?;
         loop {
             check(cancel)?;
-            if self.started.elapsed() >= Duration::from_secs(120) {
+            if started.elapsed() >= Duration::from_secs(120) {
                 return Err(failed("MCP server timed out"));
             }
             match self.reply.recv_timeout(Duration::from_millis(35)) {

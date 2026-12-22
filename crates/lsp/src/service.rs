@@ -918,6 +918,75 @@ impl LspService for LspManager {
         Ok(result)
     }
 
+    fn completion_imports(&self, path: &Path, content: &str) -> String {
+        let Some(root) = self
+            .workspace_root_snapshot()
+            .filter(|p| !p.as_os_str().is_empty() && path.starts_with(p))
+        else {
+            return String::new();
+        };
+        if content.len() > 256 * 1024 {
+            return String::new();
+        }
+        // Resolve imports against open project buffers only. Never read a file
+        // from disk or include a declaration body, initializer or document path.
+        let mut docs = self.open_docs_snapshot();
+        docs.retain(|(file, source)| {
+            if file == path
+                || source.len() > 128 * 1024
+                || !matches!(
+                    LanguageId::builtin(file),
+                    Some(LanguageId::ArkTs | LanguageId::TypeScript)
+                )
+            {
+                return false;
+            }
+            file.strip_prefix(&root).is_ok_and(|rel| {
+                rel.components().all(|part| {
+                    let std::path::Component::Normal(name) = part else {
+                        return false;
+                    };
+                    !name.to_string_lossy().starts_with('.')
+                        && !name.eq_ignore_ascii_case("oh_modules")
+                        && !name.eq_ignore_ascii_case("build")
+                })
+            })
+        });
+        docs.sort_by(|a, b| a.0.cmp(&b.0));
+        docs.truncate(16);
+        if docs.is_empty() {
+            return String::new();
+        }
+        let index = oxc_engine::index::Snapshot::buffers(&docs, Some((path, content)));
+        let Some(current) = index.file(path) else {
+            return String::new();
+        };
+        let mut context = String::new();
+        for import in current.imports.iter().take(48) {
+            if import.is_namespace {
+                continue;
+            }
+            let Some(owner) = index
+                .resolve(path, &import.specifier)
+                .and_then(|file| index.owner(&file, &import.imported))
+            else {
+                continue;
+            };
+            let Some(declaration) = index.declaration(&owner) else {
+                continue;
+            };
+            let line = format!(
+                "// {}: {:?} {}\n",
+                import.local, declaration.kind, declaration.name
+            );
+            if context.len() + line.len() > 1024 {
+                break;
+            }
+            context.push_str(&line);
+        }
+        context
+    }
+
     fn unambiguous_import(
         &self,
         path: &Path,
@@ -1333,6 +1402,29 @@ impl LspManager {
 #[cfg(test)]
 mod auto_import_tests {
     use super::*;
+
+    #[test]
+    fn completion_context_only_uses_open_imported_project_symbols() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let lsp = LspManager::new();
+        *lsp.workspace_root.write().unwrap() = Some(root.into());
+        let path = root.join("Index.ets");
+        let source = "import { Widget as Local } from './widget';";
+        let file = root.join("widget.ts");
+        std::fs::write(&file, "export class Widget {}").unwrap();
+        assert!(lsp.completion_imports(&path, source).is_empty());
+        lsp.open_document(
+            &file,
+            LanguageId::TypeScript,
+            "export class Widget { secret = 'private'; } export class Other {}",
+        )
+        .unwrap();
+        assert_eq!(
+            lsp.completion_imports(&path, source),
+            "// Local: Class Widget\n"
+        );
+    }
 
     #[test]
     fn imports_only_a_unique_unresolved_export_and_respects_unsaved_buffers() {

@@ -453,6 +453,11 @@ pub trait LspService: Send + Sync {
     ) -> CoreResult<Option<WorkspaceEdit>> {
         Ok(None)
     }
+    /// Names and kinds of imported symbols from other open project buffers.
+    /// The caller must explicitly opt in before sharing this context.
+    fn completion_imports(&self, _path: &Path, _content: &str) -> String {
+        String::new()
+    }
     /// A single safe insertion for a currently unresolved identifier. None for
     /// bound symbols, ambiguous exports or providers without this capability.
     fn unambiguous_import(

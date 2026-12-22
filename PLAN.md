@@ -191,6 +191,7 @@
 - [x] [ArkTS 结构化重构和层级导航](docs/module-ui.md#arkts-重构与导航) 支持组件提取、资源写入、工程内文件移动和 ArkTSDoc 导出。
 - [x] [API 参考窗口](docs/module-ui.md#arkts-重构与导航)支持按当前产品与 SDK 查询声明、浏览详情和打开 SDK 管理器。
 - [ ] 完整语义解析、跨语言类型与引用推导、通用文件移动重构、[插件接口](docs/module-plugin.md)的第三方仓库写入。
+- [x] [#232](https://github.com/harmony-contrib/open-deveco/issues/232) [MCP 工具](docs/module-mcp.md)可经授权编辑未保存缓冲区并撤销。[AI 助手](docs/module-ai.md)支持多服务连接复用、前后文补全、设备截图和用量显示。
 - [x] [#84](https://github.com/harmony-contrib/open-deveco/issues/84) [MCP 服务端](docs/module-mcp.md)支持 stdio、回环 HTTP、工程工具、调用审计和执行授权。
 - [x] [#23](https://github.com/harmony-contrib/open-deveco/issues/23) [AI 助手](docs/module-ai.md)提供可选模型服务、代码上下文、行内补全与手动调用 MCP 工具。[声明式插件](docs/module-plugin.md)可扩展工程首页和 JSON5 校验。
 

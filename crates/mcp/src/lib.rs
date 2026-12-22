@@ -21,7 +21,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const MAX_REQUEST: usize = 128 * 1024;
+const MAX_REQUEST: usize = 512 * 1024;
 fn token() -> Result<String, String> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
@@ -225,6 +225,9 @@ impl Session for Live {
     }
     fn poll(&self, view: &mut dyn FnMut() -> View) -> (Option<Approval>, Vec<Audit>) {
         self.bridge.poll(view)
+    }
+    fn poll_editor(&self, handle: &mut open_deveco_core::mcp::EditorHandler<'_>) {
+        self.bridge.poll_editor(handle);
     }
     fn decide(&self, id: u64, permit: bool) {
         self.bridge.decide(id, permit)

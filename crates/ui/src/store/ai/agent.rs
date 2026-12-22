@@ -47,6 +47,7 @@ impl Consent {
 }
 
 pub(super) enum Event {
+    Usage(AiUsage),
     Text(String),
     Start(String),
     Finish(bool),
@@ -112,8 +113,20 @@ impl Runner {
                 self.cancel.store(true, Ordering::Release);
             }
         };
+        let mut usage = |value| {
+            if self.tx.send(Event::Usage(value)).is_err() {
+                self.cancel.store(true, Ordering::Release);
+            }
+        };
         if !agent {
-            return self.provider.stream(req, &self.cancel, &mut emit);
+            return self.provider.agent_with_usage(
+                req,
+                &self.cancel,
+                &[],
+                &mut emit,
+                &mut |_, _| Err(self.stopped()),
+                &mut usage,
+            );
         }
         let local = self.local.as_ref().ok_or_else(|| self.stopped())?;
         let mut tools = local.tools();
@@ -138,7 +151,7 @@ impl Runner {
             if self.cancel.load(Ordering::Acquire) {
                 return Err(self.stopped());
             }
-            if !tools.iter().any(|t| t.name == name) || args.len() > 65536 {
+            if !tools.iter().any(|t| t.name == name) || args.len() > 512 * 1024 {
                 return Err(CoreError::InvalidInput(name.to_owned()));
             }
             self.tx
@@ -156,7 +169,7 @@ impl Runner {
             response
         };
         self.provider
-            .agent(req, &self.cancel, &tools, &mut emit, &mut call)
+            .agent_with_usage(req, &self.cancel, &tools, &mut emit, &mut call, &mut usage)
     }
 }
 
@@ -185,6 +198,9 @@ pub(super) fn poll() {
     let Some(request) = chat().with_untracked(|c| c.pending.clone()) else {
         return;
     };
+    if let Some(session) = &request.local {
+        session.poll_editor(&mut crate::store::mcp::editor);
+    }
     let approval = request
         .local
         .as_ref()
@@ -228,6 +244,18 @@ pub(super) fn poll() {
         for event in events {
             match event {
                 Event::Text(s) => turn.reply.push_str(&s),
+                Event::Usage(usage) => {
+                    let sum = |total: Option<u64>, value: Option<u64>| {
+                        value
+                            .map(|n| total.unwrap_or(0).saturating_add(n))
+                            .or(total)
+                    };
+                    turn.usage.input = sum(turn.usage.input, usage.input);
+                    turn.usage.output = sum(turn.usage.output, usage.output);
+                    if !usage.summary.is_empty() {
+                        turn.usage.summary = usage.summary;
+                    }
+                }
                 Event::Start(name) => turn.calls.push(Card {
                     name,
                     status: "agent.running",

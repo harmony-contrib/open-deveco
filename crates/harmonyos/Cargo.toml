@@ -28,6 +28,7 @@ nsh-platform-harmonyos.workspace = true
 napi-build-ohos.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 wat.workspace = true
 open-deveco-ui = { workspace = true, features = ["terminal"] }
 nsh-core.workspace = true
