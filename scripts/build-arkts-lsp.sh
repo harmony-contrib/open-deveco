@@ -60,6 +60,35 @@ def pinned_source():
     return source
 
 
+def ide_oxc(packages, lock):
+    # NSH's bundler also locks a separate crates.io compiler via Rolldown.
+    # Follow the IDE's OXC edges by Cargo package ID, including transitive
+    # compiler crates. An unqualified edge must still resolve uniquely.
+    candidates = {}
+    pending = []
+    for package in packages:
+        name = package["name"]
+        if name.startswith("oxc_"):
+            versioned = f"{name} {package['version']}"
+            for key in (name, versioned, f"{versioned} ({package.get('source', '')})"):
+                candidates.setdefault(key, []).append(package)
+        elif name.startswith("open-deveco-") and "source" not in package:
+            pending.extend(package.get("dependencies", []))
+
+    visited = set()
+    while pending:
+        edge = pending.pop()
+        if not edge.startswith("oxc_") or edge in visited:
+            continue
+        visited.add(edge)
+        matches = candidates.get(edge, [])
+        if len(matches) != 1:
+            cli.error(f"{lock} cannot uniquely resolve {edge}")
+        package, = matches
+        yield package
+        pending.extend(package.get("dependencies", []))
+
+
 def check_oxc(source):
     # The IDE pins a rev and oxk-zed tracks a branch. Compare the resolved
     # commits, not branch names or package versions alone.
@@ -69,6 +98,8 @@ def check_oxc(source):
         lock = folder / "Cargo.lock"
         with lock.open("rb") as file:
             packages = tomllib.load(file)["package"]
+        if folder == ROOT:
+            packages = ide_oxc(packages, lock)
         seen = set()
         for package in packages:
             name = package["name"]

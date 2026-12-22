@@ -17,7 +17,7 @@ pub struct Obfuscation {
 }
 
 /// A module and target whose release rules were checked in the project service.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReleaseModule {
     pub name: String,
     pub kind: ModuleKind,
@@ -26,14 +26,14 @@ pub struct ReleaseModule {
     pub target: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReleasePlan {
     pub product: String,
     pub build_mode: String,
     pub modules: Vec<ReleaseModule>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReleaseArchive {
     pub directory: PathBuf,
     pub product: String,

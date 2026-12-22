@@ -92,7 +92,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "vision.changed",
         ],
         Tools => &[],
-        Terminal => &["prefs.shell", "prefs.env"],
+        Terminal => &["prefs.shell", "prefs.external_terminal", "prefs.env"],
         Git => &["prefs.git_path", "prefs.pull"],
         Languages => &[
             "prefs.cj",
@@ -978,6 +978,26 @@ fn terminal(query: Signal<String>) -> View {
                 PathPickerKind::File,
                 || store::draft_pref(|p| p.terminal_shell.clone()),
                 |v| store::edit_pref(|p| p.terminal_shell = v),
+            ),
+        ))
+        .child(decorated_row(
+            query,
+            "prefs.external_terminal",
+            || {
+                store::draft_pref(|p| p.external_terminal.clone())
+                    != store::preferences().external_terminal
+            },
+            || {
+                let saved = store::preferences().external_terminal;
+                store::edit_pref(|p| p.external_terminal = saved);
+            },
+            field_row(
+                Lucide::Terminal,
+                "prefs.external_terminal",
+                String::new(),
+                PathPickerKind::File,
+                || store::draft_pref(|p| p.external_terminal.clone()),
+                |value| store::edit_pref(|p| p.external_terminal = value),
             ),
         ))
         .child(highlight(

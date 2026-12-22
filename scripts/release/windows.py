@@ -35,6 +35,14 @@ def installer_xml(directory):
         if path == directory / "open-deveco.exe":
             ET.SubElement(file, "Shortcut", Id="StartMenu", Directory="ProgramMenuFolder",
                           Name=NAME, WorkingDirectory="INSTALLFOLDER", Advertise="yes")
+            # Offer Open With without replacing the user's default editor.
+            for extension in ("ets", "ts", "js", "json5", "json"):
+                key = rf"Software\Classes\.{extension}\OpenWithProgids"
+                ET.SubElement(component, "RegistryValue", Root="HKLM", Key=key,
+                              Name="OpenDevEco.Source", Type="string", Value="")
+            ET.SubElement(component, "RegistryValue", Root="HKLM",
+                          Key=r"Software\Classes\OpenDevEco.Source\shell\open\command",
+                          Type="string", Value=f'"[#F{index}]" "%1"')
     return ET.ElementTree(wix)
 
 

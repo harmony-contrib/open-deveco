@@ -5,6 +5,7 @@
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod launch;
 mod maintenance;
 mod plugins;
 mod tools;
@@ -147,6 +148,32 @@ fn assemble_workspace(
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        // SAFETY: the documented sentinel attaches only to the launching
+        // process's console. Explorer launches may have no parent console.
+        unsafe {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|v| v.to_str())
+    {
+        Some("--help" | "-h") => {
+            println!(
+                "Usage: open-deveco [--] [PROJECT | FILE[:LINE]]...\n       open-deveco --headless | --companion [PORT] | --mcp-stdio WORKSPACE\n       open-deveco --version | --help"
+            );
+            return ExitCode::SUCCESS;
+        }
+        Some("--version" | "-V") => {
+            println!("Open-DevEco {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
     if let Some(result) = open_deveco_project::edit_rebase_sequence() {
         return match result {
             Ok(()) => ExitCode::SUCCESS,
@@ -164,6 +191,29 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    if !matches!(
+        std::env::args_os()
+            .nth(1)
+            .as_deref()
+            .and_then(|s| s.to_str()),
+        Some("--headless" | "--companion" | "--mcp-stdio")
+    ) {
+        let dir = open_deveco_core::AppPaths::discover()
+            .cache_dir
+            .join("desktop-requests");
+        let result = launch::parse(std::env::args_os().skip(1)).and_then(|paths| {
+            launch::Instance::claim(&dir, &paths)
+                .map(|owner| owner.map(|instance| (instance, paths)))
+        });
+        match result {
+            Ok(Some((instance, paths))) => instance.install(paths),
+            Ok(None) => return ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("Cannot open desktop request: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
     }
     let services = match assemble_services() {
         Ok(services) => services,
@@ -212,7 +262,7 @@ fn main() -> ExitCode {
         services.log.log_dir().display()
     );
 
-    if std::env::args().any(|arg| arg == "--headless" || arg == "--companion") {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--headless")) {
         return match inspect_shell_state(&services) {
             Ok(state) => {
                 println!("Open-DevEco NSH (GPUI) desktop shell initialized (headless):");
@@ -262,7 +312,9 @@ fn main() -> ExitCode {
     set_app_services(services);
     log::info!("Launching Open-DevEco GPUI desktop window");
     let status = platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<open_deveco_ui::App>()),
+        platform::AppSource::Rust(
+            platform::Root::of::<open_deveco_ui::App>().url_schemes(["file"]),
+        ),
         zoom::options(platform::AppOptions {
             // NSH uses the host title in native About, Hide and Quit labels.
             // The visible window sets its own localized title.

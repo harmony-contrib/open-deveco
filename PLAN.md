@@ -4,6 +4,12 @@
 
 ---
 
+## 跨平台构建与开发宿主（[#233](https://github.com/harmony-contrib/open-deveco/issues/233)）
+
+- [x] [ArkUI-X 构建](docs/module-build.md)支持平台依赖同步、Gradle 变体及 Android 签名，[设备服务](docs/module-device.md)支持通过 Xcode 部署到 iOS 真机。
+- [x] [桌面宿主](docs/module-desktop.md)提供按路径启动、转交文件和窗口恢复，[诊断包](docs/module-log.md)保留脱敏日志消息。
+- [x] [远程开发节点](docs/module-companion.md)通过工程服务提供双向同步、构建、测试与性能采集。
+
 ## 跨平台目录与路径（[#44](https://github.com/harmony-contrib/open-deveco/issues/44)）
 
 - [x] [应用目录与路径](docs/module-core.md)统一桌面配置、数据、缓存、日志和资源的查找规则，支持便携目录。最近项目、会话和历史快照按工程路径归并，语言服务与调试器共用文件 URI 转换。

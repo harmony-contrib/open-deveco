@@ -232,8 +232,30 @@ pub(super) fn stream(
             Ok(())
         },
         done,
-    )?;
-    if let Some(status) = status
+    );
+    // devicectl forwards catchable signals to its attached app. SIGKILL
+    // alone would only detach the log stream, leaving the app running.
+    #[cfg(target_os = "macos")]
+    if cancel.load(Ordering::Acquire)
+        && cmd.get_args().next().is_some_and(|v| v == "devicectl")
+        && matches!(process.child.0.try_wait(), Ok(None))
+    {
+        let sent = Command::new("/bin/kill")
+            .arg("-TERM")
+            .arg(process.child.0.id().to_string())
+            .status()
+            .map_err(failed)?;
+        if !sent.success() {
+            return Err(failed("Cannot interrupt devicectl"));
+        }
+        for _ in 0..50 {
+            if process.child.0.try_wait().map_err(failed)?.is_some() {
+                break;
+            }
+            thread::sleep(POLL);
+        }
+    }
+    if let Some(status) = status?
         && !status.success()
     {
         return Err(failed(format!(

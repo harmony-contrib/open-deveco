@@ -655,16 +655,31 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
     }
     if is_dir {
         if let Some(name) = store::arkui_x::eligible(&path) {
-            menu_items.push(
+            let choice = |key, android, ios| {
+                let name = name.clone();
                 context_menu_action(
                     Some(Lucide::Smartphone),
-                    tr("cross.convert"),
+                    tr(key),
                     None,
                     store::arkui_x::converting,
-                    move || store::arkui_x::convert(name.clone()),
+                    move || store::arkui_x::convert(name.clone(), android, ios),
                 )
-                .into_element(),
-            );
+                .into_element()
+            };
+            menu_items.push(if store::arkui_x::has_bridge() {
+                choice("cross.convert", true, true)
+            } else {
+                context_submenu(
+                    Some(Lucide::Smartphone),
+                    tr("cross.convert"),
+                    [
+                        choice("cross.platforms", true, true),
+                        choice("cross.android_only", true, false),
+                        choice("cross.ios_only", false, true),
+                    ],
+                )
+                .into_element()
+            });
         }
         menu_items.push(crate::plugins::vcs::directory_menu(&path));
         menu_items.extend(

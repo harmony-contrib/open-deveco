@@ -169,6 +169,20 @@ pub(crate) fn run_streaming_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
+    let android_secrets = ["ARKUIX_STORE_PASS", "ARKUIX_KEY_PASS"];
+    let signing = spec
+        .args
+        .iter()
+        .any(|v| matches!(v.as_str(), "env:ARKUIX_STORE_PASS" | "-storepass:env"))
+        && spec
+            .program
+            .file_stem()
+            .is_some_and(|s| s == "apksigner" || s == "jarsigner");
+    if !signing {
+        for key in android_secrets {
+            cmd.env_remove(key);
+        }
+    }
     for (k, v) in &spec.extra_env {
         cmd.env(k, v);
     }
@@ -187,6 +201,7 @@ pub(crate) fn run_streaming_command(
         .unwrap_or_default()
         .into_iter()
         .flat_map(|c| [c.store_password, c.key_password])
+        .chain(android_secrets.map(|k| env::var(k).ok().filter(|v| !v.is_empty())))
         .flatten()
         .collect();
     let header = format!("$ {} {}", spec.program.display(), spec.args.join(" "));

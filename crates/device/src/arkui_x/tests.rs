@@ -3,11 +3,7 @@ use crate::{DeviceManager, DeviceService};
 
 #[test]
 fn non_deployable_artifacts_do_not_resolve_devices_or_run_commands() {
-    for target in [
-        ArkUiXTarget::AndroidAab,
-        ArkUiXTarget::IosFramework,
-        ArkUiXTarget::IosDevice,
-    ] {
+    for target in [ArkUiXTarget::AndroidAab, ArkUiXTarget::IosFramework] {
         let manager = DeviceManager::new();
         let cancel = AtomicBool::new(false);
         let run = ArkUiXRun {

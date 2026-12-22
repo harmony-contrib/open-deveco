@@ -73,7 +73,26 @@ pub(super) fn outputs(req: &BuildRequest, target: Target) -> CoreResult<Outputs>
                 continue;
             }
             let dir = module.join("build/outputs").join(kind);
-            dirs.push(dir.join(mode));
+            let flavor = android::flavor(req)?;
+            if flavor.is_none() {
+                dirs.push(dir.join(mode));
+            }
+            for variant in children(&dir)? {
+                let Some(name) = variant.file_name().and_then(|v| v.to_str()) else {
+                    continue;
+                };
+                if kind == "apk" && flavor.is_none_or(|wanted| name == wanted) {
+                    dirs.push(variant.join(mode));
+                } else if kind == "bundle"
+                    && name
+                        .strip_suffix(&android::capitalized(mode))
+                        .is_some_and(|prefix| {
+                            !prefix.is_empty() && flavor.is_none_or(|wanted| wanted == prefix)
+                        })
+                {
+                    dirs.push(variant);
+                }
+            }
         }
     } else {
         let sdk = if target == Target::IosSimulator {
@@ -130,10 +149,26 @@ fn cached_module(req: &BuildRequest, target: Target, path: &Path, logs: &[String
     } else {
         ""
     };
-    let marker = format!(
-        ":{module}:package{}{suffix} UP-TO-DATE",
-        req.build_mode.as_str()
-    );
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    let Some(name) = dir.file_name().and_then(|v| v.to_str()) else {
+        return false;
+    };
+    let variant =
+        if target == Target::AndroidApk && !dir.parent().is_some_and(|p| p.ends_with("apk")) {
+            let Some(flavor) = dir
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|v| v.to_str())
+            else {
+                return false;
+            };
+            format!("{flavor}{name}")
+        } else {
+            name.to_owned()
+        };
+    let marker = format!(":{module}:package{variant}{suffix} UP-TO-DATE");
     logs.iter().any(|line| {
         let task = line.trim();
         task.strip_prefix("> Task ")

@@ -49,7 +49,7 @@ pub enum ProfileSampleKind {
 }
 
 /// Profiler 热点函数统计。
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ProfileHotspot {
     pub symbol: String,
     pub module_name: String,
@@ -59,7 +59,8 @@ pub struct ProfileHotspot {
 }
 
 /// Profiler 采集/分析结果报告。
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ProfileReport {
     pub kind: Option<ProfileSampleKind>,
     pub device_id: String,
@@ -68,6 +69,8 @@ pub struct ProfileReport {
     pub monitor: Vec<crate::MonitorSample>,
     pub spans: Vec<crate::TraceSpan>,
     pub allocations: Vec<crate::AllocationSite>,
+    // Raw local captures can be large and carry private application data.
+    #[serde(skip)]
     pub artifacts: Vec<crate::ProfileArtifact>,
     pub hotspots: Vec<ProfileHotspot>,
     pub flame_nodes: Vec<crate::FlameNode>,

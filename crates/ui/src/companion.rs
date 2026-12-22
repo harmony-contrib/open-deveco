@@ -90,6 +90,7 @@ fn connect() {
             s.failed = false;
         });
         store::refresh_devices();
+        store::testing::refresh();
         return;
     }
     let root = store::current_project_root();
@@ -134,6 +135,7 @@ fn poll() {
         }
     });
     store::refresh_devices();
+    store::testing::refresh();
 }
 
 pub(crate) fn layer() -> impl IntoElement {

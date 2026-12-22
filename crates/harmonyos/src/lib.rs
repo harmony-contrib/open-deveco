@@ -11,7 +11,7 @@ use open_deveco_lsp::LspManager;
 use open_deveco_preview::ArkPreviewService;
 use open_deveco_project::ProjectManager;
 use open_deveco_syntax::SyntaxManager;
-use sandbox::{Sandbox, Toolchain};
+use sandbox::Sandbox;
 
 /// Assemble the local IDE without a desktop SDK, command interpreter or device bridge.
 pub fn assemble_services(files: &Path) -> CoreResult<AppServices> {
@@ -64,19 +64,19 @@ pub fn assemble_with_terminal(
         plugin_tools: Arc::new(NoTools),
         syntax: Arc::new(SyntaxManager::default()),
         lsp: client.clone(),
-        sdk: sandbox.clone(),
+        sdk: sandbox,
         project,
         preview: Arc::new(ArkPreviewService::in_process()),
         log,
         build: client.clone(),
         device: client.clone(),
         terminal: client.clone(),
-        tests: sandbox.clone(),
-        profiler: sandbox,
-        dap: client,
-        cj: Arc::new(Toolchain(LanguageId::Cangjie, "cj")),
-        rs: Arc::new(Toolchain(LanguageId::Rust, "rs")),
-        cpp: Arc::new(Toolchain(LanguageId::Cpp, "cpp")),
+        tests: client.clone(),
+        profiler: client.clone(),
+        dap: client.clone(),
+        cj: client.native_toolchain(LanguageId::Cangjie),
+        rs: client.native_toolchain(LanguageId::Rust),
+        cpp: client.native_toolchain(LanguageId::Cpp),
     })
 }
 

@@ -20,6 +20,7 @@ pub(crate) struct Node {
     pub(crate) debug: debug::NodeDebug,
     pub(crate) devices: device::NodeDevices,
     pub(crate) files: Mutex<sync::Mirror>,
+    pub(crate) jobs: workloads::Jobs,
     pub(crate) building: Mutex<()>,
     tools: ToolchainSettings,
     // Delete only our disposable directory, after all service handles close.
@@ -44,6 +45,7 @@ impl Node {
             devices: Default::default(),
             files: Default::default(),
             building: Default::default(),
+            jobs: Default::default(),
             _folder: folder,
         })
     }
@@ -61,6 +63,8 @@ impl Node {
             "device" => device::handle(self, args),
             "debug" => debug::handle(self, args),
             "lsp" => lsp::handle(self, args),
+            "operations" => operations::handle(self, args),
+            "workload" => workloads::handle(self, args),
             "build" | "cancel" | "output" => build::handle(self, method, args),
             _ => Err(invalid("Unknown companion operation")),
         }
@@ -82,7 +86,12 @@ struct Access {
 impl Access {
     fn expired(&self) -> bool {
         self.closed
-            || self.last.elapsed() > Duration::from_secs(if self.paired { 120 } else { 300 })
+            || self.last.elapsed()
+                > if self.paired {
+                    SESSION_IDLE
+                } else {
+                    Duration::from_secs(300)
+                }
     }
     fn authorize(
         &mut self,
@@ -175,6 +184,8 @@ async fn run(listener: tokio::net::TcpListener, session: Arc<Session>) -> CoreRe
                     .unwrap_or_else(|e| e.into_inner())
                     .expired()
                 {
+                    session.node.jobs.cancel_all();
+                    session.node.services.profiler.cancel_capture();
                     let _ = session.node.services.build.cancel_active();
                     break;
                 }
@@ -261,6 +272,7 @@ mod tests {
             format!("Bearer {session}").parse().unwrap(),
         );
         assert!(access.authorize("pair", &headers).is_err());
+        access.last -= Duration::from_secs(180);
         assert!(access.authorize("terminal", &headers).is_ok());
         assert!(access.authorize("disconnect", &headers).is_ok());
         assert!(access.authorize("ping", &headers).is_err());

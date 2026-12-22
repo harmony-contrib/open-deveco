@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from checksums import manifest
 from layout import FORMATS, ROOT, artifact, stage, version
 from windows import installer_xml
+from linux import desktop_entry
 
 
 class ReleaseTests(unittest.TestCase):
@@ -62,6 +63,16 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(doc.find("{*}Product").attrib["Version"], "1.2.3")
         self.assertEqual(len(doc.findall(".//{*}Shortcut")), 1)
         self.assertEqual(len(doc.findall(".//{*}ComponentRef")), len(expected))
+
+        associations = doc.findall(".//{*}RegistryValue")
+        self.assertEqual(len([v for v in associations if v.get("Name") == "OpenDevEco.Source"]), 5)
+        self.assertTrue(any(v.get("Value", "").endswith(']" "%1"') for v in associations))
+
+    def test_linux_accepts_multiple_file_arguments(self):
+        desktop_entry(self.root, "open-deveco")
+        entry = (self.root / "open-deveco.desktop").read_text(encoding="utf-8")
+        self.assertIn("Exec=open-deveco %F\n", entry)
+        self.assertIn("MimeType=text/x-arkts;", entry)
 
     def test_checksums_require_the_complete_set(self):
         for target, extensions in FORMATS.items():

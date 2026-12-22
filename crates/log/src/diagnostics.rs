@@ -1,5 +1,4 @@
-//! Local diagnostics. Export only structured log headers and bounded metadata.
-//! Free-form tool output can contain program text even after secret filtering.
+//! Local diagnostics. Export structured, bounded entries with redacted messages.
 use open_deveco_core::{CoreError, CoreResult, DiagnosticBundle};
 use regex::Regex;
 use std::{
@@ -11,9 +10,12 @@ use std::{
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-    r"(?i)authorization|bearer\s+|password|passwd|token|private.?key|api.?key|secret|cookie|https?://\S+[@?]|gh[pousr]_|github_pat_|sk-[A-Za-z0-9]|[A-Za-z0-9_-]{40,}"
-).expect("secret filter")
+    Regex::new(concat!(
+        r"(?i)authorization|bearer\s+|password|passwd|(?:ks|store|key)[-_.]?pass\b|",
+        r"(?:^|[ _.-])pass\s*[:=]|token|(?:private|api|client|access).?key|secret|cookie|",
+        r"https?://\S+[@?#]|gh[pousr]_|github_pat_|sk-[A-Za-z0-9]|[A-Za-z0-9_-]{40,}",
+    ))
+    .expect("secret filter")
 });
 static HOME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:[a-z]:)?[/\\](?:home|users)[/\\][^/\\\r\n]+").expect("home filter")
@@ -153,7 +155,15 @@ pub fn diagnostic_bundle(dir: &Path, enabled: &[(String, String)]) -> CoreResult
             } else {
                 "app".into()
             };
-            writeln!(zip, "[{}] [{}] [{}]", &c[1], &c[2], module).map_err(io_error)?;
+            writeln!(
+                zip,
+                "[{}] [{}] [{}] {}",
+                &c[1],
+                &c[2],
+                module,
+                redact(&c[4])
+            )
+            .map_err(io_error)?;
         }
     }
     zip.finish()
@@ -215,7 +225,7 @@ mod tests {
     fn archive_excludes_program_text_credentials_and_unrelated_files() {
         let dir = tempfile::tempdir().unwrap();
         let stamp = "[2026-02-01T12:00:01.000Z]";
-        fs::write(dir.path().join("open-deveco-2026-02-01.log"),format!("{stamp} [ERROR] [open_deveco_log] failed /Users/alice/app\n{stamp} [INFO] [compiler] const SECRET_NUMBER = 3\n{stamp} [ERROR] [api] token=hidden\nmore source")).unwrap();
+        fs::write(dir.path().join("open-deveco-2026-02-01.log"),format!("{stamp} [ERROR] [open_deveco_log] failed /Users/alice/app\n{stamp} [INFO] [compiler] const SECRET_NUMBER = 3\n{stamp} [ERROR] [api] token=hidden\n{stamp} [WARN] [build] ARKUIX_STORE_PASS=hidden\nmore source")).unwrap();
         fs::write(dir.path().join("page.ets"), "module source").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(
@@ -233,7 +243,11 @@ mod tests {
         for n in 0..zip.len() {
             zip.by_index(n).unwrap().read_to_string(&mut text).unwrap();
         }
-        assert!(text.contains("sample 1.0") && text.contains("[ERROR]"));
+        assert!(
+            text.contains("sample 1.0") && text.contains("[ERROR] [open_deveco_log] failed ~/app")
+        );
+        assert!(text.contains("[ERROR] [app] [redacted]"));
+        assert!(text.contains("[WARN] [app] [redacted]"));
         for bad in ["alice", "source", "hidden", "SECRET_NUMBER"] {
             assert!(!text.contains(bad));
         }
@@ -260,6 +274,18 @@ mod tests {
     fn strips_credentials_and_home_from_crash_reports() {
         assert_eq!(redact(r"C:\Users\Alice\work"), r"~\work");
         assert_eq!(redact("Authorization: Bearer xyz"), "[redacted]");
+        for message in [
+            "ARKUIX_STORE_PASS=hidden",
+            "ARKUIX_KEY_PASS=hidden",
+            "--ks-pass pass:hidden",
+            "-storepass hidden",
+            "-keypass:env VAR",
+            "--key-pass hidden",
+            "api-key=hidden",
+        ] {
+            assert_eq!(redact(message), "[redacted]");
+        }
+        assert_eq!(redact("Build passed"), "Build passed");
         let dir = tempfile::tempdir().unwrap();
         let path = record_panic(
             dir.path(),

@@ -19,7 +19,7 @@ mod panels;
 mod plugins;
 mod projects;
 mod services;
-pub use projects::set_workspace_factory;
+pub use projects::{set_desktop_requests, set_workspace_factory};
 mod store;
 mod theme;
 mod tips;

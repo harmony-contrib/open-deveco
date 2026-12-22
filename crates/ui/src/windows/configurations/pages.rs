@@ -185,12 +185,27 @@ pub(super) fn general() -> impl IntoElement {
                 matches!(
                     profiles::draft().config.target,
                     BuildTarget::ArkUiX(
-                        open_deveco_core::arkui_x::ArkUiXTarget::IosDevice
+                        open_deveco_core::arkui_x::ArkUiXTarget::AndroidApk
+                            | open_deveco_core::arkui_x::ArkUiXTarget::AndroidAab
+                            | open_deveco_core::arkui_x::ArkUiXTarget::IosDevice
                             | open_deveco_core::arkui_x::ArkUiXTarget::IosFramework
                     )
                 )
             },
             || indented(check!("sign", sign)),
+        ))
+        .child(when(
+            || !native_build(),
+            || {
+                row(
+                    "run_config.build_flags",
+                    text_field()
+                        .w_full()
+                        .placeholder(tr_string("cross.flags_hint"))
+                        .value(|| profiles::draft().build_flags)
+                        .on_change(|v: &str| profiles::update(|d| d.build_flags = v.into())),
+                )
+            },
         ))
         .child(when(native_build, || {
             form()

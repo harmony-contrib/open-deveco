@@ -391,7 +391,7 @@ companion:
   example: "http://127.0.0.1:8831"
   title: "Remote Development Node"
   guide: "Run open-deveco --companion on your computer. Enter the HTTPS address or the local address of an SSH tunnel, then the one-time pairing code."
-  trust: "Only pair trusted devices. This sends project files to the node and grants access to its shell, builds and connected devices. Check your project for secrets first."
+  trust: "Only pair trusted devices. Project changes sync both ways. Pairing grants access to the node’s shell, builds and devices. Check your project for secrets first."
   code: "Pairing code"
   endpoint: "Node address"
   connect: "Connect and Sync"
@@ -399,7 +399,7 @@ companion:
   disconnect: "Disconnect"
   failed: "Could not connect or sync. Check the tunnel, restart the node and use a new pairing code."
   sandbox: "The HarmonyOS sandbox supports local editing and preview. Connect a development node to use a terminal, build or debug."
-  desktop: "Manage SDKs and run Hypium and Profiler on the desktop host. The paired node uses its own SDK."
+  desktop: "Use the desktop for SDK management and network inspection. A paired node can run Hypium and collect performance data."
 
 terminal:
   hdc: "HDC Shell"
@@ -2889,6 +2889,7 @@ vision:
   implementation: "implementation"
 
 prefs:
+  external_terminal: "External terminal"
   env_invalid: "Use letters, digits and underscores for the name. Start with a letter or underscore. Values cannot contain a null character."
   preview: "Enter text to preview"
   ok: "OK"
@@ -3029,6 +3030,7 @@ sandbox:
   waterfall: "Waterfall"
 
 projects:
+  reopen_last: "Reopen projects on startup"
   create_group_title: "Create New Project Group"
   rename_group_title: "Rename Project Group"
   new_group: "New Project Group…"
@@ -3562,7 +3564,7 @@ maintenance:
   tools: "Diagnostic Tools"
   logs: "Show Log Directory"
   export: "Collect Logs and Diagnostic Data"
-  redaction: "The local ZIP includes timestamps, log levels, modules, system information and enabled plugins. It excludes messages, source files and crash reports."
+  redaction: "The ZIP includes redacted log messages, system information and enabled plugins. Logs may contain code snippets. Review them before sharing."
   recent: "Recent Errors"
   empty: "Nothing to show"
   refresh: "Refresh"
@@ -3824,6 +3826,9 @@ cross_wizard:
   creating: "Creating ArkUI-X project…"
 
 cross:
+  platforms: "Android + iOS"
+  android_only: "Android"
+  ios_only: "iOS"
   empty: "No target device"
   build_settings: "ArkUI-X Build"
   setup: "SDK Components Setup"
@@ -3860,7 +3865,8 @@ cross:
   unavailable: "Device list unavailable"
   no_devices: "No target devices. Check the SDK and refresh the list."
   no_bridge: "This project does not have a bridge for the selected platform."
-  build_only: "Build only. Choose Android APK or iOS Simulator App to run."
+  build_only: "Build only. Choose an Android APK or iOS app to run."
+  flags_hint: "ACE options or Android --flavor demo"
   run_only: "Use Run to launch an ArkUI-X app without the HarmonyOS debugger."
   no_artifact: "No matching application artifact was produced."
   deploying: "Deploying ArkUI-X application…"

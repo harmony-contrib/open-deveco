@@ -29,7 +29,7 @@ pub struct BuildAnalysis {
     pub artifact: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PackageEntry {
     pub name: String,
     pub size: u64,
@@ -42,7 +42,7 @@ pub struct PackageEntry {
     pub binary: Option<Box<PackageBinary>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PackageBinary {
     Layout {
         version: String,
@@ -52,14 +52,16 @@ pub enum PackageBinary {
     InspectionLimit,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PackageSection {
     pub kind: PackageSectionKind,
     pub bytes: u64,
     pub records: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum PackageSectionKind {
     Header,
     ClassIndex,
@@ -75,7 +77,7 @@ pub enum PackageSectionKind {
     ResourceValues,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleSummary {
     pub name: String,
     pub bundle: String,
@@ -86,7 +88,7 @@ pub struct ModuleSummary {
     pub patch_version: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PackageSignature {
     Unsigned,
     Invalid(String),
@@ -97,7 +99,7 @@ pub enum PackageSignature {
     },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PackageAnalysisReport {
     pub archive_bytes: u64,
     pub root: PackageEntry,

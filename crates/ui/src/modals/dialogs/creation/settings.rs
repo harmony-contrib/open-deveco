@@ -390,15 +390,10 @@ pub(super) fn form() -> impl IntoElement {
     let cross = summary.config.options.arkui_x.is_some();
     let module = styled_modal_input(
         move || state.with(|s| s.config.options.module_name.clone()),
-        move |v| {
-            if !cross {
-                edit(|c| c.options.module_name = v.to_owned())
-            }
-        },
+        move |v| edit(|c| c.options.module_name = v.to_owned()),
         |_| submit(),
         "wizard.module",
-    )
-    .disabled(cross);
+    );
 
     let fields = view()
         .w_full()

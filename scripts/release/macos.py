@@ -57,6 +57,12 @@ def package(source, scratch, target):
             "CFBundleExecutable": "open-deveco",
             "CFBundleIconFile": "AppIcon",
             "CFBundlePackageType": "APPL",
+            "CFBundleDocumentTypes": [
+                {"CFBundleTypeName": "ArkTS project source", "CFBundleTypeRole": "Editor",
+                 "LSHandlerRank": "Alternate", "CFBundleTypeExtensions": ["ets", "ts", "js", "json5", "json"]},
+                {"CFBundleTypeName": "Project folder", "CFBundleTypeRole": "Editor",
+                 "LSHandlerRank": "Alternate", "LSItemContentTypes": ["public.folder"]},
+            ],
             "CFBundleShortVersionString": version().split("-")[0],
             "CFBundleVersion": str(CONFIG["build"]),
             "NSHighResolutionCapable": True,

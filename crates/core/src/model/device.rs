@@ -15,7 +15,7 @@ pub enum DeviceFilePreview {
     Png(Vec<u8>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeviceScreen {
     pub png: Vec<u8>,
     pub width: u32,

@@ -66,7 +66,10 @@ impl ArkUiXTarget {
     }
 
     pub const fn can_run(self) -> bool {
-        matches!(self, Self::AndroidApk | Self::IosSimulator)
+        matches!(
+            self,
+            Self::AndroidApk | Self::IosSimulator | Self::IosDevice
+        )
     }
 }
 
