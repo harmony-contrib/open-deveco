@@ -969,15 +969,18 @@ fn layouts_menu(entries: store::layouts::Entries) -> Item {
             "layouts.apply"
         };
         let command = action(key, move || store::layouts::apply(id));
+        let mut children = vec![command];
+        if active {
+            children.push(action("layouts.save_changes", store::layouts::save_active));
+        }
         let rename = action_if(true, "layouts.rename", move || {
             crate::windows::layouts::open_rename(id)
         });
         let delete = action_if(!active, "layouts.delete", move || {
             crate::windows::layouts::confirm_delete(id)
         });
-        items.push(
-            Item::submenu(name, [command, rename, Item::separator(), delete]).checked(active),
-        );
+        children.extend([rename, Item::separator(), delete]);
+        items.push(Item::submenu(name, children).checked(active));
     }
     items.extend([Item::separator(), registered_action("layouts.save_as")]);
     menu("layouts.title", items)

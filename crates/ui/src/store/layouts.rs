@@ -155,6 +155,26 @@ pub(crate) fn rename(id: u64, expected: &str, name: &str) -> Result<(), String> 
     publish(&draft)
 }
 
+/// Overwrite the active named layout's snapshot with the current dock.
+pub(crate) fn save_changes() -> Result<(), String> {
+    let mut draft = read(Clone::clone)?;
+    let dock = capture();
+    let active = draft.active;
+    let layout = draft
+        .layouts
+        .iter_mut()
+        .find(|layout| layout.id == active)
+        .ok_or_else(|| nsh_core::t!("layouts.missing"))?;
+    layout.dock = dock;
+    publish(&draft)
+}
+
+pub(crate) fn save_active() {
+    if let Err(error) = save_changes() {
+        report(error);
+    }
+}
+
 fn select(id: Option<u64>) -> Result<(), String> {
     let mut draft = read(Clone::clone)?;
     let previous = draft.active;
@@ -406,6 +426,58 @@ mod tests {
             .save_layouts(settings)
             .unwrap()
             .unwrap();
+    }
+
+    #[component]
+    fn SaveActiveLayout() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        store::seed_plugin_editor_arkts("draft");
+        let original = capture();
+        save_as("Review").unwrap();
+        let project = Tool::Left(LeftToolTab::Project);
+        project.move_to(Slot::RightBottom);
+        dock::resize(Slot::RightTop, 390.);
+        let modified = capture();
+        assert_ne!(modified, original);
+        save_changes().unwrap();
+        assert_eq!(entries().active, Some(2));
+        apply(1);
+        assert_eq!(capture(), original);
+        apply(2);
+        assert_eq!(capture(), modified);
+        assert_eq!(dock::size(Slot::RightTop), Some(390.));
+
+        // Another process changes the saved snapshot after this window read
+        // the library. Saving again reports the conflict, reloads the saved
+        // layouts and preserves the dock showing the unsaved change.
+        let mut external = read(Clone::clone).unwrap();
+        external.layouts[1].dock = original.clone();
+        project_save_external(&external);
+        state().update(|s| s.preferences.pinned_stripe_tools = Some(Default::default()));
+        dock::resize(Slot::RightTop, 455.);
+        let attempt = capture();
+        assert_ne!(attempt, modified);
+        assert_eq!(
+            save_changes().unwrap_err(),
+            nsh_core::t!("layouts.conflict")
+        );
+        assert_eq!(entries().active, Some(2));
+        assert_eq!(capture(), attempt);
+        let refreshed = read(Clone::clone).unwrap();
+        assert_eq!(refreshed.layouts[1].dock, original);
+        apply(2);
+        assert_eq!(capture(), original);
+        reset();
+        assert_eq!(save_changes().unwrap_err(), nsh_core::t!("layouts.missing"));
+        text("Changes saved")
+    }
+
+    #[test]
+    fn save_changes_updates_active_layout_and_reports_conflicts() -> Result<(), String> {
+        let config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SaveActiveLayout>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Changes saved")
     }
 
     #[test]

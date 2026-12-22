@@ -569,6 +569,71 @@ mod tests {
     }
 
     #[test]
+    fn save_changes_updates_only_the_active_layout() -> Result<(), String> {
+        let mut app = start();
+        app.wait_for("Active Some(1) of 1")?;
+        choose(&mut app, &[SAVE_AS])?;
+        app.wait_for("id:layouts.name")?;
+        app.type_text("id:layouts.name", "Review")?;
+        app.press_key("enter")?;
+        app.wait_for("Active Some(2) of 2")?;
+        app.press("Toggle tools")?;
+        app.wait_for("Tool visible false")?;
+
+        choose(&mut app, &["Review", "Save Changes"])?;
+        app.wait_for("Tool visible false")?;
+        choose(&mut app, &["Default"])?;
+        app.wait_for("Active Some(0) of 2")?;
+        app.wait_for("Tool visible true")?;
+        choose(&mut app, &["Custom", "Apply"])?;
+        app.wait_for("Active Some(1) of 2")?;
+        app.wait_for("Tool visible true")?;
+        choose(&mut app, &["Review", "Apply"])?;
+        app.wait_for("Active Some(2) of 2")?;
+        app.wait_for("Tool visible false")
+    }
+
+    fn open_save_changes_from_keyboard(app: &mut Headless) -> Result<(), String> {
+        choose(app, &["Default"])?;
+        app.wait_for("Active Some(0) of 1")?;
+        choose(app, &["Custom", "Apply"])?;
+        app.wait_for("Active Some(1) of 1")?;
+        app.wait_for("Tool visible true")?;
+        app.press("Toggle tools")?;
+        app.wait_for("Tool visible false")?;
+        app.type_text("id:origin", "a")?;
+        app.press_key("shift+tab")?;
+        app.press_key("shift+tab")?;
+        app.press_key("enter")?;
+        app.wait_for("Layouts")?;
+        app.press_key("home")?;
+        app.press_key("down")?;
+        app.press_key("down")?;
+        app.press_key("right")?;
+        app.wait_for("Default")?;
+        app.press_key("down")?;
+        app.press_key("right")?;
+        app.wait_for("Save Changes")?;
+        app.press_key("down")
+    }
+
+    #[test]
+    fn save_changes_is_reachable_from_the_keyboard() -> Result<(), String> {
+        let mut app = start();
+        app.wait_for("Active Some(1) of 1")?;
+        open_save_changes_from_keyboard(&mut app)?;
+        app.press_key("enter")?;
+        app.wait_for("Tool visible false")?;
+
+        choose(&mut app, &["Default"])?;
+        app.wait_for("Active Some(0) of 1")?;
+        app.wait_for("Tool visible true")?;
+        choose(&mut app, &["Custom", "Apply"])?;
+        app.wait_for("Active Some(1) of 1")?;
+        app.wait_for("Tool visible false")
+    }
+
+    #[test]
     fn rename_keeps_selection_and_dock_state_and_validates_before_saving() -> Result<(), String> {
         let mut app = start();
         app.wait_for("Active Some(1) of 1")?;
