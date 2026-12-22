@@ -2,7 +2,9 @@
 //! snapshot only changes the dock in the window issuing the command.
 use super::{app_services, dock, notices, settings, state};
 use nsh_core::prelude::*;
-use open_deveco_core::{LayoutDeleteError, LayoutNameError, LayoutSettings, WorkspaceDock};
+use open_deveco_core::{
+    LayoutDeleteError, LayoutNameError, LayoutRenameError, LayoutSettings, WorkspaceDock,
+};
 
 #[derive(Default)]
 struct Library(Option<Result<LayoutSettings, String>>);
@@ -113,6 +115,43 @@ pub(crate) fn delete(id: u64, expected: &str) -> Result<(), String> {
         return Err(nsh_core::t!("layouts.conflict"));
     }
     draft.delete(id).map_err(delete_error)?;
+    publish(&draft)
+}
+
+fn rename_error(error: LayoutRenameError) -> String {
+    match error {
+        LayoutRenameError::Empty => nsh_core::t!("layouts.empty"),
+        LayoutRenameError::Duplicate => nsh_core::t!("layouts.duplicate"),
+        LayoutRenameError::NotFound => nsh_core::t!("layouts.missing"),
+    }
+}
+
+pub(crate) fn rename_target(id: u64) -> Result<String, String> {
+    read(|s| {
+        s.layouts
+            .iter()
+            .find(|layout| layout.id == id)
+            .map(|layout| layout.name.clone())
+    })?
+    .ok_or_else(|| nsh_core::t!("layouts.missing"))
+}
+
+pub(crate) fn rename(id: u64, expected: &str, name: &str) -> Result<(), String> {
+    let mut draft = read(Clone::clone)?;
+    let current = draft
+        .layouts
+        .iter()
+        .find(|layout| layout.id == id)
+        .map(|layout| layout.name.clone())
+        .ok_or_else(|| nsh_core::t!("layouts.missing"))?;
+    if current != expected {
+        return Err(nsh_core::t!("layouts.conflict"));
+    }
+    let before = draft.clone();
+    draft.rename(id, name).map_err(rename_error)?;
+    if draft == before {
+        return Ok(());
+    }
     publish(&draft)
 }
 
@@ -238,6 +277,35 @@ mod tests {
         assert!(save_as("QA").is_err());
         assert!(save_as("   ").is_err());
         assert_eq!(entries().names.len(), 2);
+        let revision = read(Clone::clone).unwrap().revision;
+        assert_eq!(rename_target(2), Ok("QA".into()));
+        assert_eq!(rename_target(0), Err(nsh_core::t!("layouts.missing")));
+        assert_eq!(
+            rename(2, "Old", "Renamed").unwrap_err(),
+            nsh_core::t!("layouts.conflict")
+        );
+        assert_eq!(
+            rename(2, "QA", "  ").unwrap_err(),
+            nsh_core::t!("layouts.empty")
+        );
+        assert_eq!(
+            rename(2, "QA", "Custom").unwrap_err(),
+            nsh_core::t!("layouts.duplicate")
+        );
+        assert_eq!(rename(2, "QA", " QA ").unwrap(), ());
+        assert_eq!(read(Clone::clone).unwrap().revision, revision);
+        rename(2, "QA", " Review ").unwrap();
+        assert_eq!(
+            entries().names,
+            [(1, "Custom".into()), (2, "Review".into())]
+        );
+        assert_eq!(entries().active, Some(2));
+        assert_eq!(capture(), saved);
+        let committed = app_services().project.load_layouts().unwrap().unwrap();
+        assert_eq!(committed.layouts[1].id, 2);
+        assert_eq!(committed.layouts[1].name, "Review");
+        assert_eq!(committed.layouts[1].dock, saved);
+        assert_eq!(committed.active, 2);
         state().update(|s| s.preferences.pinned_stripe_tools = None);
         apply(1);
         assert_eq!(capture(), original);
@@ -296,7 +364,7 @@ mod tests {
         apply(2);
         assert_eq!(deletion_name(2), Err(nsh_core::t!("layouts.delete_active")));
         assert_eq!(
-            delete(2, "QA").unwrap_err(),
+            delete(2, "Review").unwrap_err(),
             nsh_core::t!("layouts.delete_active")
         );
         assert_eq!(capture(), saved);
@@ -315,6 +383,20 @@ mod tests {
             delete(1, "Custom").unwrap_err(),
             nsh_core::t!("layouts.delete_active")
         );
+
+        // Concurrent renames reject stale drafts, refresh the library and keep the dock.
+        let mut external = read(Clone::clone).unwrap();
+        external.layouts[0].name = "External".into();
+        project_save_external(&external);
+        assert_eq!(
+            rename(1, "Custom", "Local").unwrap_err(),
+            nsh_core::t!("layouts.conflict")
+        );
+        assert_eq!(entries().names[0], (1, "External".into()));
+        assert_eq!(capture(), saved);
+        rename(1, "External", "Local").unwrap();
+        assert_eq!(entries().names[0], (1, "Local".into()));
+        assert_eq!(capture(), saved);
         text("Layouts restored")
     }
 

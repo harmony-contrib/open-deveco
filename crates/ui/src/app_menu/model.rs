@@ -340,10 +340,13 @@ mod tests {
         assert_eq!(items[2].children[0].label, "Restore");
         assert_eq!(items[2].children[0].shortcut.as_deref(), Some("shift+f12"));
         assert!(!items[2].children[0].disabled);
-        assert!(items[2].children[1].separator);
-        assert_eq!(items[2].children[2].label, "Delete…");
-        assert!(items[2].children[2].disabled);
-        assert!(items[2].children[2].run.is_none());
+        assert_eq!(items[2].children[1].label, "Rename");
+        assert!(!items[2].children[1].disabled);
+        assert!(items[2].children[1].run.is_some());
+        assert!(items[2].children[2].separator);
+        assert_eq!(items[2].children[3].label, "Delete…");
+        assert!(items[2].children[3].disabled);
+        assert!(items[2].children[3].run.is_none());
         assert_eq!(items[4].label, "Save Current Layout as New…");
         store::layouts::reset();
         let after_reset = menus(false)();
@@ -357,9 +360,13 @@ mod tests {
         assert_eq!(reset_items[2].checked, Some(false));
         assert_eq!(reset_items[2].children[0].label, "Apply");
         assert!(!reset_items[2].children[0].disabled);
-        assert_eq!(reset_items[2].children[2].label, "Delete…");
-        assert!(!reset_items[2].children[2].disabled);
-        assert!(reset_items[2].children[2].run.is_some());
+        assert_eq!(reset_items[2].children[1].label, "Rename");
+        assert!(!reset_items[2].children[1].disabled);
+        assert!(reset_items[2].children[1].run.is_some());
+        assert!(reset_items[2].children[2].separator);
+        assert_eq!(reset_items[2].children[3].label, "Delete…");
+        assert!(!reset_items[2].children[3].disabled);
+        assert!(reset_items[2].children[3].run.is_some());
         let help = custom
             .iter_mut()
             .find(|i| i.key == Some("menu.help"))

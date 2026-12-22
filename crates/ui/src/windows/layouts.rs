@@ -24,6 +24,16 @@ const DELETE_ERROR_HEIGHT: f32 = 176.;
 #[derive(Default)]
 struct NewLayout(bool);
 
+#[derive(Clone)]
+struct RenameTarget {
+    id: u64,
+    name: String,
+    origin: viewport::InputFocus,
+}
+
+#[derive(Clone, Default)]
+struct RenameLayout(Option<RenameTarget>);
+
 #[derive(Clone, Default)]
 struct DeleteLayout(Option<(u64, String, viewport::InputFocus)>);
 
@@ -31,17 +41,38 @@ fn new_open() -> bool {
     crate::projects::local::<NewLayout>().with(|dialog| dialog.0)
 }
 
+fn rename_open() -> bool {
+    crate::projects::local::<RenameLayout>().with(|dialog| dialog.0.is_some())
+}
+
 fn delete_open() -> bool {
     crate::projects::local::<DeleteLayout>().with(|dialog| dialog.0.is_some())
 }
 
 pub(crate) fn is_open() -> bool {
-    new_open() || delete_open()
+    new_open() || rename_open() || delete_open()
 }
 
 pub(crate) fn open() {
     if !is_open() {
         crate::projects::local::<NewLayout>().set(NewLayout(true));
+    }
+}
+
+pub(crate) fn open_rename(id: u64) {
+    if is_open() {
+        return;
+    }
+    match layouts::rename_target(id) {
+        Ok(name) => {
+            let origin = viewport::InputFocus::capture();
+            crate::projects::local::<RenameLayout>().set(RenameLayout(Some(RenameTarget {
+                id,
+                name,
+                origin,
+            })));
+        }
+        Err(message) => layouts::report(message),
     }
 }
 
@@ -51,7 +82,7 @@ pub(crate) fn confirm_delete(id: u64) {
     }
     match layouts::deletion_name(id) {
         Ok(name) => {
-            let origin = viewport::InputFocus::current();
+            let origin = viewport::InputFocus::capture();
             crate::projects::local::<DeleteLayout>().set(DeleteLayout(Some((id, name, origin))));
         }
         Err(message) => layouts::report(message),
@@ -66,6 +97,19 @@ fn close() {
             target.focus_source();
         }
     });
+}
+
+fn close_rename() {
+    let dialog = crate::projects::local::<RenameLayout>();
+    let Some(origin) = dialog.with_untracked(|d| d.0.as_ref().map(|row| row.origin)) else {
+        return;
+    };
+    crate::projects::after_render(move || {
+        if crate::projects::active() && !crate::modals::is_open() {
+            origin.restore();
+        }
+    });
+    dialog.set(RenameLayout(None));
 }
 
 fn close_delete() {
@@ -106,8 +150,12 @@ fn dialog_attributes(height: f32) -> WindowAttributes {
     attrs
 }
 
-pub(crate) fn windows() -> [AnyElement; 2] {
-    [new_window().into_element(), delete_window().into_element()]
+pub(crate) fn windows() -> [AnyElement; 3] {
+    [
+        new_window().into_element(),
+        rename_window().into_element(),
+        delete_window().into_element(),
+    ]
 }
 
 fn new_window() -> impl IntoElement {
@@ -123,6 +171,24 @@ fn new_window() -> impl IntoElement {
             }
         },
         content,
+    )
+    .restore_bounds(false)
+    .attributes(dialog_attributes(HEIGHT))
+}
+
+fn rename_window() -> impl IntoElement {
+    super::tool_window(
+        "rename-layout",
+        WindowKind::Dialog,
+        (WIDTH, HEIGHT),
+        || nsh_core::t!("layouts.rename_title"),
+        rename_open,
+        |open| {
+            if !open {
+                close_rename()
+            }
+        },
+        rename_content,
     )
     .restore_bounds(false)
     .attributes(dialog_attributes(HEIGHT))
@@ -145,11 +211,18 @@ fn delete_window() -> impl IntoElement {
     .restore_bounds(false)
 }
 
-fn content() -> impl IntoElement {
+fn name_content(
+    title_key: &'static str,
+    button_key: &'static str,
+    initial: String,
+    end: u32,
+    submit: impl Fn(&str) -> Result<(), String> + Clone + 'static,
+    close: fn(),
+) -> impl IntoElement {
     crate::modals::dismiss_on_escape(close);
-    let name = signal(String::new());
+    let name = signal(initial.clone());
     let error = signal(String::new());
-    let (field, input) = selected_input(String::new(), 0);
+    let (field, input) = selected_input(initial, end);
     // A native menu can leave the editor's text input active until the
     // dialog mounts. Route the first keystroke to the layout name.
     nsh_core::element::after_render(move || field.focus());
@@ -159,7 +232,7 @@ fn content() -> impl IntoElement {
             field.focus();
             return;
         }
-        match layouts::save_as(&name.get_untracked()) {
+        match submit(&name.get_untracked()) {
             Ok(()) => close(),
             Err(message) => {
                 error.set(message);
@@ -168,6 +241,7 @@ fn content() -> impl IntoElement {
             }
         }
     };
+    let submit_by_key = save.clone();
     view()
         .size_full()
         .flex_col()
@@ -179,7 +253,7 @@ fn content() -> impl IntoElement {
                 .flex_shrink_0()
                 .child(
                     viewport::centered_title().child(
-                        text(tr("layouts.new"))
+                        text(tr(title_key))
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(|| theme().muted_foreground)
@@ -219,7 +293,7 @@ fn content() -> impl IntoElement {
                                 }
                             })
                             .submit_behavior(SubmitBehavior::Submit)
-                            .on_submit(move |_: &str| save()),
+                            .on_submit(move |_: &str| submit_by_key()),
                     ),
                 )
                 .child(when(
@@ -250,12 +324,42 @@ fn content() -> impl IntoElement {
                         .min_w(px(72.)),
                 )
                 .child(
-                    primary_button(tr("layouts.save"), save)
+                    primary_button(tr(button_key), save)
                         .test_id("layouts.save")
                         .min_w(px(72.))
                         .disabled(empty),
                 ),
         )
+}
+
+fn content() -> impl IntoElement {
+    name_content(
+        "layouts.new",
+        "layouts.save",
+        String::new(),
+        0,
+        layouts::save_as,
+        close,
+    )
+}
+
+fn rename_content() -> impl IntoElement {
+    let Some(target) = crate::projects::local::<RenameLayout>().with_untracked(|d| d.0.clone())
+    else {
+        return view().into_element();
+    };
+    let id = target.id;
+    let expected = target.name.clone();
+    let end = target.name.encode_utf16().count() as u32;
+    name_content(
+        "layouts.rename_title",
+        "layouts.rename_confirm",
+        target.name,
+        end,
+        move |name| layouts::rename(id, &expected, name),
+        close_rename,
+    )
+    .into_element()
 }
 
 fn delete_content() -> impl IntoElement {
@@ -465,6 +569,143 @@ mod tests {
     }
 
     #[test]
+    fn rename_keeps_selection_and_dock_state_and_validates_before_saving() -> Result<(), String> {
+        let mut app = start();
+        app.wait_for("Active Some(1) of 1")?;
+        app.press("Toggle tools")?;
+        app.wait_for("Tool visible false")?;
+
+        choose(&mut app, &["Custom", "Rename"])?;
+        app.wait_for("id:layouts.name")?;
+        assert_eq!(app.screen().input_text("id:layouts.name")?, Some("Custom"));
+        app.press_key("x")?;
+        assert_eq!(app.screen().input_text("id:layouts.name")?, Some("x"));
+        app.press_key("escape")?;
+        app.wait_for_gone("id:layouts.name", Duration::from_secs(1))?;
+        app.wait_for("Active Some(1) of 1")?;
+        app.wait_for("Tool visible false")?;
+
+        choose(&mut app, &[SAVE_AS])?;
+        app.wait_for("id:layouts.name")?;
+        app.type_text("id:layouts.name", "Review")?;
+        app.press_key("enter")?;
+        app.wait_for("Active Some(2) of 2")?;
+
+        choose(&mut app, &["Custom", "Apply"])?;
+        app.wait_for("Active Some(1) of 2")?;
+        app.wait_for("Tool visible true")?;
+        choose(&mut app, &["Custom", "Rename"])?;
+        app.wait_for("id:layouts.name")?;
+        app.clear("id:layouts.name")?;
+        assert!(!app.screen().enabled("id:layouts.save")?);
+        app.type_text("id:layouts.name", "Renamed")?;
+        app.press_key("enter")?;
+        app.wait_for("Active Some(1) of 2")?;
+        app.wait_for("Tool visible true")?;
+
+        choose(&mut app, &["Renamed", "Rename"])?;
+        app.wait_for("id:layouts.name")?;
+        app.clear("id:layouts.name")?;
+        app.type_text("id:layouts.name", "Review")?;
+        app.press_key("enter")?;
+        app.wait_for("A layout with this name already exists")?;
+        assert_eq!(app.screen().input_text("id:layouts.name")?, Some("Review"));
+        assert!(app.screen().enabled("id:layouts.save")?);
+        app.press_key("x")?;
+        assert_eq!(app.screen().input_text("id:layouts.name")?, Some("Reviewx"));
+        app.press("id:layouts.cancel")?;
+        app.wait_for_gone("id:layouts.name", Duration::from_secs(1))?;
+        app.wait_for("Active Some(1) of 2")?;
+
+        choose(&mut app, &["Review", "Apply"])?;
+        app.wait_for("Active Some(2) of 2")?;
+        app.wait_for("Tool visible false")?;
+        choose(&mut app, &["Review", "Rename"])?;
+        app.wait_for("id:layouts.name")?;
+        app.clear("id:layouts.name")?;
+        app.type_text("id:layouts.name", "Final")?;
+        app.press_key("enter")?;
+        app.wait_for("Active Some(2) of 2")?;
+        app.wait_for("Tool visible false")?;
+        choose(&mut app, &["Renamed", "Apply"])?;
+        app.wait_for("Active Some(1) of 2")?;
+        app.wait_for("Tool visible true")?;
+        choose(&mut app, &["Final", "Apply"])?;
+        app.wait_for("Active Some(2) of 2")?;
+        app.wait_for("Tool visible false")
+    }
+
+    #[test]
+    fn rename_cancel_and_escape_preserve_the_layout_and_restore_focus() -> Result<(), String> {
+        let mut app = start();
+        app.wait_for("Active Some(1) of 1")?;
+        app.type_text("id:origin", "a")?;
+        let mut typed = String::from("a");
+        for way in ["cancel", "escape", "native"] {
+            choose(&mut app, &["Custom", "Rename"])?;
+            app.wait_for("id:layouts.name")?;
+            app.press_key("x")?;
+            assert_eq!(app.screen().input_text("id:layouts.name")?, Some("x"));
+            match way {
+                "cancel" => app.press("id:layouts.cancel")?,
+                "escape" => app.press_key("escape")?,
+                "native" => app.press_window_close("rename-layout")?,
+                _ => unreachable!(),
+            }
+            app.wait_for_gone("id:layouts.name", Duration::from_secs(1))?;
+            app.wait_for("Active Some(1) of 1")?;
+            app.press_key("z")?;
+            typed.push('z');
+            assert_eq!(app.screen().input_text("id:origin")?, Some(typed.as_str()));
+        }
+        choose(&mut app, &["Custom"])?;
+        app.wait_for("Rename")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Rename", Duration::from_secs(1))?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Custom", Duration::from_secs(1))?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Layouts", Duration::from_secs(1))?;
+        app.press_key("q")?;
+        assert_eq!(
+            app.screen().input_text("id:origin")?,
+            Some(format!("{typed}q").as_str())
+        );
+        app.wait_for("Active Some(1) of 1")
+    }
+
+    #[test]
+    fn rename_by_keyboard_opens_from_layouts_menu() -> Result<(), String> {
+        let mut app = start();
+        app.wait_for("Active Some(1) of 1")?;
+        choose(&mut app, &["Default"])?;
+        app.wait_for("Active Some(0) of 1")?;
+        app.type_text("id:origin", "a")?;
+        app.press_key("shift+tab")?;
+        app.press_key("shift+tab")?;
+        app.press_key("enter")?;
+        app.wait_for("Layouts")?;
+        app.press_key("home")?;
+        app.press_key("down")?;
+        app.press_key("down")?;
+        app.press_key("right")?;
+        app.wait_for("Default")?;
+        app.press_key("down")?;
+        app.press_key("right")?;
+        app.wait_for("Rename")?;
+        app.press_key("down")?;
+        app.press_key("enter")?;
+        app.wait_for("id:layouts.name")?;
+        assert_eq!(app.screen().input_text("id:layouts.name")?, Some("Custom"));
+        app.press_key("escape")?;
+        app.wait_for_gone("id:layouts.name", Duration::from_secs(1))?;
+        app.wait_for("Active Some(0) of 1")?;
+        app.press_key("b")?;
+        assert_eq!(app.screen().input_text("id:origin")?, Some("ab"));
+        app.wait_for(r#"Buffer "alpha""#)
+    }
+
+    #[test]
     fn named_layouts_escape_preserves_unsaved_layout_and_returns_to_the_editor()
     -> Result<(), String> {
         let mut app = start();
@@ -583,6 +824,7 @@ mod tests {
         app.press_key("down")?;
         app.press_key("right")?;
         app.wait_for(DELETE)?;
+        app.press_key("down")?;
         app.press_key("down")?;
         app.press_key("enter")?;
         app.wait_for("id:layouts.delete_prompt")?;

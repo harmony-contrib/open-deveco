@@ -110,15 +110,30 @@ pub(crate) enum InputFocus {
     Source(ComponentRef<nsh_base::editor::Editor>),
 }
 
+#[derive(Clone, Copy, Default)]
+struct RecentInputFocus(InputFocus);
+
 impl InputFocus {
     pub(crate) fn current() -> Self {
         crate::projects::local::<Self>().get_untracked()
+    }
+
+    /// Focus temporarily moves to menus and dialogs. Dialogs use the last
+    /// focused input when the current focus has already been released.
+    pub(crate) fn capture() -> Self {
+        let current = Self::current();
+        if current != Self::None {
+            current
+        } else {
+            crate::projects::local::<RecentInputFocus>().with(|focus| focus.0)
+        }
     }
 
     pub(crate) fn changed(self, active: bool) {
         let focus = crate::projects::local::<Self>();
         if active {
             focus.set(self);
+            crate::projects::local::<RecentInputFocus>().set(RecentInputFocus(self));
         } else if focus.get_untracked() == self {
             focus.set(Self::None);
         }

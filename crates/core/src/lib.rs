@@ -94,8 +94,8 @@ mod workbench;
 #[cfg(feature = "ide")]
 pub use workbench::{
     DockMode, DockSlot, KeymapPreset, KeymapSettings, LayoutDeleteError, LayoutNameError,
-    LayoutSettings, NamedLayout, ToolPlacement, WorkspaceDock, WorkspacePanel, WorkspaceSession,
-    WorkspaceSplit, WorkspaceTab,
+    LayoutRenameError, LayoutSettings, NamedLayout, ToolPlacement, WorkspaceDock, WorkspacePanel,
+    WorkspaceSession, WorkspaceSplit, WorkspaceTab,
 };
 #[cfg(feature = "ide")]
 mod syntax;
