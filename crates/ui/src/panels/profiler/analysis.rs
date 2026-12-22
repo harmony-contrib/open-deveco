@@ -1,6 +1,7 @@
 //! Recording controls and asynchronous report delivery for the Profiler tool window.
 mod charts;
 mod requests;
+mod sessions;
 mod snapshots;
 
 use super::error_banner;
@@ -30,6 +31,9 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 struct State {
     kind: Option<Kind>,
     target: Option<ProfileTarget>,
+    monitor: Option<ProfileTarget>,
+    show_live: bool,
+    sessions: Vec<Arc<ProfileReport>>,
     bundle: String,
     processes: Option<(String, Arc<[DeviceProcessInfo]>)>,
     selected: Option<(String, DeviceProcessInfo)>,
@@ -93,6 +97,7 @@ fn device_changed(id: Option<&str>) {
 enum Action {
     Start(ProfileTarget),
     Stop(String),
+    StopMonitor,
     Import(Vec<PathBuf>),
     Pull(String, String, Arc<std::sync::atomic::AtomicBool>),
     Select(usize, bool),
@@ -115,6 +120,7 @@ fn collect(
     no_data: String,
 ) -> CoreResult<ResultView> {
     let report = match action {
+        Action::StopMonitor => profiler.stop_monitor()?,
         Action::Import(paths) => return history.load(profiler, paths, invalid),
         Action::Select(index, compare) => {
             history.select(index, compare);
@@ -126,14 +132,14 @@ fn collect(
             return history.display(profiler);
         }
         Action::Cancel => {
-            profiler.cancel_capture();
+            profiler.cancel_recording();
             return Ok(ResultView::Canceled);
         }
         request => {
             let id = match request {
                 Action::Start(t) => {
                     profiler.start_target(t.clone())?;
-                    if t.kind != Kind::Heap {
+                    if !matches!(t.kind, Kind::Heap | Kind::NativeAllocation) {
                         return Ok(ResultView::Started(t));
                     }
                     t.device_id
@@ -186,6 +192,7 @@ fn dispatch(action: Action) {
     let process = state().with_untracked(|s| s.selected.clone());
     let stale = nsh_core::t!("attach.stale");
     let changing_baseline = matches!(action, Action::Select(_, true));
+    let stop_monitor = matches!(action, Action::StopMonitor);
     let no_data = nsh_core::t!("failures.profile");
     let history = state().with_untracked(|s| s.history.clone());
     let invalid = nsh_core::t!("profile_view.import_limit");
@@ -232,14 +239,22 @@ fn dispatch(action: Action) {
                 s.busy = false;
                 s.download = None;
                 s.target = None;
+                if stop_monitor {
+                    s.monitor = None;
+                }
+                s.show_live = false;
                 match outcome {
+                    Ok(ResultView::Started(t)) if t.kind == Kind::Realtime => {
+                        s.monitor = Some(t);
+                        s.show_live = true;
+                        s.report = None;
+                    }
                     Ok(ResultView::Started(t)) => {
                         s.target = Some(t);
                         s.report = None;
                     }
                     Ok(ResultView::Report(report)) => {
-                        s.kind = report.kind;
-                        s.report = Some(report);
+                        sessions::remember(s, report);
                     }
                     Ok(ResultView::Heap(history, report)) => {
                         s.kind = Some(Kind::Heap);
@@ -409,6 +424,10 @@ fn record() {
         return;
     }
     let kind = profiler_kind();
+    if kind == Kind::Realtime && state().with_untracked(|s| s.monitor.is_some()) {
+        dispatch(Action::StopMonitor);
+        return;
+    }
     if kind == Kind::Network {
         requests::toggle();
         return;
@@ -457,6 +476,11 @@ fn import() {
             .filter(FileFilter::new(
                 title,
                 [
+                    "insight",
+                    "htrace",
+                    "pftrace",
+                    "perfetto-trace",
+                    "heapprofile",
                     "cpuprofile",
                     "rawheap",
                     "heapsnapshot",
@@ -479,6 +503,23 @@ fn import() {
 }
 fn update_live() {
     let kind = profiler_kind();
+    if kind == Kind::Realtime
+        && state().with_untracked(|s| s.show_live && !s.busy && s.monitor.is_some())
+    {
+        let monitor = app_services().profiler.live_monitor();
+        if let Some(last) = monitor.last() {
+            let duration_ms = last.time_ms.ceil() as u64;
+            state().update(|s| {
+                s.report = Some(Arc::new(ProfileReport {
+                    kind: Some(Kind::Realtime),
+                    duration_ms,
+                    monitor,
+                    ..Default::default()
+                }))
+            });
+        }
+        return;
+    }
     if !matches!(kind, Kind::Network | Kind::Memory | Kind::Energy)
         || !state().with_untracked(|s| s.target.is_some() && !s.busy)
     {
@@ -522,45 +563,42 @@ fn select_kind(kind: Kind) {
     }
     state().update(|s| {
         s.kind = Some(kind);
+        s.show_live = kind == Kind::Realtime && s.monitor.is_some();
         s.error = None;
         s.processes = None;
     });
+    if kind == Kind::Realtime {
+        update_live();
+    }
 }
 
 // Keep the category order of the desktop profiler and only offer collectors
 // provided by this host.
-const PAGES: &[&[(Kind, &str, Lucide)]] = &[
-    &[
-        (Kind::Frame, "panels.profiler_frame", Lucide::LayoutGrid),
-        (Kind::Launch, "panels.profiler_launch", Lucide::Rocket),
-        (Kind::Heap, "profile_view.snapshot", Lucide::Camera),
-        (Kind::Memory, "panels.profiler_memory", Lucide::MemoryStick),
-    ],
-    &[(Kind::Energy, "energy_view.title", Lucide::BatteryCharging)],
-    &[
-        (Kind::Network, "panels.profiler_network", Lucide::Globe),
-        (Kind::Trace, "panels.profiler_trace", Lucide::Clock),
-    ],
-    &[
-        (Kind::Cpu, "panels.profiler_cpu", Lucide::Cpu),
-        (
-            Kind::NativeCpu,
-            "panels.profiler_native",
-            Lucide::SquareCode,
-        ),
-    ],
+const SCENES: &[(Kind, &str, Lucide)] = &[
+    (Kind::Frame, "panels.profiler_frame", Lucide::LayoutGrid),
+    (Kind::Launch, "panels.profiler_launch", Lucide::Rocket),
+    (Kind::Heap, "profile_view.snapshot", Lucide::Camera),
+    (Kind::Memory, "panels.profiler_memory", Lucide::MemoryStick),
+    (Kind::Allocation, "profile_view.allocation", Lucide::Layers),
+    (
+        Kind::NativeAllocation,
+        "profile_view.native_allocation",
+        Lucide::Layers,
+    ),
+    (Kind::Energy, "energy_view.title", Lucide::BatteryCharging),
+    (Kind::Network, "panels.profiler_network", Lucide::Globe),
+    (Kind::Trace, "panels.profiler_trace", Lucide::Clock),
+    (Kind::TraceCpu, "profile_view.joint", Lucide::Activity),
+    (Kind::Cpu, "panels.profiler_cpu", Lucide::Cpu),
+    (
+        Kind::NativeCpu,
+        "panels.profiler_native",
+        Lucide::SquareCode,
+    ),
+    (Kind::NativeDwarf, "profile_view.dwarf", Lucide::SquareCode),
 ];
 
-fn page_index() -> usize {
-    let kind = profiler_kind();
-    PAGES
-        .iter()
-        .position(|p| p.iter().any(|e| e.0 == kind))
-        .unwrap_or_default()
-}
-
 fn scenes() -> impl IntoElement {
-    let page = computed(page_index);
     view()
         .w_full()
         .flex_col()
@@ -570,115 +608,55 @@ fn scenes() -> impl IntoElement {
                 .w_full()
                 .flex_row()
                 .flex_wrap()
-                .gap(px(2.))
-                .justify_center()
-                .items_center()
-                .child(dynamic(move || {
-                    PAGES[page.get()]
-                        .iter()
-                        .map(|&(kind, key, icon)| {
-                            let selected = move || profiler_kind() == kind;
-                            let accent = move || match kind {
-                                Kind::Heap => crate::icons::Tone::Error.color(),
-                                Kind::Energy => crate::icons::Tone::Success.color(),
-                                Kind::Network => crate::icons::Tone::Data.color(),
-                                _ => theme().primary,
-                            };
-                            button()
-                                .test_id(key)
-                                .w(px(70.))
-                                .flex_shrink_0()
-                                .flex_col()
-                                .items_center()
-                                .gap_1()
-                                .accessibility_label(tr(key))
-                                .tooltip(crate::controls::hint_tooltip(tr(key)))
-                                .selected(selected)
-                                .disabled(locked)
-                                .on_press(move || select_kind(kind))
-                                .child(
-                                    view()
-                                        .size(px(48.))
-                                        .rounded_full()
-                                        .items_center()
-                                        .justify_center()
-                                        .border_1()
-                                        .border_color(|| theme().border)
-                                        .bg(move || {
-                                            if selected() {
-                                                accent()
-                                            } else {
-                                                theme().background
-                                            }
-                                        })
-                                        .child(lucide_icon(icon, 23., move || {
-                                            color(if selected() {
-                                                theme().primary_foreground
-                                            } else {
-                                                theme().muted_foreground
-                                            })
-                                        })),
-                                )
-                                .child(
-                                    text(tr(key))
-                                        .max_w(px(68.))
-                                        .text_size(px(12.))
-                                        .truncate()
-                                        .text_color(|| theme().foreground),
-                                )
-                                .into_element()
-                        })
-                        .collect::<Vec<_>>()
-                })),
-        )
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .child(
-                    icon_button(
-                        Lucide::ChevronLeft,
-                        tr("profile_view.previous_page"),
-                        || false,
-                        move || {
-                            select_kind(PAGES[(page.get() + PAGES.len() - 1) % PAGES.len()][0].0)
-                        },
-                    )
-                    .test_id("profiler.previous")
-                    .disabled(locked),
-                )
-                .children(PAGES.iter().enumerate().map(move |(n, items)| {
+                .gap_1()
+                .children(SCENES.iter().map(|&(kind, key, icon)| {
+                    let selected = move || profiler_kind() == kind;
                     button()
-                        .test_id(&format!("profiler.page.{n}"))
-                        .accessibility_label(tr(items[0].1))
-                        .selected(move || page.get() == n)
-                        .w(px(22.))
-                        .h(px(18.))
+                        .test_id(key)
+                        .w(relative(0.48))
+                        .min_w(px(85.))
+                        .h(px(31.))
+                        .flex_row()
                         .items_center()
-                        .justify_center()
-                        .disabled(locked)
-                        .on_press(move || select_kind(items[0].0))
-                        .child(view().size(px(7.)).rounded_full().bg(move || {
-                            if page.get() == n {
+                        .gap_1()
+                        .px_1()
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(move || {
+                            if selected() {
                                 theme().primary
                             } else {
                                 theme().border
                             }
+                        })
+                        .bg(move || {
+                            if selected() {
+                                theme().accent
+                            } else {
+                                theme().background
+                            }
+                        })
+                        .accessibility_label(tr(key))
+                        .tooltip(crate::controls::hint_tooltip(tr(key)))
+                        .selected(selected)
+                        .disabled(locked)
+                        .on_press(move || select_kind(kind))
+                        .child(lucide_icon(icon, 16., move || {
+                            color(if selected() {
+                                theme().primary
+                            } else {
+                                theme().muted_foreground
+                            })
                         }))
+                        .child(
+                            text(tr(key))
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(|| theme().foreground),
+                        )
                         .into_element()
-                }))
-                .child(
-                    icon_button(
-                        Lucide::ChevronRight,
-                        tr("profile_view.next_page"),
-                        || false,
-                        move || select_kind(PAGES[(page.get() + 1) % PAGES.len()][0].0),
-                    )
-                    .test_id("profiler.next")
-                    .disabled(locked),
-                ),
+                })),
         )
         .child(
             text(|| {
@@ -687,6 +665,8 @@ fn scenes() -> impl IntoElement {
                     Kind::Network => "profile_view.network_help",
                     Kind::Energy => "energy_view.help",
                     Kind::Launch => "panels.profiler_launch_help",
+                    Kind::Realtime => "profile_view.monitor_hint",
+                    Kind::NativeAllocation => "profile_view.native_hint",
                     _ => "panels.profiler_no_report",
                 })()
             })
@@ -699,7 +679,9 @@ fn scenes() -> impl IntoElement {
 fn primary_label() -> SharedString {
     tr(if busy() {
         "panels.profiler_busy"
-    } else if locked() {
+    } else if locked()
+        || (profiler_kind() == Kind::Realtime && state().with(|s| s.monitor.is_some()))
+    {
         "panels.profiler_stop"
     } else {
         "profile_view.create"
@@ -728,25 +710,23 @@ fn session() -> impl IntoElement {
             || needs_process(profiler_kind()) || profiler_kind() == Kind::Network,
             process_picker,
         ))
-        .child(config_menu(
-            Lucide::Activity,
-            tr("panels.profiler_realtime"),
-            move || menu_width.get(),
-            [
-                (Kind::Memory, "panels.profiler_memory"),
-                (Kind::Network, "panels.profiler_network"),
-                (Kind::Energy, "energy_view.title"),
-            ]
-            .into_iter()
-            .map(|(kind, key)| {
-                menu_action(tr(key), move || {
-                    select_kind(kind);
-                    record();
+        .child(
+            scope_chip(
+                tr("panels.profiler_realtime"),
+                || profiler_kind() == Kind::Realtime,
+                || select_kind(Kind::Realtime),
+            )
+            .test_id("profiler.realtime")
+            .disabled(locked),
+        )
+        .child(when(
+            || state().with(|s| s.monitor.is_some()),
+            || {
+                secondary_icon_button(Lucide::Square, tr("profile_view.stop_monitor"), || {
+                    dispatch(Action::StopMonitor)
                 })
                 .disabled(locked)
-                .into_element()
-            })
-            .collect(),
+            },
         ))
         .child(scenes())
         .child(when(
@@ -800,7 +780,10 @@ fn session() -> impl IntoElement {
                         || {
                             if busy() {
                                 Lucide::LoaderCircle
-                            } else if locked() {
+                            } else if locked()
+                                || (profiler_kind() == Kind::Realtime
+                                    && state().with(|s| s.monitor.is_some()))
+                            {
                                 Lucide::Square
                             } else {
                                 Lucide::Activity
@@ -873,6 +856,7 @@ fn results(heap: bool) -> impl IntoElement {
         .flex_col()
         .p_2()
         .gap_2()
+        .child(sessions::toolbar())
         .child(when(
             || profiler_kind() == Kind::Heap || displayed_kind() == Kind::Heap,
             snapshots::markers,

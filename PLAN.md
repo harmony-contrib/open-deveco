@@ -200,6 +200,7 @@
 2. **Profiler 深度采样与崩溃符号反解（`PLACEHOLDER-07` 深化）**：
    - [x] [Profiler](docs/module-profiler.md) 接入 Ark CDP 与 HDC，支持 CPU 火焰图、堆快照支配树及对比、PSS、帧与启动时间轴和整机网络速率。
    - [x] [Profiler](docs/module-profiler.md) 支持 ArkVM 动态堆快照、能耗采样与 Inspector 请求分析。
+   - [#230](https://github.com/harmony-contrib/open-deveco/issues/230) [Profiler](docs/module-profiler.md) 提供实时监控、多会话导入导出、分配采样、线程泳道及应用体检基线。[数据库检查器](docs/module-device.md) 支持设备事务写入、偏好设置集合和数据导出。
    - [x] [#83](https://github.com/harmony-contrib/open-deveco/issues/83) [AppAnalyzer 与图形分析](docs/module-profiler.md) 支持本地自动和手动体检、分项阈值、报告导出、RenderService 节点分步查看和绘制区域叠加。
    - [x] [#19](https://github.com/harmony-contrib/open-deveco/issues/19) [FaultLog 堆栈分析](docs/module-profiler.md) 支持完整日志、离线导入、ArkTS Source Map 与 Native LLVM 反解、工程帧源码跳转。
 3. **测试与代码质量体系**：

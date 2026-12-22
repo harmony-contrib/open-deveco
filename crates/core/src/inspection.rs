@@ -49,13 +49,44 @@ pub trait DebugFiles: Send + Sync {
     fn delete(&self, path: &str, recursive: bool) -> CoreResult<()>;
 }
 
-/// A single read-only snapshot, including any committed WAL frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreferenceChange {
+    Insert(PreferencesEntry),
+    Delete(PreferencesEntry),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DatabaseChange {
+    Statement(String),
+    Cell {
+        table: String,
+        row: usize,
+        column: usize,
+        value: String,
+    },
+}
+
+/// Queries always run on an isolated snapshot, including committed WAL frames.
+/// Explicit writes require a live debugger connection and invalidate the snapshot.
 pub trait SandboxDatabase: Send + Sync {
+    fn write(&self, _change: DatabaseChange) -> CoreResult<usize> {
+        Err(crate::CoreError::NotImplemented("Database write"))
+    }
+    fn export(&self, _sql: &str, _json: bool) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("Database export"))
+    }
     fn tables(&self) -> &[SandboxDbTable];
     fn query(&self, sql: &str, offset: usize, limit: usize) -> CoreResult<SandboxQueryResult>;
 }
 
 pub trait AppInspection: Send + Sync {
+    fn change_preference(
+        &self,
+        _path: &str,
+        _change: PreferenceChange,
+    ) -> CoreResult<Vec<PreferencesEntry>> {
+        Err(crate::CoreError::NotImplemented("Preferences write"))
+    }
     fn files(&self) -> &[SandboxFile];
     fn database(&self, path: &str) -> CoreResult<Arc<dyn SandboxDatabase>>;
     fn preferences(&self, path: &str) -> CoreResult<Vec<PreferencesEntry>>;

@@ -273,6 +273,18 @@ impl CdpClient {
         let result = self.request("Profiler.stop", json!({}))?;
         Ok(result.to_string())
     }
+    pub(super) fn start_allocations(&self) -> CoreResult<()> {
+        self.request("HeapProfiler.enable", json!({}))?;
+        self.request(
+            "HeapProfiler.startSampling",
+            json!({"samplingInterval":32768}),
+        )
+        .map(|_| ())
+    }
+    pub(super) fn stop_allocations(&self) -> CoreResult<String> {
+        let result = self.request("HeapProfiler.stopSampling", json!({}))?;
+        Ok(result.to_string())
+    }
     pub(super) fn take_heap_snapshot(&self) -> CoreResult<String> {
         self.request("HeapProfiler.enable", json!({}))?;
         *self.heap.lock().unwrap() = Some(Ok(String::new()));

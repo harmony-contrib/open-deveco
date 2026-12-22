@@ -127,6 +127,10 @@ mod tests {
         assert!(!app.screen().matches("id:fault.filter")?);
         app.wait_for("active=Frame")?;
 
+        app.press("id:profiler.realtime")?;
+        app.wait_for("active=Realtime")?;
+        app.press("id:profile_view.allocation")?;
+        app.wait_for("active=Allocation")?;
         app.press("id:profile_view.snapshot")?;
         app.wait_for("active=Heap")?;
         app.wait_for("id:profiler.pull")?;
@@ -136,15 +140,15 @@ mod tests {
         app.wait_for("active=Frame")?;
         app.press("id:panels.profiler_launch")?;
         app.wait_for("active=Launch")?;
-        app.press("id:profiler.page.1")?;
+        app.press("id:energy_view.title")?;
         app.wait_for("active=Energy")?;
-        app.press("id:profiler.page.2")?;
+        app.press("id:panels.profiler_network")?;
         app.wait_for("active=Network")?;
         app.wait_for("录制请求")?;
 
         app.press("id:panels.profiler_trace")?;
         app.wait_for("active=Trace")?;
-        app.press("id:profiler.page.3")?;
+        app.press("id:panels.profiler_cpu")?;
         app.wait_for("active=Cpu")?;
         app.press("id:panels.profiler_native")?;
         app.wait_for("active=NativeCpu")?;

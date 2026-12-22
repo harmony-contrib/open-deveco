@@ -1,24 +1,26 @@
 //! Local AppAnalyzer sessions. Screens and device identifiers never enter exports.
 use crate::{LaunchConfig, UiInspectorSnapshot, UiRect};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum AppAnalyzerCategory {
     Ux,
     Performance,
     Stability,
     Compliance,
+    Compatibility,
+    Security,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default)]
 pub enum QualityMode {
     #[default]
     Automatic,
     Manual,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum QualityRule {
     Touch,
     Overlap,
@@ -42,9 +44,14 @@ pub enum QualityRule {
     Obfuscation,
     Debuggable,
     PermissionReason,
+    DeviceTypes,
+    FoldableLayout,
+    ApiRange,
+    UnprotectedAbilities,
+    UnprotectedExtensions,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum QualityOutcome {
     Pass,
     Warning,
@@ -53,7 +60,7 @@ pub enum QualityOutcome {
 }
 
 /// Inclusive upper bounds for pass and warning. Crash limits are always zero.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 pub struct BenchmarkThreshold {
     pub rule: QualityRule,
     pub pass_max: f64,
@@ -78,7 +85,14 @@ impl Default for QualitySettings {
         use QualityRule::*;
         Self {
             mode: QualityMode::Automatic,
-            categories: vec![Ux, Performance, Stability, Compliance],
+            categories: vec![
+                Ux,
+                Performance,
+                Stability,
+                Compliance,
+                Compatibility,
+                Security,
+            ],
             thresholds: [
                 (ColdStartMs, 1500., 2500.),
                 (JankPercent, 5., 10.),
@@ -114,7 +128,7 @@ pub struct AppQualityRequest {
     pub settings: QualitySettings,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct QualitySource {
     /// Verified project-relative path, one-based coordinates.
     pub path: PathBuf,
@@ -122,7 +136,7 @@ pub struct QualitySource {
     pub column: usize,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct UxViolation {
     pub rule: QualityRule,
     pub page: usize,
@@ -132,7 +146,7 @@ pub struct UxViolation {
     pub source: Option<QualitySource>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct QualityCheck {
     pub category: AppAnalyzerCategory,
     pub threshold: BenchmarkThreshold,
@@ -141,8 +155,10 @@ pub struct QualityCheck {
     pub source: Option<QualitySource>,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct AppQualityReport {
+    #[serde(default)]
+    pub recorded_ms: i64,
     pub bundle: String,
     pub product: String,
     pub build_mode: String,

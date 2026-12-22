@@ -5,7 +5,7 @@ use open_deveco_core::{
 };
 use std::{path::Path, sync::atomic::AtomicUsize};
 
-fn sample() -> UiInspectorSnapshot {
+pub(super) fn sample() -> UiInspectorSnapshot {
     let node = UiInspectorNode {
         widget_type: "Button".into(),
         clickable: true,
@@ -329,4 +329,36 @@ fn stop_keeps_alerts_without_fabricating_power_when_charging() {
     assert_eq!(report.kind, Some(ProfileSampleKind::Energy));
     assert_eq!(report.energy[0].background_lock_ms, Some(31_000));
     assert!(report.timeline.is_empty());
+}
+
+#[test]
+fn local_manifest_checks_identify_constraints_and_exported_components() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut r = request();
+    r.project_root = root.to_owned();
+    r.module_root = root.join("entry");
+    r.settings.categories = vec![Compatibility, Security];
+    r.product = "default".into();
+    std::fs::create_dir_all(r.module_root.join("src/main")).unwrap();
+    std::fs::write(root.join("build-profile.json5"),r#"{app:{products:[{name:"default",compatibleSdkVersion:"6.0.0(20)",targetSdkVersion:18}]}}"#).unwrap();
+    std::fs::write(r.module_root.join("src/main/module.json5"),r#"{module:{
+        deviceTypes:["phone"],
+        abilities:[{orientation:"portrait",exported:true},{exported:true,skills:[{actions:["ohos.want.action.home"]}]}],
+        extensionAbilities:[{exported:true,permissions:["org.demo.permission"]}]
+    }}"#).unwrap();
+    let report = analyze(None, &r, &false.into()).unwrap();
+    let value = |rule| {
+        report
+            .checks
+            .iter()
+            .find(|c| c.threshold.rule == rule)
+            .unwrap()
+            .value
+    };
+    assert_eq!(value(DeviceTypes), Some(0.));
+    assert_eq!(value(FoldableLayout), Some(1.));
+    assert_eq!(value(ApiRange), Some(1.));
+    assert_eq!(value(UnprotectedAbilities), Some(1.));
+    assert_eq!(value(UnprotectedExtensions), Some(0.));
 }

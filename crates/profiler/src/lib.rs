@@ -3,13 +3,17 @@
 //! 对接设备与 ArkTS 采样服务，提供调用树、堆快照与时间轴分析，
 //! 设备侧 FaultLog 摘要反解，以及基于 `Mutex` 状态机的采集会话生命周期管理。
 
+mod allocation;
+mod archive;
 pub mod cpuprofile;
 mod energy;
 pub mod faultlog;
 mod heap;
+mod monitor;
 mod network;
 mod quality;
 mod rawheap;
+mod streamer;
 mod timeline;
 
 mod capture;
@@ -28,6 +32,7 @@ use std::{
 #[derive(Default)]
 struct ProfilerRuntimeState {
     active: Option<capture::Session>,
+    monitor: Option<monitor::Monitor>,
     latest_report: Option<ProfileReport>,
 }
 #[derive(Default)]
@@ -61,21 +66,23 @@ impl ArkProfilerService {
 
     /// 返回当前是否处于采集进行中状态。
     pub fn is_capturing(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active
-            .is_some()
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.active.is_some() || state.monitor.is_some()
     }
 
     /// 返回当前进行中的采集类型与设备标识（若未采集则返回 `None`）。
     pub fn active_session(&self) -> Option<(String, ProfileSampleKind)> {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
             .active
             .as_ref()
             .map(|s| (s.target.device_id.clone(), s.target.kind))
+            .or_else(|| {
+                state
+                    .monitor
+                    .as_ref()
+                    .map(|m| (m.id.clone(), ProfileSampleKind::Realtime))
+            })
     }
 
     /// 从磁盘路径加载并解析 `.cpuprofile` 文件。
@@ -91,7 +98,7 @@ impl ArkProfilerService {
 
     /// 将 `.cpuprofile` 采样数据关联到当前采集会话或更新为最新报告。
     pub fn ingest_cpuprofile(&self, device_id: &str, raw_json: &str) -> CoreResult<ProfileReport> {
-        let mut report = self.parse_cpuprofile(raw_json)?;
+        let mut report = archive::parse(raw_json.as_bytes().to_vec(), "cpuprofile", None, None)?;
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref mut active) = guard.active {
             report.device_id = active.target.device_id.clone();
@@ -110,6 +117,19 @@ impl ArkProfilerService {
 }
 
 impl ProfilerService for ArkProfilerService {
+    fn quality_history(
+        &self,
+        project: &Path,
+    ) -> CoreResult<Vec<open_deveco_core::AppQualityReport>> {
+        quality::history::load(project)
+    }
+    fn save_quality_report(
+        &self,
+        project: &Path,
+        report: &open_deveco_core::AppQualityReport,
+    ) -> CoreResult<()> {
+        quality::history::save(project, report)
+    }
     fn analyze_quality(
         &self,
         request: &open_deveco_core::AppQualityRequest,
@@ -197,6 +217,20 @@ impl ProfilerService for ArkProfilerService {
 
     fn start_target(&self, target: ProfileTarget) -> CoreResult<()> {
         let mut state = self.state.lock().unwrap();
+        if target.kind == ProfileSampleKind::Realtime {
+            if state.monitor.is_some() || self.analyzing.load(std::sync::atomic::Ordering::Acquire)
+            {
+                return Err(CoreError::InvalidInput(
+                    "Realtime Monitor already active".into(),
+                ));
+            }
+            let sources = self
+                .sources
+                .as_ref()
+                .ok_or(CoreError::NotImplemented("device"))?;
+            state.monitor = Some(monitor::Monitor::start(sources.device.clone(), target)?);
+            return Ok(());
+        }
         if state.active.is_some() || self.analyzing.load(std::sync::atomic::Ordering::Acquire) {
             return Err(CoreError::InvalidInput(
                 "A recording is already active".into(),
@@ -226,11 +260,27 @@ impl ProfilerService for ArkProfilerService {
         }
         if let Some(active) = state.active.take() {
             state.latest_report = Some(active.finish()?);
+        } else if let Some(monitor) = state.monitor.as_ref() {
+            if !device_id.is_empty() && device_id != monitor.id {
+                return Err(CoreError::InvalidInput(
+                    "Recording belongs to another device".into(),
+                ));
+            }
+            state.latest_report = Some(state.monitor.take().unwrap().finish()?);
         }
         Ok(())
     }
+    fn cancel_recording(&self) {
+        let session = self.state.lock().unwrap().active.take();
+        drop(session);
+    }
     fn cancel_capture(&self) {
-        self.state.lock().unwrap().active.take();
+        let (session, monitor) = {
+            let mut state = self.state.lock().unwrap();
+            (state.active.take(), state.monitor.take())
+        };
+        drop(session);
+        drop(monitor);
     }
     fn live_energy(&self) -> Vec<open_deveco_core::energy::EnergySample> {
         self.state
@@ -250,35 +300,37 @@ impl ProfilerService for ArkProfilerService {
             .map(capture::Session::timeline)
             .unwrap_or_default()
     }
-    fn import_profile(&self, path: &Path) -> CoreResult<ProfileReport> {
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("rawheap"))
-        {
-            return rawheap::import(path);
-        }
-        let size = fs::metadata(path)
-            .map_err(|e| CoreError::InvalidInput(e.to_string()))?
-            .len();
-        if size > 256 * 1024 * 1024 {
-            return Err(CoreError::InvalidInput(
-                "Maximum profile size: 256 MiB".into(),
-            ));
-        }
-        let raw = fs::read_to_string(path).map_err(|e| CoreError::InvalidInput(e.to_string()))?;
-        match path
-            .extension()
-            .and_then(|e| e.to_str())
+    fn live_monitor(&self) -> Vec<open_deveco_core::MonitorSample> {
+        self.state
+            .try_lock()
+            .ok()
+            .and_then(|s| s.monitor.as_ref().map(monitor::Monitor::live))
             .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "heapsnapshot" => capture::heap_report(&raw),
-            "txt" | "ftrace" | "trace" => timeline::trace(&raw, ProfileSampleKind::Trace, None),
-            "json" if raw.contains("\"recordSampleInfo\"") => cpuprofile::native(&raw),
-            "json" if raw.contains("\"node_fields\"") => capture::heap_report(&raw),
-            _ => self.parse_cpuprofile(&raw),
-        }
+    }
+    fn stop_monitor(&self) -> CoreResult<ProfileReport> {
+        let monitor = self
+            .state
+            .lock()
+            .unwrap()
+            .monitor
+            .take()
+            .ok_or_else(|| CoreError::InvalidInput("No active monitor".into()))?;
+        monitor.finish()
+    }
+    fn export_profile(&self, report: &ProfileReport, path: &Path) -> CoreResult<()> {
+        archive::export(report, path)
+    }
+    fn import_profile(&self, path: &Path) -> CoreResult<ProfileReport> {
+        archive::import(path)
+    }
+    fn symbolize_profile(
+        &self,
+        report: &mut ProfileReport,
+        root: &Path,
+        tools: &open_deveco_core::ToolchainSettings,
+        options: &open_deveco_core::FaultLogOptions,
+    ) -> CoreResult<()> {
+        faultlog::profile(report, root, tools, options)
     }
     fn compare_heap(
         &self,
