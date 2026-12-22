@@ -247,6 +247,37 @@ fn csv(value: &str) -> String {
     format!("\"{escape}{}\"", value.replace('"', "\"\""))
 }
 
+fn write_result(out: &str, cell: bool) -> CoreResult<usize> {
+    if out.trim() == "unavailable" {
+        return Err(super::invalid(
+            "The device debug shell has no sqlite3 executable",
+        ));
+    }
+    let mut lines = out.lines().rev();
+    if lines.next() != Some("committed") {
+        if out.contains("unable to open database") {
+            return Err(super::invalid(
+                "Device SQLite cannot open this application database for writing",
+            ));
+        }
+        return Err(super::invalid(
+            "Database changed, locked or unavailable. Refresh before saving.",
+        ));
+    }
+    // HarmonyOS prints an additional timing line after the query result.
+    // Only accept our own counter, followed by a successful commit.
+    let count = lines
+        .find_map(|line| line.trim().strip_prefix("ode_changes="))
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| super::invalid("Unexpected SQLite result. Refresh the snapshot."))?;
+    if cell && count != 1 {
+        return Err(super::invalid(
+            "The selected row has changed. Refresh the snapshot.",
+        ));
+    }
+    Ok(count)
+}
+
 impl SandboxDatabase for Snapshot {
     fn write(&self, change: DatabaseChange) -> CoreResult<usize> {
         let remote = self
@@ -274,42 +305,22 @@ impl SandboxDatabase for Snapshot {
         // quoting layers in different HDC versions. printf receives only
         // octal byte escapes. The interactive shell is never opened.
         let transaction = format!(
-            "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE; {sql}; SELECT changes(); COMMIT;\n"
+            "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE; {sql}; SELECT 'ode_changes=' || changes(); COMMIT;\n"
         );
         use std::fmt::Write;
         let mut command = String::with_capacity(transaction.len() * 4);
         for byte in transaction.bytes() {
             write!(command, "\\{byte:03o}").unwrap();
         }
-        let out = access.shell(&format!(
+        let out = access.file_command(&format!(
             r#"{direct} command -v sqlite3 >/dev/null || {{ echo unavailable; exit; }}
         ode_direct {path} &&
         [ ! -L {path}-wal ] && [ ! -L {path}-shm ] && [ ! -L {path}-journal ] &&
         [ "$(stat -c '%s:%i:%y' {path})" = {} ] && {wal} &&
-        printf '{command}' | sqlite3 -batch -bail -init /dev/null {path} && echo committed"#,
+        printf '{command}' | sqlite3 -batch -bail -init /dev/null {path} 2>&1 && echo committed || echo rejected"#,
             shell_quote(&remote.main)
         ))?;
-        if out.trim() == "unavailable" {
-            return Err(super::invalid(
-                "The device debug shell has no sqlite3 executable",
-            ));
-        }
-        let mut lines = out.lines().rev();
-        if lines.next() != Some("committed") {
-            return Err(super::invalid(
-                "Database changed, locked or unavailable. Refresh before saving.",
-            ));
-        }
-        let count = lines
-            .next()
-            .and_then(|s| s.trim().parse().ok())
-            .ok_or_else(|| super::invalid("Unexpected SQLite result. Refresh the snapshot."))?;
-        if cell && count != 1 {
-            return Err(super::invalid(
-                "The selected row has changed. Refresh the snapshot.",
-            ));
-        }
-        Ok(count)
+        write_result(&out, cell)
     }
 
     fn export(&self, sql: &str, json: bool) -> CoreResult<String> {
@@ -432,6 +443,19 @@ impl SandboxDatabase for Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn write_count_ignores_device_timing_but_requires_a_successful_commit() {
+        assert_eq!(
+            write_result("ode_changes=1\ncost: 6836 us\ncommitted\n", true).unwrap(),
+            1
+        );
+        assert_eq!(write_result("ode_changes=0\ncommitted", false).unwrap(), 0);
+        assert!(write_result("ode_changes=0\ncommitted", true).is_err());
+        assert!(write_result("ode_changes=1\nrejected", false).is_err());
+        assert!(write_result("1\ncost: 6836 us\ncommitted", false).is_err());
+        assert!(write_result("unable to open database\nrejected", true).is_err());
+    }
+
     #[test]
     fn prepares_guarded_writes_and_exports_all_rows_without_mutating_the_snapshot() {
         let dir = tempfile::tempdir().unwrap();
