@@ -145,6 +145,12 @@ fn disabled() -> bool {
 }
 
 fn confirm() {
+    // Dismissing the prompt disposes its owner. Keep the selected device,
+    // service and task bound to the project that opened the file browser.
+    crate::projects::on_project(apply_prompt);
+}
+
+fn apply_prompt() {
     if disabled() {
         return;
     }
@@ -196,8 +202,10 @@ fn resolve_download(choice: DownloadChoice) {
         return;
     }
     if let Some(Prompt::Download(plan)) = Files::state().with_untracked(|s| s.page.prompt.clone()) {
-        dismiss();
-        scoped::save_download(plan, choice);
+        crate::projects::on_project(move || {
+            dismiss();
+            scoped::save_download(plan, choice);
+        });
     }
 }
 

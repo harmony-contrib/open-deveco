@@ -166,6 +166,7 @@ fn bundle(name: &str) {
 
 #[component]
 fn FileHarness() -> impl IntoElement {
+    crate::projects::test_scope();
     crate::theme::apply_ide_theme();
     crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
     crate::plugins::initialize();
@@ -230,6 +231,10 @@ fn scoped_editor_and_file_confirmations_stay_in_the_selected_bundle() -> Result<
         app.wait_for_gone(button, tick)?;
         app.wait_for("Ready")?;
     }
+    assert_eq!(
+        fixture.0.lock().unwrap().as_slice(),
+        ["normal", "download Skip", "download KeepBoth"]
+    );
     app.press("id:files.sandbox")?;
     app.wait_for(item)?;
     assert!(
