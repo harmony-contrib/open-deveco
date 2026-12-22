@@ -107,7 +107,9 @@ fn row(entry: &MarketplaceEntry, current: Signal<Option<Selection>>) -> AnyEleme
     } else {
         r.name.clone()
     };
-    let action = if r.yanked {
+    let action = if entry.conflicting_source.is_some() {
+        "marketplace.id_conflict"
+    } else if r.yanked {
         "marketplace.withdrawn_short"
     } else if !entry.compatible {
         "plugins.incompatible"
@@ -289,6 +291,14 @@ fn detail(item: &MarketplaceEntry, needs_approval: bool) -> AnyElement {
             r.publisher, r.category, item.source
         ))))
         .child(note(SharedString::from(r.id.clone())));
+    if let Some(source) = &item.conflicting_source {
+        let source = source.clone();
+        body = body.child(
+            text(move || nsh_core::t!("marketplace.installed_elsewhere", source = source.as_str()))
+                .text_size(px(12.5))
+                .text_color(|| theme().destructive),
+        );
+    }
     if item.conflict {
         body = body.child(notice("marketplace.conflict"));
     }
@@ -592,4 +602,52 @@ fn search(page: Signal<Page>) -> impl IntoElement {
             parts.push(content(results, current, page));
             parts
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_engine::EngineConfig;
+    use nsh_testing::Headless;
+
+    #[component]
+    fn ForeignInstallation() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let entry = MarketplaceEntry {
+            source: "community".into(),
+            conflicting_source: Some("studio".into()),
+            conflict: true,
+            compatible: true,
+            release: MarketplaceRelease {
+                id: "demo.theme".into(),
+                name: "Theme".into(),
+                version: "1.0.0".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        view()
+            .size_full()
+            .flex_col()
+            .child(row(&entry, signal(None)))
+            .child(detail(&entry, false))
+    }
+
+    #[test]
+    fn a_foreign_id_names_the_owner_without_advertising_management() -> Result<(), String> {
+        let mut ui = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
+            ForeignInstallation,
+        >()))
+        .expect("plugin detail");
+        ui.wait_for("ID conflict")?;
+        ui.wait_for("This plugin ID is already installed from studio.")?;
+        assert!(
+            !ui.screen()
+                .texts()
+                .iter()
+                .any(|text| text.contains("Manage access") || text.contains("Installed ·"))
+        );
+        Ok(())
+    }
 }
