@@ -294,7 +294,7 @@ fn online() -> impl IntoElement {
                     .child(when(
                         || store::devices().is_empty(),
                         || {
-                            text(tr("panels.device_none"))
+                            text(store::device_list_placeholder)
                                 .p_4()
                                 .text_size(px(13.))
                                 .text_color(|| theme().muted_foreground)

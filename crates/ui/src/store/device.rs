@@ -59,6 +59,16 @@ pub(crate) fn discover_devices(device: Arc<dyn DeviceService>, announce: bool) {
 }
 
 fn apply_devices(s: &mut IdeState, result: Result<Vec<DeviceInfo>, String>, announce: bool) {
+    // A failed refresh cannot validate the previous list. Invalidate its
+    // deployment targets as well as its rows, retaining explicit selection mode.
+    s.device_refresh_error = result.as_ref().err().cloned();
+    if !matches!(&result, Ok(list) if !list.is_empty()) {
+        s.devices.clear();
+        s.selected_device_id = None;
+        if let Some(targets) = &mut s.run_devices {
+            targets.clear();
+        }
+    }
     match result {
         Ok(list) if !list.is_empty() => {
             let online = |id: &String| {
@@ -92,11 +102,6 @@ fn apply_devices(s: &mut IdeState, result: Result<Vec<DeviceInfo>, String>, anno
             }
         }
         Ok(_) => {
-            s.devices.clear();
-            s.selected_device_id = None;
-            if let Some(targets) = &mut s.run_devices {
-                targets.clear();
-            }
             if announce {
                 s.status_message = StatusText::Key("status.no_hdc_device");
             }
@@ -119,6 +124,18 @@ fn apply_devices(s: &mut IdeState, result: Result<Vec<DeviceInfo>, String>, anno
             );
         }
     }
+}
+
+pub(crate) fn device_list_placeholder() -> SharedString {
+    state().with(|s| match &s.device_refresh_error {
+        Some(error) => format!(
+            "{} · {}",
+            nsh_core::t!("failures.device_refresh"),
+            format_err_detail(error)
+        )
+        .into(),
+        None => nsh_core::t!("panels.device_none").into(),
+    })
 }
 
 pub fn devices() -> Vec<DeviceInfo> {
@@ -650,6 +667,10 @@ mod tests {
                             .child(text("Timeout")),
                     )
             }))
+            .child(when(
+                || devices().is_empty(),
+                || text(device_list_placeholder),
+            ))
             .child(text(|| selected_device_id().unwrap_or_default()))
     }
 
@@ -663,12 +684,20 @@ mod tests {
         app.press("Refresh")?;
         app.wait_for("Complete")?;
         app.press("Refresh")?;
+        app.press("Complete")?;
+        app.wait_for("test-device")?;
+        app.press("Refresh")?;
+        app.wait_for("Timeout")?;
         app.press("Timeout")?;
+        let failure = "Could not refresh the device list · process failed: HDC timed out";
+        app.wait_for(failure)?;
+        app.wait_for_gone("test-device", Duration::from_secs(1))?;
         app.wait_for_gone("Complete", Duration::from_secs(1))?;
         app.press("Refresh")?;
         app.wait_for("Complete")?;
         app.press("Complete")?;
         app.wait_for("test-device")?;
+        app.wait_for_gone(failure, Duration::from_secs(1))?;
         app.wait_for_gone("Complete", Duration::from_secs(1))
     }
 }
