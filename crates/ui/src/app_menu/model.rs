@@ -259,6 +259,50 @@ mod tests {
     }
 
     #[component]
+    fn RenameAvailability() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let native = menus(true);
+        let custom = menus(false);
+        let check = |writable: bool| {
+            for items in [native(), custom()] {
+                let rename = items
+                    .iter()
+                    .find(|i| i.key == Some("menu.refactor"))
+                    .unwrap()
+                    .children
+                    .iter()
+                    .find(|i| i.label == tr_string("tab_menu.rename_file")())
+                    .unwrap();
+                assert_eq!(rename.disabled, !writable);
+                assert_eq!(rename.run.is_some(), writable);
+            }
+        };
+        check(true);
+        store::format::toggle_lock();
+        check(false);
+        store::format::toggle_lock();
+        check(true);
+        store::seed_dirty_project_file("oh_modules/example/Index.ets");
+        check(false);
+        store::select_file(1);
+        check(true);
+        store::select_file(0);
+        check(false);
+        text("rename checked")
+    }
+
+    #[test]
+    fn rename_follows_the_active_file_and_its_lock_in_both_menus() -> Result<(), String> {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<RenameAvailability>());
+        Headless::start(config)
+            .expect("rename menu")
+            .wait_for("rename checked")
+    }
+
+    #[component]
     fn SameMenus() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
