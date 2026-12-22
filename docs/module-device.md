@@ -41,7 +41,7 @@
 - **工具链同步**：修改设置中的 `hdc_path` / `sdk_path` 后需调用 `DeviceService::configure_toolchain(&settings)` 才会即时切换 `hdc` 查找路径（`ui::store::save_toolchain_modal` 与 `desktop` 入口均已接入）。
 - **`hdc` 失败识别**：许多 `hdc` 子命令即使失败也会返回退出码 0 并在 stdout 打印 `[Fail]` / `Failure` / `error:`；`hdc::check_hdc_output_error` 与 `hdc::exec_hdc_shell` 已做统一检测拦截，同时对 `cat` 布局文件内容关闭正文关键字误判（防止 UI 文本包含 `"Error:"` 触发假失败）。
 - **Inspector 与 FaultLog 安全限制**：`inspector.rs` 自研迭代栈式 JSON 解析器避免递归爆栈，限制最大 JSON 嵌套深度（2048）与节点树深度（128）；FaultLog 拉取按 `ls -1t` 倒序筛选 `jscrash` / `cppcrash` / `appfreeze` / `syswarning` 并截断摘要字节上限（4096B / 40 行）。
-- **实时布局检查**通过 [Inspector 通道](../crates/device/src/inspector/channel.rs)建立临时 HDC 转发，将本机回环端口连接至所选进程的 `arkchannel`。一个 WebSocket 会话按帧请求布局树与截屏，可按需接收 RS 节点、图层纹理、状态绑定和窗口事件。关闭检查面板或切换设备后停止请求并释放转发。首帧未能建立时回退到静态抓取。运行时未提供的属性不作估算。
+- **实时布局检查**通过 [Inspector 通道](../crates/device/src/inspector/channel.rs)建立临时 HDC 转发，将本机回环端口连接至所选进程的 `arkchannel`。会话通过 `WMS.windowList` 刷新窗口列表。选择应用弹窗或子窗口后，布局树和三维图层使用同一窗口 ID。一个 WebSocket 会话按帧请求布局树与截屏，可按需接收 RS 节点、图层纹理、状态绑定和窗口事件。关闭检查面板或切换设备后停止请求并释放转发。首帧未能建立时回退到静态抓取。运行时未提供的属性不作估算。
 - **离线布局归档**由 [archive.rs](../crates/device/src/inspector/archive.rs) 读写。Open-DevEco 使用版本化 ZIP 容器保存 `layout.json`、可选的 `screen.png` 和 `layers/<序号>.png`，布局 JSON 保存图层与组件的对应关系。读取按固定文件名在内存中完成，限制解码像素、节点数量和解压数据大小，写入经临时文件替换目标。
 - **Inspector 快照与截屏**：`DeviceService::capture_ui_inspector` 在一次抓取中先执行 `uitest dumpLayout` 获取布局树，再执行 `snapshot_display -f /data/local/tmp/opendeveco_screen_<uuid>.jpeg` 并用 `hdc file recv` 拉回临时目录，经 `image` 解码后统一编码为 PNG 存入 `UiInspectorSnapshot::screenshot_png`，同时记录屏幕像素宽高与抓取时间；无论成功失败都会清理设备端临时截图文件。`[bounds]` 字符串由 `UiRect::parse` 解析为 `left/top/right/bottom`，`hit_test_ui_nodes` 按可见节点深度返回最内层命中索引。
 - 后续可在 `hdc.rs` 中接入 `hdc_rs` 原生协议客户端，与 HDC CLI 共用传输接口。

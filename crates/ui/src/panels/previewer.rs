@@ -1,5 +1,6 @@
 //! Live ArkUI frames and source navigation. The preview service owns the SDK session.
 mod console;
+mod inspect;
 #[cfg(test)]
 mod interactions;
 mod profiles;
@@ -16,24 +17,32 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 use nsh_core::{KeyEvent, LineHeight, TouchEvent, TouchPhase, WheelEvent, element::ImageSrc};
 use open_deveco_core::{
-    PreviewDevice, PreviewDeviceProfile, PreviewInputEvent, PreviewNode, PreviewPreset,
-    PreviewRegion, PreviewReload, PreviewRequest, PreviewSnapshot, PreviewState, PreviewTarget,
-    ToolchainSettings,
+    PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewNode,
+    PreviewPreset, PreviewRegion, PreviewReload, PreviewRequest, PreviewSnapshot, PreviewState,
+    PreviewTarget, PreviewVariant, ToolchainSettings, UiInspectorNode,
 };
 use std::{path::PathBuf, time::Duration};
 
 const MAX_PREVIEW_RENDER_DEPTH: usize = 16;
-const DEVICES: [(PreviewDevice, &str); 6] = [
+const DEVICES: [(PreviewDevice, &str); 10] = [
     (PreviewDevice::Phone, "panels.preview_device_phone"),
     (PreviewDevice::Folded, "panels.preview_device_fold"),
+    (PreviewDevice::HalfFolded, "panels.preview_device_half"),
     (PreviewDevice::Unfolded, "panels.preview_device_open"),
     (PreviewDevice::Tablet, "panels.preview_device_tablet"),
     (PreviewDevice::TwoInOne, "panels.preview_device_pc"),
     (PreviewDevice::Wearable, "panels.preview_device_watch"),
+    (
+        PreviewDevice::SquareWearable,
+        "panels.preview_device_square_watch",
+    ),
+    (PreviewDevice::Tv, "panels.preview_device_tv"),
+    (PreviewDevice::Car, "panels.preview_device_car"),
 ];
 
 #[derive(Clone, PartialEq, Eq)]
 struct Source {
+    variant: PreviewVariant,
     root: PathBuf,
     entry: PathBuf,
     toolchain: ToolchainSettings,
@@ -43,6 +52,9 @@ struct Source {
 
 #[derive(Clone, Copy)]
 struct Viewport {
+    components: Signal<Vec<UiInspectorNode>>,
+    selected: Signal<Option<usize>>,
+    bitmap: Signal<Option<PreviewFrame>>,
     target: Signal<PreviewTarget>,
     frame: Signal<Option<ImageSrc>>,
     screen: Signal<(u32, u32)>,
@@ -58,6 +70,9 @@ struct Viewport {
 impl Viewport {
     fn new() -> Self {
         Self {
+            components: signal(Vec::new()),
+            selected: signal(None),
+            bitmap: signal_with(None, SignalEquals::Never),
             target: signal(PreviewTarget::default()),
             frame: signal(None),
             screen: signal((1, 1)),
@@ -105,6 +120,7 @@ struct Panel {
     settings: Signal<bool>,
     mask: Signal<bool>,
     tree: Signal<bool>,
+    sync_input: Signal<bool>,
 }
 
 impl Panel {
@@ -141,6 +157,7 @@ impl Panel {
             settings: signal(false),
             mask: signal(true),
             tree: signal(false),
+            sync_input: signal(false),
         }
     }
 
@@ -217,6 +234,9 @@ impl Panel {
     fn clear(self) {
         self.frame.set(None);
         self.regions.set(Vec::new());
+        self.views[self.index].components.set(Vec::new());
+        self.views[self.index].selected.set(None);
+        self.views[self.index].bitmap.set(None);
         self.hovered.set(None);
         self.error.set(SharedString::default());
     }
@@ -238,10 +258,26 @@ impl Panel {
         revision: u64,
         toolchain: ToolchainSettings,
         active: Option<(PathBuf, SharedString)>,
+        variant: PreviewVariant,
     ) {
         let previous = self.source.get_untracked().filter(|s| s.root == root);
         // Stack navigation must not replace a paused Previewer with the selected source.
-        if self.debugging.get_untracked() && previous.is_some() {
+        if self.debugging.get_untracked()
+            && let Some(source) = previous.as_ref()
+        {
+            if source.revision != revision
+                && source.variant == variant
+                && source.toolchain == toolchain
+                && self.live.get_untracked()
+                && self.status.get_untracked() == PreviewState::Running
+            {
+                self.source.update(|s| {
+                    if let Some(s) = s {
+                        s.revision = revision;
+                    }
+                });
+                self.launch_mode(PreviewReload::Live);
+            }
             return;
         }
 
@@ -251,7 +287,7 @@ impl Panel {
                     path.extension().and_then(|e| e.to_str()),
                     Some("js" | "hml")
                 ) && path.components().any(|p| p.as_os_str() == "pages"));
-            let inspecting = self.inspect.get_untracked()
+            let inspecting = (self.inspect.get_untracked() || self.tree.get_untracked())
                 && self.views.iter().take(self.count.get_untracked()).any(|v| {
                     v.regions
                         .with_untracked(|rs| rs.iter().any(|r| r.file == path))
@@ -270,6 +306,7 @@ impl Panel {
             return;
         };
         let source = Source {
+            variant,
             root,
             entry,
             toolchain,
@@ -283,9 +320,11 @@ impl Panel {
             .as_ref()
             .is_none_or(|old| old.entry != source.entry);
         let reload = new_file
-            || previous
-                .as_ref()
-                .is_some_and(|old| old.revision != revision || old.toolchain != source.toolchain);
+            || previous.as_ref().is_some_and(|old| {
+                old.revision != revision
+                    || old.toolchain != source.toolchain
+                    || old.variant != source.variant
+            });
         // The SDK compiles saved files. Keep the active target and its frame in
         // sync until the next save, even while typing a new decorator.
         if !reload
@@ -376,13 +415,15 @@ impl Panel {
             profiles.push(slot.target.get_untracked().profile);
         }
         let request = PreviewRequest {
+            variant: source.variant,
             entry_file: source.entry,
             root: source.root,
             toolchain: source.toolchain,
             target: self.main().target.get_untracked(),
         };
         let service = app_services().preview;
-        if let Some(target) = service.preview_debug_target() {
+        let continue_debug = self.debugging.get_untracked() && mode == PreviewReload::Live;
+        if !continue_debug && let Some(target) = service.preview_debug_target() {
             store::forget_preview_session(target);
         }
         let result = if debug {
@@ -390,7 +431,7 @@ impl Panel {
         } else {
             service.reload_profiles(request, &profiles, mode)
         };
-        self.debugging.set(debug);
+        self.debugging.set(debug || continue_debug);
         if let Err(err) = result {
             self.stop();
             let message = err.to_string();
@@ -422,7 +463,13 @@ impl Panel {
         for line in update.logs {
             self.output.append(self.index, line);
         }
+        if let Some(components) = update.components {
+            inspect::install(self.views[self.index], components);
+        }
         if let Some(frame) = update.frame {
+            self.views[self.index]
+                .bitmap
+                .set(Some(update.original_frame.unwrap_or_else(|| frame.clone())));
             self.screen.set((frame.screen_width, frame.screen_height));
             self.frame
                 .set(Some(ImageSrc::rgba(frame.width, frame.height, frame.rgba)));
@@ -450,7 +497,14 @@ pub fn previewer_body() -> impl IntoElement {
         let revision = store::preview_revision();
         let toolchain = store::current_toolchain();
         let active = store::active_file_snapshot();
-        untracked(|| panel.sync(root, revision, toolchain, active));
+        let variant = PreviewVariant {
+            product: store::active_product(),
+            targets: store::configurations::module_variants()
+                .into_iter()
+                .map(|(module, selected, _)| (module, selected))
+                .collect(),
+        };
+        untracked(|| panel.sync(root, revision, toolchain, active, variant));
     });
     let viewport = computed(store::emulator::controls::screen);
     effect(move || {
@@ -525,10 +579,6 @@ fn panel_body(panel: Panel) -> impl IntoElement {
                             move || panel.settings.get() && room.get() < 460.,
                             |s| s.hidden(),
                         )
-                        .on_layout(move |b: &Bounds<Points>| {
-                            height.set(b.size.height.0);
-                            width.set(b.size.width.0);
-                        })
                         .child(when(
                             move || !panel.error.get().is_empty(),
                             move || {
@@ -617,8 +667,7 @@ fn panel_body(panel: Panel) -> impl IntoElement {
                         .child(when(
                             move || {
                                 !panel.paused.get()
-                                    && (panel.tree.get()
-                                        || structural()
+                                    && (structural()
                                         || (!panel.error.get().is_empty()
                                             && panel.frame.with(Option::is_none)))
                             },
@@ -631,14 +680,52 @@ fn panel_body(panel: Panel) -> impl IntoElement {
                         ))
                         .child(when(
                             move || {
-                                !panel.tree.get()
-                                    && !structural()
+                                !structural()
                                     && !panel.paused.get()
                                     && panel.snapshot.with(Option::is_some)
                                     && (panel.error.get().is_empty()
                                         || panel.frame.with(Option::is_some))
                             },
-                            move || profiles::grid(panel, width, height),
+                            move || {
+                                let show = move || {
+                                    (panel.tree.get() || panel.inspect.get())
+                                        && panel.frame.with(Option::is_some)
+                                };
+                                view()
+                                    .w_full()
+                                    .flex_1()
+                                    .min_h(px(0.))
+                                    .flex_col()
+                                    .style_when(move || room.get() >= 530., |s| s.flex_row())
+                                    .child(
+                                        view()
+                                            .min_w(px(0.))
+                                            .min_h(px(0.))
+                                            .flex_1()
+                                            .flex_col()
+                                            .on_layout(move |b: &Bounds<Points>| {
+                                                height.set(b.size.height.0);
+                                                width.set(b.size.width.0);
+                                            })
+                                            .child(profiles::grid(panel, width, height)),
+                                    )
+                                    .child(when(show, move || {
+                                        view()
+                                            .w_full()
+                                            .h(relative(0.46))
+                                            .min_h(px(0.))
+                                            .flex_shrink_0()
+                                            .style_when(
+                                                move || room.get() >= 530.,
+                                                |s| s.w(px(246.)).h_full(),
+                                            )
+                                            .bg(|| theme().sidebar)
+                                            .child(dynamic(move || {
+                                                inspect::pane(panel.slot(panel.active.get()))
+                                                    .into_element()
+                                            }))
+                                    }))
+                            },
                         )),
                 )
                 .child(when(
@@ -770,6 +857,31 @@ fn titlebar(panel: Panel) -> impl IntoElement {
             )
             .test_id("preview.live"),
         )
+        .child(when(
+            move || panel.views[panel.active.get()].frame.with(Option::is_some),
+            move || {
+                view()
+                    .flex_row()
+                    .child(
+                        icon_button(
+                            Lucide::Camera,
+                            tr("panels.preview_screenshot"),
+                            || false,
+                            move || screenshot(panel),
+                        )
+                        .test_id("preview.screenshot"),
+                    )
+                    .child(
+                        icon_button(
+                            Lucide::Terminal,
+                            tr("panels.preview_open_logs"),
+                            move || panel.output.visible.get(),
+                            move || panel.output.toggle(),
+                        )
+                        .test_id("preview.logs"),
+                    )
+            },
+        ))
         .child(
             icon_menu(Lucide::EllipsisVertical, "panels.preview_options", 26.)
                 .child(menu_action(tr("panels.preview_settings"), move || {
@@ -947,6 +1059,18 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
             },
         ))
         .child(when(
+            move || panel.count.get() > 1,
+            move || {
+                icon_button(
+                    Lucide::Link,
+                    tr("panels.preview_sync_input"),
+                    move || panel.sync_input.get(),
+                    move || panel.sync_input.update(|v| *v = !*v),
+                )
+                .test_id("preview.sync-input")
+            },
+        ))
+        .child(when(
             move || room.get() >= 348.,
             move || {
                 icon_button(
@@ -1075,11 +1199,16 @@ fn settings_panel(panel: Panel, room: Signal<f32>) -> impl IntoElement {
     let locales = move || {
         [
             "zh-CN", "en-US", "zh-TW", "ru-RU", "de-DE", "es-ES", "fr-FR", "ja-JP", "ko-KR",
-            "ar-EG",
+            "ar-EG", "he-IL", "fa-IR",
         ]
         .into_iter()
         .map(move |locale| {
-            menu_action(locale, move || {
+            let label = if matches!(locale, "ar-EG" | "he-IL" | "fa-IR") {
+                format!("{locale} (RTL)")
+            } else {
+                locale.to_owned()
+            };
+            menu_action(SharedString::from(label), move || {
                 panel.profile(|p| p.locale = locale.replace('-', "_"))
             })
             .into_element()
@@ -1324,7 +1453,7 @@ fn device_view(panel: Panel, height: Signal<f32>) -> impl IntoElement {
                         || false,
                         move || {
                             send(
-                                panel.index,
+                                panel,
                                 PreviewInputEvent::Key {
                                     key: "Escape".into(),
                                     down: true,
@@ -1482,23 +1611,92 @@ fn hit(regions: &[PreviewRegion], x: u32, y: u32) -> Option<&PreviewRegion> {
     })
 }
 
-fn send(index: usize, event: PreviewInputEvent) {
-    if let Err(e) = app_services().preview.send_profile_input(index, event) {
-        log::warn!("Preview input: {e}");
+fn screenshot(panel: Panel) {
+    let index = panel.active.get_untracked();
+    let Some(frame) = panel.views[index].bitmap.get_untracked() else {
+        return;
+    };
+    let service = app_services().preview;
+    spawn(async move {
+        let dialog = nsh_core::file_dialog::SaveDialog::new()
+            .title(nsh_core::t!("panels.preview_screenshot"))
+            .file_name("Previewer.png");
+        let error = match pick_save_path(dialog).await {
+            Ok(Some(mut path)) => {
+                if path.extension().is_none() {
+                    path.set_extension("png");
+                }
+                match blocking(move || service.save_preview_frame(&path, &frame)).await {
+                    Ok(Ok(())) => {
+                        store::set_status_custom(nsh_core::t!("panels.preview_saved"));
+                        return;
+                    }
+                    Ok(Err(err)) => err.to_string(),
+                    Err(err) => err.to_string(),
+                }
+            }
+            Ok(None) => return,
+            Err(err) => err.to_string(),
+        };
+        panel.output.append(index, error);
+        panel.output.visible.set(true);
+    });
+}
+
+fn remap(event: &PreviewInputEvent, from: (u32, u32), to: (u32, u32)) -> PreviewInputEvent {
+    use PreviewInputEvent::*;
+    let scale = |v: u32, a: u32, b: u32| {
+        ((u64::from(v) * u64::from(b)) / u64::from(a.max(1))).min(u64::from(b.saturating_sub(1)))
+            as u32
+    };
+    let sx = |x| scale(x, from.0, to.0);
+    let sy = |y| scale(y, from.1, to.1);
+    match *event {
+        Press(x, y) => Press(sx(x), sy(y)),
+        Move(x, y) => Move(sx(x), sy(y)),
+        Release(x, y) => Release(sx(x), sy(y)),
+        Scroll { x, y, delta } => Scroll {
+            x: sx(x),
+            y: sy(y),
+            delta: (f64::from(delta) * f64::from(to.1) / f64::from(from.1.max(1))).round() as i32,
+        },
+        _ => event.clone(),
     }
 }
 
-fn keyboard(index: usize, e: &KeyEvent, down: bool) {
+fn send(panel: Panel, event: PreviewInputEvent) {
+    let service = app_services().preview;
+    let sync = panel.sync_input.get_untracked() && !matches!(event, PreviewInputEvent::Viewport(_));
+    for index in 0..panel.count.get_untracked() {
+        let target = panel.views[index];
+        let next = if index == panel.index {
+            event.clone()
+        } else if sync && target.status.get_untracked() == PreviewState::Running {
+            remap(
+                &event,
+                panel.screen.get_untracked(),
+                target.screen.get_untracked(),
+            )
+        } else {
+            continue;
+        };
+        if let Err(e) = service.send_profile_input(index, next) {
+            log::warn!("Preview input: {e}");
+        }
+    }
+}
+
+fn keyboard(panel: Panel, e: &KeyEvent, down: bool) {
     if (e.modifiers.cmd || e.modifiers.ctrl) && !e.modifiers.alt_graph {
         return;
     }
     if e.key.chars().count() == 1 {
         if down {
-            send(index, PreviewInputEvent::Text(e.key.to_string()));
+            send(panel, PreviewInputEvent::Text(e.key.to_string()));
         }
     } else {
         send(
-            index,
+            panel,
             PreviewInputEvent::Key {
                 key: e.key.to_string(),
                 down,
@@ -1521,7 +1719,7 @@ fn canvas_view(
     effect(move || {
         let w = (size.get().0 * pixel_ratio()).round() as u32;
         if w > 1 && panel.status.get() == PreviewState::Running {
-            send(panel.index, PreviewInputEvent::Viewport(w));
+            send(panel, PreviewInputEvent::Viewport(w));
         }
     });
     focus.on_focus_out(move || {
@@ -1543,7 +1741,7 @@ fn canvas_view(
             false,
         ))
         .child(dynamic(move || {
-            if !panel.inspect.get() {
+            if !panel.inspect.get() && !panel.tree.get() {
                 return view().into_element();
             }
             let (w, h) = panel.screen.get();
@@ -1557,7 +1755,14 @@ fn canvas_view(
                 .absolute()
                 .inset_0()
                 .pointer_events(nsh_core::PointerEvents::None);
-            if let Some([x, y, rw, rh]) = cursor_bounds {
+            let viewport = panel.views[panel.index];
+            let selected = viewport
+                .selected
+                .get()
+                .and_then(|i| viewport.components.with(|nodes| nodes.get(i)?.rect));
+            if let Some(rect) = selected {
+                layer = layer.child(crate::panels::inspector::overlay_box(rect, w, h, true));
+            } else if let Some([x, y, rw, rh]) = cursor_bounds {
                 layer = layer.child(
                     view()
                         .absolute()
@@ -1670,16 +1875,23 @@ fn canvas_view(
                     };
                     let (x, y) = project(touch.location);
                     if panel.inspect.get_untracked() {
-                        if e.phase == TouchPhase::Start
-                            && let Some(r) =
+                        if e.phase == TouchPhase::Start {
+                            let picked =
+                                panel.views[panel.index].components.with_untracked(|nodes| {
+                                    open_deveco_core::hit_test_ui_nodes(nodes, x as i32, y as i32)
+                                });
+                            if let Some(index) = picked {
+                                inspect::select(panel, index);
+                            } else if let Some(r) =
                                 panel.regions.with_untracked(|rs| hit(rs, x, y).cloned())
-                        {
-                            store::open_diagnostic_location(r.file, r.line, r.column);
+                            {
+                                store::open_diagnostic_location(r.file, r.line, r.column);
+                            }
                         }
                         return;
                     }
                     send(
-                        panel.index,
+                        panel,
                         match e.phase {
                             TouchPhase::Start => {
                                 focus.focus();
@@ -1710,7 +1922,7 @@ fn canvas_view(
                         / size.get_untracked().1.max(1.);
                     if delta != 0. {
                         send(
-                            panel.index,
+                            panel,
                             PreviewInputEvent::Scroll {
                                 x,
                                 y,
@@ -1724,7 +1936,7 @@ fn canvas_view(
                         space_down.set(true);
                         return;
                     }
-                    keyboard(panel.index, e, true);
+                    keyboard(panel, e, true);
                 })
                 .on_key_up(move |e: &KeyEvent| {
                     if matches!(e.key.as_ref(), " " | "Space") {
@@ -1732,7 +1944,7 @@ fn canvas_view(
                         pan_anchor.set(None);
                         return;
                     }
-                    keyboard(panel.index, e, false);
+                    keyboard(panel, e, false);
                 }),
         )
 }
@@ -2388,6 +2600,27 @@ fn extract_progress_percent(label: &str) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synchronized_gestures_use_the_destinations_physical_dimensions() {
+        use PreviewInputEvent::*;
+        let remap = |e| super::remap(&e, (400, 800), (600, 400));
+        assert_eq!(remap(Press(200, 400)), Press(300, 200));
+        assert_eq!(remap(Move(400, 800)), Move(599, 399));
+        assert_eq!(
+            remap(Scroll {
+                x: 20,
+                y: 80,
+                delta: -10
+            }),
+            Scroll {
+                x: 30,
+                y: 40,
+                delta: -5
+            }
+        );
+        assert_eq!(remap(Text("字".into())), Text("字".into()));
+    }
 
     #[test]
     fn maps_zoomed_pixels_and_picks_the_innermost_visible_node() {

@@ -29,7 +29,7 @@ mod project;
 pub use creation::*;
 pub use preview::{
     PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewPreset,
-    PreviewRegion, PreviewReload, PreviewRequest, PreviewTarget, PreviewUpdate,
+    PreviewRegion, PreviewReload, PreviewRequest, PreviewTarget, PreviewUpdate, PreviewVariant,
 };
 
 pub use build::{

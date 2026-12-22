@@ -18,9 +18,39 @@ use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
 type Inputs = BTreeMap<PathBuf, (u64, SystemTime)>;
 #[derive(Debug)]
+struct Compiled {
+    entry: PathBuf,
+    pages: BTreeMap<PathBuf, String>,
+    inputs: Inputs,
+}
+
+impl Compiled {
+    fn sources(&self, next: &Self, resize: bool) -> io::Result<(String, String)> {
+        if self.entry != next.entry
+            || self.inputs != next.inputs
+            || self.pages.keys().ne(next.pages.keys())
+        {
+            return Err(invalid("resources, imports or project settings changed"));
+        }
+        let (mut before, mut after) = (String::new(), String::new());
+        for (path, old) in &self.pages {
+            let new = &next.pages[path];
+            if old == new && (!resize || *path != self.entry) {
+                continue;
+            }
+            before.push_str(old);
+            before.push('\n');
+            after.push_str(new);
+            after.push('\n');
+        }
+        Ok((before, after))
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct Artifact {
     pub project: Project,
-    page: Option<(String, Inputs)>,
+    page: Option<Compiled>,
 }
 impl Artifact {
     pub fn capture(project: Project, request: &PreviewRequest) -> Self {
@@ -28,23 +58,17 @@ impl Artifact {
         Self { project, page }
     }
 }
-fn source(project: &Project, req: &PreviewRequest) -> io::Result<(String, Inputs)> {
+fn source(project: &Project, req: &PreviewRequest) -> io::Result<Compiled> {
     let stage = project
         .stage
         .as_ref()
-        .filter(|s| !s.card && req.target.component.is_none())
         .ok_or_else(|| invalid("not a Stage page"))?;
     let entry = req.entry_file.canonicalize()?;
-    let relative = entry.strip_prefix(&project.root).map_err(invalid)?;
-    let cache = stage
-        .cache(&project.module)
-        .join(relative)
-        .with_extension("ts");
-    if !cache.canonicalize()?.starts_with(&project.module) || cache.metadata()?.len() > 1024 * 1024
-    {
-        return Err(invalid("unexpected preview cache"));
-    }
+    let cache = stage.cache(&project.module);
     let mut inputs = Inputs::default();
+    let mut pages = BTreeMap::new();
+    // Bound retained compiler output per shared build, across all viewports.
+    let mut remaining = 8u64 * 1024 * 1024;
     for file in walkdir::WalkDir::new(&project.root)
         .into_iter()
         .filter_entry(|e| {
@@ -69,7 +93,6 @@ fn source(project: &Project, req: &PreviewRequest) -> io::Result<(String, Inputs
     {
         let file = file.map_err(invalid)?;
         if file.file_type().is_file()
-            && file.path() != entry
             && (matches!(
                 file.path().extension().and_then(|s| s.to_str()),
                 Some("ts" | "ets" | "js" | "mjs" | "json" | "json5" | "css" | "hml" | "so")
@@ -78,19 +101,34 @@ fn source(project: &Project, req: &PreviewRequest) -> io::Result<(String, Inputs
                 .components()
                 .any(|p| p.as_os_str() == "resources"))
         {
+            if file.path().extension().is_some_and(|e| e == "ets") {
+                let relative = file.path().strip_prefix(&project.root).map_err(invalid)?;
+                let compiled = cache.join(relative).with_extension("ts");
+                if compiled.is_file() && compiled.canonicalize()?.starts_with(&project.module) {
+                    let size = compiled.metadata()?.len();
+                    if size <= remaining && size <= 1024 * 1024 {
+                        remaining -= size;
+                        pages.insert(file.into_path(), fs::read_to_string(compiled)?);
+                        continue;
+                    }
+                }
+            }
             let m = file.metadata().map_err(invalid)?;
             inputs.insert(file.into_path(), (m.len(), m.modified()?));
         }
     }
-    Ok((fs::read_to_string(cache)?, inputs))
+    if !pages.contains_key(&entry) {
+        return Err(invalid("missing Stage preview cache"));
+    }
+    Ok(Compiled {
+        entry,
+        pages,
+        inputs,
+    })
 }
 
 pub(super) fn switches_fold(before: &PreviewDeviceProfile, after: &PreviewDeviceProfile) -> bool {
-    use open_deveco_core::PreviewDevice::{Folded, Unfolded};
-    matches!(
-        (before.device, after.device),
-        (Folded, Unfolded) | (Unfolded, Folded)
-    )
+    before.device != after.device && before.device.foldable() && after.device.foldable()
 }
 
 pub(super) fn settings(before: &PreviewDeviceProfile, after: &PreviewDeviceProfile) -> Vec<u8> {
@@ -111,9 +149,10 @@ pub(super) fn settings(before: &PreviewDeviceProfile, after: &PreviewDeviceProfi
     }
     if switches_fold(before, after) {
         out.extend(command(
-            "FoldStatus", "set",
+            "FoldStatus",
+            "set",
             json!({
-                "FoldStatus": if after.device == open_deveco_core::PreviewDevice::Folded { "fold" } else { "unfold" },
+                "FoldStatus": crate::protocol::fold_status(after.device),
                 "width": after.width,
                 "height": after.height
             }),
@@ -126,21 +165,28 @@ pub(super) fn settings(before: &PreviewDeviceProfile, after: &PreviewDeviceProfi
 }
 
 fn collect(tree: &Value, scale: u16, nodes: &mut Vec<Value>) {
+    let debug = &tree["$debugLine"];
+    let parsed = debug
+        .as_str()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let line = parsed.as_ref().unwrap_or(debug)["$line"]
+        .as_str()
+        .or_else(|| debug.as_str());
     if let (Some(id), Some(view), Some(line)) = (
-        tree["$ID"].as_i64(),
-        tree["$viewID"].as_str().and_then(|s| s.parse::<u64>().ok()),
-        tree["$debugLine"]
-            .as_str()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok()),
+        tree["$ID"]
+            .as_i64()
+            .or_else(|| tree["$ID"].as_str()?.parse().ok()),
+        tree["$viewID"]
+            .as_u64()
+            .or_else(|| tree["$viewID"].as_str()?.parse().ok()),
+        line,
     ) {
         let font = tree["$attrs"]["fontSize"]
             .as_str()
             .and_then(|v| v.strip_suffix("fp"))
             .and_then(|n| n.parse::<f64>().ok())
             .map(|n| n * 100. / f64::from(scale));
-        nodes.push(
-            json!({"id":id,"name":tree["$type"],"view":view,"line":line["$line"],"baseFont":font}),
-        );
+        nodes.push(json!({"id":id,"name":tree["$type"],"view":view,"line":line,"baseFont":font}));
     }
     if let Some(children) = tree["$children"].as_array() {
         for child in children {
@@ -229,12 +275,10 @@ pub(super) async fn patch(
     req: &PreviewRequest,
     scale: u16,
 ) -> io::Result<Vec<Vec<u8>>> {
-    let Some(((prev, old), (current, new))) = before.page.as_ref().zip(after.page.as_ref()) else {
+    let Some((old, new)) = before.page.as_ref().zip(after.page.as_ref()) else {
         return Err(invalid("no supported Stage page cache"));
     };
-    if old != new {
-        return Err(invalid("resources, imports or project settings changed"));
-    }
+    let (prev, current) = old.sources(new, scale != req.target.profile.font_scale)?;
     let mut nodes = vec![];
     collect(tree, scale, &mut nodes);
     let (node, ts, abc) = tools(&after.project, req)?;
@@ -274,6 +318,27 @@ pub(super) async fn patch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compares_changed_compiled_modules_and_keeps_other_inputs_as_guards() {
+        let compiled = |body: &str| Compiled {
+            entry: "Main.ets".into(),
+            inputs: Inputs::default(),
+            pages: BTreeMap::from([
+                ("Main.ets".into(), "entry".into()),
+                ("Item.ets".into(), body.to_string()),
+            ]),
+        };
+        let before = compiled("old");
+        let mut after = compiled("new");
+        let (a, b) = before.sources(&after, false).unwrap();
+        assert_eq!(a, "old\n");
+        assert_eq!(b, "new\n");
+        after
+            .inputs
+            .insert("build-profile.json5".into(), (1, SystemTime::UNIX_EPOCH));
+        assert!(before.sources(&after, false).is_err());
+    }
+
     #[test]
     fn fold_command_carries_the_new_physical_viewport() {
         use open_deveco_core::PreviewDevice::{Folded, Unfolded};

@@ -130,6 +130,7 @@ impl Change {
 }
 use open_deveco_core::{DapService, DebugSessionConfig, DebugSessionStatus, PreviewDebugTarget};
 
+#[derive(Clone)]
 pub(super) struct DebugRequest {
     pub dap: Arc<dyn DapService>,
     pub config: DebugSessionConfig,
@@ -479,7 +480,10 @@ async fn run(job: &mut Job, version: &mut u64) -> io::Result<()> {
             }
             Err(e) => return Err(e),
         }
-        job.output.edit(|s| s.state = PreviewState::Starting);
+        job.output.edit(|s| {
+            s.target = None;
+            s.state = PreviewState::Starting;
+        });
         while job.input.try_recv().is_ok() {}
     }
 }
@@ -617,6 +621,7 @@ async fn display(frame: &PreviewFrame, viewport: u32, output: &Shared) -> io::Re
     }
     output.edit(|s| {
         s.state = PreviewState::Running;
+        s.changes.original_frame = (copy.width != frame.width).then(|| frame.clone());
         s.changes.frame = Some(copy);
     });
     Ok(())
@@ -671,7 +676,7 @@ async fn communicate(
         Ok::<_, io::Error>(ws)
     })
     .await??;
-    let attachment = if let Some(DebugRequest { dap, config }) = job.debug.take() {
+    let attachment = if let Some(DebugRequest { dap, config }) = job.debug.clone() {
         let map = job
             .source_map
             .clone()
@@ -703,6 +708,7 @@ async fn communicate(
     let mut font_command: Option<Change> = None;
     let mut emulate_font_scale = false;
     let mut change: Option<Change> = None;
+    let mut paused = false;
 
     let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
     heartbeat.tick().await;
@@ -730,7 +736,14 @@ async fn communicate(
                     send = Some(protocol::input(event, lite, screen.0, screen.1));
                 }
             }
-            Ok(()) = job.refresh.changed(), if deadline.is_none() && pending_refresh.is_empty() => {
+            Ok(()) = job.refresh.changed(), if !paused && deadline.is_none() && pending_refresh.is_empty() => {
+                if let Some(link) = &attachment
+                    && matches!(link.dap.snapshot(&link.target.handle.session_id).map(|s|s.status),
+                        Some(DebugSessionStatus::Paused{..})) {
+                    // Defer the latest saved version until the debuggee resumes.
+                    paused = true;
+                    continue;
+                }
                 initial_scale = false;
                 change = Some(job.refresh.borrow_and_update().clone());
             }
@@ -796,8 +809,11 @@ async fn communicate(
                         Some(data) => serde_json::from_str(data).unwrap_or_default(),
                         None => reply["result"].clone(),
                     };
-                    let nodes = protocol::inspect(&reply["result"], &job.request.root);
-                    job.output.edit(|s| s.changes.regions = Some(nodes));
+                    let (components, regions) = protocol::inspect(&tree, &job.request.root);
+                    job.output.edit(|s| {
+                        s.changes.components = Some(components);
+                        s.changes.regions = Some(regions);
+                    });
                     if awaiting == 0 && font_command.is_none() {
                         deadline = None;
                     }
@@ -870,7 +886,13 @@ async fn communicate(
                 if let Some(link)=&attachment{
                     match link.dap.snapshot(&link.target.handle.session_id).map(|s|s.status){
                         Some(DebugSessionStatus::Paused{..})=>{last_seen=Instant::now();continue;}
-                        Some(DebugSessionStatus::Running|DebugSessionStatus::Starting)=>{}
+                        Some(DebugSessionStatus::Running|DebugSessionStatus::Starting)=>{
+                            if paused {
+                                paused = false;
+                                initial_scale = false;
+                                change = Some(job.refresh.borrow_and_update().clone());
+                            }
+                        }
                         _=>return Err(disconnected("Previewer debugger stopped")),
                     }
                 }
@@ -1001,6 +1023,7 @@ mod tests {
             session
                 .start(
                     PreviewRequest {
+                        variant: Default::default(),
                         root: ".".into(),
                         entry_file: format!("missing{n}.ets").into(),
                         toolchain: Default::default(),

@@ -55,6 +55,7 @@ pub(super) fn stop() {
 // previous target. Continued frames from a live session retain zoom and pose.
 fn reset_target(s: &mut InspectorPanelState) {
     reset_source(s);
+    s.window_id = None;
     s.snapshot = None;
     s.screenshot_uri = None;
     s.textures.clear();
@@ -134,6 +135,7 @@ pub(super) fn start(live: bool) {
 pub(super) fn update_options(s: &InspectorPanelState) {
     if let Some(slot) = &s.inbox {
         slot.lock().unwrap_or_else(|e| e.into_inner()).options = Some(InspectorOptions {
+            window_id: s.window_id,
             live: s.live,
             layers: s.three_d,
             events: s.record,
@@ -178,6 +180,20 @@ fn install(mut frame: Frame, offline: bool) {
             .map(|reason| format!("{} · {reason}", nsh_core::t!("inspector.fallback")).into());
         if offline {
             reset_target(s);
+        }
+        if s.window_id.is_some() && s.window_id != frame.snapshot.window_id {
+            s.window_id = None;
+            update_options(s);
+        }
+        if s.snapshot
+            .as_ref()
+            .is_some_and(|old| old.window_id != frame.snapshot.window_id)
+        {
+            s.selected_idx = None;
+            s.hovered_idx = None;
+            s.highlighted.clear();
+            s.collapsed.clear();
+            reset_source(s);
         }
         let (w, h) = snapshot_screen_size(&frame.snapshot);
         s.fit = compute_fit(s.viewport.0, s.viewport.1, w, h);
@@ -229,6 +245,16 @@ pub(super) fn select_tree(s: &mut InspectorPanelState, render: bool) {
     if changed {
         reset_source(s);
     }
+}
+
+pub(super) fn select_window(id: Option<u64>) {
+    let live = inspector_state().with_untracked(|s| s.live);
+    inspector_state().update(|s| {
+        s.window_id = id;
+    });
+    // A fresh channel prevents pending screenshots, RS nodes and layer replies
+    // from the old window being paired with the new window's tree.
+    start(live);
 }
 
 pub(super) fn select_process(p: DeviceProcessInfo, id: String) {

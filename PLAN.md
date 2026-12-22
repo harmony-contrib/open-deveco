@@ -197,6 +197,7 @@
 1. **[Previewer 像素渲染与交互](docs/module-preview.md)**：
    - [x] 支持 SDK 预览进程、页面与组件、卡片、设备形态切换、输入回传、源码双向定位和保存增量重载。无匹配引擎时保留结构化预览。
    - [x] Stage 页面局部热更新、多设备同屏、自定义设备配置、独立字号、API Mock 和 PreviewerLog。
+   - [x] 预览器跟随构建变体，支持运行时组件树、属性联动、同步输入和原始帧导出。[ArkUI Inspector](docs/module-ui.md#arkui-inspector) 支持窗口选择、属性筛选和交互式盒模型。
 2. **Profiler 深度采样与崩溃符号反解（`PLACEHOLDER-07` 深化）**：
    - [x] [Profiler](docs/module-profiler.md) 接入 Ark CDP 与 HDC，支持 CPU 火焰图、堆快照支配树及对比、PSS、帧与启动时间轴和整机网络速率。
    - [x] [Profiler](docs/module-profiler.md) 支持 ArkVM 动态堆快照、能耗采样与 Inspector 请求分析。

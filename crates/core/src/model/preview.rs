@@ -6,10 +6,20 @@ pub enum PreviewDevice {
     #[default]
     Phone,
     Folded,
+    HalfFolded,
     Unfolded,
     Tablet,
     TwoInOne,
     Wearable,
+    SquareWearable,
+    Tv,
+    Car,
+}
+
+impl PreviewDevice {
+    pub fn foldable(self) -> bool {
+        matches!(self, Self::Folded | Self::HalfFolded | Self::Unfolded)
+    }
 }
 
 /// Physical pixel dimensions, including any rotation. Scale is a percentage.
@@ -66,10 +76,11 @@ impl PreviewDeviceProfile {
         let (width, height, dpi) = match device {
             PreviewDevice::Phone => (1080, 2340, 480),
             PreviewDevice::Folded => (1080, 2504, 520),
-            PreviewDevice::Unfolded => (2224, 2496, 520),
+            PreviewDevice::HalfFolded | PreviewDevice::Unfolded => (2224, 2496, 520),
             PreviewDevice::Tablet => (2560, 1600, 400),
-            PreviewDevice::TwoInOne => (2560, 1440, 240),
-            PreviewDevice::Wearable => (466, 466, 320),
+            PreviewDevice::TwoInOne => (2560, 1600, 240),
+            PreviewDevice::Wearable | PreviewDevice::SquareWearable => (466, 466, 320),
+            PreviewDevice::Tv | PreviewDevice::Car => (1920, 1080, 320),
         };
         Self {
             device,
@@ -77,7 +88,7 @@ impl PreviewDeviceProfile {
             height,
             dpi,
             landscape: width > height,
-            dark: false,
+            dark: device == PreviewDevice::Tv,
             locale: "zh_CN".into(),
             font_scale: 100,
         }
@@ -92,8 +103,16 @@ pub struct PreviewTarget {
     pub profile: PreviewDeviceProfile,
 }
 
+/// The active product and per-module target names. Empty means infer from the project.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PreviewVariant {
+    pub product: String,
+    pub targets: std::collections::BTreeMap<String, String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewRequest {
+    pub variant: PreviewVariant,
     pub root: PathBuf,
     pub entry_file: PathBuf,
     pub toolchain: ToolchainSettings,
@@ -141,7 +160,11 @@ pub struct PreviewRegion {
 
 #[derive(Clone, Debug, Default)]
 pub struct PreviewUpdate {
+    /// Runtime component tree, including nodes without a source location or a rectangle.
+    pub components: Option<Vec<super::UiInspectorNode>>,
     pub frame: Option<PreviewFrame>,
+    /// Original pixels for export when the display frame was downsampled.
+    pub original_frame: Option<PreviewFrame>,
     pub regions: Option<Vec<PreviewRegion>>,
     pub logs: Vec<String>,
     pub error: Option<String>,

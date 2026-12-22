@@ -230,6 +230,54 @@ fn picker() -> impl IntoElement {
         ))
 }
 
+fn window_picker() -> impl IntoElement {
+    let windows = computed(|| {
+        inspector_state().with(|s| {
+            s.snapshot
+                .as_ref()
+                .filter(|snapshot| {
+                    s.process.is_some() && s.offline.is_none() && snapshot.windows.len() > 1
+                })
+                .map(|snapshot| snapshot.windows.clone())
+                .unwrap_or_default()
+        })
+    });
+    dynamic(move || {
+        let list = windows.get();
+        if list.is_empty() {
+            return view().into_element();
+        }
+        let mut items = vec![
+            crate::controls::menu_action(tr("inspector.focused_window"), || {
+                session::select_window(None)
+            })
+            .into_element(),
+        ];
+        items.extend(list.into_iter().map(|(id, name)| {
+            crate::controls::menu_action(SharedString::from(format!("{name} ({id})")), move || {
+                session::select_window(Some(id))
+            })
+            .into_element()
+        }));
+        crate::controls::config_menu(
+            Lucide::LayoutGrid,
+            || {
+                inspector_state().with(|s| {
+                    let id = s.window_id.or_else(|| s.snapshot.as_ref()?.window_id);
+                    s.snapshot
+                        .as_ref()
+                        .and_then(|f| f.windows.iter().find(|(w, _)| Some(*w) == id))
+                        .map(|(w, name)| format!("{name} ({w})").into())
+                        .unwrap_or_else(tr("inspector.focused_window"))
+                })
+            },
+            || px(132.),
+            items,
+        )
+        .into_element()
+    })
+}
+
 pub(super) fn center(compact: bool) -> impl IntoElement {
     let live = || inspector_state().with(|s| s.live);
     let three_d = || inspector_state().with(|s| s.three_d && s.snapshot.is_some());
@@ -245,6 +293,7 @@ pub(super) fn center(compact: bool) -> impl IntoElement {
             bar()
                 .on_layout(move |b: &Bounds<Points>| wide.set(compact && b.size.width.0 >= 440.))
                 .child(picker())
+                .child(window_picker())
                 .child(
                     when(
                         move || wide.get(),

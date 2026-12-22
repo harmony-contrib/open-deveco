@@ -1,6 +1,7 @@
 //! SDK command socket and full-frame wire formats.
 use open_deveco_core::{
-    PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewRegion,
+    InspectorSource, PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent,
+    PreviewRegion, UiInspectorNode, UiRect,
 };
 use serde_json::{Value, json};
 use std::{
@@ -67,8 +68,19 @@ pub(super) fn device(p: &PreviewDeviceProfile) -> &'static str {
     match p.device {
         PreviewDevice::Tablet => "tablet",
         PreviewDevice::TwoInOne => "2in1",
-        PreviewDevice::Wearable => "wearable",
+        PreviewDevice::Wearable | PreviewDevice::SquareWearable => "wearable",
+        PreviewDevice::Tv => "tv",
+        PreviewDevice::Car => "car",
         _ => "phone",
+    }
+}
+
+pub(super) fn fold_status(device: PreviewDevice) -> &'static str {
+    match device {
+        PreviewDevice::Folded => "fold",
+        PreviewDevice::HalfFolded => "half_fold",
+        PreviewDevice::Unfolded => "unfold",
+        _ => "unknown",
     }
 }
 
@@ -179,74 +191,109 @@ pub(super) fn input(event: PreviewInputEvent, lite: bool, width: u32, height: u3
     out
 }
 
-pub(super) fn inspect(value: &Value, root: &Path) -> Vec<PreviewRegion> {
-    let parsed;
-    let tree = if let Some(s) = value.as_str() {
-        let Ok(data) = serde_json::from_str::<Value>(s) else {
-            return vec![];
-        };
-        parsed = data;
-        &parsed
-    } else {
-        value
-    };
-    let mut pending = vec![tree];
+fn location(debug: &Value, root: &Path) -> Option<InspectorSource> {
+    let nested = debug
+        .as_str()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let line = nested.as_ref().unwrap_or(debug)["$line"]
+        .as_str()
+        .or_else(|| debug.as_str())?;
+    let (file, loc) = line.trim_end_matches(')').rsplit_once('(')?;
+    let (row, col) = loc.split_once(':')?;
+    let file = file.replace('\\', "/");
+    let path = Path::new(&file);
+    if !file.ends_with(".ets")
+        || file.contains(':')
+        || path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return None;
+    }
+    Some(InspectorSource {
+        file: root.join(path).to_str()?.to_owned(),
+        line: row.parse().ok()?,
+        column: col.parse().ok()?,
+    })
+}
+
+fn bounds(value: &Value) -> Option<[f32; 4]> {
+    let mut pieces = value
+        .as_str()?
+        .split(',')
+        .map(|s| s.trim().parse::<f32>().ok());
+    let mut rect = [0.; 4];
+    for v in &mut rect {
+        *v = pieces.next()??;
+    }
+    (pieces.next().is_none()
+        && rect.iter().all(|v| v.is_finite() && v.abs() < 1_000_000.)
+        && rect[2] > 0.
+        && rect[3] > 0.)
+        .then_some(rect)
+}
+
+fn string(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+pub(super) fn inspect(tree: &Value, root: &Path) -> (Vec<UiInspectorNode>, Vec<PreviewRegion>) {
+    let mut pending = vec![(tree, 0)];
+    let mut components = Vec::new();
     let mut regions = Vec::new();
-    while let Some(node) = pending.pop() {
+    while let Some((node, depth)) = pending.pop() {
+        if !node.is_object() {
+            continue;
+        }
         if let Some(children) = node["$children"].as_array() {
-            pending.extend(children.iter().rev());
+            pending.extend(children.iter().rev().map(|child| (child, depth + 1)));
         }
-        let debug = &node["$debugLine"];
-        let nested = debug
-            .as_str()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok());
-        let Some(line) = nested.as_ref().unwrap_or(debug)["$line"]
-            .as_str()
-            .or_else(|| debug.as_str())
-        else {
-            continue;
-        };
-        let Some((file, loc)) = line.trim_end_matches(')').rsplit_once('(') else {
-            continue;
-        };
-        let Some((row, col)) = loc.split_once(':') else {
-            continue;
-        };
-        let (Ok(line), Ok(column)) = (row.parse::<u32>(), col.parse::<u32>()) else {
-            continue;
-        };
-        let file = file.replace('\\', "/");
-        let path = Path::new(&file);
-        if !file.ends_with(".ets")
-            || path
-                .components()
-                .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
-        {
-            continue;
-        }
-        let Some(rect) = node["$rect"].as_str() else {
-            continue;
-        };
-        let Ok(values) = rect
-            .split(',')
-            .map(|s| s.trim().parse::<f32>())
-            .collect::<Result<Vec<_>, _>>()
-        else {
-            continue;
-        };
-        let Ok(bounds) = <[f32; 4]>::try_from(values) else {
-            continue;
-        };
-        if bounds.iter().all(|v| v.is_finite()) && bounds[2] > 0.0 && bounds[3] > 0.0 {
+        let source = location(&node["$debugLine"], root);
+        let bounds = bounds(&node["$rect"]);
+        if let (Some(pos), Some(bounds)) = (&source, bounds) {
             regions.push(PreviewRegion {
-                file: root.join(path),
-                line,
-                column,
+                file: pos.file.clone().into(),
+                line: pos.line,
+                column: pos.column,
                 bounds,
             });
         }
+        let attrs = &node["$attrs"];
+        let parsed = attrs
+            .as_str()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+        let attrs = parsed.as_ref().unwrap_or(attrs);
+        components.push(UiInspectorNode {
+            id: string(&node["$ID"]),
+            widget_type: string(&node["$type"]),
+            depth,
+            text: string(&attrs["content"]),
+            visible: !matches!(
+                attrs["visibility"].as_str(),
+                Some("hidden" | "none" | "Visibility.Hidden" | "Visibility.None")
+            ),
+            bounds: string(&node["$rect"]),
+            rect: bounds.map(|[x, y, w, h]| UiRect {
+                left: x.floor() as i32,
+                top: y.floor() as i32,
+                right: (x + w).ceil() as i32,
+                bottom: (y + h).ceil() as i32,
+            }),
+            debug_line: source,
+            attributes: attrs
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, v)| (k.clone(), string(v)))
+                .collect(),
+            ..Default::default()
+        });
     }
-    regions
+    (components, regions)
 }
 
 #[cfg(test)]
@@ -364,11 +411,28 @@ mod tests {
     }
 
     #[test]
+    fn inspector_keeps_unmapped_ancestors_and_attributes() {
+        let tree = json!({"$type":"root","$children":[{"$type":"Column","$ID":7,
+            "$attrs":{"padding":{"left":"8vp"}},"$children":[{"$ID":"9","$type":"Text",
+            "$rect":"1,2,3,4","$attrs":"{\"content\":\"ok\"}","$debugLine":"Home.ets(2:3)"}]}]});
+        let (nodes, regions) = inspect(&tree, Path::new("root"));
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(nodes[1].id, "7");
+        assert_eq!(nodes[1].attributes[0].1, r#"{"left":"8vp"}"#);
+        assert_eq!(nodes[2].depth, 2);
+        assert_eq!(nodes[2].text, "ok");
+        assert_eq!(nodes[2].rect.unwrap().right, 4);
+        assert_eq!(regions.len(), 1);
+    }
+
+    #[test]
     fn inspector_keeps_nested_locations_inside_the_project() {
         let node =
             |s: &str| json!({"$rect":"10, 20, 80, 40","$debugLine":json!({"$line":s}).to_string()});
         let tree = json!({"$children":[node("../outside.ets(3:2)"),node("/tmp/a.ets(1:2)"),node("entry\\Index.ets(8:7)")]});
-        let regions = inspect(&Value::String(tree.to_string()), Path::new("root"));
+        let (components, regions) = inspect(&tree, Path::new("root"));
+        assert_eq!(components.len(), 4);
+        assert!(components[1].debug_line.is_none());
         assert_eq!(regions.len(), 1);
         assert_eq!(
             regions[0],

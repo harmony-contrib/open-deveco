@@ -128,6 +128,7 @@ impl ArkPreviewService {
         let same = rt.request.as_ref().is_some_and(|prev| {
             prev.entry_file == request.entry_file
                 && prev.root == request.root
+                && prev.variant == request.variant
                 && prev.toolchain == request.toolchain
                 && prev.target.component == request.target.component
                 && prev.target.card == request.target.card
@@ -156,7 +157,7 @@ impl ArkPreviewService {
                     rt.sessions.push(Session::new().map_err(fail)?);
                 }
                 let session = &mut rt.sessions[index];
-                if session.target().is_none()
+                if (session.target().is_none() || mode == PreviewReload::Live)
                     && same
                     && !lite
                     && mode != PreviewReload::Build
@@ -390,6 +391,7 @@ impl PreviewService for ArkPreviewService {
             })
             .unwrap_or_else(|| entry_file.parent().unwrap_or(entry_file));
         self.reload_preview(PreviewRequest {
+            variant: Default::default(),
             root: root.to_owned(),
             entry_file: entry_file.to_owned(),
             toolchain,
@@ -465,6 +467,28 @@ impl PreviewService for ArkPreviewService {
         session
             .input(event)
             .map_err(|e| CoreError::ProcessFailed(e.to_string()))
+    }
+    fn save_preview_frame(
+        &self,
+        path: &Path,
+        frame: &open_deveco_core::PreviewFrame,
+    ) -> CoreResult<()> {
+        if frame.width == 0
+            || frame.height == 0
+            || frame.width.max(frame.height) > 3000
+            || frame.rgba.len() != (frame.width * frame.height * 4) as usize
+        {
+            return Err(CoreError::InvalidInput("invalid preview bitmap".into()));
+        }
+        image::save_buffer_with_format(
+            path,
+            &frame.rgba,
+            frame.width,
+            frame.height,
+            image::ColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .map_err(|e| CoreError::ProcessFailed(e.to_string()))
     }
     fn create_preview_mocks(&self, root: &Path, entry: &Path) -> CoreResult<PathBuf> {
         mock::create(root, entry).map_err(|e| CoreError::InvalidInput(e.to_string()))
@@ -570,9 +594,31 @@ mod tests {
     }
 
     #[test]
+    fn exports_sdk_pixels_and_rejects_incomplete_frames() {
+        let service = ArkPreviewService::new();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("screen.png");
+        let mut frame = open_deveco_core::PreviewFrame {
+            version: 3,
+            width: 1,
+            height: 1,
+            screen_width: 1,
+            screen_height: 1,
+            rgba: vec![12, 34, 56, 255].into(),
+        };
+        service.save_preview_frame(&path, &frame).unwrap();
+        assert_eq!(
+            image::open(&path).unwrap().to_rgba8().as_raw().as_slice(),
+            &*frame.rgba
+        );
+        frame.width = 2;
+        assert!(service.save_preview_frame(&path, &frame).is_err());
+    }
+    #[test]
     fn profile_limits_preserve_legacy_single_device_and_lite_behavior() {
         let preview = ArkPreviewService::new();
         let mut req = PreviewRequest {
+            variant: Default::default(),
             root: ".".into(),
             entry_file: "Index.ets".into(),
             target: Default::default(),

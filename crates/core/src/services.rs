@@ -2632,6 +2632,10 @@ pub trait PreviewService: Send + Sync {
             ))
         }
     }
+    /// Save the bitmap displayed at capture time, without host selection overlays.
+    fn save_preview_frame(&self, _path: &Path, _frame: &crate::PreviewFrame) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("preview screenshot"))
+    }
     fn create_preview_mocks(&self, _root: &Path, _entry: &Path) -> CoreResult<PathBuf> {
         Err(crate::CoreError::NotImplemented("preview mock generation"))
     }
