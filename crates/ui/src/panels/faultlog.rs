@@ -808,6 +808,22 @@ pub(super) fn from_hilog(stack: String) {
     crate::projects::local::<OpenArchive>().update(|s| s.0 = true);
 }
 
+pub(crate) fn open_thread_dump(text: String) {
+    if text.trim().is_empty() {
+        return;
+    }
+    cancel();
+    sync_target();
+    switch_tab(true);
+    state().update(|s| {
+        s.pasted = text.clone();
+        s.error.clear();
+        s.active = Report::default();
+    });
+    analyze(Source::Text(String::new(), text.into()));
+    crate::projects::local::<OpenArchive>().update(|s| s.0 = true);
+}
+
 pub(crate) fn open_file(path: PathBuf) {
     sync_target();
     if !store::BottomTab::HiLog.visible() {
@@ -936,6 +952,17 @@ mod tests {
             _: &ToolchainSettings,
             _: &FaultLogOptions,
         ) -> CoreResult<SymbolicatedFaultLog> {
+            if raw.starts_with("Thread ") {
+                return Ok(SymbolicatedFaultLog {
+                    summary: FaultLogSummary {
+                        kind: "thread".into(),
+                        summary: "Thread dump".into(),
+                        ..Default::default()
+                    },
+                    frames: Vec::new(),
+                    ..Default::default()
+                });
+            }
             assert_eq!(raw, "at render (a.js:3:2)");
             Ok(SymbolicatedFaultLog {
                 summary: FaultLogSummary {
@@ -1009,6 +1036,43 @@ mod tests {
         assert!(cancel.load(Ordering::Acquire) && s.job.is_none());
         assert_eq!(s.active.raw.as_ref(), "stack");
         assert!(s.inactive.raw.is_empty());
+    }
+
+    #[component]
+    fn ThreadDumpHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        column()
+            .h_full()
+            .child(crate::controls::secondary_button(
+                "Open Thread Dump",
+                || open_thread_dump("Thread 7 \"main\"\n    <no stack frames>".into()),
+            ))
+            .child(tabs(signal(false)))
+            .child(panes())
+    }
+
+    #[test]
+    fn debug_thread_dump_reuses_stack_trace_analysis_tab() -> Result<(), String> {
+        let mut services = app_services();
+        let _restore = Restore(services.clone());
+        services.profiler = Arc::new(Stub);
+        set_app_services(services);
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ThreadDumpHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(1024.), px(400.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("Open Thread Dump")?;
+        ui.press("Open Thread Dump")?;
+        ui.wait_for("id:fault.input")?;
+        assert_eq!(
+            ui.screen().input_text("id:fault.input")?,
+            Some("Thread 7 \"main\"\n    <no stack frames>")
+        );
+        Ok(())
     }
 
     #[test]

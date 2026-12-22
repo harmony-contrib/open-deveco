@@ -7,6 +7,8 @@ pub(crate) mod attach;
 pub(crate) mod breakpoints;
 pub(crate) mod configurations;
 pub(crate) mod debug_targets;
+pub(crate) mod debug_threads;
+pub(crate) mod debug_values;
 pub mod device;
 pub(crate) mod evaluate;
 pub(crate) mod launch;

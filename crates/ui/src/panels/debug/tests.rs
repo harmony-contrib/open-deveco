@@ -4,7 +4,8 @@ use nsh_engine::{EngineConfig, Size};
 use nsh_testing::Headless;
 use open_deveco_core::{
     AppServices, CoreResult, DapService, DebugBackendKind, DebugCommand, DebugResponse, DebugScope,
-    DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, FrameOrigin,
+    DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DebugThread, DebugVariable,
+    FrameOrigin,
 };
 use std::{
     sync::{Arc, Mutex},
@@ -90,8 +91,9 @@ impl DapService for Adapter {
                 offset,
                 count,
             } => {
-                assert_eq!(address, "0x1000");
-                let base = 0x1000 + offset;
+                let base = u64::from_str_radix(address.trim_start_matches("0x"), 16)
+                    .expect("hex memory address")
+                    + offset as u64;
                 Ok(DebugResponse::Memory {
                     address: format!("0x{base:X}"),
                     bytes: vec![revision as u8; count as usize],
@@ -117,6 +119,54 @@ impl DapService for Adapter {
     fn variable_display(&self, _: &str, options: Display) -> CoreResult<()> {
         self.0.lock().unwrap().display = options;
         Ok(())
+    }
+    fn variable_json_at(&self, _: &str, _: i64, variable: &DebugVariable) -> CoreResult<String> {
+        let value = if matches!(
+            variable.var_type.as_deref(),
+            Some("string" | "String" | "std::string")
+        ) {
+            serde_json::json!(variable.value)
+        } else {
+            serde_json::from_str(&variable.value)
+                .unwrap_or_else(|_| serde_json::json!(variable.value))
+        };
+        Ok(serde_json::to_string_pretty(&value).unwrap())
+    }
+    fn thread_stacks(
+        &self,
+        _: &str,
+        revision: u64,
+    ) -> CoreResult<Vec<(DebugThread, Vec<open_deveco_core::DebugStackFrame>)>> {
+        let snapshot = self.0.lock().unwrap().clone();
+        assert_eq!(snapshot.revision, revision);
+        let mut threads = snapshot.threads.clone();
+        if threads.is_empty() {
+            threads.push(DebugThread {
+                id: snapshot.active_thread_id.unwrap_or(0),
+                name: "main".into(),
+            });
+        }
+        Ok(threads
+            .into_iter()
+            .map(|thread| {
+                let frames = if thread.id == 8 {
+                    vec![open_deveco_core::DebugStackFrame {
+                        origin: FrameOrigin::Native,
+                        instruction_pointer: None,
+                        module: None,
+                        can_restart: false,
+                        id: 99,
+                        name: "worker_fn".into(),
+                        file: Some("inactive.rs".into()),
+                        line: 2,
+                        column: 1,
+                    }]
+                } else {
+                    snapshot.frames.clone()
+                };
+                (thread, frames)
+            })
+            .collect())
     }
 }
 
@@ -315,6 +365,191 @@ fn narrow_toolbar_and_native_tabs_remain_reachable() -> Result<(), String> {
     Ok(())
 }
 
+fn rich_long_text() -> String {
+    format!("LONG_VALUE_{}_END", "x".repeat(300))
+}
+
+fn rich_json_data() -> String {
+    format!(
+        r#"{{"alpha":"{}","nested":{{"ok":true}},"count":42}}"#,
+        "j".repeat(220)
+    )
+}
+
+fn rich_paused_snapshot(revision: u64) -> DebugSessionSnapshot {
+    let variable = |name: &str, value: String, var_type: &str, child| DebugVariable {
+        name: name.into(),
+        value,
+        var_type: Some(var_type.into()),
+        variables_reference: child,
+        memory_reference: None,
+    };
+    let frame = |id: i64,
+                 name: &str,
+                 file: Option<&str>,
+                 line: u32,
+                 origin: FrameOrigin,
+                 pointer: Option<&str>,
+                 module: Option<&str>| {
+        DebugStackFrame {
+            id,
+            origin,
+            instruction_pointer: pointer.map(str::to_owned),
+            name: name.into(),
+            file: file.map(Into::into),
+            line,
+            column: 1,
+            module: module.map(str::to_owned),
+            can_restart: id == 0,
+        }
+    };
+    DebugSessionSnapshot {
+        session_id: "native".into(),
+        backend: DebugBackendKind::LldbDap,
+        status: Status::Paused {
+            thread_id: 7,
+            reason: "breakpoint".into(),
+        },
+        active_thread_id: Some(7),
+        selected_frame_id: Some(0),
+        threads: vec![
+            DebugThread {
+                id: 7,
+                name: "main".into(),
+            },
+            DebugThread {
+                id: 8,
+                name: "worker".into(),
+            },
+        ],
+        frames: vec![
+            frame(
+                0,
+                "run(int)",
+                Some("active.ets"),
+                1,
+                FrameOrigin::Native,
+                Some("0x4000"),
+                Some("core"),
+            ),
+            frame(
+                1,
+                "abort()",
+                None,
+                0,
+                FrameOrigin::Native,
+                None,
+                Some("libc.so"),
+            ),
+            frame(
+                2,
+                "jsCall",
+                Some("inactive.ets"),
+                2,
+                FrameOrigin::ArkTs,
+                None,
+                None,
+            ),
+            frame(
+                3,
+                "asyncFrame",
+                Some("active.ets"),
+                1,
+                FrameOrigin::Async,
+                None,
+                None,
+            ),
+        ],
+        capabilities: open_deveco_core::DebugCapabilities {
+            restart_frame: true,
+            supports_write_memory: true,
+            supports_data_breakpoints: true,
+            ..Default::default()
+        },
+        scopes: vec![DebugScope {
+            name: "Locals".into(),
+            variables_reference: 1,
+            expensive: false,
+        }],
+        children: [
+            (
+                1,
+                vec![
+                    variable("count", "42".into(), "int", 0),
+                    variable("ptr", "0x1000".into(), "void *", 0),
+                    variable("long_text", rich_long_text(), "string", 0),
+                    variable("json_data", rich_json_data(), "object", 0),
+                    variable("this", "Page".into(), "Page", 2),
+                ],
+            ),
+            (2, vec![variable("user", "User".into(), "User", 3)]),
+            (3, vec![variable("items", "Array(1)".into(), "Array", 4)]),
+            (4, vec![variable("0", "Item".into(), "Item", 0)]),
+        ]
+        .into(),
+        watches: vec![variable("watch", "42".into(), "int", 0)],
+        revision,
+        ..Default::default()
+    }
+}
+
+#[component]
+fn RichPanel() -> impl IntoElement {
+    crate::theme::apply_ide_theme();
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    crate::plugins::initialize();
+    store::seed_plugin_editor();
+    store::seed_debug_snapshot(rich_paused_snapshot(1));
+    let eval = DebugVariable {
+        memory_reference: None,
+        name: "evalPtr".into(),
+        value: "0x2000".into(),
+        var_type: Some("void *".into()),
+        variables_reference: 0,
+    };
+    let hover = DebugVariable {
+        memory_reference: None,
+        name: "hoverPtr".into(),
+        value: "0x3000".into(),
+        var_type: Some("void *".into()),
+        variables_reference: 0,
+    };
+    pane()
+        .child(
+            row()
+                .child(text(|| format!("active {:?}", store::active_file_index())))
+                .child(crate::controls::secondary_button("Other file", || {
+                    store::select_file(1)
+                })),
+        )
+        .child(debug_panel())
+        .child(
+            view()
+                .test_id("debug-external-rows")
+                .child(variable_tree_row(eval, 1, 0))
+                .child(variable_tree_row(hover, 1, 0)),
+        )
+        .child(crate::windows::evaluate::dialog())
+        .child(crate::windows::debug_values::dialog())
+        .child(crate::windows::debug_threads::dialog())
+        .child(crate::editor::compare::compare_modal())
+        .child(crate::controls::floating_context_menu_layer())
+}
+
+fn rich_harness() -> (Restore, Headless) {
+    let original = app_services();
+    let restore = Restore(original.clone());
+    set_app_services(AppServices {
+        dap: Arc::new(Adapter(Mutex::new(rich_paused_snapshot(1)))),
+        ..original
+    });
+    let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<RichPanel>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    cfg.viewport = Size::new(px(1380.), px(820.));
+    (restore, Headless::start(cfg).unwrap())
+}
+
 #[component]
 fn FrameJump() -> impl IntoElement {
     crate::theme::apply_ide_theme();
@@ -348,4 +583,185 @@ fn only_the_current_focused_stack_preview_keeps_focus() -> Result<(), String> {
     Headless::start(config)
         .unwrap()
         .wait_for("Frame jump consumed")
+}
+
+#[test]
+fn variable_context_menu_copies_formats_viewers_and_evaluate_paths() -> Result<(), String> {
+    let (_restore, mut ui) = rich_harness();
+    let count = "id:debugger.variable-1-count";
+    ui.wait_for(count)?;
+    ui.right_click(count)?;
+    for label in [
+        "Set Value…",
+        "Copy Value",
+        "Copy Name",
+        "Copy as JSON",
+        "View Value...",
+        "Compare Value with Clipboard",
+        "Evaluate Expression...",
+        "Jump to Source",
+        "Jump to Type Source",
+        "View as",
+        "Mute Variables",
+    ] {
+        ui.wait_for(label)?;
+    }
+    ui.press("Copy Value")?;
+    assert_eq!(ui.screen().clipboard(), Some("42"));
+    ui.right_click(count)?;
+    ui.press("Copy Name")?;
+    assert_eq!(ui.screen().clipboard(), Some("count"));
+    ui.right_click("id:debugger.variable-1-json_data")?;
+    ui.press("Copy as JSON")?;
+    let copied = ui.screen().clipboard().unwrap_or_default().to_owned();
+    assert!(copied.contains("\"alpha\""), "{copied}");
+    assert!(copied.contains("\"count\": 42"), "{copied}");
+
+    ui.set_clipboard(Some("41".into()));
+    ui.right_click(count)?;
+    ui.press("Compare Value with Clipboard")?;
+    ui.wait_for("count ↔ Clipboard")?;
+    ui.press_key("escape")?;
+    ui.wait_for_gone("count ↔ Clipboard", Duration::from_secs(1))?;
+
+    let long = rich_long_text();
+    ui.right_click("id:debugger.variable-1-long_text")?;
+    ui.press("View Value...")?;
+    ui.wait_for("id:debugger.value_viewer")?;
+    ui.wait_for(&long)?;
+    ui.press("id:debugger.value_mode_hex")?;
+    ui.wait_for("id:debugger.value_hex")?;
+    ui.press("id:debugger.value_copy")?;
+    assert_eq!(ui.screen().clipboard(), Some(long.as_str()));
+    ui.press("id:debugger.value_close")?;
+    ui.wait_for_gone("id:debugger.value_viewer", Duration::from_secs(1))?;
+
+    let json = rich_json_data();
+    ui.right_click("id:debugger.variable-1-json_data")?;
+    ui.press("View Value...")?;
+    ui.wait_for("id:debugger.value_json")?;
+    assert!(ui.screen().matches("text:/alpha/")?);
+    ui.press("id:debugger.value_mode_text")?;
+    ui.wait_for("id:debugger.value_text")?;
+    ui.wait_for(&json)?;
+    ui.press("id:debugger.value_close")?;
+    ui.wait_for_gone("id:debugger.value_text", Duration::from_secs(1))?;
+
+    ui.press("id:debugger.variable-1-this")?;
+    ui.press_key("right")?;
+    ui.wait_for("id:debugger.variable-2-user")?;
+    ui.press("id:debugger.variable-2-user")?;
+    ui.press_key("right")?;
+    ui.wait_for("id:debugger.variable-3-items")?;
+    ui.press("id:debugger.variable-3-items")?;
+    ui.press_key("right")?;
+    ui.wait_for("id:debugger.variable-4-0")?;
+    ui.right_click("id:debugger.variable-4-0")?;
+    ui.press("Evaluate Expression...")?;
+    ui.wait_for("id:debugger.eval_dialog_input")?;
+    assert_eq!(
+        ui.screen().input_text("id:debugger.eval_dialog_input")?,
+        Some("this.user.items[0]")
+    );
+    ui.press_key("escape")?;
+    ui.wait_for_gone("id:debugger.eval_dialog_input", Duration::from_secs(1))?;
+
+    ui.right_click(count)?;
+    ui.press("View as")?;
+    ui.wait_for("Hex")?;
+    ui.press("Hex")?;
+    ui.wait_for("id:debugger.variable-1-count >> = {int} 0x2a")
+}
+
+#[test]
+fn inspect_memory_works_from_external_variable_rows_without_panel_context() -> Result<(), String> {
+    let (_restore, mut ui) = rich_harness();
+    ui.wait_for("id:debugger.variable-0-evalPtr")?;
+    ui.right_click("id:debugger.variable-0-evalPtr")?;
+    ui.wait_for("Inspect Memory")?;
+    ui.press("Inspect Memory")?;
+    ui.wait_for("id:debug.address")?;
+    assert!(ui.screen().selected("id:debugger.memory")?);
+    assert_eq!(ui.screen().input_text("id:debug.address")?, Some("0x2000"));
+    ui.wait_for("id:debug.contents")?;
+
+    ui.right_click("id:debugger.variable-0-hoverPtr")?;
+    ui.wait_for("Inspect Memory")?;
+    ui.press("Inspect Memory")?;
+    ui.wait_until(
+        "hover pointer address reaches memory pane",
+        Duration::from_secs(2),
+        |screen| screen.input_text("id:debug.address").ok().flatten() == Some("0x3000"),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn call_stack_menu_copies_stack_exports_threads_and_switches_views() -> Result<(), String> {
+    let (_restore, mut ui) = rich_harness();
+    ui.wait_for("id:debugger.frame-0")?;
+    ui.wait_for("id:debugger.frame-1")?;
+    ui.wait_for("id:debugger.frame-3")?;
+    assert!(ui.screen().layout("id:debugger.frame-2")?.is_none());
+
+    ui.right_click("id:debugger.frame-0")?;
+    for label in [
+        "Copy Stack",
+        "Export Threads...",
+        "Show ArkTS Stack Frame",
+        "Hide Frames from Libraries",
+        "Show Disassembly at Frame",
+        "Jump to Source",
+        "Show Parameter Types",
+        "Show Module Name",
+        "Show Source File Name",
+    ] {
+        ui.wait_for(label)?;
+    }
+    ui.press("Copy Stack")?;
+    let stack = ui.screen().clipboard().unwrap_or_default().to_owned();
+    assert!(stack.contains("Thread \"main\""), "{stack}");
+    assert!(stack.contains("run(int)"), "{stack}");
+    assert!(stack.contains("abort()"), "{stack}");
+    assert!(!stack.contains("jsCall"), "{stack}");
+
+    ui.right_click("id:debugger.frame-0")?;
+    ui.press("Show ArkTS Stack Frame")?;
+    ui.wait_for("id:debugger.frame-2")?;
+    ui.right_click("id:debugger.frame-0")?;
+    ui.press("Hide Frames from Libraries")?;
+    ui.wait_for_gone("id:debugger.frame-1", Duration::from_secs(1))?;
+
+    ui.right_click("id:debugger.frame-0")?;
+    ui.press("Show Disassembly at Frame")?;
+    ui.wait_for("id:debug.address")?;
+    assert!(ui.screen().selected("id:debugger.disassembly")?);
+    assert_eq!(ui.screen().input_text("id:debug.address")?, Some("0x4000"));
+    ui.wait_for("0x4000   ret")?;
+
+    ui.press("Other file")?;
+    ui.wait_for("active Some(1)")?;
+    ui.right_click("id:debugger.frame-0")?;
+    ui.press("Jump to Source")?;
+    ui.wait_for("active Some(0)")?;
+
+    ui.right_click("id:debugger.frame-0")?;
+    ui.press("Export Threads...")?;
+    ui.wait_for("id:debugger.thread_dump_thread-0")?;
+    ui.wait_for("main · 7")?;
+    ui.wait_for("worker · 8")?;
+    ui.wait_for("id:debugger.thread_dump_frame-1-0")?;
+    ui.press("id:debugger.thread_dump_copy")?;
+    let dump = ui.screen().clipboard().unwrap_or_default().to_owned();
+    assert!(dump.contains("worker_fn"), "{dump}");
+    assert!(dump.contains("Thread 8 \"worker\""), "{dump}");
+    ui.press("id:debugger.thread_dump_frame-1-0")?;
+    ui.wait_for("active Some(1)")?;
+    ui.wait_for_gone("id:debugger.thread_dump_thread-1", Duration::from_secs(1))?;
+
+    ui.press("Call Stack Options")?;
+    ui.wait_for("Show Module Name")?;
+    ui.press("Show Module Name")?;
+    ui.wait_for("[Native] core!run(int)  active.ets:1")?;
+    Ok(())
 }

@@ -219,6 +219,31 @@ impl DapManager {
         }
         Ok(serde_json::to_string_pretty(&value).expect("JSON value"))
     }
+    pub(super) fn copy_json_variable(
+        &self,
+        sid: &str,
+        variable: &DebugVariable,
+    ) -> CoreResult<String> {
+        let session = self.frame_session(sid, None)?;
+        let revision = {
+            let s = session.snapshot.lock().unwrap();
+            if s.selected_frame_id.is_none() || s.display.mute {
+                return Err(invalid());
+            }
+            s.revision
+        };
+        let mut budget = 512;
+        let value = encode(
+            session.transport.inspector(),
+            variable,
+            &mut Vec::new(),
+            &mut budget,
+        )?;
+        if session.snapshot.lock().unwrap().revision != revision {
+            return Err(invalid());
+        }
+        Ok(serde_json::to_string_pretty(&value).expect("JSON value"))
+    }
 }
 
 // Expand the adapter's own variable tree. Never evaluate a getter or inject

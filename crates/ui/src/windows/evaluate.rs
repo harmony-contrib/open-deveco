@@ -141,6 +141,16 @@ pub(crate) fn open() {
     });
 }
 
+pub(crate) fn open_expression(expression: impl Into<String>) {
+    let expression = expression.into();
+    state().update(|s| {
+        s.open = true;
+        s.invalidate();
+        s.expression = expression;
+        s.history_index = None;
+    });
+}
+
 fn run_evaluate() {
     let expr = state().with_untracked(|s| s.expression.trim().to_owned());
     if expr.is_empty() || state().with_untracked(|s| s.pending) {

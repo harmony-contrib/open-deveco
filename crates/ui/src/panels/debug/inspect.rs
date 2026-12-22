@@ -66,35 +66,7 @@ pub(super) fn watch_items(items: &mut Vec<AnyElement>, name: &str, parent: i64, 
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Variables,
-    Memory,
-    Assembly,
-    Registers,
-    Watchpoints,
-}
-impl Tab {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Variables => "debugger.variables",
-            Self::Memory => "debugger.memory",
-            Self::Assembly => "debugger.disassembly",
-            Self::Registers => "debugger.registers",
-            Self::Watchpoints => "debugger.watchpoints",
-        }
-    }
-}
-fn program_counter() -> String {
-    store::read_debug(|s| {
-        s.frames
-            .iter()
-            .find(|f| Some(f.id) == s.selected_frame_id)
-            .and_then(|f| f.instruction_pointer.clone())
-    })
-    .flatten()
-    .unwrap_or_default()
-}
+type Tab = store::InspectTab;
 fn load(tab: Tab, address: String, offset: i64) {
     if address.trim().is_empty() {
         return;
@@ -146,33 +118,41 @@ fn memory_lines(address: &str, bytes: &[u8]) -> Vec<String> {
         })
         .collect()
 }
-fn reader(tab: Tab, address: Signal<String>, offset: Signal<i64>) -> impl IntoElement {
+fn reader(tab: Tab) -> impl IntoElement {
     let page = if tab == Tab::Memory { 256 } else { 32 };
     let revision = computed(pause_revision);
     let busy = computed(|| store::inspection().pending);
-    let unavailable =
-        move || revision.get().is_none() || busy.get() || address.with(|v| v.trim().is_empty());
-    let loaded = signal(Some(address.get_untracked()));
+    let target = computed(store::inspect_target);
+    let unavailable = move || {
+        revision.get().is_none() || busy.get() || target.with(|t| t.address.trim().is_empty())
+    };
     let editor = signal(None::<memory::Page>);
     let go = move |n: i64| {
         if unavailable() {
             return;
         }
-        let location = address.get_untracked();
-        loaded.set(Some(location.clone()));
-        offset.set(n);
-        load(tab, location, n);
+        store::request_inspect_load(n);
     };
-    // Read again after a step only if the field still describes the range
-    // the user requested. Never submit an unfinished address while typing.
+    // Read again after a step only for the address/offset the user submitted.
+    // Typing a new address clears `loaded`, so unfinished input is not sent.
+    let loaded = signal(None::<(u64, u64)>);
     effect(move || {
-        if revision.get().is_some() {
-            untracked(|| {
-                if loaded.get().as_ref() == Some(&address.get_untracked()) {
-                    go(offset.get_untracked());
-                }
-            });
+        let Some(rev) = revision.get() else {
+            return;
+        };
+        let target = target.get();
+        let Some((address, offset)) = target.loaded.clone() else {
+            return;
+        };
+        if address != target.address || offset != target.offset || address.trim().is_empty() {
+            return;
         }
+        let stamp = (target.request, rev);
+        if loaded.get_untracked() == Some(stamp) {
+            return;
+        }
+        loaded.set(Some(stamp));
+        load(tab, address.trim().to_owned(), offset);
     });
     let lines = signal(String::new());
     let output = computed(store::inspection);
@@ -216,13 +196,9 @@ fn reader(tab: Tab, address: Signal<String>, offset: Signal<i64>) -> impl IntoEl
                         .flex_1()
                         .min_w(px(0.))
                         .test_id("debug.address")
-                        .value(move || address.get())
+                        .value(move || target.with(|t| t.address.clone()))
                         .placeholder(tr_string("debugger.address"))
-                        .on_change(move |v: &str| {
-                            loaded.set(None);
-                            address.set(v.into());
-                            offset.set(0);
-                        })
+                        .on_change(move |v: &str| store::set_inspect_address(v.into()))
                         .on_submit(move |_: &str| go(0)),
                 )
                 .child(
@@ -235,7 +211,7 @@ fn reader(tab: Tab, address: Signal<String>, offset: Signal<i64>) -> impl IntoEl
                         Lucide::ChevronLeft,
                         tr("lookup.prev"),
                         || false,
-                        move || go(offset.get_untracked().saturating_sub(page)),
+                        move || go(store::inspect_target().offset.saturating_sub(page)),
                     )
                     .test_id("debug.previous")
                     .disabled(unavailable),
@@ -245,17 +221,17 @@ fn reader(tab: Tab, address: Signal<String>, offset: Signal<i64>) -> impl IntoEl
                         Lucide::ChevronRight,
                         tr("lookup.next"),
                         || false,
-                        move || go(offset.get_untracked().saturating_add(page)),
+                        move || go(store::inspect_target().offset.saturating_add(page)),
                     )
                     .test_id("debug.next")
                     .disabled(unavailable),
                 )
                 .child(when(
                     move || tab == Tab::Memory,
-                    move || memory::button(editor, loaded),
+                    move || memory::button(editor),
                 )),
         )
-        .child(memory::window(editor, loaded))
+        .child(memory::window(editor))
         .child(when(
             move || lines.with(String::is_empty),
             || heading("debugger.no_memory"),
@@ -333,48 +309,33 @@ fn watchpoints() -> impl IntoElement {
         list
     }))
 }
-#[derive(Clone, Copy)]
-struct Reader {
-    current: Signal<Tab>,
-    address: Signal<String>,
-    offset: Signal<i64>,
-}
-pub(super) fn memory_item(items: &mut Vec<AnyElement>, var: &DebugVariable, revision: u64) {
-    if pause_revision().is_none() {
-        return;
-    }
-    let Some(reader) = use_context::<Reader>() else {
-        return;
-    };
-    let Some(address) = var.memory_reference.clone().or_else(|| {
+fn memory_address(var: &DebugVariable) -> Option<String> {
+    var.memory_reference.clone().or_else(|| {
         let raw = var.value.split_whitespace().next()?;
         u64::from_str_radix(raw.strip_prefix("0x")?, 16).ok()?;
         Some(raw.to_owned())
-    }) else {
+    })
+}
+pub(super) fn memory_item(items: &mut Vec<AnyElement>, var: &DebugVariable, revision: u64) {
+    if !store::inspect_memory_allowed(Some(revision)) {
+        return;
+    }
+    let Some(address) = memory_address(var) else {
         return;
     };
     items.push(
         menu_action(tr("debugger.inspect_memory"), move || {
-            if store::inspection().pending || pause_revision() != Some(revision) {
+            if store::inspection().pending || !store::inspect_memory_allowed(Some(revision)) {
                 return;
             }
-            store::dismiss_inspection();
-            reader.address.set(address.clone());
-            reader.offset.set(0);
-            reader.current.set(Tab::Memory);
+            store::open_inspect_memory(address.clone());
         })
         .into_element(),
     );
 }
 pub(super) fn tools(native: bool) -> impl IntoElement {
-    let current = signal(Tab::Variables);
-    let address = signal(String::new());
-    let offset = signal(0i64);
-    provide_context(Reader {
-        current,
-        address,
-        offset,
-    });
+    let current = computed(store::inspect_tab);
+    effect(store::sync_inspect_session);
     let mut tabs = row().h(px(28.)).px_1();
     for tab in [
         Tab::Variables,
@@ -413,12 +374,7 @@ pub(super) fn tools(native: bool) -> impl IntoElement {
                     if current.get_untracked() == tab || store::inspection().pending {
                         return;
                     }
-                    current.set(tab);
-                    store::dismiss_inspection();
-                    if matches!(tab, Tab::Memory | Tab::Assembly) {
-                        address.set(program_counter());
-                        offset.set(0);
-                    }
+                    store::select_inspect_tab(tab);
                 })
                 .child(text(tr(tab.label())).text_size(px(12.))),
         );
@@ -450,7 +406,7 @@ pub(super) fn tools(native: bool) -> impl IntoElement {
             let tab = current.get();
             untracked(|| match tab {
                 Tab::Variables => None,
-                Tab::Memory | Tab::Assembly => Some(reader(tab, address, offset).into_element()),
+                Tab::Memory | Tab::Assembly => Some(reader(tab).into_element()),
                 Tab::Registers => Some(registers().into_element()),
                 Tab::Watchpoints => Some(watchpoints().into_element()),
             })

@@ -60,9 +60,11 @@ pub fn start_adapter(
 
 暂停后读取线程和调用栈，默认选择首帧。切换帧会载入各作用域的顶层变量，并在新帧重算 Watch。子节点按需通过 `expand_variables` 加载。继续运行、重新暂停或切换帧后，调用方须丢弃之前的变量引用。快照的 `revision` 用于识别过期操作。
 
+`thread_stacks` 在给定暂停版本下读取各线程的调用栈，供调试面板导出线程转储；读取栈不会切换当前线程、帧或活动停止状态，版本过期时返回上下文失效。`variable_json_at` 可直接编码 Evaluate 与悬浮树中的任意变量引用，无需先把变量放进 Watch。
+
 DAP 通过 `threads` 和 `stackTrace` 选取线程。CDP 将支持 `Target.setAutoAttach` 的运行时提供的子会话映射为线程，并按目标隔离脚本、对象和栈帧 ID。仅暴露主调试通道的运行时只能显示主线程。对象树包含运行时返回的普通、内部和私有属性，集合元素取决于运行时提供的属性描述。
 
-DAP 写入使用 `setVariable`。CDP 对作用域内的变量使用 `Debugger.setVariableValue`，对对象属性使用 `Runtime.callFunctionOn`。写入成功后重新读取当前帧。悬浮求值使用 DAP 的 `hover` 上下文或 CDP 的 `throwOnSideEffect`，与用户主动执行的控制台表达式分开。
+DAP 写入使用 `setVariable`。CDP 对作用域内的变量使用 `Debugger.setVariableValue`，对对象属性使用 `Runtime.callFunctionOn`。写入成功后重新读取当前帧。悬浮求值使用 DAP 的 `hover` 上下文或 CDP 的 `throwOnSideEffect`，与用户主动执行的控制台表达式分开。采样得到的 ArkTS 调用栈仍按只读帧处理。
 
 ## 5. 源码定位与补丁
 
