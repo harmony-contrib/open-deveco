@@ -139,8 +139,8 @@ fn extract(db: &Connection, perfetto: bool) -> CoreResult<ProfileReport> {
             );
             r.allocations.push(AllocationSite {
                 stack,
-                count: row.get(2).map_err(invalid)?,
-                bytes: row.get(3).map_err(invalid)?,
+                count: u64::try_from(row.get::<_, i64>(2).map_err(invalid)?).map_err(invalid)?,
+                bytes: u64::try_from(row.get::<_, i64>(3).map_err(invalid)?).map_err(invalid)?,
             });
         }
         if !r.allocations.is_empty() {

@@ -178,10 +178,12 @@ impl Snapshot {
                     .collect::<Vec<_>>()
                     .join(",");
                 let table = quoted(&table);
+                let offset =
+                    i64::try_from(row).map_err(|_| super::invalid("Row offset out of range"))?;
                 let (key, values) = db
                     .query_row(
                         &format!("SELECT {id},{fields} FROM {table} LIMIT 1 OFFSET ?1"),
-                        [row],
+                        [offset],
                         |r| {
                             Ok((
                                 r.get::<_, i64>(0)?,

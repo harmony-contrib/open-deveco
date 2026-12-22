@@ -79,7 +79,7 @@ fn decode_zip(bytes: Vec<u8>) -> CoreResult<ProfileReport> {
     let mut result = None;
     for i in 0..zip.len() {
         let file = zip.by_index(i).map_err(invalid)?;
-        let name = file.name().map_err(invalid)?.to_owned();
+        let name = file.name().map_err(invalid)?.into_owned();
         let ext = extension(Path::new(&name));
         if name != METADATA
             && !matches!(
