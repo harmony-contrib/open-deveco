@@ -57,6 +57,47 @@ impl DapService for DapManager {
     fn variable_json(&self, sid: &str, parent: i64, name: &str) -> CoreResult<String> {
         self.copy_json(sid, parent, name)
     }
+    fn variable_json_at(
+        &self,
+        sid: &str,
+        _parent: i64,
+        variable: &DebugVariable,
+    ) -> CoreResult<String> {
+        self.copy_json_variable(sid, variable)
+    }
+    fn thread_stacks(
+        &self,
+        sid: &str,
+        revision: u64,
+    ) -> CoreResult<Vec<(DebugThread, Vec<open_deveco_core::DebugStackFrame>)>> {
+        let session = self.get_session(sid)?;
+        let view = self
+            .snapshot_for(sid)
+            .filter(|s| {
+                s.revision == revision && matches!(s.status, DebugSessionStatus::Paused { .. })
+            })
+            .ok_or_else(|| {
+                open_deveco_core::CoreError::InvalidInput(
+                    "The selected debug context is no longer available".into(),
+                )
+            })?;
+        let inspector = session.transport.inspector();
+        let threads = if view.threads.is_empty() {
+            inspector.threads_named()?
+        } else {
+            view.threads.clone()
+        };
+        let mut result = Vec::with_capacity(threads.len());
+        for thread in threads {
+            let frames = match inspector.stack_for_dump(thread.id) {
+                Ok(frames) => frames,
+                Err(_) if Some(thread.id) == view.active_thread_id => view.frames.clone(),
+                Err(_) => Vec::new(),
+            };
+            result.push((thread, frames));
+        }
+        Ok(result)
+    }
     fn import_launch_json(
         &self,
         root: &Path,

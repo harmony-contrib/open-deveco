@@ -1036,6 +1036,17 @@ impl Inspector for CdpClient {
         state.active = id;
         Ok(frames)
     }
+    fn stack_for_dump(&self, id: i64) -> CoreResult<Vec<DebugStackFrame>> {
+        let state = self.state.lock().unwrap();
+        Ok(state
+            .targets
+            .get(&id)
+            .ok_or_else(invalid)?
+            .frames
+            .iter()
+            .map(|f| f.info.clone())
+            .collect())
+    }
     fn scopes_for(&self, frame: i64) -> CoreResult<Vec<DebugScope>> {
         let state = self.state.lock().unwrap();
         Ok(state.targets[&state.active].frame(frame)?.scopes.clone())

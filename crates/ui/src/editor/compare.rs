@@ -169,6 +169,27 @@ pub(crate) fn compare_with_clipboard(path: PathBuf) {
     compare(path, None);
 }
 
+/// Compare a debugger value with the clipboard without touching a file.
+pub(crate) fn compare_value_with_clipboard(name: String, value: String) {
+    let clipboard_label = nsh_core::t!("compare.clipboard").to_string();
+    let state = compare_state();
+    state.update(|s| s.begin(format!("{name} ↔ {clipboard_label}").into()));
+    let request = state.with_untracked(|s| s.request);
+    let project = app_services().project;
+    let left_label = name.clone();
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let clipboard = clipboard_text().await;
+            let result = blocking(move || {
+                project.unified_diff(&left_label, &value, &clipboard_label, &clipboard)
+            })
+            .await
+            .map_err(|error| error.to_string());
+            state.update(|s| s.finish(request, result));
+        });
+    });
+}
+
 fn close() {
     compare_state().update(|s| s.modal = None);
 }

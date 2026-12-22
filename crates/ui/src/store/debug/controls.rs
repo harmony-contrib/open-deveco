@@ -95,16 +95,31 @@ pub(crate) fn toggle_display(field: fn(&mut VariableDisplayOptions) -> &mut bool
         Ok(())
     });
 }
-pub(crate) fn copy_variable(parent: i64, name: String, revision: u64) {
+pub(crate) fn copy_variable_json(parent: i64, variable: DebugVariable, revision: u64) {
     let Some(sid) = live_session_id() else {
         return;
     };
+    if variable.variables_reference <= 0 {
+        let string = matches!(
+            variable.var_type.as_deref(),
+            Some("string" | "String" | "std::string")
+        ) && !variable.value.starts_with('"');
+        let value = if string {
+            serde_json::json!(variable.value)
+        } else {
+            serde_json::from_str(&variable.value)
+                .unwrap_or_else(|_| serde_json::json!(variable.value))
+        };
+        let text = serde_json::to_string_pretty(&value).expect("JSON value");
+        crate::store::copy_text_to_clipboard("JSON", text);
+        return;
+    }
     let api = app_services().dap;
     let id = sid.clone();
     crate::plugins::background_task(
         move |_| {
             if api.snapshot(&id).is_some_and(|s| s.revision == revision) {
-                api.variable_json(&id, parent, &name)
+                api.variable_json_at(&id, parent, &variable)
                     .map(Some)
                     .map_err(|e| e.to_string())
             } else {

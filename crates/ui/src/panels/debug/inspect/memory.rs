@@ -21,9 +21,13 @@ fn writable(s: &DebugSessionSnapshot) -> bool {
         && s.selected_frame_id.is_some()
 }
 
-fn current(loaded: Signal<Option<String>>) -> Option<Page> {
+fn current() -> Option<Page> {
     // An edited address has no corresponding result until a new read succeeds.
-    loaded.get()?;
+    let target = store::inspect_target();
+    let (address, offset) = target.loaded?;
+    if address != target.address || offset != target.offset {
+        return None;
+    }
     let (session, revision) =
         store::read_debug(|s| writable(s).then(|| (s.session_id.clone(), s.revision))).flatten()?;
     let inspection = store::inspection();
@@ -46,18 +50,18 @@ fn current(loaded: Signal<Option<String>>) -> Option<Page> {
 
 type Edit = Signal<Option<Page>>;
 
-pub(super) fn button(editor: Edit, loaded: Signal<Option<String>>) -> impl IntoElement {
+pub(super) fn button(editor: Edit) -> impl IntoElement {
     icon_button(
         Lucide::Pencil,
         tr("memory_editor.edit"),
         || false,
         move || {
-            if let Some(page) = current(loaded) {
+            if let Some(page) = current() {
                 editor.set(Some(page))
             }
         },
     )
-    .disabled(move || current(loaded).is_none())
+    .disabled(move || current().is_none())
     .test_id("debug.memory.edit")
 }
 
@@ -130,7 +134,7 @@ impl Change {
     }
 }
 
-pub(super) fn window(editor: Edit, loaded: Signal<Option<String>>) -> impl IntoElement {
+pub(super) fn window(editor: Edit) -> impl IntoElement {
     let owner = Owner::current();
     crate::windows::tool_window(
         "debug-memory-editor",
@@ -151,7 +155,7 @@ pub(super) fn window(editor: Edit, loaded: Signal<Option<String>>) -> impl IntoE
             let confirmed = signal(false);
             let validate = move || {
                 let page = editor.get().ok_or("memory_editor.stale")?;
-                if current(loaded).as_ref() != Some(&page) {
+                if current().as_ref() != Some(&page) {
                     return Err("memory_editor.stale");
                 }
                 Change::parse(&page, &offset.get(), &raw.get())
@@ -166,7 +170,7 @@ pub(super) fn window(editor: Edit, loaded: Signal<Option<String>>) -> impl IntoE
                     };
                     let Ok(change) = validate() else { return };
                     if let Some(command) =
-                        change.command(&page, current(loaded), confirmed.get_untracked())
+                        change.command(&page, current(), confirmed.get_untracked())
                     {
                         confirmed.set(false);
                         close();

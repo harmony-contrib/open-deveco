@@ -186,7 +186,8 @@ pub(crate) fn hover_tooltip_popup() -> impl IntoElement {
                                 else {
                                     return view().into_element();
                                 };
-                                crate::panels::debug::variable_tree_row(var, revision, 0)
+                                let source = store::hover_source_location();
+                                crate::panels::debug::variable_tree_row_at(var, revision, 0, source)
                             })))
                     },
                 ))

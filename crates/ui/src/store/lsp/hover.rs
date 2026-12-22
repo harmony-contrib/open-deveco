@@ -192,6 +192,17 @@ pub(crate) fn hover_tooltip() -> Option<HoverTooltip> {
         .filter(|tip| current(tip.split, tip.file, &tip.source))
 }
 
+/// Source position of the hovered identifier, one-based for editor navigation.
+pub(crate) fn hover_source_location() -> Option<(std::path::PathBuf, u32, u32)> {
+    let tip = hover_tooltip()?;
+    let path = state().with(|s| s.files.get(tip.file).map(|f| f.full_path.clone()))?;
+    Some((
+        path,
+        tip.position.line.saturating_add(1),
+        tip.position.column.saturating_add(1),
+    ))
+}
+
 // A delayed exit spans the small gap between the hovered word and the
 // overlay. Entering the overlay cancels both the exit and any newer query
 // that started when the pointer crossed a neighboring line.

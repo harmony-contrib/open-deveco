@@ -19,6 +19,8 @@ pub(crate) fn is_open() -> bool {
         || crate::windows::wireless::is_open()
         || crate::windows::breakpoints::is_open()
         || crate::windows::evaluate::is_open()
+        || crate::windows::debug_values::is_open()
+        || crate::windows::debug_threads::is_open()
         || crate::windows::scaffold::is_open()
         || crate::store::transfer::is_open()
         || crate::windows::signing::is_open()

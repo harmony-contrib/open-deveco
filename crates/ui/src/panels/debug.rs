@@ -6,8 +6,9 @@ mod tests;
 use super::console;
 use crate::{
     controls::{
-        button, command_button, icon_button, icon_menu, lucide_icon, menu_action, popup_menu,
-        secondary_button, text_field, with_context_menu,
+        button, command_button, context_submenu, icon_button, icon_menu, icon_menu_check_action,
+        lucide_icon, menu_action, menu_divider, popup_menu, secondary_button, text_field,
+        with_context_menu,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -17,6 +18,7 @@ use crate::{
 use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::{LineHeight, prelude::*};
 use open_deveco_core::{DebugSessionStatus as Status, DebugVariable};
+use std::path::PathBuf;
 
 fn paused() -> bool {
     store::can_resume()
@@ -379,12 +381,12 @@ fn toolbar(console: Signal<bool>) -> impl IntoElement {
 
 use open_deveco_core::{DebugStackFrame, VariableDisplayOptions as Display};
 fn option(key: &'static str, field: fn(&mut Display) -> &mut bool) -> impl IntoElement {
-    menu_action(
-        move || -> SharedString {
+    icon_menu_check_action(
+        move || {
             let mut options = store::variable_display();
-            let check = if *field(&mut options) { "✓ " } else { "   " };
-            format!("{check}{}", nsh_core::t!(key)).into()
+            *field(&mut options)
         },
+        tr(key),
         move || store::toggle_display(field),
     )
     .disabled(|| !store::debug_active())
@@ -409,23 +411,14 @@ fn frame_label(f: &DebugStackFrame, d: Display) -> String {
     }
     format!("{name}:{}", f.line)
 }
+#[cfg(test)]
 fn variable_label(var: &DebugVariable, d: Display) -> String {
-    let mut value = var.value.clone();
-    if d.hex
-        && !matches!(
-            var.var_type.as_deref(),
-            Some("string" | "String" | "std::string")
-        )
-        && let Ok(n) = value.parse::<i128>()
-    {
-        value = format!("{}0x{:x}", if n < 0 { "-" } else { "" }, n.unsigned_abs());
-    }
-    if d.types
-        && let Some(ty) = &var.var_type
-    {
-        value = format!("{{{ty}}} {value}");
-    }
-    value
+    store::format_value(
+        &var.value,
+        var.var_type.as_deref(),
+        d,
+        store::ValueViewMode::Default,
+    )
 }
 
 // Unlike raw key notifications, focus-scoped bindings are delivered by
@@ -452,15 +445,63 @@ fn arrow_keys(
     });
 }
 
+fn check_action(
+    label_key: &'static str,
+    checked: fn() -> bool,
+    run: fn(),
+) -> nsh_base::MenuItemElement {
+    icon_menu_check_action(checked, tr(label_key), run)
+}
+
+fn can_disassemble() -> bool {
+    store::read_debug(|s| {
+        s.backend == open_deveco_core::DebugBackendKind::LldbDap
+            && matches!(s.status, Status::Paused { .. })
+    })
+    .unwrap_or(false)
+}
+
+fn stack_display_menu() -> Vec<AnyElement> {
+    vec![
+        menu_action(tr("debugger.copy_stack"), store::copy_stack).into_element(),
+        menu_action(tr("debugger.export_threads"), store::open_thread_dump).into_element(),
+        menu_divider().into_element(),
+        check_action(
+            "debugger.show_arkts_frame",
+            store::show_arkts_stack_frame,
+            store::toggle_show_arkts_stack_frame,
+        )
+        .into_element(),
+        check_action(
+            "debugger.hide_library_frames",
+            store::hide_library_frames,
+            store::toggle_hide_library_frames,
+        )
+        .into_element(),
+        menu_divider().into_element(),
+        option("debugger.parameters", |d| &mut d.parameter_types).into_element(),
+        option("debugger.modules", |d| &mut d.module_name).into_element(),
+        option("debugger.sources", |d| &mut d.source_name).into_element(),
+    ]
+}
+
 fn frames() -> impl IntoElement {
     let threads = computed(|| store::read_debug(|s| s.threads.clone()).unwrap_or_default());
     // A selection or a display option must not tear down the focused row.
     let stack = computed(|| {
+        let view = store::debug_view();
         store::read_debug(|s| {
+            let frames = s
+                .frames
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| store::frame_visible(s, &view, f))
+                .map(|(index, f)| (index, f.clone()))
+                .collect::<Vec<_>>();
             (
                 s.session_id.clone(),
                 s.active_thread_id,
-                s.frames.iter().map(|f| f.id).collect::<Vec<_>>(),
+                frames,
                 s.capabilities.restart_frame,
             )
         })
@@ -516,6 +557,10 @@ fn frames() -> impl IntoElement {
                                 })
                                 .collect::<Vec<_>>()
                         })),
+                )
+                .child(
+                    icon_menu(Lucide::EllipsisVertical, "debugger.call_stack_options", 24.)
+                        .children(stack_display_menu()),
                 ),
         )
         .child(scroll().flex_1().min_h(px(0.)).child(dynamic(move || {
@@ -532,8 +577,7 @@ fn frames() -> impl IntoElement {
                     .collect::<Vec<_>>(),
             );
             let navigate = move |index: usize| {
-                let Some(frame) = store::read_debug(|s| s.frames.get(index).cloned()).flatten()
-                else {
+                let Some((_, frame)) = stack.get_untracked().2.get(index).cloned() else {
                     return;
                 };
                 let (anchor, focused) = targets.with(|items| items[index]);
@@ -542,30 +586,33 @@ fn frames() -> impl IntoElement {
                 store::preview_stack_frame(&frame, focused);
             };
             let count = frames.len();
-            for (index, id) in frames.into_iter().enumerate() {
-                let (anchor, focused) = targets.with(|items| items[index]);
+            for (visible_index, (original_index, frame)) in frames.into_iter().enumerate() {
+                let (anchor, focused) = targets.with(|items| items[visible_index]);
                 anchor.on_focus_in(move || {
                     focused.set(true);
-                    cursor.set(Some(index));
+                    cursor.set(Some(visible_index));
                 });
                 anchor.on_focus_out(move || {
                     focused.set(false);
-                    if cursor.get_untracked() == Some(index) {
+                    if cursor.get_untracked() == Some(visible_index) {
                         cursor.set(None);
                     }
                 });
                 arrow_keys(focused, ["up", "down"], move |down| {
-                    if down && index + 1 < count {
-                        navigate(index + 1);
-                    } else if !down && index > 0 {
-                        navigate(index - 1);
+                    if down && visible_index + 1 < count {
+                        navigate(visible_index + 1);
+                    } else if !down && visible_index > 0 {
+                        navigate(visible_index - 1);
                     }
                 });
-                let at = move || store::read_debug(|s| s.frames.get(index).cloned()).flatten();
+                let id = frame.id;
+                let at = move || {
+                    store::read_debug(|s| s.frames.iter().find(|f| f.id == id).cloned()).flatten()
+                };
                 let active = move || {
                     cursor.get().map_or_else(
                         || store::read_debug(|s| s.selected_frame_id).flatten() == Some(id),
-                        |pos| pos == index,
+                        |pos| pos == visible_index,
                     )
                 };
                 let b = view()
@@ -574,7 +621,7 @@ fn frames() -> impl IntoElement {
                     .focusable(true)
                     .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
                     .element_ref(&anchor)
-                    .test_id(&format!("debugger.frame-{index}"))
+                    .test_id(&format!("debugger.frame-{original_index}"))
                     .accessibility_state(move || AccessibilityState {
                         selected: active(),
                         ..Default::default()
@@ -586,7 +633,7 @@ fn frames() -> impl IntoElement {
                     .rounded(px(4.))
                     .hover(|v| v.bg(|| theme().accent))
                     .style_when(active, |v| v.bg(|| theme().accent))
-                    .on_press(move || navigate(index))
+                    .on_press(move || navigate(visible_index))
                     .child(
                         text(move || {
                             at().map(|f| {
@@ -621,13 +668,34 @@ fn frames() -> impl IntoElement {
                                 !paused()
                                     || at().is_none_or(|f| {
                                         !f.can_restart
-                                            || id < 0
+                                            || f.id < 0
                                             || f.origin == open_deveco_core::FrameOrigin::Async
                                     })
                             })
                             .into_element(),
                     );
                 }
+                let jump_file = frame.file.clone();
+                let jump_line = frame.line;
+                let jump_column = frame.column;
+                let can_jump = jump_file.is_some() && jump_line > 0;
+                menu.push(
+                    menu_action(tr("debugger.jump_to_source"), move || {
+                        if let Some(path) = jump_file.clone() {
+                            store::debug_select_frame(id, Some(path), jump_line, jump_column);
+                        }
+                    })
+                    .disabled(move || !can_jump)
+                    .into_element(),
+                );
+                menu.push(
+                    menu_action(tr("debugger.show_disassembly"), move || {
+                        store::open_disassembly_at_frame(id)
+                    })
+                    .disabled(move || !can_disassemble())
+                    .into_element(),
+                );
+                menu.push(menu_divider().into_element());
                 menu.push(
                     menu_action(tr("debugger.cursor"), store::run_to_cursor)
                         .disabled(|| !paused())
@@ -638,6 +706,8 @@ fn frames() -> impl IntoElement {
                         .disabled(|| !paused())
                         .into_element(),
                 );
+                menu.push(menu_divider().into_element());
+                menu.extend(stack_display_menu());
                 // ContextMenu installs its own ref on the trigger. Keep the
                 // keyboard target's ref on a separate node.
                 list = list.child(with_context_menu(view().w_full().child(b), menu));
@@ -703,11 +773,65 @@ fn variable_matches(v: &DebugVariable, query: &str) -> bool {
 }
 
 pub(crate) fn variable_tree_row(var: DebugVariable, revision: u64, depth: usize) -> AnyElement {
-    variable(var, 0, revision, depth, RowKind::Eval)
+    let path = var.name.clone();
+    variable(var, 0, revision, depth, RowKind::Eval, path, None)
+}
+
+pub(crate) fn variable_tree_row_at(
+    var: DebugVariable,
+    revision: u64,
+    depth: usize,
+    source: Option<(PathBuf, u32, u32)>,
+) -> AnyElement {
+    let path = var.name.clone();
+    variable(var, 0, revision, depth, RowKind::Eval, path, source)
+}
+
+fn join_variable_path(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        return name.to_owned();
+    }
+    if name == parent
+        || name.starts_with(&format!("{parent}."))
+        || name.starts_with(&format!("{parent}["))
+    {
+        return name.to_owned();
+    }
+    if name.starts_with('[') || name.starts_with('(') {
+        return format!("{parent}{name}");
+    }
+    if !name.is_empty() && name.chars().all(|c| c.is_ascii_digit()) {
+        return format!("{parent}[{name}]");
+    }
+    if parent.ends_with('.') || parent.ends_with("->") {
+        return format!("{parent}{name}");
+    }
+    format!("{parent}.{name}")
+}
+
+fn format_action(
+    mode: store::ValueViewMode,
+    key: &'static str,
+    view_mode: Signal<store::ValueViewMode>,
+) -> AnyElement {
+    icon_menu_check_action(
+        move || view_mode.get() == mode,
+        tr(key),
+        move || view_mode.set(mode),
+    )
+    .into_element()
 }
 
 fn children(parent: i64, revision: u64, depth: usize) -> AnyElement {
-    children_filtered(parent, revision, depth, None, RowKind::Variable)
+    children_filtered(
+        parent,
+        revision,
+        depth,
+        None,
+        RowKind::Variable,
+        String::new(),
+        None,
+    )
 }
 
 fn children_filtered(
@@ -716,6 +840,8 @@ fn children_filtered(
     depth: usize,
     filter: Option<Signal<String>>,
     kind: RowKind,
+    parent_path: String,
+    hint: Option<(PathBuf, u32, u32)>,
 ) -> AnyElement {
     let data = computed(move || {
         store::read_debug(|s| {
@@ -744,7 +870,19 @@ fn children_filtered(
         for var in vars {
             // Mount controls once per pause and parent. Hiding a filtered
             // row keeps its expansion and any edit that has not been applied.
-            let child = untracked(|| variable(var.clone(), parent, revision, depth, kind));
+            let child_path = join_variable_path(&parent_path, &var.name);
+            let child_hint = hint.clone();
+            let child = untracked(|| {
+                variable(
+                    var.clone(),
+                    parent,
+                    revision,
+                    depth,
+                    kind,
+                    child_path,
+                    child_hint,
+                )
+            });
             if filter.is_none() {
                 list = list.child(child);
             } else {
@@ -775,9 +913,12 @@ fn variable(
     revision: u64,
     depth: usize,
     kind: RowKind,
+    path: String,
+    hint: Option<(PathBuf, u32, u32)>,
 ) -> AnyElement {
     let open = signal(false);
     let editing = signal(false);
+    let format_mode = signal(store::ValueViewMode::Default);
     let offline = untracked(|| store::read_debug(|s| s.offline).unwrap_or_default());
     let writable_value = kind == RowKind::Variable && parent > 0 && !offline;
     let editable_watch = kind == RowKind::Watch;
@@ -860,7 +1001,8 @@ fn variable(
         )
         .child(
             text(move || {
-                let value = variable_label(&source, store::variable_display());
+                let value =
+                    store::format_row_value(&source, store::variable_display(), format_mode.get());
                 if value.is_empty() {
                     value
                 } else {
@@ -873,36 +1015,134 @@ fn variable(
             .text_color(crate::theme::link),
         );
     let display = view().flex_1().min_w(px(0.)).h_full().child(display);
-    let copy_name = name.clone();
-    let copy = menu_action(tr("debugger.copy_json"), move || {
-        store::copy_variable(parent, copy_name.clone(), revision)
-    })
-    .into_element();
-    let mut menu = vec![copy];
+
+    let mut menu = Vec::new();
+    menu.push(
+        menu_action(tr("debugger.set_value"), move || editing.set(true))
+            .disabled(move || !writable_value)
+            .into_element(),
+    );
+    if editable_watch {
+        menu.push(menu_action(tr("debugger.edit_watch"), move || editing.set(true)).into_element());
+    }
     if kind != RowKind::Watch {
-        let watch_expr = name.clone();
-        menu.insert(
-            0,
+        let watch_expr = path.clone();
+        menu.push(
             menu_action(tr("debugger.add_watch"), move || {
                 store::add_watch(watch_expr.clone())
             })
             .into_element(),
         );
     }
+    let copy_value = var.clone();
+    menu.push(
+        menu_action(tr("debugger.copy_value"), move || {
+            let value = store::copy_value_text(
+                &copy_value,
+                store::variable_display(),
+                format_mode.get_untracked(),
+            );
+            crate::store::copy_text_to_clipboard("Value", value);
+        })
+        .into_element(),
+    );
+    let copy_name = name.clone();
+    menu.push(
+        menu_action(tr("debugger.copy_name"), move || {
+            crate::store::copy_text_to_clipboard("Name", copy_name.clone());
+        })
+        .into_element(),
+    );
+    let json_var = var.clone();
+    menu.push(
+        menu_action(tr("debugger.copy_json"), move || {
+            store::copy_variable_json(parent, json_var.clone(), revision)
+        })
+        .into_element(),
+    );
+    let view_name = name.clone();
+    let view_value = var.value.clone();
+    let view_type = var.var_type.clone();
+    menu.push(
+        menu_action(tr("debugger.view_value"), move || {
+            store::open_value_viewer(view_name.clone(), view_value.clone(), view_type.clone());
+        })
+        .into_element(),
+    );
+    let compare_name = name.clone();
+    let compare_value = var.value.clone();
+    menu.push(
+        menu_action(tr("debugger.compare_clipboard"), move || {
+            store::compare_value_with_clipboard(compare_name.clone(), compare_value.clone());
+        })
+        .into_element(),
+    );
+    let eval_path = path.clone();
+    menu.push(
+        menu_action(tr("debugger.evaluate_expression"), move || {
+            crate::windows::evaluate::open_expression(eval_path.clone());
+        })
+        .into_element(),
+    );
     untracked(|| inspect::memory_item(&mut menu, &var, revision));
     if writable_value {
-        let mut items =
-            vec![menu_action(tr("debugger.set_value"), move || editing.set(true)).into_element()];
-        items.extend(menu);
-        untracked(|| inspect::watch_items(&mut items, &name, parent, revision));
-        line = line.child(with_context_menu(display, items));
-    } else if editable_watch {
-        let mut items =
-            vec![menu_action(tr("debugger.edit_watch"), move || editing.set(true)).into_element()];
-        items.extend(menu);
+        untracked(|| inspect::watch_items(&mut menu, &name, parent, revision));
+    }
+    menu.push(menu_divider().into_element());
+    let jump_hint = hint.clone();
+    let jump_disabled = hint.clone();
+    menu.push(
+        menu_action(tr("debugger.jump_to_source"), move || {
+            store::jump_to_debug_source(jump_hint.clone());
+        })
+        .disabled(move || jump_disabled.is_none() && store::selected_frame_location().is_none())
+        .into_element(),
+    );
+    let type_hint = hint.clone();
+    let type_disabled = hint.clone();
+    menu.push(
+        menu_action(tr("debugger.jump_to_type_source"), move || {
+            store::jump_to_debug_type_source(type_hint.clone());
+        })
+        .disabled(move || type_disabled.is_none() && store::selected_frame_location().is_none())
+        .into_element(),
+    );
+    menu.push(
+        context_submenu(
+            Some(Lucide::Hash),
+            tr("debugger.view_as"),
+            [
+                format_action(
+                    store::ValueViewMode::Hex,
+                    "debugger.format_hex",
+                    format_mode,
+                ),
+                format_action(
+                    store::ValueViewMode::Decimal,
+                    "debugger.format_decimal",
+                    format_mode,
+                ),
+                format_action(
+                    store::ValueViewMode::Binary,
+                    "debugger.format_binary",
+                    format_mode,
+                ),
+                format_action(
+                    store::ValueViewMode::String,
+                    "debugger.format_string",
+                    format_mode,
+                ),
+            ],
+        )
+        .into_element(),
+    );
+    menu.push(menu_divider().into_element());
+    menu.push(option("debugger.mute", |d| &mut d.mute).into_element());
+
+    if editable_watch {
         let remove_name = name.clone();
         line = line
-            .child(with_context_menu(display, items))
+            .child(with_context_menu(display, menu))
             .child(icon_button(
                 Lucide::Minus,
                 tr("debugger.remove"),
@@ -916,6 +1156,8 @@ fn variable(
     } else {
         line = line.child(with_context_menu(display, menu));
     }
+    let child_path = path;
+    let child_hint = hint;
     view()
         .flex_col()
         .w_full()
@@ -988,7 +1230,17 @@ fn variable(
         ))
         .child(when(
             move || open.get(),
-            move || children_filtered(child, revision, depth + 1, None, child_kind),
+            move || {
+                children_filtered(
+                    child,
+                    revision,
+                    depth + 1,
+                    None,
+                    child_kind,
+                    child_path.clone(),
+                    child_hint.clone(),
+                )
+            },
         ))
         .into_element()
 }
@@ -1075,7 +1327,15 @@ fn variables() -> impl IntoElement {
                     .child(when(
                         move || open.get(),
                         move || {
-                            children_filtered(parent, revision, 1, Some(filter), RowKind::Variable)
+                            children_filtered(
+                                parent,
+                                revision,
+                                1,
+                                Some(filter),
+                                RowKind::Variable,
+                                String::new(),
+                                None,
+                            )
                         },
                     ));
             }
@@ -1139,7 +1399,10 @@ fn watches() -> impl IntoElement {
                         var_type: None,
                         variables_reference: 0,
                     });
-                list = list.child(untracked(|| variable(v, 0, revision, 0, RowKind::Watch)));
+                let path = v.name.clone();
+                list = list.child(untracked(|| {
+                    variable(v, 0, revision, 0, RowKind::Watch, path, None)
+                }));
             }
             list
         })))

@@ -2481,6 +2481,45 @@ pub trait DapService: Send + Sync {
     fn variable_json(&self, _sid: &str, _parent: i64, _name: &str) -> CoreResult<String> {
         Err(crate::CoreError::NotImplemented("copy JSON"))
     }
+    /// Copy a variable tree that is not necessarily stored in Watches.
+    /// Hover and Evaluate rows keep only their adapter-provided reference.
+    fn variable_json_at(
+        &self,
+        sid: &str,
+        parent: i64,
+        variable: &crate::DebugVariable,
+    ) -> CoreResult<String> {
+        self.variable_json(sid, parent, &variable.name)
+    }
+    /// Snapshot every thread's stack at one paused revision for Export Threads.
+    fn thread_stacks(
+        &self,
+        session_id: &str,
+        revision: u64,
+    ) -> CoreResult<Vec<(DebugThread, Vec<crate::DebugStackFrame>)>> {
+        let snap = self.snapshot(session_id).ok_or_else(|| {
+            crate::CoreError::InvalidInput(
+                "The selected debug context is no longer available".into(),
+            )
+        })?;
+        if snap.revision != revision {
+            return Err(crate::CoreError::InvalidInput(
+                "The selected debug context is no longer available".into(),
+            ));
+        }
+        Ok(snap
+            .threads
+            .into_iter()
+            .map(|thread| {
+                let frames = if Some(thread.id) == snap.active_thread_id {
+                    snap.frames.clone()
+                } else {
+                    Vec::new()
+                };
+                (thread, frames)
+            })
+            .collect())
+    }
     fn import_launch_json(&self, _root: &Path) -> CoreResult<Vec<crate::LaunchJsonImport>> {
         Err(crate::CoreError::NotImplemented("launch.json"))
     }

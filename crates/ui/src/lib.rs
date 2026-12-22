@@ -179,6 +179,8 @@ fn shell() -> impl IntoElement {
             .child(windows::debug_targets::windows())
             .child(windows::breakpoints::window())
             .child(windows::evaluate::dialog())
+            .child(windows::debug_values::dialog())
+            .child(windows::debug_threads::dialog())
             .child(windows::signing::structure())
             .child(windows::signing::wizard())
             .child(windows::signing::release_window())

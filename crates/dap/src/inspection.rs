@@ -40,6 +40,10 @@ pub(crate) fn clear(s: &mut Snapshot) {
 pub(crate) trait Inspector {
     fn threads_named(&self) -> CoreResult<Vec<DebugThread>>;
     fn stack(&self, thread: i64) -> CoreResult<Vec<DebugStackFrame>>;
+    /// Read a stack without changing the debugger's active thread or frame.
+    fn stack_for_dump(&self, thread: i64) -> CoreResult<Vec<DebugStackFrame>> {
+        self.stack(thread)
+    }
     fn scopes_for(&self, frame: i64) -> CoreResult<Vec<DebugScope>>;
     fn children(&self, parent: i64) -> CoreResult<Vec<DebugVariable>>;
     fn inspect(&self, frame: i64, expr: &str, context: &str) -> CoreResult<DebugVariable>;

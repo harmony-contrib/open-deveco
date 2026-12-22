@@ -512,3 +512,100 @@ fn unsupported_requests_never_reach_dap_until_the_adapter_advertises_them() {
         server.join().unwrap();
     }
 }
+
+#[test]
+fn thread_stacks_snapshots_each_thread_without_changing_the_selected_stop() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut stack_requests = Vec::new();
+        while let Some(req) = read_dap_frame(&mut reader).unwrap() {
+            let cmd = req["command"].as_str().unwrap();
+            let args = &req["arguments"];
+            let body = match cmd {
+                "initialize" => json!({}),
+                "attach" => {
+                    write_dap_frame(
+                        &mut stream,
+                        &json!({"type":"event","event":"stopped","body":{"threadId":2,"reason":"breakpoint"}}),
+                    )
+                    .unwrap();
+                    json!({})
+                }
+                "threads" => json!({"threads":[{"id":2,"name":"main"},{"id":3,"name":"worker"}]}),
+                "stackTrace" => {
+                    let thread = args["threadId"].as_i64().unwrap();
+                    stack_requests.push(thread);
+                    if thread == 2 {
+                        json!({"stackFrames":[{"id":4,"name":"run","source":{"path":"/tmp/a.ets"},"line":3,"column":1}]})
+                    } else {
+                        json!({"stackFrames":[{"id":5,"name":"work","source":{"path":"/tmp/b.ets"},"line":7,"column":2}]})
+                    }
+                }
+                "scopes" => json!({"scopes":[]}),
+                "evaluate" => json!({"result":"42"}),
+                "disconnect" => json!({}),
+                other => panic!("unexpected request: {other}"),
+            };
+            write_dap_frame(
+                &mut stream,
+                &json!({"type":"response","success":true,"request_seq":req["seq"],"command":cmd,"body":body}),
+            )
+            .unwrap();
+            if cmd == "disconnect" {
+                break;
+            }
+        }
+        stack_requests
+    });
+    let dap = DapManager::new();
+    let h = dap
+        .connect_dap_tcp(
+            &address,
+            DebugSessionConfig {
+                enable_native_lldb: true,
+                pid: Some(9),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let id = &h.session_id;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let snapshot = loop {
+        let s = dap.snapshot(id).unwrap();
+        if s.selected_frame_id == Some(4) {
+            break s;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    };
+    let stacks = dap.thread_stacks(id, snapshot.revision).unwrap();
+    assert_eq!(stacks.len(), 2);
+    assert_eq!(stacks[0].0.name, "main");
+    assert_eq!(stacks[0].1[0].name, "run");
+    assert_eq!(stacks[1].0.name, "worker");
+    assert_eq!(stacks[1].1[0].name, "work");
+    assert_eq!(
+        stacks[1].1[0].file.as_deref(),
+        Some(std::path::Path::new("/tmp/b.ets"))
+    );
+    assert!(dap.thread_stacks(id, snapshot.revision + 1).is_err());
+    let after = dap.snapshot(id).unwrap();
+    assert_eq!(after.selected_frame_id, Some(4));
+    assert_eq!(after.active_thread_id, Some(2));
+    assert_eq!(after.frames.len(), 1);
+    let variable = open_deveco_core::DebugVariable {
+        memory_reference: None,
+        name: "answer".into(),
+        value: "42".into(),
+        var_type: Some("int".into()),
+        variables_reference: 0,
+    };
+    assert_eq!(dap.variable_json_at(id, 0, &variable).unwrap(), "42");
+    dap.stop_session(&h).unwrap();
+    let stack_requests = server.join().unwrap();
+    assert!(stack_requests.contains(&2));
+    assert!(stack_requests.contains(&3));
+}

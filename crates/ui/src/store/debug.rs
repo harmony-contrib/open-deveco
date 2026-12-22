@@ -21,6 +21,9 @@ pub(crate) use sessions as debug_sessions;
 mod controls;
 pub(crate) use controls::*;
 
+mod view;
+pub(crate) use view::*;
+
 fn debug_config(
     s: &IdeState,
     device_id: String,
