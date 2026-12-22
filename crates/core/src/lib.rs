@@ -93,8 +93,9 @@ pub use theme::{ColorScheme, ThemeColors, ThemeDocument, ThemeMode, ThemeSetting
 mod workbench;
 #[cfg(feature = "ide")]
 pub use workbench::{
-    DockMode, DockSlot, KeymapPreset, KeymapSettings, LayoutNameError, LayoutSettings, NamedLayout,
-    ToolPlacement, WorkspaceDock, WorkspacePanel, WorkspaceSession, WorkspaceSplit, WorkspaceTab,
+    DockMode, DockSlot, KeymapPreset, KeymapSettings, LayoutDeleteError, LayoutNameError,
+    LayoutSettings, NamedLayout, ToolPlacement, WorkspaceDock, WorkspacePanel, WorkspaceSession,
+    WorkspaceSplit, WorkspaceTab,
 };
 #[cfg(feature = "ide")]
 mod syntax;

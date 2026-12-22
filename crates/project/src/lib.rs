@@ -1779,6 +1779,11 @@ mod tests {
         assert_eq!(reopened.load_layouts().unwrap().as_ref(), Some(&switched));
         assert_eq!(switched.active_layout().unwrap().name, "Custom");
         assert_eq!(switched.layouts, layouts.layouts);
+        let mut deleted = switched;
+        deleted.delete(2).unwrap();
+        let deleted = reopened.save_layouts(&deleted).unwrap().unwrap();
+        assert_eq!(deleted.layouts.len(), 1);
+        assert_eq!(reopened.load_layouts().unwrap(), Some(deleted));
         assert_eq!(
             reopened.load_workspace_session(dir.path()).unwrap(),
             Some(session)
@@ -1795,7 +1800,7 @@ mod tests {
         settings.active = 0;
         let mut settings = project.save_layouts(&settings).unwrap().unwrap();
         assert_eq!(project.load_layouts().unwrap().as_ref(), Some(&settings));
-        settings.layouts.clear();
+        settings.delete(1).unwrap();
         let settings = project.save_layouts(&settings).unwrap().unwrap();
         drop(project);
 
