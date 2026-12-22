@@ -38,7 +38,7 @@ pub struct KeyRequest {
     pub csr: PathBuf,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CertificateInfo {
     pub subject: String,
     pub issuer: String,

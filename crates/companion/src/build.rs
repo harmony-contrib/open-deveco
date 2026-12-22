@@ -1,9 +1,14 @@
 //! Run the desktop build service with the node's tools. Never forward host
 //! executable overrides, the tablet's environment, or signing credentials.
+use super::operations::{Operation, endpoint_url, wire};
 use super::*;
 use open_deveco_core::{
     BuildArtifact, BuildMode, BuildReport, BuildRequest, BuildService, BuildTarget, BuildTask,
     Sanitizer, ToolchainSettings,
+};
+use open_deveco_core::{
+    HotReloadPatch, HvigorDaemon, HvigorTask, OhpmOperation, PackageAnalysisReport, ReleaseArchive,
+    ReleasePlan,
 };
 use serde::Deserialize;
 use std::{
@@ -12,7 +17,11 @@ use std::{
 };
 
 #[derive(Serialize, Deserialize)]
-struct Build {
+pub(super) struct Build {
+    #[serde(default)]
+    extra_args: Vec<String>,
+    #[serde(default)]
+    environment: Vec<(String, String)>,
     sync: bool,
     reload: bool,
     module: String,
@@ -36,18 +45,64 @@ pub(crate) struct Builds {
     lines: Mutex<VecDeque<String>>,
 }
 
-impl Client {
-    fn execute(&self, req: &BuildRequest, sync: bool, reload: bool) -> CoreResult<BuildReport> {
-        let conn = self.connection()?;
+fn validate(args: &[String], env: &[(String, String)]) -> CoreResult<()> {
+    let sensitive = |value: &str| {
+        let value = value.to_ascii_uppercase();
+        [
+            "PASSWORD",
+            "PASSWD",
+            "TOKEN",
+            "SECRET",
+            "PRIVATE_KEY",
+            "CREDENTIAL",
+            "_PASS",
+            "KEYSTORE",
+            "AUTHORIZATION",
+        ]
+        .iter()
+        .any(|key| value.contains(key))
+    };
+    if args
+        .iter()
+        .any(|s| s.contains(['\0', '\r', '\n']) || sensitive(s))
+        || env.iter().any(|(k, v)| {
+            k.is_empty()
+                || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || v.contains('\0')
+                || sensitive(k)
+                || matches!(
+                    k.to_ascii_uppercase().as_str(),
+                    "PATH"
+                        | "HOME"
+                        | "LD_PRELOAD"
+                        | "DYLD_INSERT_LIBRARIES"
+                        | "NODE_OPTIONS"
+                        | "JAVA_TOOL_OPTIONS"
+                        | "SHELL"
+                )
+        })
+    {
+        return Err(invalid(
+            "Configure credentials and tool paths on the development node",
+        ));
+    }
+    Ok(())
+}
+
+impl Build {
+    fn prepare(
+        conn: &Connection,
+        req: &BuildRequest,
+        sync: bool,
+        reload: bool,
+    ) -> CoreResult<Self> {
         if conn.root != req.workspace_root {
             return Err(invalid("Connect the active project before building"));
         }
-        if !req.extra_args.is_empty() || !req.environment.is_empty() {
-            return Err(invalid(
-                "Use node build settings instead of local arguments or environment variables",
-            ));
-        }
-        let request = Build {
+        validate(&req.extra_args, &req.environment)?;
+        Ok(Self {
+            extra_args: req.extra_args.clone(),
+            environment: req.environment.clone(),
             sync,
             reload,
             module: req.module_name.clone(),
@@ -66,7 +121,38 @@ impl Client {
             debug_line: req.debug_line,
             black_coverage: req.black_coverage,
             binxo: req.binxo,
-        };
+        })
+    }
+    #[cfg(feature = "server")]
+    pub(super) fn request(self, node: &Node) -> CoreResult<BuildRequest> {
+        let r = self;
+        validate(&r.extra_args, &r.environment)?;
+        Ok(BuildRequest {
+            extra_args: r.extra_args,
+            environment: r.environment,
+            workspace_root: node.root.clone(),
+            module_name: r.module,
+            product_name: r.product,
+            target: r.target,
+            task: r.task,
+            module_root: r.folder.as_deref().map(|p| node.resolve(p)).transpose()?,
+            target_name: r.target_name,
+            build_mode: r.mode,
+            sign: r.sign,
+            toolchain: node.toolchain(),
+            sanitizer: r.sanitizer,
+            debug_line: r.debug_line,
+            black_coverage: r.black_coverage,
+            binxo: r.binxo,
+            ..Default::default()
+        })
+    }
+}
+
+impl Client {
+    fn execute(&self, req: &BuildRequest, sync: bool, reload: bool) -> CoreResult<BuildReport> {
+        let conn = self.connection()?;
+        let request = Build::prepare(&conn, req, sync, reload)?;
         let stop = Arc::new(AtomicBool::new(false));
         {
             let mut slot = self.builds.active.lock().unwrap_or_else(|e| e.into_inner());
@@ -121,10 +207,14 @@ impl Client {
                 output.drain(..excess);
             }
         });
-        let mut report: BuildReport = conn.call("build", &request)?;
+        let report: BuildReport = conn.call("build", &request)?;
         if stop.load(Ordering::Acquire) || !Arc::ptr_eq(&self.connection()?, conn) {
             return Err(failed("Build cancelled"));
         }
+        Self::local_report(conn, report)
+    }
+
+    fn local_report(conn: &Connection, mut report: BuildReport) -> CoreResult<BuildReport> {
         if let Some(artifact) = &mut report.artifact {
             artifact.output_path = conn.download(
                 artifact
@@ -146,7 +236,156 @@ impl Client {
     }
 }
 
+impl Connection {
+    fn operation<T: DeserializeOwned>(&self, op: Operation) -> CoreResult<T> {
+        self.call("operations", &op)
+    }
+    fn operation_report(&self, op: Operation) -> CoreResult<BuildReport> {
+        let report = self.operation(op)?;
+        self.synchronize()?;
+        Client::local_report(self, report)
+    }
+    fn patch(
+        &self,
+        req: &BuildRequest,
+        installed: &Path,
+        allow_unchanged: bool,
+    ) -> CoreResult<Option<HotReloadPatch>> {
+        let mut patch: Option<HotReloadPatch> = self.operation(Operation::Patch(
+            Build::prepare(self, req, false, false)?,
+            self.relative(installed)?,
+            allow_unchanged,
+        ))?;
+        if let Some(p) = &mut patch {
+            p.package = self.download(wire(&p.package)?)?;
+        }
+        Ok(patch)
+    }
+}
+
 impl BuildService for Client {
+    fn hvigor_tasks(
+        &self,
+        req: &BuildRequest,
+        modules: &[(String, String)],
+    ) -> CoreResult<Vec<HvigorTask>> {
+        let c = self.project_connection(&req.workspace_root)?;
+        c.operation(Operation::Tasks(
+            Build::prepare(&c, req, false, false)?,
+            modules.to_vec(),
+        ))
+    }
+    fn run_hvigor_task(&self, req: &BuildRequest, task: &HvigorTask) -> CoreResult<BuildReport> {
+        let c = self.project_connection(&req.workspace_root)?;
+        c.operation_report(Operation::Task(
+            Build::prepare(&c, req, false, false)?,
+            task.clone(),
+        ))
+    }
+    fn hvigor_daemon(&self, req: &BuildRequest, command: HvigorDaemon) -> CoreResult<BuildReport> {
+        let c = self.project_connection(&req.workspace_root)?;
+        c.operation_report(Operation::Daemon(
+            Build::prepare(&c, req, false, false)?,
+            command,
+        ))
+    }
+    fn run_restool(
+        &self,
+        root: &Path,
+        args: &[String],
+        _: &ToolchainSettings,
+    ) -> CoreResult<BuildReport> {
+        let c = self.connection()?;
+        let dir = c.relative(root)?;
+        let args = args
+            .iter()
+            .map(|arg| {
+                if Path::new(arg).is_absolute() {
+                    Ok(format!("project:/{}", c.relative(Path::new(arg))?))
+                } else {
+                    Ok(arg.clone())
+                }
+            })
+            .collect::<CoreResult<Vec<_>>>()?;
+        c.synchronize()?;
+        c.operation_report(Operation::Restool(dir, args))
+    }
+    fn run_ohpm_rs(
+        &self,
+        root: &Path,
+        op: &OhpmOperation,
+        reg: Option<&str>,
+    ) -> CoreResult<BuildReport> {
+        self.run_ohpm_with_proxy(root, op, reg, None)
+    }
+    fn run_ohpm_with_proxy(
+        &self,
+        root: &Path,
+        op: &OhpmOperation,
+        reg: Option<&str>,
+        proxy: Option<&str>,
+    ) -> CoreResult<BuildReport> {
+        let c = self.connection()?;
+        let dir = c.relative(root)?;
+        c.synchronize()?;
+        c.operation_report(Operation::Ohpm(
+            dir,
+            op.clone(),
+            endpoint_url(reg)?,
+            endpoint_url(proxy)?,
+        ))
+    }
+    fn analyze_package(&self, path: &Path) -> CoreResult<PackageAnalysisReport> {
+        let c = self.connection()?;
+        c.operation(Operation::Analyze(c.upload(path)?))
+    }
+    fn sign_hap(&self, root: &Path, product: &str, unsigned: &Path) -> CoreResult<BuildArtifact> {
+        let c = self.project_connection(root)?;
+        let mut signed: BuildArtifact =
+            c.operation(Operation::Sign(product.to_owned(), c.upload(unsigned)?))?;
+        signed.output_path = c.download(wire(&signed.output_path)?)?;
+        Ok(signed)
+    }
+    fn release(
+        &self,
+        root: &Path,
+        _: &ToolchainSettings,
+        plans: &[ReleasePlan],
+    ) -> CoreResult<Vec<ReleaseArchive>> {
+        let c = self.project_connection(root)?;
+        let mut plans = plans.to_vec();
+        for m in plans.iter_mut().flat_map(|p| &mut p.modules) {
+            m.directory = c.relative(&root.join(&m.directory))?.into();
+        }
+        let mut archives: Vec<ReleaseArchive> = c.operation(Operation::Release(plans))?;
+        for a in &mut archives {
+            a.directory = c.download_directory(wire(&a.directory)?)?;
+        }
+        Ok(archives)
+    }
+    fn build_patch(&self, req: &BuildRequest, installed: &Path) -> CoreResult<HotReloadPatch> {
+        self.project_connection(&req.workspace_root)?
+            .patch(req, installed, false)?
+            .ok_or_else(|| failed("Missing remote patch"))
+    }
+    fn build_update(
+        &self,
+        req: &BuildRequest,
+        installed: &Path,
+    ) -> CoreResult<Option<HotReloadPatch>> {
+        self.project_connection(&req.workspace_root)?
+            .patch(req, installed, true)
+    }
+    fn patch_applied(&self, req: &BuildRequest, patch: &HotReloadPatch) -> CoreResult<()> {
+        let c = self.project_connection(&req.workspace_root)?;
+        let mut patch = patch.clone();
+        patch.package = c.relative(&patch.package)?.into();
+        c.operation(Operation::Applied(
+            Build::prepare(&c, req, false, false)?,
+            patch,
+        ))
+    }
+
     fn name(&self) -> &'static str {
         "harmonyos-companion"
     }
@@ -155,7 +394,13 @@ impl BuildService for Client {
     }
     fn sync_project(&self, workspace_root: &Path) -> CoreResult<()> {
         self.run_sync(workspace_root, &ToolchainSettings::default())
-            .map(|_| ())
+            .and_then(|r| {
+                if r.success {
+                    Ok(())
+                } else {
+                    Err(failed("Remote project synchronization failed"))
+                }
+            })
     }
     fn run_sync(&self, workspace_root: &Path, _: &ToolchainSettings) -> CoreResult<BuildReport> {
         self.run_sync_for(&BuildRequest {
@@ -233,30 +478,20 @@ pub(crate) fn handle(
         .try_lock()
         .map_err(|_| failed("Another build is running"))?;
     let r: Build = serde_json::from_value(args).map_err(invalid)?;
-    let req = BuildRequest {
-        workspace_root: node.root.clone(),
-        module_name: r.module,
-        product_name: r.product,
-        target: r.target,
-        task: r.task,
-        module_root: r.folder.as_deref().map(|p| node.resolve(p)).transpose()?,
-        target_name: r.target_name,
-        build_mode: r.mode,
-        sign: r.sign,
-        toolchain: node.toolchain(),
-        sanitizer: r.sanitizer,
-        debug_line: r.debug_line,
-        black_coverage: r.black_coverage,
-        binxo: r.binxo,
-        ..Default::default()
-    };
-    let mut report = if r.sync {
+    let (sync, reload) = (r.sync, r.reload);
+    let req = r.request(node)?;
+    let report = if sync {
         service.run_sync_for(&req)
-    } else if r.reload {
+    } else if reload {
         service.run_reloadable(&req)
     } else {
         service.run_build(&req)
     }?;
+    wire_report(node, report)
+}
+
+#[cfg(feature = "server")]
+pub(super) fn wire_report(node: &Node, mut report: BuildReport) -> CoreResult<serde_json::Value> {
     if let Some(artifact) = &mut report.artifact {
         artifact.output_path = relative(&node.root, &artifact.output_path)?.into();
     }
@@ -270,4 +505,16 @@ pub(crate) fn handle(
         }
     }
     serde_json::to_value(report).map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn custom_build_arguments_cannot_forward_credentials_or_paths() {
+        assert!(validate(&["--offline".into()], &[("CI".into(), "true".into())]).is_ok());
+        assert!(validate(&["--password=test".into()], &[]).is_err());
+        assert!(validate(&[], &[("ACCESS_TOKEN".into(), "key".into())]).is_err());
+        assert!(validate(&[], &[("Path".into(), "tmp".into())]).is_err());
+    }
 }

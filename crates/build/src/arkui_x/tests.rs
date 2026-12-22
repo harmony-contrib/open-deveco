@@ -175,9 +175,18 @@ esac"#,
         );
         req.environment = vec![("CUSTOM".into(), "my value".into())];
         req.task = BuildTask::Rebuild;
-        req.sign = true;
+        req.sign = false;
+        let wrapper = dir.path().join(".arkui-x/android/gradlew");
+        fs::write(&wrapper, "#!/bin/sh\necho \"$*\" > gradle-sync").unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
         let runner = BuildRunner::new();
         assert!(runner.run_sync_for(&req).unwrap().success);
+        assert_eq!(
+            fs::read_to_string(wrapper.with_file_name("gradle-sync"))
+                .unwrap()
+                .trim(),
+            "--no-daemon --console=plain dependencies"
+        );
         assert!(!dir.path().join("calls").exists());
         for (target, output) in [
             (Target::AndroidApk, "apk/debug/app-debug.apk"),
@@ -338,4 +347,37 @@ fn gradle_cache_is_specific_to_app_variant_and_module() {
     );
     req.toolchain.disable_build_cache = true;
     assert!(select(&req, "> Task :app:packageDebug UP-TO-DATE").is_err());
+}
+
+#[test]
+fn product_flavors_distinguish_apk_and_bundle_output_layouts() {
+    let dir = tempfile::tempdir().unwrap();
+    for (target, free, paid) in [
+        (
+            Target::AndroidApk,
+            "apk/free/debug/free.apk",
+            "apk/paid/debug/paid.apk",
+        ),
+        (
+            Target::AndroidAab,
+            "bundle/freeDebug/free.aab",
+            "bundle/paidDebug/paid.aab",
+        ),
+    ] {
+        let mut req = request(dir.path(), target);
+        let root = bridge(dir.path(), target).join("app/build/outputs");
+        for path in [root.join(free), root.join(paid)] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "package").unwrap();
+        }
+        assert!(artifacts::select(&req, target, &Default::default(), &[]).is_err());
+        req.extra_args = vec!["--flavor".into(), "paid".into()];
+        assert!(!build_args(&req, target).unwrap().contains(&"paid".into()));
+        assert_eq!(
+            artifacts::select(&req, target, &Default::default(), &[]).unwrap(),
+            root.join(paid)
+        );
+        req.extra_args[1] = "../free".into();
+        assert!(build_args(&req, target).is_err());
+    }
 }

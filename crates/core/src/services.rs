@@ -564,6 +564,23 @@ pub trait ProjectService: Send + Sync {
         Err(crate::CoreError::NotImplemented("convert_arkui_x"))
     }
 
+    fn convert_arkui_x_for(
+        &self,
+        root: &Path,
+        module: &str,
+        target: &crate::arkui_x::ArkUiXPlatforms,
+        tools: &crate::arkui_x::ArkUiXToolchainSettings,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<()> {
+        if target.android && target.ios {
+            self.convert_arkui_x(root, module, tools, cancel)
+        } else {
+            Err(crate::CoreError::NotImplemented(
+                "single-platform conversion",
+            ))
+        }
+    }
+
     fn cloud_project(&self) -> Option<&dyn crate::cloud::CloudProject> {
         None
     }

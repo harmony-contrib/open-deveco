@@ -4,13 +4,15 @@ use std::path::PathBuf;
 
 pub use crate::plugin::CoverageFile as FileCoverage;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum TestKind {
     LocalTest,
     OhosInstrumentTest,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TestCase {
     pub name: String,
     pub line: u32,
@@ -40,7 +42,7 @@ impl TestCase {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TestSuite {
     pub module: String,
     pub kind: TestKind,
@@ -53,7 +55,7 @@ pub struct TestSuite {
     pub cases: Vec<TestCase>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct TestId {
     pub module: String,
     pub kind: TestKind,
@@ -82,7 +84,7 @@ impl TestSuite {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TestStatus {
     Running,
     Passed,
@@ -90,7 +92,7 @@ pub enum TestStatus {
     Skipped,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TestResult {
     pub id: TestId,
     pub status: TestStatus,
@@ -100,7 +102,7 @@ pub struct TestResult {
 }
 
 /// Hypium runner arguments. Empty values preserve the project defaults.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TestOptions {
     pub test_type: Option<String>,
     pub size: Option<String>,
@@ -137,14 +139,14 @@ pub enum TestReportFormat {
     Html,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum TestEvent {
     Output(String),
     Case(TestResult),
     DebugStarted(super::DebugSessionHandle),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct TestRunReport {
     pub results: Vec<TestResult>,
     pub evidence: Vec<TestEvidence>,
@@ -161,7 +163,7 @@ pub enum CoverageReportFormat {
 }
 
 /// In-memory failure evidence, kept only with the active project's results.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TestEvidence {
     pub cases: Vec<TestId>,
     pub screen: Option<super::DeviceScreen>,

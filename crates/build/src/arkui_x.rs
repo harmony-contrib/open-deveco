@@ -1,6 +1,7 @@
 //! ACE compiles the shared ArkTS resources and invokes the bridge's Gradle
-//! wrapper or Xcode. Running those tools a second time could package a different
-//! variant or miss resources prepared by ACE.
+//! wrapper or Xcode. An explicit flavor selects a Gradle variant only after
+//! ACE has prepared the shared resources.
+mod android;
 mod artifacts;
 mod diagnostics;
 #[cfg(test)]
@@ -55,9 +56,15 @@ fn build_args(req: &BuildRequest, target: Target) -> CoreResult<Vec<String>> {
     }
     // Never allow an argument to change the selected product or launch a device.
     let mut extra = req.extra_args.iter();
+    let mut has_flavor = false;
     while let Some(arg) = extra.next() {
         match arg.as_str() {
             "--analyze" if matches!(kind, "apk" | "ios") => args.push(arg.clone()),
+            "--flavor" if target.is_android() && !has_flavor => {
+                android::flavor(req)?;
+                extra.next();
+                has_flavor = true;
+            }
             "--shrink" if target.is_android() => args.push(arg.clone()),
             "--target-platform" if target.is_android() => {
                 let abis = extra
@@ -194,18 +201,90 @@ fn command(req: &BuildRequest, target: Target) -> CoreResult<CommandSpec> {
     })
 }
 
-pub(super) fn sync(req: &BuildRequest, target: Target) -> CoreResult<BuildReport> {
-    // ACE resolves native dependencies during build. Its interactive 'check'
-    // command can update the user's global tool configuration.
-    command(req, target)?;
-    Ok(BuildReport {
-        success: true,
-        logs: vec![
-            "[ACE] Bridge and tool paths checked. ACE resolves platform dependencies during build."
-                .into(),
-        ],
-        ..Default::default()
-    })
+pub(super) fn sync(
+    runner: &BuildRunner,
+    req: &BuildRequest,
+    target: Target,
+) -> CoreResult<BuildReport> {
+    let mut spec = command(req, target)?;
+    spec.cwd = bridge(&req.workspace_root, target);
+    if target.is_android() {
+        android::gradle(&mut spec, "dependencies".into())?;
+    } else if spec.cwd.join("Podfile").is_file() {
+        spec.program = runner::resolve_executable(None, &["pod"], &[])
+            .ok_or_else(|| invalid("Install CocoaPods to synchronize the Podfile"))?;
+        spec.args = vec!["install".into()];
+    }
+    let mut report = if req.workspace_root.join("oh-package.json5").is_file() {
+        crate::ohpm_rs::run(
+            runner,
+            &req.workspace_root,
+            &open_deveco_core::OhpmOperation::InstallAll,
+            req.package_registry.as_deref(),
+            req.package_proxy.as_deref(),
+        )?
+    } else {
+        BuildReport {
+            success: true,
+            ..Default::default()
+        }
+    };
+    if report.success && !spec.args.is_empty() {
+        execute(runner, req, target, &spec, &mut report)?;
+    }
+    Ok(report)
+}
+
+fn execute(
+    runner: &BuildRunner,
+    req: &BuildRequest,
+    target: Target,
+    spec: &CommandSpec,
+    report: &mut BuildReport,
+) -> CoreResult<()> {
+    if runner.cancel_flag.load(Ordering::SeqCst) {
+        return Err(CoreError::ProcessFailed(
+            "ArkUI-X operation cancelled".into(),
+        ));
+    }
+    let result = runner::run_streaming_command(spec, &runner.stream_output, &runner.cancel_flag)?;
+    let tool = spec
+        .program
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy();
+    report.success = result.success();
+    report.append_timings(
+        vec![BuildTaskTiming {
+            task: format!("{tool} {}", spec.args.first().map_or("", String::as_str)),
+            module: req.module_name.clone(),
+            elapsed_ms: result.elapsed_ms,
+            start_ms: Some(0),
+            thread: "Main Thread".into(),
+            ..Default::default()
+        }],
+        result.elapsed_ms,
+    );
+    report.diagnostics.extend(diagnostics::parse(
+        &req.workspace_root,
+        target,
+        &result.lines,
+    ));
+    report.logs.extend(result.lines);
+    if !report.success {
+        let reason = if result.timed_out {
+            format!("{tool} timed out after {} s", spec.timeout.as_secs())
+        } else if result.cancelled {
+            format!("{tool} cancelled")
+        } else if let Some(code) = result.exit_code {
+            format!("{tool} exited with status {code}")
+        } else {
+            format!("{tool} terminated without an exit status")
+        };
+        runner::push_stream_line(&runner.stream_output, reason.clone());
+        report.logs.push(reason);
+    }
+    Ok(())
 }
 
 pub(super) fn run(
@@ -214,75 +293,73 @@ pub(super) fn run(
     target: Target,
 ) -> CoreResult<BuildReport> {
     let mut spec = command(req, target)?;
-    let mut steps = Vec::new();
-    if matches!(req.task, BuildTask::Clean | BuildTask::Rebuild) {
-        steps.push(vec!["clean".into()]);
-    }
-    if req.task != BuildTask::Clean {
-        // Validate before clean can touch existing build products.
-        steps.push(build_args(req, target)?);
-    }
     let mut report = BuildReport::default();
-    for args in steps {
-        if runner.cancel_flag.load(Ordering::SeqCst) {
-            return Err(CoreError::ProcessFailed("ACE build cancelled".into()));
-        }
-        let building = args[0] == "build";
-        let previous = building
-            .then(|| artifacts::outputs(req, target))
-            .transpose()?;
-        let task = format!("ace {}", args.join(" "));
-        spec.args = args;
-        let result =
-            runner::run_streaming_command(&spec, &runner.stream_output, &runner.cancel_flag)?;
-        report.success = result.success();
-        report.append_timings(
-            vec![BuildTaskTiming {
-                task,
-                module: req.module_name.clone(),
-                elapsed_ms: result.elapsed_ms,
-                start_ms: Some(0),
-                thread: "Main Thread".into(),
-                ..Default::default()
-            }],
-            result.elapsed_ms,
-        );
-        report.diagnostics.extend(diagnostics::parse(
-            &req.workspace_root,
-            target,
-            &result.lines,
-        ));
-        let issue = if result.timed_out {
-            Some(format!("ACE timed out after {} s", spec.timeout.as_secs()))
-        } else if result.cancelled || runner.cancel_flag.load(Ordering::SeqCst) {
-            Some("ACE build cancelled".into())
-        } else if !report.success {
-            Some(match result.exit_code {
-                Some(code) => format!("ACE exited with status {code}"),
-                None => "ACE terminated without an exit status".into(),
-            })
-        } else if let Some(previous) = previous {
-            match artifacts::select(req, target, &previous, &result.lines) {
-                Ok(output_path) => {
-                    // The HarmonyOS signature checker cannot attest APK or iOS signatures.
-                    report.artifact = Some(BuildArtifact {
-                        target: BuildTarget::ArkUiX(target),
-                        output_path,
-                        signed: false,
-                    });
-                    None
-                }
-                Err(e) => Some(e.to_string()),
-            }
+    let building = req.task != BuildTask::Clean;
+    // Resolve and validate every requested tool before a clean step can run.
+    let args = building.then(|| build_args(req, target)).transpose()?;
+    let signer = (building && target.is_android() && req.sign)
+        .then(|| android::Signer::resolve(target, &spec))
+        .transpose()?;
+    let mut variant = None;
+    if building
+        && target.is_android()
+        && let Some(flavor) = android::flavor(req)?
+    {
+        let mut gradle = spec.clone();
+        gradle.cwd = bridge(&req.workspace_root, target);
+        let task = if target == Target::AndroidAab {
+            "bundle"
         } else {
-            None
+            "assemble"
         };
-        report.logs.extend(result.lines);
-        if let Some(reason) = issue {
+        android::gradle(
+            &mut gradle,
+            format!(
+                "{task}{}{}",
+                android::capitalized(flavor),
+                android::capitalized(req.build_mode.as_str())
+            ),
+        )?;
+        variant = Some(gradle);
+    }
+    if matches!(req.task, BuildTask::Clean | BuildTask::Rebuild) {
+        spec.args = vec!["clean".into()];
+        execute(runner, req, target, &spec, &mut report)?;
+        if !report.success {
+            return Ok(report);
+        }
+    }
+    let Some(args) = args else { return Ok(report) };
+    let previous = artifacts::outputs(req, target)?;
+    let start = report.logs.len();
+    spec.args = args;
+    execute(runner, req, target, &spec, &mut report)?;
+    if report.success
+        && let Some(gradle) = variant
+    {
+        execute(runner, req, target, &gradle, &mut report)?;
+    }
+    if !report.success {
+        return Ok(report);
+    }
+    match artifacts::select(req, target, &previous, &report.logs[start..]) {
+        Ok(mut output_path) => {
+            if let Some(signer) = signer {
+                output_path = signer.sign(runner, req, target, &output_path, &mut report)?;
+                if !report.success {
+                    return Ok(report);
+                }
+            }
+            report.artifact = Some(BuildArtifact {
+                target: BuildTarget::ArkUiX(target),
+                output_path,
+                signed: target.is_android() && req.sign,
+            });
+        }
+        Err(e) => {
             report.success = false;
-            runner::push_stream_line(&runner.stream_output, reason.clone());
-            report.logs.push(reason);
-            break;
+            runner::push_stream_line(&runner.stream_output, e.to_string());
+            report.logs.push(e.to_string());
         }
     }
     Ok(report)

@@ -1,7 +1,7 @@
 //! Transport-neutral profiler data. All times are in milliseconds.
 use crate::{CoreResult, ProfileSampleKind};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProfileTarget {
     pub device_id: String,
     pub bundle_name: String,
@@ -19,7 +19,7 @@ pub trait ProfileRecorder: Send {
 
 /// An arena keeps very deep call trees cheap to drop. Children are indices into
 /// the same report's flame_nodes. Source coordinates are one-based.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlameNode {
     /// File-relative virtual address reported by the native sampler.
     pub virtual_address: Option<u64>,
@@ -33,7 +33,7 @@ pub struct FlameNode {
     pub children: Vec<usize>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HeapClass {
     pub name: String,
     pub count: u64,
@@ -49,7 +49,7 @@ pub struct HeapClass {
 }
 
 /// Immediate dominator tree, indexed by snapshot object ordinal.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HeapDominator {
     /// Snapshot identity, independent of the in-memory arena index.
     pub object_id: u64,
@@ -69,7 +69,7 @@ pub struct HeapDominator {
 
 /// Compact adjacency index for strong references. Each object's slice begins
 /// at its offset, and the last offset is the total number of edges.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HeapEdges {
     pub offsets: Vec<u32>,
     pub objects: Vec<u32>,
@@ -86,7 +86,7 @@ impl HeapEdges {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HeapSnapshotReport {
     /// Original outgoing and incoming edges, independent of dominance.
     pub fields: std::sync::Arc<HeapEdges>,
@@ -119,14 +119,14 @@ impl HeapSnapshotReport {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FrameMetric {
     pub start_ms: f64,
     pub duration_ms: f64,
     pub name: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LaunchStage {
     pub name: String,
     pub start_ms: f64,

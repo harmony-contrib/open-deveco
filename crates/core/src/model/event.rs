@@ -49,7 +49,7 @@ pub enum ProfileSampleKind {
 }
 
 /// Profiler 热点函数统计。
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ProfileHotspot {
     pub symbol: String,
     pub module_name: String,
@@ -59,7 +59,7 @@ pub struct ProfileHotspot {
 }
 
 /// Profiler 采集/分析结果报告。
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ProfileReport {
     pub kind: Option<ProfileSampleKind>,
     pub device_id: String,

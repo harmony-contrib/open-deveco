@@ -10,7 +10,8 @@ from layout import CONFIG, DESKTOP, DIST, NAME, artifact, run, smoke, stage, ver
 def desktop_entry(directory, command):
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "open-deveco.desktop").write_text(
-        f"[Desktop Entry]\nType=Application\nName={NAME}\nExec={command}\n"
+        f"[Desktop Entry]\nType=Application\nName={NAME}\nExec={command} %F\n"
+        "MimeType=text/x-arkts;text/typescript;text/javascript;application/javascript;application/json;application/json5;text/plain;inode/directory;\n"
         "Icon=open-deveco\nTerminal=false\nCategories=Development;IDE;\n",
         encoding="utf-8",
     )
@@ -29,6 +30,14 @@ def package(source, scratch, target):
     icons.mkdir(parents=True)
     shutil.copyfile(icon, icons / "open-deveco.png")
     desktop_entry(share / "applications", "open-deveco")
+    mime = share / "mime/packages"
+    mime.mkdir(parents=True)
+    (mime / "open-deveco.xml").write_text(
+        '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">'
+        '<mime-type type="text/x-arkts"><comment>ArkTS source</comment>'
+        '<sub-class-of type="text/plain"/><glob pattern="*.ets"/>'
+        '</mime-type></mime-info>\n', encoding="utf-8",
+    )
     commands = appdir / "usr/bin"
     commands.mkdir()
     (commands / "open-deveco").symlink_to("../lib/open-deveco/open-deveco")

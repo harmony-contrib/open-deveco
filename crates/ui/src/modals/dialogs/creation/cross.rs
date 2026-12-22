@@ -56,7 +56,6 @@ pub(super) fn select(draft: &mut Draft, item: &ProjectTemplateMeta) {
         {
             options.compatible_sdk.clone_from(&options.compile_sdk);
         }
-        options.module_name = "entry".into();
         options.device_types = vec![ProjectDevice::Phone];
         options.arkui_x = Some(ArkUiXPlatforms {
             library: item.id == LIBRARY,

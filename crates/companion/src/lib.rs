@@ -4,10 +4,12 @@ mod build;
 mod debug;
 mod device;
 mod lsp;
+mod operations;
 #[cfg(feature = "server")]
 mod server;
 mod sync;
 mod terminal;
+mod workloads;
 #[cfg(feature = "server")]
 use server::Node;
 #[cfg(feature = "server")]
@@ -21,6 +23,7 @@ use std::{
     time::Duration,
 };
 
+const SESSION_IDLE: Duration = Duration::from_secs(3600);
 const MAX_MESSAGE: u64 = 8 * 1024 * 1024;
 const ROUTE: &str = "/open-deveco/v1";
 fn failed(err: impl ToString) -> CoreError {
@@ -115,7 +118,7 @@ impl Connection {
             return Err(invalid("Companion request is too large"));
         }
         let timeout = match method {
-            "build" => 1800,
+            "build" | "operations" | "workload" => 1800,
             "lsp" | "debug" | "device" => 120,
             _ => 15,
         };
@@ -156,6 +159,7 @@ pub struct Client {
     local_lsp: Arc<dyn LspService>,
     lsp: Arc<lsp::LspState>,
     builds: Arc<build::Builds>,
+    capture: Arc<Mutex<workloads::Capture>>,
 }
 
 impl Client {
@@ -173,6 +177,7 @@ impl Client {
             debug: Default::default(),
             lsp: Default::default(),
             builds: Default::default(),
+            capture: Default::default(),
         }
     }
     fn connection(&self) -> CoreResult<Arc<Connection>> {
@@ -190,6 +195,7 @@ impl Client {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(connection) = old {
+            self.cancel_poll();
             self.terminals.disconnect();
             self.devices.disconnect();
             self.debug.reset();
@@ -250,6 +256,7 @@ impl CompanionService for Client {
             self.debug.clone(),
         );
         std::thread::spawn(move || {
+            let mut last_seen = std::time::Instant::now();
             loop {
                 std::thread::sleep(Duration::from_secs(30));
                 let Some(active) = active.upgrade() else {
@@ -263,7 +270,11 @@ impl CompanionService for Client {
                 {
                     break;
                 }
-                if connection.call::<()>("ping", &()).is_err() {
+                if connection.call::<()>("ping", &()).is_ok() {
+                    last_seen = std::time::Instant::now();
+                } else if last_seen.elapsed() >= SESSION_IDLE {
+                    // Keep the same disposable workspace and rotated credential
+                    // across brief network loss. Never replay a mutating call.
                     let mut slot = active.write().unwrap_or_else(|e| e.into_inner());
                     if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &connection)) {
                         slot.take();

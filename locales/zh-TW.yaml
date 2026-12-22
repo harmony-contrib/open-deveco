@@ -391,7 +391,7 @@ companion:
   example: "http://127.0.0.1:8831"
   title: "遠端開發節點"
   guide: "在電腦上執行 open-deveco --companion。輸入 HTTPS 位址或 SSH 通道的本機位址，再輸入一次性配對碼。"
-  trust: "請只與受信任的裝置配對。連線後會同步專案檔案，並可使用節點的終端機、建置工具與已連接裝置。請先檢查專案內的機密資訊。"
+  trust: "僅與可信任的裝置配對。專案檔案會雙向同步，並可使用節點的終端機、建置工具及已連接的裝置。請先檢查專案中是否有敏感資訊。"
   code: "配對碼"
   endpoint: "節點位址"
   connect: "連線並同步"
@@ -399,7 +399,7 @@ companion:
   disconnect: "中斷連線"
   failed: "連線或同步失敗。請檢查通道、重新啟動節點並使用新的配對碼。"
   sandbox: "鴻蒙沙箱支援本機編輯和預覽。連線至遠端開發節點後即可使用終端機、建置與偵錯。"
-  desktop: "請在桌面端管理 SDK、執行 Hypium 和 Profiler。配對節點使用其本機 SDK。"
+  desktop: "請在桌面端管理 SDK 和執行網路檢查。可在配對的節點上執行 Hypium 和收集效能資料。"
 
 terminal:
   hdc: "HDC 終端機"
@@ -2868,6 +2868,7 @@ vision:
   implementation: "個實作"
 
 prefs:
+  external_terminal: "外部終端機"
   env_invalid: "名稱只能包含字母、數字和底線，且不能以數字開頭。值中不得包含空字元。"
   preview: "輸入任意文字預覽"
   ok: "確定"
@@ -3008,6 +3009,7 @@ sandbox:
   waterfall: "瀑布圖"
 
 projects:
+  reopen_last: "啟動時重新開啟專案"
   create_group_title: "建立專案群組"
   rename_group_title: "重新命名專案群組"
   new_group: "新增專案群組…"
@@ -3522,7 +3524,7 @@ maintenance:
   tools: "診斷工具"
   logs: "顯示日誌目錄"
   export: "匯出診斷套件"
-  redaction: "本機 ZIP 包含時間、日誌層級、模組、系統資訊和已啟用外掛，不含日誌正文、專案原始碼或當機報告。"
+  redaction: "本機 ZIP 包含已遮蔽敏感資訊的日誌訊息、系統資訊和已啟用的外掛。日誌可能含程式碼片段，分享前請檢查。"
   recent: "最近錯誤"
   empty: "暫無內容"
   refresh: "重新整理"
@@ -3784,6 +3786,9 @@ cross_wizard:
   creating: "正在建立 ArkUI-X 專案…"
 
 cross:
+  platforms: "Android + iOS"
+  android_only: "Android"
+  ios_only: "iOS"
   empty: "沒有目標裝置"
   build_settings: "ArkUI-X 建置"
   setup: "SDK 元件設定"
@@ -3820,7 +3825,8 @@ cross:
   unavailable: "無法取得裝置清單"
   no_devices: "沒有目標裝置。請檢查 SDK 並重新整理清單。"
   no_bridge: "專案沒有所選平台的橋接工程。"
-  build_only: "僅支援建置。請選擇 Android APK 或 iOS 模擬器應用程式執行。"
+  build_only: "僅建置。選擇 Android APK 或 iOS 應用程式以執行。"
+  flags_hint: "ACE 選項或 Android 變體參數 --flavor demo"
   run_only: "請用「執行」啟動 ArkUI-X 應用程式，目前目標不支援 HarmonyOS 偵錯工具。"
   no_artifact: "未產生相符的應用程式產物。"
   deploying: "正在部署 ArkUI-X 應用程式…"

@@ -160,9 +160,9 @@ pub(crate) fn eligible(path: &Path) -> Option<String> {
     state().with_untracked(|s| {
         let m = s.project.modules.iter().find(|m| m.root == path)?;
         match (m.kind, s.project.arkui_x.is_some()) {
-            (ModuleKind::Entry, false) | (ModuleKind::Feature, _) | (ModuleKind::Hsp, true) => {
-                Some(m.name.clone())
-            }
+            (ModuleKind::Entry, false)
+            | (ModuleKind::Feature, _)
+            | (ModuleKind::Hsp | ModuleKind::Har, true) => Some(m.name.clone()),
             _ => None,
         }
     })
@@ -179,7 +179,11 @@ pub(crate) fn converting() -> bool {
     conversion().with(|s| s.0) || build_busy()
 }
 
-pub(crate) fn convert(module: String) {
+pub(crate) fn has_bridge() -> bool {
+    state().with_untracked(|s| s.project.arkui_x.is_some())
+}
+
+pub(crate) fn convert(module: String, android: bool, ios: bool) {
     if converting() {
         return;
     }
@@ -200,7 +204,12 @@ pub(crate) fn convert(module: String) {
         spawn(async move {
             let path = root.clone();
             let result = blocking(move || {
-                project.convert_arkui_x(&path, &module, &tools, task.flag())?;
+                let platforms = open_deveco_core::arkui_x::ArkUiXPlatforms {
+                    android,
+                    ios,
+                    library: false,
+                };
+                project.convert_arkui_x_for(&path, &module, &platforms, &tools, task.flag())?;
                 project.detect_project(&path)
             })
             .await
@@ -401,6 +410,9 @@ pub(super) fn run(
         return;
     }
     let Some(device_id) = device else { return };
+    if target == ArkUiXTarget::IosDevice {
+        req.sign = true;
+    }
     let services = app_services();
     let (job, tx) = execution::Job::channel(Activity::Run);
     let token = job.token();

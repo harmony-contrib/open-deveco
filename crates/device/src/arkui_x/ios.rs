@@ -67,7 +67,7 @@ fn bundle_id(value: &str) -> CoreResult<&str> {
 impl Simulator {
     pub(super) fn resolve(tools: &Tools) -> CoreResult<Self> {
         if !cfg!(target_os = "macos") {
-            return Err(invalid("iOS Simulator requires macOS and Xcode"));
+            return Err(invalid("iOS deployment requires macOS and Xcode"));
         }
         let xcrun = resolve(
             path(&tools.xcrun_path).or_else(|| Some(PathBuf::from("/usr/bin/xcrun"))),
@@ -95,18 +95,32 @@ impl Simulator {
         })
     }
 
-    fn command(&self) -> Command {
+    fn xcrun(&self, tool: &str) -> Command {
         let mut command = Command::new(&self.xcrun);
         if let Some(developer) = &self.developer {
             command.env("DEVELOPER_DIR", developer);
         }
-        command.arg("simctl");
+        command.arg(tool);
         command
+    }
+
+    pub(super) fn physical_devices(&self, cancel: &AtomicBool) -> CoreResult<Vec<DeviceInfo>> {
+        let temp = tempfile::tempdir().map_err(failed)?;
+        let file = temp.path().join("devices.json");
+        capture(
+            self.xcrun("devicectl")
+                .args(["list", "devices", "--quiet", "--json-output"])
+                .arg(&file),
+            cancel,
+            QUERY,
+        )?
+        .checked("xcrun devicectl list devices")?;
+        physical(&std::fs::read_to_string(file).map_err(failed)?)
     }
 
     pub(super) fn devices(&self, cancel: &AtomicBool) -> CoreResult<Vec<DeviceInfo>> {
         let list = capture(
-            self.command().args(["list", "devices", "--json"]),
+            self.xcrun("simctl").args(["list", "devices", "--json"]),
             cancel,
             QUERY,
         )?
@@ -122,12 +136,12 @@ impl Simulator {
     ) -> CoreResult<()> {
         let id = &run.device_id;
         if !udid(id) {
-            return Err(invalid("Select a specific booted iOS Simulator"));
+            return Err(invalid("Select an iOS device or booted simulator"));
         }
         let app = artifact(&run.artifact, "app")?;
         let plist = app.join("Info.plist");
         if !plist.is_file() || plist.is_symlink() {
-            return Err(invalid("Missing or invalid Info.plist in simulator app"));
+            return Err(invalid("Missing or invalid Info.plist in iOS app"));
         }
         let value = capture(
             Command::new(&self.plutil)
@@ -138,6 +152,45 @@ impl Simulator {
         )?
         .checked("plutil CFBundleIdentifier")?;
         let bundle = bundle_id(&value)?;
+        if run.target == ArkUiXTarget::IosDevice {
+            if !self
+                .physical_devices(cancel)?
+                .iter()
+                .any(|d| d.id.eq_ignore_ascii_case(id))
+            {
+                return Err(invalid("Select a connected, paired iOS device"));
+            }
+            output(format!(
+                "xcrun devicectl device install app --device {id} {}",
+                app.display()
+            ));
+            capture(
+                self.xcrun("devicectl")
+                    .args(["device", "install", "app", "--device", id])
+                    .arg(&app),
+                cancel,
+                INSTALL,
+            )?
+            .checked("devicectl device install app")?;
+            output(format!(
+                "xcrun devicectl device process launch --device {id} --console {bundle}"
+            ));
+            return runner::stream(
+                self.xcrun("devicectl").args([
+                    "device",
+                    "process",
+                    "launch",
+                    "--device",
+                    id,
+                    "--terminate-existing",
+                    "--console",
+                    bundle,
+                ]),
+                cancel,
+                output,
+                || Ok(false),
+            );
+        }
         if !self
             .devices(cancel)?
             .iter()
@@ -147,7 +200,7 @@ impl Simulator {
         }
         output(format!("xcrun simctl install {id} {}", app.display()));
         capture(
-            self.command().args(["install", id]).arg(&app),
+            self.xcrun("simctl").args(["install", id]).arg(&app),
             cancel,
             INSTALL,
         )?
@@ -156,14 +209,15 @@ impl Simulator {
         runner::check(cancel)?;
         // --console attaches only to this app's stdout/stderr and exits with it.
         let result = runner::stream(
-            self.command().args(["launch", "--console", id, bundle]),
+            self.xcrun("simctl")
+                .args(["launch", "--console", id, bundle]),
             cancel,
             output,
             || Ok(false),
         );
         if cancel.load(Ordering::Acquire) {
             capture(
-                self.command().args(["terminate", id, bundle]),
+                self.xcrun("simctl").args(["terminate", id, bundle]),
                 &AtomicBool::new(false),
                 QUERY,
             )?
@@ -172,4 +226,50 @@ impl Simulator {
         }
         result
     }
+}
+
+fn physical(text: &str) -> CoreResult<Vec<DeviceInfo>> {
+    let json: serde_json::Value = serde_json::from_str(text).map_err(failed)?;
+    let devices = json["result"]["devices"]
+        .as_array()
+        .ok_or_else(|| failed("Missing devicectl result.devices"))?;
+    Ok(devices
+        .iter()
+        .filter_map(|d| {
+            let id = d["identifier"].as_str().filter(|id| udid(id))?;
+            let connection = &d["connectionProperties"];
+            if d["hardwareProperties"]["platform"] != "iOS"
+                || connection["pairingState"] != "paired"
+                || (connection["tunnelState"] != "connected"
+                    && d["deviceProperties"]["ddiServicesAvailable"] != true)
+            {
+                return None;
+            }
+            Some(DeviceInfo {
+                id: id.to_owned(),
+                name: d["deviceProperties"]["name"]
+                    .as_str()
+                    .unwrap_or(id)
+                    .to_owned(),
+                state: DeviceState::Online,
+                is_emulator: false,
+            })
+        })
+        .collect())
+}
+
+#[test]
+fn devicectl_filters_unpaired_and_offline_devices() {
+    let mut device = serde_json::json!({"identifier":"df023ee1-5972-4bf9-b7b3-e4bdfb169040",
+        "hardwareProperties":{"platform":"iOS"},"deviceProperties":{"name":"iPhone"},
+        "connectionProperties":{"pairingState":"paired","tunnelState":"connected"}});
+    let parsed = |d: &serde_json::Value| {
+        physical(&serde_json::json!({"result":{"devices":[d]}}).to_string()).unwrap()
+    };
+    assert!(!parsed(&device)[0].is_emulator);
+    device["connectionProperties"]["pairingState"] = "unpaired".into();
+    assert!(parsed(&device).is_empty());
+    device["connectionProperties"]["pairingState"] = "paired".into();
+    device["connectionProperties"]["tunnelState"] = "disconnected".into();
+    assert!(parsed(&device).is_empty());
 }

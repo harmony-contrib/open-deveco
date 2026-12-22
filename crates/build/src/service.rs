@@ -226,7 +226,7 @@ impl BuildService for BuildRunner {
     fn run_sync_for(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         self.cancel_flag.store(false, Ordering::SeqCst);
         if let Some(BuildTarget::ArkUiX(target)) = req.target {
-            return crate::arkui_x::sync(req, target);
+            return crate::arkui_x::sync(self, req, target);
         }
         let (program, args) = if req.toolchain.build_backend == BuildBackend::Hvigor {
             (hvigor::wrapper(req)?, hvigor::args(req, None, "init")?)

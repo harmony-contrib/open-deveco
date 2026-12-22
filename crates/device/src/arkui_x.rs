@@ -88,6 +88,7 @@ pub(super) fn devices(
     match target {
         ArkUiXTarget::AndroidApk => android::Android::resolve(tools)?.devices(cancel),
         ArkUiXTarget::IosSimulator => ios::Simulator::resolve(tools)?.devices(cancel),
+        ArkUiXTarget::IosDevice => ios::Simulator::resolve(tools)?.physical_devices(cancel),
         _ => Ok(Vec::new()),
     }
 }
@@ -102,10 +103,10 @@ pub(super) fn run(
     }
     let result = match run.target {
         ArkUiXTarget::AndroidApk => android::Android::resolve(&run.tools)?.run(run, cancel, output),
-        ArkUiXTarget::IosSimulator => ios::Simulator::resolve(&run.tools)?.run(run, cancel, output),
-        _ => Err(invalid(
-            "Only Android APKs and iOS Simulator apps can be deployed",
-        )),
+        ArkUiXTarget::IosSimulator | ArkUiXTarget::IosDevice => {
+            ios::Simulator::resolve(&run.tools)?.run(run, cancel, output)
+        }
+        _ => Err(invalid("Only Android APKs and iOS apps can be deployed")),
     };
     match result {
         Err(CoreError::ProcessFailed(msg))

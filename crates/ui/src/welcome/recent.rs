@@ -527,6 +527,18 @@ pub(super) fn customize() -> impl IntoElement {
             |value| store::quick_preference(|p| p.font_size = value),
         ))
         .child(row("projects.mode", opening))
+        .child(crate::controls::option_checkbox(
+            "projects.reopen_last",
+            || projects::settings().reopen_last_projects,
+            |value| {
+                projects::edit_settings(|s| {
+                    s.reopen_last_projects = value;
+                    if !value {
+                        s.last_projects.clear();
+                    }
+                });
+            },
+        ))
 }
 
 #[cfg(test)]

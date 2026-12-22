@@ -401,7 +401,7 @@ pub struct DebugSessionConfig {
 }
 
 /// 调试会话句柄。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DebugSessionHandle {
     pub session_id: String,
 }

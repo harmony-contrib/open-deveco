@@ -32,7 +32,9 @@ impl Answers<'_> {
         if prompt.contains("enter the number of modules") {
             return Ok(Some("1".into()));
         }
-        if prompt.contains("enter the modify module name") {
+        if prompt.contains("enter the modify module name")
+            || prompt.contains("enter the module name")
+        {
             return Ok(Some(self.module.into()));
         }
         let Some(new) = self.new else { return Ok(None) };

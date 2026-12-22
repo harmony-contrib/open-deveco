@@ -166,3 +166,7 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 ## ArkUI-X 构建
 
 跨平台构建使用外部 ACE，并按 Android 或 iOS 桥接目录检查目标。支持 APK、AAB、模拟器应用、设备应用和 Framework。构建服务解析编译诊断和产物位置。模拟器应用禁用签名，iOS 设备签名由 Xcode 工程及构建配置决定。跨平台目标不使用 HAP 签名流程。
+
+同步项目时，有 `oh-package.json5` 的工程先安装 OHPM 依赖，Android 通过项目 Gradle wrapper 执行 `dependencies`，iOS 桥接目录存在 Podfile 时执行 `pod install`。在跨平台构建参数中可选填 `--flavor demo`。ACE 准备共享资源后，Gradle 按构建模式运行目标变体的 assemble 或 bundle 任务。存在多个匹配产物时需要指定唯一变体。
+
+对 APK 或 AAB 启用签名时，配置 `ARKUIX_KEYSTORE` 为密钥库绝对路径，`ARKUIX_KEY_ALIAS` 为别名。通过宿主环境提供 `ARKUIX_STORE_PASS` 和 `ARKUIX_KEY_PASS`，避免将密码写入运行配置或命令行。APK 使用 Android SDK 的 apksigner，AAB 使用 JDK 的 jarsigner。验证签名通过后，将签名产物发布到同级 `signed/` 子目录，并保留原始产物。

@@ -1,5 +1,5 @@
-//! One-way project mirror. Send only changed files and only delete paths
-//! previously mirrored by this session. Build products stay on the node.
+//! Synchronize both sides against their last common content. Remote deletion
+//! never removes a source file on the user's machine.
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
@@ -27,6 +27,8 @@ enum Request {
     },
     Remove(String),
     Finish,
+    Index,
+    Directory(String),
     Read {
         path: String,
         offset: u64,
@@ -98,10 +100,83 @@ fn scan(root: &Path) -> CoreResult<Index> {
     Ok(index)
 }
 
+fn verify_source(name: &str) -> CoreResult<()> {
+    if name.is_empty()
+        || name
+            .split('/')
+            .any(|part| excluded(&part.to_ascii_lowercase()))
+    {
+        return Err(invalid("Unexpected private or generated source path"));
+    }
+    Ok(())
+}
+
+fn incoming(previous: &Index, local: &Index, node: &Index) -> CoreResult<Vec<String>> {
+    let mut paths = Vec::new();
+    for (name, hash) in node {
+        verify_source(name)?;
+        let base = previous.get(name);
+        let current = local.get(name);
+        if base == Some(hash) || current == Some(hash) {
+            continue;
+        }
+        if base != current {
+            return Err(invalid(format!(
+                "Both copies changed: {name}. Resolve the conflict before syncing."
+            )));
+        }
+        paths.push(name.clone());
+    }
+    Ok(paths)
+}
+
+fn hash_file(path: &Path) -> CoreResult<Option<[u8; 32]>> {
+    if !path.try_exists().map_err(failed)? {
+        return Ok(None);
+    }
+    let mut digest = Sha256::new();
+    if std::io::copy(
+        &mut fs::File::open(path).map_err(failed)?.take(MAX_FILE + 1),
+        &mut digest,
+    )
+    .map_err(failed)?
+        > MAX_FILE
+    {
+        return Err(invalid("Source file exceeds synchronization size limit"));
+    }
+    Ok(Some(digest.finalize().into()))
+}
+
 impl Connection {
     pub(super) fn synchronize(&self) -> CoreResult<()> {
         let mut previous = self.sync.lock().unwrap_or_else(|e| e.into_inner());
-        let index = scan(&self.root)?;
+        let mut index = scan(&self.root)?;
+        let remote: Index = self.call("sync", &Request::Index)?;
+        if remote.len() > 50_000 {
+            return Err(invalid("Too many node files"));
+        }
+        let mut bytes = 0;
+        for name in incoming(&previous, &index, &remote)? {
+            let path = join(&self.root, &name)?;
+            let temp = self.receive(&name, &path, &mut bytes)?;
+            if hash_file(temp.path())? != Some(remote[&name])
+                || hash_file(&path)?.as_ref() != index.get(&name)
+            {
+                return Err(failed(format!(
+                    "Source changed during synchronization: {name}"
+                )));
+            }
+            if path.exists() {
+                let permissions = path.metadata().map_err(failed)?.permissions();
+                temp.as_file()
+                    .set_permissions(permissions)
+                    .map_err(failed)?;
+                temp.persist(&path).map_err(failed)?;
+            } else {
+                temp.persist_noclobber(&path).map_err(failed)?;
+            }
+            index.insert(name.clone(), remote[&name]);
+        }
         let removed: Vec<_> = previous
             .keys()
             .filter(|key| !index.contains_key(*key))
@@ -112,11 +187,11 @@ impl Connection {
             previous.remove(&path);
         }
         for (name, hash) in index {
-            if previous.get(&name) == Some(&hash) {
+            if remote.get(&name) == Some(&hash) {
+                previous.insert(name, hash);
                 continue;
             }
             let path = join(&self.root, &name)?;
-            previous.remove(&name);
             if self.send_file(&path, &name)? != hash {
                 return Err(failed("The project changed during synchronization"));
             }
@@ -173,17 +248,113 @@ impl Connection {
         Ok(name)
     }
 
+    pub(super) fn native_output(&self, name: &str) -> CoreResult<PathBuf> {
+        let path = join(&self.root, name)?;
+        if !name
+            .split('/')
+            .any(|p| matches!(p, "build" | ".cxx" | "target"))
+            || name.split('/').any(|p| matches!(p, ".git" | ".ssh"))
+        {
+            return Err(invalid("Expected a generated native output"));
+        }
+        self.receive(name, &path, &mut 0)?
+            .persist(&path)
+            .map_err(failed)?;
+        Ok(path)
+    }
+
     pub(super) fn download(&self, name: &str) -> CoreResult<PathBuf> {
         let path = join(&self.root, name)?;
         // A remote build may only replace a generated product inside build/.
         if !name.split('/').any(|p| p == "build")
             || !matches!(
                 path.extension().and_then(|s| s.to_str()),
-                Some("hap" | "app" | "har" | "hsp" | "hqf" | "apk" | "ipa")
+                Some("hap" | "app" | "har" | "hsp" | "hqf" | "apk" | "aab" | "ipa" | "framework")
             )
         {
             return Err(invalid("Unexpected build artifact path"));
         }
+        if matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("app" | "framework")
+        ) && let Some(entries) = self.directory(name)?
+        {
+            return self.install_directory(name, entries);
+        }
+        self.receive(name, &path, &mut 0)?
+            .persist(&path)
+            .map_err(failed)?;
+        Ok(path)
+    }
+
+    fn directory(&self, name: &str) -> CoreResult<Option<Vec<(String, bool)>>> {
+        self.call("sync", &Request::Directory(name.to_owned()))
+    }
+
+    pub(super) fn download_directory(&self, name: &str) -> CoreResult<PathBuf> {
+        if !name.starts_with("build/releases/") {
+            return Err(invalid("Expected a release archive directory"));
+        }
+        let entries = self
+            .directory(name)?
+            .ok_or_else(|| invalid("Missing release directory"))?;
+        self.install_directory(name, entries)
+    }
+
+    fn install_directory(&self, name: &str, entries: Vec<(String, bool)>) -> CoreResult<PathBuf> {
+        let path = join(&self.root, name)?;
+        if entries.is_empty() || entries.len() > 50_000 {
+            return Err(invalid("Invalid artifact directory size"));
+        }
+        let dir = path
+            .parent()
+            .ok_or_else(|| invalid("Missing artifact directory"))?;
+        fs::create_dir_all(dir).map_err(failed)?;
+        let staging = tempfile::tempdir_in(dir).map_err(failed)?;
+        let output = staging.path().join("new");
+        let mut bytes = 0;
+        for (item, executable) in entries {
+            if item.is_empty() {
+                return Err(invalid("Empty bundle entry"));
+            }
+            let dest = join(&output, &item)?;
+            let file = self.receive(&format!("{name}/{item}"), &dest, &mut bytes)?;
+            #[cfg(unix)]
+            if executable {
+                use std::os::unix::fs::PermissionsExt;
+                file.as_file()
+                    .set_permissions(fs::Permissions::from_mode(0o700))
+                    .map_err(failed)?;
+            }
+            #[cfg(not(unix))]
+            let _ = executable;
+            file.persist_noclobber(dest).map_err(failed)?;
+        }
+        let backup = staging.path().join("previous");
+        if path.exists() {
+            fs::rename(&path, &backup).map_err(failed)?;
+        }
+        if let Err(e) = fs::rename(&output, &path) {
+            if backup.exists()
+                && let Err(restore) = fs::rename(&backup, &path)
+            {
+                let saved = staging.keep();
+                return Err(failed(format!(
+                    "Cannot restore {name}: {restore}. Previous bundle saved in {}",
+                    saved.display()
+                )));
+            }
+            return Err(failed(e));
+        }
+        Ok(path)
+    }
+
+    fn receive(
+        &self,
+        name: &str,
+        path: &Path,
+        total: &mut u64,
+    ) -> CoreResult<tempfile::NamedTempFile> {
         let dir = path
             .parent()
             .ok_or_else(|| invalid("Missing artifact directory"))?;
@@ -200,7 +371,8 @@ impl Connection {
             )?;
             let bytes = STANDARD.decode(chunk).map_err(invalid)?;
             offset += bytes.len() as u64;
-            if bytes.len() > CHUNK || offset > MAX_FILE {
+            *total += bytes.len() as u64;
+            if bytes.len() > CHUNK || offset > MAX_FILE || *total > MAX_TOTAL {
                 return Err(invalid("Artifact exceeds size limit"));
             }
             output.write_all(&bytes).map_err(failed)?;
@@ -208,8 +380,7 @@ impl Connection {
                 break;
             }
         }
-        output.persist(&path).map_err(failed)?;
-        Ok(path)
+        Ok(output)
     }
 }
 
@@ -225,6 +396,37 @@ pub(crate) fn handle(node: &Node, args: serde_json::Value) -> CoreResult<serde_j
     use std::io::{Seek, SeekFrom};
     let mut mirror = node.files.lock().unwrap_or_else(|e| e.into_inner());
     match serde_json::from_value(args).map_err(invalid)? {
+        Request::Index => return serde_json::to_value(scan(&node.root)?).map_err(failed),
+        Request::Directory(path) => {
+            let dir = node.resolve(&path)?;
+            if !dir.is_dir() {
+                return Ok(serde_json::Value::Null);
+            }
+            let mut entries = Vec::new();
+            let mut dirs = vec![dir.clone()];
+            while let Some(parent) = dirs.pop() {
+                for item in fs::read_dir(parent).map_err(failed)? {
+                    let item = item.map_err(failed)?;
+                    let kind = item.file_type().map_err(failed)?;
+                    if kind.is_dir() {
+                        dirs.push(item.path());
+                        continue;
+                    }
+                    if !kind.is_file() || entries.len() >= 50_000 {
+                        return Err(invalid("Unsafe or oversized project bundle"));
+                    }
+                    #[cfg(unix)]
+                    let executable = {
+                        use std::os::unix::fs::PermissionsExt;
+                        item.metadata().map_err(failed)?.permissions().mode() & 0o111 != 0
+                    };
+                    #[cfg(not(unix))]
+                    let executable = false;
+                    entries.push((relative(&dir, &item.path())?, executable));
+                }
+            }
+            return serde_json::to_value(entries).map_err(failed);
+        }
         Request::Put {
             path,
             offset,
@@ -310,6 +512,34 @@ pub(crate) fn handle(node: &Node, args: serde_json::Value) -> CoreResult<serde_j
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reverse_sync_rejects_conflicts_and_private_files() {
+        let source = |value| Index::from([("entry/Page.ets".into(), [value; 32])]);
+        assert_eq!(
+            incoming(&source(1), &source(1), &source(2)).unwrap(),
+            ["entry/Page.ets"]
+        );
+        assert!(incoming(&source(1), &source(2), &source(3)).is_err());
+        assert!(
+            incoming(&source(1), &source(2), &source(1))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            incoming(&source(1), &source(1), &Index::new())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            incoming(
+                &Index::new(),
+                &Index::new(),
+                &Index::from([(".git/config".into(), [1; 32])])
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn tracks_nested_source_changes_but_excludes_builds_and_private_files() {
         let dir = tempfile::tempdir().unwrap();

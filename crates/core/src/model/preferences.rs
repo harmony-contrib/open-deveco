@@ -27,6 +27,8 @@ pub enum ProjectOpening {
 #[serde(default)]
 pub struct WelcomeSettings {
     pub opening: ProjectOpening,
+    pub reopen_last_projects: bool,
+    pub last_projects: Vec<Vec<PathBuf>>,
     pub dark: Option<bool>,
     pub pinned: std::collections::BTreeSet<PathBuf>,
     /// Named groups also exist before their first project is added.
@@ -100,6 +102,7 @@ pub struct IdePreferences {
     pub git: String,
     pub pull: PullStrategy,
     pub terminal_shell: String,
+    pub external_terminal: String,
     pub terminal_env: BTreeMap<String, String>,
     pub http_proxy: String,
     /// User-selected host executable. Empty restores the desktop environment fallback.
@@ -138,6 +141,7 @@ impl Default for IdePreferences {
             git: String::new(),
             pull: PullStrategy::Configured,
             terminal_shell: String::new(),
+            external_terminal: String::new(),
             terminal_env: BTreeMap::new(),
             http_proxy: String::new(),
             agc_cli: String::new(),

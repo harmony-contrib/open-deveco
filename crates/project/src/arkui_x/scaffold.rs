@@ -60,7 +60,7 @@ pub(crate) fn validate(config: &NewProjectConfig) -> Result<Platforms, ProjectIn
         if config.bundle_name.bytes().any(|b| b.is_ascii_uppercase()) {
             return Err(Bundle);
         }
-        if config.options.module_name != "entry" {
+        if !identifier(&config.options.module_name) {
             return Err(Module);
         }
     }
@@ -110,7 +110,13 @@ pub(crate) fn create(
         modify(&created.root, module, &tools, target, cancel)?;
         created.root
     };
-    let generated = assets::collect(&output, Path::new(""), cancel)?;
+    let mut generated = assets::collect(&output, Path::new(""), cancel)?;
+    if module != "entry"
+        && !generated.contains_key(&Path::new(module).join("src/main/module.json5"))
+        && generated.contains_key(Path::new("entry/src/main/module.json5"))
+    {
+        generated = rename_generated_entry(generated, module)?;
+    }
     assets::bridge(&generated, target, module)?;
     let document = |path: &str| -> CoreResult<Value> {
         json(
@@ -157,15 +163,77 @@ pub(crate) fn create(
     })
 }
 
+// Older ACE project templates do not prompt for a module name. Rewrite
+// only staged template references, never existing user-owned files.
+fn rename_generated_entry(files: Files, module: &str) -> CoreResult<Files> {
+    if !identifier(module) {
+        return Err(invalid("Invalid module name"));
+    }
+    let reference = regex::Regex::new(r#"(^|["'/:@])entry(["'/.:@]|$)"#).unwrap();
+    let mut renamed = Files::new();
+    for (path, mut file) in files {
+        let path = path
+            .strip_prefix("entry")
+            .map_or_else(|_| path.clone(), |suffix| Path::new(module).join(suffix));
+        if (path == Path::new(INFO)
+            || matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some(
+                    "json"
+                        | "json5"
+                        | "ts"
+                        | "ets"
+                        | "gradle"
+                        | "kt"
+                        | "java"
+                        | "m"
+                        | "mm"
+                        | "swift"
+                        | "pbxproj"
+                        | "xml"
+                        | "plist"
+                        | "cpp"
+                        | "h"
+                )
+            ))
+            && let Ok(text) = std::str::from_utf8(&file.data)
+        {
+            file.data = reference
+                .replace_all(text, |caps: &regex::Captures<'_>| {
+                    format!("{}{}{}", &caps[1], module, &caps[2])
+                })
+                .into_owned()
+                .into_bytes();
+        }
+        if renamed.insert(path, file).is_some() {
+            return Err(invalid("ACE module path collision"));
+        }
+    }
+    Ok(renamed)
+}
+
 pub(crate) fn convert(
     root: &Path,
     module: &str,
     input: &Tools,
     cancel: &AtomicBool,
 ) -> CoreResult<()> {
+    convert_for(root, module, input, Platforms::default(), cancel)
+}
+
+pub(crate) fn convert_for(
+    root: &Path,
+    module: &str,
+    input: &Tools,
+    target: Platforms,
+    cancel: &AtomicBool,
+) -> CoreResult<()> {
     check(cancel)?;
+    if !target.android && !target.ios {
+        return Err(invalid("Select an ArkUI-X platform"));
+    }
     let tools = tools::detect(input);
-    modify(root, module, &tools, Platforms::default(), cancel)
+    modify(root, module, &tools, target, cancel)
 }
 
 fn identifier(name: &str) -> bool {
@@ -311,11 +379,11 @@ fn modify(
     let existing = old.get(Path::new(CONFIG));
     if !matches!(
         (existing.is_some(), kind),
-        (false, "entry" | "feature") | (true, "feature" | "shared" | "hsp")
+        (false, "entry" | "feature") | (true, "feature" | "shared" | "hsp" | "har")
     ) || manifest["module"]["name"] != module
     {
         return Err(invalid(
-            "Convert an entry or feature first, then a feature or shared module",
+            "Convert an entry or feature first, then a feature, HAR or HSP module",
         ));
     }
     if let Some(config) = existing {
@@ -384,7 +452,11 @@ fn modify(
             json!({"string":[{"name":"app_name","value":display}]}).to_string(),
         )?;
     }
-    let shared = matches!(kind, "shared" | "hsp");
+    let (from, to) = match kind {
+        "shared" | "hsp" => ("hspTasks", "HspTasks"),
+        "har" => ("harTasks", "HarTasks"),
+        _ => ("hapTasks", "HapTasks"),
+    };
     let scripts = [
         (
             PathBuf::from("hvigorfile.ts"),
@@ -395,8 +467,8 @@ fn modify(
         (
             dir.join("hvigorfile.ts"),
             Path::new(module).join("hvigorfile.ts"),
-            if shared { "hspTasks" } else { "hapTasks" },
-            if shared { "HspTasks" } else { "HapTasks" },
+            from,
+            to,
         ),
     ];
     for (rel, temp, task, _) in &scripts {

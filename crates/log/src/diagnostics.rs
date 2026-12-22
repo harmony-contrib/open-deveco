@@ -1,5 +1,4 @@
-//! Local diagnostics. Export only structured log headers and bounded metadata.
-//! Free-form tool output can contain program text even after secret filtering.
+//! Local diagnostics. Export structured, bounded entries with redacted messages.
 use open_deveco_core::{CoreError, CoreResult, DiagnosticBundle};
 use regex::Regex;
 use std::{
@@ -153,7 +152,15 @@ pub fn diagnostic_bundle(dir: &Path, enabled: &[(String, String)]) -> CoreResult
             } else {
                 "app".into()
             };
-            writeln!(zip, "[{}] [{}] [{}]", &c[1], &c[2], module).map_err(io_error)?;
+            writeln!(
+                zip,
+                "[{}] [{}] [{}] {}",
+                &c[1],
+                &c[2],
+                module,
+                redact(&c[4])
+            )
+            .map_err(io_error)?;
         }
     }
     zip.finish()
@@ -233,7 +240,10 @@ mod tests {
         for n in 0..zip.len() {
             zip.by_index(n).unwrap().read_to_string(&mut text).unwrap();
         }
-        assert!(text.contains("sample 1.0") && text.contains("[ERROR]"));
+        assert!(
+            text.contains("sample 1.0") && text.contains("[ERROR] [open_deveco_log] failed ~/app")
+        );
+        assert!(text.contains("[ERROR] [app] [redacted]"));
         for bad in ["alice", "source", "hidden", "SECRET_NUMBER"] {
             assert!(!text.contains(bad));
         }

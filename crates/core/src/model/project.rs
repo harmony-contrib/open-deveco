@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use super::lsp::LanguageId;
 
 /// 鸿蒙工程模块类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ModuleKind {
     Entry,
     Feature,
@@ -328,7 +328,7 @@ pub struct ProjectTreeItem {
 }
 
 /// 独立语言工具链模块探测报告（由 `crates/cj`、`crates/rs`、`crates/cpp` 返回）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LanguageToolchainReport {
     pub language: LanguageId,
     pub backend_name: String,
@@ -342,7 +342,9 @@ pub struct LanguageToolchainReport {
 }
 
 /// OHPM 依赖分组作用域（对应 `oh-package.json5` 中的字段）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
 pub enum OhpmDepScope {
     #[default]
     Dependencies,
@@ -351,7 +353,7 @@ pub enum OhpmDepScope {
 }
 
 /// Package operations translated to ohpm-core options by the build service.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum OhpmOperation {
     Install,
     InstallAll,
@@ -644,7 +646,7 @@ pub struct SdkManagerConfig {
     pub active_version: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LanguageBuildAction {
     GenerateBindings,
     Build,
@@ -660,7 +662,7 @@ pub struct LanguageBuildRequest<'a> {
     pub output: &'a mut dyn FnMut(String),
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LanguageBuildReport {
     pub success: bool,
     pub diagnostics: Vec<super::Diagnostic>,

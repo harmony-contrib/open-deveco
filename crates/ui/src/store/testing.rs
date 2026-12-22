@@ -413,8 +413,7 @@ fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
 }
 
 fn start_in_project(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
-    if crate::companion::supported() {
-        super::set_status_custom(nsh_core::t!("companion.desktop"));
+    if crate::companion::needs_node() {
         return;
     }
     if super::build_busy() || super::debug_active() || recording::busy() {

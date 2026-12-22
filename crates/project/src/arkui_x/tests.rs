@@ -42,7 +42,7 @@ fn wizard_validates_cross_platform_fields_before_tool_discovery() {
         assert_eq!(service.project_input_error(&config), Some(Bundle));
         config.bundle_name.make_ascii_lowercase();
         config.options.module_name = "other".into();
-        assert_eq!(service.project_input_error(&config), Some(Module));
+        assert_eq!(service.project_input_error(&config), None);
         config.options.module_name = "entry".into();
         assert_eq!(service.project_input_error(&config), None);
     }

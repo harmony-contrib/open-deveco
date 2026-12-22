@@ -13,14 +13,14 @@ pub enum BuildBackend {
 }
 
 /// Management commands are separate from user-provided task names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HvigorDaemon {
     Status,
     Stop,
 }
 
 /// No module denotes a project task. Target names are relative to the module.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HvigorTask {
     pub module: Option<(String, String)>,
     pub group: String,
@@ -470,7 +470,7 @@ impl BuildReport {
 }
 
 /// Signed quick fix and the optional map of its changed scripts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HotReloadPatch {
     pub package: PathBuf,
     pub source_map: Option<Vec<u8>>,

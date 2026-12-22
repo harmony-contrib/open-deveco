@@ -174,6 +174,17 @@ impl ProjectService for ProjectManager {
         arkui_x::convert(root, module, tools, cancel)
     }
 
+    fn convert_arkui_x_for(
+        &self,
+        root: &Path,
+        module: &str,
+        target: &open_deveco_core::arkui_x::ArkUiXPlatforms,
+        tools: &open_deveco_core::arkui_x::ArkUiXToolchainSettings,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<()> {
+        arkui_x::convert_for(root, module, tools, *target, cancel)
+    }
+
     fn cloud_project(&self) -> Option<&dyn open_deveco_core::cloud::CloudProject> {
         Some(self)
     }
@@ -936,7 +947,7 @@ impl ProjectService for ProjectManager {
     }
 
     fn open_project_terminal(&self, root: &Path) -> CoreResult<()> {
-        project_terminal::open(root)
+        project_terminal::open(root, &self.db.load_preferences()?.external_terminal)
     }
 
     fn add_module(

@@ -14,7 +14,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-pub(super) use scaffold::{convert, create, validate};
+pub(super) use scaffold::{convert, convert_for, create, validate};
 pub(super) use tools::{detect, health};
 
 fn invalid(reason: impl ToString) -> CoreError {

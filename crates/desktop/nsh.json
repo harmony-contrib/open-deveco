@@ -19,6 +19,9 @@
       "background": "../../assets/app-icon-background.png"
     }
   },
+  "fileTypes": [
+    { "name": "ArkTS project source", "extensions": ["ets", "ts", "js", "json5", "json"], "mimeTypes": ["text/x-arkts", "text/typescript", "application/json"], "role": "editor" }
+  ],
   "appearance": "system",
   "rust": ".",
   "root": "App",

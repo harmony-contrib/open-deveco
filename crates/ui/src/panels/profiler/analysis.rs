@@ -415,8 +415,7 @@ fn record() {
     if busy() {
         return;
     }
-    if crate::companion::supported() {
-        error(tr("companion.desktop")());
+    if crate::companion::needs_node() {
         return;
     }
     if let Some(id) = state().with_untracked(|s| s.target.as_ref().map(|t| t.device_id.clone())) {

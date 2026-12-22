@@ -1,5 +1,6 @@
 //! Each project owns its NSH signals, services, callbacks and child window IDs.
 //! Application settings and the window registry deliberately use the surface globals.
+mod launch;
 use crate::{
     controls::{option_checkbox, primary_button, secondary_button},
     i18n::tr,
@@ -8,6 +9,7 @@ use crate::{
     services::{app_services, default_services},
     store::{self, AppScreen},
 };
+pub use launch::set_desktop_requests;
 use nsh_core::{
     element::desktop::{WindowRef, current_window},
     prelude::*,
@@ -129,6 +131,7 @@ pub(crate) fn active() -> bool {
 #[derive(Clone, PartialEq)]
 struct ProjectWindow {
     id: WorkspaceId,
+    files: Vec<(PathBuf, u32)>,
     folders: Vec<PathBuf>,
 }
 #[derive(Clone)]
@@ -142,6 +145,7 @@ impl Default for Windows {
             next: 1,
             windows: vec![ProjectWindow {
                 id: WorkspaceId(0),
+                files: Vec::new(),
                 folders: vec![],
             }],
         }
@@ -168,6 +172,7 @@ pub(crate) fn other_windows(f: impl Fn()) {
 }
 
 pub(crate) fn save_all() {
+    launch::remember();
     visit(|_, _| {
         store::session::save();
         let services = app_services();
@@ -181,19 +186,24 @@ pub(crate) fn save_all() {
 }
 
 fn new_window(folders: Vec<PathBuf>) {
+    add_window(folders, Vec::new())
+}
+
+fn add_window(folders: Vec<PathBuf>, files: Vec<(PathBuf, u32)>) {
     global::<Windows>().update(|s| {
         let id = WorkspaceId(s.next);
         s.next += 1;
-        s.windows.push(ProjectWindow { id, folders });
+        s.windows.push(ProjectWindow { id, folders, files });
     });
 }
 
 pub(crate) fn desktop() -> impl IntoElement {
+    launch::install();
     view().child(each(
         || global::<Windows>().with(|s| s.windows.clone()),
         |item| item.id,
         |item, _| {
-            let ProjectWindow { id, folders } = item.get_untracked();
+            let ProjectWindow { id, folders, files } = item.get_untracked();
             let name = if id.0 == 0 {
                 "main".to_owned()
             } else {
@@ -206,12 +216,17 @@ pub(crate) fn desktop() -> impl IntoElement {
                         global::<Windows>().update(|s| s.windows.retain(|w| w.id != id));
                     }
                 })
-                .content(move || mount(id, folders.clone(), title))
+                .content(move || mount(id, folders.clone(), files.clone(), title))
         },
     ))
 }
 
-fn mount(id: WorkspaceId, folders: Vec<PathBuf>, title: Signal<String>) -> impl IntoElement {
+fn mount(
+    id: WorkspaceId,
+    folders: Vec<PathBuf>,
+    files: Vec<(PathBuf, u32)>,
+    title: Signal<String>,
+) -> impl IntoElement {
     let owner = Owner::current();
     let services = if id.0 == 0 {
         default_services()
@@ -236,6 +251,9 @@ fn mount(id: WorkspaceId, folders: Vec<PathBuf>, title: Signal<String>) -> impl 
         }
     });
     window.on_close_press(|_| {
+        if global::<Windows>().with_untracked(|s| s.windows.len() == 1) {
+            launch::remember();
+        }
         crate::theme::restore();
         store::session::save();
         if store::build_busy() {
@@ -252,6 +270,7 @@ fn mount(id: WorkspaceId, folders: Vec<PathBuf>, title: Signal<String>) -> impl 
     crate::initialize_ui();
     if !folders.is_empty() {
         store::open_here(folders);
+        launch::documents(files);
     }
     effect(move || title.set(store::window_title()));
     crate::root_content()

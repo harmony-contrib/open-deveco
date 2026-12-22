@@ -160,7 +160,7 @@ cargo test -p open-deveco-device published_catalog_has_digests -- --ignored
 
 ## ArkUI-X 部署
 
-Android 目标要求可用的 adb、Android 构建工具和在线设备。APK 安装后按应用进程读取日志。macOS 下使用 xcrun simctl 在已启动的模拟器中安装并运行 iOS 应用。停止运行会结束当前会话的日志采集和应用。AAB、iOS 设备应用与 Framework 仅用于构建。
+Android 目标要求可用的 adb、Android 构建工具和在线设备。APK 安装后按应用进程读取日志。macOS 下使用 xcrun simctl 在已启动的模拟器中安装并运行 iOS 应用。停止运行会结束当前会话的日志采集和应用。已配对且在线的 iOS 设备通过 Xcode 的 `xcrun devicectl` 列出、安装并启动已签名应用。运行时连接应用控制台，停止时中断当前进程。AAB 和 Framework 仅用于构建。
 
 ## 性能分析数据源
 
