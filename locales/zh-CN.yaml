@@ -873,6 +873,14 @@ layouts:
 window:
   active_tool: "活动工具窗口"
 
+view_debugging:
+  title: "视图调试"
+  overdraw: "过度绘制"
+  target: "当前设备：%{device}"
+  no_device: "请选择在线 HarmonyOS 设备以切换过度绘制。"
+  emulator: "模拟器不支持过度绘制。"
+  failed: "无法切换过度绘制"
+
 workbench:
   lite_companion: "下一个 Lite 组件关联文件"
   everywhere: "随处搜索"

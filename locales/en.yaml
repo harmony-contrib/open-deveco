@@ -873,6 +873,14 @@ layouts:
 window:
   active_tool: "Active Tool Window"
 
+view_debugging:
+  title: "View Debugging"
+  overdraw: "Overdraw"
+  target: "Live device: %{device}"
+  no_device: "Select an online HarmonyOS device to toggle Overdraw."
+  emulator: "Overdraw is unavailable on emulators."
+  failed: "Could not change Overdraw"
+
 workbench:
   lite_companion: "Next Lite component file"
   everywhere: "Search Everywhere"

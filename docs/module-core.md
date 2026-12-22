@@ -241,6 +241,8 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 `DeviceProcessInfo` 描述设备上的 PID、进程名和用户。`DeviceService` 提供进程枚举、文件推送、命令执行与端侧服务句柄 `DebugServer`。`DebugSessionConfig` 可通过 `native_symbol_dirs` 补充符号目录、通过 `lldb_remote_port` 指定设备端口。启用 `dual_mode` 后，`DapService::select_debug_engine` 切换活动引擎，快照的 `peer_status` 提供另一引擎的状态。
 
+`ViewDebuggingFeature` 选择实时视图调试开关。`DeviceService::view_debugging_enabled(device_id, feature)` 读取设备当前状态，`set_view_debugging(device_id, feature, enabled)` 发送修改并等待设备确认。当前定义 `Overdraw`，对应设备参数 `debug.graphic.overdraw`，查询按 `true` 匹配，设置结果需包含 `success`。
+
 `SourceBreakpoint` 以文件和从 1 开始的行号标识源码位置，默认启用。调试服务使用 `DebugSessionConfig` 接收初始断点、异常模式、产品与 Watch 表达式。`DebugSessionSnapshot` 包含线程、选中帧、作用域、变量树、Watch 结果及 `revision`，调用方只在当前暂停上下文使用变量引用。`FrameOrigin` 区分活动引擎帧和异步来源。`DapService::debug_command` 使用会话标识和快照版本校验步入目标、数据断点、内存与反汇编请求。
 
 `BuildService::run_reloadable` 在 `BuildReport::reload_ready` 标记符号表是否可用。`BuildService::build_patch` 返回 `HotReloadPatch`，其中 `package` 交给 `DeviceService::apply_patch`，可选的 `source_map` 交给 `DapService::update_source_map`。三个服务通过宿主编排协作。

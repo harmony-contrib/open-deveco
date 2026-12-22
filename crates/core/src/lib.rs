@@ -152,10 +152,10 @@ pub use model::{
     TestEvent, TestEvidence, TestId, TestKind, TestOptions, TestReportFormat, TestResult,
     TestRunReport, TestRunRequest, TestStatus, TestSuite, TextEdit, TextPosition, TextRange,
     ToolchainSettings, UiInspectorNode, UiInspectorSnapshot, UiRect, UnusedResource,
-    VariableDisplayOptions, WatchAccess, WatchedFileChange, WatchedFileKind, WorkspaceEdit,
-    WorkspaceEditSnapshot, WorkspaceFilePreview, WorkspaceReplacePreview, WorkspaceReplaceReport,
-    WorkspaceReplaceRequest, WorkspaceSearchMatch, WorkspaceSearchOptions, WorkspaceSymbol,
-    hit_test_ui_nodes, valid_checkpoint_name, valid_hit_condition,
+    VariableDisplayOptions, ViewDebuggingFeature, WatchAccess, WatchedFileChange, WatchedFileKind,
+    WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceFilePreview, WorkspaceReplacePreview,
+    WorkspaceReplaceReport, WorkspaceReplaceRequest, WorkspaceSearchMatch, WorkspaceSearchOptions,
+    WorkspaceSymbol, hit_test_ui_nodes, valid_checkpoint_name, valid_hit_condition,
 };
 #[cfg(feature = "ide")]
 pub use model::{InspectorEvent, InspectorOptions, InspectorSource, StateBindingEntry};

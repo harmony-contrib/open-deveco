@@ -873,6 +873,14 @@ layouts:
 window:
   active_tool: "Активное окно инструментов"
 
+view_debugging:
+  title: "Отладка представления"
+  overdraw: "Перерисовка"
+  target: "Устройство: %{device}"
+  no_device: "Выберите подключённое устройство HarmonyOS, чтобы переключить перерисовку."
+  emulator: "Перерисовка недоступна на эмуляторах."
+  failed: "Не удалось изменить перерисовку"
+
 workbench:
   lite_companion: "Следующий файл компонента Lite"
   everywhere: "Поиск везде"

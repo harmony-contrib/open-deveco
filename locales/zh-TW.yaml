@@ -873,6 +873,14 @@ layouts:
 window:
   active_tool: "使用中工具視窗"
 
+view_debugging:
+  title: "檢視偵錯"
+  overdraw: "過度繪製"
+  target: "目前裝置：%{device}"
+  no_device: "請選擇在線 HarmonyOS 裝置以切換過度繪製。"
+  emulator: "模擬器不支援過度繪製。"
+  failed: "無法切換過度繪製"
+
 workbench:
   lite_companion: "下一個 Lite 元件關聯檔案"
   everywhere: "隨處搜尋"

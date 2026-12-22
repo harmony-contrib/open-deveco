@@ -77,6 +77,7 @@ pub(crate) mod testing;
 pub(crate) mod todo;
 mod tools;
 pub(crate) mod transfer;
+pub(crate) mod view_debugging;
 pub(crate) mod vision;
 
 pub use build::*;
@@ -455,6 +456,7 @@ pub(super) struct IdeState {
     device_refresh_error: Option<String>,
     selected_device_id: Option<String>,
     run_devices: Option<Vec<String>>,
+    view_debugging: view_debugging::State,
     pending_emulator: Option<String>,
     emulator_revision: u64,
     job: Option<execution::Job>,
@@ -774,6 +776,7 @@ impl Default for IdeState {
             device_refresh_error: None,
             selected_device_id: None,
             run_devices: None,
+            view_debugging: Default::default(),
             pending_emulator: None,
             emulator_revision: 0,
             job: None,
