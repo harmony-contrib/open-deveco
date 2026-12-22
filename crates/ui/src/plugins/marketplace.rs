@@ -102,12 +102,15 @@ pub(super) fn start() {
 enum Page {
     Market,
     Installed,
+    Updates,
     Repositories,
 }
 
 fn tab(page: Signal<Page>, target: Page, label: &'static str) -> impl IntoElement {
+    let selected =
+        move || page.get() == target || (page.get() == Page::Updates && target == Page::Installed);
     button()
-        .selected(move || page.get() == target)
+        .selected(selected)
         .on_press(move || {
             page.set(target);
             if target == Page::Market && !service().marketplace(&Default::default()).available {
@@ -120,7 +123,7 @@ fn tab(page: Signal<Page>, target: Page, label: &'static str) -> impl IntoElemen
         .justify_center()
         .border_b(px(2.))
         .border_color(move || {
-            if page.get() == target {
+            if selected() {
                 theme().ring
             } else {
                 AdaptiveColor::TRANSPARENT
@@ -217,6 +220,10 @@ pub(super) fn tabs() -> impl IntoElement {
             move || browser::browse(page),
         ))
         .child(when(
+            move || page.get() == Page::Updates,
+            move || browser::search(page, true),
+        ))
+        .child(when(
             move || page.get() == Page::Installed,
             move || {
                 scroll().w_full().flex_1().min_h(px(0.)).child(
@@ -226,6 +233,7 @@ pub(super) fn tabs() -> impl IntoElement {
                         .gap_2()
                         .child(dynamic(move || {
                             let _ = busy();
+                            let _ = catalog();
                             let n = service().marketplace(&Default::default()).updates.len();
                             if n == 0 {
                                 return vec![];
@@ -238,7 +246,7 @@ pub(super) fn tabs() -> impl IntoElement {
                                             "{} · {n}",
                                             nsh_core::t!("marketplace.updates")
                                         )),
-                                        move || page.set(Page::Market),
+                                        move || page.set(Page::Updates),
                                     ))
                                     .into_element(),
                             ]

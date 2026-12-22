@@ -1596,6 +1596,8 @@ marketplace:
   repositories: "管理插件仓库…"
   proxy: "HTTP 代理设置…"
   disk: "从磁盘安装插件…"
+  update_available: "有可用更新"
+  no_updates: "暂无可用更新。"
   updates: "可更新的插件"
   rollback: "回滚到"
   empty: "请添加可信仓库或检查网络连接。"

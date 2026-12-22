@@ -1340,3 +1340,103 @@ fn marketplace_setup_requires_fresh_trust_before_the_first_refresh() -> Result<(
     ui.wait_for("No matching plugins")?;
     ui.wait_for_gone("id:market-repo-add", Duration::from_secs(1))
 }
+
+#[derive(Default)]
+struct UpdateMarket(Mutex<Vec<String>>);
+
+impl PluginService for UpdateMarket {
+    fn marketplace(&self, _: &MarketplaceQuery) -> MarketplaceCatalog {
+        let done = self.0.lock().unwrap();
+        let mut result = MarketplaceCatalog {
+            available: true,
+            ..Default::default()
+        };
+        for id in ["First", "Second", "Unrelated"] {
+            let installed = id != "Unrelated";
+            let outdated = installed && !done.iter().any(|value| value == id);
+            if outdated {
+                result.updates.push(UpdateAvailable {
+                    source: "studio".into(),
+                    id: id.into(),
+                    version: "2.0.0".into(),
+                    installed: "1.0.0".into(),
+                    needs_approval: false,
+                });
+            }
+            result.entries.push(MarketplaceEntry {
+                source: "studio".into(),
+                release: MarketplaceRelease {
+                    id: id.into(),
+                    name: id.into(),
+                    version: "2.0.0".into(),
+                    description: format!("Details for {id}"),
+                    ..Default::default()
+                },
+                compatible: true,
+                installable: outdated || !installed,
+                installed: installed.then(|| {
+                    if outdated {
+                        "1.0.0".into()
+                    } else {
+                        "2.0.0".into()
+                    }
+                }),
+                ..Default::default()
+            });
+        }
+        result
+    }
+    fn install_marketplace(&self, entry: &MarketplaceEntry, _: Option<&str>) -> Result<(), String> {
+        assert_eq!(entry.installed.as_deref(), Some("1.0.0"));
+        let mut done = self.0.lock().unwrap();
+        assert!(!done.contains(&entry.release.id));
+        done.push(entry.release.id.clone());
+        Ok(())
+    }
+}
+
+#[component]
+fn AvailableUpdates() -> impl IntoElement {
+    setup(false, false);
+    global::<Host>().update(|host| host.service = Arc::new(UpdateMarket::default()));
+    view()
+        .size_full()
+        .flex_col()
+        .child(plugins::settings_plugins())
+}
+
+#[test]
+fn installed_update_count_opens_a_matching_list_and_advances_after_install() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(1080.), px(830.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<AvailableUpdates>())
+    })
+    .expect("updates");
+    let two = "Plugin updates available · 2";
+    let one = "Plugin updates available · 1";
+    ui.wait_for(two)?;
+    ui.press(two)?;
+    ui.wait_for("Details for First")?;
+    ui.wait_for("Second")?;
+    assert!(!ui.screen().texts().iter().any(|s| s.contains("Unrelated")));
+    ui.press("id:market-install-selected")?;
+    ui.wait_for("Details for Second")?;
+    assert!(!ui.screen().texts().iter().any(|s| s.contains("First")));
+    ui.press("Update available")?;
+    ui.wait_for(one)?;
+    ui.press(one)?;
+    ui.wait_for("Details for Second")?;
+    ui.press("id:market-install-selected")?;
+    ui.wait_for("No updates available.")?;
+    ui.press("Installed")?;
+    ui.wait_for("Tools Demo")?;
+    assert!(
+        !ui.screen()
+            .texts()
+            .iter()
+            .any(|s| s.contains("Plugin updates available"))
+    );
+    ui.press("Marketplace")?;
+    ui.wait_for("Unrelated")?;
+    Ok(())
+}

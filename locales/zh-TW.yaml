@@ -1596,6 +1596,8 @@ marketplace:
   repositories: "管理外掛程式儲存庫…"
   proxy: "HTTP Proxy 設定…"
   disk: "從磁碟安裝外掛程式…"
+  update_available: "有可用更新"
+  no_updates: "目前沒有可用更新。"
   updates: "可更新的外掛程式"
   rollback: "回復為"
   empty: "請新增受信任的儲存庫或檢查網路連線。"
