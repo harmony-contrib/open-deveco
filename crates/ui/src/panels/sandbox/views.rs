@@ -456,6 +456,37 @@ fn table_rows(data: &SandboxQueryResult) -> DataTableRows {
     rows
 }
 
+fn show_schema() {
+    const SQL: &str = "SELECT type, name, tbl_name, sql FROM sqlite_schema \
+                       WHERE type IN ('table','index','view') ORDER BY tbl_name, type DESC";
+    state().update(|s| {
+        s.add_query();
+        s.current_mut().sql = SQL.to_owned();
+    });
+    execute(SQL.to_owned(), 0, None);
+}
+
+fn toggle_live() {
+    state().update(|s| {
+        s.live = !s.live;
+        s.selected_cell = None;
+    });
+}
+
+fn query_actions() -> impl IntoElement {
+    let empty = || busy() || state().with(|s| s.current().executed.is_empty());
+    row()
+        .px_1()
+        .flex_wrap()
+        .child(
+            scope_chip(tr("sandbox.live"), || state().with(|s| s.live), toggle_live)
+                .disabled(empty),
+        )
+        .child(secondary_button(tr("sandbox.ddl"), show_schema).disabled(busy))
+        .child(secondary_button("CSV", || export(false)).disabled(empty))
+        .child(secondary_button("JSON", || export(true)).disabled(empty))
+}
+
 fn grid() -> impl IntoElement {
     let content = computed(|| state().with(|s| s.current().result.clone()));
     let mut classes = DataTableClasses::default();
@@ -471,19 +502,10 @@ fn grid() -> impl IntoElement {
         .min_h(px(0.))
         .flex_col()
         .child(pager())
-        .child(when(||state().with(|s|s.database.is_some()),||{
-            let empty=||busy()||state().with(|s|s.current().executed.is_empty());
-            row().px_1().flex_wrap()
-                .child(scope_chip(tr("sandbox.live"),||state().with(|s|s.live),||state().update(|s|{s.live=!s.live;s.selected_cell=None;})).disabled(empty))
-                .child(secondary_button(tr("sandbox.ddl"),||{
-                    state().update(State::add_query);
-                    let sql="SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE type IN ('table','index','view') ORDER BY tbl_name, type DESC".to_owned();
-                    state().update(|s|s.current_mut().sql=sql.clone());
-                    execute(sql,0,None)
-                }).disabled(busy))
-                .child(secondary_button("CSV",||export(false)).disabled(empty))
-                .child(secondary_button("JSON",||export(true)).disabled(empty))
-        }))
+        .child(when(
+            || state().with(|s| s.database.is_some()),
+            query_actions,
+        ))
         .child(
             data_table()
                 .flex_1()
@@ -503,9 +525,11 @@ fn grid() -> impl IntoElement {
                 .selection(|| state().with(|s| Some(s.selected_cell.unwrap_or_default())))
                 .on_selection_change(|selection: &Option<DataTableSelection>| {
                     if !busy() {
-                        state().update(|s|{
-                            s.selected_cell=*selection;
-                            if selection.is_some(){s.live=false;}
+                        state().update(|s| {
+                            s.selected_cell = *selection;
+                            if selection.is_some() {
+                                s.live = false;
+                            }
                         });
                     }
                 }),
