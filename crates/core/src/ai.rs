@@ -13,11 +13,28 @@ pub enum Provider {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+#[serde(deny_unknown_fields)]
+pub struct McpServer {
+    pub name: String,
+    pub endpoint: String,
+    pub command: String,
+    pub args: Vec<String>,
+    /// Explicitly inherited environment variable names, never secret values.
+    pub env: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AiSettings {
     pub enabled: bool,
     pub provider: Provider,
     pub endpoint: String,
     pub model: String,
+    /// Optional infill model on the same provider.
+    pub completion_model: String,
+    pub completion_imports: bool,
+    /// Zero keeps the original eight-round default.
+    pub max_turns: usize,
     pub mcp_endpoint: String,
     /// Optional HTTP header name. Empty means Bearer authorization.
     /// The credential itself is never a serializable setting.
@@ -26,6 +43,9 @@ pub struct AiSettings {
     pub mcp_command: String,
     /// Individual non-secret argument values, never shell syntax.
     pub mcp_args: Vec<String>,
+    pub mcp_env: Vec<String>,
+    /// Other servers never inherit primary credentials.
+    pub mcp_servers: Vec<McpServer>,
     pub instructions: String,
 }
 
@@ -45,6 +65,9 @@ pub enum Task {
 pub struct AiContext {
     pub file_name: String,
     pub code: String,
+    pub suffix: String,
+    /// An explicitly selected, transient PNG screenshot in base64.
+    pub screenshot: Option<String>,
     pub diagnostic: String,
     pub sdk: String,
     pub tool_result: String,
@@ -66,6 +89,15 @@ pub struct McpTool {
     pub input_schema: String,
 }
 
+/// Provider-reported counts and explicitly public summaries only.
+/// Never serialized with conversation history.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AiUsage {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub summary: String,
+}
+
 pub trait AiProvider: Send + Sync {
     /// Blocks the calling worker, pushing text deltas. Never called during indexing.
     fn stream(
@@ -85,6 +117,21 @@ pub trait AiProvider: Send + Sync {
         _call: &mut dyn FnMut(&str, &str) -> CoreResult<String>,
     ) -> CoreResult<()> {
         self.stream(request, cancel, emit)
+    }
+    fn agent_with_usage(
+        &self,
+        request: &AiRequest,
+        cancel: &AtomicBool,
+        tools: &[McpTool],
+        emit: &mut dyn FnMut(&str),
+        call: &mut dyn FnMut(&str, &str) -> CoreResult<String>,
+        _usage: &mut dyn FnMut(AiUsage),
+    ) -> CoreResult<()> {
+        if tools.is_empty() {
+            self.stream(request, cancel, emit)
+        } else {
+            self.agent(request, cancel, tools, emit, call)
+        }
     }
     fn tools(&self, cancel: &AtomicBool) -> CoreResult<Vec<McpTool>>;
     fn call_tool(&self, name: &str, arguments: &str, cancel: &AtomicBool) -> CoreResult<String>;

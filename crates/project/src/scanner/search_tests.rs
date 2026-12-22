@@ -594,3 +594,144 @@ fn media_transfer_is_byte_exact_and_never_overwrites_files() {
     );
     assert!(!dir.join("light").exists());
 }
+
+#[test]
+fn copy_search_line_preserves_source_and_rechecks_the_current_match() {
+    let (_dir, p, root) = fixture();
+    let path = root.join("entry/source.ets");
+    let short = "\t  key_1  \t ";
+    let long = format!("\t{} key_2 {}\t ", "中文".repeat(105), "尾巴".repeat(100));
+    let crossing = format!("\t key_{}   ", "7".repeat(190));
+    let text = format!("\u{feff}{short}\r\n{long}\n{crossing}");
+    fs::write(&path, &text).unwrap();
+    let options = query();
+    let hits = p.search_workspace(&root, &options).unwrap();
+    assert_eq!(hits.len(), 3);
+    assert!(hits[1].preview.starts_with("...") && hits[1].preview.ends_with("..."));
+    assert!(hits[2].preview.ends_with("..."));
+    for (hit, line) in hits.iter().zip([short, &long, &crossing]) {
+        assert_eq!(
+            p.workspace_search_line(&root, &options, hit, None)
+                .unwrap()
+                .as_deref(),
+            Some(line)
+        );
+    }
+    let buffer = "\t unsaved key_99  ";
+    let dirty = p
+        .search_workspace_buffers(
+            &root,
+            &options,
+            &std::collections::BTreeMap::from([(path.clone(), buffer.to_owned())]),
+        )
+        .unwrap();
+    assert_eq!(
+        p.workspace_search_line(&root, &options, &dirty[0], Some(buffer))
+            .unwrap()
+            .as_deref(),
+        Some(buffer)
+    );
+    assert_eq!(
+        p.workspace_search_line(&root, &options, &dirty[0], None)
+            .unwrap(),
+        None
+    );
+    fs::write(&path, "changed\n").unwrap();
+    assert_eq!(
+        p.workspace_search_line(&root, &options, &hits[0], None)
+            .unwrap(),
+        None
+    );
+    fs::remove_file(&path).unwrap();
+    assert_eq!(
+        p.workspace_search_line(&root, &options, &hits[1], None)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn search_coordinates_match_the_editor_and_single_replace_preserves_raw_bytes() {
+    let (_dir, p, root) = fixture();
+    let path = root.join("entry/mixed.ets");
+    let raw = "\u{feff}foo\rfoo\r\n🌳中foo foo\n\tfoo\r\n\u{feff}foo";
+    fs::write(&path, raw).unwrap();
+    let options = Options {
+        query: "foo".into(),
+        ..Default::default()
+    };
+    let hits = p.search_workspace(&root, &options).unwrap();
+    let display = raw
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let expected = [(1, 1), (2, 1), (3, 4), (3, 8), (4, 2), (5, 2)];
+    assert_eq!(
+        hits.iter().map(|h| (h.line, h.column)).collect::<Vec<_>>(),
+        expected
+    );
+    for hit in &hits {
+        let line = display.split('\n').nth((hit.line - 1) as usize).unwrap();
+        let caret = line
+            .encode_utf16()
+            .skip((hit.column - 1) as usize)
+            .take(3)
+            .collect::<Vec<_>>();
+        assert_eq!(String::from_utf16(&caret).unwrap(), "foo");
+        assert_eq!(hit.preview, line.trim());
+        assert_eq!(
+            p.workspace_search_line(&root, &options, hit, None)
+                .unwrap()
+                .as_deref(),
+            Some(line)
+        );
+    }
+    let dirty = p
+        .search_workspace_buffers(
+            &root,
+            &options,
+            &std::collections::BTreeMap::from([(path.clone(), raw.to_owned())]),
+        )
+        .unwrap();
+    assert_eq!(dirty, hits);
+    let req = Request {
+        options,
+        selection: Some(hits[3].clone()),
+        replacement: "bar".into(),
+    };
+    let preview = p.preview_workspace_replace(&root, &req).unwrap();
+    assert_eq!(preview.occurrences, 1);
+    assert_eq!(preview.files[0].after, "🌳中foo bar");
+    p.replace_workspace_text(&root, &req, &preview).unwrap();
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        raw.replace("foo foo", "foo bar").as_bytes()
+    );
+}
+
+#[test]
+fn anchored_replacements_skip_the_bom_and_keep_each_line_separator() {
+    let (_dir, p, root) = fixture();
+    let path = root.join("entry/anchors.ets");
+    let raw = "\u{feff}foo1\rfoo2\r\nfoo3\nfoo4";
+    fs::write(&path, raw).unwrap();
+    let options = Options {
+        query: r"^foo(\d)$".into(),
+        use_regex: true,
+        ..Default::default()
+    };
+    let hits = p.search_workspace(&root, &options).unwrap();
+    assert_eq!(hits.len(), 4);
+    let req = Request {
+        options,
+        selection: None,
+        replacement: "id-$1".into(),
+    };
+    let preview = p.preview_workspace_replace(&root, &req).unwrap();
+    assert_eq!(preview.occurrences, 4);
+    p.replace_workspace_text(&root, &req, &preview).unwrap();
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        raw.replace("foo", "id-").as_bytes()
+    );
+}

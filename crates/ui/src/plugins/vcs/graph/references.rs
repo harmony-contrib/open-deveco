@@ -111,6 +111,8 @@ fn actions(reference: &GitRef) -> Vec<AnyElement> {
     };
     let name = reference.name.clone();
     let tag = name.clone();
+    let rename = name.clone();
+    let source = name.clone();
     match reference.kind {
         RefKind::Local => vec![
             item(
@@ -123,18 +125,49 @@ fn actions(reference: &GitRef) -> Vec<AnyElement> {
                 "vcs.merge_into",
                 Operation::Merge { name: name.clone() },
             ),
+            icon_menu_action(
+                Some(Lucide::ArrowUpFromLine),
+                tr("vcs.push"),
+                None,
+                move || workflows::at(workflows::Dialog::Push, source.clone()),
+            )
+            .disabled(writing)
+            .into_element(),
+            icon_menu_action(None, tr("vcs.rename_branch"), None, move || {
+                workflows::at(workflows::Dialog::RenameBranch, rename.clone())
+            })
+            .disabled(writing)
+            .into_element(),
             menu_divider().into_element(),
             item(
                 Lucide::Trash,
                 "vcs.delete_branch",
-                Operation::DeleteBranch { name },
+                Operation::DeleteBranch { name: name.clone() },
+            ),
+            item(
+                Lucide::Trash,
+                "vcs.force_delete",
+                Operation::Workflow(vcs::Workflow::ForceDeleteBranch { name }),
             ),
         ],
-        RefKind::Remote => vec![item(
-            Lucide::ArrowDownToLine,
-            "vcs.track",
-            Operation::Track { name },
-        )],
+        RefKind::Remote => {
+            let mut actions = vec![item(
+                Lucide::ArrowDownToLine,
+                "vcs.track",
+                Operation::Track { name: name.clone() },
+            )];
+            if let Some((remote, branch)) = name.split_once('/') {
+                actions.push(item(
+                    Lucide::Trash,
+                    "vcs.delete_remote",
+                    Operation::Workflow(vcs::Workflow::DeleteRemoteBranch {
+                        remote: remote.into(),
+                        branch: branch.into(),
+                    }),
+                ));
+            }
+            actions
+        }
         RefKind::Tag => vec![
             item(
                 Lucide::ArrowRight,

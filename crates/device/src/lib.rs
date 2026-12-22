@@ -208,6 +208,23 @@ impl DeviceService for DeviceManager {
     fn list_device_files(&self, device_id: &str, path: &str) -> CoreResult<Vec<DeviceFileEntry>> {
         files::list(&self.current_toolchain(), device_id, path)
     }
+    fn prepare_device_download(
+        &self,
+        device_id: &str,
+        bundle: Option<&str>,
+        selection: &[DeviceFileEntry],
+        destination: &Path,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<std::sync::Arc<dyn open_deveco_core::DeviceDownload>> {
+        files::download::prepare(
+            self.current_toolchain(),
+            device_id,
+            bundle,
+            selection,
+            destination,
+            task,
+        )
+    }
     fn pull_device_file(&self, device_id: &str, remote: &str, local: &Path) -> CoreResult<()> {
         files::pull(&self.current_toolchain(), device_id, remote, local)
     }

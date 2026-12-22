@@ -11,7 +11,8 @@ use crate::{
 use nsh_base::{DataTableSelection, h_resizable, resizable_panel, theme};
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    AppInspection, CoreResult, PreferencesEntry, SandboxDatabase, SandboxQueryResult,
+    AppInspection, CoreResult, DatabaseChange, PreferenceChange, PreferencesEntry, SandboxDatabase,
+    SandboxQueryResult,
 };
 use std::sync::Arc;
 
@@ -31,7 +32,15 @@ impl Query {
     }
 }
 #[derive(Clone)]
+enum Pending {
+    Database(DatabaseChange),
+    Delete(PreferencesEntry),
+}
+#[derive(Clone)]
 struct State {
+    pending: Option<Pending>,
+    live: bool,
+    adding: bool,
     generation: u64,
     target: Option<(std::path::PathBuf, Option<String>, String)>,
     bundle: String,
@@ -53,6 +62,9 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            pending: None,
+            adding: false,
+            live: false,
             generation: 0,
             target: None,
             bundle: String::new(),
@@ -100,6 +112,9 @@ impl State {
         }
     }
     fn clear_results(&mut self) {
+        self.pending = None;
+        self.live = false;
+        self.adding = false;
         self.table = None;
         self.edit = None;
         self.selected_cell = None;
@@ -121,6 +136,8 @@ impl State {
         self.select(self.queries.len() - 1);
     }
     fn select(&mut self, index: usize) {
+        self.adding = false;
+        self.live = false;
         self.active = index;
         self.edit = None;
         self.selected_cell = None;
@@ -158,7 +175,7 @@ fn state() -> Signal<State> {
     crate::projects::local::<State>()
 }
 fn busy() -> bool {
-    state().with(|s| s.busy)
+    state().with(|s| s.busy || s.pending.is_some())
 }
 fn connected() -> bool {
     state().with(|s| s.connection.is_some())
@@ -185,7 +202,10 @@ fn job<T: Send + 'static>(
                 s.busy = false;
                 match result {
                     Ok(data) => done(s, data),
-                    Err(error) => s.error = error,
+                    Err(error) => {
+                        s.live = false;
+                        s.error = error
+                    }
                 }
             });
         },
@@ -257,7 +277,7 @@ fn open(path: String, prefs: bool, refresh: bool) {
             move || {
                 let db = access.database(&path)?;
                 let page = if refresh && !last.executed.is_empty() {
-                    Some(db.query(&last.executed, 0, limit)?)
+                    Some(db.query(&last.executed, last.page * limit, limit)?)
                 } else {
                     None
                 };
@@ -269,7 +289,7 @@ fn open(path: String, prefs: bool, refresh: bool) {
                 } else if let Some(result) = page {
                     s.selected_cell = None;
                     let q = s.current_mut();
-                    q.page = 0;
+                    q.page = last.page;
                     q.result = Arc::new(result);
                 }
                 s.path = path;
@@ -278,6 +298,144 @@ fn open(path: String, prefs: bool, refresh: bool) {
             },
         );
     }
+}
+
+fn change_preference(change: PreferenceChange) {
+    let Some((session, path)) =
+        state().with_untracked(|s| Some((s.connection.clone()?, s.path.clone())))
+    else {
+        return;
+    };
+    job(
+        move || session.change_preference(&path, change),
+        |s, items| {
+            s.prefs = items;
+            s.adding = false;
+            s.edit = None;
+        },
+    );
+}
+
+fn commit() {
+    let pending = state().get_untracked().pending;
+    state().update(|s| s.pending = None);
+    match pending {
+        Some(Pending::Delete(item)) => change_preference(PreferenceChange::Delete(item)),
+        Some(Pending::Database(change)) => {
+            let Some((db, access, path, query)) = state().with_untracked(|s| {
+                Some((
+                    s.database.clone()?,
+                    s.connection.clone()?,
+                    s.path.clone(),
+                    s.current().clone(),
+                ))
+            }) else {
+                return;
+            };
+            job(
+                move || {
+                    let count = db.write(change)?;
+                    let refresh = access.database(&path).and_then(|db| {
+                        let page = if query.executed.is_empty() {
+                            None
+                        } else {
+                            Some(db.query(
+                                &query.executed,
+                                query.page * query.limit(),
+                                query.limit(),
+                            )?)
+                        };
+                        Ok((db, page))
+                    });
+                    Ok((count, refresh))
+                },
+                |s, (count, refresh)| {
+                    store::set_status_custom(format!("{} {count}", tr("sandbox.affected")()));
+                    // All tabs belong to the old snapshot. Preserve editor text,
+                    // invalidate old results and open a new snapshot before editing.
+                    s.database = None;
+                    s.selected_cell = None;
+                    let active = s.active;
+                    for (index, query) in s.queries.iter_mut().enumerate() {
+                        query.result = Arc::default();
+                        if index != active {
+                            query.executed.clear();
+                        }
+                    }
+                    match refresh {
+                        Ok((db, page)) => {
+                            s.database = Some(db);
+                            if let Some(data) = page {
+                                s.current_mut().result = Arc::new(data);
+                            }
+                        }
+                        Err(e) => {
+                            s.error = format!("{} · {e}", tr("sandbox.written")());
+                            s.path.clear();
+                        }
+                    }
+                },
+            );
+        }
+        None => {}
+    }
+}
+
+fn run() {
+    let sql = state().get_untracked().current().sql.clone();
+    if matches!(
+        sql.split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase()
+            .as_str(),
+        "INSERT" | "DELETE" | "UPDATE"
+    ) {
+        state().update(|s| {
+            s.live = false;
+            s.pending = Some(Pending::Database(DatabaseChange::Statement(sql)));
+        });
+    } else {
+        execute(sql, 0, None)
+    }
+}
+
+fn export(json: bool) {
+    let Some((db, sql)) =
+        state().with_untracked(|s| Some((s.database.clone()?, s.current().executed.clone())))
+    else {
+        return;
+    };
+    let services = app_services();
+    let root = store::current_project_root();
+    spawn(async move {
+        let dialog = nsh_core::file_dialog::SaveDialog::new()
+            .directory(root)
+            .file_name(if json { "table.json" } else { "table.csv" })
+            .title(nsh_core::t!("sandbox.export"));
+        match pick_save_path(dialog).await {
+            Ok(Some(path)) => background_task(
+                move |_| {
+                    let text = db.export(&sql, json).map_err(|e| e.to_string())?;
+                    services
+                        .project
+                        .write_project_file(&path, &text)
+                        .map_err(|e| e.to_string())?;
+                    Ok(path)
+                },
+                |result| match result {
+                    Ok(path) => store::set_status_custom(format!(
+                        "{} · {}",
+                        tr("inspection.exported")(),
+                        path.display()
+                    )),
+                    Err(e) => store::set_status_custom(e),
+                },
+            ),
+            Err(e) => store::set_status_custom(e.to_string()),
+            _ => {}
+        }
+    });
 }
 
 fn save(value: String) {
@@ -478,6 +636,19 @@ pub(crate) fn open_for_path(bundle: Option<String>, path: String, prefs: bool) {
 }
 
 pub(crate) fn panel() -> impl IntoElement {
+    let _timer = set_interval(std::time::Duration::from_secs(3), || {
+        if let Some(path) = state().with_untracked(|s| {
+            (s.live
+                && !s.busy
+                && s.pending.is_none()
+                && s.database.is_some()
+                && s.selected_cell.is_none()
+                && !s.current().executed.is_empty())
+            .then(|| s.path.clone())
+        }) {
+            open(path, false, true);
+        }
+    });
     effect(move || {
         let key = (
             store::current_project_root(),
@@ -529,6 +700,10 @@ pub(crate) fn panel() -> impl IntoElement {
                 )),
         )
         .child(targets())
+        .child(when(
+            || state().with(|s| s.pending.is_some()),
+            views::confirm,
+        ))
         .child(when(
             || state().with(|s| !s.error.is_empty()),
             || super::error_banner(|| state().with(|s| s.error.clone().into())),
@@ -673,6 +848,20 @@ mod tests {
         assert_eq!(s.active, 0);
         assert_eq!(s.queries.len(), 1);
         assert_eq!(s.apps.len(), 2);
+    }
+
+    #[test]
+    fn changing_connections_drops_pending_changes_and_stops_live_refresh() {
+        let mut state = State {
+            live: true,
+            adding: true,
+            pending: Some(Pending::Database(DatabaseChange::Statement(
+                "DELETE FROM x".into(),
+            ))),
+            ..Default::default()
+        };
+        state.disconnect();
+        assert!(!state.live && !state.adding && state.pending.is_none());
     }
 
     #[test]

@@ -3,6 +3,7 @@ mod preferences;
 mod sql;
 
 use crate::{debug, hdc, hilog::HiLogStream};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use open_deveco_core::{
     AppInspection, CoreError, CoreResult, HiLogEntry, NetworkLog, PreferencesEntry,
     SandboxDatabase, SandboxFile, ToolchainSettings,
@@ -20,11 +21,31 @@ fn io(e: std::io::Error) -> CoreError {
     CoreError::ProcessFailed(e.to_string())
 }
 
+#[derive(Clone)]
 pub(super) struct Access {
     tc: ToolchainSettings,
     id: String,
     bundle: String,
     files: Vec<SandboxFile>,
+}
+
+// HDC -b exposes a debug mount whose ancestors can be traversed but not
+// stat'ed on production devices. realpath(1) fails there even for valid
+// files. Compare the physical parent from getcwd with the expected path
+// and check the leaf separately. Keep the directory change in a subshell.
+// Callers supply a validated relative path as one shell argument.
+pub(super) const DIRECT_PATH: &str = r#"ode_direct() (
+    [ ! -L "$1" ] && [ -e "$1" ] &&
+    parent=${1%/*} && base=$PWD &&
+    cd -P "$parent" && [ "$PWD" = "$base/$parent" ]
+);"#;
+
+// Some HDC clients consume double quotes from shell -b commands. Pass
+// the complete script as one transport-safe token. The shell receives only the
+// generated script, with quoting and whitespace preserved.
+fn sandbox_script(script: &str) -> String {
+    let data = STANDARD.encode(script);
+    format!("echo {data} | base64 -d | sh")
 }
 
 fn debug_info(raw: &str, bundle: &str) -> bool {
@@ -102,7 +123,7 @@ impl Access {
         hdc::run_hdc(&self.tc, &args)
     }
     fn shell(&self, script: &str) -> CoreResult<String> {
-        self.run(&["shell", "-b", &self.bundle, script])
+        self.run(&["shell", "-b", &self.bundle, &sandbox_script(script)])
     }
     // Listing names can contain HDC error keywords. Use an explicit exit
     // marker in files::sandbox instead of treating names as diagnostics.
@@ -110,7 +131,7 @@ impl Access {
         hdc::exec_hdc_shell(
             &hdc::resolve_hdc(&self.tc)?,
             &self.id,
-            &["-b", &self.bundle, script],
+            &["-b", &self.bundle, &sandbox_script(script)],
             false,
         )
     }
@@ -139,7 +160,10 @@ impl Access {
 
     // Validate every component, including parent directories, before transfers.
     fn stamp(&self, path: &str, optional: bool) -> CoreResult<Option<(String, usize)>> {
-        let raw=self.shell(&format!(r#"if [ ! -e {path} ]; then echo absent; elif [ -f {path} ] && [ "$(realpath {path})" = "$PWD/{path}" ]; then stat -c '%s:%i:%y' {path}; fi"#))?;
+        let raw = self.shell(&format!(
+            "{DIRECT_PATH} if [ ! -e {path} ] && [ ! -L {path} ]; then echo absent; \
+             elif [ -f {path} ] && ode_direct {path}; then stat -c '%s:%i:%y' {path}; fi"
+        ))?;
         let raw = raw.trim();
         if optional && raw == "absent" {
             return Ok(None);
@@ -228,7 +252,16 @@ impl AppInspection for Access {
                 "Database changed while copying. Refresh the snapshot.",
             ));
         }
-        Ok(Arc::new(sql::Snapshot::open(dir)?))
+        let mut db = sql::Snapshot::open(dir)?;
+        if path.contains("/rdb/") {
+            db.bind(
+                self.clone(),
+                path.to_owned(),
+                before.0.0,
+                before.1.map(|s| s.0),
+            );
+        }
+        Ok(Arc::new(db))
     }
     fn preferences(&self, path: &str) -> CoreResult<Vec<PreferencesEntry>> {
         preferences::read(&self.xml(path)?)
@@ -241,11 +274,31 @@ impl AppInspection for Access {
     ) -> CoreResult<Vec<PreferencesEntry>> {
         let xml = self.xml(path)?;
         let updated = preferences::patch(&xml, original, value)?;
+        self.commit_preferences(path, &xml, &updated)
+    }
+    fn change_preference(
+        &self,
+        path: &str,
+        change: open_deveco_core::PreferenceChange,
+    ) -> CoreResult<Vec<PreferencesEntry>> {
+        let xml = self.xml(path)?;
+        let updated = preferences::change(&xml, change)?;
+        self.commit_preferences(path, &xml, &updated)
+    }
+}
+
+impl Access {
+    fn commit_preferences(
+        &self,
+        path: &str,
+        xml: &str,
+        updated: &str,
+    ) -> CoreResult<Vec<PreferencesEntry>> {
         let digest = format!("{:x}", Sha256::digest(xml.as_bytes()));
         let after = format!("{:x}", Sha256::digest(updated.as_bytes()));
         let dir = tempfile::tempdir().map_err(io)?;
         let dest = dir.path().join("updated.xml");
-        fs::write(&dest, &updated).map_err(io)?;
+        fs::write(&dest, updated).map_err(io)?;
         let staging = format!(
             "data/storage/el2/base/temp/ode-{}",
             uuid::Uuid::new_v4().simple()
@@ -258,13 +311,20 @@ impl AppInspection for Access {
             &dest.to_string_lossy(),
             &staging,
         ])?;
+        // OpenHarmony creates this file lazily. A nonexistent lock must never
+        // truncate an existing or indirect target.
+        let lock=self.shell(&format!(r#"{DIRECT_PATH} if [ ! -e {path}.lock ] && [ ! -L {path}.lock ] && ode_direct {path}; then (umask 077; set -C; : > {path}.lock); fi
+        [ -f {path}.lock ] && ode_direct {path}.lock && echo ready"#))?;
+        if lock.trim() != "ready" {
+            self.shell(&format!("rm -f {staging}"))?;
+            return Err(invalid("Cannot open the preferences lock"));
+        }
         // Preserve sandbox ownership and permissions. Never truncate the original.
         let tmp = format!("{path}.{}.tmp", uuid::Uuid::new_v4().simple());
         let out = self.shell(&format!(
-            r#"(
+            r#"{DIRECT_PATH} (
             flock -n 8 &&
-            [ "$(realpath {path})" = "$PWD/{path}" ] &&
-            [ "$(realpath {staging})" = "$PWD/{staging}" ] &&
+            ode_direct {path} && ode_direct {staging} &&
             cp -p {path} {tmp} && cat {staging} > {tmp} &&
             [ "$(sha256sum {tmp} | cut -d' ' -f1)" = "{after}" ] &&
             [ "$(sha256sum {path} | cut -d' ' -f1)" = "{digest}" ] &&

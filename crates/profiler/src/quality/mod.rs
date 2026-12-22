@@ -1,5 +1,6 @@
 //! AppAnalyzer orchestrates only explicitly selected local sessions.
 pub(super) mod graphics;
+pub(super) mod history;
 mod metrics;
 mod package;
 pub(super) mod report;
@@ -149,6 +150,10 @@ pub(super) fn analyze(
     let mut run = Run {
         settings,
         report: AppQualityReport {
+            recorded_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64,
             bundle: bundle.clone(),
             product: request.product.clone(),
             build_mode: request.build_mode.clone(),
@@ -157,6 +162,9 @@ pub(super) fn analyze(
             ..Default::default()
         },
     };
+    if selected(Compatibility) || selected(Security) {
+        package::inspect_manifest(request, &mut run)?;
+    }
     if selected(Compliance) {
         package::inspect(request, &mut run)?;
     }

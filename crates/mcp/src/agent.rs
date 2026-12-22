@@ -37,6 +37,9 @@ impl AgentSession for Local {
         self.0.bridge.poll(view).0
     }
 
+    fn poll_editor(&self, handle: &mut open_deveco_core::mcp::EditorHandler<'_>) {
+        self.0.bridge.poll_editor(handle);
+    }
     fn decide(&self, id: u64, permit: bool) {
         self.0.bridge.decide(id, permit)
     }

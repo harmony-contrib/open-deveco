@@ -1,5 +1,5 @@
 //! Exchange immutable snapshots and one-shot approvals with the owning window.
-use open_deveco_core::mcp::{Approval, Audit, Outcome, View};
+use open_deveco_core::mcp::{Approval, Audit, EditorHandler, EditorRequest, Outcome, View};
 use serde_json::Value;
 use std::sync::{
     Mutex,
@@ -16,6 +16,7 @@ struct Inbox {
     audit: VecDeque<Audit>,
     pending: Option<(Approval, Sender<bool>)>,
     requests: VecDeque<Sender<View>>,
+    editor: Option<(EditorRequest, Sender<Result<String, String>>)>,
 }
 #[derive(Default)]
 pub(crate) struct Bridge {
@@ -36,6 +37,7 @@ impl Bridge {
         let mut box_ = self.inbox.lock().unwrap();
         box_.pending = None;
         box_.requests.clear();
+        box_.editor = None;
     }
     pub fn poll(&self, mut view: impl FnMut() -> View) -> (Option<Approval>, Vec<Audit>) {
         let mut inbox = self.inbox.lock().unwrap();
@@ -48,6 +50,46 @@ impl Bridge {
         }
         (pending, audit)
     }
+    pub fn poll_editor(&self, handle: &mut EditorHandler<'_>) {
+        let job = self.inbox.lock().unwrap().editor.take();
+        if let Some((request, tx)) = job
+            && !self.stopped.load(Ordering::Acquire)
+        {
+            let _ = tx.send(handle(request));
+        }
+    }
+
+    // Approved writes are serialized by Server::action. Cancel by taking
+    // the pending request back before the UI can observe it. Once the UI
+    // claims a write, wait for its definitive result instead of retrying it.
+    pub fn editor(&self, request: EditorRequest, cancel: &AtomicBool) -> Result<String, String> {
+        let (tx, rx) = mpsc::channel();
+        {
+            let mut inbox = self.inbox.lock().unwrap();
+            if !self.interactive
+                || self.stopped.load(Ordering::Acquire)
+                || cancel.load(Ordering::Acquire)
+                || inbox.editor.is_some()
+            {
+                return Err("Editor unavailable".into());
+            }
+            inbox.editor = Some((request, tx));
+        }
+        let start = Instant::now();
+        loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(value) => return value,
+                Err(RecvTimeoutError::Disconnected) => return Err("Editor disconnected".into()),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            if (cancel.load(Ordering::Acquire) || start.elapsed() > Duration::from_secs(3))
+                && self.inbox.lock().unwrap().editor.take().is_some()
+            {
+                return Err("Editor request cancelled or timed out".into());
+            }
+        }
+    }
+
     pub fn decide(&self, id: u64, permit: bool) {
         let mut inbox = self.inbox.lock().unwrap();
         if inbox.pending.as_ref().is_some_and(|(p, _)| p.id == id)

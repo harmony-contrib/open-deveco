@@ -128,24 +128,30 @@ pub(super) fn read(path: &Path) -> CoreResult<Option<String>> {
     Ok(String::from_utf8(bytes).ok())
 }
 
+// The editor treats the initial BOM as encoding metadata. Keep a slice of
+// the original bytes so regex capture ranges remain valid for replacement.
+fn body(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 fn snippet(text: &str, at: usize) -> String {
     let left = &text[..at];
     let from = left
         .char_indices()
         .rev()
         .take(55)
-        .take_while(|(_, c)| *c != '\n')
+        .take_while(|(_, c)| !matches!(c, '\r' | '\n'))
         .last()
         .map_or(at, |(i, _)| i);
     let mut s: String = text[from..]
         .chars()
-        .take_while(|c| *c != '\n')
+        .take_while(|c| !matches!(c, '\r' | '\n'))
         .take(160)
         .collect();
-    if text[from + s.len()..].starts_with(|c| c != '\n') {
+    if text[from + s.len()..].starts_with(|c| !matches!(c, '\r' | '\n')) {
         s.push_str("...");
     }
-    if from > 0 && !text[..from].ends_with('\n') {
+    if from > 0 && !text[..from].ends_with(['\r', '\n']) {
         s.insert_str(0, "...");
     }
     s.trim().to_owned()
@@ -158,15 +164,24 @@ struct Position {
     column: u32,
 }
 impl Position {
-    fn hit(&mut self, root: &Path, path: &Path, text: &str, at: usize) -> Hit {
-        let gap = &text[self.offset..at];
-        self.line += gap.bytes().filter(|b| *b == b'\n').count() as u32;
-        if let Some((_, tail)) = gap.rsplit_once('\n') {
-            self.column = tail.encode_utf16().count() as u32;
-        } else {
-            self.column += gap.encode_utf16().count() as u32;
+    fn advance(&mut self, text: &str, at: usize) {
+        // Count a CRLF pair only at its LF, even when a regex match splits
+        // the pair across two calls. Lone CR and LF both terminate a line.
+        for (index, c) in text[self.offset..at].char_indices() {
+            match c {
+                '\r' if text.as_bytes().get(self.offset + index + 1) == Some(&b'\n') => {}
+                '\r' | '\n' => {
+                    self.line += 1;
+                    self.column = 0;
+                }
+                _ => self.column += c.len_utf16() as u32,
+            }
         }
         self.offset = at;
+    }
+
+    fn hit(&mut self, root: &Path, path: &Path, text: &str, at: usize) -> Hit {
+        self.advance(text, at);
         Hit {
             relative_path: path
                 .strip_prefix(root)
@@ -179,6 +194,64 @@ impl Position {
             preview: snippet(text, at),
         }
     }
+}
+
+/// Resolve on demand. Keeping the full source line in every hit would
+/// duplicate a whole 2 MiB line for every match in a generated file.
+pub(crate) fn matched_line(
+    root: &Path,
+    options: &Options,
+    hit: &Hit,
+    buffer: Option<&str>,
+) -> CoreResult<Option<String>> {
+    let root = root.canonicalize().map_err(io)?;
+    let path = &hit.full_path;
+    if options.query.is_empty()
+        || !path.starts_with(&root)
+        || root.join(&hit.relative_path) != *path
+        || path
+            .ancestors()
+            .take_while(|p| *p != root)
+            .any(Path::is_symlink)
+        || path
+            .components()
+            .any(|p| p == std::path::Component::ParentDir)
+    {
+        return Ok(None);
+    }
+    let disk;
+    let text = if let Some(content) = buffer {
+        if content.len() > MAX_SEARCH_FILE_BYTES as usize || content.contains('\0') {
+            return Ok(None);
+        }
+        content
+    } else {
+        if !path.try_exists().map_err(io)? {
+            return Ok(None);
+        }
+        let Some(content) = read(path)? else {
+            return Ok(None);
+        };
+        disk = content;
+        &disk
+    };
+    let text = body(text);
+    let mut position = Position::default();
+    for m in pattern(options)?.find_iter(text) {
+        let at = m.start();
+        position.advance(text, at);
+        let current = (position.line + 1, position.column + 1);
+        if current < (hit.line, hit.column) {
+            continue;
+        }
+        if current != (hit.line, hit.column) || snippet(text, at) != hit.preview {
+            return Ok(None);
+        }
+        let start = text[..at].rfind(['\r', '\n']).map_or(0, |i| i + 1);
+        let end = text[at..].find(['\r', '\n']).map_or(text.len(), |i| i + at);
+        return Ok(Some(text[start..end].to_owned()));
+    }
+    Ok(None)
 }
 
 pub(crate) fn search(root: &Path, options: &Options) -> CoreResult<Vec<Hit>> {
@@ -215,9 +288,10 @@ pub(crate) fn with_buffers(
                         let Some(text) = read(path)? else { continue };
                         std::borrow::Cow::Owned(text)
                     };
+                    let text = body(&text);
                     let mut position = Position::default();
-                    for m in matcher.find_iter(&text) {
-                        rows.push(position.hit(root, path, &text, m.start()));
+                    for m in matcher.find_iter(text) {
+                        rows.push(position.hit(root, path, text, m.start()));
                         if rows.len() >= options.limit {
                             return Ok(rows);
                         }
@@ -253,20 +327,22 @@ fn plan(root: &Path, request: &Request, apply: bool) -> CoreResult<(Preview, Vec
             continue;
         }
         let Some(text) = read(&path)? else { continue };
-        let mut next = String::new();
+        let source = body(&text);
+        let prefix = text.len() - source.len();
+        let mut next = String::from(&text[..prefix]);
         let mut last = 0;
         let mut count = 0;
         let mut first = None;
         let mut position = Position::default();
-        for caps in matcher.captures_iter(&text) {
+        for caps in matcher.captures_iter(source) {
             let m = caps.get(0).expect("complete capture");
             if let Some(selected) = &request.selection
-                && position.hit(root, &path, &text, m.start()) != *selected
+                && position.hit(root, &path, source, m.start()) != *selected
             {
                 continue;
             }
-            next.push_str(&text[last..m.start()]);
-            first.get_or_insert_with(|| position.hit(root, &path, &text, m.start()));
+            next.push_str(&source[last..m.start()]);
+            first.get_or_insert_with(|| position.hit(root, &path, source, m.start()));
             if options.use_regex {
                 caps.expand(&request.replacement, &mut next)
             } else {
@@ -282,7 +358,7 @@ fn plan(root: &Path, request: &Request, apply: bool) -> CoreResult<(Preview, Vec
             }
         }
         let Some(hit) = first else { continue };
-        next.push_str(&text[last..]);
+        next.push_str(&source[last..]);
         if next == text {
             continue;
         }
@@ -304,7 +380,7 @@ fn plan(root: &Path, request: &Request, apply: bool) -> CoreResult<(Preview, Vec
             relative_path: hit.relative_path,
             occurrences: count,
             before: hit.preview,
-            after: snippet(&next, position.offset),
+            after: snippet(&next[prefix..], position.offset),
             fingerprint: hash.finalize().into(),
         });
         if apply {

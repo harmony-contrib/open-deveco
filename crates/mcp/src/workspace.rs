@@ -229,10 +229,92 @@ impl Backend for Workspace {
                 let active = view.active.and_then(|f| self.relative(&f));
                 Ok(json!({"files":files,"active":active}))
             }
-            "get_file_text_by_path" | "read_file" => {
-                Ok(json!({"text":files::read(&self.dir,path)?}))
+            "get_file_text_by_path" | "read_file" => Ok(json!({"text":self.document(path)?})),
+            "get_editor_text" => Ok(json!({"text":self.buffer(path,None,cancel)?})),
+            "delete_file" => self.remove_or_move(path, None, cancel),
+            "rename_file" => self.remove_or_move(
+                path,
+                Some(args["newPath"].as_str().ok_or("Missing destination")?),
+                cancel,
+            ),
+            "get_project_problems" => {
+                let problems = self.bridge.snapshot()?.diagnostics.into_iter().filter_map(|d| {
+                    let file = self.relative(&d.file)?;
+                    Some(json!({"path":file,"line":d.line,"column":d.column,"message":d.message,"severity":format!("{:?}",d.severity),"code":d.code}))
+                }).take(500).collect::<Vec<_>>();
+                Ok(json!({"problems":problems}))
             }
-            "create_new_file" | "replace_text_in_file" => {
+            "git_status" | "git_diff" => {
+                use open_deveco_core::plugin::vcs::{Operation, Request, Response};
+                let operation = if name == "git_status" {
+                    Operation::Status
+                } else {
+                    files::read(&self.dir, path)?;
+                    Operation::Diff {
+                        path: path.into(),
+                        staged: args["staged"].as_bool().unwrap_or(false),
+                    }
+                };
+                let request = Request {
+                    provider: String::new(),
+                    generation: 0,
+                    operation,
+                    git: None,
+                    confirmation: None,
+                };
+                match self
+                    .services
+                    .project
+                    .git_vcs(&self.project.root, &request)
+                    .map_err(err)?
+                {
+                    Response::Status { branch, changes } => {
+                        let changes=changes.into_iter().filter(|c|files::allowed(&c.path) && c.previous.as_ref().is_none_or(|p|files::allowed(p)))
+                            .map(|c|json!({"path":c.path,"staged":c.staged,"status":format!("{:?}",c.status)})).collect::<Vec<_>>();
+                        Ok(json!({"branch":branch,"changes":changes}))
+                    }
+                    Response::Diff { patch } => Ok(json!({"patch":patch})),
+                    _ => Err("Unexpected Git result".into()),
+                }
+            }
+            "preview_document" => {
+                let source = files::read(&self.dir, path)?;
+                let tools = self
+                    .services
+                    .project
+                    .load_toolchain_settings()
+                    .map_err(err)?;
+                let snapshot = self
+                    .services
+                    .preview
+                    .render_snapshot(&self.project.root.join(path), Some(&source), &tools)
+                    .map_err(err)?;
+                let nodes = snapshot
+                    .nodes
+                    .iter()
+                    .take(500)
+                    .map(|n| json!({"kind":n.kind,"depth":n.depth,"label":n.label}))
+                    .collect::<Vec<_>>();
+                Ok(
+                    json!({"component": snapshot.component_name, "nodes": nodes, "state": format!("{:?}",self.services.preview.state())}),
+                )
+            }
+            "get_debug_state" => {
+                let Some(id) = self.bridge.snapshot()?.debug_session else {
+                    return Ok(json!({"status":"inactive","frames":[]}));
+                };
+                let state = self
+                    .services
+                    .dap
+                    .snapshot(&id)
+                    .ok_or("Debug session has ended")?;
+                let frames=state.frames.iter().take(128).filter_map(|frame|{
+                    let path = self.relative(frame.file.as_deref()?)?;
+                    Some(json!({"name":frame.name, "path":path,"line":frame.line,"column":frame.column}))
+                }).collect::<Vec<_>>();
+                Ok(json!({"status":state.status,"frames":frames}))
+            }
+            "create_new_file" | "replace_text_in_file" | "rename_symbol" | "format_file" => {
                 self.publish(path, args, name == "create_new_file", cancel)
             }
             "get_file_problems" | "get_symbol_info" => self.analyse(name, path, args),
@@ -253,9 +335,11 @@ impl Backend for Workspace {
                 Ok(json!({"devices":devices}))
             }
             "execute_terminal_command" => self.terminal(args["command"].as_str().unwrap(), cancel),
-            "build_project" | "execute_run_configuration" | "run_tests" | "get_hilog" => {
-                self.execute(name, args, cancel)
-            }
+            "build_project"
+            | "execute_run_configuration"
+            | "run_tests"
+            | "get_hilog"
+            | "get_ui_inspector" => self.execute(name, args, cancel),
             _ => Err("Unsupported tool".into()),
         }
     }

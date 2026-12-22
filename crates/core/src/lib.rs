@@ -69,8 +69,9 @@ pub mod profile;
 pub use health::*;
 #[cfg(feature = "ide")]
 pub use profile::{
-    FlameNode, FrameMetric, HeapClass, HeapDominator, HeapEdges, HeapSnapshotReport, LaunchStage,
-    ProfilePoint, ProfileRecorder, ProfileTarget,
+    AllocationSite, FlameNode, FrameMetric, HeapClass, HeapDominator, HeapEdges,
+    HeapSnapshotReport, LaunchStage, MonitorSample, ProfileArtifact, ProfilePoint, ProfileRecorder,
+    ProfileTarget, TraceSpan,
 };
 #[cfg(feature = "ide")]
 mod quality;

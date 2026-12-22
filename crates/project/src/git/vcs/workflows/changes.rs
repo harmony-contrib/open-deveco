@@ -481,7 +481,7 @@ impl Repository<'_> {
                 self.git(&["cat-file", "blob", &format!(":{}", c.path)])?
             };
             total += text.len();
-            if total > MAX_BYTES || text.contains('\0') {
+            if total > REVIEW_BYTES || text.contains('\0') {
                 return Err(invalid("Commit sources exceed the review limit"));
             }
             files.push(CommitSource { path: c.path, text });
@@ -490,7 +490,10 @@ impl Repository<'_> {
     }
 }
 
-fn format_patch(before: &[CommitSource], after: &[CommitSource]) -> CoreResult<String> {
+pub(in crate::git::vcs) fn format_patch(
+    before: &[CommitSource],
+    after: &[CommitSource],
+) -> CoreResult<String> {
     if before.len() != after.len() {
         return Err(invalid("Invalid formatted file count"));
     }

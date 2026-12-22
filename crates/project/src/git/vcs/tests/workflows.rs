@@ -457,3 +457,206 @@ fn linked_worktree_removal_rechecks_private_shelves_at_confirmation() {
     repo.apply(remove);
     assert!(!linked.0.exists());
 }
+
+#[test]
+fn push_tracks_a_non_head_branch_and_rejects_a_stale_force_lease() {
+    let repo = Repo::new("push-selected");
+    let peer = Repo::new("push-destination");
+    commit(&repo, "index.ets", "base");
+    repo.git(&["checkout", "-b", "feature"]);
+    commit(&repo, "index.ets", "published");
+    repo.git(&["checkout", "main"]);
+    repo.git(&["remote", "add", "review", peer.0.to_str().unwrap()]);
+    let Snapshot::PushTarget { mut target, .. } = snapshot(
+        &repo,
+        Query::PushTarget {
+            source: Some("feature".into()),
+        },
+    ) else {
+        panic!()
+    };
+    assert!(target.set_upstream);
+    assert_eq!(target.remote, "review");
+    target.branch = "for-review".into();
+    repo.apply(Operation::Workflow(Workflow::Push(target.clone())));
+    let local = Repository(&repo.0);
+    let remote = Repository(&peer.0);
+    assert_eq!(
+        local
+            .git(&["rev-parse", "feature@{upstream}"])
+            .unwrap()
+            .trim(),
+        remote.resolve("refs/heads/for-review").unwrap()
+    );
+    assert_eq!(local.branch().unwrap(), "main");
+    repo.git(&["checkout", "feature"]);
+    repo.git(&["commit", "--amend", "-m", "rewritten"]);
+    target.force_with_lease = true;
+    target.set_upstream = false;
+    let op = Operation::Workflow(Workflow::Push(target.clone()));
+    repo.apply(op.clone());
+    assert_eq!(
+        local.head().unwrap(),
+        remote.resolve("refs/heads/for-review").unwrap()
+    );
+    let Response::Preview(plan) = repo.read(op.clone()) else {
+        panic!()
+    };
+    assert!(
+        plan.detail
+            .contains("--force-with-lease=refs/heads/for-review:")
+    );
+    commit(&peer, "outside", "incoming");
+    peer.git(&["branch", "-f", "for-review", "main"]);
+    let mut stale = request(op);
+    stale.confirmation = Some(plan);
+    assert!(execute(&repo.0, &stale).is_err());
+    assert_eq!(
+        remote.head().unwrap(),
+        remote.resolve("refs/heads/for-review").unwrap()
+    );
+    repo.apply(Operation::Workflow(Workflow::FetchAll));
+    repo.apply(Operation::Workflow(Workflow::DeleteRemoteBranch {
+        remote: target.remote,
+        branch: target.branch,
+    }));
+    assert!(remote.resolve("refs/heads/for-review").is_err());
+}
+
+#[test]
+fn full_details_console_and_reviewed_branch_history() {
+    let repo = Repo::new("git-tools");
+    let local = Repository(&repo.0);
+    commit(&repo, "source", "base");
+    let parent = local.head().unwrap();
+    repo.git(&["checkout", "-b", "pending"]);
+    commit(&repo, "source", "candidate");
+    repo.apply(Operation::Workflow(Workflow::RenameBranch {
+        name: "pending".into(),
+        new_name: "feature".into(),
+    }));
+    repo.git(&["checkout", "main"]);
+    assert!(
+        execute(
+            &repo.0,
+            &request(Operation::DeleteBranch {
+                name: "feature".into()
+            })
+        )
+        .is_err()
+    );
+    repo.apply(Operation::Workflow(Workflow::ForceDeleteBranch {
+        name: "feature".into(),
+    }));
+    assert!(!local.branches().unwrap().contains(&"feature".to_owned()));
+    std::fs::write(repo.0.join("source"), "second").unwrap();
+    repo.git(&["add", "source"]);
+    let message = "Subject\n\nFirst line\nhttps://example.org/body";
+    repo.apply(Operation::Workflow(Workflow::Commit {
+        message: message.into(),
+        only: None,
+        options: CommitOptions {
+            author: "Someone <user@example.org>".into(),
+            no_verify: true,
+            sign_off: true,
+            amend: false,
+        },
+    }));
+    repo.git(&["tag", "point"]);
+    let id = local.head().unwrap();
+    let Snapshot::Details {
+        message: body,
+        parents,
+        references,
+    } = snapshot(&repo, Query::Details { id: id.clone() })
+    else {
+        panic!()
+    };
+    assert!(body.contains(message));
+    assert!(body.contains("Signed-off-by: Open DevEco Test"));
+    assert_eq!(parents, [parent]);
+    assert!(
+        references
+            .iter()
+            .any(|r| r.kind == RefKind::Tag && r.name == "point")
+    );
+    assert!(
+        references
+            .iter()
+            .any(|r| r.kind == RefKind::Local && r.name == "main")
+    );
+    repo.apply(Operation::Workflow(Workflow::Revert { id }));
+    assert_eq!(local.git(&["show", "HEAD:source"]).unwrap(), "base");
+    // Exercise an alternate spelling even when the temp directory itself
+    // has no symlink components.
+    let alias = repo.0.join(".git").join("..");
+    assert!(
+        Repository(&alias)
+            .git(&["rev-parse", "--verify", "refs/heads/missing"])
+            .is_err()
+    );
+    repo.git(&[
+        "remote",
+        "add",
+        "hidden",
+        "https://user:fake-secret@example.invalid/repo",
+    ]);
+    snapshot(&repo, Query::Remotes);
+    let Snapshot::Console(events) = snapshot(&repo, Query::Console) else {
+        panic!()
+    };
+    assert!(events.iter().any(|e| {
+        e.command
+            .contains("git commit --signoff --no-verify --author")
+            && !e.stdout.is_empty()
+    }));
+    assert!(
+        events
+            .iter()
+            .any(|e| e.command.contains("refs/heads/missing")
+                && e.exit_code.is_some_and(|code| code != 0)
+                && !e.stderr.is_empty())
+    );
+    assert!(!format!("{events:?}").contains("fake-secret"));
+}
+
+#[test]
+fn submodules_show_recorded_revisions_and_update_after_review() {
+    let repo = Repo::new("submodule");
+    let module = Repo::new("module");
+    commit(&module, "source", "version");
+    repo.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        module.0.to_str().unwrap(),
+        "module",
+    ]);
+    repo.git(&["commit", "-m", "add module"]);
+    let Snapshot::Submodules(status) = snapshot(&repo, Query::Submodules) else {
+        panic!()
+    };
+    assert!(status.contains(" module"));
+    repo.apply(Operation::Workflow(Workflow::UpdateSubmodules));
+    assert_eq!(Repository(&repo.0).progress().unwrap(), None);
+}
+
+#[test]
+fn large_diffs_and_mass_changes_keep_the_last_entry() {
+    let repo = Repo::new("large");
+    commit(&repo, "file", "base");
+    let text = format!("{}\nlast-line\n", "a".repeat(1024 * 1024));
+    std::fs::write(repo.0.join("file"), text).unwrap();
+    let Response::Diff { patch } = repo.read(Operation::Diff {
+        path: "file".into(),
+        staged: false,
+    }) else {
+        panic!()
+    };
+    assert!(patch.contains("+last-line"));
+    for index in 0..4100 {
+        std::fs::write(repo.0.join(format!("path-{index}")), b"").unwrap();
+    }
+    assert_eq!(Repository(&repo.0).status().unwrap().len(), 4101);
+}

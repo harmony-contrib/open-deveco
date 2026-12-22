@@ -1113,6 +1113,16 @@ impl ProjectService for ProjectManager {
         scanner::search::with_buffers(root, options, buffers)
     }
 
+    fn workspace_search_line(
+        &self,
+        root: &Path,
+        options: &open_deveco_core::WorkspaceSearchOptions,
+        hit: &WorkspaceSearchMatch,
+        buffer: Option<&str>,
+    ) -> CoreResult<Option<String>> {
+        scanner::search::matched_line(root, options, hit, buffer)
+    }
+
     fn preview_workspace_replace(
         &self,
         root: &Path,

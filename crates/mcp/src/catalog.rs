@@ -32,7 +32,18 @@ pub(crate) const TOOLS: &[Spec] = &[
     spec!(SearchToolset, search_text, false, "Find a literal substring in project files.", [query], [], [matches:array]),
     spec!(SearchToolset, search_regex, false, "Find matches of a Rust regular expression in project files.", [query], [], [matches:array]),
     spec!(TextToolset, get_file_text_by_path, false, "Get saved text for a project-relative path.", [path], [], [text:string]),
-    spec!(TextToolset, replace_text_in_file, true, "Replace exactly one literal occurrence in a closed source file and record local history.", [path,oldText,newText], [], [path:string]),
+    spec!(TextToolset, replace_text_in_file, true, "Replace one unique literal in the live buffer with undo, or a closed source file with local history.", [path,oldText,newText], [], [path:string]),
+    spec!(FileToolset, delete_file, true, "Remove a closed project source document and save local history.", [path], [], [path:string]),
+    spec!(FileToolset, rename_file, true, "Move a closed source document to an unused project path.", [path,newPath], [], [path:string]),
+    spec!(TextToolset, get_editor_text, true, "Read an open editor, including unsaved changes.", [path], [], [text:string]),
+    spec!(FormattingToolset, format_file, true, "Format a source document with the IDE formatter.", [path], [], [path:string]),
+    spec!(RefactoringToolset, rename_symbol, true, "Rename a symbol at a zero-based UTF-16 position. Reject changes outside this document.", [path,line,column,newName], [], [path:string]),
+    spec!(PreviewToolset, preview_document, true, "Inspect a saved ArkUI source document as a structured component tree.", [path], [], [nodes:array]),
+    spec!(DeviceToolset, get_ui_inspector, true, "Capture layout structure on a selected device without returning screenshots or widget text.", [device], [], [nodes:array]),
+    spec!(DebugToolset, get_debug_state, true, "Read the active debugger state and source frames without evaluating expressions.", [], [], [status:string,frames:array]),
+    spec!(AnalysisToolset, get_project_problems, false, "List workspace diagnostics currently reported by the IDE.", [], [], [problems:array]),
+    spec!(VcsToolset, git_status, true, "List Git changes under project-visible paths.", [], [], [branch:string,changes:array]),
+    spec!(VcsToolset, git_diff, true, "Show the Git diff of one project source document.", [path], [staged], [patch:string]),
     spec!(AnalysisToolset, get_project_modules, false, "Inspect modules, products, targets and abilities.", [], [], [modules:array,products:array]),
     spec!(AnalysisToolset, get_project_dependencies, false, "Read root and module OHPM dependency declarations.", [], [], [dependencies:array]),
     spec!(AnalysisToolset, get_file_problems, false, "Run diagnostics including the Code Linter for a saved source file.", [path], [], [problems:array]),
@@ -44,7 +55,7 @@ pub(crate) const TOOLS: &[Spec] = &[
     spec!(ExecutionToolset, run_tests, true, "Run local Hypium tests in a module, or instrument tests when a device is specified.", [module], [device], [success:boolean,tests:array]),
     spec!(TerminalToolset, execute_terminal_command, true, "Execute one command in a dedicated local IDE terminal. This has full user privileges.", [command], [], [output:string]),
     spec!(DeviceToolset, list_devices, false, "List connected devices and their states.", [], [], [devices:array]),
-    spec!(DeviceToolset, get_hilog, true, "Read a bounded HiLog snapshot from one explicitly selected online device.", [device], [], [lines:array]),
+    spec!(DeviceToolset, get_hilog, true, "Read a HiLog snapshot and filter by process, minimum level, tag and text.", [device], [limit,pid,level,tag,query], [lines:array]),
 ];
 
 pub(crate) fn find(name: &str) -> Option<&'static Spec> {
@@ -60,8 +71,12 @@ impl Spec {
         for key in self.required.iter().chain(self.optional) {
             inputs[key] = match *key {
                 "line" | "column" => json!({"type":"integer","minimum":0,"maximum":u32::MAX}),
-                "oldText" => json!({"type":"string","minLength":1,"maxLength":8192}),
-                "newText" | "text" => json!({"type":"string","maxLength":8192}),
+                "limit" => json!({"type":"integer","minimum":1,"maximum":1000}),
+                "pid" => json!({"type":"integer","minimum":1,"maximum":u32::MAX}),
+                "level" => json!({"type":"string","enum":["D","I","W","E","F"]}),
+                "staged" => json!({"type":"boolean"}),
+                "oldText" => json!({"type":"string","minLength":1,"maxLength":65536}),
+                "newText" | "text" => json!({"type":"string","maxLength":65536}),
                 _ => json!({"type":"string","minLength":1,"maxLength":1024}),
             };
         }
@@ -85,12 +100,18 @@ impl Spec {
                     }
                     match k.as_str() {
                         "line" | "column" => v.as_u64().is_some_and(|n| n <= u32::MAX.into()),
-                        "oldText" => v
-                            .as_str()
-                            .is_some_and(|s| !s.is_empty() && s.len() <= 8192 && !s.contains('\0')),
+                        "limit" => v.as_u64().is_some_and(|n| (1..=1000).contains(&n)),
+                        "pid" => v
+                            .as_u64()
+                            .is_some_and(|n| (1..=u64::from(u32::MAX)).contains(&n)),
+                        "level" => matches!(v.as_str(), Some("D" | "I" | "W" | "E" | "F")),
+                        "staged" => v.is_boolean(),
+                        "oldText" => v.as_str().is_some_and(|s| {
+                            !s.is_empty() && s.len() <= 65536 && !s.contains('\0')
+                        }),
                         "newText" | "text" => v
                             .as_str()
-                            .is_some_and(|s| s.len() <= 8192 && !s.contains('\0')),
+                            .is_some_and(|s| s.len() <= 65536 && !s.contains('\0')),
                         _ => v.as_str().is_some_and(|s| {
                             !s.is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control)
                         }),

@@ -65,6 +65,7 @@
 | **原生工具链执行** | `tempfile` 3 和 `libc` 0.2（MIT 或 Apache-2.0） | crates.io | 复用工作区版本，隔离格式化输入输出、取消 Unix 进程组。语言模块复用 toml 和 serde_json 解析清单和诊断。 |
 | **Git 行级差异** | `imara-diff` 0.2（Apache-2.0）和 `tempfile` 3（MIT 或 Apache-2.0） | crates.io | 复用锁文件中的版本。Histogram 比较 HEAD 和编辑缓冲区，冲突结果写入同目录临时文件后再替换。 |
 | **本地插件宿主** | `wasmtime` 48.0.11（Apache-2.0 WITH LLVM-exception） | [Wasmtime](https://github.com/bytecodealliance/wasmtime) | Component Model、Cranelift 与运行时，关闭默认功能，不链接 WASI 系统能力 |
+| **设备文件下载** | 复用 `cap-std`、`cap-fs-ext` 4.0.3、`libc` 0.2（MIT 或 Apache-2.0） | [cap-std](https://github.com/bytecodealliance/cap-std) | 在所选目录内逐层打开文件，禁止跟随链接和静默覆盖。 |
 | **插件文件与网络权限** | `cap-std`、`cap-fs-ext` 4.0.3（MIT 或 Apache-2.0），`libc` 0.2、`ureq` 3（MIT 或 Apache-2.0） | [cap-std](https://github.com/bytecodealliance/cap-std)、[依赖版本](Cargo.toml) | 在宿主内按已授权目录逐层打开文件，Unix 使用非阻塞标志。复用 ureq 按精确域名下载，插件不能直接建立网络连接。 |
 | **插件源验签** | `ring` 0.17.14（Apache-2.0 AND ISC） | [ring](https://docs.rs/ring/0.17.14/ring/signature/) | 复用工作区锁定版本，以固定的 Ed25519 公钥验证离线发布包、插件市场索引与发布包 |
 | **语法解析** | `tree-sitter` 0.27.3、ArkTS 9a97c1e，以及 Bash、C、C++、CMake（`tree-sitter-cmake` 0.7.6）、CSS、Go、HTML、Java、JavaScript、JSON、Markdown（`tree-sitter-md` 0.5.4 + `markdown` 1.0.0）、Python、Rust、TOML（`tree-sitter-toml-ng` 0.7.0）、TypeScript、YAML 的 Tree-sitter 语法（MIT） | [工作区版本](Cargo.toml)与 [ArkTS 查询许可证](crates/syntax/queries/arkts/LICENSE) | `crates/syntax` 内置 20 种 Tree-sitter 模式（含 `markdown_inline` 注入与 TOML，HML 与 HTML 共用语法）和 2 种 TextMate 词法模式，`crates/ui` 使用 `markdown` 1.0.0 解析 GFM mdast 做纯原生安全预览，`crates/lsp` 复用 HTML 与 CSS 语法定位 Lite 组件的类和 ID，使用 `wasmtime-c-api-impl` 48.0.11（Apache-2.0 WITH LLVM-exception）在独立进程加载插件语法 |
@@ -118,7 +119,7 @@ ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`�
 | **配置文件类型定义** | 自研 Rust Structs + `serde` + `json5` | 自研 | `AppScope/app.json5`、`module.json5`、`build-profile.json5`、`oh-package.json5` 强类型解析 | **已集成** |
 | **资源映射与 `$r` 跳转** | 自研 `index_resources` / `resolve_resource`（`crates/project/src/scanner/resources.rs`） | 自研 | 解析 `resources/`（`base` / 限定符目录）并支持左侧 Resource 面板索引与点击跳转 | **基础版已集成**（多限定符精细解析与 LSP 虚拟符号可持续补强） |
 | **MCP 服务端** | `axum` 0.8.9（MIT），复用 Tokio、getrandom、cap-std、cap-fs-ext、globset、regex、serde_json | [axum](https://crates.io/crates/axum) | [回环 HTTP 和流式响应](docs/module-mcp.md)，仅启用 http1 和 tokio 特性 | 已集成 |
-| **AI 助手** | `keyring` 3.6.3（MIT 或 Apache-2.0），复用 `ureq` 3、`serde_json` 1、`tempfile` 3、`sha2` 0.10 和 `imara-diff` 0.2 | [keyring](https://crates.io/crates/keyring/3.6.3) | [流式模型与 MCP](docs/module-ai.md)、系统凭据、服务绑定和分块差异 | 已集成 |
+| **AI 助手** | `keyring` 3.6.3（MIT 或 Apache-2.0），复用 `ureq` 3、`serde_json` 1、`tempfile` 3、`sha2` 0.10 和 `imara-diff` 0.2 | [keyring](https://crates.io/crates/keyring/3.6.3) | [流式模型与 MCP](docs/module-ai.md)、系统凭据、服务绑定和分块差异。鸿蒙宿主测试复用 serde_json 校验聊天和行内补全协议 | 已集成 |
 | **包管理集成（OHPM）** | ohpm-core =0.7.0、Tokio、ureq | harmony-contrib/ohpm-rs、crates.io | project 负责检索、分作用域更新 JSON5 清单和解析私服配置，build 进程内调用 install、update、uninstall。检索和安装共用 IDE 代理。扩展命令由 build 独立调用 ohpm-rs CLI，先检查命令支持情况 | 已集成 |
 | **工作区全文检索、本地历史与 Git** | `rusqlite`（`local_history` 表）+ 系统 `git` CLI 隔离封装（`crates/project/src/git.rs`） | 自研 / 系统 Git | 工作区检索与替换（`search_workspace`、`replace_workspace_text`）、保存与替换前自动快照、本地历史对比恢复，以及带超时/防注入校验的 Git 分支、克隆、单文件提交历史、Diff 与回滚 | **已集成**（Phase 6） |
 
@@ -176,7 +177,7 @@ ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`�
 | :--- | :--- | :--- | :--- |
 | **ArkUI 实时预览器（Previewer）** | [crates/preview](docs/module-preview.md) 对接本机 SDK 的 `Previewer` / `rich_previewer` 和 `Simulator` / `lite_previewer` | 可用 | `tokio` 管理进程和本机通信，`tokio-tungstenite` 与 `futures-util` 接收图像，`image` 解码并缩放，`getrandom` 生成会话标识，Unix 通过 `libc` 回收进程组。使用 `json5`、`serde_json` 读取配置和命令。`walkdir` 2（Unlicense 或 MIT）、`base64` 0.22 和 `regex` 1（MIT 或 Apache-2.0）复用工作区版本，用于变更检测、字节码传输和 Native 导入识别。使用 `open-deveco-json5-edit` 增补 Mock 映射。Node 和 SDK 的 TypeScript、`es2abc` 及预览器均由用户安装，缺少匹配引擎时提供 AST 结构视图。 |
 | **组件树 / UI 布局检查器（ArkUI Inspector）** | `crates/device/src/inspector/`、工作区已有的 `tokio-tungstenite`（MIT）与 `zip`（MIT） | **已实现** | 用 HDC 转发和 WebSocket 连接调试进程，支持 ZIP 离线快照与静态 `uitest` 回退。底部 Inspector 关联画布、树与属性。 |
-| **性能与内存分析器（Profiler）** | [分析模块](docs/module-profiler.md) 使用 `serde` 和 `serde_json` 解析 Ark/V8 CPU、堆快照及 HiPerf JSON | 可用 | 通过 `DeviceService` / `DapService` 访问 HDC、HiPerf、HiTrace、hidumper 及 Ark CDP。NSH 布局绘制火焰图、调用树、堆支配树、差异和时间轴。设备工具由系统提供。 |
+| **性能与内存分析器（Profiler）** | [分析模块](docs/module-profiler.md) 使用 `serde` 和 `serde_json` 解析 Ark/V8 CPU、堆快照及 HiPerf JSON，复用工作区 `rusqlite`（MIT）只读访问外部 `trace_streamer` 或 `trace_processor_shell` 转换的临时数据库 | 可用 | 通过 `DeviceService` / `DapService` 访问 HDC、HiPerf、HiTrace、hidumper 及 Ark CDP。NSH 布局绘制火焰图、调用树、堆支配树、差异和时间轴。设备工具由系统提供。 |
 | **AppAnalyzer 与图形分析** | [性能模块](docs/module-profiler.md) 复用工作区的 JSON5（MIT）、zip（MIT）和 flate2（MIT / Apache-2.0） | 已集成 | 只读检查模块与 HAP 清单，使用设备服务采集布局、时间线及 RenderService 绘制区域。 |
 | **崩溃与冻屏日志分析（FaultLog）** | `crates/device/src/inspector.rs` + `crates/profiler/src/faultlog.rs` | **已实现** | 读取完整日志，使用 `oxc_sourcemap` 9（BSD-3-Clause）解析 ArkTS 行列和符号。Native 帧通过用户安装的 LLVM 外部工具反解。 |
 
@@ -229,4 +230,4 @@ ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`�
 
 本授权仅覆盖 Open-DevEco 使用的 [ohpm-core 0.7.0](https://crates.io/crates/ohpm-core/0.7.0)。上游随包 LICENSE 仍保留权利声明。工作区精确锁定该版本，升级前须重新确认许可。运行时使用 Tokio（MIT），由构建服务在后台任务内创建。
 
-设备检查器复用 `rusqlite`（MIT，启用 bundled、hooks 与 limits）限制只读 SQL 的操作和资源用量，使用 `roxmltree`（MIT 或 Apache-2.0）解析 Preferences 并定位待改动的 XML 区间。
+设备检查器复用 `rusqlite`（MIT，启用 bundled、hooks 与 limits）限制 SQL 的操作和资源用量，设备写入通过调试沙箱内的外部 `sqlite3` 完成，使用 `roxmltree`（MIT 或 Apache-2.0）解析 Preferences 并定位待改动的 XML 区间。

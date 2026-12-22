@@ -563,14 +563,14 @@ fn navigation_actions(document: bool) -> Vec<Item> {
     ));
     items
 }
-fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
+fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool) -> [Item; 6] {
     let mut refactorings = vec![
         action_if(
             document,
             "modals.rename_symbol_title",
             store::begin_rename_symbol_at_cursor,
         ),
-        action_if(document, "tab_menu.rename_file", || {
+        action_if(document && can_rename, "tab_menu.rename_file", || {
             if let Some(idx) = store::active_file_index() {
                 store::begin_rename_tab(idx);
             }
@@ -1036,6 +1036,8 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 workspace
                     && store::active_file_index().is_some()
                     && !crate::editor::covered_active(),
+                workspace
+                    && store::active_file_index().is_some_and(|i| !store::format::tab_read_only(i)),
                 workspace && crate::editor::covered_active(),
                 workspace && crate::editor::navigation::can_open(),
                 workspace.then(store::tree_ops::new_selection),
@@ -1101,8 +1103,19 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
         )
     });
     move || {
-        let (_, workspace, (document, ..), busy, (split, _), _, _, refactor, git, _, blocked) =
-            context.get();
+        let (
+            _,
+            workspace,
+            (document, can_rename, ..),
+            busy,
+            (split, _),
+            _,
+            _,
+            refactor,
+            git,
+            _,
+            blocked,
+        ) = context.get();
         let layouts = (workspace && !blocked).then(store::layouts::entries);
         untracked(|| {
             // Keep menu titles in place as dialogs open. Edit and native
@@ -1116,7 +1129,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
             }
             if workspace {
                 bar.extend(
-                    workspace_menus(document, busy.0.is_some(), refactor.0)
+                    workspace_menus(document, can_rename, busy.0.is_some(), refactor.0)
                         .map(|item| item.disabled(blocked)),
                 );
             }

@@ -17,6 +17,7 @@ pub enum Progress {
     Merging,
     Rebasing,
     CherryPicking,
+    Reverting,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +76,36 @@ pub struct CommitSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleEntry {
+    pub command: String,
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommitOptions {
+    pub amend: bool,
+    pub author: String,
+    pub sign_off: bool,
+    pub no_verify: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushTarget {
+    pub source: String,
+    pub remote: String,
+    pub branch: String,
+    pub set_upstream: bool,
+    pub force_with_lease: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Query {
+    Console,
+    Details { id: String },
+    PushTarget { source: Option<String> },
+    Submodules,
     Progress,
     Remotes,
     Worktrees,
@@ -90,6 +120,18 @@ pub enum Query {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Snapshot {
+    Console(Vec<ConsoleEntry>),
+    Details {
+        message: String,
+        parents: Vec<String>,
+        references: Vec<GitRef>,
+    },
+    PushTarget {
+        target: PushTarget,
+        remotes: Vec<Remote>,
+        branches: Vec<String>,
+    },
+    Submodules(String),
     Progress(Option<Progress>),
     Remotes(Vec<Remote>),
     Worktrees(Vec<Worktree>),
@@ -115,6 +157,28 @@ pub struct ReplayStep {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Workflow {
+    Commit {
+        message: String,
+        only: Option<String>,
+        options: CommitOptions,
+    },
+    Push(PushTarget),
+    FetchAll,
+    RenameBranch {
+        name: String,
+        new_name: String,
+    },
+    ForceDeleteBranch {
+        name: String,
+    },
+    DeleteRemoteBranch {
+        remote: String,
+        branch: String,
+    },
+    Revert {
+        id: String,
+    },
+    UpdateSubmodules,
     Update {
         strategy: PullStrategy,
     },

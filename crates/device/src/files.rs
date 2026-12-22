@@ -7,6 +7,7 @@ use open_deveco_core::{
 };
 use std::{io::Cursor, path::Path};
 
+pub(super) mod download;
 mod sandbox;
 pub(super) use sandbox::connect;
 
@@ -53,7 +54,21 @@ fn shell(tc: &Settings, id: &str, command: String) -> CoreResult<String> {
 
 pub(super) fn list(tc: &Settings, id: &str, path: &str) -> CoreResult<Vec<Entry>> {
     validate(path, true)?;
-    parse_listing(path, &shell(tc, id, format!("ls -la {}", quote(path)))?)
+    // Production debug shells may stat public mount points without
+    // permission to enumerate /. Only return roots the device confirms.
+    let command = if path == "/" {
+        "if [ -r / ]; then ls -la /; else (cd / && \
+         for p in data mnt storage system; do \
+         if [ -d \"$p\" ]; then ls -ld \"$p\" || exit 1; fi; done); fi"
+            .to_owned()
+    } else {
+        format!("ls -la {}", quote(path))
+    };
+    let out = shell(tc, id, command)?;
+    if path == "/" && out.trim().is_empty() {
+        return Err(failed("No readable device mount points"));
+    }
+    parse_listing(path, &out)
 }
 
 pub(super) fn parse_listing(parent: &str, out: &str) -> CoreResult<Vec<Entry>> {
@@ -165,16 +180,8 @@ pub(super) fn push(tc: &Settings, id: &str, local: &Path, remote: &str) -> CoreR
 }
 
 pub(super) fn pull(tc: &Settings, id: &str, remote: &str, local: &Path) -> CoreResult<()> {
-    let parent = local
-        .parent()
-        .ok_or_else(|| invalid("Invalid destination"))?;
-    let tmp = tempfile::tempdir_in(parent).map_err(failed)?;
-    let path = tmp.path().join("download");
-    transfer(tc, id, &path, remote, false)?;
-    if !path.symlink_metadata().map_err(failed)?.is_file() {
-        return Err(invalid("Expected a device file"));
-    }
-    std::fs::rename(path, local).map_err(failed)
+    validate(remote, false)?;
+    download::single(remote, local, &mut |r, l| transfer(tc, id, l, r, false))
 }
 
 fn safe_entry_name(name: &str) -> bool {
@@ -194,20 +201,8 @@ fn is_symlink(entry: &Entry) -> bool {
 pub(super) fn pull_dir(tc: &Settings, id: &str, remote: &str, local: &Path) -> CoreResult<()> {
     validate(remote, false)?;
     pull_dir_with(remote, local, &mut |dir| list(tc, id, dir), &mut |r, l| {
-        pull(tc, id, r, l)
+        transfer(tc, id, l, r, false)
     })
-}
-
-// Do not merge a downloaded tree through a pre-existing local link.
-fn ensure_directory(path: &Path) -> CoreResult<()> {
-    match path.symlink_metadata() {
-        Ok(meta) if meta.is_dir() => Ok(()),
-        Ok(_) => Err(invalid("Expected a local directory, not a link or file")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir(path).map_err(failed)
-        }
-        Err(e) => Err(failed(e)),
-    }
 }
 
 fn pull_dir_with(
@@ -216,27 +211,7 @@ fn pull_dir_with(
     list_fn: &mut dyn FnMut(&str) -> CoreResult<Vec<Entry>>,
     pull_fn: &mut dyn FnMut(&str, &Path) -> CoreResult<()>,
 ) -> CoreResult<()> {
-    ensure_directory(local)?;
-    let mut stack = vec![(remote.to_owned(), local.to_path_buf())];
-    while let Some((cur_remote, cur_local)) = stack.pop() {
-        let entries = list_fn(&cur_remote)?;
-        for entry in entries {
-            if is_symlink(&entry) {
-                continue;
-            }
-            if !safe_entry_name(&entry.name) {
-                return Err(invalid("Unsafe device entry name"));
-            }
-            let target = cur_local.join(&entry.name);
-            if entry.is_dir {
-                ensure_directory(&target)?;
-                stack.push((entry.path, target));
-            } else {
-                pull_fn(&entry.path, &target)?;
-            }
-        }
-    }
-    Ok(())
+    download::tree(remote, local, list_fn, pull_fn)
 }
 
 /// Recursively upload a local directory into `remote` without following

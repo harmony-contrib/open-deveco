@@ -31,6 +31,8 @@ struct Model {
     page: Option<Page>,
     mode: Option<bool>,
     checked: Option<u64>,
+    push: bool,
+    warnings: Vec<String>,
 }
 fn model() -> Signal<Model> {
     crate::projects::local::<Model>()
@@ -269,7 +271,9 @@ fn submit_in_project(request: ListRequest) {
         m.serial = serial;
         m.changes = Some(w.changes.clone());
     });
-    let project = app_services().project;
+    let services = app_services();
+    let source_error = nsh_core::t!("failures.git_sources");
+    let draft = crate::projects::local::<Draft>().get_untracked();
     let work = root.clone();
     let pending = crate::projects::local::<IndexWrite>();
     if apply {
@@ -290,8 +294,31 @@ fn submit_in_project(request: ListRequest) {
     );
     background_task(
         move |_| {
-            project
+            let mut request = request;
+            let mut warnings = Vec::new();
+            if let ListRequest::Preview { list, action } = &mut request
+                && matches!(action, Action::CommitWithOptions { .. })
+                && draft.has_checks()
+            {
+                let check = ListRequest::Check {
+                    list: *list,
+                    action: action.clone(),
+                };
+                let mut sources = services
+                    .project
+                    .git_change_lists(&work, &check)
+                    .map_err(|e| e.to_string())?
+                    .sources
+                    .ok_or(source_error)?;
+                warnings = workflows::check_sources(&services, &work, &draft, &mut sources.files)?;
+                if let Action::CommitWithOptions { prepared, .. } = action {
+                    *prepared = Some(sources);
+                }
+            }
+            services
+                .project
                 .git_change_lists(&work, &request)
+                .map(|data| (data, warnings))
                 .map_err(|e| e.to_string())
         },
         move |result| {
@@ -341,7 +368,7 @@ fn submit_in_project(request: ListRequest) {
                         store::git::refresh();
                     }
                 }
-                Ok(result) => {
+                Ok((result, warnings)) => {
                     let data = Arc::new(result);
                     state.update(|m| {
                         m.busy = false;
@@ -358,6 +385,7 @@ fn submit_in_project(request: ListRequest) {
                         }
                         m.data = data.clone();
                         if !refresh {
+                            m.warnings = warnings;
                             m.mode = Some(true);
                             m.page = if let Some(path) = &blocks {
                                 Some(Page::Blocks(path.clone()))
@@ -381,8 +409,15 @@ fn submit_in_project(request: ListRequest) {
                         if shelf {
                             store::refresh_after_branch_switch()
                         } else {
-                            crate::projects::local::<Draft>().update(|d| d.message.clear());
-                            store::git::refresh()
+                            crate::projects::local::<Draft>().update(|d| {
+                                d.message.clear();
+                                d.amend = false;
+                                d.options = Default::default();
+                            });
+                            store::refresh_after_branch_switch();
+                            if state.with_untracked(|m| m.push) {
+                                workflows::show(workflows::Dialog::Push);
+                            }
                         }
                     }
                 }
@@ -511,13 +546,33 @@ pub(super) fn file_actions(items: &mut Vec<AnyElement>, change: &VcsChange) {
 }
 
 pub(super) fn review(id: u64, shelf: bool) {
-    let message = crate::projects::local::<Draft>().get_untracked().message;
+    let draft = crate::projects::local::<Draft>().get_untracked();
     let action = if shelf {
         Action::Shelve
     } else {
-        Action::Commit { message }
+        let mut options = draft.options;
+        options.amend = draft.amend;
+        Action::CommitWithOptions {
+            message: draft.message,
+            options,
+            prepared: None,
+        }
     };
     submit(ListRequest::Preview { list: id, action })
+}
+
+pub(super) fn commit(push: bool) {
+    if let Some(id) = checked() {
+        model().update(|m| m.push = push);
+        review(id, false);
+    }
+}
+
+pub(super) fn commit_disabled() -> bool {
+    if crate::projects::local::<Draft>().with(|d| d.amend) {
+        return model().with(|m| m.busy || m.checked.is_none()) || writing();
+    }
+    disabled()
 }
 
 pub(super) fn disabled() -> bool {
@@ -540,13 +595,14 @@ pub(super) fn buttons(disabled: impl Fn() -> bool + Copy + 'static) -> AnyElemen
         .items_center()
         .gap_1()
         .child(
-            primary_button(tr("change_lists.commit"), || {
-                if let Some(id) = checked() {
-                    review(id, false)
-                }
-            })
-            .disabled(disabled)
-            .test_id("list-commit"),
+            primary_button(tr("change_lists.commit"), || commit(false))
+                .disabled(disabled)
+                .test_id("list-commit"),
+        )
+        .child(
+            secondary_button(tr("vcs.commit_push"), || commit(true))
+                .disabled(disabled)
+                .test_id("list-commit-push"),
         )
         .child(
             secondary_button(tr("change_lists.shelve"), || {

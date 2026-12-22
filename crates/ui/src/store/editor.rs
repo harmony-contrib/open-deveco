@@ -439,6 +439,7 @@ pub(super) fn select(index: usize, record: bool) {
 
         s.join_group(index, s.groups.split_focused);
         if s.active_file_index != Some(index) {
+            s.remember_tab_line();
             if let Some(old) = s.active_file_index.and_then(|i| s.files.get(i)) {
                 s.navigation.visit_tab(&old.full_path);
             }
@@ -560,6 +561,9 @@ fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous:
 
 // Only the final view releases the shared buffer and its LSP/undo state.
 fn remove_tab(s: &mut IdeState, index: usize, split: bool, record: bool) {
+    if let Some(file) = s.files.get(index) {
+        s.groups.last_lines[split as usize].remove(&file.full_path);
+    }
     if record && let Some(file) = s.files.get(index) {
         s.groups.closed.push(file.full_path.clone());
     }
@@ -856,14 +860,20 @@ pub(crate) fn close_side_tabs(index: usize, left: bool) {
     )
 }
 
-pub(crate) fn copy_path_line(index: usize) {
-    if let Some(path) = tab_file_path(index) {
-        let line = if active_file_index() == Some(index) {
-            editor_cursor_pos().0.max(1)
-        } else {
-            1
-        };
-        copy_text_to_clipboard("path:line", format!("{}:{line}", path.display()));
+pub(crate) fn can_copy_path_line(index: usize, split: bool) -> bool {
+    state().with(|s| s.tab_line(index, split).is_some())
+}
+
+pub(crate) fn copy_path_line(index: usize, split: bool) {
+    let value = state().with_untracked(|s| {
+        let line = s.tab_line(index, split)?;
+        Some(format!(
+            "{}:{line}",
+            s.files.get(index)?.full_path.display()
+        ))
+    });
+    if let Some(value) = value {
+        copy_text_to_clipboard("path:line", value);
     }
 }
 
@@ -1768,6 +1778,17 @@ pub(crate) fn active_file_snapshot() -> Option<(PathBuf, SharedString)> {
             .and_then(|idx| s.files.get(idx))
             .filter(|f| open_deveco_core::MediaKind::from_path(&f.full_path).is_none())
             .map(|f| (f.full_path.clone(), f.content.clone().unwrap_or_default()))
+    })
+}
+
+// Watcher rescans can reorder the file list, detach a folder, or move
+// ownership to a newly attached nested workspace while a dialog is open.
+pub(crate) fn history_file_is_current(target: &HistoryTarget, path: &Path) -> bool {
+    state().with_untracked(|s| {
+        s.local_history_modal.as_ref() == Some(target)
+            && history_owner(s, path)
+                .is_some_and(|(root, relative)| root == target.root && relative == target.path)
+            && s.files.iter().any(|file| file.full_path == path)
     })
 }
 

@@ -53,27 +53,19 @@ pub(super) fn pss(raw: &str, rollup: impl FnOnce() -> CoreResult<String>) -> Cor
     Err(invalid("Missing hidumper PSS total"))
 }
 
-/// Kernel rx_bytes + tx_bytes, excluding loopback.
+/// hidumper --net <pid> reports the target's cumulative counters.
 pub(super) fn network_bytes(raw: &str) -> CoreResult<u64> {
-    let mut total = None;
-    for line in raw.lines() {
-        let Some((name, fields)) = line.split_once(':') else {
-            continue;
-        };
-        if name.trim() == "lo" {
-            continue;
-        }
-        let mut fields = fields.split_whitespace();
-        let rx = fields.next().and_then(|s| s.parse::<u64>().ok());
-        let tx = fields.nth(7).and_then(|s| s.parse::<u64>().ok());
-        if let (Some(rx), Some(tx)) = (rx, tx) {
-            total = Some(total.unwrap_or(0u64).saturating_add(rx).saturating_add(tx));
-        }
-    }
-    total.ok_or_else(|| invalid("No network counters"))
+    let bytes = |name: &str| {
+        raw.lines()
+            .find_map(|l| l.trim().strip_prefix(name)?.trim().parse::<u64>().ok())
+    };
+    bytes("Received Bytes:")
+        .zip(bytes("Sent Bytes:"))
+        .and_then(|(rx, tx)| rx.checked_add(tx))
+        .ok_or_else(|| invalid("No application network counters"))
 }
 
-fn stage(name: &str) -> bool {
+pub(super) fn stage(name: &str) -> bool {
     [
         "launch",
         "startability",
@@ -99,7 +91,7 @@ fn stage(name: &str) -> bool {
     .iter()
     .any(|s| name.contains(s))
 }
-fn rendering(name: &str) -> bool {
+pub(super) fn rendering(name: &str) -> bool {
     [
         "renderframe",
         "doframe",
@@ -113,6 +105,13 @@ fn rendering(name: &str) -> bool {
     ]
     .iter()
     .any(|s| name.contains(s))
+}
+
+pub(super) fn vsync_id(name: &str) -> Option<u64> {
+    static VSYNC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:vsync[_ ]?id|vsync)\s*[=: #]+\s*(\d+)\b").unwrap()
+    });
+    VSYNC.captures(name)?.get(1)?.as_str().parse().ok()
 }
 
 /// Parse synchronous ftrace B/E markers per thread and asynchronous S/F spans
@@ -131,6 +130,7 @@ pub(super) fn trace_spans(
     type Marker<'a> = (f64, &'a str, Option<u32>);
     let mut begin: HashMap<&str, Vec<Marker<'_>>> = HashMap::new();
     let mut asynchronous = HashMap::new();
+    let mut spans = Vec::new();
     let mut frames = vec![];
     let mut launch = vec![];
     let mut vsync = HashMap::new();
@@ -157,17 +157,15 @@ pub(super) fn trace_spans(
         if !seconds.is_finite() || seconds < 0. {
             continue;
         }
-        let tid = fields
+        let thread = fields
             .split('[')
             .next()
             .unwrap_or_default()
             .split('(')
             .next()
             .unwrap_or_default()
-            .trim()
-            .rsplit('-')
-            .next()
-            .unwrap_or_default();
+            .trim();
+        let (thread, tid) = thread.rsplit_once('-').unwrap_or(("", thread));
         let mut parts = marker.trim().split('|');
         let tag = parts.next().unwrap_or_default();
         let process = parts.next().and_then(|s| s.trim().parse::<u32>().ok());
@@ -209,9 +207,32 @@ pub(super) fn trace_spans(
             }
             _ => continue,
         };
-        if time < start || source_mismatch(pid, source) {
+        let rs = thread.eq_ignore_ascii_case("render_service")
+            || thread.eq_ignore_ascii_case("RenderService")
+            || thread.starts_with("RSMainThread");
+        if time < start || (source_mismatch(pid, source) && !rs) {
             continue;
         }
+        let depth = if tag == "E" {
+            begin.get(tid).map_or(0, Vec::len) as u32
+        } else {
+            0
+        };
+        spans.push(open_deveco_core::TraceSpan {
+            pid: source,
+            tid: tid.parse().unwrap_or_default(),
+            thread: thread.to_owned(),
+            depth,
+            name: name.to_owned(),
+            start_ms: start,
+            duration_ms: time - start,
+            render_service: rs,
+            vsync: vsync_id(name),
+        });
+        if source_mismatch(pid, source) {
+            continue;
+        }
+
         if tag == "E" && source.is_some() && pid == source {
             visit(tid, name, start, time);
         }
@@ -254,6 +275,7 @@ pub(super) fn trace_spans(
         duration_ms: duration.ceil() as u64,
         frames,
         launch,
+        spans,
         timeline,
         ..Default::default()
     })
@@ -295,7 +317,7 @@ mod tests {
             .is_err()
         );
         assert_eq!(
-            network_bytes("lo: 999 0 0 0 0 0 0 0 11\nwlan0: 500 0 0 0 0 0 0 0 250").unwrap(),
+            network_bytes("Received Bytes:500\nSent Bytes:250").unwrap(),
             750
         );
     }
@@ -309,6 +331,11 @@ app-45 (45) [001] .... 14.0520: tracing_mark_write: E
 bg-46 (46) [002] .... 14.0620: tracing_mark_write: E";
         let r = trace(raw, Kind::Frame, Some(45)).unwrap();
         assert_eq!(r.frames.len(), 1);
+        assert_eq!(r.spans[0].tid, 45);
+        assert_eq!(r.spans[0].depth, 1);
+        assert_eq!(r.spans[0].thread, "app");
+        assert_eq!(vsync_id("DoFrame vsyncId: 456"), Some(456));
+        assert_eq!(vsync_id("VSync"), None);
         assert!((r.frames[0].duration_ms - 22.).abs() < 0.001);
         assert!((r.launch[0].duration_ms - 52.).abs() < 0.001);
         assert_eq!(trace(raw, Kind::Trace, None).unwrap().launch.len(), 3);

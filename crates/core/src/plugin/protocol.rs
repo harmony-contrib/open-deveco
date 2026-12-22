@@ -127,7 +127,7 @@ pub struct Release {
 
 /// One manifest preference. The default is the type discriminator.
 /// Supported types are bool, signed integer and UTF-8 string (optionally an enum).
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setting {
     pub key: String,

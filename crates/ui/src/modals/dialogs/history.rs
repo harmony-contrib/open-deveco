@@ -252,6 +252,17 @@ impl History {
         let selected = self.entries(all);
         let t = self.target.get();
         let target = t.root.join(&preview.revision.path);
+        // Directory timelines may deliberately restore deleted entries.
+        // A file timeline must still describe the exact file we opened.
+        if !t.directory
+            && (!preview.exists
+                || selected.len() != 1
+                || selected[0].path != t.path
+                || !store::history_file_is_current(&t, &target))
+        {
+            self.error.set(nsh_core::t!("failures.workspace_changed"));
+            return;
+        }
         let ids = selected.iter().map(|row| row.id).collect::<Vec<_>>();
         let targets = selected
             .iter()

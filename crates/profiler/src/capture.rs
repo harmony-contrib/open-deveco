@@ -1,5 +1,5 @@
 //! Acquisition orchestration, using service contracts only.
-use crate::{cpuprofile, heap, timeline};
+use crate::{archive, heap, timeline};
 use open_deveco_core::{
     CoreError, CoreResult, DapService, DeviceService, ProfilePoint, ProfileRecorder, ProfileReport,
     ProfileSampleKind as Kind, ProfileTarget,
@@ -28,6 +28,7 @@ pub(super) struct Session {
 enum Acquisition {
     External(Option<Box<ProfileReport>>),
     Recording(Box<dyn ProfileRecorder>),
+    Joint(Box<dyn ProfileRecorder>, Box<dyn ProfileRecorder>),
     Metrics(Metrics),
     Energy(crate::energy::Recording),
 }
@@ -38,9 +39,7 @@ impl Session {
             if target.device_id.trim().is_empty() {
                 return Err(invalid("Choose an online device"));
             }
-            if !matches!(target.kind, Kind::Launch | Kind::Trace | Kind::Network)
-                && target.pid.is_none()
-            {
+            if !matches!(target.kind, Kind::Launch | Kind::Trace) && target.pid.is_none() {
                 target.pid = s
                     .device
                     .resolve_pid(&target.device_id, &target.bundle_name)?;
@@ -56,7 +55,14 @@ impl Session {
                 Kind::Memory | Kind::Network => {
                     Acquisition::Metrics(Metrics::new(s.device.clone(), target.clone())?)
                 }
-                Kind::Cpu | Kind::Heap => {
+                Kind::TraceCpu => {
+                    let mut t = target.clone();
+                    t.kind = Kind::Trace;
+                    let trace = s.device.record_device_profile(&t)?;
+                    t.kind = Kind::NativeDwarf;
+                    Acquisition::Joint(trace, s.device.record_device_profile(&t)?)
+                }
+                Kind::Cpu | Kind::Heap | Kind::Allocation => {
                     Acquisition::Recording(s.dap.record_ark_profile(&target)?)
                 }
                 _ => Acquisition::Recording(s.device.record_device_profile(&target)?),
@@ -101,14 +107,30 @@ impl Session {
         let mut report = match self.data {
             Acquisition::Energy(recording) => recording.finish()?,
             Acquisition::External(raw) => *raw.ok_or_else(|| invalid("No CPU data supplied"))?,
+            Acquisition::Joint(trace, cpu) => {
+                let trace = trace.finish_bytes()?;
+                let cpu = cpu.finish_bytes()?;
+                archive::combine(
+                    archive::parse(trace, "ftrace", Some(Kind::Trace), self.target.pid)?,
+                    archive::parse(cpu, "json", None, None)?,
+                )?
+            }
             Acquisition::Recording(session) => {
-                let raw = session.finish()?;
-                match kind {
-                    Kind::Heap => heap_report(&raw)?,
-                    Kind::Cpu => cpuprofile::parse_cpuprofile_json(&raw)?,
-                    Kind::NativeCpu => cpuprofile::native(&raw)?,
-                    _ => timeline::trace(&raw, kind, self.target.pid)?,
+                let ext = match kind {
+                    Kind::Heap => "heapsnapshot",
+                    Kind::Allocation => "heapprofile",
+                    Kind::NativeAllocation => "htrace",
+                    Kind::Cpu => "cpuprofile",
+                    Kind::NativeCpu | Kind::NativeDwarf => "json",
+                    _ => "ftrace",
+                };
+                let mut r =
+                    archive::parse(session.finish_bytes()?, ext, Some(kind), self.target.pid)?;
+                if kind == Kind::NativeAllocation && r.allocations.is_empty() {
+                    return Err(invalid("No native hook allocation records"));
                 }
+                r.kind = Some(kind);
+                r
             }
             Acquisition::Metrics(mut m) => {
                 m.stop()?;
@@ -127,7 +149,7 @@ impl Session {
             }
         };
         report.device_id = self.target.device_id;
-        if report.duration_ms == 0 || kind == Kind::NativeCpu {
+        if report.duration_ms == 0 || matches!(kind, Kind::NativeCpu | Kind::NativeDwarf) {
             report.duration_ms = elapsed;
         }
         report.summary = format!(

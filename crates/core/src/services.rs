@@ -453,6 +453,11 @@ pub trait LspService: Send + Sync {
     ) -> CoreResult<Option<WorkspaceEdit>> {
         Ok(None)
     }
+    /// Names and kinds of imported symbols from other open project buffers.
+    /// The caller must explicitly opt in before sharing this context.
+    fn completion_imports(&self, _path: &Path, _content: &str) -> String {
+        String::new()
+    }
     /// A single safe insertion for a currently unresolved identifier. None for
     /// bound symbols, ambiguous exports or providers without this capability.
     fn unambiguous_import(
@@ -1235,6 +1240,18 @@ pub trait ProjectService: Send + Sync {
         self.search_workspace(root, options)
     }
 
+    /// Resolve one displayed search hit against the current editor buffer
+    /// or disk. None means the original match can no longer be located.
+    fn workspace_search_line(
+        &self,
+        _root: &Path,
+        _options: &crate::WorkspaceSearchOptions,
+        _hit: &WorkspaceSearchMatch,
+        _buffer: Option<&str>,
+    ) -> CoreResult<Option<String>> {
+        Err(crate::CoreError::NotImplemented("copy search result line"))
+    }
+
     fn preview_workspace_replace(
         &self,
         _root: &Path,
@@ -2011,6 +2028,17 @@ pub trait DeviceService: Send + Sync {
     fn list_device_files(&self, _device_id: &str, _path: &str) -> CoreResult<Vec<DeviceFileEntry>> {
         Err(crate::CoreError::NotImplemented("list_device_files"))
     }
+    /// A single file uses the Save As destination. Other selections use a folder.
+    fn prepare_device_download(
+        &self,
+        _device_id: &str,
+        _bundle: Option<&str>,
+        _selection: &[DeviceFileEntry],
+        _destination: &Path,
+        _task: &crate::TaskContext,
+    ) -> CoreResult<Arc<dyn crate::DeviceDownload>> {
+        Err(crate::CoreError::NotImplemented("Device file download"))
+    }
     fn pull_device_file(&self, _device_id: &str, _remote: &str, _local: &Path) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("pull_device_file"))
     }
@@ -2664,6 +2692,16 @@ pub trait PreviewService: Send + Sync {
 
 /// Profiler 性能与内存分析抽象接口（由 `crates/profiler` 实现）。
 pub trait ProfilerService: Send + Sync {
+    fn quality_history(&self, _project: &Path) -> CoreResult<Vec<crate::AppQualityReport>> {
+        Ok(Vec::new())
+    }
+    fn save_quality_report(
+        &self,
+        _project: &Path,
+        _report: &crate::AppQualityReport,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("AppAnalyzer history"))
+    }
     fn analyze_quality(
         &self,
         _request: &crate::AppQualityRequest,
@@ -2726,8 +2764,30 @@ pub trait ProfilerService: Send + Sync {
     fn start_target(&self, target: crate::ProfileTarget) -> CoreResult<()> {
         self.start_capture(&target.device_id, target.kind)
     }
+    fn live_monitor(&self) -> Vec<crate::MonitorSample> {
+        Vec::new()
+    }
+    fn stop_monitor(&self) -> CoreResult<ProfileReport> {
+        Err(crate::CoreError::NotImplemented("Realtime Monitor"))
+    }
+    fn export_profile(&self, _report: &ProfileReport, _path: &Path) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("Session export"))
+    }
+    fn symbolize_profile(
+        &self,
+        _report: &mut ProfileReport,
+        _root: &Path,
+        _tools: &crate::ToolchainSettings,
+        _options: &crate::FaultLogOptions,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("Profile symbols"))
+    }
     fn import_profile(&self, _path: &Path) -> CoreResult<ProfileReport> {
         Err(crate::CoreError::NotImplemented("profile import"))
+    }
+    /// Discard an insight recording without interrupting a parallel monitor.
+    fn cancel_recording(&self) {
+        self.cancel_capture()
     }
     fn cancel_capture(&self) {}
     fn live_timeline(&self) -> Vec<crate::ProfilePoint> {

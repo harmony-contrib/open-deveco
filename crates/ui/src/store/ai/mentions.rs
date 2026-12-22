@@ -9,7 +9,7 @@ pub(crate) const COMMANDS: [(&str, Task); 4] = [
     ("/test", Task::Tests),
     ("/arkui", Task::Component),
 ];
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 8] = [
     "file",
     "folder",
     "symbol",
@@ -17,6 +17,7 @@ const KINDS: [&str; 7] = [
     "git-diff",
     "build-log",
     "docs",
+    "screenshot",
 ];
 const MAX_BYTES: usize = 256 * 1024;
 
@@ -25,6 +26,7 @@ pub(crate) enum Source {
     File(String),
     Folder(String),
     Docs(String),
+    Screenshot(String),
     Patch(PathBuf, String),
     Text(String),
 }
@@ -169,6 +171,21 @@ fn targets(kind: &str, query: &str) -> Vec<Choice> {
             kind,
             crate::store::mcp::snapshot().build_log.join("\n"),
         )),
+        "screenshot" => {
+            for device in crate::store::device::devices()
+                .into_iter()
+                .filter(|d| {
+                    d.state == open_deveco_core::DeviceState::Online
+                        && (fuzzy(&d.id, query) || fuzzy(&d.name, query))
+                })
+                .take(12)
+            {
+                attach(
+                    &format!("{} · {}", device.name, device.id),
+                    Source::Screenshot(device.id),
+                );
+            }
+        }
         "docs" if !query.is_empty() => attach(query, Source::Docs(query.to_owned())),
         _ => {}
     }
@@ -265,6 +282,22 @@ pub(super) fn resolve(
         }
         let value = match item.source {
             Source::Text(text) => text,
+            Source::Screenshot(device) => {
+                use base64::Engine as _;
+                if request.context.screenshot.is_some() {
+                    return Err(too_large.to_owned());
+                }
+                let screen = services
+                    .device
+                    .take_screenshot(&device)
+                    .map_err(|e| e.to_string())?;
+                if screen.png.len() > 768 * 1024 {
+                    return Err(too_large.to_owned());
+                }
+                request.context.screenshot =
+                    Some(base64::engine::general_purpose::STANDARD.encode(&screen.png));
+                continue;
+            }
             Source::File(_) | Source::Folder(_) => {
                 let (tool, path) = match item.source {
                     Source::File(p) => ("read_file", p),

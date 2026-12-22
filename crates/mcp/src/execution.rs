@@ -74,13 +74,23 @@ impl Workspace {
                 return Err("Select an online device".into());
             }
             self.active(cancel)?;
+            if tool == "get_ui_inspector" {
+                let snapshot = self.services.device.capture_ui_inspector(id).map_err(err)?;
+                let nodes=snapshot.nodes.iter().take(500).map(|n|json!({"type":n.widget_type,"depth":n.depth,"bounds":n.bounds,"clickable":n.clickable,"visible":n.visible})).collect::<Vec<_>>();
+                return Ok(
+                    json!({"nodes":nodes,"width":snapshot.screen_width,"height":snapshot.screen_height}),
+                );
+            }
             if tool == "get_hilog" {
+                let limit = args["limit"].as_u64().unwrap_or(100).clamp(1, 1000) as usize;
                 let snapshot = self
                     .services
                     .device
-                    .exec_shell(id, &["hilog", "-x", "-z", "100"])
+                    .exec_shell(id, &["hilog", "-x", "-z", &limit.to_string()])
                     .map_err(err)?;
-                return Ok(json!({"lines":snapshot.lines().take(100).collect::<Vec<_>>()}));
+                return Ok(
+                    json!({"lines":snapshot.lines().filter(|line|matches_log(line,args)).take(limit).collect::<Vec<_>>()}),
+                );
             }
         }
         if view.busy {
@@ -177,11 +187,24 @@ impl Workspace {
                 toolchain: profile_toolchain(config, toolchain),
                 environment: config.environment.clone(),
                 extra_args: config.extra_args.clone(),
-                sign: config.sign,
+                sign: run || config.sign,
                 sanitizer: config.sanitizer,
                 black_coverage: config.black_coverage,
                 binxo: config.binxo,
                 ..Default::default()
+            };
+            let dependencies = if run && config.auto_dependencies {
+                self.services
+                    .project
+                    .list_ohpm_modules(&self.project.root)
+                    .map_err(err)?
+            } else {
+                Vec::new()
+            };
+            let additional = if run {
+                deployment(&self.project.modules, config, &request, &dependencies)?
+            } else {
+                Vec::new()
             };
             if config.sync_before_build {
                 let sync = self.services.build.run_sync_for(&request).map_err(err)?;
@@ -210,12 +233,27 @@ impl Workspace {
             }
             self.active(cancel)?;
             let path = report.artifact.ok_or("Missing build output")?.output_path;
-            let path = project_path(&self.project.root, &path)?;
+            let mut packages = vec![project_path(&self.project.root, &path)?];
+            for other in additional {
+                self.active(cancel)?;
+                let report = self.services.build.run_build(&other).map_err(err)?;
+                logs.extend(tail(&report.logs));
+                *self.logs.lock().unwrap() = logs.clone();
+                if !report.success {
+                    return Ok(json!({"success":false,"logs":logs}));
+                }
+                let path = report
+                    .artifact
+                    .ok_or("Missing module build output")?
+                    .output_path;
+                packages.push(project_path(&self.project.root, &path)?);
+            }
+            self.active(cancel)?;
             self.services
                 .device
                 .install_packages(
                     device.ok_or("Missing device")?,
-                    &[path],
+                    &packages,
                     config.replace,
                     &config.install_args,
                 )
@@ -227,6 +265,110 @@ impl Workspace {
         }
         Ok(json!({"success":true,"logs":logs}))
     }
+}
+
+fn matches_log(line: &str, args: &Value) -> bool {
+    if args["query"].as_str().is_some_and(|q| !line.contains(q)) {
+        return false;
+    }
+    if ["pid", "level", "tag"]
+        .iter()
+        .all(|key| args[*key].is_null())
+    {
+        return true;
+    }
+    let mut fields = line.split_whitespace().skip(2);
+    let Some(pid) = fields.next().and_then(|p| p.parse::<u64>().ok()) else {
+        return false;
+    };
+    if args["pid"].as_u64().is_some_and(|id| id != pid) {
+        return false;
+    }
+    let Some(level) = fields
+        .nth(1)
+        .filter(|s| s.len() == 1)
+        .and_then(|l| "DIWEF".find(l))
+    else {
+        return false;
+    };
+    if args["level"]
+        .as_str()
+        .and_then(|l| "DIWEF".find(l))
+        .is_some_and(|min| level < min)
+    {
+        return false;
+    }
+    args["tag"].as_str().is_none_or(|tag| {
+        fields
+            .next()
+            .is_some_and(|field| field.trim_end_matches(':').rsplit('/').next() == Some(tag))
+    })
+}
+
+// Resolve and validate every target before building, then install once.
+fn deployment(
+    modules: &[ModuleInfo],
+    config: &RunConfiguration,
+    base: &BuildRequest,
+    deps: &[OhpmModuleDeps],
+) -> Result<Vec<BuildRequest>, String> {
+    let mut selected = std::collections::VecDeque::from([config.module_name.clone()]);
+    if config.multi_deploy {
+        selected.extend(config.deploy_modules.iter().cloned());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    while let Some(name) = selected.pop_front() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let module = modules
+            .iter()
+            .find(|m| m.name == name && m.kind != ModuleKind::Har)
+            .ok_or("Unknown or non-deployable module")?;
+        if project_path(&base.workspace_root, &module.root)? != module.root {
+            return Err("Invalid module root".into());
+        }
+        if name != config.module_name {
+            let target_name = if module.targets.is_empty() {
+                "default".to_owned()
+            } else {
+                module
+                    .targets
+                    .iter()
+                    .filter(|t| t.applies_to(&config.product_name))
+                    .min_by_key(|t| t.name != config.target_name)
+                    .ok_or("No compatible module target")?
+                    .name
+                    .clone()
+            };
+            out.push(BuildRequest {
+                module_name: name,
+                module_root: Some(module.root.clone()),
+                target: Some(if module.kind == ModuleKind::Hsp {
+                    BuildTarget::Hsp
+                } else {
+                    BuildTarget::Hap
+                }),
+                target_name,
+                task: BuildTask::Build,
+                ..base.clone()
+            });
+        }
+        if config.auto_dependencies
+            && let Some(local) = deps.iter().find(|d| d.package_dir == module.root)
+        {
+            selected.extend(
+                modules
+                    .iter()
+                    .filter(|m| {
+                        m.kind == ModuleKind::Hsp && local.local_dependency_roots.contains(&m.root)
+                    })
+                    .map(|m| m.name.clone()),
+            );
+        }
+    }
+    Ok(out)
 }
 
 // The project scanner stores normalized roots. Resolve existing files in
@@ -253,9 +395,6 @@ fn plan_launch(
     device: &str,
     bundle: Option<&str>,
 ) -> Result<Option<LaunchConfig>, String> {
-    if config.multi_deploy {
-        return Err("Choose a single-module run configuration".into());
-    }
     if config.deployment != Deployment::LaunchOnly && config.target != BuildTarget::Hap {
         return Err("Select a HAP target for installation".into());
     }
@@ -305,6 +444,58 @@ fn tail(lines: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hilog_filters_require_matching_structured_fields() {
+        let line = "12-16 09:42:10.123  1234  5678 W A03d00/JSApp: hello";
+        assert!(matches_log(
+            line,
+            &json!({"pid":1234,"level":"I","tag":"JSApp","query":"hello"})
+        ));
+        for args in [
+            json!({"level":"E"}),
+            json!({"tag":"JS"}),
+            json!({"pid":5678}),
+            json!({"query":"other"}),
+        ] {
+            assert!(!matches_log(line, &args));
+        }
+    }
+
+    #[test]
+    fn additional_modules_are_signed_deduplicated_and_validated() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = canonicalize_clean(temp.path()).unwrap();
+        let mut modules = vec![
+            entry(),
+            ModuleInfo {
+                name: "shared".into(),
+                kind: ModuleKind::Hsp,
+                ..entry()
+            },
+        ];
+        for module in &mut modules {
+            module.root = root.join(&module.name);
+            std::fs::create_dir(&module.root).unwrap();
+        }
+        let config = RunConfiguration {
+            module_name: "entry".into(),
+            multi_deploy: true,
+            deploy_modules: vec!["shared".into(), "shared".into()],
+            ..Default::default()
+        };
+        let base = BuildRequest {
+            workspace_root: root,
+            sign: true,
+            ..Default::default()
+        };
+        let plans = deployment(&modules, &config, &base, &[]).unwrap();
+        assert_eq!(plans.len(), 1);
+        assert!(plans[0].sign);
+        assert_eq!(plans[0].target, Some(BuildTarget::Hsp));
+        modules[1].kind = ModuleKind::Har;
+        assert!(deployment(&modules, &config, &base, &[]).is_err());
+    }
 
     fn entry() -> ModuleInfo {
         ModuleInfo {

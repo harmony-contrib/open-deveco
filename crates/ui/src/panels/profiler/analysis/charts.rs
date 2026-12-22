@@ -4,6 +4,8 @@
 mod energy;
 #[path = "heap.rs"]
 mod heap;
+#[path = "lanes.rs"]
+mod lanes;
 use crate::{
     controls::{
         button, context_menu_action, hint_tooltip, scope_chip, secondary_button, text_field,
@@ -229,7 +231,7 @@ fn scale() -> impl IntoElement {
 }
 
 pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
-    let cpu = matches!(kind, Kind::Cpu | Kind::NativeCpu);
+    let cpu = !r.flame_nodes.is_empty();
     if kind == Kind::Heap && r.heap.is_some() {
         return heap::panel(r).into_element();
     }
@@ -257,7 +259,7 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
         move || !cpu || options().with(|s| s.mode == Mode::Plot),
         scale,
     ));
-    if cpu || !r.launch.is_empty() {
+    if cpu || !r.launch.is_empty() || !r.spans.is_empty() || !r.allocations.is_empty() {
         controls = controls.child(
             text_field()
                 .test_id("profiler.search")
@@ -329,6 +331,12 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
             let mut out = view().w_full().flex_col().gap_1();
             let mut rows = Rows::new(&s);
             out = out.child(caption(format!("{} ms", r.duration_ms)));
+            if !r.monitor.is_empty() {
+                out = out.child(lanes::monitor(&r, width, s.brush));
+            }
+            if !r.allocations.is_empty() {
+                out = out.child(lanes::allocations(&r, &s));
+            }
             if cpu {
                 match s.mode {
                     Mode::Plot => {
@@ -337,7 +345,8 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
                     Mode::Tree => tree(&mut rows, r.clone()),
                     Mode::Callers => callers(&mut rows, r.clone()),
                 }
-            } else if !r.timeline.is_empty() || !r.launch.is_empty() {
+            }
+            if !r.timeline.is_empty() || !r.launch.is_empty() || !r.spans.is_empty() {
                 out = out.child(timeline_and_lanes(
                     r.clone(),
                     kind,
@@ -1039,7 +1048,9 @@ fn timeline_and_lanes(
                 && overlaps_window(stage.start_ms, stage.duration_ms, window)
         })
         .collect();
-    if !filtered_stages.is_empty() {
+    if !r.spans.is_empty() {
+        stack = stack.child(lanes::threads(&r, width, high, window, &q));
+    } else if !filtered_stages.is_empty() {
         let scale = width / duration_ms as f32;
         let mut lane_rows = view()
             .test_id("profile-launch-lanes")

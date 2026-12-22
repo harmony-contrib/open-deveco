@@ -49,6 +49,7 @@ struct State {
     error: Option<SharedString>,
     reports: Vec<Arc<AppQualityReport>>,
     selected: usize,
+    baseline: Option<Arc<AppQualityReport>>,
     violation: Option<usize>,
     frame: Option<Arc<GraphicsFrameCapture>>,
     step: usize,
@@ -108,7 +109,7 @@ fn error(message: impl Into<SharedString>) {
 }
 
 enum Analysis {
-    Report(Arc<AppQualityReport>),
+    Report(Arc<AppQualityReport>, Option<String>),
     Frame(Arc<GraphicsFrameCapture>),
 }
 
@@ -125,11 +126,12 @@ fn run(mode: Option<QualityMode>) {
         request.settings.mode = mode
     }
     let device_required = mode.is_none()
-        || request
-            .settings
-            .categories
-            .iter()
-            .any(|c| *c != Category::Compliance);
+        || request.settings.categories.iter().any(|c| {
+            matches!(
+                c,
+                Category::Ux | Category::Performance | Category::Stability
+            )
+        });
     if request.settings.categories.is_empty() && mode.is_some() {
         error(nsh_core::t!("quality.select"));
         return;
@@ -155,10 +157,18 @@ fn run(mode: Option<QualityMode>) {
         move |_| {
             services.device.configure_toolchain(&tools);
             if mode.is_some() {
-                services
-                    .profiler
-                    .analyze_quality(&request, &task)
-                    .map(|r| Analysis::Report(Arc::new(r)))
+                services.profiler.analyze_quality(&request, &task).map(|r| {
+                    let warning = if task.load(Ordering::Acquire) {
+                        None
+                    } else {
+                        services
+                            .profiler
+                            .save_quality_report(&request.project_root, &r)
+                            .err()
+                            .map(|e| e.to_string())
+                    };
+                    Analysis::Report(Arc::new(r), warning)
+                })
             } else {
                 services
                     .profiler
@@ -185,7 +195,8 @@ fn run(mode: Option<QualityMode>) {
                     return;
                 }
                 match result {
-                    Ok(Analysis::Report(report)) => {
+                    Ok(Analysis::Report(report, warning)) => {
+                        s.error = warning.map(Into::into);
                         s.reports.insert(0, report);
                         s.reports.truncate(5);
                         s.selected = 0;
@@ -201,6 +212,48 @@ fn run(mode: Option<QualityMode>) {
                     Err(e) => s.error = Some(e.into()),
                 }
             })
+        },
+    );
+}
+
+fn load_history() {
+    go(Page::History);
+    let root = store::current_project_root();
+    if root.as_os_str().is_empty() {
+        return;
+    }
+    let services = app_services();
+    let path = root.clone();
+    crate::plugins::background_task(
+        move |_| {
+            services
+                .profiler
+                .quality_history(&path)
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            if root != store::current_project_root() {
+                return;
+            }
+            state().update(|s| {
+                if s.page != Page::History {
+                    return;
+                }
+                match result {
+                    Ok(reports) => {
+                        for report in reports {
+                            if !s.reports.iter().any(|r| {
+                                r.recorded_ms == report.recorded_ms && r.bundle == report.bundle
+                            }) {
+                                s.reports.push(Arc::new(report));
+                            }
+                        }
+                        s.reports.sort_by_key(|r| std::cmp::Reverse(r.recorded_ms));
+                        s.reports.truncate(50);
+                    }
+                    Err(e) => s.error = Some(e.into()),
+                }
+            });
         },
     );
 }
@@ -381,6 +434,8 @@ fn home() -> impl IntoElement {
         (Category::Performance, "quality.performance"),
         (Category::Stability, "quality.stability"),
         (Category::Compliance, "quality.compliance"),
+        (Category::Compatibility, "quality.compatibility"),
+        (Category::Security, "quality.security"),
     ] {
         categories = categories.child(scope_chip(
             tr(key),
@@ -452,7 +507,19 @@ fn home() -> impl IntoElement {
         ))
         .child(
             when(
-                || state().with(|s| s.settings.categories == [Category::Compliance]),
+                || {
+                    state().with(|s| {
+                        !s.settings.categories.is_empty()
+                            && s.settings.categories.iter().all(|c| {
+                                matches!(
+                                    c,
+                                    Category::Compliance
+                                        | Category::Security
+                                        | Category::Compatibility
+                                )
+                            })
+                    })
+                },
                 || {
                     primary_icon_button(Lucide::Scan, tr("quality.local"), || {
                         run(Some(QualityMode::Manual))
@@ -479,9 +546,7 @@ fn home() -> impl IntoElement {
         .child(
             row()
                 .justify_center()
-                .child(secondary_button(tr("quality.history"), || {
-                    go(Page::History)
-                }))
+                .child(secondary_button(tr("quality.history"), load_history))
                 .child(secondary_button(tr("quality.settings"), || {
                     go(Page::Settings)
                 })),
@@ -644,7 +709,7 @@ mod tests {
         app.type_text("id:quality-setting-4", "\n")?;
         app.wait_for("本地包体检")?;
         app.press("体检历史")?;
-        app.wait_for("本次工程会话暂无报告。")?;
+        app.wait_for("当前工程暂无报告。")?;
         app.press("返回 AppAnalyzer")?;
         app.press("图形分析器")?;
         app.wait_for("捕获单帧")?;

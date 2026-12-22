@@ -1,4 +1,4 @@
-//! Handles are bound to one debug application and never expose host file paths.
+//! Device inspection, application sandbox and local download handles.
 use crate::{CoreResult, HiLogEntry};
 use std::sync::Arc;
 
@@ -29,6 +29,29 @@ pub struct PreferencesEntry {
     pub editable: bool,
 }
 
+/// One explicit decision for all colliding paths in the inspected selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadChoice {
+    Skip,
+    KeepBoth,
+    Replace,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DownloadResult {
+    pub saved: usize,
+    pub skipped: usize,
+    pub renamed: Vec<std::path::PathBuf>,
+    pub failures: Vec<String>,
+}
+
+/// Opaque, immutable plan bound to the selected target, application and folder.
+pub trait DeviceDownload: Send + Sync {
+    fn conflicts(&self) -> &[std::path::PathBuf];
+    fn can_replace(&self) -> bool;
+    fn save(&self, choice: DownloadChoice) -> CoreResult<DownloadResult>;
+}
+
 /// Device File Browser for one debuggable application on one device.
 /// Paths are absolute within the debug mount and must remain under this base.
 pub const DEBUG_FILES_ROOT: &str = "/data/storage/el2/base";
@@ -49,13 +72,44 @@ pub trait DebugFiles: Send + Sync {
     fn delete(&self, path: &str, recursive: bool) -> CoreResult<()>;
 }
 
-/// A single read-only snapshot, including any committed WAL frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreferenceChange {
+    Insert(PreferencesEntry),
+    Delete(PreferencesEntry),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DatabaseChange {
+    Statement(String),
+    Cell {
+        table: String,
+        row: usize,
+        column: usize,
+        value: String,
+    },
+}
+
+/// Queries always run on an isolated snapshot, including committed WAL frames.
+/// Explicit writes require a live debugger connection and invalidate the snapshot.
 pub trait SandboxDatabase: Send + Sync {
+    fn write(&self, _change: DatabaseChange) -> CoreResult<usize> {
+        Err(crate::CoreError::NotImplemented("Database write"))
+    }
+    fn export(&self, _sql: &str, _json: bool) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("Database export"))
+    }
     fn tables(&self) -> &[SandboxDbTable];
     fn query(&self, sql: &str, offset: usize, limit: usize) -> CoreResult<SandboxQueryResult>;
 }
 
 pub trait AppInspection: Send + Sync {
+    fn change_preference(
+        &self,
+        _path: &str,
+        _change: PreferenceChange,
+    ) -> CoreResult<Vec<PreferencesEntry>> {
+        Err(crate::CoreError::NotImplemented("Preferences write"))
+    }
     fn files(&self) -> &[SandboxFile];
     fn database(&self, path: &str) -> CoreResult<Arc<dyn SandboxDatabase>>;
     fn preferences(&self, path: &str) -> CoreResult<Vec<PreferencesEntry>>;

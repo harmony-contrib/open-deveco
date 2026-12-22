@@ -46,7 +46,8 @@
   - `create_project_entry`、`delete_project_entry`、`local_history` 及 `git.rs` 均会严格校验相对路径与符号链接，禁止逃逸 `workspace_root`。
   - `git.rs` 禁用交互式终端提示（`GIT_TERMINAL_PROMPT=0`）、强制添加 `--` 分隔符，校验克隆 URL 协议白名单（拒绝 `ext::` / `fd::` / `-` 开头参数注入）与 commit ref，并施加超时限制（普通命令 15s，`git clone` 120s）。
 - **多模板脚手架（`create_project`）**：内置 8 套模板（`EmptyAbility`、`AtomicService` 元服务卡片、`NativeCpp` C++ NAPI、`RustNative` `napi-ohos`、`CangjieInterop` 仓颉 `@Interop[ArkTS]`、`WebAbility`、`ServiceWidget` 和 `CloudProgram`），自动校验工程名与反向域名 `bundleName` 并在创建后写入最近项目历史。
-- `search_workspace` 在磁盘上按相对路径排序检索。默认应用嵌套的 `.gitignore` 规则，跳过构建与依赖目录、符号链接、非 UTF-8、含 NUL 和大于 2 MiB 的文件。文件名模式（如 `*.ets`）匹配任意层级，含斜线的模式从根目录匹配，排除规则优先。行号与 UTF-16 列号从 1 开始。
+- `search_workspace` 在磁盘上按相对路径排序检索。默认应用嵌套的 `.gitignore` 规则，跳过构建与依赖目录、符号链接、非 UTF-8、含 NUL 和大于 2 MiB 的文件。文件名模式（如 `*.ets`）匹配任意层级，含斜线的模式从根目录匹配，排除规则优先。行号与 UTF-16 列号从 1 开始。文件开头的 UTF-8 BOM 不计入列号，CR、LF、CRLF 都表示一次换行。替换沿用原文的字节区间，保留文件开头的 BOM 和未匹配的换行符。
+- 搜索结果以短摘要展示。右键“复制当前行”时，`workspace_search_line` 优先核对尚未保存的编辑器内容，否则重新读取对应文件。保留原行缩进、制表符和尾随空白，排除换行与文件开头的 BOM。若原位置已无对应匹配，则提示重新搜索并保留剪贴板内容。
 - `preview_presets` 和 `save_preview_presets` 按工程根目录读写[预览器](module-preview.md)的自定义设备配置，存储在本机设置数据库。
 - `preview_workspace_replace` 预览单个命中或全部匹配，返回每个文件的首处改动片段、总数和内容摘要。正则模式用 `$1` 或 `${name}` 引用捕获组。确认时 `replace_workspace_text` 重新计算并核对预览，单文件输出限 4 MiB，原文和结果合计限 128 MiB。每个原文件先存入本地历史，再逐个替换。写入失败时尝试恢复已写文件并报告恢复错误。
 - `resource_catalog` 枚举 AppScope 和模块资源目录，扫描静态资源表达式。动态拼接的名称可能漏报，注释和同名资源也可能影响判断。`upsert_resource` 在指定目录和限定符下新增或更新 string、color、float。更新要求原值匹配，保留 JSON5 注释和其他字段。`create_translation_file` 在已有语言目录中按资源类型创建缺失的翻译文件，检查同目录重名条目和符号链接，用禁止覆盖的原子写入保护已存在的文件。`resource_thumbnail` 只解码资源目录内的 PNG 和 JPEG，返回最大 160 × 100 的 RGBA 图像。
@@ -96,15 +97,15 @@
 - [具名变更列表](../crates/project/src/git/vcs/change_lists.rs)保存在工作树的 Git 元数据目录内。活动列表接收新修改，文件可整体移动，文本块可以单独归类。提交或搁置先生成审阅快照，确认时校验当前修改，避免把其他列表的内容一起写入。
 - [联合操作](../crates/project/src/git/vcs/sync.rs)在执行前收集每个选中根的分支、提交和预览信息。按顺序执行，某个仓库失败时停止，保留已完成的仓库并报告失败项。涉及远端推送时不能保证跨仓库原子回滚。
 - [历史](../crates/project/src/git/vcs/history.rs)先按提交说明、正则或变更文本调用 `git log --grep` 或 `-S`，按哈希或引用跳转时只读取目标提交。每个仓库按拓扑顺序每次加载 150 条。分支或标签、作者或邮箱、最近天数、路径、合并类型传递给 Git 后再分页。多仓库按提交时间合并各队列，保证仓库内拓扑顺序。默认以提交的第一父节点比较，根提交显示新增内容，也可指定两个提交比较。
-- [远端](../crates/project/src/git/vcs/remote.rs)按当前分支上游同步，缺省为 `origin` 同名分支。Fetch 更新引用，Pull 核对远端提交和策略后默认仅快进，也可选择合并或变基，Push 指定已审阅的本地提交和目标引用，不强推。复用 Git 凭据助手和 SSH agent。普通请求超时 15 秒，传输超时 120 秒。同步错误不回显远端 URL。
+- [远端](../crates/project/src/git/vcs/remote.rs)按当前分支上游同步，缺省为 `origin` 同名分支。Fetch 更新引用，Pull 核对远端提交和策略后默认仅快进，也可选择合并或变基，[指定分支的推送](../crates/project/src/git/vcs/workflows/branches.rs)允许选择远端与目标分支、新建上游关系。强制推送和删除远端分支必须提供审阅时的跟踪提交作为显式租约，跟踪分支不存在时需要先抓取。「抓取所有远程仓库」同时清理失效的远程跟踪引用。复用 Git 凭据助手和 SSH agent。普通请求超时 15 秒，传输超时 120 秒。同步错误不回显远端 URL。
 
-- [历史操作](../crates/project/src/git/vcs/workflows.rs)复核 HEAD、分支、目标提交和选中的操作。交互式变基使用 Git 自带的序列器和桌面宿主提供的专用编辑入口，只接受已经审阅的提交及操作。暂停时从 Git 工作树元数据重新识别合并、变基或拣选状态。
+- [历史操作](../crates/project/src/git/vcs/workflows.rs)复核 HEAD、分支、目标提交和选中的操作。交互式变基使用 Git 自带的序列器和桌面宿主提供的专用编辑入口，只接受已经审阅的提交及操作。暂停时从 Git 工作树元数据重新识别合并、变基、拣选或还原状态。子模块按 Git 记录的提交初始化和递归检出，禁用来自项目配置的本地文件传输。
 - [本地变更](../crates/project/src/git/vcs/workflows/changes.rs)把搁置内容存放在每个工作树的 Git 元数据目录中。先写入补丁再反向应用，保留未勾选的文件和索引。恢复成功后才移除记录。导出补丁只创建新文件，导入前检查路径、符号链接和补丁适用性。
 - [远端与关联工作树](../crates/project/src/git/vcs/workflows/management.rs)校验名称、传输方式、仓库根路径和工作树状态。含凭据的地址不回显。更新项目使用 Git 的 `--autostash`，恢复若发生冲突，请先处理冲突并核对 Git 储藏列表。
 
 ### 验证范围
 
-支持打开子目录、附加文件夹和嵌套工作树。向下发现仓库的深度上限为 10 层。当前单次 Git 输出上限 1 MiB，变更及逐行追溯各最多 4096 条。预览在确认前重新校验，外部 Git 进程仍可能在校验后改变仓库。监听打开的文件夹下的索引和引用。父级工作树和链接工作树的元数据可能位于监听范围外，需要手动刷新。单个超大文件、非 UTF-8 内容和符号链接不支持内置文本审阅。
+支持打开子目录、附加文件夹和嵌套工作树。向下发现仓库的深度上限为 10 层。Git 审阅输出按流读取，每条命令的标准输出和错误输出各最多 32 MiB，状态最多 100000 条。过大的输出会被排空并明确报错，不提交截断的补丁。逐行追溯仍限制为 4096 行，搁板文件和冲突文本保留原有保护。控制台仅在内存中保留最近 512 次调用，按仓库筛选，标准输出和错误输出各展示前 8 KiB，标出省略内容、隐藏传输 URL，且不记录标准输入。预览在确认前重新校验，外部 Git 进程仍可能在校验后改变仓库。监听打开的文件夹下的索引和引用。父级工作树和链接工作树的元数据可能位于监听范围外，需要手动刷新。单个超大文件、非 UTF-8 内容和符号链接不支持内置文本审阅。
 
 运行 `cargo test -p open-deveco-project -- --test-threads=1` 和 `cargo test -p open-deveco-ui -- --test-threads=1`。临时仓库测试覆盖部分暂存、过期确认、单文件提交、上游变化、分支检出、冲突中止、双父提交及编辑缓冲区。桌面复测时可建 `feature/ui/sidebar` 和 `feature/ui/tree`，折叠 `feature/ui`，再切换分支过滤和提交比较。
 

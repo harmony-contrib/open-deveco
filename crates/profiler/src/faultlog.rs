@@ -421,5 +421,87 @@ pub(super) fn cloud(
     Ok(report)
 }
 
+// Resolve typed frames without re-encoding user-provided module names as log lines.
+pub(super) fn profile(
+    report: &mut open_deveco_core::ProfileReport,
+    root: &Path,
+    tc: &ToolchainSettings,
+    options: &FaultLogOptions,
+) -> CoreResult<()> {
+    let root = root.canonicalize().map_err(invalid)?;
+    let mut decoded = SymbolicatedFaultLog::default();
+    let mut scripts = Vec::new();
+    let mut addresses: BTreeMap<String, Vec<(usize, u64)>> = BTreeMap::new();
+    for (i, node) in report.flame_nodes.iter().enumerate() {
+        let module = &node.module_name;
+        if let Some(pc) = node.virtual_address {
+            addresses
+                .entry(module.rsplit('/').next().unwrap_or_default().into())
+                .or_default()
+                .push((i, pc));
+        } else if node.line.is_some() && !module.is_empty() {
+            scripts.push(i)
+        }
+        decoded.frames.push(CrashStackFrame {
+            module: module.clone(),
+            symbol: Some(node.symbol.clone()),
+            line: node.line,
+            column: node.column,
+            file: Some(module.into()),
+            ..Default::default()
+        });
+    }
+    if scripts.is_empty() && addresses.is_empty() {
+        return Err(invalid(
+            "No source locations or module-relative addresses in this profile",
+        ));
+    }
+    let files = Files::collect(
+        &root,
+        options,
+        !scripts.is_empty(),
+        !addresses.is_empty(),
+        &mut decoded.warnings,
+    )?;
+    if !scripts.is_empty() {
+        script::resolve(&files, options, &scripts, &mut decoded)?;
+    }
+    if !addresses.is_empty() {
+        native::resolve(&files, tc, options, addresses, &mut decoded)?;
+    }
+    let mut nodes = report.flame_nodes.clone();
+    for (node, frame) in nodes.iter_mut().zip(decoded.frames) {
+        if let Some(name) = frame.symbol {
+            node.symbol = name;
+        }
+        if let Some(file) = frame.file {
+            node.module_name = file.display().to_string();
+        }
+        node.line = frame.line;
+        node.column = frame.column;
+    }
+    if nodes == report.flame_nodes {
+        return Err(invalid(
+            decoded
+                .warnings
+                .first()
+                .map(String::as_str)
+                .unwrap_or("No matching source maps or native symbols"),
+        ));
+    }
+    let mapped = crate::cpuprofile::aggregate(
+        nodes,
+        report.flame_roots.clone(),
+        report.duration_ms as f64,
+        0,
+        report
+            .kind
+            .unwrap_or(open_deveco_core::ProfileSampleKind::Cpu),
+    )?;
+    report.flame_nodes = mapped.flame_nodes;
+    report.hotspots = mapped.hotspots;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;

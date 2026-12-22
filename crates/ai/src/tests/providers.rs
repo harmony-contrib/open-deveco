@@ -448,3 +448,156 @@ fn locked_credentials_do_not_fall_back_to_anonymous_requests() {
         .unwrap_err();
     assert!(error.to_string().contains("Unlock the API"));
 }
+
+#[test]
+fn infill_routes_context_and_reports_only_public_metadata() {
+    for (provider, suffix, data) in [
+        (
+            Provider::OpenAi,
+            "/v1/completions",
+            r#"data: {"choices":[{"text":"body","delta":{"reasoning_content":"private","reasoning_summary":"brief"},"finish_reason":"stop"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":3}}
+
+data: [DONE]
+
+"#,
+        ),
+        (
+            Provider::Ollama,
+            "/v1/api/generate",
+            r#"{"message":{"thinking":"private","thinking_summary":"brief"},"response":"body","done":true,"prompt_eval_count":11,"eval_count":3}
+"#,
+        ),
+    ] {
+        let (url, server) = mock(vec![("text/event-stream", data)]);
+        let mut session = client(provider, format!("{url}/v1"));
+        session.settings.completion_model = "fast".into();
+        let mut reply = String::new();
+        let mut metadata = Vec::new();
+        session
+            .agent_with_usage(
+                &AiRequest {
+                    task: Task::Complete,
+                    context: AiContext {
+                        code: "function f() {".into(),
+                        suffix: "}".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                &AtomicBool::new(false),
+                &[],
+                &mut |s| reply.push_str(s),
+                &mut |_, _| unreachable!(),
+                &mut |m| metadata.push(m),
+            )
+            .unwrap();
+        assert_eq!(reply, "body");
+        assert_eq!(
+            metadata,
+            [AiUsage {
+                input: Some(11),
+                output: Some(3),
+                summary: "brief".into()
+            }]
+        );
+        let (header, body) = server.join().unwrap().pop().unwrap();
+        assert!(header.starts_with(&format!("POST {suffix} ")));
+        assert_eq!(body["model"], "fast");
+        assert_eq!(body["prompt"], "function f() {");
+        assert_eq!(body["suffix"], "}");
+        assert!(body["messages"].is_null());
+        assert!(body["stop"].is_array() || body["options"]["stop"].is_array());
+    }
+}
+
+#[test]
+fn configured_servers_keep_sessions_and_credentials_separate() {
+    let (primary, first) = mock(vec![
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}}}}"#,
+        ),
+        ("application/json", ""),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"lookup","inputSchema":{}}]}}"#,
+        ),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":3,"result":{"content":[]}}"#,
+        ),
+    ]);
+    let (additional, second) = mock(vec![
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"resources":{},"prompts":{}}}}"#,
+        ),
+        ("application/json", ""),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":2,"result":{"resources":[]}}"#,
+        ),
+    ]);
+    let service = Assistant::default();
+    service
+        .configure_with_mcp(
+            AiSettings {
+                mcp_endpoint: primary,
+                mcp_servers: vec![McpServer {
+                    name: "extra".into(),
+                    endpoint: additional,
+                    ..Default::default()
+                }],
+                ..settings("https://example.org/v1".into())
+            },
+            "model-only".into(),
+            "tool-only".into(),
+        )
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+    let list = service.provider().unwrap().tools(&cancel).unwrap();
+    assert!(list.iter().any(|t| t.name == "extra__mcp__prompts_get"));
+    let provider = service.provider().unwrap();
+    provider.call_tool("lookup", "{}", &cancel).unwrap();
+    provider
+        .call_tool("extra__mcp__resources_list", "{}", &cancel)
+        .unwrap();
+    let a = first.join().unwrap();
+    let b = second.join().unwrap();
+    assert_eq!(a[3].1["method"], "tools/call");
+    assert!(a[3].0.contains("tool-only") && a[3].0.contains("2025-03-26"));
+    assert!(
+        b.iter()
+            .all(|(header, _)| !header.contains("tool-only") && !header.contains("model-only"))
+    );
+    assert_eq!(b[2].1["method"], "resources/list");
+    assert!(b[2].0.contains("2024-11-05"));
+}
+
+#[test]
+fn images_only_travel_with_the_explicit_chat_request() {
+    for provider in [Provider::OpenAi, Provider::Ollama, Provider::Anthropic] {
+        let settings = AiSettings {
+            provider,
+            ..Default::default()
+        };
+        let mut request = AiRequest::default();
+        assert!(
+            !messages(&request, &settings)
+                .unwrap()
+                .to_string()
+                .contains("iVBORw0KGgo")
+        );
+        request.context.screenshot = Some("iVBORw0KGgo=".into());
+        assert!(
+            messages(&request, &settings)
+                .unwrap()
+                .to_string()
+                .contains("iVBORw0KGgo")
+        );
+        request.context.screenshot = Some("not-a-png".into());
+        assert!(messages(&request, &settings).is_err());
+    }
+}

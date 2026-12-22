@@ -159,11 +159,9 @@ fn tools_require_explicit_calls_and_do_not_receive_model_keys() {
             "application/json",
             r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"count","inputSchema":{}}]}}"#,
         ),
-        init,
-        ready,
         (
             "application/json",
-            r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"42"}]}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"42"}]}}"#,
         ),
     ]);
     let ai = Assistant::default();
@@ -181,7 +179,7 @@ fn tools_require_explicit_calls_and_do_not_receive_model_keys() {
     assert!(ai.call_tool("count", "{}", &cancel).unwrap().contains("42"));
     let requests = server.join().unwrap();
     assert_eq!(requests[2].1["method"], "tools/list");
-    assert_eq!(requests[5].1["method"], "tools/call");
+    assert_eq!(requests[3].1["method"], "tools/call");
     assert!(requests.iter().all(|(h, _)| !h.contains("model-secret")));
 }
 

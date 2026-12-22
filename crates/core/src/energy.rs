@@ -1,12 +1,12 @@
 //! Energy observations contain no raw system dumps, location data or other apps' records.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EnergyAlert {
     BackgroundLock,
     FrequentTimer,
     FrequentLocation,
 }
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct EnergySample {
     pub time_ms: f64,
     /// Whole-device discharge. Component estimates are independent and may be unavailable.

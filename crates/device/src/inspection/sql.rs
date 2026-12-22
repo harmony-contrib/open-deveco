@@ -1,6 +1,6 @@
 //! Only snapshot files created in this private directory are opened by SQLite.
 use open_deveco_core::{
-    CoreError, CoreResult, SandboxDatabase, SandboxDbTable, SandboxQueryResult,
+    CoreError, CoreResult, DatabaseChange, SandboxDatabase, SandboxDbTable, SandboxQueryResult,
 };
 use rusqlite::{
     Batch, Connection, OpenFlags,
@@ -17,6 +17,7 @@ use tempfile::TempDir;
 
 pub(super) struct Snapshot {
     dir: TempDir,
+    remote: Option<Remote>,
     tables: Vec<SandboxDbTable>,
 }
 
@@ -90,11 +91,300 @@ fn display(value: ValueRef<'_>) -> String {
 impl Snapshot {
     pub(super) fn open(dir: TempDir) -> CoreResult<Self> {
         let tables = schema(dir.path()).map_err(error)?;
-        Ok(Self { dir, tables })
+        Ok(Self {
+            dir,
+            tables,
+            remote: None,
+        })
     }
 }
 
+struct Remote {
+    access: super::Access,
+    path: String,
+    main: String,
+    wal: Option<String>,
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn quoted(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+fn writable(ctx: AuthContext<'_>) -> Authorization {
+    if ctx.accessor.is_some() {
+        return Authorization::Deny;
+    }
+    match ctx.action {
+        AuthAction::Insert { table_name }
+        | AuthAction::Update { table_name, .. }
+        | AuthAction::Delete { table_name }
+            if ctx.database_name == Some("main")
+                && !table_name.to_ascii_lowercase().starts_with("sqlite_") =>
+        {
+            Authorization::Allow
+        }
+        AuthAction::Read { .. } | AuthAction::Select => Authorization::Allow,
+        _ => Authorization::Deny,
+    }
+}
+
+impl Snapshot {
+    pub(super) fn bind(
+        &mut self,
+        access: super::Access,
+        path: String,
+        main: String,
+        wal: Option<String>,
+    ) {
+        self.remote = Some(Remote {
+            access,
+            path,
+            main,
+            wal,
+        });
+    }
+    fn prepare_write(&self, change: DatabaseChange) -> CoreResult<String> {
+        let mut db = read_only(self.dir.path()).map_err(error)?;
+        let sql = match change {
+            DatabaseChange::Statement(sql) => sql,
+            DatabaseChange::Cell {
+                table,
+                row,
+                column,
+                value,
+            } => {
+                let cols = &self
+                    .tables
+                    .iter()
+                    .find(|t| t.name == table)
+                    .ok_or_else(|| super::invalid("Unknown table"))?
+                    .columns;
+                let (name, _) = cols
+                    .get(column)
+                    .ok_or_else(|| super::invalid("Unknown column"))?;
+                let id = ["_rowid_", "rowid", "oid"]
+                    .into_iter()
+                    .find(|alias| !cols.iter().any(|(n, _)| n.eq_ignore_ascii_case(alias)))
+                    .ok_or_else(|| super::invalid("Row identifier unavailable"))?;
+                // Derive the original values from the untruncated snapshot. The predicate
+                // matches only that row, even if the live table has since been reordered.
+                let fields = cols
+                    .iter()
+                    .map(|(c, _)| format!("quote({})", quoted(c)))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let table = quoted(&table);
+                let offset =
+                    i64::try_from(row).map_err(|_| super::invalid("Row offset out of range"))?;
+                let (key, values) = db
+                    .query_row(
+                        &format!("SELECT {id},{fields} FROM {table} LIMIT 1 OFFSET ?1"),
+                        [offset],
+                        |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                (0..cols.len())
+                                    .map(|i| r.get::<_, String>(i + 1))
+                                    .collect::<rusqlite::Result<Vec<_>>>()?,
+                            ))
+                        },
+                    )
+                    .map_err(error)?;
+                let mut sql = format!(
+                    "UPDATE {table} SET {}='{}' WHERE {id}={key}",
+                    quoted(name),
+                    value.replace('\'', "''")
+                );
+                for ((c, _), v) in cols.iter().zip(values) {
+                    sql.push_str(&format!(" AND {} COLLATE BINARY IS {v}", quoted(c)));
+                }
+                sql
+            }
+        };
+        let invalid = || {
+            super::invalid("Expected one INSERT, UPDATE or DELETE without triggers or parameters")
+        };
+        if sql.len() > 16384
+            || sql.contains(['\0', '\n', '\r'])
+            || sql.contains("--")
+            || !matches!(
+                sql.split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_uppercase()
+                    .as_str(),
+                "INSERT" | "UPDATE" | "DELETE"
+            )
+        {
+            return Err(invalid());
+        }
+        db.authorizer(Some(writable)).map_err(error)?;
+        {
+            let mut batch = Batch::new(&db, &sql);
+            let stmt = batch.next().map_err(error)?.ok_or_else(invalid)?;
+            if stmt.readonly()
+                || stmt.column_count() != 0
+                || stmt.parameter_count() != 0
+                || batch.next().map_err(error)?.is_some()
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(sql)
+    }
+}
+
+fn csv(value: &str) -> String {
+    let escape = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        "'"
+    } else {
+        ""
+    };
+    format!("\"{escape}{}\"", value.replace('"', "\"\""))
+}
+
 impl SandboxDatabase for Snapshot {
+    fn write(&self, change: DatabaseChange) -> CoreResult<usize> {
+        let remote = self
+            .remote
+            .as_ref()
+            .ok_or_else(|| super::invalid("Only a connected RDB can be updated"))?;
+        let cell = matches!(change, DatabaseChange::Cell { .. });
+        let sql = self.prepare_write(change)?;
+        let path = &remote.path;
+        let access = &remote.access;
+        // Reject indirect sidecars as well as a stale main file/WAL. Never
+        // replace, truncate or push back a database belonging to a live app.
+        for suffix in ["-shm", "-journal"] {
+            access.stamp(&format!("{path}{suffix}"), true)?;
+        }
+        let wal = match &remote.wal {
+            Some(stamp) => format!(
+                r#"[ "$(stat -c '%s:%i:%y' {path}-wal)" = {} ]"#,
+                shell_quote(stamp)
+            ),
+            None => format!("[ ! -e {path}-wal ]"),
+        };
+        let direct = super::DIRECT_PATH;
+        // Keep user values out of the shell grammar, including compressed
+        // quoting layers in different HDC versions. printf receives only
+        // octal byte escapes. The interactive shell is never opened.
+        let transaction = format!(
+            "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE; {sql}; SELECT changes(); COMMIT;\n"
+        );
+        use std::fmt::Write;
+        let mut command = String::with_capacity(transaction.len() * 4);
+        for byte in transaction.bytes() {
+            write!(command, "\\{byte:03o}").unwrap();
+        }
+        let out = access.shell(&format!(
+            r#"{direct} command -v sqlite3 >/dev/null || {{ echo unavailable; exit; }}
+        ode_direct {path} &&
+        [ ! -L {path}-wal ] && [ ! -L {path}-shm ] && [ ! -L {path}-journal ] &&
+        [ "$(stat -c '%s:%i:%y' {path})" = {} ] && {wal} &&
+        printf '{command}' | sqlite3 -batch -bail -init /dev/null {path} && echo committed"#,
+            shell_quote(&remote.main)
+        ))?;
+        if out.trim() == "unavailable" {
+            return Err(super::invalid(
+                "The device debug shell has no sqlite3 executable",
+            ));
+        }
+        let mut lines = out.lines().rev();
+        if lines.next() != Some("committed") {
+            return Err(super::invalid(
+                "Database changed, locked or unavailable. Refresh before saving.",
+            ));
+        }
+        let count = lines
+            .next()
+            .and_then(|s| s.trim().parse().ok())
+            .ok_or_else(|| super::invalid("Unexpected SQLite result. Refresh the snapshot."))?;
+        if cell && count != 1 {
+            return Err(super::invalid(
+                "The selected row has changed. Refresh the snapshot.",
+            ));
+        }
+        Ok(count)
+    }
+
+    fn export(&self, sql: &str, json: bool) -> CoreResult<String> {
+        let mut db = read_only(self.dir.path()).map_err(error)?;
+        db.authorizer(Some(authorize)).map_err(error)?;
+        let mut stmt = db.prepare(sql).map_err(error)?;
+        if !stmt.readonly() || stmt.column_count() == 0 {
+            return Err(super::invalid("Expected a read-only query"));
+        }
+        let columns = stmt.column_names().map(str::to_owned).collect::<Vec<_>>();
+        let mut out = if json {
+            format!("{{\"columns\":{},\"rows\":[", serde_json::json!(columns))
+        } else {
+            columns.iter().map(|s| csv(s)).collect::<Vec<_>>().join(",") + "\r\n"
+        };
+        let mut rows = stmt.query([]).map_err(error)?;
+        let mut first = true;
+        while let Some(row) = rows.next().map_err(error)? {
+            if json {
+                if !first {
+                    out.push(',');
+                }
+                out.push('[');
+            }
+            first = false;
+            for i in 0..columns.len() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let value = row.get_ref(i).map_err(error)?;
+                let cell = match value {
+                    ValueRef::Null => {
+                        if json {
+                            "null".to_owned()
+                        } else {
+                            String::new()
+                        }
+                    }
+                    ValueRef::Integer(v) => v.to_string(),
+                    ValueRef::Real(v) if v.is_finite() => v.to_string(),
+                    ValueRef::Real(_) => return Err(super::invalid("Non-finite database number")),
+                    data => {
+                        let raw = match data {
+                            ValueRef::Blob(bytes) => {
+                                use base64::Engine;
+                                format!(
+                                    "base64:{}",
+                                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                                )
+                            }
+                            ValueRef::Text(bytes) => std::str::from_utf8(bytes)
+                                .map_err(|_| super::invalid("Invalid UTF-8 text"))?
+                                .to_owned(),
+                            _ => unreachable!(),
+                        };
+                        if json {
+                            serde_json::Value::String(raw).to_string()
+                        } else {
+                            csv(&raw)
+                        }
+                    }
+                };
+                out.push_str(&cell);
+                if out.len() > 16 * 1024 * 1024 {
+                    return Err(super::invalid("Export exceeds 16 MiB"));
+                }
+            }
+            out.push_str(if json { "]" } else { "\r\n" });
+        }
+        if json {
+            out.push_str("]}");
+        }
+        Ok(out)
+    }
+
     fn tables(&self) -> &[SandboxDbTable] {
         &self.tables
     }
@@ -142,6 +432,52 @@ impl SandboxDatabase for Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prepares_guarded_writes_and_exports_all_rows_without_mutating_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(dir.path().join("snapshot.db")).unwrap();
+        db.execute_batch("CREATE TABLE items(name TEXT,v INTEGER);INSERT INTO items VALUES('O''Brien',2),('=bad',NULL);").unwrap();
+        let snapshot = Snapshot::open(dir).unwrap();
+        for sql in [
+            "UPDATE items SET v=2; DROP TABLE items",
+            "INSERT INTO items VALUES(readfile('x'),1)",
+            "DELETE FROM items\n.shell du",
+            "BEGIN",
+            "UPDATE items SET v=?1",
+        ] {
+            assert!(
+                snapshot
+                    .prepare_write(DatabaseChange::Statement(sql.into()))
+                    .is_err(),
+                "{sql}"
+            );
+        }
+        assert!(
+            snapshot
+                .prepare_write(DatabaseChange::Statement(
+                    "INSERT INTO items VALUES('one', 1)".into()
+                ))
+                .is_ok()
+        );
+        let csv = snapshot.export("SELECT * FROM items", false).unwrap();
+        assert_eq!(csv, "\"name\",\"v\"\r\n\"O'Brien\",2\r\n\"'=bad\",\r\n");
+        let json = snapshot.export("SELECT * FROM items", true).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()["rows"][1],
+            serde_json::json!(["=bad", null])
+        );
+        let sql = snapshot
+            .prepare_write(DatabaseChange::Cell {
+                table: "items".into(),
+                row: 0,
+                column: 0,
+                value: "a'b".into(),
+            })
+            .unwrap();
+        assert_eq!(db.execute(&sql, []).unwrap(), 1);
+        assert_eq!(db.execute(&sql, []).unwrap(), 0);
+    }
+
     #[test]
     fn reads_wal_and_quoted_schema_pages_without_permitting_writes() {
         let dir = tempfile::tempdir().unwrap();
