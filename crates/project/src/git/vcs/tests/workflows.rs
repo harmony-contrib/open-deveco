@@ -587,8 +587,11 @@ fn full_details_console_and_reviewed_branch_history() {
     );
     repo.apply(Operation::Workflow(Workflow::Revert { id }));
     assert_eq!(local.git(&["show", "HEAD:source"]).unwrap(), "base");
+    // Exercise an alternate spelling even when the temp directory itself
+    // has no symlink components.
+    let alias = repo.0.join(".git").join("..");
     assert!(
-        local
+        Repository(&alias)
             .git(&["rev-parse", "--verify", "refs/heads/missing"])
             .is_err()
     );
@@ -610,7 +613,9 @@ fn full_details_console_and_reviewed_branch_history() {
     assert!(
         events
             .iter()
-            .any(|e| e.command.contains("refs/heads/missing") && !e.stderr.is_empty())
+            .any(|e| e.command.contains("refs/heads/missing")
+                && e.exit_code.is_some_and(|code| code != 0)
+                && !e.stderr.is_empty())
     );
     assert!(!format!("{events:?}").contains("fake-secret"));
 }

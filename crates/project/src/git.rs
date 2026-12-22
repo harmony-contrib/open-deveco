@@ -176,8 +176,9 @@ where
     S: AsRef<OsStr>,
 {
     let args = args.into_iter().collect::<Vec<_>>();
+    let worktree = cwd.map(console::worktree);
     let result = collect_git(cwd, &args, timeout, limit, input, cancel, override_);
-    if let Some(root) = cwd {
+    if let Some(root) = worktree {
         console::record(root, &args, &result);
     }
     result

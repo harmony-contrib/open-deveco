@@ -10,6 +10,13 @@ static HISTORY: Mutex<Transcript> = Mutex::new(VecDeque::new());
 const RETAIN: usize = 512;
 const DISPLAY_BYTES: usize = 8192;
 
+// The runner can receive a symlinked or relative working directory while
+// workspace queries use its canonical path. Identify each worktree by the
+// same directory in both cases, without holding HISTORY across filesystem IO.
+pub(super) fn worktree(root: &Path) -> PathBuf {
+    root.canonicalize().unwrap_or_else(|_| root.to_owned())
+}
+
 fn display(bytes: &[u8]) -> String {
     let end = bytes.len().min(DISPLAY_BYTES);
     let mut result = String::new();
@@ -28,7 +35,7 @@ fn display(bytes: &[u8]) -> String {
 }
 
 pub(super) fn record<S: AsRef<OsStr>>(
-    root: &Path,
+    root: PathBuf,
     args: &[S],
     result: &CoreResult<(Option<i32>, Vec<u8>, Vec<u8>)>,
 ) {
@@ -55,7 +62,7 @@ pub(super) fn record<S: AsRef<OsStr>>(
         history.pop_front();
     }
     history.push_back((
-        root.into(),
+        root,
         ConsoleEntry {
             command,
             stdout,
@@ -66,11 +73,12 @@ pub(super) fn record<S: AsRef<OsStr>>(
 }
 
 pub(super) fn read(root: &Path) -> Vec<ConsoleEntry> {
+    let root = worktree(root);
     HISTORY
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .iter()
-        .filter(|(path, _)| path == root)
+        .filter(|(path, _)| path == &root)
         .map(|(_, item)| item.clone())
         .collect()
 }
