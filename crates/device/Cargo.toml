@@ -9,6 +9,8 @@ open-deveco-core = { workspace = true, features = ["ide"] }
 log.workspace = true
 portable-pty.workspace = true
 dirs.workspace = true
+cap-std.workspace = true
+cap-fs-ext.workspace = true
 uuid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,3 +25,6 @@ base64.workspace = true
 image = { workspace = true, features = ["gif"] }
 tokio-tungstenite.workspace = true
 zip.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

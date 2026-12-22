@@ -1,7 +1,7 @@
 //! All debug operations take the exact product and target that owns the
 //! visible tree. There is no fallback to an unscoped device path.
 use super::*;
-use open_deveco_core::{CoreError, DEBUG_FILES_ROOT as ROOT, DebugFiles};
+use open_deveco_core::{CoreError, DEBUG_FILES_ROOT as ROOT, DebugFiles, TaskContext};
 use std::{path::Path, sync::Arc};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -160,12 +160,9 @@ impl Route<'_> {
     }
 }
 
-pub(super) fn run<T: Send + 'static>(
-    job: impl FnOnce(Route<'_>) -> CoreResult<T> + Send + 'static,
-    finish: impl FnOnce(T) + 'static,
-) {
+fn binding() -> Option<(Option<Scope>, TaskContext)> {
     if Files::unavailable() {
-        return;
+        return None;
     }
     let (scope, task) =
         Files::state().with_untracked(|s| (s.page.scope.clone(), s.page.task.clone()));
@@ -174,8 +171,82 @@ pub(super) fn run<T: Send + 'static>(
         .is_some_and(|s| s != &Scope::selected() || s.bundle.is_empty())
     {
         Files::message(nsh_core::t!("file_tools.changed"));
+        return None;
+    }
+    Some((scope, task))
+}
+
+pub(super) fn prepare_download(entries: Vec<Entry>, destination: PathBuf) {
+    if preview_open() || Files::confirming() {
         return;
     }
+    let Some((scope, task)) = binding() else {
+        return;
+    };
+    Files::run(
+        move |d, id| {
+            d.prepare_device_download(
+                id,
+                scope.as_ref().map(|s| s.bundle.as_str()),
+                &entries,
+                &destination,
+                &task,
+            )
+        },
+        |plan| {
+            if plan.conflicts().is_empty() {
+                save_download(plan, DownloadChoice::Skip);
+            } else {
+                dialogs::ask(dialogs::Prompt::Download(plan), String::new());
+            }
+        },
+    );
+}
+
+pub(super) fn save_download(plan: Arc<dyn DeviceDownload>, choice: DownloadChoice) {
+    if binding().is_none() {
+        return;
+    }
+    Files::run(
+        move |_, _| plan.save(choice),
+        |report| {
+            let mut message = format!(
+                "{} {} · {} {} · {} {} · {} {}",
+                nsh_core::t!("device_tools.saved"),
+                report.saved,
+                nsh_core::t!("file_tools.skipped"),
+                report.skipped,
+                nsh_core::t!("file_tools.renamed"),
+                report.renamed.len(),
+                nsh_core::t!("file_tools.failed"),
+                report.failures.len(),
+            );
+            for path in &report.renamed {
+                message.push_str(&format!("\n{}", path.display()));
+            }
+            if !report.failures.is_empty() {
+                store::notices::post(
+                    store::notices::Level::Error,
+                    format!(
+                        "{}\n{}",
+                        nsh_core::t!("file_tools.failed"),
+                        report.failures.join("\n")
+                    ),
+                    None,
+                );
+            }
+            Files::message(message);
+        },
+    );
+}
+
+pub(super) fn run<T: Send + 'static>(
+    job: impl FnOnce(Route<'_>) -> CoreResult<T> + Send + 'static,
+    finish: impl FnOnce(T) + 'static,
+) {
+    let Some((scope, task)) = binding() else {
+        return;
+    };
     Files::run(
         move |d, id| match scope {
             Some(scope) => job(Route::Debug(d.open_debug_files(

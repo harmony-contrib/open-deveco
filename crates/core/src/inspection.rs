@@ -1,4 +1,4 @@
-//! Handles are bound to one debug application and never expose host file paths.
+//! Device inspection, application sandbox and local download handles.
 use crate::{CoreResult, HiLogEntry};
 use std::sync::Arc;
 
@@ -27,6 +27,29 @@ pub struct PreferencesEntry {
     pub kind: String,
     pub value: String,
     pub editable: bool,
+}
+
+/// One explicit decision for all colliding paths in the inspected selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadChoice {
+    Skip,
+    KeepBoth,
+    Replace,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DownloadResult {
+    pub saved: usize,
+    pub skipped: usize,
+    pub renamed: Vec<std::path::PathBuf>,
+    pub failures: Vec<String>,
+}
+
+/// Opaque, immutable plan bound to the selected target, application and folder.
+pub trait DeviceDownload: Send + Sync {
+    fn conflicts(&self) -> &[std::path::PathBuf];
+    fn can_replace(&self) -> bool;
+    fn save(&self, choice: DownloadChoice) -> CoreResult<DownloadResult>;
 }
 
 /// Device File Browser for one debuggable application on one device.

@@ -15,6 +15,15 @@ pub(crate) fn connect(
     bundle: &str,
     task: &TaskContext,
 ) -> CoreResult<Arc<dyn DebugFiles>> {
+    Ok(Arc::new(open(tc, id, bundle, task)?))
+}
+
+pub(super) fn open(
+    tc: Settings,
+    id: &str,
+    bundle: &str,
+    task: &TaskContext,
+) -> CoreResult<Browser> {
     task.check()?;
     let browser = Browser {
         access: Access::checked(tc, id, bundle)?,
@@ -25,10 +34,10 @@ pub(crate) fn connect(
         direct(&quote(&ROOT[1..])),
         quote(&ROOT[1..])
     ))?;
-    Ok(Arc::new(browser))
+    Ok(browser)
 }
 
-struct Browser {
+pub(super) struct Browser {
     access: Access,
     task: TaskContext,
 }
@@ -146,7 +155,7 @@ impl Browser {
         Ok((size, value))
     }
 
-    fn read(&self, path: &str, local: &Path, limit: u64) -> CoreResult<()> {
+    pub(super) fn read(&self, path: &str, local: &Path, limit: u64) -> CoreResult<()> {
         let remote = relative(path, false)?;
         let before = self.stamp(remote)?;
         if before.0 > limit {
@@ -161,16 +170,6 @@ impl Browser {
             ));
         }
         Ok(())
-    }
-
-    fn pull(&self, path: &str, local: &Path) -> CoreResult<()> {
-        let parent = local
-            .parent()
-            .ok_or_else(|| invalid("Missing download directory"))?;
-        let dir = tempfile::tempdir_in(parent).map_err(failed)?;
-        let tmp = dir.path().join("download");
-        self.read(path, &tmp, u64::MAX)?;
-        fs::rename(tmp, local).map_err(failed)
     }
 
     fn put(&self, local: &Path, path: &str, expected: Option<&str>) -> CoreResult<()> {
@@ -293,10 +292,10 @@ impl DebugFiles for Browser {
         relative(path, false)?;
         if directory {
             pull_dir_with(path, local, &mut |p| self.list(p), &mut |r, l| {
-                self.pull(r, l)
+                self.read(r, l, u64::MAX)
             })
         } else {
-            self.pull(path, local)
+            download::single(path, local, &mut |r, l| self.read(r, l, u64::MAX))
         }
     }
     fn version(&self, path: &str) -> CoreResult<Option<String>> {

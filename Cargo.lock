@@ -8193,9 +8193,12 @@ name = "open-deveco-device"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "cap-fs-ext",
+ "cap-std",
  "dirs 6.0.0",
  "flate2",
  "image",
+ "libc",
  "log",
  "open-deveco-core",
  "portable-pty",

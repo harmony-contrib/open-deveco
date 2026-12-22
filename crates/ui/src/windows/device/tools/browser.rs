@@ -13,7 +13,9 @@ use nsh_core::{
     element::{FileDragEvent, FileDropEvent, ImageSrc},
     file_dialog::OpenDialog,
 };
-use open_deveco_core::{DeviceFileEntry as Entry, DeviceFilePreview as Preview};
+use open_deveco_core::{
+    DeviceDownload, DeviceFileEntry as Entry, DeviceFilePreview as Preview, DownloadChoice,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -450,12 +452,8 @@ fn download() {
         return;
     }
     if entries.len() == 1 && !entries[0].is_dir {
-        let item = entries[0].clone();
-        Files::save_as(item.name.clone(), move |path| {
-            scoped::run(
-                move |route| route.pull(&item, &path).map(|_| path),
-                Files::saved,
-            )
+        Files::save_as(entries[0].name.clone(), move |path| {
+            scoped::prepare_download(entries, path)
         });
         return;
     }
@@ -471,20 +469,7 @@ fn download() {
                     let Some(dest_root) = paths.into_iter().next() else {
                         return;
                     };
-                    let invalid = nsh_core::t!("device_tools.invalid");
-                    scoped::run(
-                        move |route| {
-                            for entry in entries {
-                                if !valid_name(&entry.name) {
-                                    return Err(open_deveco_core::CoreError::InvalidInput(invalid));
-                                }
-                                let target_path = dest_root.join(&entry.name);
-                                route.pull(&entry, &target_path)?;
-                            }
-                            Ok(dest_root)
-                        },
-                        Files::saved,
-                    );
+                    scoped::prepare_download(entries, dest_root);
                 }
                 Err(e) if id() == target && Files::state().with_untracked(|s| s.epoch) == epoch => {
                     Files::message(e)
@@ -645,10 +630,19 @@ fn open_preferences(e: Entry) {
     inspect_file(e, true);
 }
 fn open_copy(e: Entry, finish: impl FnOnce(PathBuf) + 'static) {
-    let local = temp_copy_path(&e.name);
     scoped::run(
         move |route| {
+            if !valid_name(&e.name) {
+                return Err(open_deveco_core::CoreError::InvalidInput(nsh_core::t!(
+                    "device_tools.invalid"
+                )));
+            }
+            let temp = tempfile::tempdir()
+                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))?;
+            let local = temp.path().join(&e.name);
             route.pull(&e, &local)?;
+            // The editor may outlive the device browser.
+            let _ = temp.keep();
             Ok(local)
         },
         finish,

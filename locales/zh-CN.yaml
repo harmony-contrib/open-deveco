@@ -4657,6 +4657,13 @@ memory_editor:
   write: "写入内存"
 
 file_tools:
+  local_conflict: "以下名称已被占用，如何保存文件？"
+  protected: "仅可覆盖名称唯一且可写的普通文件，不能覆盖链接。"
+  skip: "跳过"
+  keep_both: "自动改名"
+  skipped: "已跳过"
+  renamed: "已改名"
+  failed: "失败"
   changed: "目标已更改，请重新打开沙盒。"
   outside: "请输入当前应用沙盒内的路径。"
   rename: "重命名…"
