@@ -89,7 +89,15 @@ pub enum DeviceKey {
 pub enum DeviceInput {
     LongPress(u32, u32),
     Tap(u32, u32),
-    Swipe { from: (u32, u32), to: (u32, u32) },
+    Swipe {
+        from: (u32, u32),
+        to: (u32, u32),
+    },
+    /// A touchpad pinch around a device pixel, relative to the initial span.
+    Pinch {
+        center: (u32, u32),
+        percent: u16,
+    },
     Back,
     Home,
     Key(DeviceKey),

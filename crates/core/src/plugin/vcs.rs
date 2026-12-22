@@ -361,7 +361,8 @@ impl Operation {
             | Self::Conflict { path }
             | Self::Blame { path }
             | Self::Diff { path, .. } => Some(path),
-            Self::History { path }
+            Self::Workflow(Workflow::Commit { only: path, .. })
+            | Self::History { path }
             | Self::GraphPage { path, .. }
             | Self::CompareCommits { path, .. }
             | Self::CommitDiff { path, .. } => path.as_deref(),

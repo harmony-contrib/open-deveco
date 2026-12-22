@@ -950,6 +950,34 @@ fn gesture(from: (u32, u32), to: (u32, u32), elapsed: Duration) -> DeviceInput {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Span {
+    center: (u32, u32),
+    distance: f32,
+}
+
+impl Span {
+    fn between(a: (u32, u32), b: (u32, u32)) -> Self {
+        Self {
+            center: (a.0.midpoint(b.0), a.1.midpoint(b.1)),
+            distance: (a.0.abs_diff(b.0) as f32).hypot(a.1.abs_diff(b.1) as f32),
+        }
+    }
+
+    fn finish(self, end: Self) -> Option<DeviceInput> {
+        if self.distance < 12. || (end.distance - self.distance).abs() < 12. {
+            return None;
+        }
+        let percent = (100. * end.distance / self.distance)
+            .round()
+            .clamp(1., 500.) as u16;
+        (percent != 100).then_some(DeviceInput::Pinch {
+            center: self.center,
+            percent,
+        })
+    }
+}
+
 fn wheel((w, h): (u32, u32), delta: f32) -> Option<DeviceInput> {
     if w == 0 || h < 4 || delta == 0. || !delta.is_finite() {
         return None;
@@ -986,6 +1014,7 @@ fn drop_hap(uris: &[String]) {
 pub(super) fn canvas() -> impl IntoElement {
     let bounds = signal((0f32, 0f32));
     let pressed = signal(None::<((u32, u32), Instant, (u64, u64))>);
+    let pinch = signal(None::<(Span, (u64, u64), (u32, u32))>);
     let last_scroll = signal(None::<Instant>);
     let focus = element_ref();
     view()
@@ -1062,6 +1091,41 @@ pub(super) fn canvas() -> impl IntoElement {
                     else {
                         return;
                     };
+                    // A second contact consumes the single-finger press even
+                    // when the pinch leaves the image or the stream changes.
+                    if event.phase == TouchPhase::Cancel || event.points.len() > 2 {
+                        pressed.set(None);
+                        pinch.set(None);
+                        return;
+                    }
+                    if let [a, b] = event.points.as_slice() {
+                        pressed.set(None);
+                        let bounds = bounds.get_untracked();
+                        let Some((a, b)) = pixel((a.location.x.0, a.location.y.0), bounds, frame)
+                            .zip(pixel((b.location.x.0, b.location.y.0), bounds, frame))
+                        else {
+                            pinch.set(None);
+                            return;
+                        };
+                        let span = Span::between(a, b);
+                        let session = Screen::state().with_untracked(|s| (s.epoch, s.page.version));
+                        match event.phase {
+                            TouchPhase::Start => pinch.set(Some((span, session, frame))),
+                            TouchPhase::End => {
+                                if let Some((start, saved, size)) = pinch.get_untracked()
+                                    && saved == session
+                                    && frame == size
+                                    && let Some(action) = start.finish(span)
+                                {
+                                    input(action);
+                                }
+                                pinch.set(None);
+                            }
+                            _ => {}
+                        }
+                        return;
+                    }
+                    pinch.set(None);
                     let Some(p) = event.points.iter().find(|p| p.changed) else {
                         return;
                     };
@@ -1123,6 +1187,27 @@ mod tests {
         assert!(mirror.recording && mirror.slot.is_some());
         assert!(mirror.finish(3));
         assert!(!mirror.recording && mirror.slot.is_none());
+    }
+
+    #[test]
+    fn pinch_uses_device_pixels_and_ignores_two_finger_pan_and_jitter() {
+        let span = Span::between((100, 600), (300, 600));
+        assert_eq!(
+            span.finish(Span::between((0, 600), (400, 600))),
+            Some(DeviceInput::Pinch {
+                center: (200, 600),
+                percent: 200
+            })
+        );
+        assert_eq!(
+            span.finish(Span::between((150, 600), (250, 600))),
+            Some(DeviceInput::Pinch {
+                center: (200, 600),
+                percent: 50
+            })
+        );
+        assert_eq!(span.finish(Span::between((110, 700), (312, 700))), None);
+        assert_eq!(Span::between((0, 0), (0, 0)).finish(span), None);
     }
 
     #[test]

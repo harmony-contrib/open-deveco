@@ -92,7 +92,10 @@ pub struct MarketplaceEntry {
     pub compatible: bool,
     pub conflict: bool,
     pub installable: bool,
+    /// Only set for the repository matching the complete pinned identity.
     pub installed: Option<String>,
+    /// The repository that owns the installed ID when this entry cannot replace it.
+    pub conflicting_source: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

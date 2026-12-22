@@ -362,17 +362,31 @@ fn competing_repositories_cannot_replace_pinned_plugins_and_incompatible_version
     let entry = host.marketplace(&query).entries.remove(0);
     assert_eq!(entry.source, "second");
     host.install_marketplace(&entry, None).unwrap();
-    a.publish(2, &[a.entry("3.0.0", false)]);
+    a.publish(2, &[a.entry("1.0.0", false)]);
+    let catalog = list(&host);
+    let owner = catalog
+        .entries
+        .iter()
+        .find(|e| e.source == "second")
+        .unwrap();
+    assert_eq!(owner.installed.as_deref(), Some("1.0.0"));
+    assert!(owner.conflicting_source.is_none());
+    let other = catalog.entries.iter().find(|e| e.source == "demo").unwrap();
+    assert!(other.conflict && !other.installable);
+    assert_eq!(other.installed, None);
+    assert_eq!(other.conflicting_source.as_deref(), Some("second"));
+
+    a.publish(3, &[a.entry("3.0.0", false)]);
     assert!(list(&host).updates.is_empty());
-    assert!(
-        !host
-            .marketplace(&MarketplaceQuery {
-                source: "demo".into(),
-                ..Default::default()
-            })
-            .entries[0]
-            .installable
-    );
+    let filtered = host.marketplace(&MarketplaceQuery {
+        source: "demo".into(),
+        ..Default::default()
+    });
+    assert_eq!(filtered.entries.len(), 1);
+    let other = &filtered.entries[0];
+    assert!(other.conflict && !other.installable);
+    assert_eq!(other.installed, None);
+    assert_eq!(other.conflicting_source.as_deref(), Some("second"));
 }
 
 #[test]

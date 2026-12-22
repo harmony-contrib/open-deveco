@@ -123,11 +123,8 @@ pub(super) fn tab_context_menu_items(idx: usize, split: bool) -> Vec<AnyElement>
                     None,
                     tr("tab_menu.copy_path_line"),
                     None,
-                    || false,
-                    move || {
-                        focus();
-                        store::copy_path_line(idx);
-                    },
+                    move || !store::can_copy_path_line(idx, split),
+                    move || store::copy_path_line(idx, split),
                 )
                 .into_element(),
                 context_menu_action(

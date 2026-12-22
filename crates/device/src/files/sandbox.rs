@@ -1,7 +1,7 @@
 //! Each handle is bound to one debuggable bundle and one selected HDC target.
 //! HDC's -b changes the working directory. Keep paths inside it independently.
 use super::*;
-use crate::inspection::Access;
+use crate::inspection::{Access, DIRECT_PATH};
 use open_deveco_core::{DEBUG_FILES_ROOT as ROOT, DebugFiles, TaskContext};
 use sha2::{Digest, Sha256};
 use std::{fs, sync::Arc};
@@ -47,7 +47,7 @@ fn relative(path: &str, root_ok: bool) -> CoreResult<&str> {
 // Arguments here are shell-quoted, relative paths. Verify the complete
 // physical path to catch links in intermediate directories too.
 fn direct(p: &str) -> String {
-    format!(r#"[ ! -L {p} ] && [ "$(realpath {p})" = "$PWD"/{p} ]"#)
+    format!("ode_direct {p}")
 }
 
 fn parent_of(path: &str) -> CoreResult<String> {
@@ -83,6 +83,36 @@ fn local_hash(path: &Path) -> CoreResult<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
+// Some production -b mounts allow writes but deny rename. On those
+// mounts pin the checked file descriptor, verify a private backup and
+// restore on failure. A failed restore leaves the backup for recovery.
+// Other mounts retain atomic replacement via the same-directory copy.
+const REPLACE: &str = r#"ode_hash() { [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$2" ]; }
+ode_replace() (
+    if [ -r data/storage/el2 ]; then
+        cat "$3" > "$2" && ode_hash "$2" "$5" &&
+        ode_direct "$1" && ode_hash "$1" "$4" && mv -f "$2" "$1"
+    else
+        (
+            fd=/proc/self/fd/7
+            ode_direct "$1" && [ "$(stat -Lc %h "$fd")" = 1 ] &&
+            [ "$(stat -Lc %d:%i "$fd")" = "$(stat -c %d:%i "$1")" ] &&
+            ode_hash "$fd" "$4" && ode_hash "$2" "$4" &&
+            (set -C && : > "$2.keep") || exit 1
+            if dd if="$3" of="$fd" conv=fsync status=none && ode_hash "$fd" "$5"; then
+                rm "$2.keep"
+            else
+                if dd if="$2" of="$fd" conv=fsync status=none && ode_hash "$fd" "$4"; then
+                    rm "$2.keep"
+                else
+                    echo "Restore failed. Original saved at $2"
+                fi
+                exit 1
+            fi
+        ) 7<"$1"
+    fi
+);"#;
+
 impl Browser {
     fn command(&self, command: &str) -> CoreResult<String> {
         self.task.check()?;
@@ -91,9 +121,9 @@ impl Browser {
 
     fn execute(&self, command: &str) -> CoreResult<String> {
         // Some transports don't forward the remote exit status.
-        let raw = self
-            .access
-            .file_command(&format!("( {command} ) && echo __ode_success"))?;
+        let raw = self.access.file_command(&format!(
+            "{DIRECT_PATH} ( {command} ) && echo __ode_success"
+        ))?;
         raw.trim_end().strip_suffix("__ode_success")
             .map(str::to_owned)
             .ok_or_else(|| failed(if raw.trim().is_empty() {
@@ -160,13 +190,13 @@ impl Browser {
         let temp = format!("{parent}/.ode-{nonce}.tmp");
         let staging = quote(&incoming);
         self.command(&format!("{} && {}", unused(&staging), unused(&temp)))?;
-        let replace = if expected.is_some() {
-            // Preserve the existing mode and ownership. Never truncate the original.
+        let replace = if let Some(old) = expected {
             let commit = format!(
-                "{check} && {} && cp -p {p} {temp} && {} && cat {staging} > {temp} && {} && {guard} && mv -f {temp} {p}",
+                "{check} && {} && cp -p {p} {temp} && {} && {} && {guard} && \
+                 ode_replace {p} {temp} {staging} {old} {after}",
                 unused(&temp),
                 direct(&temp),
-                hash_guard(&temp, &after)?
+                hash_guard(&temp, old)?
             );
             if path.contains("/preferences/") {
                 let lock = format!("{p}.lock");
@@ -178,12 +208,16 @@ impl Browser {
                 commit
             }
         } else {
-            format!("{check} && mv -n {staging} {p} && {}", unused(&staging))
+            format!(
+                "{check} && if [ -r data/storage/el2 ]; then mv -n {staging} {p} && {}; \
+                 else (set -C && cat {staging} > {p}); fi",
+                unused(&staging)
+            )
         };
         self.task.check()?;
         let result = self.access.transfer(&incoming, local, true).and_then(|_| {
             self.command(&format!(
-                "{} && [ -f {staging} ] && {} && ( {replace} ) && {} && {}",
+                "{REPLACE} {} && [ -f {staging} ] && {} && ( {replace} ) && {} && {}",
                 direct(&staging),
                 hash_guard(&staging, &after)?,
                 direct(&p),
@@ -192,7 +226,7 @@ impl Browser {
         });
         // The unique staging names must still be cleaned up after cancellation.
         let cleanup = self.execute(&format!(
-            "{} && rm -f {staging} && {} && rm -f {temp}",
+            "{} && rm -f {staging} && {} && if [ ! -e {temp}.keep ]; then rm -f {temp}; fi",
             direct(&quote(&ROOT[1..])),
             direct(&parent)
         ));
@@ -240,7 +274,7 @@ impl DebugFiles for Browser {
         let p = quote(relative(dir, true)?);
         parse_listing(
             dir,
-            &self.command(&format!("{} && [ -d {p} ] && ls -la {p}", direct(&p)))?,
+            &self.command(&format!("{} && [ -d {p} ] && ls -lA {p}", direct(&p)))?,
         )
     }
     fn mkdir(&self, path: &str) -> CoreResult<()> {

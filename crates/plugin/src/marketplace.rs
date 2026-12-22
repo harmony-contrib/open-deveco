@@ -322,11 +322,14 @@ impl PluginHost {
                 let supported = compatible(r);
                 let existing = state.index.records.get(id);
                 let remote = existing.and_then(|p| p.market.as_ref());
-                let conflict = cache.repositories.iter().any(|other| {
-                    other.source.id != repo.source.id && other.packages.contains_key(id)
-                });
+                let pinned = remote.is_some_and(|m| m.source == repo.source);
+                let conflicting_source = remote.filter(|_| !pinned).map(|m| m.source.id.clone());
+                let conflict = conflicting_source.is_some()
+                    || cache.repositories.iter().any(|other| {
+                        other.source.id != repo.source.id && other.packages.contains_key(id)
+                    });
                 let allowed = existing.is_none_or(|p| {
-                    remote.is_some_and(|m| m.source == repo.source)
+                    pinned
                         && p.pin
                             .as_ref()
                             .is_some_and(|pin| newer(&r.version, pin.version()))
@@ -337,7 +340,11 @@ impl PluginHost {
                     && allowed
                     && supported
                     && !r.yanked;
-                let installed = state.catalog.plugins.iter().find(|p| p.id == *id);
+                let installed = if pinned {
+                    state.catalog.plugins.iter().find(|p| p.id == *id)
+                } else {
+                    None
+                };
                 if installable && let Some(old) = installed {
                     result.updates.push(UpdateAvailable {
                         id: id.clone(),
@@ -365,6 +372,7 @@ impl PluginHost {
                     conflict,
                     installable,
                     installed: installed.map(|p| p.version.clone()),
+                    conflicting_source,
                 });
             }
         }

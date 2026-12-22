@@ -53,7 +53,21 @@ fn shell(tc: &Settings, id: &str, command: String) -> CoreResult<String> {
 
 pub(super) fn list(tc: &Settings, id: &str, path: &str) -> CoreResult<Vec<Entry>> {
     validate(path, true)?;
-    parse_listing(path, &shell(tc, id, format!("ls -la {}", quote(path)))?)
+    // Production debug shells may stat public mount points without
+    // permission to enumerate /. Only return roots the device confirms.
+    let command = if path == "/" {
+        "if [ -r / ]; then ls -la /; else (cd / && \
+         for p in data mnt storage system; do \
+         if [ -d \"$p\" ]; then ls -ld \"$p\" || exit 1; fi; done); fi"
+            .to_owned()
+    } else {
+        format!("ls -la {}", quote(path))
+    };
+    let out = shell(tc, id, command)?;
+    if path == "/" && out.trim().is_empty() {
+        return Err(failed("No readable device mount points"));
+    }
+    parse_listing(path, &out)
 }
 
 pub(super) fn parse_listing(parent: &str, out: &str) -> CoreResult<Vec<Entry>> {

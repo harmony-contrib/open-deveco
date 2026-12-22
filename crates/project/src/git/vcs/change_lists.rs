@@ -256,6 +256,10 @@ pub(crate) fn execute(root: &Path, request: &Request) -> CoreResult<Snapshot> {
             }
         }
         Request::Blocks(path) => out.blocks = db.blocks(&repo, &changes, path)?,
+        Request::Check { list, action } => {
+            let plan = selection::prepare(&repo, &db, &changes, *list, action)?;
+            out.sources = Some(plan.sources(&repo)?);
+        }
         Request::Preview { list, action } => {
             out.review = Some(selection::prepare(&repo, &db, &changes, *list, action)?.review);
         }

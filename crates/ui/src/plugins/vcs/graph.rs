@@ -1,5 +1,7 @@
 //! Full-width Git tool window. The branch list, commit graph and revision
 //! files share a selection but never own the editor or the Commit tool window.
+mod console;
+mod details;
 mod filters;
 mod pages;
 mod references;
@@ -30,6 +32,7 @@ struct Log {
     selected: Option<String>,
     compare: Option<String>,
     files: Arc<Vec<VcsChange>>,
+    details: Option<Arc<vcs::Snapshot>>,
     loading_files: bool,
     error: Option<String>,
     root_errors: Vec<String>,
@@ -76,6 +79,8 @@ fn edit_search(change: impl FnOnce(&mut vcs::LogSearch), immediate: bool) {
 }
 
 pub(super) fn reset() {
+    console::reset();
+    preview::clear::<true>(true);
     crate::projects::local::<Log>().update(|s| {
         *s = Log {
             serial: s.serial + 1,
@@ -136,6 +141,7 @@ fn open_history(path: Option<String>, scoped: bool) {
         path,
         ..Default::default()
     });
+    preview::clear::<true>(false);
     filters::close();
     load(false);
 }
@@ -232,10 +238,12 @@ fn select(root: PathBuf, id: String) {
     let state = signal.get_untracked();
     let request = state.request + 1;
     let same = state.selected_root == root;
+    preview::clear::<true>(false);
     let from = state.compare.filter(|s| same && s != &id);
     signal.update(|s| {
         s.request = request;
         s.loading_files = true;
+        s.details = None;
         s.files = Arc::default();
         s.selected_root = root.clone();
         if !same {
@@ -244,6 +252,24 @@ fn select(root: PathBuf, id: String) {
         s.selected = Some(id.clone());
         s.error = None;
     });
+    read(
+        root.clone(),
+        Operation::Query(vcs::Query::Details { id: id.clone() }),
+        move |result| {
+            signal.update(|s| {
+                if s.request != request {
+                    return;
+                }
+                match result {
+                    Ok(Response::Snapshot(data @ vcs::Snapshot::Details { .. })) => {
+                        s.details = Some(Arc::new(data))
+                    }
+                    Err(e) => s.error = Some(e),
+                    _ => log::warn!("Unexpected Git details result"),
+                }
+            });
+        },
+    );
     read(root, Operation::CommitFiles { id, from }, move |result| {
         signal.update(|s| {
             if s.request != request {
@@ -256,15 +282,38 @@ fn select(root: PathBuf, id: String) {
                 _ => log::warn!("Unexpected Git file result"),
             }
         });
+        if signal.with_untracked(|s| s.request == request) && preview::visible::<true>() {
+            preview_first();
+        }
     });
 }
 
+pub(super) fn preview_first() {
+    let state = crate::projects::local::<Log>().get_untracked();
+    if let Some(id) = state.selected
+        && let Some(file) = state.files.first()
+    {
+        show_patch(
+            state.selected_root,
+            id,
+            state.compare,
+            Some(file.path.clone()),
+            false,
+        );
+    }
+}
+
 fn show_patch(root: PathBuf, id: String, base: Option<String>, path: Option<String>, jump: bool) {
+    let inline = !jump && path.is_some() && preview::visible::<true>();
     let op = match base.filter(|b| b != &id) {
         Some(from) => Operation::CompareCommits { from, to: id, path },
         None => Operation::CommitDiff { id, path },
     };
-    super::diff_tabs::history_detail(root, op, jump);
+    if inline {
+        preview::load::<true>(root, op);
+    } else {
+        super::diff_tabs::history_detail(root, op, jump);
+    }
 }
 
 fn branch_action(icon: Lucide, key: &'static str, op: Operation) -> AnyElement {
@@ -670,7 +719,7 @@ fn history_file(
 
 fn files() -> AnyElement {
     let s = crate::projects::local::<Log>().get();
-    let Some(id) = s.selected else {
+    let Some(id) = s.selected.clone() else {
         return super::super::manager::note(tr(if s.busy {
             "vcs.busy"
         } else {
@@ -747,6 +796,7 @@ fn files() -> AnyElement {
         .min_h(px(0.))
         .flex_col()
         .child(scroll().w_full().min_h(px(0.)).flex_1().child(list))
+        .child(preview::pane::<true>())
         .child(
             view()
                 .w_full()
@@ -802,23 +852,9 @@ fn files() -> AnyElement {
                                 }
                             },
                         )),
-                )
-                .child(
-                    text(row.commit.message.clone())
-                        .w_full()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(12.5))
-                        .text_color(|| theme().foreground),
-                )
-                .child(
-                    text(author)
-                        .w_full()
-                        .truncate()
-                        .text_size(px(11.))
-                        .text_color(|| theme().muted_foreground),
                 ),
         )
+        .child(details::render(&s, &row.commit.message, author))
         .into_element()
 }
 
@@ -1044,18 +1080,27 @@ fn branch_tools(creating: Signal<bool>) -> impl IntoElement {
 }
 
 fn workbench() -> AnyElement {
-    let creating = signal(false);
+    let console_open = signal(false);
     let bar = crate::panels::tool_header()
         .child(crate::panels::panel_title(store::BottomTab::Git).pr_2())
         .h(px(40.))
         .gap_1()
         .border_b_1()
         .border_color(|| theme().border)
-        .child(
-            text(tr("vcs.log"))
-                .text_size(px(13.))
-                .text_color(|| theme().foreground),
-        )
+        .child(crate::controls::tab_item(
+            tr("vcs.log"),
+            move || !console_open.get(),
+            move || console_open.set(false),
+        ))
+        .child(crate::controls::tab_item(
+            tr("vcs.console"),
+            move || console_open.get(),
+            move || {
+                console_open.set(true);
+                console::refresh();
+            },
+        ))
+        .child(when(move || !console_open.get(), preview::toggle::<true>))
         .child(view().flex_1())
         .child(when(repositories::multiple, || {
             view()
@@ -1072,6 +1117,26 @@ fn workbench() -> AnyElement {
                 .child(dynamic(repositories::picker))
         }))
         .child(crate::panels::hide_tool());
+    view()
+        .size_full()
+        .min_h(px(0.))
+        .flex_col()
+        .bg(|| theme().card)
+        .border_t_1()
+        .border_color(|| theme().border)
+        .child(bar)
+        .child(
+            view()
+                .w_full()
+                .flex_1()
+                .min_h(px(0.))
+                .child(when(move || console_open.get(), console::content).otherwise(log_content)),
+        )
+        .into_element()
+}
+
+fn log_content() -> AnyElement {
+    let creating = signal(false);
     let branches = view()
         .size_full()
         .min_h(px(0.))
@@ -1128,11 +1193,6 @@ fn workbench() -> AnyElement {
     view()
         .size_full()
         .min_h(px(0.))
-        .flex_col()
-        .bg(|| theme().card)
-        .border_t_1()
-        .border_color(|| theme().border)
-        .child(bar)
         .child(
             view()
                 .w_full()

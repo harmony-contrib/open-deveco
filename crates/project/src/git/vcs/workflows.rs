@@ -1,5 +1,7 @@
 //! Host-only Git workflows share the existing serialized review/confirm protocol.
+mod branches;
 mod changes;
+pub(super) use changes::format_patch;
 mod management;
 mod replay;
 pub use replay::edit_rebase_sequence;
@@ -58,12 +60,15 @@ impl Repository<'_> {
             "--git-path",
             "CHERRY_PICK_HEAD",
             "--git-path",
+            "REVERT_HEAD",
+            "--git-path",
             "MERGE_HEAD",
         ])?;
         for (marker, state) in markers.lines().zip([
             Progress::Rebasing,
             Progress::Rebasing,
             Progress::CherryPicking,
+            Progress::Reverting,
             Progress::Merging,
         ]) {
             if self.0.join(marker).try_exists().map_err(io)? {
@@ -75,6 +80,33 @@ impl Repository<'_> {
 
     pub(super) fn query(&self, query: &Query) -> CoreResult<Response> {
         Ok(Response::Snapshot(match query {
+            Query::Console => Snapshot::Console(super::super::console::read(self.0)),
+            Query::PushTarget { source } => self.push_target(source.as_deref())?,
+            Query::Submodules => {
+                Snapshot::Submodules(self.git(&["submodule", "status", "--recursive"])?)
+            }
+            Query::Details { id } => {
+                let hash = self.resolve(id)?;
+                let info = self.git(&[
+                    "show",
+                    "-s",
+                    "--no-show-signature",
+                    "--format=%P%x00%B",
+                    &hash,
+                    "--",
+                ])?;
+                let (parents, message) = info
+                    .split_once('\0')
+                    .ok_or_else(|| invalid("Malformed Git commit"))?;
+                Snapshot::Details {
+                    message: message.trim_end_matches('\n').to_owned(),
+                    parents: parents
+                        .split_ascii_whitespace()
+                        .map(str::to_owned)
+                        .collect(),
+                    references: self.containing_refs(Some(&hash))?,
+                }
+            }
             Query::Progress => Snapshot::Progress(self.progress()?),
             Query::Remotes => Snapshot::Remotes(self.remotes()?),
             Query::Worktrees => Snapshot::Worktrees(self.worktrees()?),
@@ -195,6 +227,12 @@ impl Repository<'_> {
         };
         let p = &mut plan;
         match flow {
+            Workflow::Push(_)
+            | Workflow::FetchAll
+            | Workflow::DeleteRemoteBranch { .. }
+            | Workflow::RenameBranch { .. }
+            | Workflow::ForceDeleteBranch { .. }
+            | Workflow::UpdateSubmodules => self.review_branch(flow, p)?,
             Workflow::Update { .. } => {
                 let snapshot = self.worktree_snapshot()?;
                 p.revision.push_str(&format!("\nautostash={snapshot}\n"));
@@ -216,7 +254,8 @@ impl Repository<'_> {
                     ])?);
                 }
             }
-            Workflow::CherryPick { id }
+            Workflow::Revert { id }
+            | Workflow::CherryPick { id }
             | Workflow::Rebase { base: id, .. }
             | Workflow::Reset { id, .. }
             | Workflow::Checkout { id } => {
@@ -237,6 +276,7 @@ impl Repository<'_> {
                 }
                 let mode = match flow {
                     Workflow::Reset { mode, .. } => format!("reset {mode:?}"),
+                    Workflow::Revert { .. } => "revert".into(),
                     Workflow::CherryPick { .. } => "cherry-pick".into(),
                     Workflow::Checkout { .. } => "checkout --detach".into(),
                     Workflow::Rebase { steps, .. } => {
@@ -260,7 +300,7 @@ impl Repository<'_> {
                     &target,
                     "--",
                 ];
-                if matches!(flow, Workflow::CherryPick { .. }) {
+                if matches!(flow, Workflow::CherryPick { .. } | Workflow::Revert { .. }) {
                     args = vec![
                         "show",
                         "--no-show-signature",
@@ -311,6 +351,7 @@ impl Repository<'_> {
                     Progress::Merging => "MERGE_HEAD",
                     Progress::Rebasing => "REBASE_HEAD",
                     Progress::CherryPicking => "CHERRY_PICK_HEAD",
+                    Progress::Reverting => "REVERT_HEAD",
                 };
                 let paused = self.run(&["rev-parse", "--verify", "--quiet", marker])?;
                 if !matches!(paused.exit_code, Some(0 | 1)) {
@@ -347,6 +388,22 @@ impl Repository<'_> {
     ) -> CoreResult<String> {
         let target = plan.target_revision.as_deref().unwrap_or_default();
         match flow {
+            Workflow::Push(_)
+            | Workflow::FetchAll
+            | Workflow::DeleteRemoteBranch { .. }
+            | Workflow::RenameBranch { .. }
+            | Workflow::ForceDeleteBranch { .. }
+            | Workflow::UpdateSubmodules => self.apply_branch(flow, plan),
+            Workflow::Revert { .. } => self.run_history(&["revert", "--no-edit", target]),
+            Workflow::Commit {
+                message,
+                only,
+                options,
+            } => self.git(&super::review::commit_args(
+                message,
+                only.as_deref(),
+                options,
+            )?),
             Workflow::Update { .. } => self.synchronize(plan, head),
             Workflow::CherryPick { .. } => self.run_history(&["cherry-pick", "--no-edit", target]),
             Workflow::Rebase { steps: None, .. } => {
@@ -360,6 +417,7 @@ impl Repository<'_> {
                     Progress::Merging => "merge",
                     Progress::Rebasing => "rebase",
                     Progress::CherryPicking => "cherry-pick",
+                    Progress::Reverting => "revert",
                 };
                 let flag = match action {
                     Resume::Continue => "--continue",

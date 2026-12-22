@@ -29,7 +29,7 @@ impl Repository<'_> {
         self.verify_branch(name)
     }
 
-    fn endpoint(&self, name: &str, push: bool) -> CoreResult<String> {
+    pub(super) fn endpoint(&self, name: &str, push: bool) -> CoreResult<String> {
         self.remote_name(name)?;
         let mut args = vec!["remote", "get-url", "--all"];
         if push {

@@ -439,6 +439,7 @@ pub(super) fn select(index: usize, record: bool) {
 
         s.join_group(index, s.groups.split_focused);
         if s.active_file_index != Some(index) {
+            s.remember_tab_line();
             if let Some(old) = s.active_file_index.and_then(|i| s.files.get(i)) {
                 s.navigation.visit_tab(&old.full_path);
             }
@@ -560,6 +561,9 @@ fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous:
 
 // Only the final view releases the shared buffer and its LSP/undo state.
 fn remove_tab(s: &mut IdeState, index: usize, split: bool, record: bool) {
+    if let Some(file) = s.files.get(index) {
+        s.groups.last_lines[split as usize].remove(&file.full_path);
+    }
     if record && let Some(file) = s.files.get(index) {
         s.groups.closed.push(file.full_path.clone());
     }
@@ -856,14 +860,20 @@ pub(crate) fn close_side_tabs(index: usize, left: bool) {
     )
 }
 
-pub(crate) fn copy_path_line(index: usize) {
-    if let Some(path) = tab_file_path(index) {
-        let line = if active_file_index() == Some(index) {
-            editor_cursor_pos().0.max(1)
-        } else {
-            1
-        };
-        copy_text_to_clipboard("path:line", format!("{}:{line}", path.display()));
+pub(crate) fn can_copy_path_line(index: usize, split: bool) -> bool {
+    state().with(|s| s.tab_line(index, split).is_some())
+}
+
+pub(crate) fn copy_path_line(index: usize, split: bool) {
+    let value = state().with_untracked(|s| {
+        let line = s.tab_line(index, split)?;
+        Some(format!(
+            "{}:{line}",
+            s.files.get(index)?.full_path.display()
+        ))
+    });
+    if let Some(value) = value {
+        copy_text_to_clipboard("path:line", value);
     }
 }
 
