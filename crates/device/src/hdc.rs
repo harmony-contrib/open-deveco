@@ -1,6 +1,8 @@
 //! `hdc` CLI 双模式设备通信封装（枚举设备、端口转发、包安装与 Ability 拉起）。
 
 mod diagnostics;
+#[cfg(all(test, unix))]
+mod discovery_tests;
 pub(crate) use diagnostics::check;
 
 use std::env;
@@ -395,28 +397,27 @@ pub(crate) fn run_hdc(toolchain: &ToolchainSettings, args: &[String]) -> CoreRes
     Ok(stdout)
 }
 
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(8);
+
+fn discover(hdc: &Path, timeout: Duration) -> CoreResult<Vec<DeviceInfo>> {
+    // Use the same bounded output capture and deadline as the connection
+    // assistant. A timeout is terminal: a second probe would block refresh again.
+    let cancel = AtomicBool::new(false);
+    let run = |args: &[&str]| {
+        let args: Vec<_> = args.iter().copied().map(String::from).collect();
+        execute(hdc, &args, timeout, Some(&cancel))
+            .map_err(|e| CoreError::ProcessFailed(format!("hdc {}: {e}", args.join(" "))))
+    };
+    let mut output = run(&["list", "targets", "-v"])?;
+    if !output.status.success() {
+        output = run(&["list", "targets"])?;
+    }
+    Ok(parse_list_targets(&String::from_utf8_lossy(&output.stdout)))
+}
+
 pub fn list_devices(toolchain: &ToolchainSettings) -> CoreResult<Vec<DeviceInfo>> {
     match resolve_hdc(toolchain) {
-        Ok(hdc) => {
-            let output = Command::new(&hdc)
-                .args(["list", "targets", "-v"])
-                .output()
-                .map_err(|err| {
-                    CoreError::ProcessFailed(format!("failed to execute {}: {err}", hdc.display()))
-                })?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if output.status.success() {
-                return Ok(parse_list_targets(&stdout));
-            }
-            let fallback = Command::new(&hdc)
-                .args(["list", "targets"])
-                .output()
-                .map_err(|err| {
-                    CoreError::ProcessFailed(format!("failed to execute {}: {err}", hdc.display()))
-                })?;
-            let fb_out = String::from_utf8_lossy(&fallback.stdout);
-            Ok(parse_list_targets(&fb_out))
-        }
+        Ok(hdc) => discover(&hdc, DISCOVERY_TIMEOUT),
         Err(err) => {
             log::info!("HDC binary not available when listing devices: {err}");
             Ok(Vec::new())

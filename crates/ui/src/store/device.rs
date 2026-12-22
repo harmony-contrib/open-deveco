@@ -590,7 +590,7 @@ mod tests {
         app.wait_for("HiLog 1 · eval x + 1")
     }
 
-    struct DelayedDevice(Mutex<mpsc::Receiver<()>>);
+    struct DelayedDevice(Mutex<mpsc::Receiver<CoreResult<()>>>);
 
     impl DeviceService for DelayedDevice {
         fn name(&self) -> &'static str {
@@ -602,7 +602,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .recv_timeout(Duration::from_secs(5))
-                .unwrap();
+                .unwrap()?;
             Ok(vec![DeviceInfo {
                 id: "test-device".into(),
                 name: "Phone".into(),
@@ -630,9 +630,25 @@ mod tests {
             )
             .child(when(devices_refreshing, move || {
                 let finish = finish.clone();
-                nsh_base::button()
-                    .on_press(move || finish.send(()).unwrap())
-                    .child(text("Complete"))
+                let timeout = finish.clone();
+                view()
+                    .flex_col()
+                    .child(
+                        nsh_base::button()
+                            .on_press(move || finish.send(Ok(())).unwrap())
+                            .child(text("Complete")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .on_press(move || {
+                                timeout
+                                    .send(Err(open_deveco_core::CoreError::ProcessFailed(
+                                        "HDC timed out".into(),
+                                    )))
+                                    .unwrap()
+                            })
+                            .child(text("Timeout")),
+                    )
             }))
             .child(text(|| selected_device_id().unwrap_or_default()))
     }
@@ -647,6 +663,10 @@ mod tests {
         app.press("Refresh")?;
         app.wait_for("Complete")?;
         app.press("Refresh")?;
+        app.press("Timeout")?;
+        app.wait_for_gone("Complete", Duration::from_secs(1))?;
+        app.press("Refresh")?;
+        app.wait_for("Complete")?;
         app.press("Complete")?;
         app.wait_for("test-device")?;
         app.wait_for_gone("Complete", Duration::from_secs(1))
