@@ -335,3 +335,44 @@ impl LanguageToolchainService for Native {
         Ok(paths)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use open_deveco_core::{AllocationSite, ProfileArtifact, TraceSpan};
+
+    #[test]
+    fn paired_profile_reports_include_analysis_and_leave_recordings_on_the_host() {
+        let mut report = ProfileReport {
+            device_id: "phone".into(),
+            spans: vec![TraceSpan {
+                name: "Render".into(),
+                ..Default::default()
+            }],
+            allocations: vec![AllocationSite {
+                bytes: 512,
+                ..Default::default()
+            }],
+            artifacts: vec![ProfileArtifact {
+                extension: "htrace",
+                data: std::sync::Arc::from(&b"raw trace"[..]),
+            }],
+            ..Default::default()
+        };
+        let mut wire = serde_json::to_value(&report).unwrap();
+        assert!(wire.get("artifacts").is_none());
+        report.artifacts.clear();
+        assert_eq!(
+            serde_json::from_value::<ProfileReport>(wire.clone()).unwrap(),
+            report
+        );
+
+        // Older nodes send neither trace spans nor allocation data.
+        let old = wire.as_object_mut().unwrap();
+        old.remove("spans");
+        old.remove("allocations");
+        let old: ProfileReport = serde_json::from_value(wire).unwrap();
+        assert_eq!(old.device_id, "phone");
+        assert!(old.spans.is_empty() && old.allocations.is_empty() && old.artifacts.is_empty());
+    }
+}

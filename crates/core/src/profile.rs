@@ -160,7 +160,7 @@ pub struct MonitorSample {
     pub network_kib_s: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TraceSpan {
     pub pid: Option<u32>,
     pub tid: u32,
@@ -174,7 +174,7 @@ pub struct TraceSpan {
     pub vsync: Option<u64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AllocationSite {
     pub stack: Vec<String>,
     pub bytes: u64,
