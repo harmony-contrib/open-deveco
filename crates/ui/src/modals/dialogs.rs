@@ -628,6 +628,7 @@ mod tests {
         fetched: Vec<i64>,
         patches: Vec<(PathBuf, bool)>,
         restored: Vec<i64>,
+        restored_paths: Vec<PathBuf>,
         days: Option<u16>,
         disk_content: String,
     }
@@ -935,6 +936,7 @@ mod tests {
                 paths.push(root.join(item.file_path));
                 s.disk_content = item.content;
             }
+            s.restored_paths.clone_from(&paths);
             Ok(paths)
         }
         fn set_local_history_days(&self, days: u16) -> CoreResult<()> {
@@ -1564,6 +1566,88 @@ mod tests {
         assert_eq!(project.history_entries[0].file_path, "active.ets");
         assert_eq!(project.disk_content, "old snapshot");
 
+        Ok(())
+    }
+
+    #[component]
+    fn HistoryRescanHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::ZhCn);
+        store::seed_plugin_editor();
+        view()
+            .w_full()
+            .h_full()
+            .child(
+                view()
+                    .flex_col()
+                    .children(["insert", "remove", "delete"].map(|action| {
+                        button()
+                            .on_press(move || {
+                                let before: &[&str] = if action == "remove" {
+                                    &["A.ets", "B.ets", "C.ets"]
+                                } else {
+                                    &["B.ets", "C.ets"]
+                                };
+                                store::seed_history_listing(before);
+                                store::open_local_history_stub(
+                                    usize::from(action == "remove"),
+                                    "show_history",
+                                );
+                                // Model a watcher refresh after the modal captured its target.
+                                store::seed_history_listing(match action {
+                                    "insert" => &["A.ets", "B.ets", "C.ets"],
+                                    "remove" => &["B.ets", "C.ets"],
+                                    _ => &["C.ets"],
+                                });
+                            })
+                            .child(text(action))
+                    })),
+            )
+            .child(local_history_modal())
+    }
+
+    #[test]
+    fn history_revalidates_the_displayed_path_after_rescans() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        for action in ["insert", "remove", "delete"] {
+            let state = Arc::new(Mutex::new(MockProjectState {
+                history_entries: vec![LocalHistoryEntry {
+                    id: 1,
+                    file_path: "B.ets".into(),
+                    timestamp_ms: 1_700_000_000_000,
+                    label: None,
+                    byte_len: 3,
+                    content: "old".into(),
+                }],
+                disk_content: "disk".into(),
+                ..Default::default()
+            }));
+            let _restore = install_mock_services(state.clone());
+            let mut app = Headless::start(EngineConfig {
+                viewport: Size::new(Points(880.0), Points(620.0)),
+                ..EngineConfig::new(Root::of::<HistoryRescanHarness>())
+            })
+            .unwrap();
+            app.wait_for(action)?;
+            app.press(action)?;
+            app.wait_for("id:history-diff")?;
+            app.press("id:history-revert-version")?;
+            app.wait_for("id:history-confirm")?;
+            app.press("id:history-confirm")?;
+            if action == "delete" {
+                app.wait_for("id:history-error")?;
+                app.wait_for("id:history-confirm")?;
+                let s = state.lock().unwrap();
+                assert!(s.restored_paths.is_empty());
+                assert_eq!(s.disk_content, "disk");
+            } else {
+                app.wait_for_gone("id:history-confirm", Duration::from_secs(2))?;
+                let s = state.lock().unwrap();
+                assert_eq!(s.restored_paths.len(), 1);
+                assert!(s.restored_paths[0].ends_with("B.ets"));
+                assert_eq!(s.disk_content, "old");
+            }
+        }
         Ok(())
     }
 
