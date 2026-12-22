@@ -69,7 +69,7 @@ fn nested_conflicts_require_confirmation_and_recheck_same_inode_after_transfer()
     let dest = root.join("folder/data");
     fs::write(&dest, "old").unwrap();
     let (plan, items) = scan(root, vec![entry("/folder", true)]);
-    assert_eq!(plan.conflicts, [dest.clone()]);
+    assert_eq!(plan.conflicts, std::slice::from_ref(&dest));
     assert!(plan.can_replace);
     let result = plan
         .run(&items, Choice::Skip, &mut |_, _| panic!("skipped file"))
