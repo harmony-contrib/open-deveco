@@ -96,6 +96,9 @@ impl Repository<'_> {
             Some(open_deveco_core::plugin::vcs::Progress::CherryPicking) => {
                 Some(self.resolve("CHERRY_PICK_HEAD")?)
             }
+            Some(open_deveco_core::plugin::vcs::Progress::Reverting) => {
+                Some(self.resolve("REVERT_HEAD")?)
+            }
             _ => self.merge_head()?,
         };
         let binary::Inputs {

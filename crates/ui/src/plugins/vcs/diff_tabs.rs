@@ -431,7 +431,9 @@ fn render(split: bool, p: Preview) -> AnyElement {
     let Some(patch) = p.patch() else {
         return note(tr("vcs.no_diff")).into_element();
     };
-    let first = first_change(patch);
+    let first = (patch.len() <= super::panel::RICH_PATCH)
+        .then(|| first_change(patch))
+        .flatten();
     let initial = p.line.or(first).unwrap_or(1);
     let dv = component_ref::<DiffView>();
     let body = if first.is_none() {

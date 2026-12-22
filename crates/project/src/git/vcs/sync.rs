@@ -52,7 +52,8 @@ fn step(path: &Path, action: &Request, seen: &mut HashSet<PathBuf>) -> CoreResul
                 _ => return Err(CoreError::ProcessFailed(check.err_summary())),
             }
         }
-        Operation::Commit { .. } => {
+        Operation::Commit { .. }
+        | Operation::Workflow(open_deveco_core::plugin::vcs::Workflow::Commit { .. }) => {
             let changes = repo.status()?;
             if changes.iter().any(|c| c.status == ChangeKind::Conflicted) {
                 return Err(invalid("Resolve conflicts before committing"));
@@ -97,7 +98,7 @@ pub(crate) fn plan(
             .map_err(|e| invalid(&format!("{} · {e}", root.display())))?;
         if let Some(p) = &row.preview {
             bytes += p.patch.as_ref().map_or(0, String::len) + p.detail.len();
-            if bytes > MAX_BYTES {
+            if bytes > REVIEW_BYTES {
                 return Err(invalid("Combined Git review exceeds the preview limit"));
             }
         }

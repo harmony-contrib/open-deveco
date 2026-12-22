@@ -189,3 +189,61 @@ fn adjacent_hunks_can_be_committed_or_shelved_without_taking_the_other_list() {
         assert_eq!(fs::read_to_string(f).unwrap(), "new\none\ntwo\nlast\n");
     }
 }
+
+#[test]
+fn amend_and_format_only_reviewed_list_sources() {
+    use open_deveco_core::plugin::vcs::CommitOptions;
+    let r = Repo::new("list-options");
+    let repo = Repository(&r.0);
+    fs::write(r.0.join("outside.ets"), "original\n").unwrap();
+    r.git(&["add", "outside.ets"]);
+    r.git(&["commit", "-m", "initial"]);
+    fs::write(r.0.join("outside.ets"), "other\n").unwrap();
+    r.git(&["add", "outside.ets"]);
+    let id = add(&r);
+    fs::write(r.0.join("new.ets"), "const a=1;\n").unwrap();
+    let action = |prepared| Action::CommitWithOptions {
+        message: "reviewed".into(),
+        options: CommitOptions {
+            amend: true,
+            sign_off: true,
+            no_verify: true,
+            author: "R <r@example.org>".into(),
+        },
+        prepared,
+    };
+    let mut selected = call(
+        &r,
+        Check {
+            list: id,
+            action: action(None),
+        },
+    )
+    .sources
+    .unwrap();
+    assert_eq!(selected.files.len(), 1);
+    assert_eq!(selected.files[0].path, "new.ets");
+    selected.files[0].text = "const a = 1;\n".into();
+    apply(&r, id, action(Some(selected)));
+    assert_eq!(
+        repo.git(&["rev-list", "--count", "HEAD"]).unwrap().trim(),
+        "1"
+    );
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%ae"]).unwrap().trim(),
+        "r@example.org"
+    );
+    assert_eq!(
+        repo.git(&["show", "HEAD:new.ets"]).unwrap(),
+        "const a = 1;\n"
+    );
+    assert_eq!(
+        fs::read_to_string(r.0.join("new.ets")).unwrap(),
+        "const a = 1;\n"
+    );
+    assert_eq!(repo.git(&["show", ":outside.ets"]).unwrap(), "other\n");
+    assert_eq!(
+        repo.git(&["diff", "--name-only", "--cached"]).unwrap(),
+        "outside.ets\n"
+    );
+}

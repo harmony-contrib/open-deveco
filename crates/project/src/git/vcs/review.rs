@@ -1,11 +1,53 @@
 //! A two-phase, host-owned review. Recompute the repository snapshot before
 //! applying the exact selected action, including path, branch, and message.
 use super::*;
-use open_deveco_core::plugin::vcs::Preview;
+use open_deveco_core::plugin::vcs::{CommitOptions, Preview, Workflow};
 use std::io::Read;
 use std::sync::Mutex;
 
 pub(super) static WRITES: Mutex<()> = Mutex::new(());
+
+pub(super) fn commit_args<'a>(
+    message: &'a str,
+    only: Option<&'a str>,
+    options: &'a CommitOptions,
+) -> CoreResult<Vec<&'a str>> {
+    let mut args = vec!["commit"];
+    if options.amend {
+        if only.is_some() {
+            return Err(invalid("Amend from the index or a changelist"));
+        }
+        args.push("--amend");
+    }
+    if options.sign_off {
+        args.push("--signoff");
+    }
+    if options.no_verify {
+        args.push("--no-verify");
+    }
+    let author = options.author.trim();
+    if !author.is_empty() {
+        let valid = author
+            .strip_suffix('>')
+            .and_then(|s| s.split_once('<'))
+            .is_some_and(|(name, email)| {
+                !name.trim().is_empty()
+                    && !name.contains('>')
+                    && email.contains('@')
+                    && !email.contains(['<', '>'])
+                    && !email.contains(char::is_whitespace)
+            });
+        if !valid || author.len() > 512 || author.contains(char::is_control) {
+            return Err(invalid("Enter an author as Name <email@example.com>"));
+        }
+        args.extend(["--author", author]);
+    }
+    args.extend(["--message", message]);
+    if let Some(path) = only {
+        args.extend(["--only", "--", path]);
+    }
+    Ok(args)
+}
 
 impl Repository<'_> {
     pub(super) fn verify_branch(&self, name: &str) -> CoreResult<()> {
@@ -133,6 +175,41 @@ impl Repository<'_> {
     }
 
     pub(super) fn preview(&self, request: &Request, head: &str) -> CoreResult<Preview> {
+        if let Operation::Workflow(Workflow::Commit {
+            message,
+            only,
+            options,
+        }) = &request.operation
+        {
+            let args = commit_args(message, only.as_deref(), options)?;
+            let message = message.clone();
+            let operation = if let Some(path) = only {
+                Operation::CommitFile {
+                    path: path.clone(),
+                    message,
+                }
+            } else if options.amend {
+                Operation::Amend { message }
+            } else {
+                Operation::Commit { message }
+            };
+            let mut plan = self.preview(
+                &Request {
+                    operation,
+                    confirmation: None,
+                    ..request.clone()
+                },
+                head,
+            )?;
+            plan.operation = request.operation.clone();
+            let flags = args
+                .split(|arg| *arg == "--message")
+                .next()
+                .unwrap_or_default()
+                .join(" ");
+            plan.detail = format!("git {flags}\n{}", plan.detail);
+            return Ok(plan);
+        }
         let branch = self.branch()?;
         let mut revision = format!("{:?}\n{head}\n{branch}\n", self.0);
         let mut target_revision = None;

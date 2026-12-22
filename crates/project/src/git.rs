@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use open_deveco_core::{CoreError, CoreResult, GitCommitEntry};
 
+mod console;
 pub(crate) mod roots;
 pub(crate) mod vcs;
 
@@ -174,6 +175,23 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    let args = args.into_iter().collect::<Vec<_>>();
+    let result = collect_git(cwd, &args, timeout, limit, input, cancel, override_);
+    if let Some(root) = cwd {
+        console::record(root, &args, &result);
+    }
+    result
+}
+
+fn collect_git<S: AsRef<OsStr>>(
+    cwd: Option<&Path>,
+    args: &[S],
+    timeout: Duration,
+    limit: Option<usize>,
+    input: Option<&str>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    override_: Option<GitOverride<'_>>,
+) -> CoreResult<(Option<i32>, Vec<u8>, Vec<u8>)> {
     if cfg!(target_env = "ohos") {
         return Err(CoreError::NotImplemented("git CLI"));
     }

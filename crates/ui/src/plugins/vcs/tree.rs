@@ -265,6 +265,12 @@ impl Tree {
     fn select(self, row: &Node) {
         self.anchor.focus();
         self.cursor.selected.set(row.id.clone());
+        if self.provider.with(|p| p.id.is_empty())
+            && preview::visible::<false>()
+            && let Some(c) = self.file(row)
+        {
+            preview::change(&c);
+        }
     }
 
     fn reveal(self, rank: usize) {
@@ -583,7 +589,13 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
         .gap_1()
         .on_press(move |event: &PressEvent| {
             tree.select(&item);
-            tree.open(&item, event.clicks > 1);
+            if item.file.is_none()
+                || event.clicks > 1
+                || !preview::visible::<false>()
+                || !tree.provider.with(|p| p.id.is_empty())
+            {
+                tree.open(&item, event.clicks > 1);
+            }
         });
     if node.file.is_none() {
         let id = stored(node.id.clone());
@@ -922,12 +934,15 @@ pub(super) fn changes(
         && !changes.iter().any(|c| c.status == ChangeKind::Conflicted)
         && list_mode;
     area = area.child(tree_view(w, provider, cursor, list_mode));
+    if provider.id.is_empty() && w.directory.is_none() {
+        area = area.child(preview::pane::<false>());
+    }
     // A repository-wide commit can include staged files outside this view.
     if provider.supports("commit") && w.directory.is_none() {
         let draft = crate::projects::local::<Draft>();
         let only = w.only.clone();
         let merging = provider.id.is_empty() && store::git::merging();
-        let amend = provider.supports("amend") && only.is_none() && !merging && !list_mode;
+        let amend = provider.supports("amend") && only.is_none() && !merging;
         let mut form = view()
             .flex_col()
             .p_2()
@@ -1027,12 +1042,9 @@ pub(super) fn changes(
             );
         }
         if list_mode {
-            let disabled = move || lists::disabled() || draft.with(|d| d.message.trim().is_empty());
-            commit_keys(cursor, false, disabled, move |_| {
-                if let Some(id) = lists::checked() {
-                    lists::review(id, false)
-                }
-            });
+            let disabled =
+                move || lists::commit_disabled() || draft.with(|d| d.message.trim().is_empty());
+            commit_keys(cursor, true, disabled, lists::commit);
             return area
                 .child(form.child(lists::buttons(disabled)))
                 .into_element();

@@ -28,6 +28,7 @@ pub(crate) fn active_search_list() -> (String, std::collections::BTreeSet<PathBu
 }
 mod menus;
 mod panel;
+mod preview;
 mod repositories;
 mod sync;
 pub(crate) use branches::{branch_menu, status_menu};
@@ -97,6 +98,10 @@ struct Draft {
     amend: bool,
     analyze: bool,
     reformat: bool,
+    optimize: bool,
+    linter: bool,
+    todo: bool,
+    options: vcs::CommitOptions,
 }
 
 #[derive(Clone, Default)]
@@ -141,6 +146,7 @@ pub(crate) fn reset_repository(next: Option<&std::path::Path>) {
             ..Window::default()
         }
     });
+    preview::clear::<false>(true);
     graph::reset();
     lists::reset();
     merge::reset();
@@ -394,6 +400,10 @@ pub(crate) fn live_status(answer: Result<Response, String>) {
 }
 
 fn begin(provider: Provider, operation: Operation) {
+    if provider.id.is_empty() && matches!(operation, Operation::Push) && !repositories::enabled() {
+        workflows::show(workflows::Dialog::Push);
+        return;
+    }
     begin_in(provider, operation, None);
 }
 
@@ -457,6 +467,19 @@ fn begin_in_project(provider: Provider, operation: Operation, directory: Option<
 }
 
 fn changes_worktree(operation: &Operation) -> bool {
+    if matches!(
+        operation,
+        Operation::Workflow(
+            vcs::Workflow::Commit { .. }
+                | vcs::Workflow::Push(_)
+                | vcs::Workflow::FetchAll
+                | vcs::Workflow::DeleteRemoteBranch { .. }
+                | vcs::Workflow::RenameBranch { .. }
+                | vcs::Workflow::ForceDeleteBranch { .. }
+        )
+    ) {
+        return false;
+    }
     matches!(
         operation,
         Operation::Workflow(_)
@@ -522,10 +545,18 @@ fn transfer_title(request: &Request) -> Option<&'static str> {
         Operation::Pull => Some("vcs.pull"),
         Operation::Workflow(vcs::Workflow::Update { .. }) => Some("vcs.update"),
         _ if request.confirmation.is_none() => None,
-        Operation::Fetch | Operation::Workflow(vcs::Workflow::SetRemote { fetch: true, .. }) => {
-            Some("vcs.fetch")
-        }
-        Operation::Push | Operation::Workflow(vcs::Workflow::PushTag { .. }) => Some("vcs.push"),
+        Operation::Fetch
+        | Operation::Workflow(
+            vcs::Workflow::SetRemote { fetch: true, .. }
+            | vcs::Workflow::FetchAll
+            | vcs::Workflow::UpdateSubmodules,
+        ) => Some("vcs.fetch"),
+        Operation::Push
+        | Operation::Workflow(
+            vcs::Workflow::PushTag { .. }
+            | vcs::Workflow::Push(_)
+            | vcs::Workflow::DeleteRemoteBranch { .. },
+        ) => Some("vcs.push"),
         _ => None,
     }
 }
@@ -713,6 +744,9 @@ fn submit_in_project(operation: Operation, intent: Intent) {
             if !crate::projects::local::<Window>().with_untracked(|w| w.serial == serial) {
                 return;
             }
+            if let Ok(Response::Snapshot(vcs::Snapshot::PushTarget { target, .. })) = &result {
+                workflows::seed_push(target);
+            }
             // Fetch the exact stages before offering a whole-file choice.
             // As with the editor, this only requests a preview.
             if let (
@@ -796,17 +830,23 @@ fn submit_in_project(operation: Operation, intent: Intent) {
                 let push = window.commit.push && workflows::committing(&operation);
                 crate::projects::local::<Draft>().update(|d| match operation {
                     Operation::Commit { .. }
+                    | Operation::Workflow(vcs::Workflow::Commit { .. })
                     | Operation::CommitFile { .. }
                     | Operation::Amend { .. } => {
                         d.message.clear();
                         d.amend = false;
+                        d.options = Default::default();
                     }
                     Operation::CreateBranch { .. } => d.branch.clear(),
                     _ => (),
                 });
                 crate::projects::local::<Window>().update(|w| w.only = None);
                 if push {
-                    submit(Operation::Push, Intent::SinglePush);
+                    if repositories::enabled() {
+                        submit(Operation::Push, Intent::SinglePush);
+                    } else {
+                        workflows::show(workflows::Dialog::Push);
+                    }
                 } else {
                     run(Operation::Status);
                 }

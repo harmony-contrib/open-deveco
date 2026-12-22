@@ -193,6 +193,10 @@ fn operations() -> View {
     }
     add("vcs.pull", None, pull);
     add("vcs.fetch", None, fetch);
+    add("vcs.fetch_all", None, || {
+        begin(Provider::git(), Operation::Workflow(Workflow::FetchAll))
+    });
+    add("vcs.submodules", None, || show(Dialog::Submodules));
     add("vcs.log", None, || graph::open(None));
     add("vcs.shelf", None, || saved_list(true));
     add("vcs.clipboard", None, clipboard);
@@ -444,6 +448,87 @@ fn content(page: Dialog, w: &Window) -> AnyElement {
                     .text_size(px(12.))
                     .text_color(|| theme().muted_foreground),
             );
+        }
+        Dialog::Push => {
+            if let Some(Snapshot::PushTarget {
+                target,
+                remotes,
+                branches,
+            }) = data
+            {
+                if remotes.is_empty() {
+                    return form
+                        .child(empty())
+                        .child(secondary_button(tr("vcs.manage_remotes"), || {
+                            show(Dialog::Remotes)
+                        }))
+                        .into_element();
+                }
+                let sources = branches
+                    .iter()
+                    .map(|source| {
+                        let name = source.clone();
+                        menu_action(SharedString::from(source.clone()), move || {
+                            at(Dialog::Push, name.clone())
+                        })
+                        .into_element()
+                    })
+                    .collect::<Vec<_>>();
+                let destinations = remotes
+                    .iter()
+                    .map(|remote| {
+                        let name = remote.name.clone();
+                        menu_action(SharedString::from(name.clone()), move || {
+                            fields.update(|f| f.location = name.clone())
+                        })
+                        .into_element()
+                    })
+                    .collect::<Vec<_>>();
+                form = form
+                    .child(
+                        button_row()
+                            .child(crate::controls::top_menu(
+                                SharedString::from(target.source.clone()),
+                                sources,
+                            ))
+                            .child(text("→"))
+                            .child(crate::controls::top_menu(
+                                move || SharedString::from(fields.with(|f| f.location.clone())),
+                                destinations,
+                            )),
+                    )
+                    .child(name("vcs.target_branch"))
+                    .child(flag("vcs.set_upstream"))
+                    .child(option_checkbox(
+                        "vcs.force_lease",
+                        move || fields.with(|f| f.lease),
+                        move |v| fields.update(|f| f.lease = v),
+                    ));
+            }
+        }
+        Dialog::RenameBranch => {
+            form = form
+                .child(
+                    text(SharedString::from(fields.get_untracked().reference)).text_size(px(13.)),
+                )
+                .child(name("vcs.target_branch"));
+        }
+        Dialog::Submodules => {
+            if let Some(Snapshot::Submodules(status)) = data
+                && !status.trim().is_empty()
+            {
+                form = form
+                    .child(
+                        text(SharedString::from(status.clone()))
+                            .w_full()
+                            .text_size(px(12.)),
+                    )
+                    .child(primary_button(tr("vcs.update_submodules"), || {
+                        execute(Workflow::UpdateSubmodules)
+                    }));
+            } else {
+                form = form.child(empty());
+            }
         }
         Dialog::PushTag => {
             let tag = fields.get_untracked().reference;
@@ -708,7 +793,55 @@ fn content(page: Dialog, w: &Window) -> AnyElement {
                     "vcs.analyze",
                     move || draft.with(|d| d.analyze),
                     move |v| draft.update(|d| d.analyze = v),
-                ));
+                ))
+                .child(option_checkbox(
+                    "vcs.code_linter",
+                    move || draft.with(|d| d.linter),
+                    move |v| draft.update(|d| d.linter = v),
+                ))
+                .child(option_checkbox(
+                    "vcs.check_todo",
+                    move || draft.with(|d| d.todo),
+                    move |v| draft.update(|d| d.todo = v),
+                ))
+                .child(option_checkbox(
+                    "vcs.optimize_imports",
+                    move || draft.with(|d| d.optimize),
+                    move |v| draft.update(|d| d.optimize = v),
+                ))
+                .child(
+                    text("Git")
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(option_checkbox(
+                    "vcs.sign_off",
+                    move || draft.with(|d| d.options.sign_off),
+                    move |v| draft.update(|d| d.options.sign_off = v),
+                ))
+                .child(option_checkbox(
+                    "vcs.run_hooks",
+                    move || draft.with(|d| !d.options.no_verify),
+                    move |v| draft.update(|d| d.options.no_verify = !v),
+                ))
+                .child(
+                    button_row()
+                        .child(text(tr("vcs.commit_author")).text_size(px(12.)))
+                        .child(
+                            text_field()
+                                .test_id("git.commit.author")
+                                .label(tr("vcs.commit_author"))
+                                .flex_1()
+                                .min_w(px(0.))
+                                .h(px(28.))
+                                .max_length(512)
+                                .placeholder(tr_string("vcs.author_placeholder"))
+                                .value(move || draft.with(|d| d.options.author.clone()))
+                                .on_change(move |v: &str| {
+                                    draft.update(|d| d.options.author = v.to_owned())
+                                }),
+                        ),
+                );
         }
     }
     form.into_element()
@@ -732,6 +865,8 @@ fn cancel_form() {
 
 fn validation(page: Dialog, f: &Fields, changes: &[VcsChange]) -> Option<&'static str> {
     let missing = match page {
+        Dialog::Push => f.name.trim().is_empty() || f.location.is_empty() || f.branch.is_empty(),
+        Dialog::RenameBranch => f.name.trim().is_empty() || f.name.trim() == f.reference,
         Dialog::DefineRemote => f.name.trim().is_empty() || f.location.trim().is_empty(),
         Dialog::NewWorktree => {
             if !f.name.trim().is_empty()
@@ -809,6 +944,17 @@ fn approve(page: Dialog) {
         })
     };
     execute(match page {
+        Dialog::Push => Workflow::Push(vcs::PushTarget {
+            source: f.branch,
+            remote: f.location,
+            branch: f.name.trim().into(),
+            set_upstream: f.flag,
+            force_with_lease: f.lease,
+        }),
+        Dialog::RenameBranch => Workflow::RenameBranch {
+            name: f.reference,
+            new_name: f.name.trim().into(),
+        },
         Dialog::Update => Workflow::Update {
             strategy: if f.flag {
                 PullStrategy::Rebase
@@ -873,6 +1019,8 @@ pub(crate) fn dialog() -> AnyElement {
     let page = crate::projects::local::<Route>().get().page;
     let w = match page {
         Dialog::Remotes
+        | Dialog::Push
+        | Dialog::Submodules
         | Dialog::PushTag
         | Dialog::Worktrees
         | Dialog::Messages
@@ -898,6 +1046,7 @@ pub(crate) fn dialog() -> AnyElement {
         if !matches!(
             page,
             Dialog::Operations
+                | Dialog::Submodules
                 | Dialog::PushTag
                 | Dialog::Remotes
                 | Dialog::Worktrees

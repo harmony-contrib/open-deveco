@@ -29,7 +29,10 @@ use std::path::Path;
 use super::{GIT_CMD_TIMEOUT, GitOutput, run_git_inner, validate_workspace_dir};
 
 const MAX_BYTES: usize = 1024 * 1024;
-const MAX_CHANGES: usize = 4096;
+// Stream Git output through the bounded reader. Keep the narrower limit for
+// source buffers, conflict resolution, shelf files and external patch inputs.
+const REVIEW_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CHANGES: usize = 100_000;
 
 fn invalid(reason: &str) -> CoreError {
     CoreError::InvalidInput(reason.into())
@@ -39,7 +42,7 @@ struct Repository<'a>(&'a Path);
 
 impl Repository<'_> {
     fn run(&self, args: &[&str]) -> CoreResult<GitOutput> {
-        run_git_inner(Some(self.0), args, GIT_CMD_TIMEOUT, Some(MAX_BYTES))
+        run_git_inner(Some(self.0), args, GIT_CMD_TIMEOUT, Some(REVIEW_BYTES))
     }
 
     fn git(&self, args: &[&str]) -> CoreResult<String> {
@@ -51,14 +54,14 @@ impl Repository<'_> {
     }
 
     fn with_input(&self, args: &[&str], text: &str) -> CoreResult<String> {
-        if text.len() > MAX_BYTES {
+        if text.len() > REVIEW_BYTES {
             return Err(invalid("Git input exceeds the review limit"));
         }
         let out = super::run_git_input(
             Some(self.0),
             args,
             GIT_CMD_TIMEOUT,
-            Some(MAX_BYTES),
+            Some(REVIEW_BYTES),
             Some(text),
         )?;
         if !out.success() {
@@ -299,6 +302,17 @@ fn repository_root(workspace: &Path) -> CoreResult<std::path::PathBuf> {
 }
 
 pub(crate) fn execute(workspace: &Path, request: &Request) -> CoreResult<Response> {
+    if matches!(
+        request.operation,
+        Operation::Query(open_deveco_core::plugin::vcs::Query::Console)
+    ) && request.provider.is_empty()
+        && request.confirmation.is_none()
+    {
+        let root = validate_workspace_dir(workspace)?;
+        return Ok(Response::Snapshot(
+            open_deveco_core::plugin::vcs::Snapshot::Console(super::console::read(&root)),
+        ));
+    }
     let root = repository_root(workspace)?;
     let repo = Repository(&root);
     if let Some(path) = request.operation.path()
