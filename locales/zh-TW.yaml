@@ -875,6 +875,8 @@ window:
 
 view_debugging:
   title: "檢視偵錯"
+  show_view_boundary: "顯示檢視邊界"
+  show_view_boundary_failed: "無法切換顯示檢視邊界"
   show_view_updates: "顯示重新整理區域"
   show_view_updates_failed: "無法切換顯示重新整理區域"
   overdraw: "過度繪製"

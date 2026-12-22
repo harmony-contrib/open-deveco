@@ -98,7 +98,7 @@
 
 ## 实时视图调试
 
-[视图调试模块](../crates/device/src/view_debugging.rs)通过同一台所选设备的 HDC Shell 读写实时 ArkUI 调试开关。`Overdraw` 使用 `param get debug.graphic.overdraw` 读取，返回去除空白后的 `true` 表示开启；设置使用 `param set debug.graphic.overdraw true|false`。`ShowViewUpdates` 使用 `rosen.dirtyregiondebug.enabled`，依据去除空白后的 `6` 判断开启，设置写入 `6` 或 `0`。两种开关都只在设备返回包含 `success` 的结果时视为成功，并复用 HDC 失败输出检测、在调用前校验设备 ID。
+[视图调试模块](../crates/device/src/view_debugging.rs)通过同一台所选设备的 HDC Shell 读写实时 ArkUI 调试开关。`Overdraw` 使用 `param get debug.graphic.overdraw` 读取，返回去除空白后的 `true` 表示开启；设置使用 `param set debug.graphic.overdraw true|false`。`ShowViewBoundary` 使用 `persist.ace.debug.boundary.enabled`，读写 `true` 与 `false`。`ShowViewUpdates` 使用 `rosen.dirtyregiondebug.enabled`，依据去除空白后的 `6` 判断开启，设置写入 `6` 或 `0`。各开关都只在设备返回包含 `success` 的结果时视为成功，并复用 HDC 失败输出检测、在调用前校验设备 ID。
 
 ## 进程与端侧调试服务
 
