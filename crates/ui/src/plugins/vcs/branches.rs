@@ -9,8 +9,59 @@ use crate::{
     i18n::tr_string,
     icons::{Lucide, Tone},
 };
-use nsh_base::{PopoverEvent, theme};
+use nsh_base::{HandleEdge, PopoverEvent, resize_handle, theme};
+use nsh_core::geometry::{Axis, Points};
 use vcs::{GitRef, RefKind};
+
+const POPUP_WIDTH: f32 = 375.;
+const POPUP_MIN_WIDTH: f32 = 240.;
+const POPUP_MIN_HEIGHT: f32 = 140.;
+const POPUP_LIST_HEIGHT: f32 = 334.;
+const POPUP_SCREEN_MARGIN: f32 = 16.;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PopupSize {
+    width: f32,
+    height: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct PopupSizeState(Option<PopupSize>);
+
+fn popup_size_state() -> Signal<PopupSizeState> {
+    crate::projects::local::<PopupSizeState>()
+}
+
+fn popup_max_width() -> f32 {
+    (nsh_core::element::window().width.0 - POPUP_SCREEN_MARGIN).max(120.)
+}
+
+fn popup_max_height() -> f32 {
+    (nsh_core::element::window().height.0 - POPUP_SCREEN_MARGIN).max(120.)
+}
+
+fn popup_width(custom: Option<PopupSize>) -> f32 {
+    let max = popup_max_width();
+    custom
+        .map_or(POPUP_WIDTH, |size| size.width)
+        .clamp(POPUP_MIN_WIDTH.min(max), max)
+}
+
+fn popup_height(size: PopupSize) -> f32 {
+    let max = popup_max_height();
+    size.height.clamp(POPUP_MIN_HEIGHT.min(max), max)
+}
+
+fn current_popup_size(state: Signal<PopupSizeState>, measured: Signal<(f32, f32)>) -> PopupSize {
+    if let Some(size) = state.with(|s| s.0) {
+        return size;
+    }
+    let (width, height) = measured.get_untracked();
+    PopupSize {
+        width: if width > 0. { width } else { POPUP_WIDTH },
+        height: if height > 0. { height } else { 260. },
+    }
+}
 
 pub(crate) fn branch_menu(room: Memo<f32>) -> AnyElement {
     let active_repo =
@@ -339,13 +390,19 @@ fn list(
         )
     });
     let selected = popup_selection(move || rows.with(Vec::len));
+    let size = popup_size_state();
+    let measured = signal((0.0_f32, 0.0_f32));
+    let resized_from = stored(PopupSize {
+        width: POPUP_WIDTH,
+        height: 0.,
+    });
     let field = element_ref();
     crate::controls::viewport::reveal_field(field);
-    let (folder, sync) = (element_ref(), element_ref());
+    let (folder, sync, settings) = (element_ref(), element_ref(), element_ref());
     if repositories::multi_roots() {
-        popup_tabs(vec![field, folder, sync]);
+        popup_tabs(vec![field, folder, sync, settings]);
     } else {
-        popup_tabs(vec![field]);
+        popup_tabs(vec![field, settings]);
     }
     let choose = move |index: usize| {
         let Some(choice) = rows.with(|v| v.get(index).cloned()) else {
@@ -359,57 +416,157 @@ fn list(
             choice.run(dispatch);
         }
     };
+    let branch_card = move || !repositories::multi_roots() && store::git_branch().is_some();
+    let settings_menu = popup_menu()
+        .trigger(
+            view()
+                .element_ref(&settings)
+                .test_id("branch.settings")
+                .accessible(true)
+                .label(tr("vcs.branch_settings"))
+                .focusable(true)
+                .cursor_pointer()
+                .w(px(24.))
+                .h(px(24.))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .tooltip(hint_tooltip(tr("vcs.branch_settings")))
+                .child(lucide_icon(Lucide::Settings, 14., || {
+                    color(theme().muted_foreground)
+                })),
+        )
+        .child(
+            icon_menu_action(
+                Some(Lucide::Scan),
+                tr("vcs.restore_popup_size"),
+                None,
+                move || size.set(PopupSizeState(None)),
+            )
+            .test_id("branch.restore_popup_size")
+            .disabled(move || size.with(|s| s.0.is_none())),
+        );
+    let width_handle = resize_handle()
+        .axis(Axis::Horizontal)
+        .edge(HandleEdge::Trailing)
+        .accessibility_label(tr("vcs.resize_popup_width"))
+        .on_drag_start(move || {
+            resized_from.replace(current_popup_size(size, measured));
+        })
+        .on_drag_move(move |offset: &Points| {
+            let from = resized_from.get();
+            let max = popup_max_width();
+            let width = (from.width + offset.0).clamp(POPUP_MIN_WIDTH.min(max), max);
+            let height = popup_height(PopupSize {
+                width: from.width,
+                height: from.height,
+            });
+            size.set(PopupSizeState(Some(PopupSize { width, height })));
+        })
+        .child(
+            view()
+                .w(px(1.))
+                .h_full()
+                .app_class("bg-transparent group-hover:bg-border group-active:bg-primary"),
+        );
+    let height_handle = resize_handle()
+        .axis(Axis::Vertical)
+        .edge(HandleEdge::Trailing)
+        .accessibility_label(tr("vcs.resize_popup_height"))
+        .on_drag_start(move || {
+            resized_from.replace(current_popup_size(size, measured));
+        })
+        .on_drag_move(move |offset: &Points| {
+            let from = resized_from.get();
+            let max = popup_max_height();
+            let height = (from.height + offset.0).clamp(POPUP_MIN_HEIGHT.min(max), max);
+            let width = popup_width(Some(PopupSize {
+                width: from.width,
+                height: from.height,
+            }));
+            size.set(PopupSizeState(Some(PopupSize { width, height })));
+        })
+        .child(
+            view()
+                .w_full()
+                .h(px(1.))
+                .app_class("bg-transparent group-hover:bg-border group-active:bg-primary"),
+        );
     view()
-        .w(px(375.))
+        .relative()
+        .test_id("branch.popup")
+        .w(move || px(popup_width(size.with(|s| s.0))))
+        .h(move || match size.with(|s| s.0) {
+            Some(size) => Length::from(px(popup_height(size))),
+            None => Length::Auto,
+        })
+        .max_h(move || Length::from(px(popup_max_height())))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let next = (bounds.size.width.0, bounds.size.height.0);
+            if measured.get_untracked() != next {
+                measured.set(next);
+            }
+        })
         .flex_col()
         .p_1p5()
         .gap_1()
-        .child(when(
-            || !repositories::multi_roots() && store::git_branch().is_some(),
-            || {
-                let repo_name = store::git::selected()
-                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-                    .unwrap_or_default();
-                let has_repo = !repo_name.is_empty();
-                view()
-                    .w_full()
-                    .px_2()
-                    .py_1()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .rounded(px(4.))
-                    .bg(|| theme().card)
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .child(lucide_icon(Lucide::GitBranch, 13.5, || color(theme().ring)))
-                            .child(
-                                text(|| store::git_branch().unwrap_or_default())
-                                    .min_w(px(0.))
+        .overflow_hidden()
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(when(branch_card, || {
+                    let repo_name = store::git::selected()
+                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                        .unwrap_or_default();
+                    let has_repo = !repo_name.is_empty();
+                    view()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .px_2()
+                        .py_1()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .rounded(px(4.))
+                        .bg(|| theme().card)
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex_row()
+                                .items_center()
+                                .gap_1p5()
+                                .child(lucide_icon(Lucide::GitBranch, 13.5, || color(theme().ring)))
+                                .child(
+                                    text(|| store::git_branch().unwrap_or_default())
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(|| theme().foreground),
+                                ),
+                        )
+                        .child(when(
+                            move || has_repo,
+                            move || {
+                                text(SharedString::from(repo_name.clone()))
+                                    .max_w(px(110.))
                                     .truncate()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(|| theme().foreground),
-                            ),
-                    )
-                    .child(when(
-                        move || has_repo,
-                        move || {
-                            text(SharedString::from(repo_name.clone()))
-                                .max_w(px(110.))
-                                .truncate()
-                                .text_size(px(11.))
-                                .text_color(|| theme().muted_foreground)
-                        },
-                    ))
-            },
-        ))
+                                    .text_size(px(11.))
+                                    .text_color(|| theme().muted_foreground)
+                            },
+                        ))
+                }))
+                .child(when(move || !branch_card(), || view().flex_1()))
+                .child(settings_menu),
+        )
         .child(when(repositories::multi_roots, move || {
             repositories::controls(folder, sync)
         }))
@@ -463,86 +620,104 @@ fn list(
         .child(when(
             move || !creating.get(),
             move || {
-                scroll().max_h(px(334.)).w_full().child(
-                    view()
-                        .flex_col()
-                        .w_full()
-                        .child(when(
-                            move || rows.with(Vec::is_empty),
-                            || {
-                                text(tr("inline.empty"))
-                                    .p_2()
-                                    .text_size(px(12.))
-                                    .text_color(|| theme().muted_foreground)
-                            },
-                        ))
-                        .child(dynamic(move || {
-                            let mut prev = None;
-                            let mut result = vec![];
-                            for (i, row) in rows.get().into_iter().enumerate() {
-                                if row.section() != prev {
-                                    if i > 0 {
-                                        result.push(
-                                            view()
-                                                .h(px(1.))
-                                                .my_1()
-                                                .bg(|| theme().border)
-                                                .into_element(),
-                                        );
+                scroll()
+                    .style_when(
+                        move || size.with(|s| s.0.is_some()),
+                        |s| s.flex_1().min_h(px(0.)),
+                    )
+                    .max_h(move || {
+                        let max = popup_max_height();
+                        let height = match size.with(|s| s.0) {
+                            Some(size) => popup_height(size),
+                            None => POPUP_LIST_HEIGHT.min((max - 110.).max(60.)),
+                        };
+                        px(height)
+                    })
+                    .w_full()
+                    .child(
+                        view()
+                            .flex_col()
+                            .w_full()
+                            .child(when(
+                                move || rows.with(Vec::is_empty),
+                                || {
+                                    text(tr("inline.empty"))
+                                        .p_2()
+                                        .text_size(px(12.))
+                                        .text_color(|| theme().muted_foreground)
+                                },
+                            ))
+                            .child(dynamic(move || {
+                                let mut prev = None;
+                                let mut result = vec![];
+                                for (i, row) in rows.get().into_iter().enumerate() {
+                                    if row.section() != prev {
+                                        if i > 0 {
+                                            result.push(
+                                                view()
+                                                    .h(px(1.))
+                                                    .my_1()
+                                                    .bg(|| theme().border)
+                                                    .into_element(),
+                                            );
+                                        }
+                                        prev = row.section();
+                                        if let Some(key) = prev {
+                                            result.push(
+                                                text(tr(key))
+                                                    .px_2()
+                                                    .py_1()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(|| theme().muted_foreground)
+                                                    .into_element(),
+                                            )
+                                        }
                                     }
-                                    prev = row.section();
-                                    if let Some(key) = prev {
-                                        result.push(
-                                            text(tr(key))
-                                                .px_2()
-                                                .py_1()
-                                                .text_size(px(11.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(|| theme().muted_foreground)
-                                                .into_element(),
-                                        )
-                                    }
+                                    let (icon, tone) = row.icon();
+                                    let anchor = element_ref();
+                                    effect(move || {
+                                        if selected.get() == i {
+                                            anchor.reveal(Default::default())
+                                        }
+                                    });
+                                    result.push(
+                                        crate::controls::button()
+                                            .element_ref(&anchor)
+                                            .test_id(&format!("branch-item-{i}"))
+                                            .h(px(27.))
+                                            .w_full()
+                                            .px_2()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .rounded(px(4.))
+                                            .cursor_pointer()
+                                            .justify_start()
+                                            .bg(move || item_background(selected.get() == i, false))
+                                            .hover(move |s| {
+                                                s.bg(move || {
+                                                    item_background(selected.get() == i, true)
+                                                })
+                                            })
+                                            .on_press(move || choose(i))
+                                            .child(lucide_icon(icon, 13.5, move || {
+                                                color(tone.color())
+                                            }))
+                                            .child(
+                                                text(row.title())
+                                                    .min_w(px(0.))
+                                                    .flex_1()
+                                                    .truncate()
+                                                    .text_size(px(12.5))
+                                                    .text_color(|| theme().popover_foreground),
+                                            )
+                                            .into_element(),
+                                    );
                                 }
-                                let (icon, tone) = row.icon();
-                                let anchor = element_ref();
-                                effect(move || {
-                                    if selected.get() == i {
-                                        anchor.reveal(Default::default())
-                                    }
-                                });
-                                result.push(
-                                    crate::controls::button()
-                                        .element_ref(&anchor)
-                                        .test_id(&format!("branch-item-{i}"))
-                                        .h(px(27.))
-                                        .w_full()
-                                        .px_2()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_2()
-                                        .rounded(px(4.))
-                                        .cursor_pointer()
-                                        .justify_start()
-                                        .bg(move || item_background(selected.get() == i, false))
-                                        .hover(move |s| {
-                                            s.bg(move || item_background(selected.get() == i, true))
-                                        })
-                                        .on_press(move || choose(i))
-                                        .child(lucide_icon(icon, 13.5, move || color(tone.color())))
-                                        .child(
-                                            text(row.title())
-                                                .min_w(px(0.))
-                                                .flex_1()
-                                                .truncate()
-                                                .text_size(px(12.5))
-                                                .text_color(|| theme().popover_foreground),
-                                        )
-                                        .into_element(),
-                                );
-                            }
-                            result
-                        })),
-                )
+                                result
+                            })),
+                    )
             },
         ))
         .child(
@@ -576,6 +751,8 @@ fn list(
                         ),
                 ),
         )
+        .child(width_handle)
+        .child(height_handle)
 }
 
 #[cfg(test)]
@@ -657,5 +834,136 @@ mod tests {
             false,
         );
         assert!(found == vec![Choice::Branch(local), Choice::Branch(remote)]);
+    }
+
+    use nsh_core::geometry::point;
+    use std::time::Duration;
+
+    fn popup_test() -> nsh_testing::Headless {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Picker>());
+        config.viewport = nsh_engine::Size::new(px(1000.), px(700.));
+        nsh_testing::Headless::start(config).expect("branch popup")
+    }
+
+    fn popup_bounds(app: &nsh_testing::Headless) -> Result<Bounds<Points>, String> {
+        app.screen()
+            .layout("id:branch.popup")?
+            .map(|view| view.bounds)
+            .ok_or_else(|| "branch popup is not laid out".to_owned())
+    }
+
+    fn open_settings(app: &mut nsh_testing::Headless) -> Result<(), String> {
+        app.press("Settings")?;
+        app.wait_for("Restore Popup Size")?;
+        Ok(())
+    }
+
+    #[test]
+    fn resize_restores_default_size_without_losing_search_or_selection() -> Result<(), String> {
+        let mut app = popup_test();
+        app.wait_for("id:branch.popup")?;
+        let initial = popup_bounds(&app)?;
+        assert_eq!(initial.size.width, px(375.));
+
+        app.type_text("id:branch-search", "REVIEW")?;
+        app.wait_for("origin/review/ui")?;
+        app.press_key("down")?;
+        let baseline = popup_bounds(&app)?;
+
+        open_settings(&mut app)?;
+        assert!(!app.screen().enabled("branch.restore_popup_size")?);
+        app.press_key("escape")?;
+        app.wait_for_gone("Restore Popup Size", Duration::from_secs(1))?;
+
+        app.drag(
+            "label:Resize Branch Popup Width",
+            point(px(64.), px(0.)),
+            Default::default(),
+        )?;
+        app.drag(
+            "label:Resize Branch Popup Height",
+            point(px(0.), px(48.)),
+            Default::default(),
+        )?;
+        let resized = popup_bounds(&app)?;
+        assert!(resized.size.width > baseline.size.width + px(50.));
+        assert!(resized.size.height > baseline.size.height + px(30.));
+
+        open_settings(&mut app)?;
+        assert!(app.screen().enabled("branch.restore_popup_size")?);
+        app.press("branch.restore_popup_size")?;
+        app.wait_for_gone("Restore Popup Size", Duration::from_secs(1))?;
+        let restored = popup_bounds(&app)?;
+        assert_eq!(restored.size.width, baseline.size.width);
+        assert_eq!(restored.size.height, baseline.size.height);
+        assert_eq!(app.screen().input_text("id:branch-search")?, Some("REVIEW"));
+
+        app.type_text("id:branch-search", "")?;
+        app.press_key("enter")?;
+        app.wait_for("Track origin/review/ui")?;
+        Ok(())
+    }
+
+    #[test]
+    fn settings_restore_is_keyboard_accessible_and_escape_keeps_the_popup() -> Result<(), String> {
+        let mut app = popup_test();
+        app.wait_for("id:branch.popup")?;
+        let initial = popup_bounds(&app)?;
+        app.type_text("id:branch-search", "REVIEW")?;
+        app.press_key("shift+tab")?;
+        app.press_key("enter")?;
+        app.wait_for("Restore Popup Size")?;
+        assert!(!app.screen().enabled("branch.restore_popup_size")?);
+        app.press_key("escape")?;
+        app.wait_for_gone("Restore Popup Size", Duration::from_secs(1))?;
+        assert!(app.screen().layout("id:branch.popup")?.is_some());
+
+        app.drag(
+            "label:Resize Branch Popup Width",
+            point(px(40.), px(0.)),
+            Default::default(),
+        )?;
+        assert!(popup_bounds(&app)?.size.width > initial.size.width);
+        app.press_key("enter")?;
+        app.wait_for("Restore Popup Size")?;
+        assert!(app.screen().enabled("branch.restore_popup_size")?);
+        app.press_key("enter")?;
+        app.wait_for_gone("Restore Popup Size", Duration::from_secs(1))?;
+        assert_eq!(popup_bounds(&app)?.size.width, initial.size.width);
+        assert_eq!(app.screen().input_text("id:branch-search")?, Some("REVIEW"));
+        Ok(())
+    }
+
+    #[test]
+    fn resized_popup_stays_reachable_when_the_window_shrinks() -> Result<(), String> {
+        let mut app = popup_test();
+        app.wait_for("id:branch.popup")?;
+        app.drag(
+            "label:Resize Branch Popup Width",
+            point(px(500.), px(0.)),
+            Default::default(),
+        )?;
+        app.drag(
+            "label:Resize Branch Popup Height",
+            point(px(0.), px(400.)),
+            Default::default(),
+        )?;
+        let viewport = (480_f32, 360_f32);
+        app.set_viewport(nsh_engine::Size::new(px(viewport.0), px(viewport.1)))?;
+        let fitted = popup_bounds(&app)?;
+        assert!(fitted.size.width <= px(viewport.0 - POPUP_SCREEN_MARGIN));
+        assert!(fitted.size.height <= px(viewport.1 - POPUP_SCREEN_MARGIN));
+        assert!(fitted.origin.x.0 + fitted.size.width.0 <= viewport.0);
+        assert!(fitted.origin.y.0 + fitted.size.height.0 <= viewport.1);
+
+        open_settings(&mut app)?;
+        assert!(app.screen().enabled("branch.restore_popup_size")?);
+        app.press("branch.restore_popup_size")?;
+        app.wait_for_gone("Restore Popup Size", Duration::from_secs(1))?;
+        let restored = popup_bounds(&app)?;
+        assert_eq!(restored.size.width, px(375.));
+        assert!(restored.origin.x.0 + restored.size.width.0 <= viewport.0);
+        assert!(restored.origin.y.0 + restored.size.height.0 <= viewport.1);
+        Ok(())
     }
 }
