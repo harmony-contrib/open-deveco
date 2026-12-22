@@ -347,6 +347,27 @@ mod tests {
         }
     }
     #[test]
+    fn mixed_line_endings_use_logical_utf16_search_positions() {
+        let mut state = IdeState::default();
+        let text = super::super::format::display(
+            "\u{feff}foo\rfoo\r\n🌳中foo foo\n\tfoo\r\n\u{feff}foo".into(),
+        );
+        for (line, column) in [(1, 1), (2, 1), (3, 4), (3, 8), (4, 2), (5, 2)] {
+            request(&mut state, line, column);
+            let (row, offset) = state.pending_jump.take().unwrap();
+            let word = text
+                .split('\n')
+                .nth(row as usize)
+                .unwrap()
+                .encode_utf16()
+                .skip(offset as usize)
+                .take(3)
+                .collect::<Vec<_>>();
+            assert_eq!(String::from_utf16(&word).unwrap(), "foo");
+        }
+    }
+
+    #[test]
     fn initial_buffer_selection_is_part_of_the_file_switch() {
         let mut s = IdeState::default();
         s.files.push(super::super::FileEntry {
