@@ -311,22 +311,24 @@ mod tests {
 
     #[test]
     fn path_and_line_is_specific_to_the_clicked_group_and_never_moves_focus() {
-        let mut s = IdeState::default();
-        s.files = ["A.ets", "B.ets", "image.png"]
-            .into_iter()
-            .map(|name| FileEntry {
-                full_path: name.into(),
-                path: name.into(),
-                display_name: name.into(),
-                language: LanguageId::ArkTs,
-                content: Some("text".into()),
-                dirty: false,
-                pinned: false,
-            })
-            .collect();
-        s.open_tabs = vec![0, 1, 2];
-        s.active_file_index = Some(0);
-        s.editor_cursor_line = 25;
+        let mut s = IdeState {
+            files: ["A.ets", "B.ets", "image.png"]
+                .into_iter()
+                .map(|name| FileEntry {
+                    full_path: name.into(),
+                    path: name.into(),
+                    display_name: name.into(),
+                    language: LanguageId::ArkTs,
+                    content: Some("text".into()),
+                    dirty: false,
+                    pinned: false,
+                })
+                .collect(),
+            open_tabs: vec![0, 1, 2],
+            active_file_index: Some(0),
+            editor_cursor_line: 25,
+            ..Default::default()
+        };
         assert_eq!(s.tab_line(0, false), Some(25));
         assert_eq!(s.tab_line(1, false), None);
         assert_eq!(s.tab_line(2, false), None);
