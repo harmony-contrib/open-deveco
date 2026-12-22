@@ -176,7 +176,7 @@ ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`�
 | :--- | :--- | :--- | :--- |
 | **ArkUI 实时预览器（Previewer）** | [crates/preview](docs/module-preview.md) 对接本机 SDK 的 `Previewer` / `rich_previewer` 和 `Simulator` / `lite_previewer` | 可用 | `tokio` 管理进程和本机通信，`tokio-tungstenite` 与 `futures-util` 接收图像，`image` 解码并缩放，`getrandom` 生成会话标识，Unix 通过 `libc` 回收进程组。使用 `json5`、`serde_json` 读取配置和命令。`walkdir` 2（Unlicense 或 MIT）、`base64` 0.22 和 `regex` 1（MIT 或 Apache-2.0）复用工作区版本，用于变更检测、字节码传输和 Native 导入识别。使用 `open-deveco-json5-edit` 增补 Mock 映射。Node 和 SDK 的 TypeScript、`es2abc` 及预览器均由用户安装，缺少匹配引擎时提供 AST 结构视图。 |
 | **组件树 / UI 布局检查器（ArkUI Inspector）** | `crates/device/src/inspector/`、工作区已有的 `tokio-tungstenite`（MIT）与 `zip`（MIT） | **已实现** | 用 HDC 转发和 WebSocket 连接调试进程，支持 ZIP 离线快照与静态 `uitest` 回退。底部 Inspector 关联画布、树与属性。 |
-| **性能与内存分析器（Profiler）** | [分析模块](docs/module-profiler.md) 使用 `serde` 和 `serde_json` 解析 Ark/V8 CPU、堆快照及 HiPerf JSON | 可用 | 通过 `DeviceService` / `DapService` 访问 HDC、HiPerf、HiTrace、hidumper 及 Ark CDP。NSH 布局绘制火焰图、调用树、堆支配树、差异和时间轴。设备工具由系统提供。 |
+| **性能与内存分析器（Profiler）** | [分析模块](docs/module-profiler.md) 使用 `serde` 和 `serde_json` 解析 Ark/V8 CPU、堆快照及 HiPerf JSON，复用工作区 `rusqlite`（MIT）只读访问外部 `trace_streamer` 或 `trace_processor_shell` 转换的临时数据库 | 可用 | 通过 `DeviceService` / `DapService` 访问 HDC、HiPerf、HiTrace、hidumper 及 Ark CDP。NSH 布局绘制火焰图、调用树、堆支配树、差异和时间轴。设备工具由系统提供。 |
 | **AppAnalyzer 与图形分析** | [性能模块](docs/module-profiler.md) 复用工作区的 JSON5（MIT）、zip（MIT）和 flate2（MIT / Apache-2.0） | 已集成 | 只读检查模块与 HAP 清单，使用设备服务采集布局、时间线及 RenderService 绘制区域。 |
 | **崩溃与冻屏日志分析（FaultLog）** | `crates/device/src/inspector.rs` + `crates/profiler/src/faultlog.rs` | **已实现** | 读取完整日志，使用 `oxc_sourcemap` 9（BSD-3-Clause）解析 ArkTS 行列和符号。Native 帧通过用户安装的 LLVM 外部工具反解。 |
 
@@ -229,4 +229,4 @@ ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`�
 
 本授权仅覆盖 Open-DevEco 使用的 [ohpm-core 0.7.0](https://crates.io/crates/ohpm-core/0.7.0)。上游随包 LICENSE 仍保留权利声明。工作区精确锁定该版本，升级前须重新确认许可。运行时使用 Tokio（MIT），由构建服务在后台任务内创建。
 
-设备检查器复用 `rusqlite`（MIT，启用 bundled、hooks 与 limits）限制只读 SQL 的操作和资源用量，使用 `roxmltree`（MIT 或 Apache-2.0）解析 Preferences 并定位待改动的 XML 区间。
+设备检查器复用 `rusqlite`（MIT，启用 bundled、hooks 与 limits）限制 SQL 的操作和资源用量，设备写入通过调试沙箱内的外部 `sqlite3` 完成，使用 `roxmltree`（MIT 或 Apache-2.0）解析 Preferences 并定位待改动的 XML 区间。

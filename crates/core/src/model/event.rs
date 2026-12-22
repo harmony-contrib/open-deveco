@@ -30,8 +30,13 @@ pub struct PreviewSnapshot {
 }
 
 /// 性能采样类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProfileSampleKind {
+    Realtime,
+    Allocation,
+    NativeAllocation,
+    NativeDwarf,
+    TraceCpu,
     Cpu,
     NativeCpu,
     Memory,
@@ -60,6 +65,10 @@ pub struct ProfileReport {
     pub device_id: String,
     pub duration_ms: u64,
     pub memory_mb: f64,
+    pub monitor: Vec<crate::MonitorSample>,
+    pub spans: Vec<crate::TraceSpan>,
+    pub allocations: Vec<crate::AllocationSite>,
+    pub artifacts: Vec<crate::ProfileArtifact>,
     pub hotspots: Vec<ProfileHotspot>,
     pub flame_nodes: Vec<crate::FlameNode>,
     pub flame_roots: Vec<usize>,

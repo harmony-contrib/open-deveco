@@ -2672,6 +2672,16 @@ pub trait PreviewService: Send + Sync {
 
 /// Profiler 性能与内存分析抽象接口（由 `crates/profiler` 实现）。
 pub trait ProfilerService: Send + Sync {
+    fn quality_history(&self, _project: &Path) -> CoreResult<Vec<crate::AppQualityReport>> {
+        Ok(Vec::new())
+    }
+    fn save_quality_report(
+        &self,
+        _project: &Path,
+        _report: &crate::AppQualityReport,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("AppAnalyzer history"))
+    }
     fn analyze_quality(
         &self,
         _request: &crate::AppQualityRequest,
@@ -2734,8 +2744,30 @@ pub trait ProfilerService: Send + Sync {
     fn start_target(&self, target: crate::ProfileTarget) -> CoreResult<()> {
         self.start_capture(&target.device_id, target.kind)
     }
+    fn live_monitor(&self) -> Vec<crate::MonitorSample> {
+        Vec::new()
+    }
+    fn stop_monitor(&self) -> CoreResult<ProfileReport> {
+        Err(crate::CoreError::NotImplemented("Realtime Monitor"))
+    }
+    fn export_profile(&self, _report: &ProfileReport, _path: &Path) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("Session export"))
+    }
+    fn symbolize_profile(
+        &self,
+        _report: &mut ProfileReport,
+        _root: &Path,
+        _tools: &crate::ToolchainSettings,
+        _options: &crate::FaultLogOptions,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("Profile symbols"))
+    }
     fn import_profile(&self, _path: &Path) -> CoreResult<ProfileReport> {
         Err(crate::CoreError::NotImplemented("profile import"))
+    }
+    /// Discard an insight recording without interrupting a parallel monitor.
+    fn cancel_recording(&self) {
+        self.cancel_capture()
     }
     fn cancel_capture(&self) {}
     fn live_timeline(&self) -> Vec<crate::ProfilePoint> {

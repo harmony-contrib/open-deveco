@@ -194,3 +194,27 @@ fn cloud_fault_matches_source_only_in_the_selected_release_archive() {
         .is_err()
     );
 }
+
+#[test]
+fn profile_symbols_update_flame_frames_and_hotspots_together() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    file(
+        root,
+        "entry/build/cache/sourceMaps.json",
+        r#"{"entry|1.0|pages/Index.js":{"version":3,"sources":["entry/src/main/ets/pages/Index.ets"],"names":["render"],"mappings":";EAEIA;AAAA"}}"#,
+    );
+    file(
+        root,
+        "entry/build/cache/obfuscation/nameCache.json",
+        r#"{"IdentifierCache":{"App#submit:5:2":"a"}}"#,
+    );
+    let mut cpu=crate::cpuprofile::parse_cpuprofile_json(r#"{"nodes":[
+      {"id":1,"hitCount":2,"callFrame":{"functionName":"a","url":"entry|1.0|pages/Index.js","lineNumber":1,"columnNumber":7}},
+      {"id":2,"hitCount":1,"callFrame":{"functionName":"a","url":"pages/Index.js","lineNumber":2,"columnNumber":0}}]}"#).unwrap();
+    profile(&mut cpu, root, &Default::default(), &Default::default()).unwrap();
+    assert_eq!(cpu.flame_nodes[0].symbol, "render");
+    assert_eq!(cpu.flame_nodes[1].symbol, "submit");
+    assert_eq!(cpu.hotspots[0].symbol, "render");
+    assert_eq!(cpu.flame_nodes[0].line, Some(3));
+}

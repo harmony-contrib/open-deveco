@@ -21,6 +21,7 @@ fn io(e: std::io::Error) -> CoreError {
     CoreError::ProcessFailed(e.to_string())
 }
 
+#[derive(Clone)]
 pub(super) struct Access {
     tc: ToolchainSettings,
     id: String,
@@ -251,7 +252,16 @@ impl AppInspection for Access {
                 "Database changed while copying. Refresh the snapshot.",
             ));
         }
-        Ok(Arc::new(sql::Snapshot::open(dir)?))
+        let mut db = sql::Snapshot::open(dir)?;
+        if path.contains("/rdb/") {
+            db.bind(
+                self.clone(),
+                path.to_owned(),
+                before.0.0,
+                before.1.map(|s| s.0),
+            );
+        }
+        Ok(Arc::new(db))
     }
     fn preferences(&self, path: &str) -> CoreResult<Vec<PreferencesEntry>> {
         preferences::read(&self.xml(path)?)
@@ -264,11 +274,31 @@ impl AppInspection for Access {
     ) -> CoreResult<Vec<PreferencesEntry>> {
         let xml = self.xml(path)?;
         let updated = preferences::patch(&xml, original, value)?;
+        self.commit_preferences(path, &xml, &updated)
+    }
+    fn change_preference(
+        &self,
+        path: &str,
+        change: open_deveco_core::PreferenceChange,
+    ) -> CoreResult<Vec<PreferencesEntry>> {
+        let xml = self.xml(path)?;
+        let updated = preferences::change(&xml, change)?;
+        self.commit_preferences(path, &xml, &updated)
+    }
+}
+
+impl Access {
+    fn commit_preferences(
+        &self,
+        path: &str,
+        xml: &str,
+        updated: &str,
+    ) -> CoreResult<Vec<PreferencesEntry>> {
         let digest = format!("{:x}", Sha256::digest(xml.as_bytes()));
         let after = format!("{:x}", Sha256::digest(updated.as_bytes()));
         let dir = tempfile::tempdir().map_err(io)?;
         let dest = dir.path().join("updated.xml");
-        fs::write(&dest, &updated).map_err(io)?;
+        fs::write(&dest, updated).map_err(io)?;
         let staging = format!(
             "data/storage/el2/base/temp/ode-{}",
             uuid::Uuid::new_v4().simple()
@@ -281,6 +311,14 @@ impl AppInspection for Access {
             &dest.to_string_lossy(),
             &staging,
         ])?;
+        // OpenHarmony creates this file lazily. A nonexistent lock must never
+        // truncate an existing or indirect target.
+        let lock=self.shell(&format!(r#"{DIRECT_PATH} if [ ! -e {path}.lock ] && [ ! -L {path}.lock ] && ode_direct {path}; then (umask 077; set -C; : > {path}.lock); fi
+        [ -f {path}.lock ] && ode_direct {path}.lock && echo ready"#))?;
+        if lock.trim() != "ready" {
+            self.shell(&format!("rm -f {staging}"))?;
+            return Err(invalid("Cannot open the preferences lock"));
+        }
         // Preserve sandbox ownership and permissions. Never truncate the original.
         let tmp = format!("{path}.{}.tmp", uuid::Uuid::new_v4().simple());
         let out = self.shell(&format!(

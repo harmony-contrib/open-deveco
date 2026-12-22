@@ -33,7 +33,24 @@ fn pid(t: &ProfileTarget) -> CoreResult<String> {
 pub(super) fn sample(tc: &ToolchainSettings, t: &ProfileTarget) -> CoreResult<String> {
     match t.kind {
         Kind::Memory => command(tc, &t.device_id, &["shell", "hidumper", "--mem", &pid(t)?]),
-        Kind::Network => command(tc, &t.device_id, &["shell", "cat", "/proc/net/dev"]),
+        Kind::Network => command(tc, &t.device_id, &["shell", "hidumper", "--net", &pid(t)?]),
+        Kind::Realtime => {
+            let process = pid(t)?;
+            let bundle = &t.bundle_name;
+            crate::hdc::validate_bundle(bundle)?;
+            // -net in SmartPerf includes unrelated processes. Use hidumper's
+            // PID-specific counters and validate the owner around the sample.
+            let script = format!(
+                r#"echo __start; pidof {bundle}
+echo __cpu; hidumper --cpuusage {process}
+echo __mem; hidumper --mem {process}
+echo __net; hidumper --net {process}
+echo __power; hidumper -s 3302 -a -i
+echo __fps; if command -v SP_daemon >/dev/null; then SP_daemon -N 1 -PKG {bundle} -f -OUT /dev/null; fi
+echo __end; pidof {bundle}"#
+            );
+            command(tc, &t.device_id, &["shell", &script])
+        }
         _ => Err(invalid("Unsupported device metric")),
     }
 }
@@ -115,15 +132,90 @@ impl Drop for Recording {
     }
 }
 
+struct NativeHook {
+    tc: ToolchainSettings,
+    device: String,
+    pid: String,
+    path: String,
+}
+impl ProfileRecorder for NativeHook {
+    fn finish(self: Box<Self>) -> CoreResult<String> {
+        Err(invalid("Native hook produces binary htrace"))
+    }
+    fn finish_bytes(self: Box<Self>) -> CoreResult<Vec<u8>> {
+        let path = &self.path;
+        // Only the selected PID and our private path enter the configuration.
+        // Never use -k, which tears down shared profiler services.
+        let config = format!(
+            r#"request_id: 1
+session_config {{ buffers {{ pages: 4096 }} result_file: "{path}" sample_duration: 10000 }}
+plugin_configs {{ plugin_name: "nativehook" sample_interval: 1000 config_data {{
+pid: {} save_file: false smb_pages: 4096 max_stack_depth: 30 fp_unwind: false
+string_compressed: true blocked: false startup_mode: false
+}} }}"#,
+            self.pid
+        )
+        .replace('"', "\\042");
+        let script = format!("printf '{config}\\n' | hiprofiler_cmd -c - -o {path} -s -t 10");
+        crate::hdc::run_cancellable(
+            &self.tc,
+            &self.device,
+            &["shell", &script],
+            &false.into(),
+            std::time::Duration::from_secs(30),
+        )?;
+        let dir = tempfile::tempdir().map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
+        let dest = dir.path().join("native.htrace");
+        command(
+            &self.tc,
+            &self.device,
+            &[
+                "file",
+                "recv",
+                path,
+                dest.to_str()
+                    .ok_or_else(|| invalid("Invalid profile path"))?,
+            ],
+        )?;
+        let len = std::fs::metadata(&dest)
+            .map_err(|e| CoreError::ProcessFailed(e.to_string()))?
+            .len();
+        if len == 0 || len > 256 * 1024 * 1024 {
+            return Err(invalid("Empty or oversized native hook data"));
+        }
+        std::fs::read(dest).map_err(|e| CoreError::ProcessFailed(e.to_string()))
+    }
+}
+impl Drop for NativeHook {
+    fn drop(&mut self) {
+        if let Err(e) = command(&self.tc, &self.device, &["shell", "rm", "-f", &self.path]) {
+            log::warn!("Native allocation cleanup: {e}")
+        }
+    }
+}
+
 pub(super) fn record(
     tc: ToolchainSettings,
     t: &ProfileTarget,
 ) -> CoreResult<Box<dyn ProfileRecorder>> {
     let base = format!("/data/local/tmp/open-deveco-{}", uuid::Uuid::new_v4());
-    let native = t.kind == Kind::NativeCpu;
+    if t.kind == Kind::NativeAllocation {
+        let process = pid(t)?;
+        crate::hdc::validate_bundle(&t.bundle_name)?;
+        if crate::hdc::resolve_pid(&tc, &t.device_id, &t.bundle_name)? != t.pid {
+            return Err(invalid("Native hook target changed"));
+        }
+        return Ok(Box::new(NativeHook {
+            tc,
+            device: t.device_id.clone(),
+            pid: process,
+            path: format!("{base}.htrace"),
+        }));
+    }
+    let native = matches!(t.kind, Kind::NativeCpu | Kind::NativeDwarf);
     if !matches!(
         t.kind,
-        Kind::NativeCpu | Kind::Frame | Kind::Launch | Kind::Trace
+        Kind::NativeCpu | Kind::NativeDwarf | Kind::Frame | Kind::Launch | Kind::Trace
     ) {
         return Err(invalid("Unsupported recording"));
     }
@@ -143,7 +235,11 @@ pub(super) fn record(
             "-p",
             &pid(t)?,
             "-s",
-            "fp",
+            if t.kind == Kind::NativeDwarf {
+                "dwarf"
+            } else {
+                "fp"
+            },
             "-f",
             "100",
             "-o",
@@ -200,12 +296,15 @@ if [ "$3" = file ]; then exit 4; fi
         assert!(record(tc.clone(), &t).unwrap().finish().is_err());
         drop(record(tc.clone(), &t).unwrap());
         t.kind = Kind::NativeCpu;
-        assert!(record(tc, &t).unwrap().finish().is_err());
+        assert!(record(tc.clone(), &t).unwrap().finish().is_err());
+        t.kind = Kind::NativeDwarf;
+        drop(record(tc, &t).unwrap());
         let calls = fs::read_to_string(dir.path().join("hdc.log")).unwrap();
         assert!(calls.contains("hitrace --trace_finish -o /data/local/tmp/open-deveco-"));
         assert!(calls.contains("hitrace --trace_finish_nodump"));
         assert!(calls.contains("hiperf record -p 42 -s fp -f 100"));
         assert!(calls.contains("hiperf report -i"));
-        assert_eq!(calls.matches("shell rm -f").count(), 3);
+        assert!(calls.contains("hiperf record -p 42 -s dwarf -f 100"));
+        assert_eq!(calls.matches("shell rm -f").count(), 4);
     }
 }

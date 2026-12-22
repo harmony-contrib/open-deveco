@@ -591,27 +591,33 @@ impl DapManager {
 
 struct ArkRecording {
     client: Arc<crate::cdp_bridge::CdpClient>,
-    heap: bool,
+    kind: open_deveco_core::ProfileSampleKind,
     _resources: network::Reservation,
     recording: bool,
+}
+impl ArkRecording {
+    fn stop(&self) -> CoreResult<String> {
+        use open_deveco_core::ProfileSampleKind as Kind;
+        match self.kind {
+            Kind::Heap => self.client.take_heap_snapshot(),
+            Kind::Allocation => self.client.stop_allocations(),
+            _ => self.client.stop_cpu(),
+        }
+    }
 }
 impl Drop for ArkRecording {
     fn drop(&mut self) {
         if self.recording
-            && let Err(e) = self.client.stop_cpu()
+            && let Err(e) = self.stop()
         {
-            log::warn!("Cannot discard CPU profile: {e}");
+            log::warn!("Cannot discard Ark profile: {e}");
         }
     }
 }
 impl open_deveco_core::ProfileRecorder for ArkRecording {
     fn finish(mut self: Box<Self>) -> CoreResult<String> {
         self.recording = false;
-        if self.heap {
-            self.client.take_heap_snapshot()
-        } else {
-            self.client.stop_cpu()
-        }
+        self.stop()
     }
 }
 impl DapManager {
@@ -634,7 +640,7 @@ impl DapManager {
     ) -> CoreResult<Box<dyn open_deveco_core::ProfileRecorder>> {
         use open_deveco_core::ProfileSampleKind;
         let heap = match target.kind {
-            ProfileSampleKind::Cpu => false,
+            ProfileSampleKind::Cpu | ProfileSampleKind::Allocation => false,
             ProfileSampleKind::Heap => true,
             _ => return Err(invalid("Expected ArkTS CPU or heap profile")),
         };
@@ -656,7 +662,9 @@ impl DapManager {
         resources.attach_ark(device, id, target.bundle_name.clone())?;
         let port = resources.forward(device, id, remote)?;
         let (client, _) = crate::cdp_bridge::CdpClient::connect(port)?;
-        if !heap {
+        if target.kind == ProfileSampleKind::Allocation {
+            client.start_allocations()?;
+        } else if !heap {
             client.start_cpu()?;
         }
         let reservation = self
@@ -664,7 +672,7 @@ impl DapManager {
             .bind(id, pid, client.clone(), resources, false);
         Ok(Box::new(ArkRecording {
             client,
-            heap,
+            kind: target.kind,
             _resources: reservation,
             recording: !heap,
         }))

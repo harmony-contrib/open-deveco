@@ -259,7 +259,8 @@ mod tests {
     }
 
     #[test]
-    fn paging_keeps_the_active_heap_and_clearing_requires_confirmation() -> Result<(), String> {
+    fn switching_templates_keeps_the_active_heap_and_clearing_requires_confirmation()
+    -> Result<(), String> {
         let mut app = nsh_testing::Headless::start(EngineConfig {
             viewport: Size::new(px(1250.), px(685.)),
             ..EngineConfig::new(nsh_testing::windowed_root::<SnapshotSession>())
@@ -269,13 +270,13 @@ mod tests {
         let grid = app.screen().id("id:heap-grid")?;
         app.press("id:profiler.snapshot-0")?;
         assert_eq!(app.screen().id("id:heap-grid")?, grid);
-        app.press("id:profiler.next")?;
+        app.press("id:energy_view.title")?;
         app.wait_for("id:energy_view.title")?;
         assert_eq!(app.screen().id("id:heap-grid")?, grid);
-        app.press("id:profiler.next")?;
+        app.press("id:panels.profiler_network")?;
         app.wait_for("id:panels.profiler_network")?;
         assert_eq!(app.screen().id("id:heap-grid")?, grid);
-        app.press("id:profiler.previous")?;
+        app.press("id:energy_view.title")?;
         app.press("id:profiler.snapshots-clear")?;
         app.press("id:profiler.snapshots-cancel")?;
         app.wait_for("id:profiler.snapshot-0")?;

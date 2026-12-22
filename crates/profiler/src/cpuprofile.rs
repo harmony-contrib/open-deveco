@@ -137,7 +137,7 @@ pub fn parse_cpuprofile_json(raw_json: &str) -> CoreResult<ProfileReport> {
 
 // Aggregate a node once per callsite rather than walking its ancestors for every
 // sample. Recursive functions contribute inclusive time only at their outermost call.
-fn aggregate(
+pub(super) fn aggregate(
     mut nodes: Vec<FlameNode>,
     roots: Vec<usize>,
     span: f64,
@@ -249,6 +249,15 @@ pub(super) fn native(raw: &str) -> CoreResult<ProfileReport> {
                     }
                     nodes.push(FlameNode {
                         parent,
+                        virtual_address: function
+                            .get("vaddr")
+                            .or_else(|| item.get("vaddr"))
+                            .and_then(|v| {
+                                v.as_u64().or_else(|| {
+                                    u64::from_str_radix(v.as_str()?.trim_start_matches("0x"), 16)
+                                        .ok()
+                                })
+                            }),
                         symbol: if parent.is_none() {
                             format!("TID {}", thread["tid"])
                         } else {

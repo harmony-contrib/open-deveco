@@ -8385,6 +8385,7 @@ dependencies = [
  "open-deveco-core",
  "oxc_sourcemap",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

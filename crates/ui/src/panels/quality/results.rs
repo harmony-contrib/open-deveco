@@ -30,6 +30,11 @@ pub(super) fn rule_key(rule: Rule) -> &'static str {
         Obfuscation => "quality.obfuscation",
         Debuggable => "quality.debug",
         PermissionReason => "quality.reason",
+        DeviceTypes => "quality.device_types",
+        ApiRange => "quality.api_range",
+        FoldableLayout => "quality.foldable",
+        UnprotectedAbilities => "quality.abilities",
+        UnprotectedExtensions => "quality.extensions",
     }
 }
 
@@ -60,6 +65,16 @@ fn outcome(value: QualityOutcome) -> impl IntoElement {
         })
 }
 
+fn date(report: &AppQualityReport) -> String {
+    chrono::DateTime::from_timestamp_millis(report.recorded_ms)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
 pub(super) fn history() -> impl IntoElement {
     dynamic(|| {
         let reports = state().with(|s| s.reports.clone());
@@ -70,18 +85,34 @@ pub(super) fn history() -> impl IntoElement {
         for (index, report) in reports.iter().enumerate() {
             let title = format!(
                 "{} · {} · {} · {}",
-                index + 1,
+                date(report),
                 report.bundle,
                 report.product,
                 score(report)
             );
-            list = list.child(secondary_button(title, move || {
-                state().update(|s| {
-                    s.page = Page::Report;
-                    s.selected = index;
-                    s.violation = None;
-                })
-            }));
+            let baseline = report.clone();
+            let active = state().with(|s| {
+                s.baseline
+                    .as_ref()
+                    .is_some_and(|r| r.recorded_ms == report.recorded_ms)
+            });
+            list = list.child(
+                row()
+                    .child(secondary_button(title, move || {
+                        state().update(|s| {
+                            s.page = Page::Report;
+                            s.selected = index;
+                            s.violation = None;
+                        })
+                    }))
+                    .child(scope_chip(
+                        tr("quality.baseline"),
+                        move || active,
+                        move || {
+                            state().update(|s| s.baseline = (!active).then(|| baseline.clone()))
+                        },
+                    )),
+            );
         }
         list.into_element()
     })
@@ -277,6 +308,22 @@ pub(super) fn report() -> impl IntoElement {
                         export(QualityFormat::Html, "html")
                     })),
             );
+        let baseline = state()
+            .with(|s| s.baseline.clone())
+            .filter(|r| r.recorded_ms != report.recorded_ms && r.bundle == report.bundle);
+        if let Some(base) = &baseline {
+            body = body.child(
+                text(format!(
+                    "{} · {} · {} / {} · {}",
+                    tr("quality.baseline")(),
+                    date(base),
+                    base.product,
+                    base.build_mode,
+                    score(base)
+                ))
+                .text_size(px(12.)),
+            );
+        }
         if let Some(i) = selected {
             body = body.child(selected_issue(&report, i))
         }
@@ -296,6 +343,15 @@ pub(super) fn report() -> impl IntoElement {
                     }
                 },
             );
+            let delta = baseline.as_ref().and_then(|b| {
+                let old = b
+                    .checks
+                    .iter()
+                    .find(|c| c.category == check.category && c.threshold.rule == rule)?
+                    .value?;
+                Some(check.value? - old)
+            });
+            let value = delta.map_or_else(|| value.clone(), |d| format!("{value} ({d:+.2})"));
             list = list.child(
                 button()
                     .flex_row()

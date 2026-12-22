@@ -264,16 +264,11 @@ fn editor() -> impl IntoElement {
         )
         .child(
             row()
-                .child(
-                    primary_button(tr("sandbox.run"), || {
-                        execute(state().get_untracked().current().sql.clone(), 0, None)
-                    })
-                    .disabled(|| {
-                        busy()
-                            || state()
-                                .with(|s| s.database.is_none() || s.current().sql.trim().is_empty())
-                    }),
-                )
+                .child(primary_button(tr("sandbox.run"), run).disabled(|| {
+                    busy()
+                        || state()
+                            .with(|s| s.database.is_none() || s.current().sql.trim().is_empty())
+                }))
                 .child(
                     secondary_button(tr("sandbox.clear"), || {
                         state().update(|s| {
@@ -288,6 +283,37 @@ fn editor() -> impl IntoElement {
                     })
                     .disabled(busy),
                 ),
+        )
+}
+
+pub(super) fn confirm() -> impl IntoElement {
+    let label = state().with_untracked(|s| match &s.pending {
+        Some(Pending::Database(DatabaseChange::Statement(sql))) => sql.clone(),
+        Some(Pending::Database(DatabaseChange::Cell {
+            table,
+            row,
+            column,
+            value,
+        })) => format!("{table} [{}, {}] → {value}", row + 1, column + 1),
+        Some(Pending::Delete(item)) => format!("{} · {}", tr("sandbox.delete")(), item.key),
+        None => String::new(),
+    });
+    view()
+        .w_full()
+        .flex_col()
+        .p_1()
+        .child(text(tr("sandbox.confirm")).text_size(px(12.)))
+        .child(
+            scroll()
+                .max_h(px(75.))
+                .child(text(label).text_size(px(12.))),
+        )
+        .child(
+            row()
+                .child(primary_button(tr("sandbox.save"), commit).test_id("sandbox.confirm"))
+                .child(secondary_button(tr("sandbox.cancel"), || {
+                    state().update(|s| s.pending = None)
+                })),
         )
 }
 
@@ -430,6 +456,37 @@ fn table_rows(data: &SandboxQueryResult) -> DataTableRows {
     rows
 }
 
+fn show_schema() {
+    const SQL: &str = "SELECT type, name, tbl_name, sql FROM sqlite_schema \
+                       WHERE type IN ('table','index','view') ORDER BY tbl_name, type DESC";
+    state().update(|s| {
+        s.add_query();
+        s.current_mut().sql = SQL.to_owned();
+    });
+    execute(SQL.to_owned(), 0, None);
+}
+
+fn toggle_live() {
+    state().update(|s| {
+        s.live = !s.live;
+        s.selected_cell = None;
+    });
+}
+
+fn query_actions() -> impl IntoElement {
+    let empty = || busy() || state().with(|s| s.current().executed.is_empty());
+    row()
+        .px_1()
+        .flex_wrap()
+        .child(
+            scope_chip(tr("sandbox.live"), || state().with(|s| s.live), toggle_live)
+                .disabled(empty),
+        )
+        .child(secondary_button(tr("sandbox.ddl"), show_schema).disabled(busy))
+        .child(secondary_button("CSV", || export(false)).disabled(empty))
+        .child(secondary_button("JSON", || export(true)).disabled(empty))
+}
+
 fn grid() -> impl IntoElement {
     let content = computed(|| state().with(|s| s.current().result.clone()));
     let mut classes = DataTableClasses::default();
@@ -445,6 +502,10 @@ fn grid() -> impl IntoElement {
         .min_h(px(0.))
         .flex_col()
         .child(pager())
+        .child(when(
+            || state().with(|s| s.database.is_some()),
+            query_actions,
+        ))
         .child(
             data_table()
                 .flex_1()
@@ -463,7 +524,14 @@ fn grid() -> impl IntoElement {
                 .data(move || table_rows(&content.get()))
                 .selection(|| state().with(|s| Some(s.selected_cell.unwrap_or_default())))
                 .on_selection_change(|selection: &Option<DataTableSelection>| {
-                    state().update(|s| s.selected_cell = *selection);
+                    if !busy() {
+                        state().update(|s| {
+                            s.selected_cell = *selection;
+                            if selection.is_some() {
+                                s.live = false;
+                            }
+                        });
+                    }
                 }),
         )
         .child(when(
@@ -488,6 +556,7 @@ fn grid() -> impl IntoElement {
                     ))
             },
         ))
+        .child(cell_editor())
         .child(
             text(|| {
                 format!(
@@ -498,6 +567,123 @@ fn grid() -> impl IntoElement {
             })
             .text_size(px(12.))
             .p_2(),
+        )
+}
+
+fn cell_editor() -> impl IntoElement {
+    let selected = computed(|| {
+        state().with(|s| {
+            let table = s.table.clone()?;
+            if s.active != 0 || s.current().executed != table_query(&table) {
+                return None;
+            }
+            let cell = s.selected_cell?;
+            let row = s.current().page * s.current().limit() + cell.row? as usize;
+            let value = s.selected_value()?;
+            if value.ends_with('…') || value.starts_with("BLOB (") {
+                return None;
+            }
+            Some((table, row, cell.column? as usize, value.to_owned()))
+        })
+    });
+    dynamic(move || {
+        let mut form = row().px_1();
+        if let Some((table, row, column, value)) = selected.get() {
+            let draft = signal(value.clone());
+            form = form
+                .child(
+                    text_field()
+                        .test_id("sandbox.cell")
+                        .flex_1()
+                        .value(move || draft.get())
+                        .on_change(move |v: &str| draft.set(v.to_owned()))
+                        .readonly(busy),
+                )
+                .child(
+                    primary_button(tr("sandbox.save"), move || {
+                        state().update(|s| {
+                            s.pending = Some(Pending::Database(DatabaseChange::Cell {
+                                table: table.clone(),
+                                row,
+                                column,
+                                value: draft.get_untracked(),
+                            }))
+                        });
+                    })
+                    .disabled(move || busy() || draft.get() == value),
+                );
+        }
+        form
+    })
+}
+
+fn add_preference() -> impl IntoElement {
+    let key = signal(String::new());
+    let value = signal(String::new());
+    let kind = signal("string");
+    let options = [
+        "string",
+        "int",
+        "long",
+        "bool",
+        "float",
+        "double",
+        "string-array",
+        "bool-array",
+        "double-array",
+    ]
+    .into_iter()
+    .map(move |name| menu_action(name, move || kind.set(name)).into_element())
+    .collect();
+    view()
+        .flex_col()
+        .w_full()
+        .gap_1()
+        .child(
+            row()
+                .child(
+                    text_field()
+                        .flex_1()
+                        .test_id("sandbox.new_key")
+                        .placeholder(tr_string("sandbox.key"))
+                        .value(move || key.get())
+                        .on_change(move |v: &str| key.set(v.to_owned())),
+                )
+                .child(config_menu(
+                    Lucide::List,
+                    move || kind.get().into(),
+                    || px(118.),
+                    options,
+                )),
+        )
+        .child(
+            text_field()
+                .w_full()
+                .test_id("sandbox.new_value")
+                .placeholder(tr_string("sandbox.value_hint"))
+                .value(move || value.get())
+                .on_change(move |v: &str| value.set(v.to_owned())),
+        )
+        .child(
+            row()
+                .flex_wrap()
+                .child(
+                    primary_button(tr("sandbox.save"), move || {
+                        change_preference(PreferenceChange::Insert(PreferencesEntry {
+                            key: key.get_untracked(),
+                            kind: kind.get_untracked().into(),
+                            value: value.get_untracked(),
+                            editable: true,
+                        }))
+                    })
+                    .disabled(move || busy() || key.get().is_empty()),
+                )
+                .child(
+                    secondary_button(tr("sandbox.cancel"), || {
+                        state().update(|s| s.adding = false)
+                    })
+                    .disabled(busy),
+                ),
         )
 }
 
@@ -516,6 +702,20 @@ fn prefs() -> impl IntoElement {
         .child(
             row()
                 .child(text(tr("sandbox.preferences")).text_size(px(13.)))
+                .child(
+                    icon_button(
+                        Lucide::Plus,
+                        tr("sandbox.add"),
+                        || false,
+                        || {
+                            state().update(|s| {
+                                s.adding = true;
+                                s.edit = None;
+                            })
+                        },
+                    )
+                    .disabled(busy),
+                )
                 .child(
                     icon_button(
                         Lucide::RefreshCw,
@@ -546,6 +746,7 @@ fn prefs() -> impl IntoElement {
                                 .disabled(busy)
                                 .on_press(move || {
                                     state().update(|s| {
+                                        s.adding = false;
                                         s.edit = Some(i);
                                         s.error.clear();
                                     })
@@ -567,10 +768,12 @@ fn prefs() -> impl IntoElement {
                     list
                 })),
         )
+        .child(when(|| state().with(|s| s.adding), add_preference))
         .child(dynamic(move || {
             let mut form = view().w_full().flex_col().gap_1();
             if let Some(entry) = selected.get() {
                 let editable = entry.editable;
+                let original = entry.clone();
                 let draft = signal(entry.value);
                 let cancel = || {
                     if !busy() {
@@ -627,7 +830,14 @@ fn prefs() -> impl IntoElement {
                                 .test_id("sandbox.save")
                                 .disabled(move || !editable || busy()),
                         )
-                        .child(secondary_button(tr("sandbox.cancel"), cancel).disabled(busy)),
+                        .child(secondary_button(tr("sandbox.cancel"), cancel).disabled(busy))
+                        .child(
+                            secondary_button(tr("sandbox.delete"), move || {
+                                state()
+                                    .update(|s| s.pending = Some(Pending::Delete(original.clone())))
+                            })
+                            .disabled(move || busy() || !editable),
+                        ),
                 );
             }
             form
