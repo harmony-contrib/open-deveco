@@ -684,6 +684,9 @@ fn code_editor_pane(
     let focused = super::find::source_focus(target);
     let focus = move |active| {
         focused.set(active);
+        if active {
+            crate::store::dock::set_active_tool(None);
+        }
         crate::controls::viewport::InputFocus::Source(editor_ref).changed(active);
     };
     let key_revision = super::smart::bind(target, focused);

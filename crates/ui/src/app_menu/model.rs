@@ -1035,6 +1035,81 @@ mod tests {
         app.wait_for("Layout dispatch")
     }
 
+    #[component]
+    fn ActiveToolMenu() -> impl IntoElement {
+        use store::dock::{Mode, Tool};
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let active_menu = || {
+            let items = menus(false)();
+            items
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .unwrap()
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.active_tool"))
+                .unwrap()
+        };
+        let idle = active_menu();
+        assert!(idle.disabled);
+        assert_eq!(idle.children[0].key, Some("stripe.view_mode"));
+        assert_eq!(
+            idle.children[0]
+                .children
+                .iter()
+                .map(|item| (item.label.as_str(), item.disabled, item.run.is_none()))
+                .collect::<Vec<_>>(),
+            [
+                ("Dock Pinned", true, true),
+                ("Float", true, true),
+                ("Window", true, true),
+            ]
+        );
+
+        let previewer = Tool::Right(store::RightPanelTab::Previewer);
+        previewer.set_mode(Mode::Dock);
+        let active = active_menu();
+        assert!(!active.disabled);
+        let view = &active.children[0];
+        assert_eq!(view.children[0].label, "Dock Pinned");
+        assert_eq!(view.children[0].checked, Some(true));
+        assert_eq!(view.children[1].checked, Some(false));
+        assert_eq!(view.children[2].checked, Some(false));
+        (view.children[1].run.as_ref().unwrap())();
+        assert_eq!(previewer.mode(), Mode::Float);
+        let active = active_menu();
+        let view = &active.children[0];
+        assert_eq!(view.children[0].checked, Some(false));
+        assert_eq!(view.children[1].checked, Some(true));
+
+        let terminal = Tool::Bottom(store::BottomTab::Terminal);
+        terminal.set_mode(Mode::Dock);
+        let active = active_menu();
+        let view = &active.children[0];
+        assert_eq!(view.children[0].checked, Some(true));
+        assert_eq!(view.children[1].checked, Some(false));
+        (view.children[2].run.as_ref().unwrap())();
+        assert_eq!(terminal.mode(), Mode::Window);
+        assert_eq!(previewer.mode(), Mode::Float);
+        let active = active_menu();
+        assert_eq!(active.children[0].children[2].checked, Some(true));
+
+        terminal.toggle();
+        assert!(active_menu().disabled);
+        text("Active tool menu")
+    }
+
+    #[test]
+    fn active_tool_window_menu_tracks_focus_target_and_mode() -> Result<(), String> {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<ActiveToolMenu>());
+        Headless::start(config)
+            .expect("active tool menu")
+            .wait_for("Active tool menu")
+    }
+
     #[test]
     fn host_menus_share_structure_state_and_shortcuts() -> Result<(), String> {
         for os in [Os::Windows, Os::Linux, Os::MacOs] {

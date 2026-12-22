@@ -209,6 +209,7 @@ dock:
   right_top: "Справа вверху"
   dock: "Закрепить в рабочей области"
   float: "Плавающее окно"
+  pinned: "Закреплённая привязка"
   window: "Отдельное окно"
 
 tabs:
@@ -868,6 +869,9 @@ layouts:
   confirm_delete: "Удалить макет «%{name}»?"
   delete_active: "Нельзя удалить активный макет"
   missing: "Этот макет больше не существует"
+
+window:
+  active_tool: "Активное окно инструментов"
 
 workbench:
   lite_companion: "Следующий файл компонента Lite"

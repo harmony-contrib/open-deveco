@@ -125,6 +125,11 @@ fn panel(tool: Tool) -> AnyElement {
 fn slot_content(slot: Slot, focus: ElementRef) -> View {
     let current = computed(move || dock::at(slot));
     let terminal = Tool::Bottom(BottomTab::Terminal);
+    focus.on_focus_in(move || {
+        if let Some(tool) = dock::at(slot) {
+            dock::set_active_tool(Some(tool));
+        }
+    });
     view()
         .size_full()
         .min_h(px(0.))
@@ -479,6 +484,45 @@ mod tests {
         app.press("预览器")?;
         app.wait_for("刷新预览")?;
         assert_eq!(bounds(&app)?.size.width, wide);
+        Ok(())
+    }
+
+    #[component]
+    fn ActiveToolHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::store::seed_plugin_editor();
+        view()
+            .size_full()
+            .flex_col()
+            .child(workspace_shell())
+            .child(
+                text(move || match store::dock::active_tool() {
+                    Some(tool) => format!("Active tool {}", tool.key()),
+                    None => "Active tool none".to_owned(),
+                })
+                .test_id("active-tool-state"),
+            )
+    }
+
+    #[test]
+    fn active_tool_tracks_opened_and_closed_tools() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ActiveToolHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:stripe.more")?;
+        app.wait_for("Active tool none")?;
+
+        app.press("Previewer")?;
+        app.wait_for("Active tool tabs.previewer")?;
+        app.press("Terminal")?;
+        app.wait_for("Active tool tabs.terminal")?;
+        app.press("Previewer")?;
+        app.wait_for("Active tool tabs.terminal")?;
+        app.press("Terminal")?;
+        app.wait_for("Active tool none")?;
         Ok(())
     }
 

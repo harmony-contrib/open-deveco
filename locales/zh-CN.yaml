@@ -209,6 +209,7 @@ dock:
   right_top: "右上"
   dock: "停靠"
   float: "浮动"
+  pinned: "停靠固定"
   window: "窗口"
 
 tabs:
@@ -868,6 +869,9 @@ layouts:
   confirm_delete: "是否删除布局“%{name}”？"
   delete_active: "无法删除当前使用的布局"
   missing: "该布局已不存在"
+
+window:
+  active_tool: "活动工具窗口"
 
 workbench:
   lite_companion: "下一个 Lite 组件关联文件"

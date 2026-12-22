@@ -209,6 +209,7 @@ dock:
   right_top: "Right Top"
   dock: "Dock"
   float: "Float"
+  pinned: "Dock Pinned"
   window: "Window"
 
 tabs:
@@ -868,6 +869,9 @@ layouts:
   confirm_delete: "Delete layout \"%{name}\"?"
   delete_active: "The active layout cannot be deleted"
   missing: "This layout no longer exists"
+
+window:
+  active_tool: "Active Tool Window"
 
 workbench:
   lite_companion: "Next Lite component file"

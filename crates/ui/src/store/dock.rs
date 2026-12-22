@@ -91,6 +91,30 @@ fn side(slot: Slot) -> Option<CompactPane> {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct ActiveTool(Option<Tool>);
+
+pub(crate) fn active_tool() -> Option<Tool> {
+    crate::projects::local::<ActiveTool>()
+        .with(|active| active.0)
+        .filter(|tool| tool.visible())
+}
+
+pub(crate) fn set_active_tool(tool: Option<Tool>) {
+    crate::projects::local::<ActiveTool>().set(ActiveTool(tool));
+}
+
+pub(crate) fn clear_active_tool(tool: Tool) {
+    let active = crate::projects::local::<ActiveTool>();
+    if active.with_untracked(|active| active.0 == Some(tool)) {
+        active.set(ActiveTool(None));
+    }
+}
+
+pub(crate) fn tool_by_key(key: &str) -> Option<Tool> {
+    tools().find(|tool| tool.key() == key)
+}
+
 impl Tool {
     pub(crate) fn key(self) -> &'static str {
         match self {
@@ -148,8 +172,14 @@ impl Tool {
             Self::Bottom(BottomTab::Git) => crate::plugins::vcs::graph::toggle(),
             _ => toggle(self),
         }
+        if self.visible() {
+            set_active_tool(Some(self));
+        } else {
+            clear_active_tool(self);
+        }
     }
     pub(crate) fn remove(self) {
+        clear_active_tool(self);
         if stripe_tool_pinned(self.key()) {
             toggle_stripe_pin(self.key());
         }
@@ -167,7 +197,8 @@ impl Tool {
             p.slot = Some(slot);
             p.mode = Mode::Dock;
             s.open_tool(self);
-        })
+        });
+        set_active_tool(Some(self));
     }
     pub(crate) fn set_mode(self, mode: Mode) {
         state().update(|s| {
@@ -178,7 +209,8 @@ impl Tool {
                 .or_default()
                 .mode = mode;
             s.open_tool(self);
-        })
+        });
+        set_active_tool(Some(self));
     }
 }
 
@@ -444,13 +476,19 @@ pub fn active_right_tab() -> RightPanelTab {
 }
 
 fn toggle(t: Tool) {
+    let opening = !state().with(|s| s.tool_visible(t));
     state().update(|s| {
         if s.tool_visible(t) {
             s.hide_tool(t)
         } else {
             s.open_tool(t)
         }
-    })
+    });
+    if opening {
+        set_active_tool(Some(t));
+    } else {
+        clear_active_tool(t);
+    }
 }
 fn toggle_edge(slot: Slot, last: Tool) {
     let target = use_context::<Tool>()
