@@ -1,12 +1,13 @@
 //! Host-owned, typed inputs shared by persistent plugin settings and transient tool panels.
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
 
 use nsh_base::theme;
 use nsh_core::prelude::*;
-use open_deveco_core::plugin::PluginInfo;
+use open_deveco_core::plugin::{PluginInfo, Setting};
 use serde_json::Value;
 
 use crate::{
@@ -156,14 +157,72 @@ impl Field {
 #[derive(Clone)]
 pub(super) struct Form(Rc<Vec<Field>>);
 
-impl Form {
-    pub(super) fn settings(plugin: &PluginInfo, locale: &str) -> Self {
-        Self(Rc::new(
+struct Draft {
+    version: String,
+    schema: Vec<Setting>,
+    saved: Values,
+    inputs: Vec<Signal<String>>,
+}
+
+/// The settings pane owns the inputs. Search results and detail cards can
+/// be rebuilt freely without losing partial (including invalid) input.
+#[derive(Clone)]
+pub(super) struct Drafts {
+    owner: Owner,
+    plugins: Rc<RefCell<BTreeMap<String, Draft>>>,
+}
+
+impl Drafts {
+    pub(super) fn new() -> Self {
+        Self {
+            owner: Owner::current(),
+            plugins: Rc::default(),
+        }
+    }
+
+    pub(super) fn discard(&self, id: &str) {
+        self.plugins.borrow_mut().remove(id);
+    }
+
+    pub(super) fn reconcile(&self, plugins: &[PluginInfo]) {
+        self.plugins.borrow_mut().retain(|id, draft| {
+            plugins.iter().any(|plugin| {
+                &plugin.id == id
+                    && draft.version == plugin.version
+                    && draft.schema == plugin.settings
+                    && draft.saved == plugin.values
+            })
+        });
+    }
+
+    pub(super) fn settings(&self, plugin: &PluginInfo, locale: &str) -> Form {
+        let mut drafts = self.plugins.borrow_mut();
+        let draft = drafts.entry(plugin.id.clone()).or_insert_with(|| Draft {
+            version: plugin.version.clone(),
+            schema: plugin.settings.clone(),
+            saved: plugin.values.clone(),
+            inputs: self.owner.run(|| {
+                plugin
+                    .settings
+                    .iter()
+                    .map(|schema| {
+                        let current = plugin.values.get(&schema.key).unwrap_or(&schema.default);
+                        signal(
+                            current
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| current.to_string()),
+                        )
+                    })
+                    .collect()
+            }),
+        });
+        Form(Rc::new(
             plugin
                 .settings
                 .iter()
-                .map(|schema| {
-                    let current = plugin.values.get(&schema.key).unwrap_or(&schema.default);
+                .zip(&draft.inputs)
+                .map(|(schema, &value)| {
                     let kind = match &schema.default {
                         Value::Bool(_) => InputKind::Boolean,
                         Value::Number(_) => InputKind::Integer {
@@ -180,18 +239,15 @@ impl Form {
                         title: schema.localized_title(locale).to_owned(),
                         description: schema.description.clone(),
                         kind,
-                        value: signal(
-                            current
-                                .as_str()
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| current.to_string()),
-                        ),
+                        value,
                     }
                 })
                 .collect(),
         ))
     }
+}
 
+impl Form {
     /// Reject malformed or duplicate fields instead of submitting ambiguous data.
     pub(super) fn panel(content: &Value) -> Option<Self> {
         let Some(fields) = content.get("fields") else {

@@ -191,6 +191,13 @@ pub(crate) fn background_task<T: Send + 'static>(
 pub(super) fn mutate(
     operation: impl FnOnce(&dyn PluginService) -> Result<(), String> + Send + 'static,
 ) {
+    mutate_then(operation, || {});
+}
+
+pub(super) fn mutate_then(
+    operation: impl FnOnce(&dyn PluginService) -> Result<(), String> + Send + 'static,
+    committed: impl FnOnce() + 'static,
+) {
     if ui_state().with_untracked(|w| w.busy) {
         return;
     }
@@ -198,7 +205,10 @@ pub(super) fn mutate(
         window.error = None;
         window.busy = true;
     });
-    background_task(operation, |result| {
+    background_task(operation, move |result| {
+        if result.is_ok() {
+            committed();
+        }
         let previous = catalog().generation;
         if refresh_catalog().generation != previous {
             store::refresh_plugin_languages();

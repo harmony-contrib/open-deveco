@@ -660,11 +660,26 @@ fn settings_validate_save_reload_and_reset_while_disabled() -> Result<(), String
     ui.clear(count)?;
     ui.type_text(count, "6")?;
     ui.wait_for("Maximum value 5")?;
+    let search = "id:plugin-search";
+    ui.type_text(search, "t")?;
+    ui.wait_for("Maximum value 5")?;
+    assert_eq!(ui.screen().input_text(count)?, Some("6"));
+    ui.clear(search)?;
     ui.clear(count)?;
     ui.type_text(count, "4")?;
     ui.type_text("id:plugin-field-example.tools-prefix", "Demo")?;
     ui.press("Yes")?;
     ui.press("dash")?;
+    ui.type_text(search, "missing")?;
+    ui.wait_for_gone(count, std::time::Duration::from_secs(2))?;
+    ui.clear(search)?;
+    ui.wait_for(count)?;
+    assert_eq!(ui.screen().input_text(count)?, Some("4"));
+    assert_eq!(
+        ui.screen()
+            .input_text("id:plugin-field-example.tools-prefix")?,
+        Some("Demo")
+    );
     ui.press("Save configuration")?;
     ui.wait_for("saved 1 4 Demo true dash")?;
     ui.press("Plugin settings")?;
@@ -674,6 +689,53 @@ fn settings_validate_save_reload_and_reset_while_disabled() -> Result<(), String
     ui.wait_for("saved 2 4 DemoX true dash")?;
     ui.press("Restore defaults")?;
     ui.wait_for("saved 3 2  false space")
+}
+
+#[component]
+fn TwoSettings() -> impl IntoElement {
+    setup_with(false, false, |catalog| {
+        catalog.plugins[0].settings = serde_json::from_value(json!([
+            {"key":"prefix","title":"Prefix","default":""}
+        ]))
+        .unwrap();
+        let mut other = catalog.plugins[0].clone();
+        other.id = "second.tools".into();
+        other.name = "Second plugin".into();
+        catalog.plugins.push(other);
+    });
+    plugins::settings_plugins()
+}
+
+#[test]
+fn installed_plugins_keep_separate_drafts_during_filtering() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(1040.), px(1260.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<TwoSettings>())
+    })
+    .expect("settings");
+    let first = "id:plugin-field-example.tools-prefix";
+    let second = "id:plugin-field-second.tools-prefix";
+    let search = "id:plugin-search";
+    ui.wait_for("Plugin settings")?;
+    ui.press("Plugin settings")?;
+    ui.type_text(first, "A")?;
+    ui.type_text(search, "second")?;
+    ui.wait_for_gone(first, Duration::from_secs(2))?;
+    ui.press("Plugin settings")?;
+    ui.type_text(second, "B")?;
+    ui.clear(search)?;
+    ui.wait_for_gone(second, Duration::from_secs(2))?;
+    ui.press("Plugin settings")?;
+    ui.wait_for(first)?;
+    assert_eq!(ui.screen().input_text(first)?, Some("A"));
+    ui.press("Restore defaults")?;
+    ui.wait_until("first settings restored", Duration::from_secs(2), |s| {
+        s.input_text(first).is_ok_and(|t| t == Some(""))
+    })?;
+    ui.type_text(search, "second")?;
+    ui.press("Plugin settings")?;
+    assert_eq!(ui.screen().input_text(second)?, Some("B"));
+    Ok(())
 }
 
 #[component]
