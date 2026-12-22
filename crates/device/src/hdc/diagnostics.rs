@@ -1,6 +1,6 @@
 //! Explicit, cancellable diagnostics. Unlike normal discovery, a missing or
 //! broken executable must be distinguishable from an empty target list.
-use super::{execute, parse_list_targets, resolve_hdc};
+use super::{DISCOVERY_TIMEOUT, execute, parse_list_targets, resolve_hdc};
 use open_deveco_core::{
     CoreError, CoreResult, DeviceInfo, DeviceState, HdcCheck, HdcStep, HealthStatus,
     ToolchainSettings,
@@ -8,7 +8,6 @@ use open_deveco_core::{
 use std::{
     io::ErrorKind,
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
 };
 
 pub(crate) fn check(
@@ -46,7 +45,7 @@ pub(crate) fn check(
         HdcStep::Targets => &["-p", "list", "targets", "-v"],
     };
     let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let output = execute(&path, &args, Duration::from_secs(8), Some(cancel));
+    let output = execute(&path, &args, DISCOVERY_TIMEOUT, Some(cancel));
     cancelled()?;
     match output {
         Err(e) => {
