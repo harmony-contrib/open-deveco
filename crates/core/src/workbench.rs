@@ -116,6 +116,13 @@ pub enum LayoutDeleteError {
     NotFound,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutRenameError {
+    Empty,
+    Duplicate,
+    NotFound,
+}
+
 /// All windows in a local profile share the same ordered layouts and selection.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LayoutSettings {
@@ -185,6 +192,30 @@ impl LayoutSettings {
     pub fn delete(&mut self, id: u64) -> Result<(), LayoutDeleteError> {
         self.deletion_target(id)?;
         self.layouts.retain(|layout| layout.id != id);
+        Ok(())
+    }
+
+    /// Rename a named layout in a draft without changing its ID, dock or selection.
+    /// Reusing the current name is a no-op so saving an unchanged dialog succeeds.
+    pub fn rename(&mut self, id: u64, name: &str) -> Result<(), LayoutRenameError> {
+        let index = self
+            .layouts
+            .iter()
+            .position(|layout| layout.id == id)
+            .filter(|_| id != 0)
+            .ok_or(LayoutRenameError::NotFound)?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(LayoutRenameError::Empty);
+        }
+        if self
+            .layouts
+            .iter()
+            .any(|layout| layout.id != id && layout.name.trim() == name)
+        {
+            return Err(LayoutRenameError::Duplicate);
+        }
+        self.layouts[index].name = name.to_owned();
         Ok(())
     }
 
@@ -284,6 +315,65 @@ mod tests {
         assert_eq!(settings.active, 0);
         settings.add("Fresh", WorkspaceDock::default()).unwrap();
         assert_eq!(settings.active, 4);
+        settings.validate().unwrap();
+    }
+
+    #[test]
+    fn renamed_layouts_keep_ids_docks_and_selection() {
+        let mut settings = LayoutSettings::new("Custom".into(), WorkspaceDock::default());
+        let custom = WorkspaceDock {
+            open: vec!["tabs.debug".into()],
+            ..Default::default()
+        };
+        settings.layouts[0].dock = custom.clone();
+        settings.add("Debug", WorkspaceDock::default()).unwrap();
+        let debug = WorkspaceDock {
+            open: vec!["tabs.hilog".into()],
+            ..Default::default()
+        };
+        settings.layouts[1].dock = debug.clone();
+        let original = settings.clone();
+        assert_eq!(
+            settings.rename(0, "Built-in"),
+            Err(LayoutRenameError::NotFound)
+        );
+        assert_eq!(
+            settings.rename(99, "Missing"),
+            Err(LayoutRenameError::NotFound)
+        );
+        assert_eq!(settings.rename(1, " \t "), Err(LayoutRenameError::Empty));
+        assert_eq!(
+            settings.rename(1, " Debug "),
+            Err(LayoutRenameError::Duplicate)
+        );
+        assert_eq!(settings, original);
+
+        settings.rename(1, "  调试  ").unwrap();
+        assert_eq!(settings.active, 2);
+        assert_eq!(settings.active_layout().unwrap().id, 2);
+        assert_eq!(settings.active_layout().unwrap().name, "Debug");
+        assert_eq!(settings.layouts[0].id, 1);
+        assert_eq!(settings.layouts[0].name, "调试");
+        assert_eq!(settings.layouts[0].dock, custom);
+        assert_eq!(settings.layouts[1].dock, debug);
+        settings.validate().unwrap();
+
+        settings.rename(2, "Active Rename").unwrap();
+        assert_eq!(settings.active, 2);
+        assert_eq!(settings.active_layout().unwrap().id, 2);
+        assert_eq!(settings.active_layout().unwrap().name, "Active Rename");
+        assert_eq!(settings.active_layout().unwrap().dock, debug);
+        settings.validate().unwrap();
+
+        let before_noop = settings.clone();
+        settings.rename(1, " 调试 ").unwrap();
+        assert_eq!(settings, before_noop);
+
+        settings.active = 0;
+        settings.rename(1, "Default").unwrap();
+        assert_eq!(settings.active, 0);
+        assert_eq!(settings.layouts[0].name, "Default");
+        assert_eq!(settings.layouts[0].id, 1);
         settings.validate().unwrap();
     }
 }
