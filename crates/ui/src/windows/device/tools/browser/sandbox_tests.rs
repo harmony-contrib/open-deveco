@@ -44,6 +44,21 @@ impl DeviceService for Fixture {
         self.record("normal".into());
         Ok(vec![entry("public", true)])
     }
+    fn prepare_device_download(
+        &self,
+        id: &str,
+        bundle: Option<&str>,
+        _: &[Entry],
+        _: &Path,
+        _: &open_deveco_core::TaskContext,
+    ) -> CoreResult<Arc<dyn DeviceDownload>> {
+        assert_eq!(id, "usb-1");
+        Ok(Arc::new(Pending {
+            fixture: self.clone(),
+            paths: vec!["saved/info.txt".into()],
+            can_replace: bundle == Some("org.test"),
+        }))
+    }
     fn open_debug_files(
         &self,
         id: &str,
@@ -52,6 +67,24 @@ impl DeviceService for Fixture {
     ) -> CoreResult<Arc<dyn DebugFiles>> {
         assert_eq!((id, bundle), ("usb-1", "org.test"));
         Ok(Arc::new(self.clone()))
+    }
+}
+
+struct Pending {
+    fixture: Fixture,
+    paths: Vec<PathBuf>,
+    can_replace: bool,
+}
+impl DeviceDownload for Pending {
+    fn conflicts(&self) -> &[PathBuf] {
+        &self.paths
+    }
+    fn can_replace(&self) -> bool {
+        self.can_replace
+    }
+    fn save(&self, choice: DownloadChoice) -> CoreResult<open_deveco_core::DownloadResult> {
+        self.fixture.record(format!("download {choice:?}"));
+        Ok(Default::default())
     }
 }
 
@@ -145,6 +178,12 @@ fn FileHarness() -> impl IntoElement {
         .child(
             row()
                 .child(primary_button("Switch bundle", || bundle("org.other")))
+                .child(primary_button("Simulate download", || {
+                    scoped::prepare_download(
+                        vec![entry("info.txt", false)],
+                        "saved/info.txt".into(),
+                    );
+                }))
                 .child(primary_button("Simulate upload", || {
                     scoped::upload(
                         vec![("info.txt".into(), format!("{ROOT}/info.txt"), false)],
@@ -174,6 +213,23 @@ fn scoped_editor_and_file_confirmations_stay_in_the_selected_bundle() -> Result<
     let folder = "id:files.item-/data/storage/el2/base/cache";
     let tick = Duration::from_secs(2);
     app.wait_for("id:files.item-/public")?;
+    app.press("Simulate download")?;
+    app.wait_for("id:files.skip")?;
+    assert!(
+        app.screen()
+            .accessibility(Some("id:files.apply"))?
+            .unwrap()
+            .disabled
+    );
+    app.press_key("escape")?;
+    app.wait_for_gone("id:files.apply", tick)?;
+    for button in ["id:files.skip", "id:files.keep-both"] {
+        app.press("Simulate download")?;
+        app.wait_for(button)?;
+        app.press(button)?;
+        app.wait_for_gone(button, tick)?;
+        app.wait_for("Ready")?;
+    }
     app.press("id:files.sandbox")?;
     app.wait_for(item)?;
     assert!(
@@ -182,6 +238,11 @@ fn scoped_editor_and_file_confirmations_stay_in_the_selected_bundle() -> Result<
             .unwrap()
             .disabled
     );
+    app.press("Simulate download")?;
+    app.wait_for("id:files.apply")?;
+    app.press("id:files.apply")?;
+    app.wait_for_gone("id:files.apply", tick)?;
+    app.wait_for("Ready")?;
     app.right_click(item)?;
     app.press("Open")?;
     app.wait_for("id:files.editor")?;
@@ -225,7 +286,16 @@ fn scoped_editor_and_file_confirmations_stay_in_the_selected_bundle() -> Result<
     app.wait_for_gone(item, tick)?;
     assert_eq!(
         fixture.0.lock().unwrap().as_slice(),
-        ["normal", "save change", "chmod 640", "replaced", "deleted"]
+        [
+            "normal",
+            "download Skip",
+            "download KeepBoth",
+            "download Replace",
+            "save change",
+            "chmod 640",
+            "replaced",
+            "deleted"
+        ]
     );
     Ok(())
 }

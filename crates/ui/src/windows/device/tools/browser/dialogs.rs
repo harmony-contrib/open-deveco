@@ -1,4 +1,4 @@
-//! Prompts in the application sandbox carry their selected paths and versions,
+//! File prompts carry their selected paths and versions,
 //! rather than re-reading a tree selection when a background operation ends.
 use super::*;
 
@@ -8,6 +8,7 @@ pub(super) enum Prompt {
     Chmod(Entry),
     Recursive(Vec<Entry>),
     Replace(String, Vec<scoped::Upload>),
+    Download(std::sync::Arc<dyn DeviceDownload>),
 }
 
 fn octal(permissions: &str) -> Option<String> {
@@ -39,6 +40,7 @@ impl Prompt {
                 mode(input).is_some() && octal(&e.permissions).as_deref() != Some(input)
             }
             Self::Recursive(items) => !items.is_empty(),
+            Self::Download(plan) => plan.can_replace(),
             Self::Replace(_, items) => items.iter().any(|e| e.replacement().is_some()),
         }
     }
@@ -52,6 +54,15 @@ impl Prompt {
                 items
                     .iter()
                     .map(|e| e.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            Self::Download(plan) => (
+                "file_tools.local_conflict",
+                "file_tools.replace",
+                plan.conflicts()
+                    .iter()
+                    .map(|p| p.display().to_string())
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),
@@ -69,7 +80,11 @@ impl Prompt {
 }
 
 pub(super) fn ask(prompt: Prompt, initial: String) {
-    if Files::unavailable() || !scoped::active() || preview_open() || Files::confirming() {
+    if Files::unavailable()
+        || (!matches!(prompt, Prompt::Download(_)) && !scoped::active())
+        || preview_open()
+        || Files::confirming()
+    {
         return;
     }
     Files::state().update(|s| {
@@ -170,8 +185,19 @@ fn confirm() {
                 .collect();
             delete_selected(items.into_iter().map(|e| e.path).collect(), directories);
         }
+        Some(Prompt::Download(plan)) => scoped::save_download(plan, DownloadChoice::Replace),
         Some(Prompt::Replace(dir, items)) => scoped::send(dir, items),
         None => {}
+    }
+}
+
+fn resolve_download(choice: DownloadChoice) {
+    if Files::unavailable() {
+        return;
+    }
+    if let Some(Prompt::Download(plan)) = Files::state().with_untracked(|s| s.page.prompt.clone()) {
+        dismiss();
+        scoped::save_download(plan, choice);
     }
 }
 
@@ -188,9 +214,13 @@ fn prompt() -> impl IntoElement {
                 .text_size(px(15.)),
         )
         .child(
-            text(format!("{} · {}", id(), scoped::label()))
-                .text_size(px(13.))
-                .truncate(),
+            text(if scoped::active() {
+                format!("{} · {}", id(), scoped::label())
+            } else {
+                id()
+            })
+            .text_size(px(13.))
+            .truncate(),
         )
         .child(
             scroll()
@@ -213,18 +243,39 @@ fn prompt() -> impl IntoElement {
                 .on_submit(|_: &str| confirm()),
         );
     }
+    let mut actions = row()
+        .w_full()
+        .flex_wrap()
+        .justify_end()
+        .child(secondary_button(tr("modals.cancel"), dismiss).test_id("files.cancel"));
+    if let Prompt::Download(plan) = pending {
+        if !plan.can_replace() {
+            form = form.child(text(tr("file_tools.protected")).text_size(px(12.)));
+        }
+        actions = actions
+            .child(
+                secondary_button(tr("file_tools.skip"), || {
+                    resolve_download(DownloadChoice::Skip)
+                })
+                .disabled(Files::unavailable)
+                .test_id("files.skip"),
+            )
+            .child(
+                secondary_button(tr("file_tools.keep_both"), || {
+                    resolve_download(DownloadChoice::KeepBoth)
+                })
+                .disabled(Files::unavailable)
+                .test_id("files.keep-both"),
+            );
+    }
     modal_backdrop(
         tr(title),
         form.child(
-            row()
-                .w_full()
-                .justify_end()
-                .child(secondary_button(tr("modals.cancel"), dismiss).test_id("files.cancel"))
-                .child(
-                    primary_button(tr(action), confirm)
-                        .disabled(disabled)
-                        .test_id("files.apply"),
-                ),
+            actions.child(
+                primary_button(tr(action), confirm)
+                    .disabled(disabled)
+                    .test_id("files.apply"),
+            ),
         ),
     )
 }

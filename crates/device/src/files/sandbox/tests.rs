@@ -147,6 +147,31 @@ esac
     }
 
     #[test]
+    fn download_plan_binds_a_conflicting_save_as_to_the_debug_bundle() {
+        use open_deveco_core::DownloadChoice;
+        let (tmp, tc) = fixture();
+        fs::write(tmp.path().join(&ROOT[1..]).join("info.txt"), "device").unwrap();
+        let target = tmp.path().join("copy.txt");
+        fs::write(&target, "original").unwrap();
+        let task = TaskContext::default();
+        let files = connect(tc.clone(), "fixture", "org.dev", &task).unwrap();
+        let entries = files.list(ROOT).unwrap();
+        let plan =
+            download::prepare(tc, "fixture", Some("org.dev"), &entries, &target, &task).unwrap();
+        assert_eq!(plan.conflicts(), std::slice::from_ref(&target));
+        assert!(plan.can_replace());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+        let result = plan.save(DownloadChoice::KeepBoth).unwrap();
+        assert_eq!(result.saved, 1);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("copy (1).txt")).unwrap(),
+            "device"
+        );
+        assert!(!tmp.path().join("unexpected").exists());
+    }
+
+    #[test]
     fn recursive_operations_reject_links_and_require_explicit_deletion() {
         let (tmp, tc) = fixture();
         let files = connect(tc, "fixture", "org.dev", &TaskContext::default()).unwrap();

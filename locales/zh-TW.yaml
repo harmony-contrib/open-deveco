@@ -4574,6 +4574,13 @@ memory_editor:
   write: "寫入記憶體"
 
 file_tools:
+  local_conflict: "以下名稱已被使用，如何儲存檔案？"
+  protected: "僅可覆蓋名稱唯一且可寫的一般檔案，無法覆蓋連結。"
+  skip: "略過"
+  keep_both: "自動重新命名"
+  skipped: "已略過"
+  renamed: "已重新命名"
+  failed: "失敗"
   changed: "目標已變更，請重新開啟沙箱。"
   outside: "請輸入目前應用程式沙箱內的路徑。"
   rename: "重新命名…"

@@ -2011,6 +2011,17 @@ pub trait DeviceService: Send + Sync {
     fn list_device_files(&self, _device_id: &str, _path: &str) -> CoreResult<Vec<DeviceFileEntry>> {
         Err(crate::CoreError::NotImplemented("list_device_files"))
     }
+    /// A single file uses the Save As destination. Other selections use a folder.
+    fn prepare_device_download(
+        &self,
+        _device_id: &str,
+        _bundle: Option<&str>,
+        _selection: &[DeviceFileEntry],
+        _destination: &Path,
+        _task: &crate::TaskContext,
+    ) -> CoreResult<Arc<dyn crate::DeviceDownload>> {
+        Err(crate::CoreError::NotImplemented("Device file download"))
+    }
     fn pull_device_file(&self, _device_id: &str, _remote: &str, _local: &Path) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("pull_device_file"))
     }

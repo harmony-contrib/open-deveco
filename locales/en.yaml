@@ -4574,6 +4574,13 @@ memory_editor:
   write: "Write Memory"
 
 file_tools:
+  local_conflict: "These names are already in use. How should the files be saved?"
+  protected: "Only writable files with unique names can be replaced. Links cannot be replaced."
+  skip: "Skip"
+  keep_both: "Rename"
+  skipped: "Skipped"
+  renamed: "Renamed"
+  failed: "Failed"
   changed: "The target changed. Open the sandbox again."
   outside: "Enter a path inside the current app’s sandbox."
   rename: "Rename…"
