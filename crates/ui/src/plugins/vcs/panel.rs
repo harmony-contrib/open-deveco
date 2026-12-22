@@ -322,7 +322,72 @@ pub(crate) fn change_color(kind: ChangeKind) -> AdaptiveColor {
     }
 }
 
+// Keep one exact reviewed patch. Very large diffs use bounded text pages
+// instead of building a full side-by-side document in every open pane.
+pub(super) const RICH_PATCH: usize = 1024 * 1024;
+
+fn patch_pages(patch: &str) -> Vec<std::ops::Range<usize>> {
+    let mut start = 0;
+    let mut pages = Vec::new();
+    while start < patch.len() {
+        let mut end = patch.floor_char_boundary((start + 64 * 1024).min(patch.len()));
+        if end < patch.len()
+            && let Some(line) = patch[start..end].rfind('\n')
+        {
+            end = start + line + 1;
+        }
+        pages.push(start..end);
+        start = end;
+    }
+    pages
+}
+
+fn large_diff(patch: &str) -> AnyElement {
+    let ranges = stored(patch_pages(patch));
+    let total = ranges.with(|r| r.len());
+    let data = stored(patch.to_owned());
+    let page = signal(0usize);
+    view()
+        .size_full()
+        .min_h(px(0.))
+        .flex_col()
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(
+                    secondary_button(tr("vcs.previous"), move || {
+                        page.update(|n| *n = n.saturating_sub(1))
+                    })
+                    .disabled(move || page.get() == 0),
+                )
+                .child(text(move || format!("{} / {total}", page.get() + 1)).text_size(px(12.)))
+                .child(
+                    secondary_button(tr("vcs.next"), move || {
+                        page.update(|n| *n = (*n + 1).min(total - 1))
+                    })
+                    .disabled(move || page.get() + 1 == total),
+                ),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_1()
+                .min_h(px(0.))
+                .child(dynamic(move || {
+                    let range = ranges.with(|r| r[page.get()].clone());
+                    scroll().size_full().child(data.with(|s| code(&s[range])))
+                })),
+        )
+        .into_element()
+}
+
 pub(super) fn diff(patch: &str) -> AnyElement {
+    if patch.len() > RICH_PATCH {
+        return large_diff(patch);
+    }
     if patch.is_empty() {
         return note(tr("vcs.no_diff")).into_element();
     }
@@ -580,6 +645,7 @@ pub(crate) fn toolbar() -> AnyElement {
             })
         {
             bar = bar
+                .child(preview::toggle::<false>())
                 .child(tool(Lucide::CloudDownload, "vcs.fetch", Operation::Fetch))
                 .child(tool(Lucide::ArrowDownToLine, "vcs.pull", Operation::Pull))
                 .child(tool(Lucide::ArrowUpFromLine, "vcs.push", Operation::Push));
@@ -805,4 +871,19 @@ pub(super) fn detail(w: &Window) -> AnyElement {
         .child(header)
         .child(view().w_full().flex_1().min_h(px(0.)).child(content))
         .into_element()
+}
+
+#[test]
+fn large_diff_pages_preserve_utf8_and_unbroken_lines() {
+    let patch = format!(
+        "diff --git a/x b/x\n@@ -0,0 +1 @@\n+{}\n tail\n",
+        "字".repeat(400_001)
+    );
+    let pages = patch_pages(&patch);
+    assert!(pages.len() > 2);
+    assert!(pages.iter().all(|page| page.len() <= 64 * 1024));
+    assert_eq!(
+        pages.into_iter().map(|r| &patch[r]).collect::<String>(),
+        patch
+    );
 }

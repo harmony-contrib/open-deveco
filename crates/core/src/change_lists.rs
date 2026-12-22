@@ -33,8 +33,21 @@ pub struct Item {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedSources {
+    pub revision: String,
+    pub files: Vec<crate::plugin::vcs::CommitSource>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    Commit { message: String },
+    Commit {
+        message: String,
+    },
+    CommitWithOptions {
+        message: String,
+        options: crate::plugin::vcs::CommitOptions,
+        prepared: Option<PreparedSources>,
+    },
     Shelve,
 }
 
@@ -53,6 +66,7 @@ pub struct Snapshot {
     pub files: BTreeMap<String, Assignment>,
     pub blocks: Vec<Block>,
     pub review: Option<Review>,
+    pub sources: Option<PreparedSources>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +91,10 @@ pub enum Request {
         item: Item,
         list: u64,
         activate: bool,
+    },
+    Check {
+        list: u64,
+        action: Action,
     },
     Preview {
         list: u64,

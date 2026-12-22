@@ -392,15 +392,46 @@ pub(in crate::plugins::vcs) fn dialog() -> AnyElement {
                 return view().into_element();
             };
             let mut line = list_name(review.list);
-            if let Action::Commit { message } = &review.action {
+            if let Action::CommitWithOptions { options, .. } = &review.action {
+                let flags = [
+                    (options.amend, "--amend"),
+                    (options.sign_off, "--signoff"),
+                    (options.no_verify, "--no-verify"),
+                ];
+                for (enabled, flag) in flags {
+                    if enabled {
+                        line.push_str(&format!(" {flag}"));
+                    }
+                }
+                if !options.author.is_empty() {
+                    line.push_str(&format!(" · {}", options.author));
+                }
+            }
+            let warnings = model().with(|m| m.warnings.clone());
+            let confirm = if warnings.is_empty() {
+                "vcs.confirm"
+            } else {
+                "vcs.commit_anyway"
+            };
+            if let Action::Commit { message } | Action::CommitWithOptions { message, .. } =
+                &review.action
+            {
                 line.push_str(&format!(" · {message}"))
             }
             shell
                 .child(
                     text(SharedString::from(line))
-                        .truncate()
+                        .w_full()
                         .text_color(|| theme().foreground),
                 )
+                .child((!warnings.is_empty()).then(|| {
+                    scroll().w_full().max_h(px(110.)).child(
+                        text(warnings.join("\n"))
+                            .w_full()
+                            .text_size(px(12.))
+                            .text_color(|| theme().destructive),
+                    )
+                }))
                 .child(
                     view()
                         .w_full()
@@ -408,7 +439,7 @@ pub(in crate::plugins::vcs) fn dialog() -> AnyElement {
                         .h(px(410.))
                         .child(panel::diff(&review.patch)),
                 )
-                .child(footer("vcs.confirm", busy, move || {
+                .child(footer(confirm, busy, move || {
                     submit(ListRequest::Apply(review.clone()))
                 }))
         }

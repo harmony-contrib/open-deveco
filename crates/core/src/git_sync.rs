@@ -11,6 +11,11 @@ pub fn supported(operation: &Operation) -> bool {
             | Operation::Merge { .. }
             | Operation::Track { .. }
             | Operation::Commit { .. }
+            | Operation::Workflow(Workflow::Commit {
+                only: None,
+                options: crate::plugin::vcs::CommitOptions { amend: false, .. },
+                ..
+            })
             | Operation::Pull
             | Operation::Push
             | Operation::Fetch

@@ -131,9 +131,7 @@ pub(super) fn submit(
                 return Err(expired);
             }
             let mut warnings = Vec::new();
-            if matches!(plan.operation, Operation::Commit { .. })
-                && (draft.analyze || draft.reformat)
-            {
+            if workflows::committing(&plan.operation) && draft.has_checks() {
                 for step in &plan.steps {
                     let Some(original) = &step.preview else {
                         continue;
@@ -222,14 +220,18 @@ pub(super) fn submit(
                         Some(store::notices::Action::Git),
                     );
                     crate::projects::local::<Draft>().update(|d| match &plan.operation {
-                        Operation::Commit { message } if d.message == *message => {
+                        Operation::Commit { message }
+                        | Operation::Workflow(vcs::Workflow::Commit { message, .. })
+                            if d.message == *message =>
+                        {
                             d.message.clear();
                             d.amend = false;
+                            d.options = Default::default();
                         }
                         Operation::CreateBranch { name } if d.branch == *name => d.branch.clear(),
                         _ => (),
                     });
-                    if push && matches!(plan.operation, Operation::Commit { .. }) {
+                    if push && workflows::committing(&plan.operation) {
                         super::submit(Operation::Push, Intent::JointPush(outcome.completed));
                     } else {
                         run(Operation::Status);

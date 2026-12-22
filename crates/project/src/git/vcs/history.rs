@@ -6,13 +6,21 @@ const PAGE: usize = 150;
 
 impl Repository<'_> {
     pub(super) fn references(&self) -> CoreResult<Vec<GitRef>> {
-        let raw = self.git(&[
-            "for-each-ref",
+        self.containing_refs(None)
+    }
+
+    pub(super) fn containing_refs(&self, id: Option<&str>) -> CoreResult<Vec<GitRef>> {
+        let mut args = vec!["for-each-ref"];
+        if let Some(oid) = id {
+            args.extend(["--contains", oid]);
+        }
+        args.extend([
             "--format=%(refname)%00%(symref)",
             "refs/heads/",
             "refs/remotes/",
             "refs/tags/",
-        ])?;
+        ]);
+        let raw = self.git(&args)?;
         let mut items = Vec::new();
         for line in raw.lines() {
             let Some((full, "")) = line.split_once('\0') else {

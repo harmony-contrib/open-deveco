@@ -1,11 +1,13 @@
 //! Materialize just the reviewed hunks in a private index. Leave existing
 //! staged files alone, including staged hunks not selected for this action.
 use super::*;
+use crate::git::vcs::{REVIEW_BYTES, workflows::format_patch};
 use crate::git::{
     GIT_CMD_TIMEOUT, GitOverride, run_git_configured,
     vcs::{changes::hunks, editor_hunk::ranges},
 };
-use open_deveco_core::change_lists::{Action, Review};
+use open_deveco_core::change_lists::{Action, PreparedSources, Review};
+use open_deveco_core::plugin::vcs::CommitSource;
 use sha2::{Digest, Sha256};
 
 struct Diff {
@@ -124,14 +126,14 @@ impl Diff {
 struct Index(tempfile::TempDir);
 impl Index {
     fn run(&self, repo: &Repository<'_>, args: &[&str], input: Option<&str>) -> CoreResult<String> {
-        if input.is_some_and(|s| s.len() > MAX_BYTES) {
+        if input.is_some_and(|s| s.len() > REVIEW_BYTES) {
             return Err(invalid("Changelist exceeds the review limit"));
         }
         let out = run_git_configured(
             Some(repo.0),
             args,
             GIT_CMD_TIMEOUT,
-            Some(MAX_BYTES),
+            Some(REVIEW_BYTES),
             input,
             None,
             Some(GitOverride::Index(&self.0.path().join("index"))),
@@ -173,6 +175,7 @@ pub(super) struct Plan {
     pub review: Review,
     index: Index,
     tree: String,
+    formatting: String,
     // Only unstaged paths need index updates after committing. Only staged
     // paths need index updates when moving a list onto the shelf.
     update: String,
@@ -207,13 +210,25 @@ pub(super) fn prepare(
     if changes.iter().any(|c| c.status == ChangeKind::Conflicted) {
         return Err(invalid("Resolve conflicts first"));
     }
-    if let Action::Commit { message } = action
+    let amend = if let Action::CommitWithOptions {
+        message, options, ..
+    } = action
+    {
+        review::commit_args(message, None, options)?;
+        options.amend
+    } else {
+        false
+    };
+    if let Action::Commit { message } | Action::CommitWithOptions { message, .. } = action
         && (message.trim().is_empty() || message.len() > 8192 || message.contains('\0'))
     {
         return Err(invalid("Enter a commit message"));
     }
     let shelf = matches!(action, Action::Shelve);
     let head = repo.head()?;
+    if amend && head.is_empty() {
+        return Err(invalid("No commit to amend"));
+    }
     let mut files = String::new();
     let mut partial = String::new();
     let mut updates = Vec::new();
@@ -240,7 +255,7 @@ pub(super) fn prepare(
                 continue;
             }
             partial.push_str(&diff.materialize(list, shelf)?);
-            if partial.len() > MAX_BYTES {
+            if partial.len() > REVIEW_BYTES {
                 return Err(invalid("Changelist exceeds the review limit"));
             }
             // Promote the first retained hunk's list to file owner once its
@@ -284,7 +299,7 @@ pub(super) fn prepare(
             }
         }
     }
-    if selected.is_empty() {
+    if selected.is_empty() && !amend {
         return Err(invalid("No changes selected"));
     }
     let index = Index(tempfile::tempdir().map_err(io)?);
@@ -333,7 +348,7 @@ pub(super) fn prepare(
         "--",
     ];
     let patch = repo.git(&args)?;
-    if patch.is_empty() {
+    if patch.is_empty() && !amend {
         return Err(invalid("No changes selected"));
     }
     if shelf {
@@ -349,14 +364,14 @@ pub(super) fn prepare(
     };
     index_update(repo, &update, shelf, true)?;
     let revision = format!(
-        "{}\n{}\n{}\n{:x}\n{:x}",
+        "{}\n{}\n{}\n{tree}\n{:x}\n{:x}",
         repo.0.display(),
         repo.branch()?,
         head,
         Sha256::digest(&update),
         Sha256::digest(serde_json::to_vec(db).map_err(|e| CoreError::Internal(e.to_string()))?)
     );
-    Ok(Plan {
+    let mut plan = Plan {
         review: Review {
             list,
             action: action.clone(),
@@ -367,16 +382,109 @@ pub(super) fn prepare(
         tree,
         update,
         remaining,
-    })
+        formatting: String::new(),
+    };
+    if let Action::CommitWithOptions {
+        prepared: Some(prepared),
+        ..
+    } = action
+    {
+        if prepared.revision != plan.review.revision {
+            return Err(invalid("Changelist changed during commit checks"));
+        }
+        let before = plan.sources(repo)?;
+        let patch = format_patch(&before.files, &prepared.files)?;
+        if !patch.is_empty() {
+            // Never reformat across unrelated split hunks. Verify the full
+            // transformation on both the private index and the worktree.
+            for (old, new) in before.files.iter().zip(&prepared.files) {
+                if old.text != new.text
+                    && db
+                        .files
+                        .get(&old.path)
+                        .is_some_and(|owner| !owner.blocks.is_empty())
+                {
+                    return Err(invalid(
+                        "Format the file before splitting hunks between changelists",
+                    ));
+                }
+            }
+            repo.check_patch(&patch, false)?;
+            plan.index.run(
+                repo,
+                &["apply", "--cached", "--whitespace=nowarn", "-"],
+                Some(&patch),
+            )?;
+            plan.tree = plan.index.tree(repo)?;
+            plan.review.patch = repo.git(&[
+                "diff",
+                "--binary",
+                "--full-index",
+                "--no-color",
+                "--no-textconv",
+                "--no-ext-diff",
+                "--no-renames",
+                &base,
+                &plan.tree,
+                "--",
+            ])?;
+            plan.formatting = patch;
+        }
+    }
+    Ok(plan)
 }
 
 impl Plan {
+    pub(super) fn sources(&self, repo: &Repository<'_>) -> CoreResult<PreparedSources> {
+        let paths = self.index.run(
+            repo,
+            &[
+                "diff",
+                "--cached",
+                "--name-only",
+                "--diff-filter=ACMR",
+                "-z",
+                "--",
+            ],
+            None,
+        )?;
+        let mut files = Vec::new();
+        let mut bytes = 0;
+        for path in paths.split_terminator('\0').filter(|path| {
+            [".ets", ".ts", ".js", ".json", ".json5"]
+                .iter()
+                .any(|ext| path.ends_with(ext))
+        }) {
+            repo.check_path(path)?;
+            let text = self
+                .index
+                .run(repo, &["cat-file", "blob", &format!(":{path}")], None)?;
+            bytes += text.len();
+            if bytes > REVIEW_BYTES || text.contains('\0') {
+                return Err(invalid("Commit sources exceed the review limit"));
+            }
+            files.push(CommitSource {
+                path: path.to_owned(),
+                text,
+            });
+        }
+        Ok(PreparedSources {
+            revision: self.review.revision.clone(),
+            files,
+        })
+    }
+
     pub(super) fn apply(self, repo: &Repository<'_>, db: &mut Lists) -> CoreResult<()> {
         let review = &self.review;
         match &review.action {
-            Action::Commit { message } => {
-                self.index
-                    .run(repo, &["commit", "--message", message], None)?;
+            Action::Commit { message } | Action::CommitWithOptions { message, .. } => {
+                let args = match &review.action {
+                    Action::CommitWithOptions { options, .. } => {
+                        review::commit_args(message, None, options)?
+                    }
+                    _ => vec!["commit", "--message", message],
+                };
+                self.index.run(repo, &args, None)?;
                 if repo.git(&["rev-parse", "HEAD^{tree}"])?.trim() != self.tree {
                     return Err(invalid(
                         "Commit changed by a hook. Review HEAD and the index",
@@ -398,6 +506,20 @@ impl Plan {
                 "Changelist applied but index changed. Review the index: {e}"
             ))
         })?;
+        if !self.formatting.is_empty() {
+            // Applying the selected hunks with --cached clears their stat
+            // information. Apply the reviewed transformation to each side
+            // explicitly without refreshing unrelated worktree entries.
+            index_update(repo, &self.formatting, false, false)
+                .and_then(|()| {
+                    repo.with_input(&["apply", "--whitespace=nowarn", "-"], &self.formatting)
+                })
+                .map_err(|e| {
+                    CoreError::ProcessFailed(format!(
+                        "Committed formatted files but index or worktree changed: {e}"
+                    ))
+                })?;
+        }
         db.files.extend(self.remaining);
         Ok(())
     }

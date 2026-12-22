@@ -7,7 +7,7 @@ use crate::{
     controls::{icon_button, option_checkbox, primary_button, tab_item},
     icons::Lucide,
 };
-pub(super) use commit::{CommitIntent, committing, review, submit_commit};
+pub(super) use commit::{CommitIntent, check_sources, committing, review, submit_commit};
 use nsh_base::theme;
 use open_deveco_core::{
     PullStrategy,
@@ -24,6 +24,9 @@ pub(crate) enum Dialog {
     Update,
     Remotes,
     PushTag,
+    Push,
+    RenameBranch,
+    Submodules,
     DefineRemote,
     NewWorktree,
     Worktrees,
@@ -47,6 +50,9 @@ impl Dialog {
             Self::Operations => "vcs.operations",
             Self::Update => "vcs.update",
             Self::Remotes => "vcs.manage_remotes",
+            Self::Push => "vcs.push",
+            Self::RenameBranch => "vcs.rename_branch",
+            Self::Submodules => "vcs.submodules",
             Self::PushTag => "vcs.push_tag",
             Self::DefineRemote => "vcs.define_remote",
             Self::NewWorktree => "vcs.new_worktree",
@@ -70,6 +76,20 @@ impl Dialog {
 pub(super) fn title(flow: &Workflow) -> &'static str {
     match flow {
         Workflow::Update { .. } => "vcs.update",
+        Workflow::Commit { options, .. } => {
+            if options.amend {
+                "vcs.amend"
+            } else {
+                "vcs.commit_tab"
+            }
+        }
+        Workflow::Push(_) => "vcs.push",
+        Workflow::FetchAll => "vcs.fetch_all",
+        Workflow::RenameBranch { .. } => "vcs.rename_branch",
+        Workflow::ForceDeleteBranch { .. } => "vcs.force_delete",
+        Workflow::DeleteRemoteBranch { .. } => "vcs.delete_remote",
+        Workflow::Revert { .. } => "vcs.revert_commit",
+        Workflow::UpdateSubmodules => "vcs.update_submodules",
         Workflow::SetRemote { .. } => "vcs.define_remote",
         Workflow::RemoveRemote { .. } => "vcs.remove_remote",
         Workflow::CherryPick { .. } => "vcs.cherry_pick",
@@ -106,6 +126,7 @@ struct Fields {
     branch: String,
     reset: ResetMode,
     flag: bool,
+    lease: bool,
     excluded: std::collections::BTreeSet<String>,
     steps: Vec<ReplayStep>,
 }
@@ -175,6 +196,10 @@ pub(super) fn at(page: Dialog, reference: String) {
     // forms must not replace an in-progress review or remount their fields.
     let op = match page {
         Dialog::Remotes | Dialog::PushTag => Operation::Query(Query::Remotes),
+        Dialog::Push => Operation::Query(Query::PushTarget {
+            source: (fields.reference != "HEAD").then(|| fields.reference.clone()),
+        }),
+        Dialog::Submodules => Operation::Query(Query::Submodules),
         Dialog::Worktrees => Operation::Query(Query::Worktrees),
         Dialog::Messages => Operation::Query(Query::Messages),
         Dialog::Interactive => Operation::Query(Query::Replay {
@@ -228,6 +253,7 @@ fn resume_title(action: Resume) -> &'static str {
 
 pub(super) fn banner(progress: Progress) -> AnyElement {
     let title = match progress {
+        Progress::Reverting => "vcs.reverting",
         Progress::Rebasing => "vcs.rebasing",
         Progress::Merging => "vcs.merging",
         Progress::CherryPicking => "vcs.picking",
@@ -387,6 +413,17 @@ pub(super) fn saved(shelf: bool, items: &[SavedChange]) -> AnyElement {
     scroll().size_full().child(list).into_element()
 }
 
+pub(super) fn seed_push(target: &vcs::PushTarget) {
+    if crate::projects::local::<Route>().with_untracked(|r| r.page == Dialog::Push) {
+        crate::projects::local::<Fields>().update(|f| {
+            f.branch = target.source.clone();
+            f.name = target.branch.clone();
+            f.location = target.remote.clone();
+            f.flag = target.set_upstream;
+        });
+    }
+}
+
 pub(crate) fn push() {
     begin(Provider::git(), Operation::Push);
 }
@@ -400,6 +437,7 @@ pub(crate) fn fetch() {
 pub(super) fn log_menu(root: &std::path::Path, id: &str) -> Vec<AnyElement> {
     [
         "vcs.cherry_pick",
+        "vcs.revert_commit",
         "vcs.rebase",
         "vcs.interactive",
         "vcs.reset_to",
@@ -415,6 +453,10 @@ pub(super) fn log_menu(root: &std::path::Path, id: &str) -> Vec<AnyElement> {
                 return;
             }
             match key {
+                "vcs.revert_commit" => begin(
+                    Provider::git(),
+                    Operation::Workflow(Workflow::Revert { id: id.clone() }),
+                ),
                 "vcs.cherry_pick" => begin(
                     Provider::git(),
                     Operation::Workflow(Workflow::CherryPick { id: id.clone() }),
@@ -581,6 +623,12 @@ mod tests {
         app.press("Options")?;
         app.wait_for("Reformat code")?;
         app.wait_for("Analyze code")?;
+        app.wait_for("Optimize imports")?;
+        app.wait_for("Check TODO")?;
+        app.wait_for("Code Linter")?;
+        app.wait_for("Run Git hooks")?;
+        app.wait_for("Sign-off commit")?;
+        app.wait_for("id:git.commit.author")?;
         app.press_key("escape")?;
         app.press("Remote")?;
         app.wait_for("Manage Remotes…")?;
