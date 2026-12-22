@@ -166,6 +166,7 @@ fn options(page: Signal<Page>) -> impl IntoElement {
 }
 
 pub(super) fn tabs() -> impl IntoElement {
+    let drafts = super::form::Drafts::new();
     let initial = service().marketplace_settings();
     let use_market = !initial.offline && !initial.sources.is_empty();
     let page = signal(if use_market {
@@ -242,7 +243,7 @@ pub(super) fn tabs() -> impl IntoElement {
                                     .into_element(),
                             ]
                         }))
-                        .child(settings::installed()),
+                        .child(settings::installed(drafts.clone())),
                 )
             },
         ))

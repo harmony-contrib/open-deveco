@@ -179,7 +179,7 @@
 - [x] [#50](https://github.com/harmony-contrib/open-deveco/issues/50) 本地插件平台。[Core 协议](docs/module-core.md#4-插件协议)、[Rust SDK](docs/module-plugin-sdk.md)、[Wasm 宿主](docs/module-plugin.md)，支持工作区授权、插件管理、主题、语言、命令、菜单、文件图标与工具窗口。
 - [x] 文件菜单和欢迎页共用独立设置窗口，支持按关键字查找外观、键位、编辑器、插件、SDK 和工具链等设置。
 - [x] 语义高亮、文档符号、已打开文档间的定义、引用与重命名，支持撤销跨文件编辑。
-- [x] 插件设置、表单、快捷选择、文件夹图标、私有存储及离线签名安装和更新。
+- [x] 插件设置、表单、快捷选择、文件夹图标、私有存储及离线签名安装和更新。搜索和切换插件时保留[配置草稿](docs/module-plugin.md#插件设置)。
 - [x] 用户配置的运行、测试、VCS 动作、DAP 适配器和单次 stdio MCP 调用。
 - [x] API 1.5 将 ArkTS、Oxk 和 clangd 接入内置插件清单，支持按方法追加或替换提供者。新增受权限控制的工作区文件、HTTPS、工程模型、只读语法树、跨插件事件和常驻实例。编辑器接入行内命令、标记、结构选区和多标签工具窗。见 [能力与限制](docs/phase-7-platform.md)。
 - [x] API 1.4 增加 [Tree-sitter 语法服务](docs/module-syntax.md)、Wasm 语法进程、折叠、大纲和注入查询。ArkTS 通过 [oxk-zed 原生服务](docs/arkts-server.md) 接入，内置与插件语言请求移到后台，C/C++ 使用 clangd。

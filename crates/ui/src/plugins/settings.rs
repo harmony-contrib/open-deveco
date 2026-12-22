@@ -14,7 +14,7 @@ use crate::{
 
 use super::{
     controller::{catalog, management_error, mutate, ui_state},
-    form::Form,
+    form::Drafts,
     manager::{heading, note},
 };
 
@@ -81,13 +81,14 @@ fn preferences(
     plugin: &PluginInfo,
     generation: u64,
     expanded: Signal<Option<String>>,
+    drafts: Drafts,
     locale: &str,
 ) -> impl IntoElement {
     let provider = plugin.id.clone();
     let checked = provider.clone();
     let open = computed(move || expanded.with(|id| id.as_ref() == Some(&checked)));
     let id = provider.clone();
-    let form = Form::settings(plugin, locale);
+    let form = drafts.settings(plugin, locale);
     view()
         .w_full()
         .flex_col()
@@ -109,8 +110,20 @@ fn preferences(
                 for input in form.render(&provider, busy) {
                     body = body.child(input);
                 }
-                let save_id = provider.clone();
-                let reset_id = provider.clone();
+                let save = {
+                    let id = provider.clone();
+                    let drafts = drafts.clone();
+                    move |values| {
+                        let id = id.clone();
+                        let saved = id.clone();
+                        let drafts = drafts.clone();
+                        super::controller::mutate_then(
+                            move |host| host.set_settings(&id, generation, values),
+                            move || drafts.discard(&saved),
+                        );
+                    }
+                };
+                let reset = save.clone();
                 let draft = form.clone();
                 let valid = form.clone();
                 body.child(
@@ -121,17 +134,13 @@ fn preferences(
                         .child(
                             primary_button(tr("plugins.save_settings"), move || {
                                 let Some(values) = draft.values() else { return };
-                                let id = save_id.clone();
-                                mutate(move |host| host.set_settings(&id, generation, values));
+                                save(values);
                             })
                             .disabled(move || busy() || valid.values().is_none()),
                         )
                         .child(
                             secondary_button(tr("plugins.reset_settings"), move || {
-                                let id = reset_id.clone();
-                                mutate(move |host| {
-                                    host.set_settings(&id, generation, Default::default())
-                                });
+                                reset(Default::default());
                             })
                             .disabled(busy),
                         ),
@@ -215,6 +224,7 @@ fn plugin_card(
     plugin: &PluginInfo,
     snapshot: &Catalog,
     expanded: Signal<Option<String>>,
+    drafts: Drafts,
     locale: &str,
 ) -> impl IntoElement {
     let enabled = plugin.enabled;
@@ -432,7 +442,7 @@ fn plugin_card(
             )),
     );
     if !plugin.settings.is_empty() {
-        card = card.child(preferences(plugin, generation, expanded, locale));
+        card = card.child(preferences(plugin, generation, expanded, drafts, locale));
     }
     card
 }
@@ -460,7 +470,7 @@ pub(crate) fn settings_plugins() -> impl IntoElement {
     super::marketplace::tabs()
 }
 
-pub(super) fn installed() -> impl IntoElement {
+pub(super) fn installed(drafts: Drafts) -> impl IntoElement {
     let query = signal(String::new());
     let expanded = signal(None::<String>);
     let selected = signal(String::new());
@@ -516,6 +526,7 @@ pub(super) fn installed() -> impl IntoElement {
         )
         .child(dynamic(move || {
             let snapshot = catalog();
+            drafts.reconcile(&snapshot.plugins);
             if snapshot.plugins.is_empty() {
                 return vec![
                     empty_state_card(Lucide::Puzzle, tr("plugins.empty"), tr("plugins.trust"))
@@ -550,7 +561,7 @@ pub(super) fn installed() -> impl IntoElement {
                 .find(|p| p.id == chosen)
                 .copied()
                 .unwrap_or(matches[0]);
-            let details = plugin_card(active, &snapshot, expanded, locale.tag());
+            let details = plugin_card(active, &snapshot, expanded, drafts.clone(), locale.tag());
             if snapshot.plugins.len() == 1 {
                 cards.push(details.into_element());
             } else {
