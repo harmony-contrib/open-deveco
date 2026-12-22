@@ -158,7 +158,7 @@ struct Position {
     column: u32,
 }
 impl Position {
-    fn hit(&mut self, root: &Path, path: &Path, text: &str, at: usize) -> Hit {
+    fn advance(&mut self, text: &str, at: usize) {
         let gap = &text[self.offset..at];
         self.line += gap.bytes().filter(|b| *b == b'\n').count() as u32;
         if let Some((_, tail)) = gap.rsplit_once('\n') {
@@ -167,6 +167,10 @@ impl Position {
             self.column += gap.encode_utf16().count() as u32;
         }
         self.offset = at;
+    }
+
+    fn hit(&mut self, root: &Path, path: &Path, text: &str, at: usize) -> Hit {
+        self.advance(text, at);
         Hit {
             relative_path: path
                 .strip_prefix(root)
@@ -179,6 +183,71 @@ impl Position {
             preview: snippet(text, at),
         }
     }
+}
+
+/// Resolve on demand. Keeping the full source line in every hit would
+/// duplicate a whole 2 MiB line for every match in a generated file.
+pub(crate) fn matched_line(
+    root: &Path,
+    options: &Options,
+    hit: &Hit,
+    buffer: Option<&str>,
+) -> CoreResult<Option<String>> {
+    let root = root.canonicalize().map_err(io)?;
+    let path = &hit.full_path;
+    if options.query.is_empty()
+        || !path.starts_with(&root)
+        || root.join(&hit.relative_path) != *path
+        || path
+            .ancestors()
+            .take_while(|p| *p != root)
+            .any(Path::is_symlink)
+        || path
+            .components()
+            .any(|p| p == std::path::Component::ParentDir)
+    {
+        return Ok(None);
+    }
+    let disk;
+    let text = if let Some(content) = buffer {
+        if content.len() > MAX_SEARCH_FILE_BYTES as usize || content.contains('\0') {
+            return Ok(None);
+        }
+        content
+    } else {
+        if !path.try_exists().map_err(io)? {
+            return Ok(None);
+        }
+        let Some(content) = read(path)? else {
+            return Ok(None);
+        };
+        disk = content;
+        &disk
+    };
+    let mut position = Position::default();
+    for m in pattern(options)?.find_iter(text) {
+        let at = m.start();
+        position.advance(text, at);
+        let current = (position.line + 1, position.column + 1);
+        if current < (hit.line, hit.column) {
+            continue;
+        }
+        if current != (hit.line, hit.column) || snippet(text, at) != hit.preview {
+            return Ok(None);
+        }
+        let start = text[..at].rfind(['\r', '\n']).map_or(0, |i| i + 1);
+        let end = text[at..].find(['\r', '\n']).map_or(text.len(), |i| i + at);
+        let line = &text[start..end];
+        return Ok(Some(
+            if start == 0 {
+                line.strip_prefix('\u{feff}').unwrap_or(line)
+            } else {
+                line
+            }
+            .to_owned(),
+        ));
+    }
+    Ok(None)
 }
 
 pub(crate) fn search(root: &Path, options: &Options) -> CoreResult<Vec<Hit>> {

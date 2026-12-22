@@ -2626,6 +2626,7 @@ testing:
   history_diff: "显示断言差异"
 
 lookup:
+  stale_line: "找不到原匹配行。请重新搜索后再复制。"
   find: "查找"
   replace: "替换"
   all: "全部替换"

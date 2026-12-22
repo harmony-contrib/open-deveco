@@ -594,3 +594,58 @@ fn media_transfer_is_byte_exact_and_never_overwrites_files() {
     );
     assert!(!dir.join("light").exists());
 }
+
+#[test]
+fn copy_search_line_preserves_source_and_rechecks_the_current_match() {
+    let (_dir, p, root) = fixture();
+    let path = root.join("entry/source.ets");
+    let short = "\t  key_1  \t ";
+    let long = format!("\t{} key_2 {}\t ", "中文".repeat(105), "尾巴".repeat(100));
+    let crossing = format!("\t key_{}   ", "7".repeat(190));
+    let text = format!("\u{feff}{short}\r\n{long}\n{crossing}");
+    fs::write(&path, &text).unwrap();
+    let options = query();
+    let hits = p.search_workspace(&root, &options).unwrap();
+    assert_eq!(hits.len(), 3);
+    assert!(hits[1].preview.starts_with("...") && hits[1].preview.ends_with("..."));
+    assert!(hits[2].preview.ends_with("..."));
+    for (hit, line) in hits.iter().zip([short, &long, &crossing]) {
+        assert_eq!(
+            p.workspace_search_line(&root, &options, hit, None)
+                .unwrap()
+                .as_deref(),
+            Some(line)
+        );
+    }
+    let buffer = "\t unsaved key_99  ";
+    let dirty = p
+        .search_workspace_buffers(
+            &root,
+            &options,
+            &std::collections::BTreeMap::from([(path.clone(), buffer.to_owned())]),
+        )
+        .unwrap();
+    assert_eq!(
+        p.workspace_search_line(&root, &options, &dirty[0], Some(buffer))
+            .unwrap()
+            .as_deref(),
+        Some(buffer)
+    );
+    assert_eq!(
+        p.workspace_search_line(&root, &options, &dirty[0], None)
+            .unwrap(),
+        None
+    );
+    fs::write(&path, "changed\n").unwrap();
+    assert_eq!(
+        p.workspace_search_line(&root, &options, &hits[0], None)
+            .unwrap(),
+        None
+    );
+    fs::remove_file(&path).unwrap();
+    assert_eq!(
+        p.workspace_search_line(&root, &options, &hits[1], None)
+            .unwrap(),
+        None
+    );
+}
