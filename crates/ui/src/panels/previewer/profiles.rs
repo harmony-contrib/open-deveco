@@ -256,13 +256,7 @@ fn select(panel: Panel, item: &PreviewPreset) {
     let mut selected = item.clone();
     if index == 0 && item.id.is_empty() {
         let old = current(panel);
-        use PreviewDevice::{Folded, Unfolded};
-        if old.id.is_empty()
-            && matches!(
-                (old.profile.device, item.profile.device),
-                (Folded, Unfolded) | (Unfolded, Folded)
-            )
-        {
+        if old.id.is_empty() && old.profile.device.foldable() && item.profile.device.foldable() {
             selected.profile.font_scale = old.profile.font_scale;
             selected.profile.dark = old.profile.dark;
             selected.profile.locale = old.profile.locale;
@@ -469,7 +463,8 @@ fn editor(panel: Panel, room: Signal<f32>) -> impl IntoElement {
             },
             move || px((room.get() - 32.).clamp(60., 210.)),
             [
-                "zh_CN", "zh_TW", "en_US", "ru_RU", "de_DE", "fr_FR", "ja_JP", "ko_KR",
+                "zh_CN", "zh_TW", "en_US", "ru_RU", "de_DE", "fr_FR", "ja_JP", "ko_KR", "ar_EG",
+                "he_IL", "fa_IR",
             ]
             .into_iter()
             .map(|locale| {

@@ -198,17 +198,44 @@ impl Project {
                         .is_some_and(|src| root.join(src) == module)
             })
         });
-        let target_config = module_config.map(|m| &m["targets"][0]);
+        let requested = &req.variant;
+        let products = &config["app"]["products"];
+        let targets = module_config.and_then(|m| m["targets"].as_array());
+        let selection = requested.targets.get(&name);
+        let target_config = targets.and_then(|items| {
+            items.iter().find(|item| {
+                selection.is_none_or(|t| item["name"] == t.as_str())
+                    && (requested.product.is_empty()
+                        || item["applyToProducts"].as_array().is_none_or(|list| {
+                            list.is_empty() || list.iter().any(|p| p == requested.product.as_str())
+                        }))
+            })
+        });
+        if target_config.is_none() && targets.is_some_and(|items| !items.is_empty()) {
+            return Err(invalid(format!(
+                "no matching preview target in module {name} for product {}",
+                requested.product
+            )));
+        }
         let target = target_config
             .and_then(|m| m["name"].as_str())
+            .or_else(|| selection.map(String::as_str))
             .unwrap_or("default")
             .to_owned();
-        let products = &config["app"]["products"];
-        let product = target_config
-            .and_then(|m| m["applyToProducts"][0].as_str())
-            .or_else(|| products[0]["name"].as_str())
-            .unwrap_or("default")
-            .to_owned();
+        let product = if requested.product.is_empty() {
+            target_config
+                .and_then(|m| m["applyToProducts"][0].as_str())
+                .or_else(|| products[0]["name"].as_str())
+                .unwrap_or("default")
+                .to_owned()
+        } else {
+            if products.as_array().is_some_and(|items| {
+                !items.is_empty() && !items.iter().any(|p| p["name"] == requested.product)
+            }) {
+                return Err(invalid("unknown preview product"));
+            }
+            requested.product.clone()
+        };
         if !valid_name(&target) || !valid_name(&product) {
             return Err(invalid("invalid preview target"));
         }
@@ -519,8 +546,7 @@ impl Project {
             .arg(&stage.pages)
             .arg("-ljPath")
             .arg(&stage.loader);
-            if matches!(p.device, PreviewDevice::Folded | PreviewDevice::Unfolded) {
-                let folded = p.device == PreviewDevice::Folded;
+            if p.device.foldable() {
                 let (fw, fh) = if p.landscape {
                     ("2504", "1080")
                 } else {
@@ -530,7 +556,7 @@ impl Project {
                     "-foldable",
                     "true",
                     "-foldStatus",
-                    if folded { "fold" } else { "unfold" },
+                    crate::protocol::fold_status(p.device),
                     "-fr",
                     fw,
                     fh,
@@ -560,7 +586,8 @@ impl Project {
             "set",
             json!({"className":name,"url":self.route,"previewParam":{
                 "width":p.width,"height":p.height,"dpi":p.dpi,"colorMode":color(p),
-                "deviceType":device(p),"locale":p.locale,"orientation":orientation(p)
+                "deviceType":device(p),"locale":p.locale,"orientation":orientation(p),
+                "isRound":p.device == PreviewDevice::Wearable
             }}),
         ))
     }
@@ -609,6 +636,7 @@ mod tests {
         let entry_file = root.join("entry/src/main/ets/pages/Tile.ets");
         write(&entry_file, "@Entry @Component struct Tile {}");
         PreviewRequest {
+            variant: Default::default(),
             root,
             entry_file,
             target: Default::default(),
@@ -639,6 +667,59 @@ mod tests {
         ));
         assert_eq!(cfg.local_debug_port, Some(3212));
         assert_eq!(cfg.workspace_root, Some(req.root));
+    }
+
+    #[test]
+    fn device_types_shapes_and_fold_posture_reach_the_sdk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = stage(tmp.path());
+        let project = Project::resolve(&req, "Previewer".into()).unwrap();
+        for (kind, name, shape) in [
+            (PreviewDevice::Wearable, "wearable", "circle"),
+            (PreviewDevice::SquareWearable, "wearable", "rect"),
+            (PreviewDevice::Tv, "tv", "rect"),
+            (PreviewDevice::Car, "car", "rect"),
+            (PreviewDevice::HalfFolded, "phone", "rect"),
+        ] {
+            req.target.profile = PreviewDeviceProfile::new(kind);
+            let flags = args(&project.launch(&req, "pipe", 3211, "token"));
+            assert!(flags.windows(2).any(|pair| pair == ["-device", name]));
+            assert!(flags.windows(2).any(|pair| pair == ["-shape", shape]));
+            if kind.foldable() {
+                assert!(
+                    flags
+                        .windows(2)
+                        .any(|pair| pair == ["-foldStatus", "half_fold"])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn active_variant_selects_bundle_output_and_target_together() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = stage(tmp.path());
+        write(
+            &req.root.join("build-profile.json5"),
+            r#"{
+            app:{products:[{name:'other'},{name:'demo',bundleName:'org.demo'}]},
+            modules:[{name:'entry',targets:[{name:'debug',applyToProducts:['other']},
+                {name:'phone',applyToProducts:['demo']},{name:'tv',applyToProducts:['demo']}]}]
+        }"#,
+        );
+        req.variant.product = "demo".into();
+        req.variant.targets.insert("entry".into(), "tv".into());
+        let project = Project::resolve(&req, "Previewer".into()).unwrap();
+        let build = args(&project.build(&req).unwrap());
+        assert!(build.iter().any(|item| item == "module=entry@tv"));
+        assert!(
+            project
+                .js
+                .ends_with(".preview/demo/intermediates/loader_out/tv/ets")
+        );
+        assert_eq!(project.stage.unwrap().bundle, "org.demo");
+        req.variant.product = "other".into();
+        assert!(Project::resolve(&req, "Previewer".into()).is_err());
     }
 
     #[test]
@@ -721,6 +802,7 @@ mod tests {
         write(&root.join("app.js"), "");
         write(&root.join("manifest.json"), r#"{"appID":"dev.demo"}"#);
         let req = PreviewRequest {
+            variant: Default::default(),
             root,
             entry_file,
             target: Default::default(),

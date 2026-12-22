@@ -637,7 +637,8 @@ pub(crate) fn module_variants() -> Vec<(String, String, Vec<String>)> {
                     .profiles
                     .items
                     .iter()
-                    .find(|c| c.module_name == m.name && c.product_name == *product)
+                    .filter(|c| c.module_name == m.name && c.product_name == *product)
+                    .min_by_key(|c| !std::ptr::eq(*c, cur))
                     .map(|c| c.target_name.clone())
                     .filter(|t| targets.contains(t))
                     .unwrap_or_else(|| targets[0].clone());

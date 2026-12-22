@@ -1,4 +1,5 @@
 //! ArkUI Inspector dock. Live and offline sessions share the same tree, canvas and selection.
+pub(super) mod attributes;
 mod depth;
 mod dock;
 mod session;
@@ -32,6 +33,7 @@ type SourceLookupOutcome = Result<Option<WorkspaceSearchMatch>, String>;
 
 #[derive(Clone)]
 struct InspectorPanelState {
+    window_id: Option<u64>,
     filter: String,
     nodes: Vec<UiInspectorNode>,
     selected_idx: Option<usize>,
@@ -67,6 +69,7 @@ struct InspectorPanelState {
 impl Default for InspectorPanelState {
     fn default() -> Self {
         Self {
+            window_id: None,
             filter: String::new(),
             nodes: Vec::new(),
             selected_idx: None,
@@ -1288,6 +1291,7 @@ fn inspector_tree_pane() -> impl IntoElement {
 }
 
 fn inspector_props_pane() -> impl IntoElement {
+    let filter = attributes::Filter::new();
     view()
         .w_full()
         .h_full()
@@ -1347,6 +1351,7 @@ fn inspector_props_pane() -> impl IntoElement {
                         )),
                 ),
         )
+        .child(view().px_2().py_1().w_full().child(filter.input()))
         .child(when(
             || inspector_state().with(|s| s.source_error.is_some()),
             || {
@@ -1433,73 +1438,36 @@ fn inspector_props_pane() -> impl IntoElement {
                         ];
 
                         let mut col = view().w_full().min_w(px(0.0)).p_2().flex_col().gap_1();
+                        if filter.searching() {
+                            return col.child(filter.groups(node.attributes)).into_element();
+                        }
+                        if let Some(rect) = rect {
+                            col = col
+                                .child(
+                                    text(tr("panels.inspector_box_model"))
+                                        .text_size(px(10.5))
+                                        .text_color(|| theme().muted_foreground),
+                                )
+                                .child(filter.box_model(&node))
+                                .child(inspector_kv_row(
+                                    "x, y".into(),
+                                    format!("{}, {}", rect.left, rect.top),
+                                    false,
+                                ))
+                                .child(inspector_kv_row(
+                                    nsh_core::t!("inspector.width"),
+                                    rect.width().to_string(),
+                                    false,
+                                ))
+                                .child(inspector_kv_row(
+                                    nsh_core::t!("inspector.height"),
+                                    rect.height().to_string(),
+                                    false,
+                                ));
+                        }
                         for (k, v) in core_rows {
                             col = col.child(inspector_kv_row(k, v, true));
                         }
-
-                        if let Some(rect) = rect {
-                            col = col.child(
-                                view().w_full().pt_1().pb_0p5().child(
-                                    text(tr("panels.inspector_box_model"))
-                                        .text_size(px(10.5))
-                                        .line_height(LineHeight::Normal)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || theme().muted_foreground),
-                                ),
-                            );
-                            let one_dp = |v: f32| format!("{v:.1}");
-                            let mut rows = vec![
-                                ("x".to_owned(), format!("{:.1}", rect.left as f32)),
-                                ("y".to_owned(), format!("{:.1}", rect.top as f32)),
-                                (
-                                    nsh_core::t!("inspector.width"),
-                                    format!("{:.1}", rect.width() as f32),
-                                ),
-                                (
-                                    nsh_core::t!("inspector.height"),
-                                    format!("{:.1}", rect.height() as f32),
-                                ),
-                                (
-                                    nsh_core::t!("inspector.margin"),
-                                    format!(
-                                        "{} {} {} {}",
-                                        one_dp(padding_value(&node, "margin-top")),
-                                        one_dp(padding_value(&node, "margin-right")),
-                                        one_dp(padding_value(&node, "margin-bottom")),
-                                        one_dp(padding_value(&node, "margin-left")),
-                                    ),
-                                ),
-                                (
-                                    nsh_core::t!("inspector.padding"),
-                                    format!(
-                                        "{} {} {} {}",
-                                        one_dp(padding_value(&node, "padding-top")),
-                                        one_dp(padding_value(&node, "padding-right")),
-                                        one_dp(padding_value(&node, "padding-bottom")),
-                                        one_dp(padding_value(&node, "padding-left")),
-                                    ),
-                                ),
-                            ];
-                            if let Some(bg) = attribute_value(
-                                &node,
-                                &["backgroundColor", "background_color", "background-color"],
-                            ) {
-                                rows.push((nsh_core::t!("inspector.background"), bg));
-                            }
-                            if let Some(radius) = attribute_value(
-                                &node,
-                                &["borderRadius", "border_radius", "border-radius"],
-                            ) {
-                                rows.push((nsh_core::t!("inspector.radius"), radius));
-                            }
-                            if let Some(opacity) = attribute_value(&node, &["opacity"]) {
-                                rows.push((nsh_core::t!("inspector.opacity"), opacity));
-                            }
-                            for (k, v) in rows {
-                                col = col.child(inspector_kv_row(k, v, false));
-                            }
-                        }
-
                         if let Some(source) = node.debug_line.as_ref() {
                             col = col.child(inspector_kv_row(
                                 "$debugLine".into(),
@@ -1526,20 +1494,7 @@ fn inspector_props_pane() -> impl IntoElement {
                                 }));
                             }
                         }
-                        if !node.attributes.is_empty() {
-                            col = col.child(
-                                view().w_full().pt_1().pb_0p5().child(
-                                    text(tr("inspector.attrs"))
-                                        .text_size(px(10.5))
-                                        .line_height(LineHeight::Normal)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || theme().muted_foreground),
-                                ),
-                            );
-                            for (k, v) in node.attributes {
-                                col = col.child(inspector_kv_row(k, v, false));
-                            }
-                        }
+                        col = col.child(filter.groups(node.attributes));
                         col.into_element()
                     }
                 })),
@@ -1553,22 +1508,6 @@ fn attribute_value(node: &UiInspectorNode, keys: &[&str]) -> Option<String> {
             keys.iter().any(|want| key.eq_ignore_ascii_case(want)) && !value.trim().is_empty()
         })
         .map(|(_, value)| value.clone())
-}
-
-fn padding_value(node: &UiInspectorNode, key: &str) -> f32 {
-    attribute_value(node, &[key])
-        .and_then(|raw| {
-            raw.trim()
-                .trim_end_matches("vp")
-                .trim_end_matches("px")
-                .trim_end_matches("fp")
-                .trim_end_matches("lpx")
-                .trim()
-                .parse::<f32>()
-                .ok()
-        })
-        .filter(|v| v.is_finite())
-        .unwrap_or(0.0)
 }
 
 fn display_or_dash(val: &str) -> String {

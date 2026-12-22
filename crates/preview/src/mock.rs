@@ -197,7 +197,23 @@ fn stub(module: &Path, library: &str, clauses: &[&str], source: &str) -> String 
                     .next()
                     .filter(|v| identifier.is_match(v))
                 {
+                    if name == "type" {
+                        continue;
+                    }
                     names.insert(name.to_owned());
+                    // Kit symbols normally become default imports of their
+                    // underlying runtime modules. Include calls on their aliases.
+                    if library.starts_with('@')
+                        && let Some(local) = item
+                            .split_whitespace()
+                            .last()
+                            .filter(|s| identifier.is_match(s))
+                    {
+                        let uses = Regex::new(&format!(r"\b{local}\s*\.\s*(\w+)\s*\(")).unwrap();
+                        for cap in uses.captures_iter(source) {
+                            names.insert(cap[1].to_owned());
+                        }
+                    }
                 }
             }
         }
@@ -266,6 +282,61 @@ fn replace_file(path: &Path, data: &str) -> io::Result<()> {
     Ok(())
 }
 
+// Follow only relative module imports reachable from the selected page.
+// Never scan unrelated pages, installed libraries or generated build folders.
+fn source_graph(module: &Path, entry: &Path, imports: &Regex) -> io::Result<String> {
+    let mut visited = std::collections::BTreeSet::new();
+    let mut pending = vec![entry.to_owned()];
+    let mut source = String::new();
+    let base = module.join("src/main");
+    while let Some(path) = pending.pop() {
+        if !visited.insert(path.clone()) {
+            continue;
+        }
+        inside(module, &path)?;
+        if visited.len() > 512 || source.len() as u64 + fs::metadata(&path)?.len() > 8 * 1024 * 1024
+        {
+            return Err(invalid("preview mock import graph exceeds limits"));
+        }
+        let text = fs::read_to_string(&path)?;
+        for m in imports.captures_iter(&text) {
+            let Some(name) = m
+                .get(2)
+                .map(|m| m.as_str())
+                .filter(|name| name.starts_with("./") || name.starts_with("../"))
+            else {
+                continue;
+            };
+            let local = path
+                .parent()
+                .ok_or_else(|| invalid("missing import directory"))?
+                .join(name);
+            for candidate in [
+                local.clone(),
+                local.with_extension("ets"),
+                local.with_extension("ts"),
+                local.join("Index.ets"),
+                local.join("index.ts"),
+            ] {
+                if candidate
+                    .extension()
+                    .is_some_and(|ext| ext == "ets" || ext == "ts")
+                    && candidate.is_file()
+                {
+                    let real = canonicalize_clean(&candidate)?;
+                    if real.starts_with(&base) {
+                        pending.push(real);
+                    }
+                    break;
+                }
+            }
+        }
+        source.push_str(&text);
+        source.push('\n');
+    }
+    Ok(source)
+}
+
 pub(super) fn create(root: &Path, entry: &Path) -> io::Result<PathBuf> {
     let root = canonicalize_clean(root)?;
     let entry = canonicalize_clean(entry)?;
@@ -275,13 +346,13 @@ pub(super) fn create(root: &Path, entry: &Path) -> io::Result<PathBuf> {
         .find(|p| p.join("src/main/module.json5").is_file())
         .ok_or_else(|| invalid("no Stage module for preview"))?;
     let (path, text, current) = config(module)?;
-    let source = fs::read_to_string(&entry)?;
     let imports = import_pattern();
-    let native = Regex::new(r"^lib[\w.-]+\.so$").unwrap();
+    let source = source_graph(module, &entry, &imports)?;
+    let supported = Regex::new(r"^(?:lib[\w.-]+\.so|@(?:ohos|kit)\.[A-Za-z_][\w.]*)$").unwrap();
     let mut libraries = std::collections::BTreeMap::new();
     for m in imports.captures_iter(&source) {
         if let (Some(clause), Some(name)) = (m.get(1), m.get(2)) {
-            if !native.is_match(name.as_str()) {
+            if !supported.is_match(name.as_str()) || clause.as_str().trim().starts_with("type ") {
                 continue;
             }
             libraries
@@ -291,7 +362,7 @@ pub(super) fn create(root: &Path, entry: &Path) -> io::Result<PathBuf> {
         }
     }
     if libraries.is_empty() {
-        return Err(invalid("no native imports in this page"));
+        return Err(invalid("no Native, @ohos or @kit imports in this page"));
     }
     let mut next = current.clone();
     let mut files = vec![];
@@ -363,6 +434,37 @@ pub(super) fn create(root: &Path, entry: &Path) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn follows_relative_imports_once_and_generates_kit_and_system_stubs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let module = tmp.path();
+        let pages = module.join("src/main/ets/pages");
+        fs::create_dir_all(&pages).unwrap();
+        fs::write(module.join("src/main/module.json5"), "{}").unwrap();
+        let page = pages.join("Page.ets");
+        fs::write(&page, "import { helper } from '../Helper'\nimport { promptAction as popup } from '@kit.ArkUI'\npopup.showToast({message: 'OK'})").unwrap();
+        fs::write(pages.join("../Helper.ets"), "import { page } from './pages/Page'\nimport wifi from '@ohos.wifi'\nwifi.isWifiActive()").unwrap();
+        fs::write(pages.join("Unused.ets"), "import audio from '@ohos.audio'").unwrap();
+        let path = create(module, &page).unwrap();
+        let map = fs::read_to_string(path).unwrap();
+        assert!(
+            map.contains("@kit.ArkUI")
+                && map.contains("@ohos.wifi")
+                && !map.contains("@ohos.audio")
+        );
+        let dir = module.join("src/mock");
+        assert!(
+            fs::read_to_string(dir.join("@kit.ArkUI.mock.ets"))
+                .unwrap()
+                .contains("showToast(")
+        );
+        assert!(
+            fs::read_to_string(dir.join("@ohos.wifi.mock.ets"))
+                .unwrap()
+                .contains("isWifiActive(")
+        );
+    }
+
     #[test]
     fn kit_aliases_bind_only_modules_imported_by_the_page() {
         let tmp = tempfile::tempdir().unwrap();

@@ -86,6 +86,23 @@ fn send(socket: &mut Socket, msg: &str) -> CoreResult<()> {
     socket.send(Message::Text(msg.into())).map_err(failed)
 }
 
+fn window_id(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_str()?.parse().ok())
+}
+
+fn window_list(data: &Value) -> Vec<(u64, String)> {
+    let mut list = Vec::new();
+    for item in data["content"].as_array().into_iter().flatten().take(1024) {
+        if let Some(id) = window_id(&item["winId"])
+            && !list.iter().any(|&(other, _)| other == id)
+        {
+            let name = item["windowName"].as_str().unwrap_or_default();
+            list.push((id, name.to_owned()));
+        }
+    }
+    list
+}
+
 fn stream(
     address: SocketAddr,
     options: &dyn Fn() -> Option<InspectorOptions>,
@@ -109,18 +126,22 @@ fn stream(
     let mut recording = false;
     let mut events = false;
     let result = (|| {
-        let mut window = String::new();
+        let mut windows = Vec::new();
+        let mut focused = None;
         while let Some(opts) = options() {
             if opts.events != events {
                 events = opts.events;
                 interaction(&mut socket, events)?;
             }
-            if window.is_empty() {
-                let windows = json!({
-                    "method":"WMS.windowList","params":{"command":"getCurrentProcessWindowList"}
-                });
-                send(&mut socket, &windows.to_string())?;
-            }
+            // Dialogs may be opened or dismissed while the inspector stays attached.
+            let query = json!({
+                "method":"WMS.windowList","params":{"command":"getCurrentProcessWindowList"}
+            });
+            send(&mut socket, &query.to_string())?;
+            let requested = opts
+                .window_id
+                .filter(|id| windows.is_empty() || windows.iter().any(|(w, _)| w == id));
+            let mut window = requested.map(|id| id.to_string()).unwrap_or_default();
             send(&mut socket, "rsNodeStartRecord")?;
             recording = true;
             send(
@@ -176,15 +197,20 @@ fn stream(
                             continue;
                         }
                         let data = serde_json::from_slice::<Value>(&raw).map_err(failed)?;
-                        if data["type"] == "window"
-                            && let Some(id) = data["content"][0]["winId"].as_str()
-                        {
-                            window = id.into();
+                        if data["type"] == "window" {
+                            windows = window_list(&data);
+                            focused = window_id(&data["focusWinId"]);
+                            if window.is_empty()
+                                && let Some(id) = focused
+                            {
+                                window = id.to_string();
+                            }
                         }
                         if data["type"] == "root"
-                            && let Some(id) = data["WindowID"].as_u64()
+                            && let Some(id) = window_id(&data["WindowID"])
                         {
                             window = id.to_string();
+                            frame.snapshot.window_id = Some(id);
                         }
                         frame.ingest(&data)?;
                     }
@@ -201,6 +227,21 @@ fn stream(
             }
             if options().is_none() {
                 return Ok(());
+            }
+            if let Some(id) = requested
+                && !windows.is_empty()
+                && !windows.iter().any(|(w, _)| *w == id)
+                && opts.live
+            {
+                // The requested dialog closed while the tree request was in flight.
+                continue;
+            }
+            frame.snapshot.windows.clone_from(&windows);
+            frame.snapshot.window_id = frame.snapshot.window_id.or(requested).or(focused);
+            if let Some(id) = requested
+                && frame.snapshot.window_id != Some(id)
+            {
+                return Err(failed("runtime returned a different window"));
             }
             present(frame.finish()?);
             if !opts.live {
@@ -264,11 +305,12 @@ mod tests {
                 sent.push(method.to_owned());
                 let mut reply = |payload: Value| send(&mut ws, &payload.to_string()).unwrap();
                 match method {
-                    "WMS.windowList" => reply(json!({"type":"window","content":[{"winId":"27"}]})),
+                    "WMS.windowList" => reply(json!({"type":"window","focusWinId":"27",
+                        "content":[{"winId":"27","windowName":"Main"},{"winId":42,"windowName":"Dialog"}]})),
                     "ArkUI.tree" => {
                         count += 1;
                         if count == 2 {
-                            assert_eq!(request["params"]["windowId"], "27");
+                            assert_eq!(request["params"]["windowId"], "42");
                         }
                         let tree = json!({
                             "$type":"root", "$ID":1,
@@ -281,7 +323,9 @@ mod tests {
                                 "$attrs":{"memoryBytes":4096,"pixelMap":{"width":32,"height":32}}
                             }]
                         });
-                        reply(json!({"type":"root","content":tree,"WindowID":27}));
+                        reply(
+                            json!({"type":"root","content":tree,"WindowID":if count==1 {27} else {42}}),
+                        );
                         reply(json!({"type":"snapShot","pixelMapBase64":data}));
                         reply(json!({"eventType":"Touch","windowId":27,"time":"09:59"}));
                     }
@@ -290,7 +334,10 @@ mod tests {
                         {"selfId":1,"parentID":0,"nodeID":"4001"}
                     ]})),
                     "ArkUI.tree.3D" => {
-                        assert_eq!(request["params"]["windowId"], "27");
+                        assert_eq!(
+                            request["params"]["windowId"],
+                            if count == 1 { "27" } else { "42" }
+                        );
                         reply(json!({
                             "type":"3DLayers","partNum":1,"totalParts":1,
                             "content":[{"$ID":7,"pixelMapBase64":data}]
@@ -317,12 +364,15 @@ mod tests {
             &|| {
                 (seen.get() < 2).then_some(InspectorOptions {
                     live: true,
+                    window_id: (seen.get() == 1).then_some(42),
                     layers: true,
                     events: true,
                 })
             },
             &mut |frame| {
                 seen.set(seen.get() + 1);
+                assert_eq!(frame.windows[1], (42, "Dialog".to_owned()));
+                assert_eq!(frame.window_id, Some(if seen.get() == 1 { 27 } else { 42 }));
                 assert_eq!(frame.bindings[0].value, seen.get().to_string());
                 assert_eq!(frame.bindings[0].component_ids, ["7"]);
                 assert_eq!(frame.events[0].event_type, "Touch");

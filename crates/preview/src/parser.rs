@@ -371,6 +371,12 @@ fn annotation(name: &str, args: &str) -> PreviewTarget {
             "tablet" => PreviewDevice::Tablet,
             "foldable" | "unfolded" => PreviewDevice::Unfolded,
             "folded" => PreviewDevice::Folded,
+            "halffold" | "half_fold" => PreviewDevice::HalfFolded,
+            "tv" => PreviewDevice::Tv,
+            "car" => PreviewDevice::Car,
+            "wearable" | "watch" if string("shape") == "rect" || data["isRound"] == false => {
+                PreviewDevice::SquareWearable
+            }
             "2in1" | "pc" => PreviewDevice::TwoInOne,
             "wearable" | "watch" => PreviewDevice::Wearable,
             _ => PreviewDevice::Phone,
@@ -388,8 +394,10 @@ fn annotation(name: &str, args: &str) -> PreviewTarget {
     if !string("locale").is_empty() {
         profile.locale = string("locale").replace('-', "_");
     }
-    profile.dark =
-        string("colorMode").eq_ignore_ascii_case("dark") || data["colorMode"].as_i64() == Some(0);
+    if !data["colorMode"].is_null() {
+        profile.dark = string("colorMode").eq_ignore_ascii_case("dark")
+            || data["colorMode"].as_i64() == Some(0);
+    }
     PreviewTarget {
         title: data["title"].as_str().unwrap_or(name).to_owned(),
         component: Some(name.to_owned()),
@@ -505,7 +513,21 @@ fn find_structs(source: &str) -> Vec<StructCandidate> {
 fn is_state_decorator(name: &str) -> bool {
     matches!(
         name,
-        "State" | "Prop" | "Link" | "Provide" | "Consume" | "ObjectLink" | "Local" | "Param"
+        "State"
+            | "Prop"
+            | "Link"
+            | "Provide"
+            | "Consume"
+            | "ObjectLink"
+            | "Local"
+            | "Param"
+            | "Provider"
+            | "Consumer"
+            | "Computed"
+            | "StorageLink"
+            | "StorageProp"
+            | "LocalStorageLink"
+            | "LocalStorageProp"
     )
 }
 
@@ -568,8 +590,16 @@ fn extract_state_vars(struct_body: &str) -> Vec<(String, String)> {
                 continue;
             }
 
+            let computed = decorators.iter().any(|d| d == "Computed");
             decorators.clear();
             sc.skip_inline_ws_and_comments();
+            if computed && ident == "get" {
+                if let Some(name) = sc.read_ident() {
+                    vars.push((name, String::new()));
+                }
+                skip_member_tail(&mut sc);
+                continue;
+            }
             if sc.peek_byte() == Some(b'(') {
                 // 装饰的方法（如 @Builder method() {}），非状态变量
                 skip_member_tail(&mut sc);
@@ -1358,6 +1388,23 @@ fn normalize_whitespace(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn v2_state_and_storage_include_computed_getters_without_evaluation() {
+        let vars = extract_state_vars(
+            r#"
+            @Provider() first: number = 1;
+            @Consumer('x') value: number = 0;
+            @Computed get total(): number { return this.first + this.value; }
+            @StorageLink('title') title: string = 'hello';
+        "#,
+        );
+        assert_eq!(
+            vars.iter().map(|v| v.0.as_str()).collect::<Vec<_>>(),
+            ["first", "value", "total", "title"]
+        );
+        assert!(vars[2].1.is_empty());
+    }
+
     #[test]
     fn separates_pages_and_decorated_components() {
         let (_, targets) = parse_targets(

@@ -318,6 +318,8 @@ pub struct InspectorEvent {
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct InspectorOptions {
+    /// None follows the runtime's focused window.
+    pub window_id: Option<u64>,
     pub live: bool,
     pub layers: bool,
     pub events: bool,
@@ -359,6 +361,9 @@ impl UiInspectorNode {
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct UiInspectorSnapshot {
+    /// WMS window IDs and names for the attached process.
+    pub windows: Vec<(u64, String)>,
+    pub window_id: Option<u64>,
     pub rs_nodes: Vec<UiInspectorNode>,
     pub bindings: Vec<StateBindingEntry>,
     pub events: Vec<InspectorEvent>,
