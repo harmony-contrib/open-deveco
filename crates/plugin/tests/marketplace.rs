@@ -390,6 +390,51 @@ fn competing_repositories_cannot_replace_pinned_plugins_and_incompatible_version
 }
 
 #[test]
+fn approval_only_matches_the_update_from_the_installed_source() {
+    let primary = Repository::new();
+    let other = Repository::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let host = primary.host(&tmp);
+    primary.publish(1, &[primary.entry("1.0.0", false)]);
+    host.install_marketplace(&list(&host).entries.remove(0), None)
+        .unwrap();
+    let mut settings = host.marketplace_settings();
+    settings.sources.push(other.source("community"));
+    host.configure_marketplace(settings).unwrap();
+    primary.publish(2, &[primary.entry("2.0.0", true)]);
+    other.publish(1, &[other.entry("2.0.0", false)]);
+    let catalog = list(&host);
+    let [update] = catalog.updates.as_slice() else {
+        panic!("one upgrade expected")
+    };
+    assert!(update.needs_approval);
+    assert_eq!(update.source, "demo");
+    let mut candidate = catalog
+        .entries
+        .iter()
+        .find(|e| e.source == "demo")
+        .unwrap()
+        .clone();
+    assert!(update.applies_to(&candidate));
+    candidate.release.version = "3.0.0".into();
+    assert!(!update.applies_to(&candidate));
+    candidate.release.version = "2.0.0".into();
+    candidate.source = "community".into();
+    assert!(!update.applies_to(&candidate));
+    let result = host.marketplace(&MarketplaceQuery {
+        source: "community".into(),
+        ..Default::default()
+    });
+    assert_eq!(result.entries.len(), 1);
+    assert!(
+        !result
+            .updates
+            .iter()
+            .any(|u| u.applies_to(&result.entries[0]))
+    );
+}
+
+#[test]
 fn checking_a_repository_is_offline_and_saving_rechecks_the_input() {
     use MarketplaceSourceError::*;
     let tmp = tempfile::tempdir().unwrap();

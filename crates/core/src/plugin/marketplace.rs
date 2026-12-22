@@ -100,10 +100,22 @@ pub struct MarketplaceEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateAvailable {
+    pub source: String,
     pub id: String,
     pub version: String,
     pub installed: String,
     pub needs_approval: bool,
+}
+
+impl UpdateAvailable {
+    /// Match the verified candidate and the installation it would replace.
+    pub fn applies_to(&self, entry: &MarketplaceEntry) -> bool {
+        entry.installable
+            && self.source == entry.source
+            && self.id == entry.release.id
+            && self.version == entry.release.version
+            && entry.installed.as_deref() == Some(self.installed.as_str())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -458,7 +458,7 @@ fn content(
                         let approval = results
                             .updates
                             .iter()
-                            .any(|u| u.id == e.release.id && u.needs_approval);
+                            .any(|u| u.needs_approval && u.applies_to(e));
                         vec![detail(e, approval)]
                     } else {
                         vec![
@@ -627,11 +627,25 @@ mod tests {
             },
             ..Default::default()
         };
-        view()
-            .size_full()
-            .flex_col()
-            .child(row(&entry, signal(None)))
-            .child(detail(&entry, false))
+        let current = signal(Some((entry.source.clone(), entry.release.id.clone())));
+        let update = UpdateAvailable {
+            source: "studio".into(),
+            id: entry.release.id.clone(),
+            version: entry.release.version.clone(),
+            installed: "0.9.0".into(),
+            needs_approval: true,
+        };
+        let results = MarketplaceCatalog {
+            available: true,
+            entries: vec![entry],
+            updates: vec![update],
+            ..Default::default()
+        };
+        view().size_full().flex_col().child(content(
+            Arc::new(results),
+            current,
+            signal(Page::Market),
+        ))
     }
 
     #[test]
@@ -646,7 +660,9 @@ mod tests {
             !ui.screen()
                 .texts()
                 .iter()
-                .any(|text| text.contains("Manage access") || text.contains("Installed ·"))
+                .any(|text| text.contains("Manage access")
+                    || text.contains("Installed ·")
+                    || text.contains("New access requested"))
         );
         Ok(())
     }
