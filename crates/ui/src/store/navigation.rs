@@ -25,12 +25,14 @@ impl Navigation {
     /// Reconcile only after a successful rescan has added supplemental files.
     /// A new file at a previously removed path must not inherit its bookmarks.
     pub(super) fn retain_files<'a>(&mut self, files: impl Iterator<Item = &'a Path>) {
-        if self.marks.is_empty() {
+        if self.marks.is_empty() && self.back.is_empty() && self.forward.is_empty() {
             return;
         }
         let paths: std::collections::HashSet<_> = files.collect();
         self.marks
             .retain(|(path, _)| paths.contains(path.as_path()));
+        self.back.retain(|p| paths.contains(p.path.as_path()));
+        self.forward.retain(|p| paths.contains(p.path.as_path()));
     }
 
     fn next_mark(&self, here: Option<&(PathBuf, u32)>) -> Option<&(PathBuf, u32)> {
@@ -158,24 +160,29 @@ pub(super) fn moved(s: &mut IdeState, line: u32) {
     }
 }
 
+// Stacks are pruned once on refresh. Menu and shortcut predicates need
+// only skip the current caret, without scanning the tree on every move.
+fn destination(s: &IdeState, forward: bool) -> Option<&Location> {
+    let stack = if forward {
+        &s.navigation.forward
+    } else {
+        &s.navigation.back
+    };
+    let active = s.active_file_index.and_then(|idx| s.files.get(idx));
+    stack.iter().rev().find(|p| {
+        p.line != s.editor_cursor_line
+            || p.column != s.editor_cursor_col
+            || active.is_none_or(|file| file.full_path != p.path)
+    })
+}
+
 fn travel(forward: bool) {
     let Some((idx, point)) = state().with_untracked(|s| {
-        let stack = if forward {
-            &s.navigation.forward
-        } else {
-            &s.navigation.back
-        };
-        let source = current(s);
-        stack
+        let point = destination(s, forward)?;
+        s.files
             .iter()
-            .rev()
-            .filter(|p| Some(*p) != source.as_ref())
-            .find_map(|point| {
-                s.files
-                    .iter()
-                    .position(|f| f.full_path == point.path)
-                    .map(|i| (i, point.clone()))
-            })
+            .position(|f| f.full_path == point.path)
+            .map(|i| (i, point.clone()))
     }) else {
         return;
     };
@@ -210,10 +217,10 @@ pub(super) fn request(s: &mut IdeState, line: u32, column: u32) {
     s.editor_cursor_col = column;
 }
 pub(crate) fn can_back() -> bool {
-    state().with(|s| !s.navigation.back.is_empty())
+    state().with(|s| destination(s, false).is_some())
 }
 pub(crate) fn can_forward() -> bool {
-    state().with(|s| !s.navigation.forward.is_empty())
+    state().with(|s| destination(s, true).is_some())
 }
 pub(crate) fn back() {
     travel(false)
@@ -359,6 +366,47 @@ mod tests {
             assert_eq!(parse_target(value, 2, text), want, "{value}");
         }
     }
+    #[test]
+    fn history_availability_matches_the_next_surviving_location_both_ways() {
+        let mut s = IdeState::default();
+        for name in ["A.ets", "C.ets"] {
+            s.files.push(super::super::FileEntry {
+                full_path: name.into(),
+                path: name.into(),
+                display_name: name.into(),
+                content: Some("abc".into()),
+                language: open_deveco_core::LanguageId::ArkTs,
+                dirty: false,
+                pinned: false,
+            });
+        }
+        s.active_file_index = Some(0);
+        let here = current(&s).unwrap();
+        let other = Location {
+            path: "C.ets".into(),
+            ..here.clone()
+        };
+        let stale = Location {
+            path: "B.ets".into(),
+            ..here.clone()
+        };
+        for stack in [&mut s.navigation.back, &mut s.navigation.forward] {
+            stack.extend([other.clone(), stale.clone(), here.clone()]);
+        }
+        s.navigation
+            .retain_files(s.files.iter().map(|f| f.full_path.as_path()));
+        for forward in [false, true] {
+            assert_eq!(destination(&s, forward), Some(&other));
+        }
+        s.navigation.retain_files([Path::new("A.ets")].into_iter());
+        assert_eq!(destination(&s, false), None);
+        assert_eq!(destination(&s, true), None);
+        s.editor_cursor_line += 1;
+        assert_eq!(destination(&s, true), Some(&here));
+        s.navigation.retain_files(std::iter::empty());
+        assert!(s.navigation.back.is_empty() && s.navigation.forward.is_empty());
+    }
+
     #[test]
     fn mixed_line_endings_use_logical_utf16_search_positions() {
         let mut state = IdeState::default();
