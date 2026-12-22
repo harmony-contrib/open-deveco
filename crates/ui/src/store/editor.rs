@@ -1781,6 +1781,17 @@ pub(crate) fn active_file_snapshot() -> Option<(PathBuf, SharedString)> {
     })
 }
 
+// Watcher rescans can reorder the file list, detach a folder, or move
+// ownership to a newly attached nested workspace while a dialog is open.
+pub(crate) fn history_file_is_current(target: &HistoryTarget, path: &Path) -> bool {
+    state().with_untracked(|s| {
+        s.local_history_modal.as_ref() == Some(target)
+            && history_owner(s, path)
+                .is_some_and(|(root, relative)| root == target.root && relative == target.path)
+            && s.files.iter().any(|file| file.full_path == path)
+    })
+}
+
 pub(crate) fn history_buffer(path: &Path) -> Option<String> {
     state().with_untracked(|s| {
         s.files

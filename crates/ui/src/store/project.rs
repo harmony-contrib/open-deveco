@@ -1300,6 +1300,26 @@ pub(crate) fn seed_dirty_project_file(relative: &str) {
 }
 
 #[cfg(test)]
+pub(crate) fn seed_history_listing(names: &[&str]) {
+    state().update(|s| {
+        let template = s.files[0].clone();
+        s.files = names
+            .iter()
+            .map(|&name| FileEntry {
+                path: name.to_string().into(),
+                display_name: name.to_string().into(),
+                full_path: s.project.root.join(name),
+                content: Some("disk".into()),
+                dirty: false,
+                ..template.clone()
+            })
+            .collect();
+        s.active_file_index = s.files.iter().position(|f| f.path.as_str() == "B.ets");
+        s.open_tabs = s.active_file_index.into_iter().collect();
+    });
+}
+
+#[cfg(test)]
 pub(crate) fn seed_outline_symbols(symbols: Vec<OutlineSymbol>) {
     state().update(|s| s.outline = symbols);
 }
