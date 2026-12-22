@@ -159,3 +159,59 @@ fn replacing_an_open_directory_with_a_link_invalidates_the_transfer() {
     assert!(!outside.path().join("data").exists());
     assert!(!outside.path().join("moved/data").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn save_as_defers_hdc_until_the_local_conflict_has_been_resolved() {
+    use open_deveco_core::DeviceService;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let hdc = tmp.path().join("test hdc");
+    fs::write(
+        &hdc,
+        r#"#!/bin/sh
+set -eu
+[ "$#" = 6 ] && [ "$1 $2 $3 $4 $5" = "-t usb-1 file recv /data/original.txt" ] || exit 1
+echo called >> "$0.calls"
+printf 'new' > "$6"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&hdc, fs::Permissions::from_mode(0o700)).unwrap();
+    let device = crate::DeviceManager::new();
+    device.configure_toolchain(&Settings {
+        hdc_path: Some(hdc.to_string_lossy().into_owned()),
+        ..Default::default()
+    });
+    let target = tmp.path().join("report.txt");
+    let calls = tmp.path().join("test hdc.calls");
+    fs::write(&target, "old").unwrap();
+    let prepare = || {
+        device
+            .prepare_device_download(
+                "usb-1",
+                None,
+                &[entry("/data/original.txt", false)],
+                &target,
+                &TaskContext::default(),
+            )
+            .unwrap()
+    };
+    let pending = prepare();
+    assert_eq!(pending.conflicts(), std::slice::from_ref(&target));
+    assert!(pending.can_replace());
+    drop(pending);
+    assert_eq!(prepare().save(Choice::Skip).unwrap().skipped, 1);
+    assert!(!calls.exists());
+    let report = prepare().save(Choice::KeepBoth).unwrap();
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    let copy = tmp.path().join("report (1).txt");
+    assert_eq!(report.renamed, std::slice::from_ref(&copy));
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "new");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+    let report = prepare().save(Choice::Replace).unwrap();
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+    assert_eq!(fs::read_to_string(calls).unwrap(), "called\ncalled\n");
+}
