@@ -1602,6 +1602,8 @@ marketplace:
   withdrawn_short: "已撤回"
   withdrawn: "發行者已撤回此版本，無法啟用。"
   screenshots: "螢幕擷取畫面"
+  id_conflict: "ID 衝突"
+  installed_elsewhere: "此擴充套件 ID 已從存放庫 %{source} 安裝。"
   conflict: "多個儲存庫使用相同識別碼，安裝前請核對來源。"
   reauthorize: "更新要求新權限，請在啟用前重新核對。"
   enable: "可在「已安裝」中管理授權。"

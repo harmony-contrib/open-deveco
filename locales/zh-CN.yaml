@@ -1602,6 +1602,8 @@ marketplace:
   withdrawn_short: "已撤回"
   withdrawn: "发布者已撤回此版本，无法启用。"
   screenshots: "截图"
+  id_conflict: "ID 冲突"
+  installed_elsewhere: "此插件 ID 已从仓库 %{source} 安装。"
   conflict: "多个仓库包含同名标识，请在安装前核对来源。"
   reauthorize: "更新申请了新权限，请在启用前重新核对。"
   enable: "可在“已安装”中管理授权。"

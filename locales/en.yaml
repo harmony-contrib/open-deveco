@@ -1602,6 +1602,8 @@ marketplace:
   withdrawn_short: "Withdrawn"
   withdrawn: "The publisher withdrew this version. It cannot be enabled."
   screenshots: "Screenshots"
+  id_conflict: "ID conflict"
+  installed_elsewhere: "This plugin ID is already installed from %{source}."
   conflict: "Other repositories use this ID. Verify the repository before installing."
   reauthorize: "New access requested. Review the permissions before enabling the update."
   enable: "Manage access in the Installed tab."
