@@ -125,8 +125,8 @@ impl Access {
     fn shell(&self, script: &str) -> CoreResult<String> {
         self.run(&["shell", "-b", &self.bundle, &sandbox_script(script)])
     }
-    // Listing names can contain HDC error keywords. Use an explicit exit
-    // marker in files::sandbox instead of treating names as diagnostics.
+    // Listing names can contain HDC error keywords. Callers use an explicit
+    // completion marker instead of treating names as diagnostics.
     pub(super) fn file_command(&self, script: &str) -> CoreResult<String> {
         hdc::exec_hdc_shell(
             &hdc::resolve_hdc(&self.tc)?,
@@ -206,20 +206,49 @@ impl Access {
     }
 }
 
+// The debug mount can grant access to base and database without granting
+// stat on el1 or el2. Even find on base can stat its unreadable parent.
+// Descend from verified child directories instead. Never follow links.
+// Retain the 4096-file bound, plus up to four mount markers and completion.
+const DISCOVER: &str = r#"
+(
+    for root in data/storage/el1/base data/storage/el1/database data/storage/el2/base data/storage/el2/database; do
+        [ -d "$root" ] && ode_direct "$root" || continue
+        echo mounted
+        for dir in "$root"/* "$root"/.[!.]* "$root"/..?*; do
+            [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+            find "$dir" -type f || exit 1
+        done
+    done
+    echo complete
+) | grep -E '^(mounted|complete)$|/(rdb|kv|kvstore|preferences)/' | head -n 4101"#;
+
+fn inventory(raw: &str) -> CoreResult<Vec<SandboxFile>> {
+    if raw.trim() == "complete" {
+        return Err(invalid("Start the debug application before connecting"));
+    }
+    let mut lines = raw.lines();
+    if lines.next() != Some("mounted") || lines.next_back() != Some("complete") {
+        return Err(invalid(
+            "Incomplete or oversized debug application inventory",
+        ));
+    }
+    let mut files: Vec<_> = lines.filter_map(classify).collect();
+    if files.len() > 4096 {
+        return Err(invalid("Too many files in the debug application inventory"));
+    }
+    files.sort_by(|a, b| (a.preferences, &a.path).cmp(&(b.preferences, &b.path)));
+    Ok(files)
+}
+
 pub(super) fn connect(
     tc: ToolchainSettings,
     id: &str,
     bundle: &str,
 ) -> CoreResult<Arc<dyn AppInspection>> {
     let mut access = Access::checked(tc, id, bundle)?;
-    let raw=access.shell(r#"if [ -d data/storage/el2 ]; then echo mounted; find data/storage/el1 data/storage/el2 -type f | grep -E '/(rdb|kv|kvstore|preferences)/' | head -n 4096; fi"#)?;
-    if raw.lines().next() != Some("mounted") {
-        return Err(invalid("Start the debug application before connecting"));
-    }
-    access.files = raw.lines().filter_map(classify).collect();
-    access
-        .files
-        .sort_by(|a, b| (a.preferences, &a.path).cmp(&(b.preferences, &b.path)));
+    let raw = access.file_command(&format!("{DIRECT_PATH} {DISCOVER}"))?;
+    access.files = inventory(&raw)?;
     Ok(Arc::new(access))
 }
 
@@ -303,27 +332,24 @@ impl Access {
             "data/storage/el2/base/temp/ode-{}",
             uuid::Uuid::new_v4().simple()
         );
-        self.run(&[
-            "file",
-            "send",
-            "-b",
-            &self.bundle,
-            &dest.to_string_lossy(),
-            &staging,
-        ])?;
-        // OpenHarmony creates this file lazily. A nonexistent lock must never
-        // truncate an existing or indirect target.
-        let lock=self.shell(&format!(r#"{DIRECT_PATH} if [ ! -e {path}.lock ] && [ ! -L {path}.lock ] && ode_direct {path}; then (umask 077; set -C; : > {path}.lock); fi
-        [ -f {path}.lock ] && ode_direct {path}.lock && echo ready"#))?;
+        // OpenHarmony creates this file lazily. Never truncate an existing
+        // or indirect target. Check it before sending any preferences.
+        let lock = self.shell(&format!(
+            r#"{DIRECT_PATH}
+            if [ ! -e {path}.lock ] && [ ! -L {path}.lock ] && ode_direct {path}; then
+                (umask 077; set -C; : > {path}.lock)
+            fi
+            [ -f {path}.lock ] && ode_direct {path}.lock && echo ready"#
+        ))?;
         if lock.trim() != "ready" {
-            self.shell(&format!("rm -f {staging}"))?;
             return Err(invalid("Cannot open the preferences lock"));
         }
+        self.transfer(&staging, &dest, true)?;
         // Preserve sandbox ownership and permissions. Never truncate the original.
         let tmp = format!("{path}.{}.tmp", uuid::Uuid::new_v4().simple());
-        let out = self.shell(&format!(
+        let out = self.file_command(&format!(
             r#"{DIRECT_PATH} (
-            flock -n 8 &&
+            flock -n 8 2>&1 || {{ echo lock_unavailable; exit 1; }}
             ode_direct {path} && ode_direct {staging} &&
             cp -p {path} {tmp} && cat {staging} > {tmp} &&
             [ "$(sha256sum {tmp} | cut -d' ' -f1)" = "{after}" ] &&
@@ -331,6 +357,11 @@ impl Access {
             mv {tmp} {path} && echo committed
         ) 8<{path}.lock; rm -f {tmp} {staging}"#
         ))?;
+        if out.lines().any(|s| s == "lock_unavailable") {
+            return Err(invalid(
+                "Cannot acquire the preferences lock. Check device permissions and other writers.",
+            ));
+        }
         if !out.lines().any(|s| s == "committed") {
             return Err(invalid(
                 "Preferences locked or changed. Refresh before saving.",
@@ -400,4 +431,54 @@ fn accepts_only_debug_bundles_and_scoped_data_files() {
     ] {
         assert!(classify(&path).is_none());
     }
+}
+
+#[test]
+fn incomplete_inventories_are_not_empty_sessions() {
+    let file = "data/storage/el2/database/rdb/failure.db";
+    assert!(inventory("complete").is_err());
+    assert!(inventory(&format!("mounted\n{file}\n")).is_err());
+    assert!(inventory("mounted\ncomplete").unwrap().is_empty());
+    assert_eq!(
+        inventory(&format!("mounted\n{file}\ncomplete")).unwrap()[0].path,
+        file
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn discovery_starts_below_the_restricted_ancestors() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let db = "data/storage/el2/database/entry/rdb/app.db";
+    let prefs = "data/storage/el1/base/haps/entry/preferences/settings";
+    for path in [db, prefs] {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "").unwrap();
+    }
+    let database = root.join("data/storage/el2/database");
+    symlink(database.join("entry"), database.join("link")).unwrap();
+    symlink(&database, root.join("data/storage/el1/database")).unwrap();
+    fs::write(root.join(format!("{db}-wal")), "").unwrap();
+    // Some HDC builds try to stat ".." when scanning a mount root.
+    let out = std::process::Command::new("sh")
+        .current_dir(root)
+        .arg("-c")
+        .arg(format!(
+            r#"{DIRECT_PATH}
+find() {{
+    case "$1" in
+        */el1|*/el2|*/base|*/database) return 1 ;;
+        *) command find "$@" ;;
+    esac
+}}
+{DISCOVER}"#
+        ))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let files = inventory(std::str::from_utf8(&out.stdout).unwrap()).unwrap();
+    assert_eq!(files, [classify(db).unwrap(), classify(prefs).unwrap()]);
 }
