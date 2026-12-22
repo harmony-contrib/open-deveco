@@ -22,6 +22,24 @@ pub(super) struct Navigation {
     pub(super) arriving: bool,
 }
 impl Navigation {
+    /// Reconcile only after a successful rescan has added supplemental files.
+    /// A new file at a previously removed path must not inherit its bookmarks.
+    pub(super) fn retain_files<'a>(&mut self, files: impl Iterator<Item = &'a Path>) {
+        if self.marks.is_empty() {
+            return;
+        }
+        let paths: std::collections::HashSet<_> = files.collect();
+        self.marks
+            .retain(|(path, _)| paths.contains(path.as_path()));
+    }
+
+    fn next_mark(&self, here: Option<&(PathBuf, u32)>) -> Option<&(PathBuf, u32)> {
+        self.marks
+            .iter()
+            .find(|mark| Some(*mark) > here)
+            .or_else(|| self.marks.first())
+    }
+
     pub(super) fn visit_tab(&mut self, path: &Path) {
         self.cycling.clear();
         self.recent.retain(|item| item != path);
@@ -266,13 +284,8 @@ pub(crate) fn has_marks() -> bool {
 }
 pub(crate) fn next_bookmark() {
     if let Some((p, l)) = state().with_untracked(|s| {
-        let marks = &s.navigation.marks;
         let here = current(s).map(|c| (c.path, c.line));
-        marks
-            .iter()
-            .find(|m| Some(*m) > here.as_ref())
-            .or_else(|| marks.first())
-            .cloned()
+        s.navigation.next_mark(here.as_ref()).cloned()
     }) {
         super::open_diagnostic_location(p, l, 1);
     }
@@ -387,6 +400,22 @@ mod tests {
         moved(&mut s, 1);
         assert_eq!(s.navigation.back.back().unwrap().line, 8);
     }
+    #[test]
+    fn a_rescan_removes_missing_bookmarks_before_the_next_jump() {
+        let mut nav = Navigation::default();
+        let a = Path::new("A.ets");
+        let b = Path::new("B.ets");
+        let c = Path::new("C.ets");
+        nav.marks.extend([(b.into(), 4), (c.into(), 7)]);
+        nav.retain_files([a, c].into_iter());
+        assert_eq!(nav.next_mark(Some(&(a.into(), 1))), Some(&(c.into(), 7)));
+        assert_eq!(nav.next_mark(Some(&(c.into(), 9))), Some(&(c.into(), 7)));
+        nav.retain_files([a].into_iter());
+        assert!(nav.marks.is_empty());
+        nav.retain_files([a, b, c].into_iter());
+        assert_eq!(nav.next_mark(None), None);
+    }
+
     #[test]
     fn bookmarks_track_inserted_and_removed_lines() {
         let path = PathBuf::from("source.ets");

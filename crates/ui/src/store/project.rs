@@ -1631,6 +1631,8 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         for lines in &mut s.groups.last_lines {
             lines.retain(|path, _| next_tabs.iter().any(|&i| new_files[i].full_path == *path));
         }
+        s.navigation
+            .retain_files(new_files.iter().map(|file| file.full_path.as_path()));
         s.files = new_files;
         if s.plugin_undo
             .as_mut()
