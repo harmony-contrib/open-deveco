@@ -1491,11 +1491,11 @@ mod tests {
             }],
         });
         install_search_mock(mock);
-        let mut app = Headless::start(EngineConfig {
-            viewport: Size::new(Points(400.0), Points(520.0)),
-            ..EngineConfig::new(Root::of::<SearchPanelHarness>())
-        })
-        .expect("headless search panel should start");
+        let mut config = EngineConfig::new(Root::of::<SearchPanelHarness>());
+        config.viewport = Size::new(Points(400.0), Points(520.0));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).expect("headless search panel should start");
 
         app.wait_for("输入关键词在当前工作区源码与配置文件中全文检索。")?;
         app.press("id:search.mode")?;
