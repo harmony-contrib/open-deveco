@@ -32,7 +32,7 @@ open-deveco --mcp-stdio <workspace> --tools '-*,+get_project_modules,+build_proj
 
 ## 协议
 
-支持 MCP `2025-06-18` 的 `initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`、`resources/list`、`resources/read` 与 `resources/templates/list`。每个工具同时声明输入和输出 JSON Schema，返回结构化数据和文本，调用错误以 `isError` 表示。请求上限 128 KiB。
+支持 MCP `2025-06-18` 的 `initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`、`resources/list`、`resources/read`、`resources/templates/list`、`prompts/list` 与 `prompts/get`。读取 `deveco://project/file/{+path}` 使用与 `read_file` 相同的路径限制及可见性。提示模板可用于分析工程诊断及构建错误，获取模板不会自动执行工具。每个工具同时声明输入和输出 JSON Schema，返回结构化数据和文本，调用错误以 `isError` 表示。请求上限 512 KiB。
 
 HTTP 客户端向 `http://127.0.0.1:<port>/mcp` 发送带 `Authorization: Bearer <token>` 的 POST。Host 必须与监听地址匹配，来自其他来源的浏览器请求会被拒绝。初始化后带回 `Mcp-Session-Id` 与协商的 `MCP-Protocol-Version`。没有返回值的通知响应 202。默认返回 JSON，仅请求 `text/event-stream` 时返回单条 SSE 消息。使用 DELETE 关闭会话。服务没有主动推送流，GET 返回 405。HTTP 支持 `notifications/cancelled` 撤回待确认请求。取消或断开无法回滚已经完成的操作。
 
@@ -40,15 +40,20 @@ HTTP 客户端向 `http://127.0.0.1:<port>/mcp` 发送带 `Authorization: Bearer
 
 | 工具组 | 用途 |
 | --- | --- |
-| `FileToolset`、`ReadToolset`、`TextToolset` | 目录树、文件名和 glob 查找、已打开编辑器、读取已保存文本、新建文件、替换唯一匹配项 |
+| `FileToolset`、`ReadToolset`、`TextToolset` | 目录树、文件名和 glob 查找、已打开编辑器、读取已保存文本、新建、重命名或删除文件、读取编辑缓冲区和替换唯一匹配项 |
 | `SearchToolset` | 按文本或 Rust 正则搜索，最多返回 250 条结果，有截断时返回 `truncated` |
-| `AnalysisToolset` | 模块、Product 与 Target、OHPM 依赖和锁文件、单文件诊断与 Code Linter、构建和近期输出 |
+| `AnalysisToolset` | 模块、Product 与 Target、OHPM 依赖和锁文件、工程诊断、单文件诊断与 Code Linter、构建和近期输出 |
 | `CodeInsightToolset` | `get_symbol_info` 查询悬浮信息、定义及引用，位置使用从零开始的行和 UTF-16 列 |
-| `ExecutionToolset` | 查询运行配置，构建并在显式选择的在线设备上运行单模块配置，执行指定模块的 Hypium 测试。省略设备时执行本地测试 |
+| `ExecutionToolset` | 查询运行配置，构建并在显式选择的在线设备上运行单模块或多模块配置，多模块全部构建成功后统一安装，执行指定模块的 Hypium 测试。省略设备时执行本地测试 |
 | `TerminalToolset` | 在单独的 PTY 中执行一条经确认的命令，最长 30 秒、输出上限 64 KiB |
-| `DeviceToolset` | 列出设备，从指定在线设备读取 HiLog 快照 |
+| `DeviceToolset` | 列出设备，从指定在线设备读取布局树或 HiLog 快照。日志支持 `pid`、最低级别 `level`、`tag`、`query` 和 1 至 1000 行的 `limit` |
+| `FormattingToolset`、`RefactoringToolset` | `format_file` 格式化文档，`rename_symbol` 对单一文档内的符号执行 LSP 重命名。跨文档改动请使用 IDE 重构预览 |
+| `VcsToolset` | 查询 Git 工作区状态和单文件暂存或未暂存差异 |
+| `PreviewToolset`、`DebugToolset` | 获取已保存文件的 ArkUI 组件树或当前调试状态与工程内调用栈 |
 
-文件路径使用工程相对路径和正斜杠。目录逐层打开，不跟随符号链接。读取只接受无其他硬链接、最大 256 KiB 的 UTF-8 常规文件，排除隐藏路径、常见凭据、签名配置及构建和依赖目录。新建文件必须指定已有目录且禁止覆盖。替换仅接受未打开的文件，通过 `WorkspaceEdit` 生成变更并写入本地历史，再次核实原始文本后发布。
+文件路径使用工程相对路径和正斜杠。目录逐层打开，不跟随符号链接。读取只接受无其他硬链接、最大 256 KiB 的 UTF-8 常规文件，排除隐藏路径、常见凭据、签名配置及构建和依赖目录。新建文件必须指定已有目录且禁止覆盖。工程根目录的签名配置受保护，已识别模块的 `build-profile.json5` 经解析并检查敏感字段后可读取。
+
+`replace_text_in_file` 的新旧文本各最多 64 KiB。编辑器已打开文件时，替换、格式化和符号重命名以当前未保存内容为准。写入前再次比对原文，内容改变时拒绝提交。修改保留在编辑器内，可通过撤销恢复。独立 stdio 进程没有编辑器桥接。关闭的文件在保存本地历史并核实原文后才发布变更，文件移动和删除要求先保存并关闭编辑器。
 
 `deveco://project/modules`、`deveco://project/dependencies`、`deveco://project/editors` 和 `deveco://project/build` 提供与对应只读工具相同的 JSON 数据。stdio 模式没有活动编辑器，符号和诊断覆盖范围取决于配置的语言服务。
 

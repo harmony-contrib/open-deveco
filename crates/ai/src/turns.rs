@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::HashSet;
 
-const MAX_TURNS: usize = 8;
+const DEFAULT_TURNS: usize = 8;
 pub(super) const MAX_REQUEST: usize = 2 * 1024 * 1024;
 const MAX_RESULT: usize = 256 * 1024;
 pub(super) const MAX_TOOLS: usize = 128;
@@ -46,6 +46,7 @@ fn exchange(
     cancel: &AtomicBool,
     emit: &mut dyn FnMut(&str),
     remaining: u64,
+    complete: bool,
 ) -> CoreResult<stream::Turn> {
     let provider = session.settings.provider;
     if session.credentials.state.api == CredentialStatus::Unavailable {
@@ -55,13 +56,15 @@ fn exchange(
     if !local(base)? && session.key.is_empty() {
         return Err(invalid("Enter an API key for the remote provider"));
     }
-    let suffix = match provider {
-        Provider::OpenAi => "/chat/completions",
-        Provider::Ollama => "/api/chat",
-        Provider::Anthropic => "/messages",
+    let (base, suffix) = match (provider, complete) {
+        (Provider::OpenAi, true) => (base.trim_end_matches("/chat/completions"), "/completions"),
+        (Provider::Ollama, true) => (base.trim_end_matches("/api/chat"), "/api/generate"),
+        (Provider::OpenAi, false) => (base.as_str(), "/chat/completions"),
+        (Provider::Ollama, false) => (base.as_str(), "/api/chat"),
+        (Provider::Anthropic, _) => (base.as_str(), "/messages"),
     };
     let url = if base.ends_with(suffix) {
-        base.clone()
+        base.to_owned()
     } else {
         format!("{base}{suffix}")
     };
@@ -114,29 +117,41 @@ pub(super) fn run(
     tools: &[McpTool],
     emit: &mut dyn FnMut(&str),
     call: &mut dyn FnMut(&str, &str) -> CoreResult<String>,
+    usage: &mut dyn FnMut(AiUsage),
 ) -> CoreResult<()> {
     check(cancel)?;
     let provider = session.settings.provider;
     let mut body = messages(request, &session.settings)?;
+    let complete = request.task == Task::Complete;
+    if complete && !tools.is_empty() {
+        return Err(invalid("Inline completion cannot use tools"));
+    }
     if !tools.is_empty() {
         body["tools"] = Value::Array(declare(provider, tools)?);
     }
     let mut remaining = MAX_REPLY;
     let mut count = 0;
-    for round in 0..MAX_TURNS {
+    let limit = match session.settings.max_turns {
+        0 => DEFAULT_TURNS,
+        n => n.min(32),
+    };
+    for round in 0..limit {
         let payload = body.to_string();
         if payload.len() > MAX_REQUEST {
             return Err(invalid("Agent request exceeds 2 MiB"));
         }
         let request_bytes = payload.len();
-        let turn = exchange(session, payload, cancel, emit, remaining)?;
+        let turn = exchange(session, payload, cancel, emit, remaining, complete)?;
+        if turn.usage != AiUsage::default() {
+            usage(turn.usage.clone());
+        }
         remaining -= turn.bytes;
         check(cancel)?;
         if turn.calls.is_empty() {
             return Ok(());
         }
         count += turn.calls.len();
-        if count > stream::MAX_CALLS || round + 1 == MAX_TURNS || remaining == 0 {
+        if count > stream::MAX_CALLS.max(limit) || round + 1 == limit || remaining == 0 {
             return Err(failed("Agent tool call limit reached"));
         }
         // Reject the whole batch before authorizing any of it.

@@ -107,6 +107,27 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
     let provider = signal(config.provider);
     let endpoint = signal(config.endpoint);
     let model = signal(config.model);
+    let completion = signal(config.completion_model);
+    let imports = signal(config.completion_imports);
+    let rounds = signal(
+        if config.max_turns == 0 {
+            8
+        } else {
+            config.max_turns
+        }
+        .to_string(),
+    );
+    let environment = signal(serde_json::Value::from(config.mcp_env).to_string());
+    let servers = signal((0..config.mcp_servers.len().min(8)).collect::<Vec<_>>());
+    let slots: [Signal<String>; 8] = std::array::from_fn(|i| {
+        signal(
+            config
+                .mcp_servers
+                .get(i)
+                .map(|s| serde_json::json!(s).to_string())
+                .unwrap_or_default(),
+        )
+    });
     let key = signal(String::new());
     let rules = signal(config.instructions);
     let transport = signal(if !config.mcp_command.is_empty() {
@@ -166,6 +187,13 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
             .child(providers)
             .child(field("ai.endpoint", endpoint))
             .child(field("ai.model", model))
+            .child(field("ai.completion_model", completion))
+            .child(scope_chip(
+                tr("ai.completion_imports"),
+                move || imports.get(),
+                move || imports.update(|v| *v = !*v),
+            ))
+            .child(field("ai.max_turns", rounds))
             .child(field("ai.key", key).child(muted(move || {
                 let same = saved.with(|s| {
                     s.provider == provider.get()
@@ -229,9 +257,53 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                             .gap_2()
                             .child(muted(tr("ai.mcp_command_hint")))
                             .child(command_field(command))
-                            .child(field("ai.mcp_args", arguments)),
+                            .child(field("ai.mcp_args", arguments))
+                            .child(field("ai.mcp_env", environment)),
                     })),
             )
+            .child(
+                row()
+                    .justify_between()
+                    .child(label(tr("ai.mcp_servers")))
+                    .child(
+                        secondary_button(tr("ai.server_add"), move || {
+                            servers.update(|items| {
+                                if let Some(i) = (0..slots.len()).find(|id| !items.contains(id)) {
+                                    slots[i].set(String::new());
+                                    items.push(i);
+                                }
+                            });
+                        })
+                        .disabled(move || servers.with(|items| items.len() >= 8)),
+                    ),
+            )
+            .child(dynamic(move || {
+                let mut list = col().gap_1();
+                for i in servers.get() {
+                    let entry = slots[i];
+                    list = list.child(
+                        row()
+                            .gap_1()
+                            .child(
+                                view().flex_1().child(
+                                    text_field()
+                                        .w_full()
+                                        .test_id(&format!("ai-server-{i}"))
+                                        .value(move || entry.get())
+                                        .on_change(move |s: &str| entry.set(s.to_owned())),
+                                ),
+                            )
+                            .child(icon_button(
+                                Lucide::X,
+                                tr("ai.server_remove"),
+                                || false,
+                                move || servers.update(|items| items.retain(|id| *id != i)),
+                            )),
+                    );
+                }
+                list.into_element()
+            }))
+            .child(muted(tr("ai.mcp_servers_hint")))
     };
     form.child(field("ai.rules", rules))
         .child(
@@ -266,7 +338,35 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                             ..previous.clone()
                         }
                     } else {
+                        let Ok(max_turns @ 1..=32) = rounds.get_untracked().trim().parse::<usize>()
+                        else {
+                            status.set(nsh_core::t!("ai.max_turns"));
+                            return;
+                        };
+                        let Ok(mcp_servers) = servers
+                            .get_untracked()
+                            .into_iter()
+                            .map(|i| serde_json::from_str(&slots[i].get_untracked()))
+                            .collect::<Result<Vec<_>, _>>()
+                        else {
+                            status.set(nsh_core::t!("ai.mcp_servers_hint"));
+                            return;
+                        };
+                        let mcp_env = if stdio {
+                            let Ok(env) = serde_json::from_str(&environment.get_untracked()) else {
+                                status.set(nsh_core::t!("ai.mcp_env"));
+                                return;
+                            };
+                            env
+                        } else {
+                            Vec::new()
+                        };
                         AiSettings {
+                            max_turns,
+                            completion_model: completion.get_untracked(),
+                            completion_imports: imports.get_untracked(),
+                            mcp_servers,
+                            mcp_env,
                             enabled: enabled.get_untracked(),
                             provider: provider.get_untracked(),
                             endpoint: endpoint.get_untracked(),
@@ -391,12 +491,21 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
     } else {
         ("ai.mcp_command", settings.mcp_command)
     };
-    let configured = settings.enabled && !address.is_empty();
+    let configured = settings.enabled && (!address.is_empty() || !settings.mcp_servers.is_empty());
+    let addresses = settings.mcp_servers.into_iter().map(|s| {
+        let host = if s.command.is_empty() {
+            s.endpoint
+        } else {
+            s.command
+        };
+        muted(format!("{} · {host}", s.name))
+    });
     col()
         .p_3()
         .gap_2()
         .child(label(tr(name)))
         .child(muted(address))
+        .children(addresses)
         .child(
             row()
                 .flex_wrap()

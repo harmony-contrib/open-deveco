@@ -191,13 +191,59 @@ pub(super) fn snapshot() -> View {
             .and_then(|i| s.files.get(i))
             .map(|f| f.full_path.clone()),
         profiles: Some(s.profiles.clone()),
+        debug_session: s.live_session_id().map(str::to_owned),
         diagnostics,
         busy,
         build_log,
     })
 }
+pub(super) fn editor(request: open_deveco_core::mcp::EditorRequest) -> Result<String, String> {
+    let stale = || nsh_core::t!("ai.stale");
+    let (index, before, was_dirty, was_open) = state()
+        .with_untracked(|s| {
+            if s.project.root != request.root
+                || s.screen != AppScreen::Workspace
+                || !request.path.starts_with(&request.root)
+                || source::blocked(s, &request.path)
+            {
+                return None;
+            }
+            let index = s.files.iter().position(|f| f.full_path == request.path)?;
+            let file = &s.files[index];
+            let open = s.open_tabs.contains(&index);
+            if (!open && s.split_file_index != Some(index))
+                || format::read_only(s, file)
+                || !format::is_text(&request.path)
+            {
+                return None;
+            }
+            Some((index, file.content.clone()?, file.dirty, open))
+        })
+        .ok_or_else(stale)?;
+    let Some((expected, next)) = request.replacement else {
+        return Ok(before.to_string());
+    };
+    if before.as_str() != expected {
+        return Err(stale());
+    }
+    let change = lsp::PluginBuffer {
+        index,
+        before,
+        after: next.into(),
+        was_dirty,
+        was_open,
+        after_dirty: true,
+        path: request.path,
+    };
+    if !lsp::apply_inspection(vec![change]) {
+        return Err(stale());
+    }
+    Ok(String::new())
+}
+
 pub(super) fn poll() {
     if let Some(session) = live() {
+        session.poll_editor(&mut editor);
         let (pending, events) = session.poll(&mut snapshot);
         if !events.is_empty() || state().with(|s| s.mcp.pending != pending) {
             state().update(|s| {
@@ -245,6 +291,50 @@ mod tests {
     use super::*;
     use nsh_engine::{EngineConfig, Root, Size};
     use nsh_testing::Headless;
+
+    #[component]
+    fn BufferHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        let root = PathBuf::from("/samples/Mercury");
+        let path = root.join("Index.ets");
+        state().update(|s| {
+            s.project.root = root.clone();
+            s.screen = AppScreen::Workspace;
+            s.files = vec![FileEntry {
+                full_path: path.clone(),
+                path: "Index.ets".into(),
+                display_name: "Index.ets".into(),
+                language: LanguageId::ArkTs,
+                content: Some("unsaved 🌍".into()),
+                dirty: true,
+                pinned: false,
+            }];
+            s.open_tabs = vec![0];
+            s.active_file_index = Some(0);
+        });
+        let request = |replacement| open_deveco_core::mcp::EditorRequest {
+            root: root.clone(),
+            path: path.clone(),
+            replacement,
+        };
+        assert_eq!(editor(request(None)).unwrap(), "unsaved 🌍");
+        assert!(editor(request(Some(("disk".into(), "wrong".into())))).is_err());
+        editor(request(Some(("unsaved 🌍".into(), "merged 🌍".into())))).unwrap();
+        assert_eq!(editor(request(None)).unwrap(), "merged 🌍");
+        assert!(lsp::undo_plugin_workspace_edit());
+        assert_eq!(editor(request(None)).unwrap(), "unsaved 🌍");
+        assert!(state().with_untracked(|s| s.files[0].dirty));
+        view().size_full().test_id("editor-undo-ok")
+    }
+
+    #[test]
+    fn approved_mcp_edit_preserves_dirty_text_and_undo() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<BufferHarness>()))
+            .expect("editor harness");
+        app.wait_for("id:editor-undo-ok")?;
+        Ok(())
+    }
 
     static DECISION: Mutex<Option<(u64, bool)>> = Mutex::new(None);
     struct Prompt;

@@ -414,6 +414,17 @@ fn turn(turn: Turn, index: usize, selection: Selection) -> View {
                 }),
             ),
         );
+    if !turn.usage.summary.is_empty() {
+        answer = answer.child(muted(turn.usage.summary));
+    }
+    for (label, count) in [
+        ("ai.input_tokens", turn.usage.input),
+        ("ai.output_tokens", turn.usage.output),
+    ] {
+        if let Some(count) = count {
+            answer = answer.child(muted(format!("{} {count}", nsh_core::t!(label))));
+        }
+    }
     if !turn.complete {
         return body.child(answer.child(label(move || SharedString::from(reply(index)))));
     }

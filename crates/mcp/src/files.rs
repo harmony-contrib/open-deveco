@@ -3,6 +3,7 @@
 use crate::workspace::Workspace;
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
+use open_deveco_core::mcp::{EditorRequest, View};
 use open_deveco_core::path::canonicalize_clean;
 use open_deveco_core::{FileEdit, TextEdit, TextPosition, TextRange, WorkspaceEdit};
 use serde_json::{Value, json};
@@ -172,7 +173,168 @@ fn edit(path: &Path, original: &str, old: &str, new: &str) -> Result<WorkspaceEd
     })
 }
 
+fn writable(name: &str) -> Result<(), String> {
+    if !matches!(
+        name.rsplit('.').next(),
+        Some(
+            "ets"
+                | "ts"
+                | "js"
+                | "cpp"
+                | "h"
+                | "c"
+                | "rs"
+                | "cj"
+                | "txt"
+                | "md"
+                | "json"
+                | "json5"
+                | "xml"
+                | "css"
+                | "hml"
+                | "toml"
+                | "yaml"
+                | "yml"
+        )
+    ) {
+        return Err("Only text source formats may be written".into());
+    }
+    Ok(())
+}
+
+fn opened(view: &View, path: &Path) -> bool {
+    view.editors.iter().any(|file| {
+        file == path
+            || file
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&path.to_string_lossy())
+    })
+}
+
+fn sensitive(value: &Value) -> bool {
+    match value {
+        Value::Object(items) => items.iter().any(|(name, child)| {
+            let name = name.to_ascii_lowercase();
+            [
+                "signing",
+                "secret",
+                "token",
+                "password",
+                "credential",
+                "privatekey",
+                "keyalias",
+                "apikey",
+                "storefile",
+            ]
+            .iter()
+            .any(|key| name.contains(key))
+                || sensitive(child)
+        }),
+        Value::Array(items) => items.iter().any(sensitive),
+        _ => false,
+    }
+}
+
 impl Workspace {
+    pub(super) fn document(&self, path: &str) -> Result<String, String> {
+        // Only the exact module profile is readable. Do not expose the root
+        // signing profile or make module profiles writable/searchable.
+        if let Some(folder) = path.strip_suffix("/build-profile.json5")
+            && !folder.is_empty()
+            && allowed(folder)
+            && self
+                .project
+                .modules
+                .iter()
+                .any(|m| m.root == self.project.root.join(folder))
+        {
+            let text = content(&directory(&self.dir, folder)?, "build-profile.json5")?;
+            let value: Value = json5::from_str(&text).map_err(|_| "Invalid module profile")?;
+            if sensitive(&value) {
+                return Err("Protected module configuration".into());
+            }
+            // Strip comments, which may contain old credentials.
+            return Ok(value.to_string());
+        }
+        read(&self.dir, path)
+    }
+
+    pub(super) fn buffer(
+        &self,
+        path: &str,
+        replacement: Option<(String, String)>,
+        cancel: &AtomicBool,
+    ) -> Result<String, String> {
+        let (dir, name) = split(&self.dir, path)?;
+        writable(name)?;
+        content(&dir, name)?;
+        if dir
+            .symlink_metadata(name)
+            .map_err(io)?
+            .permissions()
+            .readonly()
+        {
+            return Err("Read-only document".into());
+        }
+        let text = self.bridge.editor(
+            EditorRequest {
+                root: self.project.root.clone(),
+                path: self.project.root.join(path),
+                replacement,
+            },
+            cancel,
+        )?;
+        if text.len() > LIMIT as usize || text.contains('\0') {
+            return Err("Unsupported editor buffer".into());
+        }
+        Ok(text)
+    }
+
+    pub(super) fn remove_or_move(
+        &self,
+        path: &str,
+        destination: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> Result<Value, String> {
+        let (dir, name) = split(&self.dir, path)?;
+        writable(name)?;
+        let before = content(&dir, name)?;
+        if dir
+            .symlink_metadata(name)
+            .map_err(io)?
+            .permissions()
+            .readonly()
+        {
+            return Err("Read-only document".into());
+        }
+        let target = destination.map(|path| split(&self.dir, path)).transpose()?;
+        if let Some((_, name)) = &target {
+            writable(name)?;
+        }
+        let view = self.bridge.snapshot()?;
+        if opened(&view, &self.project.root.join(path))
+            || destination.is_some_and(|p| opened(&view, &self.project.root.join(p)))
+        {
+            return Err("Save and close the document before removing or moving it".into());
+        }
+        self.active(cancel)?;
+        self.services
+            .project
+            .save_local_history(&self.project.root, path, &before, Some("MCP"))
+            .map_err(|e| e.to_string())?;
+        if content(&dir, name)? != before {
+            return Err("The document changed during this operation".into());
+        }
+        self.active(cancel)?;
+        if let Some((to, new_name)) = target {
+            // A no-clobber link protects a concurrent destination creation.
+            // If unlinking the original fails, keep both names, never lose data.
+            dir.hard_link(name, &to, new_name).map_err(io)?;
+        }
+        dir.remove_file(name).map_err(io)?;
+        Ok(json!({"path":destination.unwrap_or(path)}))
+    }
+
     pub(super) fn publish(
         &self,
         path: &str,
@@ -183,45 +345,47 @@ impl Workspace {
         let (dir, name) = split(&self.dir, path)?;
         let full = self.project.root.join(path);
         let view = self.bridge.snapshot()?;
-        if view.editors.iter().any(|file| {
-            file == &full
-                || file
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case(&full.to_string_lossy())
-        }) {
-            return Err("Close the editor before modifying this file".into());
+        let open = opened(&view, &full);
+        if open && create {
+            return Err("Document is already open".into());
         }
-        if !matches!(
-            name.rsplit('.').next(),
-            Some(
-                "ets"
-                    | "ts"
-                    | "js"
-                    | "cpp"
-                    | "h"
-                    | "c"
-                    | "rs"
-                    | "cj"
-                    | "txt"
-                    | "md"
-                    | "json"
-                    | "json5"
-                    | "xml"
-                    | "css"
-                    | "hml"
-                    | "toml"
-                    | "yaml"
-                    | "yml"
-            )
-        ) {
-            return Err("Only text source formats may be written".into());
-        }
+        writable(name)?;
         let before = if create {
             None
+        } else if open {
+            Some(self.buffer(path, None, cancel)?)
         } else {
             Some(content(&dir, name)?)
         };
-        let next = if let Some(before) = &before {
+        let next = if let Some(new_name) = args["newName"].as_str() {
+            let text = before.as_deref().ok_or("Missing source")?;
+            let pos = open_deveco_core::TextPosition {
+                line: args["line"].as_u64().ok_or("Missing line")? as u32,
+                column: args["column"].as_u64().ok_or("Missing column")? as u32,
+            };
+            let edit = self
+                .services
+                .lsp
+                .rename(&full, text, pos, new_name)
+                .map_err(|e| e.to_string())?
+                .ok_or("No symbol rename available")?;
+            let [change] = edit.file_edits.as_slice() else {
+                return Err("Use the IDE refactoring preview for multi-file renames".into());
+            };
+            if change.file != full || change.edits.is_empty() {
+                return Err("Rename must only affect the approved source".into());
+            }
+            self.services
+                .lsp
+                .validate_workspace_edit(&edit)
+                .map_err(|e| e.to_string())?;
+            TextEdit::apply_all(text, &change.edits).map_err(|e| e.to_string())?
+        } else if !create && args.get("oldText").is_none() {
+            self.services
+                .lsp
+                .format_document(&full, before.as_deref().ok_or("Missing source")?)
+                .map_err(|e| e.to_string())?
+        } else if let Some(before) = &before {
             let edit = edit(
                 &full,
                 before,
@@ -240,6 +404,13 @@ impl Workspace {
             return Err("Result exceeds 256 KiB".into());
         }
         self.active(cancel)?;
+        if open {
+            let previous = before.ok_or("Missing buffer")?;
+            if previous != next {
+                self.buffer(path, Some((previous, next)), cancel)?;
+            }
+            return Ok(json!({"path":path,"buffer":true}));
+        }
         let temp = format!(".mcp-{}", crate::token()?);
         let mut options = OpenOptions::new();
         options

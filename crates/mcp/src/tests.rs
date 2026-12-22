@@ -374,3 +374,96 @@ fn assistant_agent_honors_hidden_tools_and_requires_a_new_grant_for_each_write()
     agent.stop();
     assert!(agent.call("get_project_modules", "{}", &cancel).is_err());
 }
+
+#[test]
+fn prompts_and_templates_obey_tool_visibility() {
+    let request = |method: &str, params: Value| json!({"jsonrpc":"2.0","id":4,"method":method,"params":params});
+    for hidden in [true, false] {
+        let mut settings = Settings::default();
+        if hidden {
+            catalog::filter(&mut settings, "-read_file,-get_project_problems").unwrap();
+        }
+        let server = server(settings, false);
+        let client = connected(&server);
+        let invoke = |method: &str, params: Value| {
+            client.dispatch(&server, &request(method, params)).unwrap()
+        };
+        assert_eq!(
+            invoke("resources/templates/list", json!({}))["result"]["resourceTemplates"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            hidden
+        );
+        assert_eq!(
+            invoke("prompts/get", json!({"name":"explain_diagnostics"}))["error"].is_object(),
+            hidden
+        );
+        assert!(
+            invoke(
+                "resources/read",
+                json!({"uri":"deveco://project/file/../.env"})
+            )["error"]
+                .is_object()
+        );
+        if hidden {
+            assert_eq!(
+                invoke(
+                    "resources/read",
+                    json!({"uri":"deveco://project/file/entry/Index.ets"})
+                )["error"]["code"],
+                -32602
+            );
+        }
+    }
+}
+
+#[test]
+fn only_live_approved_editor_requests_can_reach_the_ui() {
+    let bridge = Arc::new(Bridge::interactive());
+    let request = EditorRequest {
+        root: "project".into(),
+        path: "project/Index.ets".into(),
+        replacement: Some(("dirty".into(), "updated".into())),
+    };
+    assert!(
+        bridge
+            .editor(request.clone(), &AtomicBool::new(true))
+            .is_err()
+    );
+    let worker = bridge.clone();
+    let incoming = request.clone();
+    let task = std::thread::spawn(move || worker.editor(incoming, &AtomicBool::new(false)));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut count = 0;
+    while !task.is_finished() {
+        bridge.poll_editor(&mut |actual| {
+            assert_eq!(actual.replacement, request.replacement);
+            count += 1;
+            Ok("updated".into())
+        });
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(task.join().unwrap().unwrap(), "updated");
+    assert_eq!(count, 1);
+    bridge.stop();
+    assert!(bridge.editor(request, &AtomicBool::new(false)).is_err());
+}
+
+#[test]
+fn editor_payloads_and_device_filters_are_bounded() {
+    let replace = catalog::find("replace_text_in_file").unwrap();
+    let make = |n| json!({"path":"Index.ets","oldText":"Text","newText":"x".repeat(n)});
+    assert!(replace.valid(&make(65536)));
+    assert!(!replace.valid(&make(65537)));
+    let logs = catalog::find("get_hilog").unwrap();
+    assert!(logs.valid(&json!({"device":"sim","pid":5,"limit":1000,"level":"W"})));
+    for args in [
+        json!({"device":"sim","limit":1001}),
+        json!({"device":"sim","pid":"5; sh"}),
+        json!({"device":"sim","level":"Z"}),
+    ] {
+        assert!(!logs.valid(&args));
+    }
+}

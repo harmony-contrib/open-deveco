@@ -1,14 +1,17 @@
-//! Each explicitly initiated operation owns a fresh MCP session. The model
+//! Connections belong to one immutable settings snapshot. The model
 //! key and project context are never forwarded over either transport.
 use super::*;
 use std::io::{BufRead, BufReader};
 use ureq::http::HeaderName;
 
+mod pool;
 mod stdio;
+pub(super) use pool::Pool;
 
-const VERSION: &str = "2025-06-18";
+const VERSION: &str = "2025-11-25";
 
 pub(super) fn validate(settings: &AiSettings, key: &str) -> CoreResult<()> {
+    pool::validate_servers(settings)?;
     let header = &settings.mcp_header;
     if !settings.mcp_command.is_empty() {
         if !settings.mcp_endpoint.is_empty() || !header.is_empty() || !key.is_empty() {
@@ -26,9 +29,24 @@ pub(super) fn validate(settings: &AiSettings, key: &str) -> CoreResult<()> {
         if settings.mcp_args.len() > 128 || settings.mcp_args.iter().any(|arg| arg.contains('\0')) {
             return Err(invalid("Invalid MCP argument vector"));
         }
+        if settings.mcp_env.len() > 64
+            || settings.mcp_env.iter().any(|name| {
+                let upper = name.to_ascii_uppercase();
+                name.is_empty()
+                    || name.len() > 128
+                    || !name.bytes().all(|v| v.is_ascii_alphanumeric() || v == b'_')
+                    || ["PATH", "HOME", "SHELL", "BASH_ENV", "ENV", "IFS"].contains(&upper.as_str())
+                    || ["LD_", "DYLD_", "NODE_", "PYTHON", "RUBY", "PERL"]
+                        .iter()
+                        .any(|k| upper.starts_with(k))
+            })
+        {
+            return Err(invalid("Invalid MCP environment allowlist"));
+        }
         return Ok(());
     }
-    if !settings.mcp_args.is_empty()
+    if !settings.mcp_env.is_empty()
+        || !settings.mcp_args.is_empty()
         || (settings.mcp_endpoint.is_empty() && (!header.is_empty() || !key.is_empty()))
     {
         return Err(invalid("Missing MCP command or endpoint"));
@@ -67,6 +85,8 @@ pub(super) fn validate(settings: &AiSettings, key: &str) -> CoreResult<()> {
 }
 
 struct Http {
+    agent: ureq::Agent,
+    version: String,
     endpoint: String,
     header: String,
     key: String,
@@ -76,11 +96,13 @@ struct Http {
 impl Http {
     fn send(&mut self, data: String, id: Option<u32>, cancel: &AtomicBool) -> CoreResult<Value> {
         let endpoint = self.endpoint.clone();
+        let http = self.agent.clone();
+        let version = self.version.clone();
         let header = self.header.clone();
         let key = self.key.clone();
         let session = self.session.clone();
         let (result, next) = transport::exchange(cancel, &mut |_| {}, move |stop, _| {
-            let mut post = agent(&endpoint)?
+            let mut post = http
                 .post(endpoint)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json, text/event-stream");
@@ -92,7 +114,7 @@ impl Http {
                 };
             }
             if id != Some(1) {
-                post = post.header("MCP-Protocol-Version", VERSION);
+                post = post.header("MCP-Protocol-Version", version);
             }
             if let Some(session) = session {
                 post = post.header("Mcp-Session-Id", session);
@@ -160,34 +182,36 @@ enum Transport {
     Stdio(stdio::Pipe),
 }
 
-struct Client<'a> {
+struct Client {
     transport: Transport,
-    cancel: &'a AtomicBool,
+    next_id: u32,
+    capabilities: Value,
 }
 
-impl<'a> Client<'a> {
-    fn connect(session: &Session, cancel: &'a AtomicBool) -> CoreResult<Self> {
+impl Client {
+    fn connect(prefs: &AiSettings, key: &str, cancel: &AtomicBool) -> CoreResult<Self> {
         check(cancel)?;
-        if session.credentials.state.mcp == CredentialStatus::Unavailable {
-            return Err(invalid("Unlock the MCP credential or enter the key again"));
-        }
-        let prefs = &session.settings;
-        validate(prefs, &session.mcp_key)?;
         let transport = if !prefs.mcp_command.is_empty() {
             Transport::Stdio(stdio::Pipe::open(prefs)?)
         } else if !prefs.mcp_endpoint.is_empty() {
             Transport::Http(Http {
                 endpoint: prefs.mcp_endpoint.clone(),
                 header: prefs.mcp_header.clone(),
-                key: session.mcp_key.clone(),
+                key: key.into(),
+                version: VERSION.into(),
+                agent: agent(&prefs.mcp_endpoint)?,
                 session: None,
             })
         } else {
             return Err(invalid("Configure an MCP server"));
         };
-        let mut client = Self { transport, cancel };
+        let mut client = Self {
+            transport,
+            next_id: 1,
+            capabilities: Value::Null,
+        };
         let handshake = client.send(
-            Some(1),
+            cancel,
             "initialize",
             json!({
                 "protocolVersion": VERSION,
@@ -195,24 +219,39 @@ impl<'a> Client<'a> {
                 "clientInfo": {"name": "Open-DevEco", "version": env!("CARGO_PKG_VERSION")}
             }),
         )?;
-        if handshake["protocolVersion"] != VERSION {
+        let Some(version @ (VERSION | "2025-06-18" | "2025-03-26" | "2024-11-05")) =
+            handshake["protocolVersion"].as_str()
+        else {
             return Err(invalid("Unsupported MCP protocol version"));
+        };
+        if let Transport::Http(http) = &mut client.transport {
+            http.version = version.to_owned();
         }
-        client.send(None, "notifications/initialized", json!({}))?;
+        client.capabilities = handshake["capabilities"].clone();
+        client.send(cancel, "notifications/initialized", json!({}))?;
         Ok(client)
     }
 
-    fn send(&mut self, id: Option<u32>, method: &str, params: Value) -> CoreResult<Value> {
-        check(self.cancel)?;
+    fn send(&mut self, cancel: &AtomicBool, method: &str, params: Value) -> CoreResult<Value> {
+        check(cancel)?;
         let mut data = json!({"jsonrpc":"2.0","method":method,"params":params});
+        let id = if method.starts_with("notifications/") {
+            None
+        } else {
+            let id = self.next_id;
+            self.next_id = id
+                .checked_add(1)
+                .ok_or_else(|| failed("MCP session exhausted"))?;
+            Some(id)
+        };
         if let Some(id) = id {
             data["id"] = id.into()
         }
         let result = match &mut self.transport {
-            Transport::Http(http) => http.send(data.to_string(), id, self.cancel)?,
-            Transport::Stdio(pipe) => pipe.send(data.to_string(), id, self.cancel)?,
+            Transport::Http(http) => http.send(data.to_string(), id, cancel)?,
+            Transport::Stdio(pipe) => pipe.send(data.to_string(), id, cancel)?,
         };
-        check(self.cancel)?;
+        check(cancel)?;
         let Some(id) = id else { return Ok(Value::Null) };
         if result["jsonrpc"] != "2.0"
             || result["id"] != id
@@ -227,42 +266,78 @@ impl<'a> Client<'a> {
 }
 
 pub(super) fn tools(session: &Session, cancel: &AtomicBool) -> CoreResult<Vec<McpTool>> {
-    let mut client = Client::connect(session, cancel)?;
-    let mut tools = Vec::new();
-    let mut params = json!({});
-    let mut bytes = 0;
-    for page in 2..=17 {
-        let result = client.send(Some(page), "tools/list", params)?;
-        for item in result["tools"]
-            .as_array()
-            .ok_or_else(|| invalid("Missing tool list"))?
-        {
-            let name = item["name"].as_str().unwrap_or_default();
-            if tools.len() >= turns::MAX_TOOLS
-                || !turns::valid_name(name)
-                || !item["inputSchema"].is_object()
-                || tools.iter().any(|t: &McpTool| t.name == name)
-            {
-                return Err(invalid("Invalid or duplicate MCP tool"));
-            }
-            let description = item["description"].as_str().unwrap_or_default();
-            let input_schema = item["inputSchema"].to_string();
-            bytes += name.len() + description.len() + input_schema.len();
-            if bytes > turns::MAX_REQUEST {
-                return Err(invalid("MCP tool declarations exceed 2 MiB"));
-            }
-            tools.push(McpTool {
-                name: name.to_owned(),
-                description: description.into(),
-                input_schema,
-            });
-        }
-        let Some(next) = result["nextCursor"].as_str().filter(|v| !v.is_empty()) else {
-            return Ok(tools);
-        };
-        params = json!({"cursor":next});
+    validate(&session.settings, &session.mcp_key)?;
+    if session.credentials.state.mcp == CredentialStatus::Unavailable {
+        return Err(invalid("Unlock the MCP credential or enter the key again"));
     }
-    Err(invalid("Too many MCP tool pages"))
+    if pool::servers(&session.settings).next().is_none() {
+        return Err(invalid("Configure an MCP server"));
+    }
+    let mut tools = Vec::new();
+    let mut bytes = 0;
+    for server in pool::servers(&session.settings) {
+        let prefix = if server.is_empty() {
+            String::new()
+        } else {
+            format!("{server}__")
+        };
+        session.clients.run(session, server, cancel, |client| {
+            for (name, description, schema) in pool::interfaces(&client.capabilities) {
+                tools.push(McpTool {
+                    name: format!("{prefix}{name}"),
+                    description: description.into(),
+                    input_schema: schema.to_string(),
+                });
+            }
+            if client.capabilities.is_object() && !client.capabilities["tools"].is_object() {
+                return Ok(());
+            }
+            let mut params = json!({});
+            for _ in 0..16 {
+                let result = client.send(cancel, "tools/list", params)?;
+                for item in result["tools"]
+                    .as_array()
+                    .ok_or_else(|| invalid("Missing tool list"))?
+                {
+                    let name = item["name"].as_str().unwrap_or_default();
+                    if name.starts_with("mcp__")
+                        || (!prefix.is_empty() && name.is_empty())
+                        || (prefix.is_empty() && !pool::route(&session.settings, name).0.is_empty())
+                    {
+                        return Err(invalid("Reserved MCP tool name"));
+                    }
+                    let name = format!("{prefix}{name}");
+                    if tools.len() >= turns::MAX_TOOLS
+                        || !turns::valid_name(&name)
+                        || !item["inputSchema"].is_object()
+                        || tools.iter().any(|t: &McpTool| t.name == name)
+                    {
+                        return Err(invalid("Invalid or duplicate MCP tool"));
+                    }
+                    let description = item["description"].as_str().unwrap_or_default();
+                    let input_schema = item["inputSchema"].to_string();
+                    bytes += name.len() + description.len() + input_schema.len();
+                    if bytes > turns::MAX_REQUEST {
+                        return Err(invalid("MCP tool declarations exceed 2 MiB"));
+                    }
+                    tools.push(McpTool {
+                        name,
+                        description: description.into(),
+                        input_schema,
+                    });
+                }
+                let Some(next) = result["nextCursor"].as_str().filter(|v| !v.is_empty()) else {
+                    return Ok(());
+                };
+                params = json!({"cursor":next});
+            }
+            Err(invalid("Too many MCP tool pages"))
+        })?;
+    }
+    if tools.len() > turns::MAX_TOOLS {
+        return Err(invalid("Too many MCP tools"));
+    }
+    Ok(tools)
 }
 
 pub(super) fn call(
@@ -278,11 +353,22 @@ pub(super) fn call(
     if !args.is_object() {
         return Err(invalid("Expected a JSON object"));
     }
-    let result = Client::connect(session, cancel)?.send(
-        Some(2),
-        "tools/call",
-        json!({"name":name,"arguments":args}),
-    )?;
+    validate(&session.settings, &session.mcp_key)?;
+    let (server, name) = pool::route(&session.settings, name);
+    let result = session.clients.run(session, server, cancel, |client| {
+        if name.starts_with("mcp__") {
+            let method = pool::interfaces(&client.capabilities)
+                .into_iter()
+                .find(|(tool, _, _)| *tool == name)
+                .map(|(_, method, _)| method)
+                .ok_or_else(|| invalid("Unsupported MCP interface"))?;
+            return client.send(cancel, method, args);
+        }
+        client.send(cancel, "tools/call", json!({"name":name,"arguments":args}))
+    })?;
+    if name.starts_with("mcp__") {
+        return Ok(result.to_string());
+    }
     if !result["structuredContent"].is_null() {
         return Ok(result["structuredContent"].to_string());
     }

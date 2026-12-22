@@ -39,6 +39,7 @@ pub struct View {
     pub diagnostics: Vec<Diagnostic>,
     pub build_log: Vec<String>,
     pub busy: bool,
+    pub debug_session: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,11 +70,23 @@ pub enum Transport {
     Http,
 }
 
+/// An approved operation on an already open buffer. The UI compares both
+/// the current project and the exact previous contents before committing.
+#[derive(Clone)]
+pub struct EditorRequest {
+    pub root: PathBuf,
+    pub path: PathBuf,
+    pub replacement: Option<(String, String)>,
+}
+
+pub type EditorHandler<'a> = dyn FnMut(EditorRequest) -> Result<String, String> + 'a;
+
 pub trait Session: Send + Sync {
     fn port(&self) -> u16;
     /// Returns the requested snippet only in response to an explicit copy action.
     fn snippet(&self, client: &str, transport: Transport) -> CoreResult<String>;
     fn poll(&self, view: &mut dyn FnMut() -> View) -> (Option<Approval>, Vec<Audit>);
+    fn poll_editor(&self, _handle: &mut EditorHandler<'_>) {}
     fn decide(&self, id: u64, permit: bool);
     fn stop(&self);
 }
@@ -89,6 +102,7 @@ pub trait AgentSession: Send + Sync {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> CoreResult<String>;
     fn poll(&self, view: &mut dyn FnMut() -> View) -> Option<Approval>;
+    fn poll_editor(&self, _handle: &mut EditorHandler<'_>) {}
     fn decide(&self, id: u64, permit: bool);
     fn stop(&self);
 }
