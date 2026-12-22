@@ -956,14 +956,22 @@ fn running_list() -> Item {
 
 fn view_debugging_menu() -> Item {
     let available = store::view_debugging::available_target().is_some();
+    let detail = store::view_debugging::menu_detail();
+    let updates = action_if(
+        available,
+        "view_debugging.show_view_updates",
+        store::view_debugging::toggle_view_updates,
+    )
+    .checked(store::view_debugging::view_updates_active())
+    .detail(detail.clone());
     let overdraw = action_if(
         available,
         "view_debugging.overdraw",
         store::view_debugging::toggle_overdraw,
     )
     .checked(store::view_debugging::overdraw_active())
-    .detail(store::view_debugging::menu_detail());
-    menu("view_debugging.title", [overdraw])
+    .detail(detail);
+    menu("view_debugging.title", [updates, overdraw])
 }
 
 fn layouts_menu(entries: store::layouts::Entries) -> Item {

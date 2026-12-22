@@ -875,6 +875,8 @@ window:
 
 view_debugging:
   title: "View Debugging"
+  show_view_updates: "Show View Updates"
+  show_view_updates_failed: "Could not change Show View Updates"
   overdraw: "Overdraw"
   target: "Live device: %{device}"
   no_device: "Select an online HarmonyOS device to toggle Overdraw."
