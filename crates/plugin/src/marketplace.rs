@@ -347,6 +347,7 @@ impl PluginHost {
                 };
                 if installable && let Some(old) = installed {
                     result.updates.push(UpdateAvailable {
+                        source: repo.source.id.clone(),
                         id: id.clone(),
                         version: r.version.clone(),
                         installed: old.version.clone(),
