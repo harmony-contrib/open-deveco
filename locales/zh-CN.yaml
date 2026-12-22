@@ -875,6 +875,8 @@ window:
 
 view_debugging:
   title: "视图调试"
+  show_view_updates: "显示刷新区域"
+  show_view_updates_failed: "无法切换显示刷新区域"
   overdraw: "过度绘制"
   target: "当前设备：%{device}"
   no_device: "请选择在线 HarmonyOS 设备以切换过度绘制。"

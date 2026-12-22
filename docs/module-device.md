@@ -29,7 +29,7 @@
 | [files.rs](../crates/device/src/files.rs) | 解析 `ls -la`、校验远程路径、传输文件、管理目录与生成预览 |
 | [management.rs](../crates/device/src/management.rs) | 无线调试、HDC 重启、已安装应用管理 |
 | [screen.rs](../crates/device/src/screen.rs) | 全分辨率截屏、屏幕镜像、GIF 和 MP4 录制、触控与导航键 |
-| [view_debugging.rs](../crates/device/src/view_debugging.rs) | 实时视图调试开关：通过 `param get/set debug.graphic.overdraw` 读取和修改过度绘制提示 |
+| [view_debugging.rs](../crates/device/src/view_debugging.rs) | 实时视图调试开关：读写过度绘制与刷新区域提示对应的设备参数 |
 | [../crates/device/src/hilog.rs](../crates/device/src/hilog.rs) | `HiLogStream` 后台子进程采集 `hdc shell hilog` 与 `parse_hilog_line` 结构化解析 |
 | [../crates/device/src/inspector.rs](../crates/device/src/inspector.rs) | 基于 `hdc shell uitest dumpLayout` 抓取与无额外依赖栈式 JSON 解析（产出扁平有序 `Vec<UiInspectorNode>`，含 `UiRect` bounds 解析与像素 Hit-Test），通过 `hdc shell snapshot_display` + `hdc file recv` 拉取并规范化设备截屏 PNG（清理端侧临时文件），组装 `UiInspectorSnapshot`，以及拉取解析 `/data/log/faultlog/faultlogger` 故障日志摘要（`FaultLogSummary`） |
 | [../crates/device/src/terminal.rs](../crates/device/src/terminal.rs) | `PtyTerminalManager` 基于 `portable-pty` 的跨平台终端会话管理 |
@@ -98,7 +98,7 @@
 
 ## 实时视图调试
 
-[视图调试模块](../crates/device/src/view_debugging.rs)通过同一台所选设备的 HDC Shell 读写实时 ArkUI 调试开关。`Overdraw` 使用 `param get debug.graphic.overdraw` 读取，返回去除空白后的 `true` 表示开启；设置使用 `param set debug.graphic.overdraw true|false`，只有设备返回包含 `success` 的结果才算成功。查询和设置都复用 HDC 失败输出检测，并在调用前校验设备 ID。
+[视图调试模块](../crates/device/src/view_debugging.rs)通过同一台所选设备的 HDC Shell 读写实时 ArkUI 调试开关。`Overdraw` 使用 `param get debug.graphic.overdraw` 读取，返回去除空白后的 `true` 表示开启；设置使用 `param set debug.graphic.overdraw true|false`。`ShowViewUpdates` 使用 `rosen.dirtyregiondebug.enabled`，依据去除空白后的 `6` 判断开启，设置写入 `6` 或 `0`。两种开关都只在设备返回包含 `success` 的结果时视为成功，并复用 HDC 失败输出检测、在调用前校验设备 ID。
 
 ## 进程与端侧调试服务
 

@@ -1184,7 +1184,11 @@ mod tests {
             .unwrap();
         assert_eq!(debugging.label, "View Debugging");
         assert!(!debugging.disabled);
-        let overdraw = &debugging.children[0];
+        let updates = &debugging.children[0];
+        assert_eq!(updates.label, "Show View Updates");
+        assert!(updates.disabled);
+        assert!(updates.run.is_none());
+        let overdraw = &debugging.children[1];
         assert_eq!(overdraw.label, "Overdraw");
         assert!(overdraw.disabled);
         assert!(overdraw.run.is_none());

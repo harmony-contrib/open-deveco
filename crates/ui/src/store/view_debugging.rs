@@ -7,7 +7,22 @@ use super::*;
 pub(crate) struct State {
     pub(super) target: Option<String>,
     pub(super) overdraw: Option<bool>,
+    pub(super) view_updates: Option<bool>,
     pub(super) revision: u64,
+}
+
+fn field(s: &IdeState, feature: ViewDebuggingFeature) -> Option<bool> {
+    match feature {
+        ViewDebuggingFeature::Overdraw => s.view_debugging.overdraw,
+        ViewDebuggingFeature::ShowViewUpdates => s.view_debugging.view_updates,
+    }
+}
+
+fn set_field(s: &mut IdeState, feature: ViewDebuggingFeature, value: Option<bool>) {
+    match feature {
+        ViewDebuggingFeature::Overdraw => s.view_debugging.overdraw = value,
+        ViewDebuggingFeature::ShowViewUpdates => s.view_debugging.view_updates = value,
+    }
 }
 
 fn availability(s: &IdeState) -> Result<(String, String), &'static str> {
@@ -54,14 +69,21 @@ pub(crate) fn menu_detail() -> String {
     })
 }
 
-pub(crate) fn overdraw_active() -> bool {
+fn feature_active(feature: ViewDebuggingFeature) -> bool {
     state().with(|s| {
         let Ok((id, _)) = availability(s) else {
             return false;
         };
-        s.view_debugging.target.as_deref() == Some(id.as_str())
-            && s.view_debugging.overdraw == Some(true)
+        s.view_debugging.target.as_deref() == Some(id.as_str()) && field(s, feature) == Some(true)
     })
+}
+
+pub(crate) fn overdraw_active() -> bool {
+    feature_active(ViewDebuggingFeature::Overdraw)
+}
+
+pub(crate) fn view_updates_active() -> bool {
+    feature_active(ViewDebuggingFeature::ShowViewUpdates)
 }
 
 /// Keep the cached switch in sync with the currently selected device.
@@ -75,6 +97,7 @@ pub(crate) fn sync() {
     state().update(|s| {
         s.view_debugging.target = target.clone();
         s.view_debugging.overdraw = None;
+        s.view_debugging.view_updates = None;
         s.view_debugging.revision = revision;
     });
     if let Some(device) = target {
@@ -82,23 +105,37 @@ pub(crate) fn sync() {
         let id = device.clone();
         crate::plugins::app_owner().run(|| {
             spawn(async move {
-                let result = blocking(move || {
-                    service.view_debugging_enabled(&id, ViewDebuggingFeature::Overdraw)
+                let results = blocking(move || {
+                    let overdraw = service
+                        .view_debugging_enabled(&id, ViewDebuggingFeature::Overdraw)
+                        .map_err(|error| error.to_string());
+                    let updates = service
+                        .view_debugging_enabled(&id, ViewDebuggingFeature::ShowViewUpdates)
+                        .map_err(|error| error.to_string());
+                    (overdraw, updates)
                 })
                 .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()));
+                .unwrap_or_else(|error| (Err(error.to_string()), Err(error.to_string())));
                 state().update(|s| {
                     if s.view_debugging.revision != revision
                         || s.view_debugging.target.as_deref() != Some(device.as_str())
                     {
                         return;
                     }
-                    match result {
+                    match results.0 {
                         Ok(enabled) => s.view_debugging.overdraw = Some(enabled),
                         Err(error) => {
-                            log::warn!("view debugging query failed for {device}: {error}");
+                            log::warn!(
+                                "view debugging overdraw query failed for {device}: {error}"
+                            );
                             s.view_debugging.overdraw = None;
+                        }
+                    }
+                    match results.1 {
+                        Ok(enabled) => s.view_debugging.view_updates = Some(enabled),
+                        Err(error) => {
+                            log::warn!("view debugging updates query failed for {device}: {error}");
+                            s.view_debugging.view_updates = None;
                         }
                     }
                 });
@@ -107,13 +144,13 @@ pub(crate) fn sync() {
     }
 }
 
-pub(crate) fn toggle_overdraw() {
+fn toggle_feature(feature: ViewDebuggingFeature, failure_key: &'static str) {
     let Some((device, label)) = state().with_untracked(|s| availability(s).ok()) else {
         return;
     };
     let previous = state().with_untracked(|s| {
         if s.view_debugging.target.as_deref() == Some(device.as_str()) {
-            s.view_debugging.overdraw
+            field(s, feature)
         } else {
             None
         }
@@ -122,19 +159,17 @@ pub(crate) fn toggle_overdraw() {
     let revision = state().with_untracked(|s| s.view_debugging.revision.wrapping_add(1));
     state().update(|s| {
         s.view_debugging.target = Some(device.clone());
-        s.view_debugging.overdraw = Some(desired);
+        set_field(s, feature, Some(desired));
         s.view_debugging.revision = revision;
     });
     let service = app_services().device;
     let id = device.clone();
     crate::plugins::app_owner().run(|| {
         spawn(async move {
-            let result = blocking(move || {
-                service.set_view_debugging(&id, ViewDebuggingFeature::Overdraw, desired)
-            })
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(|result| result.map_err(|error| error.to_string()));
+            let result = blocking(move || service.set_view_debugging(&id, feature, desired))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result.map_err(|error| error.to_string()));
             let mut failure = None;
             state().update(|s| {
                 if s.view_debugging.revision != revision
@@ -143,20 +178,31 @@ pub(crate) fn toggle_overdraw() {
                     return;
                 }
                 match result.clone() {
-                    Ok(()) => s.view_debugging.overdraw = Some(desired),
+                    Ok(()) => set_field(s, feature, Some(desired)),
                     Err(error) => {
-                        s.view_debugging.overdraw = previous;
+                        set_field(s, feature, previous);
                         failure = Some(error);
                     }
                 }
             });
             if let Some(error) = failure {
-                let message = format!("{} · {error}", nsh_core::t!("view_debugging.failed"));
+                let message = format!("{} · {error}", nsh_core::t!(failure_key));
                 super::notices::post(super::notices::Level::Error, message, None);
                 log::warn!("view debugging update failed for {label}: {error}");
             }
         });
     });
+}
+
+pub(crate) fn toggle_overdraw() {
+    toggle_feature(ViewDebuggingFeature::Overdraw, "view_debugging.failed");
+}
+
+pub(crate) fn toggle_view_updates() {
+    toggle_feature(
+        ViewDebuggingFeature::ShowViewUpdates,
+        "view_debugging.show_view_updates_failed",
+    );
 }
 
 #[cfg(test)]
@@ -179,15 +225,20 @@ mod tests {
     };
 
     struct MockDevice {
-        states: Mutex<HashMap<String, bool>>,
-        queries: Mutex<Vec<String>>,
+        states: Mutex<HashMap<(String, ViewDebuggingFeature), bool>>,
+        queries: Mutex<Vec<(String, ViewDebuggingFeature)>>,
         sets: Mutex<Vec<(String, bool)>>,
         fail: AtomicBool,
     }
     impl MockDevice {
-        fn new(states: &[(&str, bool)]) -> Self {
+        fn new(states: &[(&str, ViewDebuggingFeature, bool)]) -> Self {
             Self {
-                states: Mutex::new(states.iter().map(|(id, on)| ((*id).into(), *on)).collect()),
+                states: Mutex::new(
+                    states
+                        .iter()
+                        .map(|(id, feature, on)| (((*id).into(), *feature), *on))
+                        .collect(),
+                ),
                 queries: Mutex::new(Vec::new()),
                 sets: Mutex::new(Vec::new()),
                 fail: AtomicBool::new(false),
@@ -209,9 +260,16 @@ mod tests {
             device_id: &str,
             feature: ViewDebuggingFeature,
         ) -> CoreResult<bool> {
-            assert_eq!(feature, ViewDebuggingFeature::Overdraw);
-            self.queries.lock().unwrap().push(device_id.into());
-            Ok(*self.states.lock().unwrap().get(device_id).unwrap_or(&false))
+            self.queries
+                .lock()
+                .unwrap()
+                .push((device_id.into(), feature));
+            Ok(*self
+                .states
+                .lock()
+                .unwrap()
+                .get(&(device_id.into(), feature))
+                .unwrap_or(&false))
         }
         fn set_view_debugging(
             &self,
@@ -219,7 +277,6 @@ mod tests {
             feature: ViewDebuggingFeature,
             enabled: bool,
         ) -> CoreResult<()> {
-            assert_eq!(feature, ViewDebuggingFeature::Overdraw);
             self.sets.lock().unwrap().push((device_id.into(), enabled));
             if self.fail.load(Ordering::SeqCst) {
                 return Err(CoreError::ProcessFailed("simulated denial".into()));
@@ -227,7 +284,7 @@ mod tests {
             self.states
                 .lock()
                 .unwrap()
-                .insert(device_id.into(), enabled);
+                .insert((device_id.into(), feature), enabled);
             Ok(())
         }
     }
@@ -301,11 +358,18 @@ mod tests {
                     .on_press(toggle_overdraw)
                     .child(text("Toggle Overdraw")),
             )
+            .child(
+                nsh_base::button()
+                    .on_press(toggle_view_updates)
+                    .child(text("Toggle Updates")),
+            )
             .child(text(move || {
                 format!(
-                    "Stored {:?} | Checked {} | Detail {}",
+                    "Stored {:?}/{:?} | Checked {}/{} | Detail {}",
                     state().with(|s| s.view_debugging.overdraw),
+                    state().with(|s| s.view_debugging.view_updates),
                     overdraw_active(),
+                    view_updates_active(),
                     menu_detail()
                 )
             }))
@@ -321,7 +385,12 @@ mod tests {
     fn overdraw_follows_target_device_and_reverts_on_failure() -> Result<(), String> {
         let original = app_services();
         let _restore = Restore(original.clone());
-        let mock = Arc::new(MockDevice::new(&[("a", true), ("b", false)]));
+        let mock = Arc::new(MockDevice::new(&[
+            ("a", ViewDebuggingFeature::Overdraw, true),
+            ("a", ViewDebuggingFeature::ShowViewUpdates, false),
+            ("b", ViewDebuggingFeature::Overdraw, false),
+            ("b", ViewDebuggingFeature::ShowViewUpdates, true),
+        ]));
         set_app_services(AppServices {
             device: mock.clone(),
             ..original
@@ -329,36 +398,54 @@ mod tests {
         let mut app =
             Headless::start(EngineConfig::new(nsh_testing::windowed_root::<Harness>())).unwrap();
         app.wait_for("Start devices")?;
-        app.wait_for("Stored None | Checked false | Detail Select an online HarmonyOS device to toggle Overdraw.")?;
+        app.wait_for("Stored None/None | Checked false/false | Detail Select an online HarmonyOS device to toggle Overdraw.")?;
         app.press("Start devices")?;
-        app.wait_for("Stored Some(true) | Checked true | Detail Live device: Phone A [a]")?;
+        app.wait_for(
+            "Stored Some(true)/Some(false) | Checked true/false | Detail Live device: Phone A [a]",
+        )?;
         assert!(mock.sets.lock().unwrap().is_empty());
 
         app.press("Use B")?;
-        app.wait_for("Stored Some(false) | Checked false | Detail Live device: Phone B [b]")?;
-        assert_eq!(*mock.queries.lock().unwrap(), ["a", "b"]);
+        app.wait_for(
+            "Stored Some(false)/Some(true) | Checked false/true | Detail Live device: Phone B [b]",
+        )?;
+        assert_eq!(mock.queries.lock().unwrap().len(), 4);
 
         app.press("Use Emulator")?;
-        app.wait_for("Stored None | Checked false | Detail Overdraw is unavailable on emulators.")?;
+        app.wait_for(
+            "Stored None/None | Checked false/false | Detail Overdraw is unavailable on emulators.",
+        )?;
         app.press("Use Offline")?;
-        app.wait_for("Stored None | Checked false | Detail Select an online HarmonyOS device to toggle Overdraw.")?;
-        assert_eq!(*mock.queries.lock().unwrap(), ["a", "b"]);
+        app.wait_for("Stored None/None | Checked false/false | Detail Select an online HarmonyOS device to toggle Overdraw.")?;
+        assert_eq!(mock.queries.lock().unwrap().len(), 4);
 
         app.press("Use B")?;
-        app.wait_for("Stored Some(false) | Checked false | Detail Live device: Phone B [b]")?;
+        app.wait_for(
+            "Stored Some(false)/Some(true) | Checked false/true | Detail Live device: Phone B [b]",
+        )?;
         mock.fail.store(true, Ordering::SeqCst);
         app.press("Toggle Overdraw")?;
-        app.wait_for("Stored Some(false) | Checked false | Detail Live device: Phone B [b]")?;
+        app.wait_for(
+            "Stored Some(false)/Some(true) | Checked false/true | Detail Live device: Phone B [b]",
+        )?;
         app.wait_for("Notice Could not change Overdraw · process failed: simulated denial")?;
         assert_eq!(mock.sets.lock().unwrap().as_slice(), [("b".into(), true)]);
 
         mock.fail.store(false, Ordering::SeqCst);
         app.press("Toggle Overdraw")?;
-        app.wait_for("Stored Some(true) | Checked true | Detail Live device: Phone B [b]")?;
+        app.wait_for(
+            "Stored Some(true)/Some(true) | Checked true/true | Detail Live device: Phone B [b]",
+        )?;
         assert_eq!(
             mock.sets.lock().unwrap().as_slice(),
             [("b".to_owned(), true), ("b".to_owned(), true)]
         );
+        app.press("Toggle Updates")?;
+        app.wait_for(
+            "Stored Some(true)/Some(false) | Checked true/false | Detail Live device: Phone B [b]",
+        )?;
+        assert_eq!(mock.sets.lock().unwrap().len(), 3);
+        assert!(!mock.sets.lock().unwrap().last().unwrap().1);
         Ok(())
     }
 }

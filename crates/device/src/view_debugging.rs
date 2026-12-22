@@ -8,6 +8,7 @@ use open_deveco_core::{CoreError, CoreResult, ToolchainSettings, ViewDebuggingFe
 fn spec(feature: ViewDebuggingFeature) -> (&'static str, &'static str, &'static str) {
     match feature {
         ViewDebuggingFeature::Overdraw => ("debug.graphic.overdraw", "true", "false"),
+        ViewDebuggingFeature::ShowViewUpdates => ("rosen.dirtyregiondebug.enabled", "6", "0"),
     }
 }
 
@@ -53,6 +54,10 @@ mod tests {
             spec(ViewDebuggingFeature::Overdraw),
             ("debug.graphic.overdraw", "true", "false")
         );
+        assert_eq!(
+            spec(ViewDebuggingFeature::ShowViewUpdates),
+            ("rosen.dirtyregiondebug.enabled", "6", "0")
+        );
     }
 
     #[test]
@@ -75,6 +80,9 @@ case "$*" in
   *"-t dev shell param get debug.graphic.overdraw"*) printf 'true\r\n' ;;
   *"-t dev shell param set debug.graphic.overdraw true"*) printf 'Set parameter success\r\n' ;;
   *"-t dev shell param set debug.graphic.overdraw false"*) printf '[Fail] permission denied\r\n'; exit 1 ;;
+  *"-t dev shell param get rosen.dirtyregiondebug.enabled"*) printf '6\r\n' ;;
+  *"-t dev shell param set rosen.dirtyregiondebug.enabled 6"*) printf 'Set parameter success\r\n' ;;
+  *"-t dev shell param set rosen.dirtyregiondebug.enabled 0"*) printf 'Set parameter success\r\n' ;;
   *) printf '[Fail] unexpected command\r\n'; exit 1 ;;
 esac
 "#,
@@ -91,9 +99,15 @@ esac
         assert!(query(&tc, "dev", ViewDebuggingFeature::Overdraw).unwrap());
         assert!(set(&tc, "dev", ViewDebuggingFeature::Overdraw, true).is_ok());
         assert!(set(&tc, "dev", ViewDebuggingFeature::Overdraw, false).is_err());
+        assert!(query(&tc, "dev", ViewDebuggingFeature::ShowViewUpdates).unwrap());
+        assert!(set(&tc, "dev", ViewDebuggingFeature::ShowViewUpdates, true).is_ok());
+        assert!(set(&tc, "dev", ViewDebuggingFeature::ShowViewUpdates, false).is_ok());
         let calls = std::fs::read_to_string(&log).unwrap();
         assert!(calls.contains("shell param get debug.graphic.overdraw"));
         assert!(calls.contains("shell param set debug.graphic.overdraw true"));
         assert!(calls.contains("shell param set debug.graphic.overdraw false"));
+        assert!(calls.contains("shell param get rosen.dirtyregiondebug.enabled"));
+        assert!(calls.contains("shell param set rosen.dirtyregiondebug.enabled 6"));
+        assert!(calls.contains("shell param set rosen.dirtyregiondebug.enabled 0"));
     }
 }

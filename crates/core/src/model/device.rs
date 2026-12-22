@@ -43,9 +43,10 @@ pub struct BundleDetails {
 }
 
 /// Live view debugging switches on a connected HarmonyOS device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ViewDebuggingFeature {
     Overdraw,
+    ShowViewUpdates,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
