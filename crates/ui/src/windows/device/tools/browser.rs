@@ -734,24 +734,33 @@ pub(super) fn toolbar() -> impl IntoElement {
     bar()
         .px_2()
         .gap_1()
-        .child(target_picker(158.))
         .child(
-            secondary_button(tr("device_tools.normal"), || {
-                scoped::navigate("/".into(), None)
-            })
+            icon_button(
+                Lucide::LayoutGrid,
+                tr("device_tools.normal"),
+                || !scoped::active(),
+                || scoped::navigate("/".into(), None),
+            )
+            .tooltip(hint_tooltip(tr("device_tools.normal")))
             .test_id("files.normal")
             .disabled(Files::unavailable),
         )
         .child(
-            secondary_button(tr("device_tools.sandbox"), scoped::sandbox)
-                .test_id("files.sandbox")
-                .disabled(|| Files::unavailable() || store::hilog::active_bundle().is_empty()),
+            icon_button(
+                Lucide::ListTree,
+                tr("device_tools.sandbox"),
+                scoped::active,
+                scoped::sandbox,
+            )
+            .tooltip(hint_tooltip(tr("device_tools.sandbox")))
+            .test_id("files.sandbox")
+            .disabled(|| Files::unavailable() || store::hilog::active_bundle().is_empty()),
         )
+        .child(target_picker(236.).flex_1())
         .child(
             row()
                 .gap_1()
-                .flex_1()
-                .min_w(px(154.))
+                .w_full()
                 .child(
                     icon_button(
                         Lucide::ArrowUp,
@@ -776,21 +785,42 @@ pub(super) fn toolbar() -> impl IntoElement {
                             Files::state().update(|m| m.page.address = s.to_owned())
                         })
                         .on_submit(|_: &str| go()),
-                )
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap_1()
                 .child(
                     text_field()
-                        .w(px(120.))
+                        .flex_1()
+                        .min_w(px(0.))
                         .test_id("files.filter")
                         .placeholder(tr_string("device_tools.filter_files"))
                         .value(|| Files::state().with(|s| s.page.filter.clone()))
                         .on_change(|s: &str| {
                             Files::state().update(|m| m.page.filter = s.to_owned())
                         }),
-                ),
+                )
+                .child(tools),
         )
-        .child(tools)
         .child(when(scoped::active, dialogs::toolbar))
 }
+fn file_size(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    for unit in ["B", "KB", "MB", "GB", "TB", "PB", "EB"] {
+        if value < 1024. {
+            return if bytes < 1024 || value >= 100. || value.fract() == 0. {
+                format!("{value:.0}{unit}")
+            } else {
+                format!("{value:.1}{unit}")
+            };
+        }
+        value /= 1024.;
+    }
+    unreachable!("a u64 file size fits in exabytes")
+}
+
 fn details(
     name: impl IntoElement,
     permissions: impl IntoReactive<SharedString>,
@@ -799,6 +829,7 @@ fn details(
 ) -> View {
     row()
         .w_full()
+        .gap_1()
         .px_2()
         .child(
             view()
@@ -808,9 +839,9 @@ fn details(
                 .min_w(px(0.))
                 .child(name),
         )
-        .child(text(permissions).text_size(px(12.)).w(px(92.)).truncate())
-        .child(text(date).text_size(px(12.)).w(px(123.)).truncate())
-        .child(text(size).text_size(px(12.)).w(px(68.)).truncate())
+        .child(text(permissions).text_size(px(11.)).w(px(78.)).truncate())
+        .child(text(date).text_size(px(11.)).w(px(105.)).truncate())
+        .child(text(size).text_size(px(11.)).w(px(49.)).truncate())
 }
 fn file_row(item: Entry, depth: usize, rows: Rows, rank: ReadSignal<usize>) -> impl IntoElement {
     let dir = item.is_dir;
@@ -933,11 +964,7 @@ fn file_row(item: Entry, depth: usize, rows: Rows, rank: ReadSignal<usize>) -> i
             label,
             item.permissions.clone(),
             item.modified.clone(),
-            if dir {
-                String::new()
-            } else {
-                item.size.to_string()
-            },
+            file_size(if dir { 0 } else { item.size }),
         ));
     let mut actions = vec![
         ("device_tools.open", open as fn()),
@@ -1203,7 +1230,7 @@ pub(super) fn body() -> impl IntoElement {
     // expansion control and file name at the minimum dock width.
     let table = view()
         .w_full()
-        .min_w(px(478.))
+        .min_w(px(362.))
         .h_full()
         .flex_shrink_0()
         .flex_col()
@@ -1464,6 +1491,14 @@ mod tests {
         assert_eq!(targets.len(), 2);
         assert_eq!(targets[0].1, "/data/app/a.txt");
         assert_eq!(targets[1].1, "/data/app/b.txt");
+    }
+
+    #[test]
+    fn compact_size_keeps_the_unit_in_the_table() {
+        assert_eq!(file_size(0), "0B");
+        assert_eq!(file_size(1536), "1.5KB");
+        assert_eq!(file_size(1 << 20), "1MB");
+        assert_eq!(file_size(u64::MAX), "16EB");
     }
 
     #[test]

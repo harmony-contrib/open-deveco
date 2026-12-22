@@ -47,6 +47,8 @@ case "$*" in
         export LC_ALL=C
         {
             cat <<'SH'
+# Production HDC mounts allow traversal but deny realpath on ancestors.
+realpath() { echo 'Permission denied' >&2; return 1; }
 if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
 stat() {
     case "$2" in
@@ -55,7 +57,9 @@ stat() {
     esac
 }
 SH
-            printf '%s\n' "$4"
+            # Emulate HDC consuming double quotes before executing the script.
+            printf '%s\n' "$4" | tr -d '"' | sed 's/ | sh$//' | /bin/sh
+            echo
         } | /bin/sh;;
     "file send -b org.dev "*)
         [ ! -e fail ] || { echo '[Fail] upload'; exit 0; }
@@ -182,4 +186,37 @@ esac
         files.delete(&after, true).unwrap();
         assert_eq!(files.list(ROOT).unwrap()[0].path, original);
     }
+}
+
+// Match the shell contract of production debug mounts, including a read-only
+// original descriptor and a writable /proc/self/fd handle for the same inode.
+#[cfg(target_os = "linux")]
+#[test]
+fn restricted_mount_restores_a_failed_write_without_following_a_new_name() {
+    let tmp = std::env::temp_dir();
+    let dir = tempfile::tempdir_in(tmp).unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("files")).unwrap();
+    let file = root.join("files/current");
+    let backup = root.join("files/backup");
+    let source = root.join("files/new");
+    let save = |hash: &str| {
+        std::process::Command::new("sh")
+            .current_dir(root)
+            .args(["-c", &format!(
+                "{DIRECT_PATH} {REPLACE} ode_replace files/current files/backup files/new {} {hash}",
+                digest("before"),
+            )])
+            .status().unwrap().success()
+    };
+    std::fs::write(&file, "before").unwrap();
+    std::fs::write(&backup, "before").unwrap();
+    std::fs::write(&source, "after").unwrap();
+    assert!(!save(&digest("different")));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
+    assert!(!root.join("files/backup.keep").exists());
+    assert!(save(&digest("after")));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "after");
+    assert!(!save(&digest("after")));
+    assert!(!root.join("files/backup.keep").exists());
 }

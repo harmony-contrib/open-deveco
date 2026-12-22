@@ -161,6 +161,16 @@ fn key_token(key: DeviceKey) -> Option<&'static str> {
 fn input_commands(input: &Input) -> CoreResult<Vec<(String, bool)>> {
     let mut cmds = Vec::new();
     match input {
+        Input::Pinch {
+            center: (x, y),
+            percent,
+        } => {
+            // The guest's touchpad injector uses a separate command family.
+            if *x == 0 || *y <= 200 || !(1..=500).contains(percent) {
+                return Err(CoreError::InvalidInput("Unsupported touchpad pinch".into()));
+            }
+            cmds.push((format!("-p {x} {y} {percent}"), true));
+        }
         Input::LongPress(x, y) => cmds.push((format!("longClick {x} {y}"), true)),
         Input::Tap(x, y) => cmds.push((format!("click {x} {y}"), true)),
         Input::Swipe {
@@ -205,7 +215,15 @@ pub(super) fn input(tc: &Settings, id: &str, input: Input) -> CoreResult<()> {
     }
     let hdc = hdc::resolve_hdc(tc)?;
     for (expr, check_stdout) in cmds {
-        hdc::exec_hdc_shell(&hdc, id, &["uitest", "uiInput", &expr], check_stdout)?;
+        if matches!(input, Input::Pinch { .. }) {
+            let script = format!("uinput -P {expr} && echo __ode_pinch");
+            let out = hdc::exec_hdc_shell(&hdc, id, &[&script], true)?;
+            if !out.trim_end().ends_with("__ode_pinch") {
+                return Err(failed(out.trim()));
+            }
+        } else {
+            hdc::exec_hdc_shell(&hdc, id, &["uitest", "uiInput", &expr], check_stdout)?;
+        }
     }
     Ok(())
 }
@@ -216,6 +234,19 @@ mod tests {
 
     #[test]
     fn maps_device_keys_and_escapes_text_safely() {
+        let pinch = |x, y, percent| {
+            input_commands(&Input::Pinch {
+                center: (x, y),
+                percent,
+            })
+        };
+        assert_eq!(
+            pinch(500, 400, 120).unwrap(),
+            vec![("-p 500 400 120".into(), true)]
+        );
+        assert!(pinch(500, 200, 120).is_err());
+        assert!(pinch(0, 400, 120).is_err());
+        assert!(pinch(500, 400, 501).is_err());
         assert_eq!(
             input_commands(&Input::Key(DeviceKey::Backspace)).unwrap(),
             vec![("keyEvent 2055".into(), true)]
