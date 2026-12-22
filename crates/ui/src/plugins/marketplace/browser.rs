@@ -325,6 +325,7 @@ fn detail(item: &MarketplaceEntry, needs_approval: bool) -> AnyElement {
                     let proxy = proxy();
                     mutate(move |host| host.install_marketplace(&selected, Some(&proxy)));
                 })
+                .test_id("market-install-selected")
                 .disabled(busy),
             ),
         );
@@ -536,10 +537,13 @@ pub(super) fn browse(page: Signal<Page>) -> impl IntoElement {
         .min_h(px(0.))
         .flex_col()
         .child(when(move || needs_source.get(), setup))
-        .child(when(move || !needs_source.get(), move || search(page)))
+        .child(when(
+            move || !needs_source.get(),
+            move || search(page, false),
+        ))
 }
 
-fn search(page: Signal<Page>) -> impl IntoElement {
+pub(super) fn search(page: Signal<Page>, updates_only: bool) -> impl IntoElement {
     let query = signal(MarketplaceQuery {
         compatible_only: true,
         ..Default::default()
@@ -573,7 +577,27 @@ fn search(page: Signal<Page>) -> impl IntoElement {
         .child(dynamic(move || {
             let options = settings();
             let _ = catalog();
-            let results = Arc::new(service().marketplace(&query.get()));
+            let mut results = service().marketplace(&query.get());
+            if updates_only {
+                // The host reports all updates independently of query filters.
+                // Keep the filtered order and only select an actual upgrade.
+                results
+                    .entries
+                    .retain(|entry| results.updates.iter().any(|u| u.applies_to(entry)));
+                if let Some(first) = results.entries.first()
+                    && !current.with_untracked(|key| {
+                        key.as_ref().is_some_and(|k| {
+                            results
+                                .entries
+                                .iter()
+                                .any(|e| e.source == k.0 && e.release.id == k.1)
+                        })
+                    })
+                {
+                    current.set(Some((first.source.clone(), first.release.id.clone())));
+                }
+            }
+            let results = Arc::new(results);
             let sources = options
                 .sources
                 .iter()
@@ -589,17 +613,31 @@ fn search(page: Signal<Page>) -> impl IntoElement {
                     .child(filters(query, &results.categories, true))
                     .child(filters(query, &sources, false))
                     .child(sort(query))
-                    .child(option_checkbox(
-                        "marketplace.compatible",
-                        move || query.with(|q| q.compatible_only),
-                        move |value| query.update(|q| q.compatible_only = value),
-                    ))
+                    .child(if updates_only {
+                        option_checkbox(
+                            "marketplace.update_available",
+                            || true,
+                            move |_| page.set(Page::Installed),
+                        )
+                        .into_element()
+                    } else {
+                        option_checkbox(
+                            "marketplace.compatible",
+                            move || query.with(|q| q.compatible_only),
+                            move |value| query.update(|q| q.compatible_only = value),
+                        )
+                        .into_element()
+                    })
                     .into_element(),
             ];
             for issue in &results.issues {
                 parts.push(note(SharedString::from(issue.clone())).into_element());
             }
-            parts.push(content(results, current, page));
+            if updates_only && results.available && results.updates.is_empty() {
+                parts.push(note(tr("marketplace.no_updates")).into_element());
+            } else {
+                parts.push(content(results, current, page));
+            }
             parts
         }))
 }

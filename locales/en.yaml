@@ -1596,6 +1596,8 @@ marketplace:
   repositories: "Manage Plugin Repositories…"
   proxy: "HTTP Proxy Settings…"
   disk: "Install Plugin from Disk…"
+  update_available: "Update available"
+  no_updates: "No updates available."
   updates: "Plugin updates available"
   rollback: "Roll Back"
   empty: "Add a trusted repository or check your connection."
