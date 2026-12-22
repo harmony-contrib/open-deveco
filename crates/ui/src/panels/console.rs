@@ -142,13 +142,13 @@ fn row(
     wrap: bool,
     width: Signal<f32>,
     highlight: Option<std::ops::Range<usize>>,
+    location: Option<(std::ops::Range<usize>, hilog::Link)>,
     tint: impl Fn() -> AdaptiveColor + 'static,
 ) -> AnyElement {
     let mut label = text("")
         .font_family("monospace")
         .text_size(px(12.5))
         .text_color(tint);
-    let location = hilog::location_range(&value);
     let highlight = highlight.filter(|r| value.get(r.clone()).is_some());
     if location.is_none() && highlight.is_none() {
         label = label.child(text(value));
@@ -238,15 +238,61 @@ pub(crate) fn output_with(
     tint: impl Fn(usize) -> AdaptiveColor + Copy + 'static,
     extras: impl Fn(Option<usize>) -> Vec<FloatingMenuItem> + Copy + 'static,
 ) -> View {
+    render(Lines::Snapshot(lines), c, tint, extras)
+}
+
+pub(super) fn hilog_output(
+    c: Controls,
+    tint: impl Fn(usize) -> AdaptiveColor + Copy + 'static,
+    extras: impl Fn(Option<usize>) -> Vec<FloatingMenuItem> + Copy + 'static,
+) -> View {
+    render(Lines::HiLog, c, tint, extras)
+}
+
+// Streaming sources already own a searchable, incrementally maintained
+// visible index. Only read realized rows rather than cloning all strings.
+#[derive(Clone, Copy)]
+enum Lines {
+    Snapshot(Memo<Vec<SharedString>>),
+    HiLog,
+}
+
+impl Lines {
+    fn len(self) -> usize {
+        match self {
+            Self::Snapshot(lines) => lines.with(Vec::len),
+            Self::HiLog => hilog::count(),
+        }
+    }
+    fn at(self, index: usize) -> Option<SharedString> {
+        match self {
+            Self::Snapshot(lines) => lines.with(|v| v.get(index).cloned()),
+            Self::HiLog => hilog::display(index),
+        }
+    }
+}
+
+fn render(
+    lines: Lines,
+    c: Controls,
+    tint: impl Fn(usize) -> AdaptiveColor + Copy + 'static,
+    extras: impl Fn(Option<usize>) -> Vec<FloatingMenuItem> + Copy + 'static,
+) -> View {
     let width = signal(0f32);
     let viewport = signal(0f32);
-    let empty = computed(move || lines.with(Vec::is_empty));
+    let empty = computed(move || lines.len() == 0);
     effect(move || {
         if empty.get() {
             width.set(0.);
         }
     });
-    let search = search::Search::new(c, lines);
+    let search = search::Search::new(
+        c,
+        match lines {
+            Lines::Snapshot(v) => v,
+            Lines::HiLog => computed(Vec::<SharedString>::new),
+        },
+    );
     let filtered = search.filtered();
     let locate = move |index: usize| {
         filtered.with(|selection| {
@@ -255,13 +301,8 @@ pub(crate) fn output_with(
                 .map_or(Some(index), |v| v.get(index).copied())
         })
     };
-    let count = move || {
-        filtered.with(|selection| {
-            selection
-                .as_ref()
-                .map_or_else(|| lines.with(Vec::len), Vec::len)
-        })
-    };
+    let count =
+        move || filtered.with(|selection| selection.as_ref().map_or_else(|| lines.len(), Vec::len));
     let menu = move |index: Option<usize>, event: &ContextMenuEvent| {
         let mut items = Vec::new();
         let selected = c.selection.get_untracked();
@@ -275,7 +316,7 @@ pub(crate) fn output_with(
             ));
         }
         if let Some(i) = index
-            && let Some(line) = lines.with_untracked(|v| v.get(i).cloned())
+            && let Some(line) = untracked(|| lines.at(i))
         {
             items.push(FloatingMenuItem::action(
                 None,
@@ -290,7 +331,10 @@ pub(crate) fn output_with(
             nsh_core::t!("build_view.copy"),
             None,
             count() == 0,
-            move || c.copy_visible(lines),
+            move || match lines {
+                Lines::Snapshot(v) => c.copy_visible(v),
+                Lines::HiLog => copy(hilog::copy_all()),
+            },
         ));
         items.push(FloatingMenuItem::divider());
         items.push(FloatingMenuItem::action(
@@ -321,7 +365,7 @@ pub(crate) fn output_with(
     let output = list(count, move |at| {
         let item = computed(move || {
             let i = locate(at.index())?;
-            lines.with(|v| v.get(i).cloned().map(|line| (i, line)))
+            lines.at(i).map(|line| (i, line))
         });
         view()
             .min_h(px(18.))
@@ -329,13 +373,17 @@ pub(crate) fn output_with(
             .on_context_menu(move |event: &ContextMenuEvent| menu(locate(at.index()), event))
             .child(dynamic(move || {
                 item.get().map(|(i, value)| {
-                    row(
-                        value,
-                        c.wrap.get(),
-                        width,
-                        search.highlight(at.index()),
-                        move || tint(i),
-                    )
+                    let highlight = match lines {
+                        Lines::Snapshot(_) => search.highlight(at.index()),
+                        Lines::HiLog => hilog::highlight(&value),
+                    };
+                    let location = match lines {
+                        Lines::Snapshot(_) => hilog::location_range(&value),
+                        Lines::HiLog => hilog::row(i, |r| r.location(&value)).flatten(),
+                    };
+                    row(value, c.wrap.get(), width, highlight, location, move || {
+                        tint(i)
+                    })
                 })
             }))
     })

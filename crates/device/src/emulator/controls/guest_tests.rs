@@ -48,12 +48,14 @@ hidumper)
     -y) echo 'The arguments are illegal' ;;
     esac ;;
 cat) [ "$2" = "/data/service/el1/public/qemu_sensor_state.json" ] &&
-    echo '{"accelConnected":true,"accelSeq":1,"accel":[0.2,9.8,0]}' ;;
+    echo '{"accelConnected":true,"gyro":[0,0,0],"magnetic":[1,2,3],"accelSeq":1,"accel":[0.2,9.8,0]}' ;;
 /vendor/bin/qemu-hw-bridge)
     [ "$2" = "--cmd" ] && [ ! -f denied ] || exit 1
     case "$3" in
     STATUS)
-        echo "OK STATUS gnss=$(cat fix) sensor=1(accel_ready=1,seq=1,light=$(cat light))" ;;
+        echo "OK STATUS gnss=$(cat fix) sensor=1(accel_ready=1,seq=1,light=$(cat light),prox=2,baro=1013.25) thermal=26.5C camera=bars net=online(wlan0=up,lat=0ms)" ;;
+    CAMERA|GYRO|MAGNETIC|PROXIMITY|BAROMETER|THERMAL) echo "OK $3 $4" ;;
+    NETWORK) echo "OK NETWORK mode=online wlan0=up latency=250ms seq=1" ;;
     GPS)
         [ "$4" = "1,-2,8" ] || exit 1
         echo "1(ready=1,seq=10,lat=1.0000,lon=-2.0000)" > fix
@@ -91,6 +93,7 @@ esac
     let closed = Arc::new(AtomicBool::new(false));
     let mut session = Session::new(hdc, 12003, None, Some(monitor), None, closed.clone());
     let spec = EmulatorSpec {
+        host_audio: false,
         name: "QEMU".into(),
         provider: EmulatorBackend::OhosQemu,
         image: root.into(),
@@ -107,9 +110,47 @@ esac
     let caps = session.probe(&spec).unwrap();
     assert!(caps.rotation && caps.location);
     assert_eq!(caps.folds, [Fold::Open, Fold::Closed]);
-    assert_eq!(caps.sensors, [Sensor::Light, Sensor::Shake]);
+    for sensor in [
+        Sensor::Light,
+        Sensor::Shake,
+        Sensor::Thermal,
+        Sensor::Gyroscope,
+        Sensor::Magnetic,
+        Sensor::Proximity,
+        Sensor::Barometer,
+    ] {
+        assert!(caps.sensors.contains(&sensor));
+    }
+    assert!(caps.camera && caps.latency);
     assert_eq!(session.display_size().unwrap(), Some((640, 920)));
     use EmulatorControl::*;
+    session
+        .execute(&spec, SetCameraPattern("moving".into()))
+        .unwrap();
+    assert!(
+        session
+            .execute(&spec, SetCameraPattern("bars;exit".into()))
+            .is_err()
+    );
+    session
+        .execute(&spec, SetSensorAxes(Sensor::Gyroscope, [0.25, -1.5, 0.]))
+        .unwrap();
+    session
+        .execute(&spec, SetSensorAxes(Sensor::Magnetic, [0.25, -1.5, 0.]))
+        .unwrap();
+    assert!(
+        session
+            .execute(&spec, SetSensorAxes(Sensor::Gyroscope, [0., f64::NAN, 0.]))
+            .is_err()
+    );
+    session
+        .execute(&spec, SetSensor(Sensor::Barometer, 1013.25))
+        .unwrap();
+    session
+        .execute(&spec, SetSensor(Sensor::Thermal, 37.5))
+        .unwrap();
+    session.execute(&spec, SetLatency(250)).unwrap();
+    assert!(session.execute(&spec, SetLatency(120)).is_err());
     session.execute(&spec, Rotate { clockwise: false }).unwrap();
     assert_eq!(fs::read_to_string(root.join("angle")).unwrap().trim(), "3");
     session.execute(&spec, Rotate { clockwise: true }).unwrap();

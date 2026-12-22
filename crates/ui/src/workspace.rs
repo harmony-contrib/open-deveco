@@ -1227,7 +1227,7 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                     .child(menu_divider())
                     .child(project_menu_heading("device_tools.actions"))
                     .child(popup_row_action(
-                        Lucide::Smartphone,
+                        store::BottomTab::ScreenMirroring.icon(),
                         || theme().muted_foreground,
                         tr("device_tools.mirror"),
                         None,
@@ -1236,7 +1236,7 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         crate::windows::device::open_mirror,
                     ))
                     .child(popup_row_action(
-                        Lucide::FolderOpen,
+                        store::RightPanelTab::DeviceFiles.icon(),
                         || theme().muted_foreground,
                         tr("device_tools.files"),
                         None,
@@ -1255,11 +1255,11 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                     ))
                     .child(menu_divider())
                     .child(popup_command_action(
-                        Lucide::Settings2,
+                        crate::icons::DEVICE_MANAGER_ICON,
                         "menu.open_device_manager",
                         || false,
                         menu,
-                        store::open_device_window,
+                        crate::windows::device::open_local_manager,
                     ))
                     .child(popup_row_action(
                         Lucide::MonitorSmartphone,

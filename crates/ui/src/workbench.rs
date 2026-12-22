@@ -278,7 +278,7 @@ actions! {
     "menu.tools" {
         "quality.title", "", "", always, crate::panels::quality::open;
         "quality.graphics", "", "", always, crate::panels::quality::graphics;
-        "menu.open_device_manager", "", "", always, store::open_device_window;
+        "menu.open_device_manager", "", "", always, crate::windows::device::open_local_manager;
         "wireless.title", "", "", always, crate::windows::wireless::open;
         "menu.refresh_devices", "", "", always, store::refresh_devices;
         "menu.open_ohpm", "", "", always, store::open_ohpm_window;

@@ -22,6 +22,9 @@ pub struct EmulatorSpec {
     pub width: u32,
     pub height: u32,
     pub image: PathBuf,
+    /// Opt in to the host audio backend on the next QEMU launch.
+    #[serde(default)]
+    pub host_audio: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +99,11 @@ pub enum EmulatorSensor {
     Steps,
     HeartRate,
     Shake,
+    Gyroscope,
+    Magnetic,
+    Proximity,
+    Barometer,
+    Thermal,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,11 +145,15 @@ pub struct EmulatorCapabilities {
     pub charging: bool,
     pub power_saver: bool,
     pub network: bool,
+    pub latency: bool,
+    pub camera: bool,
     pub sensors: Vec<EmulatorSensor>,
     pub rotation: bool,
     pub folds: Vec<EmulatorFoldState>,
     pub keys: Vec<EmulatorKey>,
     pub snapshot: EmulatorSnapshot,
+    /// Named checkpoints and their compatibility with the current VM.
+    pub checkpoints: Vec<(String, bool)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -173,12 +185,26 @@ pub enum EmulatorControl {
     SetPowerSaver(bool),
     SetNetwork(bool),
     SetSensor(EmulatorSensor, f64),
+    SetSensorAxes(EmulatorSensor, [f64; 3]),
+    SetLatency(u16),
+    SetCameraPattern(String),
     Rotate {
         clockwise: bool,
     },
     SetFoldState(EmulatorFoldState),
     PressKey(EmulatorKey),
+    CreateCheckpoint(String),
+    RestoreCheckpoint(String),
+    DeleteCheckpoint(String),
     SaveSnapshot,
     LoadSnapshot,
     SetQuickBoot(bool),
+}
+
+/// Checkpoints accept a short display name, never an HMP expression or path.
+pub fn valid_checkpoint_name(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
 }

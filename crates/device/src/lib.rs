@@ -17,6 +17,7 @@ mod launch;
 mod management;
 mod quality;
 mod rawheap;
+mod remote;
 mod screen;
 pub mod terminal;
 mod ui_record;
@@ -168,6 +169,19 @@ impl DeviceService for DeviceManager {
         *self.toolchain.write().unwrap_or_else(|e| e.into_inner()) = toolchain.clone();
     }
 
+    fn has_remote_provider(&self) -> bool {
+        remote::configured().is_some()
+    }
+    fn remote_devices(
+        &self,
+        request: open_deveco_core::services::RemoteRequest,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<Vec<open_deveco_core::services::RemoteDevice>> {
+        remote::request(request, task)
+    }
+    fn device_hardware(&self, device_id: &str) -> CoreResult<open_deveco_core::DeviceHardware> {
+        emulator::hardware(&self.current_toolchain(), device_id)
+    }
     fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
         use open_deveco_core::EmulatorService;
         let mut list = hdc::list_devices(&self.current_toolchain())?;
@@ -183,6 +197,14 @@ impl DeviceService for DeviceManager {
         Ok(list)
     }
 
+    fn open_debug_files(
+        &self,
+        device_id: &str,
+        bundle: &str,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<std::sync::Arc<dyn open_deveco_core::DebugFiles>> {
+        files::connect(self.current_toolchain(), device_id, bundle, task)
+    }
     fn list_device_files(&self, device_id: &str, path: &str) -> CoreResult<Vec<DeviceFileEntry>> {
         files::list(&self.current_toolchain(), device_id, path)
     }
@@ -326,9 +348,7 @@ impl DeviceService for DeviceManager {
                     .emulators
                     .control(&guest.id, EmulatorControl::Rotate { clockwise: true });
             }
-            return Err(open_deveco_core::CoreError::NotImplemented(
-                "screen rotation on physical device",
-            ));
+            return emulator::rotate_display(&self.current_toolchain(), device_id);
         }
         screen::input(&self.current_toolchain(), device_id, input)
     }
@@ -426,6 +446,43 @@ impl DeviceService for DeviceManager {
         let stream = hilog::HiLogStream::new();
         stream.start(&self.current_toolchain(), device, Some(&pid.to_string()))?;
         Ok(Box::new(stream))
+    }
+
+    fn supports_hilog_sessions(&self) -> bool {
+        true
+    }
+
+    fn open_hilog(
+        &self,
+        device: &str,
+        options: open_deveco_core::hilog::HiLogOptions,
+    ) -> CoreResult<Box<dyn open_deveco_core::services::HiLogSession>> {
+        hilog::open(&self.current_toolchain(), device, options)
+    }
+
+    fn list_hilog_processes(
+        &self,
+        device: &str,
+    ) -> CoreResult<Vec<open_deveco_core::DeviceProcessInfo>> {
+        hilog::processes(&self.current_toolchain(), device)
+    }
+
+    fn clear_device_hilog(&self, device: &str) -> CoreResult<()> {
+        hilog::clear(&self.current_toolchain(), device)
+    }
+
+    fn hilog_archives(&self, device: &str) -> CoreResult<Vec<open_deveco_core::DeviceFileEntry>> {
+        hilog::archives(&self.current_toolchain(), device)
+    }
+
+    fn read_hilog_archive(
+        &self,
+        device: &str,
+        archive: &open_deveco_core::DeviceFileEntry,
+        capacity: usize,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<Vec<open_deveco_core::hilog::HiLogRecord>> {
+        hilog::read_archive(&self.current_toolchain(), device, archive, capacity, cancel)
     }
 
     fn start_hilog(&self, device_id: &str, pid_or_tag: Option<&str>) -> CoreResult<()> {

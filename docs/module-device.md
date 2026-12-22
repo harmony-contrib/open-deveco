@@ -24,7 +24,7 @@
 | [../crates/device/src/hdc.rs](../crates/device/src/hdc.rs) | `hdc` 路径解析、设备列表解析（`list targets -v`）、安装（`install -r`）、`aa start`（含 `-D` 调试模式）、`pidof` 解析、`fport` 端口转发及通用 `exec_hdc_shell` |
 | [files.rs](../crates/device/src/files.rs) | 解析 `ls -la`、校验远程路径、传输文件、管理目录与生成预览 |
 | [management.rs](../crates/device/src/management.rs) | 无线调试、HDC 重启、已安装应用管理 |
-| [screen.rs](../crates/device/src/screen.rs) | 全分辨率截屏、屏幕镜像、GIF 录制与触控、导航键 |
+| [screen.rs](../crates/device/src/screen.rs) | 全分辨率截屏、屏幕镜像、GIF 和 MP4 录制、触控与导航键 |
 | [../crates/device/src/hilog.rs](../crates/device/src/hilog.rs) | `HiLogStream` 后台子进程采集 `hdc shell hilog` 与 `parse_hilog_line` 结构化解析 |
 | [../crates/device/src/inspector.rs](../crates/device/src/inspector.rs) | 基于 `hdc shell uitest dumpLayout` 抓取与无额外依赖栈式 JSON 解析（产出扁平有序 `Vec<UiInspectorNode>`，含 `UiRect` bounds 解析与像素 Hit-Test），通过 `hdc shell snapshot_display` + `hdc file recv` 拉取并规范化设备截屏 PNG（清理端侧临时文件），组装 `UiInspectorSnapshot`，以及拉取解析 `/data/log/faultlog/faultlogger` 故障日志摘要（`FaultLogSummary`） |
 | [../crates/device/src/terminal.rs](../crates/device/src/terminal.rs) | `PtyTerminalManager` 基于 `portable-pty` 的跨平台终端会话管理 |
@@ -55,13 +55,31 @@
 
 ## 设备文件与应用
 
-设备文件浏览器按需列出目录，沙箱入口使用当前产品的包名跳到 `/data/app/el2/100/base/<bundle>`。所有操作沿用 HDC 的权限。路径必须为绝对路径，不接受空段、`.`、`..` 或控制字符。Shell 路径逐个加引号，`hdc file send/recv` 使用各自的参数。上传前检查重名，下载到临时目录后再移入用户选定的目标。预览限 8 MiB 以内的普通文件，支持 UTF-8 文本和图片。删除只作用于单个文件、符号链接或空目录。
+设备文件浏览器按需列出目录。普通路径使用 HDC 的现有权限，预览支持 UTF-8 文本和图片。调试沙盒入口绑定设备、项目、当前产品和包名。通过 `hdc shell -b` 和 `hdc file send/recv -b` 访问调试挂载中的 `/data/storage/el2/base`。切换目标后需重新打开沙盒。访问被拒时终止操作，不会提升权限。
+
+在调试沙盒中，打开文本可编辑并保存。保存及覆盖上传前会检查原文件版本，发生变化时请重新打开文件并核对内容。可通过上下文菜单重命名和修改八进制权限。递归删除非空目录需要确认。沙盒拒绝越界路径及符号链接，根目录不可改名或删除。
 
 在线设备支持 `tconn <ip:port>` 和 `tconn <ip:port> -remove`。开启无线调试使用 `tmode port`，默认端口为 5555，会断开连接并重启设备。重启本机 HDC 使用 `kill -r`。应用列表来自 `bm dump -a`，通过 `aa force-stop`、`bm clean -c/-d` 和 `hdc uninstall` 操作已选设备上的包。管理窗口在执行前展示目标和确认框。
 
+### 设备规格和外部设备提供方
+
+在线设备行的详情按钮按需查询型号、API、ABI 和屏幕尺寸。文件、投屏和终端按钮会先选择对应设备，再打开工具窗口。
+
+可将 `OPEN_DEVECO_DEVICE_PROVIDER` 设置为已信任的外部可执行文件的绝对路径，启用「远程和云端设备」页。提供方接收一个参数，`list` 获取设备目录，`discover` 发现局域网服务，`pair-pin` 和 `pair-qr` 分别启动提供方自己的 PIN 码或二维码配对流程。凭据和设备授权由提供方处理。操作成功后向标准输出写入 JSON 数组，例如 `[{"name":"Phone","endpoint":"127.0.0.1:5555"}]`。每项必须提供唯一的 IP 和端口。用户点击连接后才执行 HDC 连接。
+
+## HiLog 会话
+
+每个标签可独立选择在线设备、运行中的进程或历史进程。清空当前视图仅影响本地缓冲区。清空设备日志需要确认设备和范围，此操作会清除设备端的默认易失日志。
+
+每个标签默认保留最多 50,000 行，可在采集设置中调整为 1,000 至 100,000 行，并受缓冲区字节上限约束。设备端类型、等级和域过滤器会改变采集范围。视图支持保存筛选条件、高亮、书签、JSON、堆栈跳转和读取有权限访问的压缩归档。关闭正则表达式后可用 `-tag:名称` 排除标签。
+
 ## 截屏与屏幕镜像
 
-通过 `snapshot_display` 和 `hdc file recv` 采集屏幕，每次抓取使用独立临时路径，可与 Inspector 并行。截屏保存原分辨率 PNG。屏幕镜像以长边不超过 960 像素的画面连续回调，回调返回 `false` 即结束。录制时按抓取间隔逐帧编码 GIF，结束后发布文件。画面刷新速度取决于设备和 HDC 传输速度。界面将点击和拖动位置换算为设备像素，忽略留白区。点击、滑动、返回和主屏幕操作需要设备允许 `uitest uiInput`。
+通过 `snapshot_display` 和 `hdc file recv` 采集屏幕，每次抓取使用独立临时路径。截屏保存原分辨率 PNG。镜像按比例缩放至长边不超过 960 像素。界面将触控位置换算为设备像素，忽略留白区。点击、长按、滑动和滚轮操作依赖设备的 `uitest uiInput`。旋转会先探测显示管理服务，并回读实际方向。将一个本地 HAP 拖入画面，核对目标并确认后即可安装。
+
+要使用连续帧源，可将 `OPEN_DEVECO_MIRROR_PROVIDER` 指向受信任的可执行文件绝对路径。IDE 传入 `--hdc <路径> --device <设备 ID>`。提供方应向标准输出连续写入完整的 PNG 帧，单帧最大 16 MiB。画面刷新上限约为 30 帧每秒，实际速率取决于来源和解码性能。未配置时使用 HDC 逐帧抓取。
+
+将录制文件保存为 `.gif` 可使用内置编码器。保存为 `.mp4` 需在主机安装提供 `libx264` 的 FFmpeg。录制器使用抓取时钟，结束后才发布目标文件。
 
 ## 运行配置
 
@@ -96,13 +114,14 @@
 - [QEMU 控制通道](../crates/device/src/emulator/qmp.rs)由本机 QEMU 进程连接 IDE 临时绑定的回环端口。网络开关、音量键和电源键经 QMP 发送。断开虚拟网络可能影响 HDC，仍可通过 QMP 重新接通。电池调试、超级省电及导航键依赖镜像的 `BatteryService`、`power-shell` 和 `uitest` 接口。缺少定位注入接口的镜像不能设置位置或播放轨迹。
 
 - [显示控制](../crates/device/src/emulator/controls/display.rs)通过来宾系统的 DisplayManagerService 探测旋转和折叠选项。折叠锁定或命令缺失时不提供对应操作，发送后重新读取屏幕状态。
-- [硬件桥接](../crates/device/src/emulator/controls/guest.rs)使用镜像自带的 `/vendor/bin/qemu-hw-bridge`。根据桥接状态和传感器数据开放定位、光照和加速度操作，回读设备状态确认是否生效。仅支持 QMP 的镜像仍可使用原有按键和网络控制。
+- [硬件桥接](../crates/device/src/emulator/controls/guest.rs)使用镜像自带的 `/vendor/bin/qemu-hw-bridge`。根据状态和传感器数据开放定位、光照、加速度、陀螺仪、磁场、距离、气压、温度、虚拟相机测试图案和模拟网络延迟。网络延迟表示桥接服务报告的模拟值，实际流量整形取决于镜像。仅支持 QMP 的镜像仍可使用按键和网络开关。
+- 创建或编辑 QEMU 实例时可选择使用主机音频设备。下次启动使用 macOS CoreAudio、Windows DirectSound 或 Linux PulseAudio 后端，需要本机 QEMU 构建包含相应驱动。默认关闭。
 
 #### 快照与快速启动
 
 安装 `qemu-img` 后，QEMU 实例使用 [qcow2 差分磁盘](../crates/device/src/emulator/snapshots.rs)保存运行时变更。已有实例以原始磁盘作为基础，差分数据位于实例的 `data/snapshots/` 中。此后仍需保留基础磁盘和 `qemu-img`。清空用户数据会同时移除该实例的快照。
 
-「保存快照」将当前内存和磁盘状态写入一个固定槽位，替换此前的快照。「加载快照」确认后会丢弃自保存以来的变更。打开「快速启动」后，普通启动会恢复该快照。冷启动会跳过恢复。硬件配置、加速器、镜像或 QEMU 版本变化可能导致快照失效，需要在冷启动后重新保存。
+「保存快照」替换快速启动槽位。开启快速启动后，普通启动会恢复该槽位，冷启动跳过恢复。「新建快照」按名称保存独立的内存和磁盘状态，最长 32 字节，可用字母、数字、下划线与连字符。恢复会丢弃保存以来的更改。恢复和删除均需确认。硬件配置、音频后端、加速器、镜像或 QEMU 版本变化可能使快照不兼容。
 
 ### 目录与镜像
 

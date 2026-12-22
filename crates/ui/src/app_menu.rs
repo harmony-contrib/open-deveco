@@ -1124,7 +1124,10 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 action("menu.sdk_manager", store::open_sdk_settings),
                 action("menu.sdk_settings", store::open_toolchain_settings),
                 action("plugins.title", plugins::open_manager),
-                action("menu.open_device_manager", store::open_device_window),
+                action(
+                    "menu.open_device_manager",
+                    crate::windows::device::open_local_manager,
+                ),
                 action("wireless.title", crate::windows::wireless::open),
                 action("menu.refresh_devices", store::refresh_devices),
             ];

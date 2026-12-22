@@ -47,6 +47,7 @@ pub(crate) struct Session {
     pub id: String,
     pub name: String,
     pub values: [String; 5],
+    pub host_audio: bool,
     pub log: String,
     pub error: String,
     pub busy: bool,
@@ -236,6 +237,7 @@ fn dimensions(kind: &str) -> [String; 5] {
 pub(crate) fn new_device() {
     state().update(|s| {
         s.page = Page::Hardware;
+        s.host_audio = false;
         s.kind = "phone".into();
         s.id.clear();
         s.image.clear();
@@ -330,6 +332,7 @@ pub(crate) fn action(d: EmulatorInstance, page: Page) {
         s.page = page;
         s.id.clone_from(&id);
         s.kind = spec.kind;
+        s.host_audio = spec.host_audio;
         s.name = if page == Page::Clone {
             format!("{} 2", spec.name)
         } else {
@@ -438,6 +441,7 @@ fn command(s: &Session) -> Result<EmulatorCommand, &'static str> {
         return Err("emulator.shrink");
     }
     let spec = EmulatorSpec {
+        host_audio: s.host_audio,
         name,
         provider: EmulatorBackend::OhosQemu,
         version: img.version.clone(),

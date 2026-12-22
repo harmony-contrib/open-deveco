@@ -16,7 +16,7 @@ pub(super) trait EmulatorProvider {
     }
 }
 
-pub(super) fn executable(name: &str, extra: &[PathBuf]) -> Option<PathBuf> {
+pub(crate) fn executable(name: &str, extra: &[PathBuf]) -> Option<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let path = std::env::var_os("PATH").unwrap_or_default();
     extra
@@ -169,6 +169,7 @@ pub(super) fn discover_in(root: &Path, scan: &mut EmulatorInventory) {
             get("os.apiVersion")
         };
         let spec = EmulatorSpec {
+            host_audio: false,
             name,
             provider: EmulatorBackend::LocalDevEco,
             api_version: api.split('.').next().and_then(|v| v.parse().ok()),
@@ -385,7 +386,15 @@ pub(super) fn qemu_command(
         "-rtc",
         "base=utc,clock=host",
         "-audiodev",
-        "none,id=sound",
+        if !spec.host_audio {
+            "none,id=sound"
+        } else if cfg!(target_os = "macos") {
+            "coreaudio,id=sound"
+        } else if cfg!(windows) {
+            "dsound,id=sound"
+        } else {
+            "pa,id=sound"
+        },
         "-device",
         "es1370,audiodev=sound",
         "-device",

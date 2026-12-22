@@ -1923,9 +1923,9 @@ mod tests {
                 s.ohpm_busy = true;
                 s.ohpm_page = 7;
                 s.ohpm_result_query = "old request".into();
-                s.hilog_filter = "old tag".into();
                 s.show_ohpm_window = true;
             });
+            set_hilog_filter("old tag".into());
             crate::store::transfer::draft().update(|d| {
                 d.context = Some(state().with_untracked(|s| s.project.clone()));
                 d.busy = true;
@@ -1940,7 +1940,7 @@ mod tests {
             state().with_untracked(|s| {
                 assert_eq!(s.screen, AppScreen::Welcome);
                 assert!(!s.ohpm_busy && !s.show_ohpm_window);
-                assert!(s.ohpm_result_query.is_empty() && s.hilog_filter.is_empty());
+                assert!(s.ohpm_result_query.is_empty() && hilog_filter().is_empty());
                 assert_eq!(s.ohpm_page, 1);
             });
             assert!(

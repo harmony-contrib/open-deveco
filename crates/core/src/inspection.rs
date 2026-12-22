@@ -29,6 +29,26 @@ pub struct PreferencesEntry {
     pub editable: bool,
 }
 
+/// Device File Browser for one debuggable application on one device.
+/// Paths are absolute within the debug mount and must remain under this base.
+pub const DEBUG_FILES_ROOT: &str = "/data/storage/el2/base";
+
+pub trait DebugFiles: Send + Sync {
+    fn list(&self, dir: &str) -> CoreResult<Vec<crate::DeviceFileEntry>>;
+    fn mkdir(&self, path: &str) -> CoreResult<()>;
+    fn preview(&self, path: &str) -> CoreResult<crate::DeviceFilePreview>;
+    fn download(&self, path: &str, local: &std::path::Path, directory: bool) -> CoreResult<()>;
+    /// A version for one regular file. None means the name was free.
+    fn version(&self, path: &str) -> CoreResult<Option<String>>;
+    /// Replace only the version the user confirmed. Directories must be new.
+    fn upload(&self, local: &std::path::Path, path: &str, replace: Option<&str>) -> CoreResult<()>;
+    fn save(&self, path: &str, original: &str, text: &str) -> CoreResult<()>;
+    fn rename(&self, path: &str, name: &str) -> CoreResult<()>;
+    fn chmod(&self, path: &str, mode: u16) -> CoreResult<()>;
+    /// Requires explicit user confirmation for recursive deletion.
+    fn delete(&self, path: &str, recursive: bool) -> CoreResult<()>;
+}
+
 /// A single read-only snapshot, including any committed WAL frames.
 pub trait SandboxDatabase: Send + Sync {
     fn tables(&self) -> &[SandboxDbTable];

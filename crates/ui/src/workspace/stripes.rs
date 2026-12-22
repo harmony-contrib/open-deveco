@@ -53,7 +53,7 @@ impl Entry {
     fn icon(self) -> Lucide {
         match self {
             Self::Panel(tool) => tool.icon(),
-            Self::Device => Lucide::Smartphone,
+            Self::Device => crate::icons::DEVICE_MANAGER_ICON,
             Self::Ohpm => Lucide::Package,
         }
     }

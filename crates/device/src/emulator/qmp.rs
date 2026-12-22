@@ -127,7 +127,16 @@ impl Monitor {
             .map(|_| ())
     }
     pub(super) fn snapshot(&mut self, save: bool) -> CoreResult<()> {
-        let command = if save { "savevm ode" } else { "loadvm ode" };
+        self.checkpoint(if save { "savevm" } else { "loadvm" }, "ode")
+    }
+    pub(super) fn checkpoint(&mut self, action: &str, key: &str) -> CoreResult<()> {
+        if !matches!(action, "savevm" | "loadvm" | "delvm")
+            || !key.starts_with("ode")
+            || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            return Err(invalid("Invalid checkpoint command"));
+        }
+        let command = format!("{action} {key}");
         let reply = self.request("human-monitor-command", json!({"command-line":command}))?;
         let message = reply
             .as_str()
@@ -157,6 +166,9 @@ mod tests {
                 "send-key",
                 "human-monitor-command",
                 "human-monitor-command",
+                "human-monitor-command",
+                "human-monitor-command",
+                "human-monitor-command",
             ]
             .iter()
             .enumerate()
@@ -183,6 +195,11 @@ mod tests {
                         assert_eq!(args["command-line"], "loadvm ode");
                         json!("Error: no matching snapshot")
                     }
+                    5..=7 => {
+                        let action = ["savevm", "loadvm", "delvm"][i - 5];
+                        assert_eq!(args["command-line"], format!("{action} ode_78"));
+                        json!("")
+                    }
                     _ => json!({}),
                 };
                 writeln!(peer.get_mut(), "{}", json!({"event":"RESUME"})).unwrap();
@@ -199,6 +216,10 @@ mod tests {
         m.key(EmulatorKey::VolumeUp).unwrap();
         m.snapshot(true).unwrap();
         assert!(m.snapshot(false).is_err());
+        assert!(m.checkpoint("delvm", "ode; quit").is_err());
+        for verb in ["savevm", "loadvm", "delvm"] {
+            m.checkpoint(verb, "ode_78").unwrap();
+        }
         worker.join().unwrap();
     }
 }

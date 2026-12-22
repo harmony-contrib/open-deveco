@@ -234,7 +234,7 @@ fn sidebar_footer(compact: bool) -> impl IntoElement {
                     store::open_toolchain_settings,
                 ))
                 .child(icon_menu_action(
-                    Some(Lucide::MonitorSmartphone),
+                    Some(crate::icons::DEVICE_MANAGER_ICON),
                     tr("menu.open_device_manager"),
                     None,
                     crate::windows::device::open_online_manager,

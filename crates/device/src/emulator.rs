@@ -1,7 +1,9 @@
 //! Local emulator inventory and lifecycle. Only instances we launch have an owned child.
 mod controls;
+pub(crate) use controls::{hardware, rotate_display};
 mod images;
 mod providers;
+pub(crate) use providers::executable;
 mod qmp;
 mod runtime;
 mod snapshots;

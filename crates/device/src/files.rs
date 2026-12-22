@@ -7,6 +7,9 @@ use open_deveco_core::{
 };
 use std::{io::Cursor, path::Path};
 
+mod sandbox;
+pub(super) use sandbox::connect;
+
 const MAX_PREVIEW: u64 = 8 * 1024 * 1024;
 
 fn invalid(message: &str) -> CoreError {
@@ -179,6 +182,7 @@ fn safe_entry_name(name: &str) -> bool {
         && !name.contains('/')
         && !name.contains('\\')
         && !name.contains(char::is_control)
+        && (!cfg!(windows) || !name.contains(':'))
 }
 
 fn is_symlink(entry: &Entry) -> bool {
@@ -194,13 +198,25 @@ pub(super) fn pull_dir(tc: &Settings, id: &str, remote: &str, local: &Path) -> C
     })
 }
 
+// Do not merge a downloaded tree through a pre-existing local link.
+fn ensure_directory(path: &Path) -> CoreResult<()> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(invalid("Expected a local directory, not a link or file")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(path).map_err(failed)
+        }
+        Err(e) => Err(failed(e)),
+    }
+}
+
 fn pull_dir_with(
     remote: &str,
     local: &Path,
     list_fn: &mut dyn FnMut(&str) -> CoreResult<Vec<Entry>>,
     pull_fn: &mut dyn FnMut(&str, &Path) -> CoreResult<()>,
 ) -> CoreResult<()> {
-    std::fs::create_dir_all(local).map_err(failed)?;
+    ensure_directory(local)?;
     let mut stack = vec![(remote.to_owned(), local.to_path_buf())];
     while let Some((cur_remote, cur_local)) = stack.pop() {
         let entries = list_fn(&cur_remote)?;
@@ -213,7 +229,7 @@ fn pull_dir_with(
             }
             let target = cur_local.join(&entry.name);
             if entry.is_dir {
-                std::fs::create_dir_all(&target).map_err(failed)?;
+                ensure_directory(&target)?;
                 stack.push((entry.path, target));
             } else {
                 pull_fn(&entry.path, &target)?;
@@ -290,7 +306,10 @@ pub(super) fn preview(tc: &Settings, id: &str, remote: &str) -> CoreResult<Previ
     if metadata.len() > MAX_PREVIEW {
         return Err(invalid("Preview limited to 8 MiB"));
     }
-    let bytes = std::fs::read(local).map_err(failed)?;
+    decode_preview(std::fs::read(local).map_err(failed)?)
+}
+
+fn decode_preview(bytes: Vec<u8>) -> CoreResult<Preview> {
     if let Ok(format) = image::guess_format(&bytes) {
         let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
         let mut limits = image::Limits::default();

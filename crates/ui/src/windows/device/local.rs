@@ -70,8 +70,12 @@ pub(super) fn tabs() -> impl IntoElement {
         .border_b_1()
         .border_color(|| theme().border)
         .flex_wrap()
-        .child(tab("emulator.online", tools::Tab::Online))
         .child(tab("emulator.local", tools::Tab::Local))
+        .child(tab("emulator.online", tools::Tab::Online))
+        .child(when(
+            || crate::services::app_services().device.has_remote_provider(),
+            || tab("device_tools.remote", tools::Tab::Remote),
+        ))
         .child(tab("device_tools.apps", tools::Tab::Applications))
 }
 
@@ -111,6 +115,14 @@ fn hardware_icon(kind: &str) -> Lucide {
 }
 
 pub(super) fn list() -> impl IntoElement {
+    let search = signal(String::new());
+    let filtered = move || {
+        let q = search.get().trim().to_lowercase();
+        model::instances()
+            .into_iter()
+            .filter(|d| q.is_empty() || d.spec.name.to_lowercase().contains(&q))
+            .collect::<Vec<_>>()
+    };
     let directory =
         || state().with(|s| SharedString::from(s.inventory.directory.display().to_string()));
     view()
@@ -126,6 +138,15 @@ pub(super) fn list() -> impl IntoElement {
                 .bg(|| theme().sidebar)
                 .child(heading("emulator.devices"))
                 .child(view().flex_1())
+                .child(
+                    text_field()
+                        .w(px(204.))
+                        .test_id("emulator.filter")
+                        .label(tr("emulator.filter"))
+                        .placeholder(crate::i18n::tr_string("emulator.filter"))
+                        .value(move || search.get())
+                        .on_change(move |v: &str| search.set(v.into())),
+                )
                 .child(when(model::busy, || caption("emulator.working")))
                 .child(
                     icon_button(
@@ -148,6 +169,7 @@ pub(super) fn list() -> impl IntoElement {
                 .border_color(|| theme().border)
                 .child(view().flex_1().child(caption("emulator.name")))
                 .child(view().w(px(150.)).child(caption("emulator.version")))
+                .child(view().w(px(110.)).child(caption("profiles.resolution")))
                 .child(view().w(px(109.)).child(caption("panels.device_status")))
                 .child(view().w(px(98.)).child(caption("emulator.actions"))),
         )
@@ -172,8 +194,12 @@ pub(super) fn list() -> impl IntoElement {
                                 .child(caption("emulator.empty_hint"))
                         },
                     ))
+                    .child(when(
+                        move || !model::instances().is_empty() && filtered().is_empty(),
+                        || view().p_4().child(caption("emulator.no_results")),
+                    ))
                     .child(each(
-                        model::instances,
+                        filtered,
                         |d| d.id.clone(),
                         |item, _| {
                             let spec = item.get_untracked().spec;
@@ -222,7 +248,7 @@ pub(super) fn list() -> impl IntoElement {
                             }
                             row()
                                 .w_full()
-                                .h(px(65.))
+                                .h(px(56.))
                                 .px_4()
                                 .border_b_1()
                                 .border_color(|| theme().border)
@@ -243,6 +269,13 @@ pub(super) fn list() -> impl IntoElement {
                                                 .gap_1()
                                                 .child(
                                                     text(move || item.get().spec.name)
+                                                        .tooltip(crate::controls::hint_tooltip(
+                                                            move || {
+                                                                SharedString::from(
+                                                                    item.get().spec.name,
+                                                                )
+                                                            },
+                                                        ))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_size(px(13.))
                                                         .truncate(),
@@ -251,9 +284,8 @@ pub(super) fn list() -> impl IntoElement {
                                                     text(move || {
                                                         item.with(|d| {
                                                             format!(
-                                                                "{} × {} · {} MB · {} GB",
-                                                                d.spec.width,
-                                                                d.spec.height,
+                                                                "{} · {} MB · {} GB",
+                                                                d.spec.kind,
                                                                 d.spec.memory_mb,
                                                                 d.spec.storage_gb
                                                             )
@@ -294,6 +326,16 @@ pub(super) fn list() -> impl IntoElement {
                                             .text_color(|| theme().muted_foreground)
                                             .truncate(),
                                         ),
+                                )
+                                .child(
+                                    text(move || {
+                                        item.with(|d| {
+                                            format!("{} × {}", d.spec.width, d.spec.height)
+                                        })
+                                    })
+                                    .w(px(110.))
+                                    .truncate()
+                                    .text_size(px(12.)),
                                 )
                                 .child(
                                     row()
@@ -969,6 +1011,14 @@ fn form() -> impl IntoElement {
         {
             fields = fields.child(field(key, Some(index)));
         }
+        fields = fields.child(
+            crate::controls::scope_chip(
+                tr("extended.audio"),
+                || state().with(|s| s.host_audio),
+                || state().update(|s| s.host_audio = !s.host_audio),
+            )
+            .test_id("extended.audio"),
+        );
     }
     scroll().w_full().flex_1().min_h(px(0.)).child(fields)
 }

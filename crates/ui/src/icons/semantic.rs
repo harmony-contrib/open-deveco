@@ -8,6 +8,8 @@ use open_deveco_core::{CompletionKind, DiagnosticSeverity, LanguageId, ProjectTe
 use super::Lucide;
 use crate::store::{BottomTab, LeftToolTab, RightPanelTab};
 
+pub(crate) const DEVICE_MANAGER_ICON: Lucide = Lucide::TabletSmartphone;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tone {
     Custom(AdaptiveColor),
@@ -218,7 +220,7 @@ impl RightPanelTab {
             Self::Kits => Lucide::Puzzle,
             Self::Notifications => Lucide::Bell,
             Self::Assistant => Lucide::Sparkles,
-            Self::DeviceFiles => Lucide::FolderSearch,
+            Self::DeviceFiles => Lucide::Smartphone,
             Self::Hierarchy => Lucide::GitBranch,
             Self::IncludeHierarchy => Lucide::FileCodeCorner,
             Self::ApiReference => Lucide::BookOpen,
@@ -379,7 +381,7 @@ mod tests {
     #[test]
     fn each_tool_has_a_distinct_glyph() {
         let mut seen = vec![
-            Lucide::Smartphone,
+            crate::icons::DEVICE_MANAGER_ICON,
             Lucide::Package,
             Lucide::Blocks,
             Lucide::ShieldCheck,

@@ -1,5 +1,9 @@
 //! Lazy, per-device tree and preview. The address bar can jump into a
 //! sandbox even on systems that disallow listing one of its ancestors.
+mod dialogs;
+#[cfg(test)]
+mod sandbox_tests;
+mod scoped;
 use super::*;
 use crate::controls::{
     context_menu_action, context_submenu, hint_tooltip, lucide_icon, rows::Rows, with_context_menu,
@@ -105,6 +109,10 @@ fn temp_copy_path(name: &str) -> PathBuf {
 
 #[derive(Clone, Default)]
 pub(super) struct Browser {
+    scope: Option<scoped::Scope>,
+    task: open_deveco_core::TaskContext,
+    prompt: Option<dialogs::Prompt>,
+    editor: Option<dialogs::Editor>,
     root: String,
     address: String,
     filter: String,
@@ -132,7 +140,8 @@ fn parent(path: &str) -> String {
 pub(super) fn valid_name(name: &str) -> bool {
     !matches!(name.trim(), "" | "." | "..")
         && name == name.trim()
-        && !name.contains('/')
+        && !name.contains(['/', '\\'])
+        && (!cfg!(windows) || !name.contains(':'))
         && !name.contains(char::is_control)
 }
 impl Browser {
@@ -278,8 +287,8 @@ fn load(dir: String) {
     if Files::unavailable() {
         return;
     }
-    Files::run(
-        move |d, id| d.list_device_files(id, &dir).map(|entries| (dir, entries)),
+    scoped::run(
+        move |route| route.list(&dir).map(|entries| (dir, entries)),
         |(dir, entries)| {
             Files::state().update(|s| {
                 s.page.refresh(dir, entries);
@@ -287,48 +296,32 @@ fn load(dir: String) {
         },
     );
 }
-pub(super) fn open_path(path: String) {
-    let path = match path.trim_end_matches('/') {
-        "" => "/".to_owned(),
-        p => p.to_owned(),
-    };
-    Files::state().update(|s| {
-        s.page.root = path.clone();
-        s.page.address = path.clone();
-        s.page.expanded.clear();
-        s.page.selected = None;
-        s.page.selection.clear();
-    });
-    if !id().is_empty() {
-        Files::state().update(|s| s.device = id());
-        load(path);
+pub(super) fn mount() {
+    scoped::mount()
+}
+pub(super) fn open_bundle(bundle: String) {
+    let device = id();
+    if device.is_empty() || preview_open() || Files::confirming() {
+        return;
+    }
+    if Files::state().with_untracked(|s| s.device != device) {
+        Files::state().with_untracked(|s| s.page.task.cancel());
+        Files::close();
+        Files::state().update(|s| s.device = device);
+    }
+    if !bundle.is_empty() && bundle == store::hilog::active_bundle() {
+        scoped::sandbox();
+    } else {
+        // Only the active product can provide the scoped debug mount.
+        scoped::navigate(format!("/data/app/el2/100/base/{bundle}"), None);
     }
 }
 pub(super) fn root(path: String) {
-    if Files::busy() {
-        return;
-    }
-    let path = match path.trim_end_matches('/') {
-        "" => "/".to_owned(),
-        p => p.to_owned(),
-    };
-    Files::state().update(|s| {
-        s.page = Browser {
-            root: path.clone(),
-            address: path.clone(),
-            ..Default::default()
-        }
-    });
-    load(path);
+    let scope = Files::state().with_untracked(|s| s.page.scope.clone());
+    scoped::navigate(path, scope)
 }
 fn go() {
     root(Files::state().with_untracked(|s| s.page.address.clone()))
-}
-fn sandbox() {
-    let bundle = store::hilog::active_bundle();
-    if !bundle.is_empty() {
-        root(child("/data/app/el2/100/base", &bundle))
-    }
 }
 
 fn decode_percent(input: &str) -> Option<String> {
@@ -351,7 +344,7 @@ fn decode_percent(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn decode_file_uri(uri: &str) -> Option<PathBuf> {
+pub(super) fn decode_file_uri(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
     if !path_part.starts_with('/') {
@@ -391,7 +384,7 @@ fn validate_upload_targets(
 }
 
 fn upload_paths(paths: Vec<PathBuf>) {
-    if paths.is_empty() || Files::unavailable() {
+    if paths.is_empty() || Files::unavailable() || preview_open() || Files::confirming() {
         return;
     }
     let dir = current();
@@ -402,6 +395,10 @@ fn upload_paths(paths: Vec<PathBuf>) {
             return;
         }
     };
+    if scoped::active() {
+        scoped::upload(targets, dir);
+        return;
+    }
     Files::run(
         move |d, id| {
             let mut uploaded = 0usize;
@@ -454,9 +451,9 @@ fn download() {
     }
     if entries.len() == 1 && !entries[0].is_dir {
         let item = entries[0].clone();
-        Files::save_as(item.name, move |path| {
-            Files::run(
-                move |d, id| d.pull_device_file(id, &item.path, &path).map(|_| path),
+        Files::save_as(item.name.clone(), move |path| {
+            scoped::run(
+                move |route| route.pull(&item, &path).map(|_| path),
                 Files::saved,
             )
         });
@@ -475,18 +472,14 @@ fn download() {
                         return;
                     };
                     let invalid = nsh_core::t!("device_tools.invalid");
-                    Files::run(
-                        move |d, id| {
+                    scoped::run(
+                        move |route| {
                             for entry in entries {
                                 if !valid_name(&entry.name) {
                                     return Err(open_deveco_core::CoreError::InvalidInput(invalid));
                                 }
                                 let target_path = dest_root.join(&entry.name);
-                                if entry.is_dir {
-                                    d.pull_device_directory(id, &entry.path, &target_path)?;
-                                } else {
-                                    d.pull_device_file(id, &entry.path, &target_path)?;
-                                }
+                                route.pull(&entry, &target_path)?;
                             }
                             Ok(dest_root)
                         },
@@ -508,10 +501,7 @@ pub(super) fn mkdir(dir: String, name: String) {
         return;
     }
     let path = child(&dir, &name);
-    Files::run(
-        move |d, id| d.create_device_directory(id, &path),
-        move |_| load(dir),
-    );
+    scoped::run(move |route| route.mkdir(&path), move |_| load(dir));
 }
 #[derive(Default)]
 struct Deleted {
@@ -542,21 +532,26 @@ impl Deleted {
         self.errors
     }
 }
-fn delete_batch(service: &dyn DeviceService, id: &str, mut paths: Vec<String>) -> Deleted {
+fn delete_batch(
+    route: scoped::Route<'_>,
+    mut paths: Vec<String>,
+    recursive: &BTreeSet<String>,
+) -> Deleted {
     let mut report = Deleted::default();
     let mut parents = BTreeSet::new();
-    // Device directories can only be deleted once empty.
+    // An explicitly confirmed parent already owns its selected descendants.
+    paths.retain(|path| !recursive.iter().any(|p| path.starts_with(&child(p, ""))));
     paths.sort_by_key(|p| std::cmp::Reverse(p.matches('/').count()));
     for path in paths {
         parents.insert(parent(&path));
-        if let Err(e) = service.delete_device_file(id, &path) {
+        if let Err(e) = route.delete(&path, recursive.contains(&path)) {
             report.errors.push(e.to_string());
             break;
         }
         report.removed.insert(path);
     }
     for dir in parents.difference(&report.removed) {
-        match service.list_device_files(id, dir) {
+        match route.list(dir) {
             Ok(rows) => {
                 report.listings.insert(dir.clone(), rows);
             }
@@ -566,11 +561,15 @@ fn delete_batch(service: &dyn DeviceService, id: &str, mut paths: Vec<String>) -
     report
 }
 pub(super) fn delete_many(paths: Vec<String>) {
+    delete_selected(paths, BTreeSet::new());
+}
+
+fn delete_selected(paths: Vec<String>, recursive: BTreeSet<String>) {
     if paths.is_empty() {
         return;
     }
-    Files::run(
-        move |d, id| Ok(delete_batch(d, id, paths)),
+    scoped::run(
+        move |route| Ok(delete_batch(route, paths, &recursive)),
         |report| {
             Files::state().update(|s| {
                 s.message = report.apply(&mut s.page).join(" · ");
@@ -579,9 +578,11 @@ pub(super) fn delete_many(paths: Vec<String>) {
     );
 }
 fn remove() {
-    let paths: Vec<String> = selected_entries().into_iter().map(|e| e.path).collect();
-    if !paths.is_empty() {
-        Files::ask(Confirm::Delete(paths));
+    let items = selected_entries();
+    if scoped::active() && items.iter().any(|item| item.is_dir) {
+        dialogs::ask(dialogs::Prompt::Recursive(items), String::new());
+    } else if !items.is_empty() {
+        Files::ask(Confirm::Delete(items.into_iter().map(|e| e.path).collect()));
     }
 }
 fn open() {
@@ -601,12 +602,17 @@ fn open() {
 }
 fn open_inline(e: Entry) {
     let remote = e.path.clone();
-    Files::run(
-        move |d, id| {
-            d.preview_device_file(id, &e.path)
-                .map(|data| (e.name, data, remote))
-        },
+    scoped::run(
+        move |route| route.preview(&e.path).map(|data| (e.name, data, remote)),
         |(name, data, remote)| {
+            if scoped::active()
+                && let Preview::Text(text) = data
+            {
+                Files::state().update(|s| {
+                    s.page.editor = Some(dialogs::Editor::new(remote, text));
+                });
+                return;
+            }
             let draft = match &data {
                 Preview::Text(text) => text.clone(),
                 Preview::Png(_) => String::new(),
@@ -621,43 +627,41 @@ fn open_inline(e: Entry) {
         },
     );
 }
+fn inspect_file(e: Entry, preferences: bool) {
+    let (bundle, path) = if scoped::active() {
+        (
+            Some(scoped::label()),
+            e.path.trim_start_matches('/').to_owned(),
+        )
+    } else {
+        (bundle_from_sandbox_path(&e.path), e.path)
+    };
+    crate::panels::sandbox::open_for_path(bundle, path, preferences);
+}
 fn open_database(e: Entry) {
-    let bundle = bundle_from_sandbox_path(&e.path);
-    crate::panels::sandbox::open_for_path(bundle, e.path, false);
+    inspect_file(e, false);
 }
 fn open_preferences(e: Entry) {
-    let bundle = bundle_from_sandbox_path(&e.path);
-    crate::panels::sandbox::open_for_path(bundle, e.path, true);
+    inspect_file(e, true);
+}
+fn open_copy(e: Entry, finish: impl FnOnce(PathBuf) + 'static) {
+    let local = temp_copy_path(&e.name);
+    scoped::run(
+        move |route| {
+            route.pull(&e, &local)?;
+            Ok(local)
+        },
+        finish,
+    );
 }
 fn open_package(e: Entry) {
-    let local = temp_copy_path(&e.name);
-    Files::run(
-        move |d, id| {
-            d.pull_device_file(id, &e.path, &local)?;
-            Ok(local)
-        },
-        store::analysis::open_package,
-    );
+    open_copy(e, store::analysis::open_package);
 }
 fn open_faultlog(e: Entry) {
-    let local = temp_copy_path(&e.name);
-    Files::run(
-        move |d, id| {
-            d.pull_device_file(id, &e.path, &local)?;
-            Ok(local)
-        },
-        crate::panels::faultlog::open_file,
-    );
+    open_copy(e, crate::panels::faultlog::open_file);
 }
 fn open_editor(e: Entry) {
-    let local = temp_copy_path(&e.name);
-    Files::run(
-        move |d, id| {
-            d.pull_device_file(id, &e.path, &local)?;
-            Ok(local)
-        },
-        |path| store::open_tab_by_path(&path),
-    );
+    open_copy(e, |path| store::open_tab_by_path(&path));
 }
 fn upload_edited_preview() {
     let (name, remote, draft) = Files::state().with_untracked(|s| {
@@ -732,11 +736,15 @@ pub(super) fn toolbar() -> impl IntoElement {
         .gap_1()
         .child(target_picker(158.))
         .child(
-            secondary_button(tr("device_tools.normal"), || root("/".into()))
-                .disabled(Files::unavailable),
+            secondary_button(tr("device_tools.normal"), || {
+                scoped::navigate("/".into(), None)
+            })
+            .test_id("files.normal")
+            .disabled(Files::unavailable),
         )
         .child(
-            secondary_button(tr("device_tools.sandbox"), sandbox)
+            secondary_button(tr("device_tools.sandbox"), scoped::sandbox)
+                .test_id("files.sandbox")
                 .disabled(|| Files::unavailable() || store::hilog::active_bundle().is_empty()),
         )
         .child(
@@ -755,7 +763,8 @@ pub(super) fn toolbar() -> impl IntoElement {
                             ))
                         },
                     )
-                    .disabled(Files::unavailable),
+                    .test_id("files.up")
+                    .disabled(scoped::up_disabled),
                 )
                 .child(
                     text_field()
@@ -780,6 +789,7 @@ pub(super) fn toolbar() -> impl IntoElement {
                 ),
         )
         .child(tools)
+        .child(when(scoped::active, dialogs::toolbar))
 }
 fn details(
     name: impl IntoElement,
@@ -929,16 +939,25 @@ fn file_row(item: Entry, depth: usize, rows: Rows, rank: ReadSignal<usize>) -> i
                 item.size.to_string()
             },
         ));
-    let mut menu_items = Vec::new();
-    for (key, action) in [
+    let mut actions = vec![
         ("device_tools.open", open as fn()),
         ("device_tools.save", download),
         ("device_tools.upload", upload),
         ("device_tools.mkdir", new_dir),
-        ("device_tools.copy", copy),
+    ];
+    if Files::state().with_untracked(|s| s.page.scope.is_some())
+        && (dir || item.permissions.starts_with('-'))
+    {
+        actions.push(("file_tools.rename", dialogs::rename));
+        actions.push(("file_tools.chmod", dialogs::chmod));
+    }
+    actions.extend([
+        ("device_tools.copy", copy as fn()),
         ("device_tools.sync", sync_dir),
         ("device_tools.delete", remove),
-    ] {
+    ]);
+    let mut menu_items = Vec::new();
+    for (key, action) in actions {
         let entry = item.clone();
         menu_items.push(
             context_menu_action(None, tr(key), None, Files::unavailable, move || {
@@ -1003,7 +1022,8 @@ fn close_preview() {
     });
 }
 pub(super) fn preview_open() -> bool {
-    Files::state().with(|s| s.page.preview.is_some())
+    Files::state()
+        .with(|s| s.page.preview.is_some() || s.page.prompt.is_some() || s.page.editor.is_some())
 }
 fn preview() -> impl IntoElement {
     crate::modals::dismiss_on_escape(close_preview);
@@ -1287,7 +1307,11 @@ pub(super) fn body() -> impl IntoElement {
                     )
             },
         ))
-        .child(when(preview_open, preview))
+        .child(when(
+            || Files::state().with(|s| s.page.preview.is_some()),
+            preview,
+        ))
+        .child(dialogs::content())
 }
 
 #[cfg(test)]
@@ -1392,11 +1416,11 @@ mod tests {
             .insert("/other".into(), vec![file("/other/three")]);
         tree.target_context(file("/other/three"));
         let report = delete_batch(
-            &service,
-            "fixture",
+            scoped::Route::Normal(&service, "fixture"),
             ["/data/one", "/data/two", "/other/three", "/data/fail"]
                 .map(String::from)
                 .to_vec(),
+            &BTreeSet::new(),
         );
         let errors = report.apply(&mut tree);
         assert_eq!(service.0.lock().unwrap().as_slice(), ["/data", "/other"]);

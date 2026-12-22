@@ -314,6 +314,64 @@ fn battery(cap: &Caps) -> View {
     }
     panel
 }
+fn numeric<const N: usize>(
+    label: &'static str,
+    initial: [f64; N],
+    min: f64,
+    max: f64,
+    command: impl Fn([f64; N]) -> Control + Copy + 'static,
+) -> View {
+    let raw = signal(initial.map(|v| v.to_string()));
+    let parse = move || {
+        raw.with(|text| {
+            let mut values = [0.; N];
+            for (i, s) in text.iter().enumerate() {
+                let n = s.trim().parse::<f64>().ok()?;
+                if !(min..=max).contains(&n) || (label == "extended.latency" && n.fract() != 0.) {
+                    return None;
+                }
+                values[i] = n;
+            }
+            Some(values)
+        })
+    };
+    let apply = move || {
+        if let Some(values) = parse() {
+            ctl::send(Some(command(values)))
+        }
+    };
+    let mut fields = actions();
+    for i in 0..N {
+        if N == 3 {
+            fields = fields.child(text(["X", "Y", "Z"][i]).text_size(px(12.)));
+        }
+        fields = fields.child(
+            text_field()
+                .label(tr(label))
+                .w(px(76.))
+                .test_id(&format!("{label}-{i}"))
+                .value(move || raw.with(|v| v[i].clone()))
+                .disabled(ctl::busy)
+                .on_change(move |s: &str| {
+                    raw.update(|v| v[i] = s.into());
+                    form().update(|f| f.success = false);
+                })
+                .on_submit(move |_: &str| apply())
+                .style_when(
+                    move || parse().is_none(),
+                    |s| s.border_color(|| theme().destructive),
+                ),
+        );
+    }
+    column().child(caption(label)).child(
+        fields.child(
+            secondary_button(tr("extended.send"), apply)
+                .test_id(label)
+                .disabled(move || ctl::busy() || parse().is_none()),
+        ),
+    )
+}
+
 fn sensors(cap: &Caps) -> View {
     let mut panel = column();
     for &s in &cap.sensors {
@@ -322,6 +380,28 @@ fn sensors(cap: &Caps) -> View {
             Sensor::Steps => ("extended.steps", 2, 100000.),
             Sensor::HeartRate => ("extended.heart", 3, 255.),
             Sensor::Shake => continue,
+            Sensor::Gyroscope | Sensor::Magnetic => {
+                let (k, bound) = if s == Sensor::Gyroscope {
+                    ("extended.gyro", 100.)
+                } else {
+                    ("extended.magnetic", 10000.)
+                };
+                panel = panel.child(numeric(k, [0.; 3], -bound, bound, move |v| {
+                    Control::SetSensorAxes(s, v)
+                }));
+                continue;
+            }
+            Sensor::Proximity | Sensor::Barometer | Sensor::Thermal => {
+                let (k, value, min, max) = match s {
+                    Sensor::Thermal => ("extended.thermal", 36.5, -20., 100.),
+                    Sensor::Barometer => ("extended.pressure", 1013.25, 0., 1200.),
+                    _ => ("extended.proximity", 0., 0., 1000.),
+                };
+                panel = panel.child(numeric(k, [value], min, max, move |[v]| {
+                    Control::SetSensor(s, v)
+                }));
+                continue;
+            }
         };
         panel = panel.child(level(field.0, field.1, field.2, move |v| {
             Control::SetSensor(s, v)
@@ -347,7 +427,8 @@ fn sensors(cap: &Caps) -> View {
     }
     panel.child(preset)
 }
-fn snapshots(status: Snapshot) -> View {
+fn snapshots(caps: &Caps) -> View {
+    let status = caps.snapshot;
     let mut panel = column().child(caption("extended.snap_hint"));
     if status == Snapshot::Incompatible {
         panel = panel.child(caption("extended.stale"));
@@ -370,23 +451,103 @@ fn snapshots(status: Snapshot) -> View {
             )
             .child(
                 actions().child(
-                    secondary_button(tr("extended.load"), || form().update(|s| s.confirm = true))
-                        .test_id("extended.load")
-                        .disabled(ctl::busy),
+                    secondary_button(tr("extended.load"), || {
+                        form().update(|s| s.confirm = Some(Control::LoadSnapshot))
+                    })
+                    .test_id("extended.load")
+                    .disabled(ctl::busy),
                 ),
+            );
+    }
+    let confirm = dynamic(|| {
+        let (message, action, name) = match form().with(|s| s.confirm.clone()) {
+            Some(Control::LoadSnapshot) => {
+                ("extended.restore_hint", "extended.restore", String::new())
+            }
+            Some(Control::RestoreCheckpoint(n)) => ("extended.restore_hint", "extended.restore", n),
+            Some(Control::DeleteCheckpoint(n)) => ("extended.forget_hint", "extended.forget", n),
+            _ => return view().into_element(),
+        };
+        column()
+            .child(caption(message))
+            .child(
+                actions()
+                    .child(text(name).truncate().flex_1())
+                    .child(secondary_button(tr("modals.cancel"), || {
+                        form().update(|s| s.confirm = None)
+                    }))
+                    .child(
+                        secondary_button(tr(action), || {
+                            ctl::send(form().with_untracked(|s| s.confirm.clone()))
+                        })
+                        .test_id(action)
+                        .disabled(ctl::busy),
+                    ),
             )
-            .child(when(
-                || form().with(|s| s.confirm),
-                || {
-                    column().child(caption("extended.restore_hint")).child(
-                        actions()
-                            .child(secondary_button(tr("modals.cancel"), || {
-                                form().update(|s| s.confirm = false)
-                            }))
-                            .child(command("extended.restore", Control::LoadSnapshot)),
-                    )
-                },
-            ));
+            .into_element()
+    });
+    let existing = caps.checkpoints.clone();
+    let disabled = move || {
+        ctl::busy()
+            || form().with(|s| {
+                !open_deveco_core::valid_checkpoint_name(&s.name)
+                    || existing.iter().any(|(name, _)| name == &s.name)
+            })
+    };
+    let save = || {
+        ctl::send(Some(Control::CreateCheckpoint(
+            form().with_untracked(|s| s.name.clone()),
+        )))
+    };
+    panel = panel
+        .child(confirm)
+        .child(caption("extended.checkpoint_hint"))
+        .child(
+            actions()
+                .child(
+                    text_field()
+                        .flex_1()
+                        .min_w(px(90.))
+                        .test_id("extended.checkpoint")
+                        .label(tr("extended.checkpoint"))
+                        .placeholder(crate::i18n::tr_string("extended.checkpoint"))
+                        .value(|| form().with(|s| s.name.clone()))
+                        .disabled(ctl::busy)
+                        .on_change(|v: &str| {
+                            form().update(|s| {
+                                s.name = v.into();
+                                s.success = false;
+                                s.confirm = None;
+                            })
+                        }),
+                )
+                .child(
+                    secondary_button(tr("extended.create"), save)
+                        .disabled(disabled)
+                        .test_id("extended.create"),
+                ),
+        );
+    for (name, ok) in caps.checkpoints.clone() {
+        let restore = name.clone();
+        let remove = name.clone();
+        let mut line = actions().child(text(name).flex_1().truncate());
+        if !ok {
+            line = line.child(caption("extended.stale"));
+        }
+        panel = panel.child(
+            line.child(
+                secondary_button(tr("extended.load"), move || {
+                    form().update(|s| s.confirm = Some(Control::RestoreCheckpoint(restore.clone())))
+                })
+                .disabled(move || !ok || ctl::busy()),
+            )
+            .child(
+                secondary_button(tr("extended.forget"), move || {
+                    form().update(|s| s.confirm = Some(Control::DeleteCheckpoint(remove.clone())))
+                })
+                .disabled(ctl::busy),
+            ),
+        );
     }
     panel
 }
@@ -419,9 +580,30 @@ fn page() -> impl IntoElement {
                     .child(command("extended.off", Control::SetNetwork(false))),
             ),
             4 if !c.sensors.is_empty() => sensors(&c),
-            5 if c.snapshot != Snapshot::Unsupported => snapshots(c.snapshot),
+            5 if c.snapshot != Snapshot::Unsupported => snapshots(&c),
             _ => column().child(caption("extended.unsupported")),
         };
+        if i == 0 && c.camera {
+            let mut patterns = actions();
+            for (key, pattern) in [
+                ("extended.bars", "bars"),
+                ("extended.smpte", "smpte"),
+                ("extended.squares", "squares"),
+                ("extended.checkers", "checkers"),
+                ("extended.cross", "cross"),
+                ("extended.ramp", "ramp"),
+                ("extended.noise", "noise"),
+                ("extended.moving", "moving"),
+            ] {
+                patterns = patterns.child(command(key, Control::SetCameraPattern(pattern.into())));
+            }
+            body = body.child(caption("extended.camera")).child(patterns);
+        }
+        if i == 3 && c.latency {
+            body = body.child(numeric("extended.latency", [0.], 0., 5000., |[v]| {
+                Control::SetLatency(v as u16)
+            }));
+        }
         if qemu {
             let hint = |key: &'static str| view().w_full().test_id(key).child(caption(key));
             match i {
@@ -471,8 +653,8 @@ pub(super) fn dialog() -> impl IntoElement {
         },
         || {
             crate::modals::dismiss_on_escape(|| {
-                if form().with_untracked(|s| s.confirm) {
-                    form().update(|s| s.confirm = false);
+                if form().with_untracked(|s| s.confirm.is_some()) {
+                    form().update(|s| s.confirm = None);
                 } else {
                     model::dismiss();
                 }
@@ -518,7 +700,7 @@ fn body() -> impl IntoElement {
                 .on_press(move || {
                     form().update(|s| {
                         s.section = i;
-                        s.confirm = false;
+                        s.confirm = None;
                         s.success = false;
                     });
                     if form().with_untracked(|s| s.caps.is_some()) {

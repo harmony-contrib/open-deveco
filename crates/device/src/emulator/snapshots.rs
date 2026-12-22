@@ -47,6 +47,9 @@ fn signature(spec: &EmulatorSpec, accelerator: &str, qemu: &Path) -> CoreResult<
         spec.height,
         accelerator
     ));
+    if spec.host_audio {
+        hash.update(b":host-audio");
+    }
     // Avoid hashing several GiB on each launch. Releases have immutable tags.
     // Include local file identity as well to catch in-place image replacement.
     for path in [qemu.to_owned(), spec.image.join("manifest.json")]
@@ -79,6 +82,20 @@ fn signature(spec: &EmulatorSpec, accelerator: &str, qemu: &Path) -> CoreResult<
         ));
     }
     Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Hex keeps the tag safe for HMP and distinct on case-insensitive volumes.
+pub(super) fn tag(name: &str) -> CoreResult<String> {
+    if !open_deveco_core::valid_checkpoint_name(name) {
+        return Err(invalid("Invalid checkpoint name"));
+    }
+    Ok(format!(
+        "ode_{}",
+        name.as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    ))
 }
 
 impl Store {
@@ -148,6 +165,54 @@ impl Store {
         }))
     }
 
+    pub(super) fn checkpoints(&self) -> CoreResult<Vec<(String, bool)>> {
+        let mut out = Vec::new();
+        for file in fs::read_dir(&self.dir).map_err(failed)? {
+            let file = file.map_err(failed)?;
+            if !file.file_name().to_string_lossy().starts_with("ode_") {
+                continue;
+            }
+            if !file.file_type().map_err(failed)?.is_file() {
+                return Err(invalid("Invalid checkpoint metadata"));
+            }
+            let mut value = String::new();
+            fs::File::open(file.path())
+                .map_err(failed)?
+                .take(256)
+                .read_to_string(&mut value)
+                .map_err(failed)?;
+            let (name, signature) = value
+                .split_once('\n')
+                .ok_or_else(|| invalid("Invalid checkpoint metadata"))?;
+            if file.file_name() != std::ffi::OsStr::new(&tag(name)?) {
+                return Err(invalid("Inconsistent checkpoint tag"));
+            }
+            out.push((name.to_owned(), signature == self.signature));
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    pub(super) fn create(
+        &self,
+        name: &str,
+        save: impl FnOnce(&str) -> CoreResult<()>,
+    ) -> CoreResult<()> {
+        let key = tag(name)?;
+        let dest = self.dir.join(&key);
+        if dest.is_symlink() || dest.try_exists().map_err(failed)? {
+            return Err(invalid("Checkpoint already exists"));
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.dir).map_err(failed)?;
+        write!(tmp, "{name}\n{}", self.signature).map_err(failed)?;
+        save(&key)?;
+        tmp.persist_noclobber(dest).map_err(failed)?;
+        Ok(())
+    }
+
+    pub(super) fn forget(&self, name: &str) -> CoreResult<()> {
+        fs::remove_file(self.dir.join(tag(name)?)).map_err(failed)
+    }
     pub(super) fn state(&self) -> CoreResult<EmulatorSnapshot> {
         let path = self.dir.join("checkpoint");
         if path.is_symlink() {
@@ -189,6 +254,39 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn independent_slots_survive_quick_boot_and_reject_bad_or_duplicate_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = Store {
+            dir: tmp.path().into(),
+            signature: "image A".into(),
+        };
+        for name in ["", "../x", "ode; quit", "a b", "a\nloadvm"] {
+            assert!(store.create(name, |_| panic!()).is_err());
+        }
+        store
+            .create("first", |key| {
+                assert_eq!(key, "ode_6669727374");
+                Ok(())
+            })
+            .unwrap();
+        assert!(store.create("first", |_| panic!()).is_err());
+        assert!(
+            store
+                .create("failed", |_| Err(failed("HMP failure")))
+                .is_err()
+        );
+        store.create("首页", |_| Ok(())).unwrap();
+        store.record(true).unwrap();
+        assert_eq!(
+            store.checkpoints().unwrap(),
+            vec![("first".into(), true), ("首页".into(), true)]
+        );
+        store.forget("first").unwrap();
+        assert_eq!(store.state().unwrap(), EmulatorSnapshot::QuickBoot);
+        store.signature = "image B".into();
+        assert_eq!(store.checkpoints().unwrap(), vec![("首页".into(), false)]);
+    }
     #[test]
     fn incompatible_hardware_or_image_never_restores_previous_generation() {
         let tmp = tempfile::tempdir().unwrap();

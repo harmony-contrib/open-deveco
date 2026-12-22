@@ -523,11 +523,12 @@ pub(super) fn deploy(debug: bool) {
                         // A device-wide HiLog subscription belongs to the primary
                         // device even when another selected target failed.
                         if primary_started && !cancel.requested() {
-                            started_hilog = services
-                                .device
-                                .start_hilog(&device_id, None)
-                                .inspect_err(|e| message(&device_id, format!("[HiLog] {e}")))
-                                .is_ok();
+                            started_hilog = services.device.supports_hilog_sessions()
+                                || services
+                                    .device
+                                    .start_hilog(&device_id, None)
+                                    .inspect_err(|e| message(&device_id, format!("[HiLog] {e}")))
+                                    .is_ok();
                         }
                         let summary = notes.join("\n");
                         return if failed { Err(summary) } else { Ok(summary) };
@@ -570,15 +571,17 @@ pub(super) fn deploy(debug: bool) {
                         let session =
                             start(&services, settings, &missing).map_err(|e| e.to_string());
                         if session.is_ok() && !cancel.requested() {
-                            started_hilog = services.device.start_hilog(&device_id, None).is_ok();
+                            started_hilog = services.device.supports_hilog_sessions()
+                                || services.device.start_hilog(&device_id, None).is_ok();
                         }
                         debug_session = Some(session);
                     } else {
-                        started_hilog = services
-                            .device
-                            .start_hilog(&device_id, None)
-                            .inspect_err(|e| message(&device_id, format!("[HiLog] {e}")))
-                            .is_ok();
+                        started_hilog = services.device.supports_hilog_sessions()
+                            || services
+                                .device
+                                .start_hilog(&device_id, None)
+                                .inspect_err(|e| message(&device_id, format!("[HiLog] {e}")))
+                                .is_ok();
                     }
                     Ok(format!("{launched} {bundle_name}/{ability_name}"))
                 });
