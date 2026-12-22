@@ -1599,6 +1599,9 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
             .filter_map(remap)
             .collect();
         s.groups.preview = s.groups.preview.map(|p| p.and_then(remap));
+        for lines in &mut s.groups.last_lines {
+            lines.retain(|path, _| next_tabs.iter().any(|&i| new_files[i].full_path == *path));
+        }
         s.files = new_files;
         if s.plugin_undo
             .as_mut()

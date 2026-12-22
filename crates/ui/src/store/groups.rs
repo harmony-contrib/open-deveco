@@ -11,6 +11,8 @@ pub(super) struct Groups {
     pub preview: [Option<usize>; 2],
     pub closed: Vec<PathBuf>,
     pub presentation: std::collections::HashMap<PathBuf, Presentation>,
+    // One document can have different positions in the two physical panes.
+    pub(super) last_lines: [std::collections::HashMap<PathBuf, u32>; 2],
     other_cursor: (u32, u32),
     pub(super) other_diagnostics: Vec<Diagnostic>,
     pub(super) other_folds: Vec<FoldingRange>,
@@ -23,6 +25,36 @@ pub(super) struct Presentation {
 }
 
 impl IdeState {
+    pub(super) fn remember_tab_line(&mut self) {
+        if let Some(file) = self.active_file_index.and_then(|i| self.files.get(i))
+            && super::format::is_text(&file.full_path)
+        {
+            self.groups.last_lines[self.groups.split_focused as usize]
+                .insert(file.full_path.clone(), self.editor_cursor_line.max(1));
+        }
+    }
+    pub(super) fn tab_line(&self, index: usize, split: bool) -> Option<u32> {
+        let f = self.files.get(index)?;
+        let in_group = if split {
+            self.groups.secondary.contains(&index)
+        } else {
+            !self.groups.secondary_only.contains(&index)
+        };
+        if !in_group || !self.open_tabs.contains(&index) || !super::format::is_text(&f.full_path) {
+            return None;
+        }
+        if self.pane_index(split) == Some(index) {
+            return if self.groups.split_focused == split {
+                Some(self.editor_cursor_line.max(1))
+            } else {
+                Some(self.groups.other_cursor.0.saturating_add(1))
+            };
+        }
+        self.groups.last_lines[split as usize]
+            .get(&f.full_path)
+            .copied()
+    }
+
     pub(super) fn primary_cursor(&self) -> (u32, u32) {
         if self.groups.split_focused {
             let (l, c) = self.groups.other_cursor;
@@ -94,6 +126,7 @@ impl IdeState {
     }
     pub(super) fn unsplit(&mut self) {
         self.groups.split_focused = false;
+        self.groups.last_lines[1].clear();
         self.groups.secondary.clear();
         self.groups.secondary_only.clear();
         self.groups.preview[1] = None;
@@ -275,6 +308,41 @@ pub(crate) fn tab_title(index: usize) -> SharedString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_and_line_is_specific_to_the_clicked_group_and_never_moves_focus() {
+        let mut s = IdeState::default();
+        s.files = ["A.ets", "B.ets", "image.png"]
+            .into_iter()
+            .map(|name| FileEntry {
+                full_path: name.into(),
+                path: name.into(),
+                display_name: name.into(),
+                language: LanguageId::ArkTs,
+                content: Some("text".into()),
+                dirty: false,
+                pinned: false,
+            })
+            .collect();
+        s.open_tabs = vec![0, 1, 2];
+        s.active_file_index = Some(0);
+        s.editor_cursor_line = 25;
+        assert_eq!(s.tab_line(0, false), Some(25));
+        assert_eq!(s.tab_line(1, false), None);
+        assert_eq!(s.tab_line(2, false), None);
+        s.remember_tab_line();
+        s.active_file_index = Some(1);
+        s.editor_cursor_line = 7;
+        s.groups.secondary = vec![0];
+        s.split_file_index = Some(0);
+        s.groups.other_cursor = (40, 3);
+        assert_eq!(s.tab_line(0, false), Some(25));
+        assert_eq!(s.tab_line(0, true), Some(41));
+        assert_eq!(s.tab_line(1, true), None);
+        assert_eq!(s.active_file_index, Some(1));
+        assert_eq!(s.editor_cursor_line, 7);
+        assert_eq!(s.groups.other_cursor, (40, 3));
+    }
 
     #[test]
     fn replacing_the_companion_clears_only_its_document_state() {
