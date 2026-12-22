@@ -851,6 +851,7 @@ layouts:
   custom: "自訂"
   restore: "還原"
   apply: "套用"
+  save_changes: "儲存變更"
   save_as: "將目前的版面配置另存為新配置…"
   new: "新增版面配置"
   name: "版面配置名稱："

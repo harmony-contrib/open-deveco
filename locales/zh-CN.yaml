@@ -851,6 +851,7 @@ layouts:
   custom: "自定义"
   restore: "恢复"
   apply: "应用"
+  save_changes: "保存更改"
   save_as: "将当前布局另存为新布局…"
   new: "新建布局"
   name: "布局名称："

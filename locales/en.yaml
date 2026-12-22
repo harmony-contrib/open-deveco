@@ -851,6 +851,7 @@ layouts:
   custom: "Custom"
   restore: "Restore"
   apply: "Apply"
+  save_changes: "Save Changes"
   save_as: "Save Current Layout as New…"
   new: "New Layout"
   name: "Layout name:"
