@@ -3,6 +3,7 @@
 mod diagnostics;
 #[cfg(all(test, unix))]
 mod discovery_tests;
+mod targets;
 pub(crate) use diagnostics::check;
 
 use std::env;
@@ -11,9 +12,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use open_deveco_core::{
-    CoreError, CoreResult, DeviceInfo, DeviceState, LaunchConfig, ToolchainSettings,
-};
+use open_deveco_core::{CoreError, CoreResult, DeviceInfo, LaunchConfig, ToolchainSettings};
 
 /// 根据配置与常见 OpenHarmony/HarmonyOS SDK 目录解析 `hdc` 可执行文件路径。
 pub fn resolve_hdc(toolchain: &ToolchainSettings) -> CoreResult<PathBuf> {
@@ -77,63 +76,13 @@ pub fn resolve_hdc(toolchain: &ToolchainSettings) -> CoreResult<PathBuf> {
     ))
 }
 
-/// 解析 `hdc list targets -v` 或 `hdc list targets` 输出。
+/// Parse verbose or legacy HDC targets. Malformed replies have no usable
+/// devices. Use `list_devices` when the caller needs the discovery error.
 pub fn parse_list_targets(stdout: &str) -> Vec<DeviceInfo> {
-    let mut devices = Vec::new();
-    for raw in stdout.lines() {
-        let line = raw.trim();
-        if line.is_empty()
-            || line
-                .split_whitespace()
-                .next()
-                .is_some_and(|id| id.eq_ignore_ascii_case("[Empty]"))
-            || line.starts_with("Target")
-            || line.starts_with("---")
-        {
-            continue;
-        }
-
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        let Some(&id) = cols.first() else {
-            continue;
-        };
-
-        let state = cols
-            .get(2)
-            .or_else(|| cols.get(1))
-            .map(|s| parse_device_state(s))
-            .unwrap_or(DeviceState::Online);
-
-        let transport = cols.get(1).copied().unwrap_or("USB");
-        let is_emulator = id.contains("emulator")
-            || id.starts_with("127.0.0.1:")
-            || id.starts_with("localhost:")
-            || line.to_ascii_lowercase().contains("emulator");
-        let name = if is_emulator {
-            format!("Emulator ({id})")
-        } else {
-            format!("{id} [{transport}]")
-        };
-
-        devices.push(DeviceInfo {
-            id: id.to_owned(),
-            name,
-            is_emulator,
-            state,
-        });
-    }
-    devices
-}
-
-fn parse_device_state(token: &str) -> DeviceState {
-    let lower = token.trim().to_ascii_lowercase();
-    if lower.contains("unauth") {
-        DeviceState::Unauthorized
-    } else if lower.contains("offline") || lower.contains("disconnect") {
-        DeviceState::Offline
-    } else {
-        DeviceState::Online
-    }
+    targets::parse(stdout).unwrap_or_else(|err| {
+        log::warn!("Ignoring invalid HDC target list: {err}");
+        Vec::new()
+    })
 }
 
 pub fn check_hdc_output_error(stdout: &str, stderr: &str) -> Option<String> {
@@ -400,19 +349,9 @@ pub(crate) fn run_hdc(toolchain: &ToolchainSettings, args: &[String]) -> CoreRes
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(8);
 
 fn discover(hdc: &Path, timeout: Duration) -> CoreResult<Vec<DeviceInfo>> {
-    // Use the same bounded output capture and deadline as the connection
-    // assistant. A timeout is terminal: a second probe would block refresh again.
-    let cancel = AtomicBool::new(false);
-    let run = |args: &[&str]| {
-        let args: Vec<_> = args.iter().copied().map(String::from).collect();
-        execute(hdc, &args, timeout, Some(&cancel))
-            .map_err(|e| CoreError::ProcessFailed(format!("hdc {}: {e}", args.join(" "))))
-    };
-    let mut output = run(&["list", "targets", "-v"])?;
-    if !output.status.success() {
-        output = run(&["list", "targets"])?;
-    }
-    Ok(parse_list_targets(&String::from_utf8_lossy(&output.stdout)))
+    let output = targets::request(hdc, false, timeout, &AtomicBool::new(false))
+        .map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
+    targets::decode(&output).map_err(|e| CoreError::ProcessFailed(format!("hdc list targets: {e}")))
 }
 
 pub fn list_devices(toolchain: &ToolchainSettings) -> CoreResult<Vec<DeviceInfo>> {

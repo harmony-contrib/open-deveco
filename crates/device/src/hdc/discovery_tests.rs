@@ -52,3 +52,49 @@ fn stalled_verbose_and_legacy_probes_release_discovery_and_allow_reconnection() 
         crate::management::connect(&tools, "192.0.2.1:5555").unwrap();
     }
 }
+
+#[test]
+fn rejects_failures_on_either_stream_and_recovers_with_a_legacy_list() {
+    use open_deveco_core::{HdcStep, HealthStatus};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test hdc");
+    let tools = ToolchainSettings {
+        hdc_path: Some(path.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let diagnose = || check(&tools, HdcStep::Targets, &AtomicBool::new(false)).unwrap();
+    for script in [
+        "echo '[Fail] server is not running'",
+        "echo 'serial USB Connected'; echo '[Fail] server error' >&2",
+        "echo '[Empty]'; echo 'connection refused' >&2",
+        "echo 'serial USB Connected'; exit 7",
+        r#"case "$*" in
+            *"-v") echo "unknown option: -v"; exit 1;;
+            *) echo "[Fail] server is not running";;
+        esac"#,
+        r#"case "$*" in
+            *"-v") exit 1;;
+            *) echo "serial"; exit 3;;
+        esac"#,
+    ] {
+        adapter(&path, script);
+        assert!(list_devices(&tools).is_err(), "{script}");
+        let result = diagnose();
+        assert_eq!(result.status, HealthStatus::Failed, "{script}");
+        assert!(result.devices.is_empty());
+    }
+    adapter(
+        &path,
+        r#"case "$*" in
+        "list targets -v"|"-p list targets -v") echo "unknown option: -v"; exit 1;;
+        "list targets"|"-p list targets") printf 'usb-1\n[::1]:5555\n';;
+        *) exit 4;;
+    esac"#,
+    );
+    let devices = list_devices(&tools).unwrap();
+    assert_eq!(devices.len(), 2);
+    assert_eq!(diagnose().devices, devices);
+    adapter(&path, "echo '[Empty]'");
+    assert!(list_devices(&tools).unwrap().is_empty());
+    assert_eq!(diagnose().status, HealthStatus::Missing);
+}

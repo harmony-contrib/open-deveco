@@ -1,9 +1,8 @@
 //! Explicit, cancellable diagnostics. Unlike normal discovery, a missing or
 //! broken executable must be distinguishable from an empty target list.
-use super::{DISCOVERY_TIMEOUT, execute, parse_list_targets, resolve_hdc};
+use super::{DISCOVERY_TIMEOUT, execute, resolve_hdc, targets};
 use open_deveco_core::{
-    CoreError, CoreResult, DeviceInfo, DeviceState, HdcCheck, HdcStep, HealthStatus,
-    ToolchainSettings,
+    CoreError, CoreResult, DeviceState, HdcCheck, HdcStep, HealthStatus, ToolchainSettings,
 };
 use std::{
     io::ErrorKind,
@@ -38,14 +37,18 @@ pub(crate) fn check(
         return Ok(check);
     };
     check.path = Some(path.clone());
-    let args: &[&str] = match step {
-        HdcStep::Executable => &["-v"],
-        // Do not start a missing server during a read-only check.
-        HdcStep::Server => &["-p", "checkserver"],
-        HdcStep::Targets => &["-p", "list", "targets", "-v"],
+    // Keep the passive flag on both target probes. Checking the server must
+    // not start a missing service as a side effect.
+    let output = match step {
+        HdcStep::Executable => execute(&path, &["-v".into()], DISCOVERY_TIMEOUT, Some(cancel)),
+        HdcStep::Server => execute(
+            &path,
+            &["-p".into(), "checkserver".into()],
+            DISCOVERY_TIMEOUT,
+            Some(cancel),
+        ),
+        HdcStep::Targets => targets::request(&path, true, DISCOVERY_TIMEOUT, cancel),
     };
-    let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let output = execute(&path, &args, DISCOVERY_TIMEOUT, Some(cancel));
     cancelled()?;
     match output {
         Err(e) => {
@@ -88,34 +91,21 @@ pub(crate) fn check(
             .any(|s| lower.contains(s))
             {
                 HealthStatus::Unavailable
-            } else if !out.status.success()
-                || [
-                    "[fail]",
-                    "error:",
-                    "failed to",
-                    "fail to",
-                    "unknown command",
-                    "connect failed",
-                    "server is not running",
-                    "connection refused",
-                    "version mismatch",
-                ]
-                .iter()
-                .any(|s| lower.contains(s))
-            {
+            } else if !out.status.success() || targets::protocol_error(&lower) {
                 HealthStatus::Failed
             } else if step == HdcStep::Targets {
-                check.devices = verbose_targets(&stdout);
-                if check.devices.is_empty() {
-                    if stdout.trim().is_empty() || lower.contains("[empty]") {
-                        HealthStatus::Missing
-                    } else {
-                        HealthStatus::Failed
+                match targets::decode(&out) {
+                    Ok(devices) => {
+                        check.devices = devices;
+                        if check.devices.is_empty() {
+                            HealthStatus::Missing
+                        } else if check.devices.iter().any(|d| d.state != DeviceState::Online) {
+                            HealthStatus::Incomplete
+                        } else {
+                            HealthStatus::Passed
+                        }
                     }
-                } else if check.devices.iter().any(|d| d.state != DeviceState::Online) {
-                    HealthStatus::Incomplete
-                } else {
-                    HealthStatus::Passed
+                    Err(_) => HealthStatus::Failed,
                 }
             } else if version_reported(step, &lower) {
                 HealthStatus::Passed
@@ -149,36 +139,6 @@ fn version_reported(step: HdcStep, output: &str) -> bool {
     }
 }
 
-fn verbose_targets(stdout: &str) -> Vec<DeviceInfo> {
-    // Diagnostics require verbose transport information. A banner
-    // on stdout is not a connected device.
-    let rows = stdout
-        .lines()
-        .filter(|line| {
-            let mut cols = line.split_whitespace();
-            let Some(id) = cols.next() else { return false };
-            let Some(kind) = cols.next() else {
-                return false;
-            };
-            (!id.starts_with('[') || id.parse::<std::net::SocketAddrV6>().is_ok())
-                && [
-                    "usb",
-                    "tcp",
-                    "ip",
-                    "uart",
-                    "wifi",
-                    "wi-fi",
-                    "bluetooth",
-                    "unknown",
-                ]
-                .contains(&kind.to_ascii_lowercase().as_str())
-                && cols.next().is_some()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    parse_list_targets(&rows)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,14 +164,15 @@ mod tests {
     #[test]
     fn verbose_targets_keep_ipv6_sockets_and_exclude_banner_lines() {
         let tcp = "[::1]:5555 TCP Connected";
-        let targets = verbose_targets(tcp);
+        let targets = targets::parse(tcp).unwrap();
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].id, "[::1]:5555");
         assert_eq!(targets[0].state, DeviceState::Online);
 
-        let targets = verbose_targets(&format!(
+        let targets = targets::parse(&format!(
             "[Info] TCP listening\nserial USB Connected\n{tcp}\n[2001:db8::2]:8710 TCP Offline"
-        ));
+        ))
+        .unwrap();
         assert_eq!(targets.len(), 3);
         assert_eq!(targets[0].id, "serial");
         assert_eq!(targets[1].id, "[::1]:5555");
