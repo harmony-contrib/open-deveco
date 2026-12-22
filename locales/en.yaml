@@ -2602,6 +2602,7 @@ testing:
   history_diff: "Show Assertion Diff"
 
 lookup:
+  stale_line: "The original matching line is no longer available. Search again before copying."
   find: "Find"
   replace: "Replace"
   all: "Replace All"

@@ -270,6 +270,37 @@ fn search() {
         },
     );
 }
+fn copy_line(hit: WorkspaceSearchMatch) {
+    let root = search_root();
+    let ticket = state().with_untracked(|s| s.job);
+    let options = state().with_untracked(|s| s.options.clone());
+    let project = app_services().project;
+    let buffer = store::dirty_search_content(&hit.full_path);
+    let path = hit.full_path.clone();
+    let original = buffer.clone();
+    let folder = root.clone();
+    crate::plugins::background_task(
+        move |_| {
+            project
+                .workspace_search_line(&folder, &options, &hit, buffer.as_deref())
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            if search_root() != root || state().with_untracked(|s| s.job != ticket) {
+                return;
+            }
+            if let Ok(Some(line)) = result
+                && store::dirty_search_content(&path) == original
+            {
+                state().update(|s| s.error.clear());
+                store::copy_text_to_clipboard(&nsh_core::t!("context.copy_line"), line);
+            } else {
+                state().update(|s| s.error = nsh_core::t!("lookup.stale_line"));
+            }
+        },
+    );
+}
+
 fn preview(selection: Option<WorkspaceSearchMatch>) {
     if blocked() {
         return;
@@ -809,7 +840,7 @@ fn results(s: &Search, rows: crate::controls::rows::Rows) -> View {
             let abs_file = hit.full_path.clone();
             let rel_file = hit.full_path.clone();
             let name_file = hit.full_path.clone();
-            let line_copy = hit.preview.clone();
+            let line_copy = hit.clone();
             let (line, col) = (hit.line, hit.column);
             let loc = format!("{path}:{line}:{col}");
             let at = rank;
@@ -861,12 +892,7 @@ fn results(s: &Search, rows: crate::controls::rows::Rows) -> View {
                     tr("context.copy_line"),
                     None,
                     || false,
-                    move || {
-                        store::copy_text_to_clipboard(
-                            &nsh_core::t!("context.copy_line"),
-                            line_copy.clone(),
-                        )
-                    },
+                    move || copy_line(line_copy.clone()),
                 )
                 .into_element(),
                 context_submenu(
@@ -1089,6 +1115,16 @@ mod tests {
                 replacements: 1,
                 changed_files: vec![self.matches[0].relative_path.clone()],
             })
+        }
+        fn workspace_search_line(
+            &self,
+            _: &Path,
+            _: &WorkspaceSearchOptions,
+            hit: &WorkspaceSearchMatch,
+            _: Option<&str>,
+        ) -> CoreResult<Option<String>> {
+            assert_eq!(hit, &self.matches[0]);
+            Ok(Some(format!("\t{}  ", hit.preview)))
         }
         fn search_workspace_buffers(
             &self,
@@ -1483,6 +1519,13 @@ mod tests {
             );
         }
 
+        app.right_click("Text('Hello Harmony')")?;
+        app.press("复制当前行")?;
+        app.wait_until(
+            "copy the complete source line",
+            std::time::Duration::from_secs(2),
+            |screen| screen.clipboard() == Some("\tText('Hello Harmony')  "),
+        )?;
         let path = "entry/src/main/ets/pages/Index.ets";
         app.press(path)?;
         app.wait_for_gone("Text('Hello Harmony')", std::time::Duration::from_secs(1))?;

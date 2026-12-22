@@ -1235,6 +1235,18 @@ pub trait ProjectService: Send + Sync {
         self.search_workspace(root, options)
     }
 
+    /// Resolve one displayed search hit against the current editor buffer
+    /// or disk. None means the original match can no longer be located.
+    fn workspace_search_line(
+        &self,
+        _root: &Path,
+        _options: &crate::WorkspaceSearchOptions,
+        _hit: &WorkspaceSearchMatch,
+        _buffer: Option<&str>,
+    ) -> CoreResult<Option<String>> {
+        Err(crate::CoreError::NotImplemented("copy search result line"))
+    }
+
     fn preview_workspace_replace(
         &self,
         _root: &Path,

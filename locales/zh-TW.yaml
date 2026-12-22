@@ -2602,6 +2602,7 @@ testing:
   history_diff: "顯示斷言差異"
 
 lookup:
+  stale_line: "找不到原本相符的行。請重新搜尋後再複製。"
   find: "尋找"
   replace: "取代"
   all: "全部取代"

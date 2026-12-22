@@ -956,6 +956,15 @@ pub(crate) fn search_buffers(root: &Path) -> std::collections::BTreeMap<PathBuf,
             .collect()
     })
 }
+pub(crate) fn dirty_search_content(path: &Path) -> Option<SharedString> {
+    state().with_untracked(|s| {
+        s.files
+            .iter()
+            .find(|f| f.dirty && f.full_path == path)?
+            .content
+            .clone()
+    })
+}
 pub(crate) fn search_content(path: &Path) -> Option<SharedString> {
     state().with_untracked(|s| {
         s.files
