@@ -175,6 +175,14 @@ fn spec_cell(value: impl Fn() -> String + Copy + 'static, width: f32) -> impl In
         .tooltip(hint_tooltip(move || SharedString::from(value())))
 }
 
+// Match the row cells to the header and reserve name space in the 740 pt dialog.
+const MODEL_WIDTH: f32 = 96.;
+const API_WIDTH: f32 = 36.;
+const ABI_WIDTH: f32 = 80.;
+const RESOLUTION_WIDTH: f32 = 92.;
+const STATUS_WIDTH: f32 = 110.;
+const ACTIONS_WIDTH: f32 = 145.;
+
 fn online() -> impl IntoElement {
     view()
         .child(tools::network())
@@ -262,6 +270,8 @@ fn online() -> impl IntoElement {
                 .child(
                     text(tr("panels.device_name"))
                         .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(|| theme().muted_foreground),
@@ -269,22 +279,23 @@ fn online() -> impl IntoElement {
                 .gap_2()
                 .child(spec_cell(
                     crate::i18n::tr_string("device_tools.model"),
-                    126.,
+                    MODEL_WIDTH,
                 ))
-                .child(spec_cell(|| "API".into(), 44.))
-                .child(spec_cell(|| "ABI".into(), 100.))
+                .child(spec_cell(|| "API".into(), API_WIDTH))
+                .child(spec_cell(|| "ABI".into(), ABI_WIDTH))
                 .child(spec_cell(
                     crate::i18n::tr_string("profiles.resolution"),
-                    102.,
+                    RESOLUTION_WIDTH,
                 ))
                 .child(
                     text(tr("panels.device_status"))
-                        .w(px(140.))
+                        .w(px(STATUS_WIDTH))
+                        .truncate()
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(|| theme().muted_foreground),
                 )
-                .child(view().w(px(145.))),
+                .child(view().w(px(ACTIONS_WIDTH))),
         )
         .child(
             scroll().flex_1().w_full().min_h(px(0.)).child(
@@ -366,7 +377,7 @@ fn online() -> impl IntoElement {
                             };
                             let shortcuts = view()
                                 .flex_row()
-                                .w(px(145.))
+                                .w(px(ACTIONS_WIDTH))
                                 .items_center()
                                 .gap_1()
                                 .child(
@@ -435,27 +446,33 @@ fn online() -> impl IntoElement {
                                                         .text_color(|| theme().foreground)
                                                         .tooltip(hint_tooltip(label)),
                                                 )
-                                                .child(spec_cell(value(|h| h.model.clone()), 126.))
+                                                .child(spec_cell(
+                                                    value(|h| h.model.clone()),
+                                                    MODEL_WIDTH,
+                                                ))
                                                 .child(spec_cell(
                                                     value(|h| {
                                                         h.api
                                                             .map(|n| n.to_string())
                                                             .unwrap_or_default()
                                                     }),
-                                                    44.,
+                                                    API_WIDTH,
                                                 ))
-                                                .child(spec_cell(value(|h| h.abi.clone()), 100.))
+                                                .child(spec_cell(
+                                                    value(|h| h.abi.clone()),
+                                                    ABI_WIDTH,
+                                                ))
                                                 .child(spec_cell(
                                                     value(|h| {
                                                         h.resolution
                                                             .map(|(w, h)| format!("{w} × {h}"))
                                                             .unwrap_or_default()
                                                     }),
-                                                    102.,
+                                                    RESOLUTION_WIDTH,
                                                 ))
                                                 .child(
                                                     view()
-                                                        .w(px(140.))
+                                                        .w(px(STATUS_WIDTH))
                                                         .flex_row()
                                                         .gap_2()
                                                         .items_center()
