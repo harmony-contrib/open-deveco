@@ -138,7 +138,8 @@ fn embedded_surface_opens_a_sandbox_project_and_uses_local_services() -> Result<
 }
 
 fn sandboxed_assistant(services: &AppServices, files: &Path) {
-    use open_deveco_core::ai::{AiRequest, AiSettings, Task};
+    use open_deveco_core::ai::{AiContext, AiRequest, AiSettings, Task};
+    use serde_json::{Value, json};
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
@@ -152,7 +153,7 @@ fn sandboxed_assistant(services: &AppServices, files: &Path) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        for reply in ["answer", "completion"] {
+        for task in [Task::Ask, Task::Complete] {
             let (mut socket, _) = listener.accept().unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -162,7 +163,6 @@ fn sandboxed_assistant(services: &AppServices, files: &Path) {
             while !header.ends_with("\r\n\r\n") {
                 assert_ne!(reader.read_line(&mut header).unwrap(), 0);
             }
-            assert!(header.starts_with("POST /v1/chat/completions "));
             let len = header
                 .to_lowercase()
                 .lines()
@@ -172,10 +172,25 @@ fn sandboxed_assistant(services: &AppServices, files: &Path) {
                 .unwrap();
             let mut bytes = vec![0; len];
             reader.read_exact(&mut bytes).unwrap();
-            assert!(String::from_utf8(bytes).unwrap().contains("local-model"));
-            let body = format!(
-                "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{reply}\"}}}}]}}\n\ndata: [DONE]\n\n"
-            );
+            let request: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(request["stream"], true);
+            let response = if task == Task::Complete {
+                assert!(header.starts_with("POST /v1/completions "));
+                assert_eq!(request["model"], "local-infill");
+                assert_eq!(request["prompt"], "Text(");
+                assert_eq!(request["suffix"], ")");
+                assert!(request.get("messages").is_none());
+                assert!(request.get("tools").is_none());
+                json!({"choices":[{"text":"'Atlas'"}]})
+            } else {
+                assert!(header.starts_with("POST /v1/chat/completions "));
+                assert_eq!(request["model"], "local-model");
+                let user = request["messages"].as_array().unwrap().last().unwrap();
+                assert_eq!(user, &json!({"role":"user", "content":"Example"}));
+                assert!(request.get("suffix").is_none());
+                json!({"choices":[{"delta":{"content":"answer"}}]})
+            };
+            let body = format!("data: {response}\n\ndata: [DONE]\n\n");
             write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         }
     });
@@ -183,6 +198,7 @@ fn sandboxed_assistant(services: &AppServices, files: &Path) {
         enabled: true,
         endpoint,
         model: "local-model".into(),
+        completion_model: "local-infill".into(),
         ..Default::default()
     };
     assert!(
@@ -198,12 +214,21 @@ fn sandboxed_assistant(services: &AppServices, files: &Path) {
     ai.configure(profile, "dummy-session-secret".into())
         .unwrap();
     let provider = ai.provider().unwrap();
-    for (task, expected) in [(Task::Ask, "answer"), (Task::Complete, "completion")] {
-        let request = AiRequest {
-            task,
-            prompt: "Example".into(),
+    let ask = AiRequest {
+        task: Task::Ask,
+        prompt: "Example".into(),
+        ..Default::default()
+    };
+    let infill = AiRequest {
+        task: Task::Complete,
+        context: AiContext {
+            code: "Text(".into(),
+            suffix: ")".into(),
             ..Default::default()
-        };
+        },
+        ..Default::default()
+    };
+    for (request, expected) in [(ask, "answer"), (infill, "'Atlas'")] {
         let mut response = String::new();
         provider
             .stream(&request, &AtomicBool::new(false), &mut |delta| {
