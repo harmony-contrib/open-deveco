@@ -194,6 +194,11 @@ pub(super) fn register_extra_file(s: &mut IdeState, path: &Path) {
 }
 
 pub(super) fn renamed_file(s: &mut IdeState, old: &Path, new: &Path) {
+    for lines in &mut s.groups.last_lines {
+        if let Some(line) = lines.remove(old) {
+            lines.insert(new.to_owned(), line);
+        }
+    }
     if let Some(locked) = s.tree_view.extra_files.remove(old) {
         s.tree_view.extra_files.insert(new.to_owned(), locked);
     }
