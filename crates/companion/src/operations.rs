@@ -65,6 +65,7 @@ pub(super) fn handle(node: &Node, args: serde_json::Value) -> CoreResult<serde_j
         Operation::Task(req, task) => service.run_hvigor_task(&req.request(node)?, &task)?,
         Operation::Daemon(req, cmd) => service.hvigor_daemon(&req.request(node)?, cmd)?,
         Operation::Restool(cwd, args) => {
+            build::validate(&args, &[])?;
             let mut local = Vec::new();
             for arg in args {
                 if let Some(rel) = arg.strip_prefix("project:/") {
@@ -84,9 +85,11 @@ pub(super) fn handle(node: &Node, args: serde_json::Value) -> CoreResult<serde_j
             endpoint_url(proxy.as_deref())?.as_deref(),
         )?,
         Operation::Analyze(path) => {
+            sync::package_input(&path, false)?;
             return to_value(service.analyze_package(&node.resolve(&path)?)?).map_err(failed);
         }
         Operation::Sign(product, path) => {
+            sync::package_input(&path, true)?;
             let mut artifact = service.sign_hap(&node.root, &product, &node.resolve(&path)?)?;
             artifact.output_path = relative(&node.root, &artifact.output_path)?.into();
             return to_value(artifact).map_err(failed);

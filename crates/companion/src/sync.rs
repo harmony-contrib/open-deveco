@@ -41,6 +41,9 @@ pub(super) fn excluded(name: &str) -> bool {
         ".git"
             | ".idea"
             | ".hvigor"
+            | ".gradle"
+            | "key.properties"
+            | "keystore.properties"
             | "node_modules"
             | "oh_modules"
             | "build"
@@ -101,14 +104,38 @@ fn scan(root: &Path) -> CoreResult<Index> {
 }
 
 fn verify_source(name: &str) -> CoreResult<()> {
-    if name.is_empty()
-        || name
-            .split('/')
-            .any(|part| excluded(&part.to_ascii_lowercase()))
+    if name
+        .split('/')
+        .any(|part| matches!(part, "" | "." | "..") || excluded(&part.to_ascii_lowercase()))
     {
         return Err(invalid("Unexpected private or generated source path"));
     }
     Ok(())
+}
+
+// Explicit uploads bypass normal mirroring for generated outputs. Never
+// use that exception to upload a key file or a private project directory.
+pub(super) fn package_input(path: &str, signing: bool) -> CoreResult<()> {
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if path.split('/').any(|part| {
+        let name = part.to_ascii_lowercase();
+        matches!(name.as_str(), "" | "." | "..") || (name != "build" && excluded(&name))
+    }) || !matches!(extension.as_str(), "hap" | "hsp" | "app" | "har" | "hqf")
+        || (signing && (extension != "hap" || !path.split('/').any(|p| p == "build")))
+    {
+        return Err(invalid(
+            "Select a project package or an unsigned HAP in the build directory",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_upload(name: &str) -> CoreResult<()> {
+    verify_source(name).or_else(|_| package_input(name, false))
 }
 
 fn incoming(previous: &Index, local: &Index, node: &Index) -> CoreResult<Vec<String>> {
@@ -201,6 +228,7 @@ impl Connection {
     }
 
     fn send_file(&self, path: &Path, name: &str) -> CoreResult<[u8; 32]> {
+        verify_upload(name)?;
         let mut input = fs::File::open(path).map_err(failed)?;
         let metadata = input.metadata().map_err(failed)?;
         if !metadata.is_file() || metadata.len() > MAX_FILE {
@@ -434,6 +462,7 @@ pub(crate) fn handle(node: &Node, args: serde_json::Value) -> CoreResult<serde_j
             complete,
             executable,
         } => {
+            verify_upload(&path)?;
             let file = node.resolve(&path)?;
             let bytes = STANDARD.decode(data).map_err(invalid)?;
             if path.is_empty() || bytes.len() > CHUNK || offset > MAX_FILE - bytes.len() as u64 {
@@ -513,6 +542,27 @@ pub(crate) fn handle(node: &Node, args: serde_json::Value) -> CoreResult<serde_j
 mod tests {
     use super::*;
     #[test]
+    fn explicit_package_uploads_cannot_bypass_secret_filters() {
+        for name in [
+            "entry/build/key.p12",
+            "entry/build/.env/app.hap",
+            "signingConfigs/build/input.hap",
+            "../build/app.hap",
+            "../app.hap",
+            "entry/build/.git/data.hap",
+            "entry/build/source.ets",
+        ] {
+            assert!(verify_upload(name).is_err());
+            assert!(package_input(name, true).is_err());
+            assert!(package_input(name, false).is_err());
+        }
+        assert!(verify_upload("entry/build/output/app.hap").is_ok());
+        assert!(verify_upload("entry/src/main/Index.ets").is_ok());
+        assert!(package_input("entry/build/output/app.hap", true).is_ok());
+        assert!(package_input("entry/build/output/lib.har", true).is_err());
+        assert!(package_input("entry/lib.har", false).is_ok());
+    }
+    #[test]
     fn reverse_sync_rejects_conflicts_and_private_files() {
         let source = |value| Index::from([("entry/Page.ets".into(), [value; 32])]);
         assert_eq!(
@@ -551,6 +601,9 @@ mod tests {
             ".env.test",
             ".git/config",
             "keys/sign.p12",
+            "android/key.properties",
+            "keystore.properties",
+            ".gradle/generated",
             "oh_modules/dependency",
         ] {
             let path = root.join(name);

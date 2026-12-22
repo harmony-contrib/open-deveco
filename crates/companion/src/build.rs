@@ -45,31 +45,55 @@ pub(crate) struct Builds {
     lines: Mutex<VecDeque<String>>,
 }
 
-fn validate(args: &[String], env: &[(String, String)]) -> CoreResult<()> {
-    let sensitive = |value: &str| {
-        let value = value.to_ascii_uppercase();
-        [
-            "PASSWORD",
-            "PASSWD",
-            "TOKEN",
-            "SECRET",
-            "PRIVATE_KEY",
-            "CREDENTIAL",
-            "_PASS",
-            "KEYSTORE",
-            "AUTHORIZATION",
-        ]
-        .iter()
-        .any(|key| value.contains(key))
-    };
-    if args
-        .iter()
-        .any(|s| s.contains(['\0', '\r', '\n']) || sensitive(s))
+// CLI flags use camel case, dashes, dots and underscores depending on the
+// tool. Validate both RPC directions, before serialization and before use.
+fn sensitive(value: &str) -> bool {
+    let value = value.to_ascii_uppercase();
+    if value.contains(['\0', '\n', '\r'])
+        || value.contains("BEARER ")
+        || value.contains("BASIC ")
+        || value.contains("GITHUB_PAT_")
+        || value.contains("GHP_")
+        || value.contains("-----BEGIN ")
+        || value
+            .split_once("://")
+            .is_some_and(|(_, tail)| tail.contains(['@', '?', '#']))
+    {
+        return true;
+    }
+    let normalized: String = value.chars().filter(char::is_ascii_alphanumeric).collect();
+    [
+        "PASSWORD",
+        "PASSWD",
+        "TOKEN",
+        "SECRET",
+        "PRIVATEKEY",
+        "CREDENTIAL",
+        "KEYPASS",
+        "KSPASS",
+        "STOREPASS",
+        "KEYSTORE",
+        "AUTHORIZATION",
+        "APIKEY",
+        "ACCESSKEY",
+        "CLIENTKEY",
+        "COOKIE",
+    ]
+    .iter()
+    .any(|key| normalized.contains(key))
+        || value.split(['=', ':']).next().is_some_and(|key| {
+            let key = key.trim_start_matches('-');
+            matches!(key, "AUTH" | "PASS" | "PWD") || key.ends_with("_PASS")
+        })
+}
+
+pub(super) fn validate(args: &[String], env: &[(String, String)]) -> CoreResult<()> {
+    if args.iter().any(|arg| sensitive(arg))
         || env.iter().any(|(k, v)| {
             k.is_empty()
                 || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                || v.contains('\0')
                 || sensitive(k)
+                || sensitive(v)
                 || matches!(
                     k.to_ascii_uppercase().as_str(),
                     "PATH"
@@ -295,6 +319,7 @@ impl BuildService for Client {
         args: &[String],
         _: &ToolchainSettings,
     ) -> CoreResult<BuildReport> {
+        validate(args, &[])?;
         let c = self.connection()?;
         let dir = c.relative(root)?;
         let args = args
@@ -337,10 +362,16 @@ impl BuildService for Client {
     }
     fn analyze_package(&self, path: &Path) -> CoreResult<PackageAnalysisReport> {
         let c = self.connection()?;
+        sync::package_input(&c.relative(path)?, false)?;
         c.operation(Operation::Analyze(c.upload(path)?))
     }
     fn sign_hap(&self, root: &Path, product: &str, unsigned: &Path) -> CoreResult<BuildArtifact> {
-        let c = self.project_connection(root)?;
+        let c = self.connection()?;
+        if c.root != root {
+            return Err(invalid("Connect the active project first"));
+        }
+        sync::package_input(&c.relative(unsigned)?, true)?;
+        c.synchronize()?;
         let mut signed: BuildArtifact =
             c.operation(Operation::Sign(product.to_owned(), c.upload(unsigned)?))?;
         signed.output_path = c.download(wire(&signed.output_path)?)?;
@@ -513,7 +544,32 @@ mod tests {
     #[test]
     fn custom_build_arguments_cannot_forward_credentials_or_paths() {
         assert!(validate(&["--offline".into()], &[("CI".into(), "true".into())]).is_ok());
-        assert!(validate(&["--password=test".into()], &[]).is_err());
+        for value in [
+            "--password=test",
+            "--api-key",
+            "--key-pass",
+            "--ks-pass",
+            "-Papi.key=hidden",
+            "ARKUIX_STORE_PASS=hidden",
+            "https://user:pass@host/path",
+            "https://registry.test/?k=hidden",
+            "Authorization: Basic hidden",
+            "Bearer hidden",
+            "--auth",
+        ] {
+            assert!(validate(&[value.into()], &[]).is_err());
+            assert!(validate(&[], &[("BUILD_MODE".into(), value.into())]).is_err());
+        }
+        assert!(
+            validate(
+                &[],
+                &[(
+                    "REGISTRY".into(),
+                    "https://registry.example.test/repo".into()
+                )]
+            )
+            .is_ok()
+        );
         assert!(validate(&[], &[("ACCESS_TOKEN".into(), "key".into())]).is_err());
         assert!(validate(&[], &[("Path".into(), "tmp".into())]).is_err());
     }
