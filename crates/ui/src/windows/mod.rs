@@ -115,11 +115,17 @@ pub(crate) fn track_tool_focus(key: &'static str) {
         if untracked(|| active.try_get()).is_some_and(|current| current.0 == Some(key)) {
             active.set(FocusedTool(None));
         }
+        if let Some(tool) = crate::store::dock::tool_by_key(key) {
+            crate::store::dock::clear_active_tool(tool);
+        }
     };
     let window = current_window();
     effect(move || {
         if window.state().is_some_and(|state| state.focused) {
             active.set(FocusedTool(Some(key)));
+            if let Some(tool) = crate::store::dock::tool_by_key(key) {
+                crate::store::dock::set_active_tool(Some(tool));
+            }
         } else {
             clear();
         }

@@ -986,11 +986,39 @@ fn layouts_menu(entries: store::layouts::Entries) -> Item {
     menu("layouts.title", items)
 }
 
+fn active_tool_menu() -> Item {
+    use store::dock::{Mode, Tool};
+    let active = store::dock::active_tool();
+    let mode = active.map(Tool::mode);
+    let radio = move |key: &'static str, target: Mode| {
+        let tool = active;
+        action_if(active.is_some(), key, move || {
+            if let Some(tool) = tool {
+                tool.set_mode(target);
+            }
+        })
+        .checked(mode == Some(target))
+    };
+    menu(
+        "window.active_tool",
+        [menu(
+            "stripe.view_mode",
+            [
+                radio("dock.pinned", Mode::Dock),
+                radio("dock.float", Mode::Float),
+                radio("dock.window", Mode::Window),
+            ],
+        )],
+    )
+    .disabled(active.is_none())
+}
+
 fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: bool) -> Item {
     let workspace = layouts.is_some();
     let mut items = vec![Item::role(Role::Minimize), Item::role(Role::Zoom)];
     if let Some(entries) = layouts {
         items.push(layouts_menu(entries));
+        items.push(active_tool_menu());
     }
     items.push(Item::role(Role::ToggleFullScreen));
     if workspace {

@@ -209,6 +209,7 @@ dock:
   right_top: "右上"
   dock: "停駐"
   float: "浮動"
+  pinned: "停靠固定"
   window: "視窗"
 
 tabs:
@@ -868,6 +869,9 @@ layouts:
   confirm_delete: "是否刪除版面配置「%{name}」？"
   delete_active: "無法刪除使用中的版面配置"
   missing: "此版面配置已不存在"
+
+window:
+  active_tool: "使用中工具視窗"
 
 workbench:
   lite_companion: "下一個 Lite 元件關聯檔案"
