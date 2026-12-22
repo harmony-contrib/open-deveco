@@ -50,7 +50,7 @@ pub use device::{
     DeviceFileEntry, DeviceFilePreview, DeviceFoldPosture, DeviceHardware, DeviceInfo, DeviceInput,
     DeviceKey, DeviceProcessInfo, DeviceScreen, DeviceState, FaultLogSummary, HiLogEntry,
     HiLogLevel, InspectorEvent, InspectorOptions, InspectorSource, LaunchConfig, StateBindingEntry,
-    UiInspectorNode, UiInspectorSnapshot, UiRect, hit_test_ui_nodes,
+    UiInspectorNode, UiInspectorSnapshot, UiRect, ViewDebuggingFeature, hit_test_ui_nodes,
 };
 pub use event::{
     IdeEvent, LogRecordLevel, PreviewNode, PreviewSnapshot, PreviewState, ProfileHotspot,

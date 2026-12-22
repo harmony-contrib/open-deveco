@@ -52,6 +52,7 @@ pub(crate) fn discover_devices(device: Arc<dyn DeviceService>, announce: bool) {
                     s.devices_refreshing = false;
                     apply_devices(s, result, announce);
                 });
+                super::view_debugging::sync();
                 break;
             }
         });
@@ -167,6 +168,7 @@ pub(crate) fn set_run_targets(mut targets: Vec<String>) {
         s.run_devices = Some(targets);
         s.reload = None;
     });
+    super::view_debugging::sync();
 }
 pub fn selected_device_id() -> Option<String> {
     state().with(|s| s.selected_device_id.clone())
@@ -195,6 +197,7 @@ pub fn select_device(device_id: String) {
             format!("{}{device_id}", nsh_core::t!("status.target_device")).into(),
         );
     });
+    super::view_debugging::sync();
 }
 
 pub(crate) fn hilog_device() -> Option<String> {

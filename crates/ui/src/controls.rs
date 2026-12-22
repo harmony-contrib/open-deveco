@@ -750,6 +750,70 @@ pub(crate) fn menu_action_row<E: IntoElement>(
         }))
 }
 
+pub(crate) fn menu_action_row_detail<E: IntoElement>(
+    leading: E,
+    label: impl IntoReactive<SharedString>,
+    detail: impl IntoReactive<SharedString>,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    let label = label.into_reactive();
+    let detail = detail.into_reactive();
+    menu_item()
+        .on_select(on_select)
+        .min_h(px(38.0))
+        .px_2()
+        .py_1()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(move || theme().accent))
+        .disabled_style(|s| s.opacity(0.45))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(
+            view()
+                .w(px(15.0))
+                .h(px(15.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .child(leading),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_col()
+                .child(
+                    text(label)
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().popover_foreground),
+                )
+                .child(
+                    text(detail)
+                        .text_size(px(11.0))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().muted_foreground),
+                ),
+        )
+}
+
+pub(crate) fn icon_menu_action_detail(
+    icon: Option<Lucide>,
+    label: impl IntoReactive<SharedString>,
+    detail: impl IntoReactive<SharedString>,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    let leading = view().when_some(icon, |v, icon| {
+        v.child(lucide_icon(icon, 13.0, move || {
+            color(theme().muted_foreground)
+        }))
+    });
+    menu_action_row_detail(leading, label, detail, on_select)
+}
+
 pub(crate) fn icon_menu_action(
     icon: Option<Lucide>,
     label: impl IntoReactive<SharedString>,

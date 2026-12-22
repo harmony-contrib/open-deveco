@@ -954,6 +954,18 @@ fn running_list() -> Item {
     menu("run_tabs.list", items)
 }
 
+fn view_debugging_menu() -> Item {
+    let available = store::view_debugging::available_target().is_some();
+    let overdraw = action_if(
+        available,
+        "view_debugging.overdraw",
+        store::view_debugging::toggle_overdraw,
+    )
+    .checked(store::view_debugging::overdraw_active())
+    .detail(store::view_debugging::menu_detail());
+    menu("view_debugging.title", [overdraw])
+}
+
 fn layouts_menu(entries: store::layouts::Entries) -> Item {
     let mut items = vec![registered_action("layouts.default").checked(entries.active == Some(0))];
     if !entries.names.is_empty() {
@@ -1219,6 +1231,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     action("device_tools.mirror", crate::windows::device::open_mirror),
                     action("menu.open_ohpm", store::open_ohpm_window),
                 ]);
+                tools.push(view_debugging_menu());
             }
             use open_deveco_core::LogRecordLevel;
             tools.push(menu(

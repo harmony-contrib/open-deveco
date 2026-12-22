@@ -42,6 +42,12 @@ pub struct BundleDetails {
     pub permissions: Vec<BundlePermission>,
 }
 
+/// Live view debugging switches on a connected HarmonyOS device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewDebuggingFeature {
+    Overdraw,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceColorMode {
     Light,

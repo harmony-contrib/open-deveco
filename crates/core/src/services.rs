@@ -2145,6 +2145,23 @@ pub trait DeviceService: Send + Sync {
     ) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("apply_device_appearance"))
     }
+    /// Read a live view debugging switch from the selected device.
+    fn view_debugging_enabled(
+        &self,
+        _device_id: &str,
+        _feature: crate::ViewDebuggingFeature,
+    ) -> CoreResult<bool> {
+        Err(crate::CoreError::NotImplemented("view debugging state"))
+    }
+    /// Toggle a view debugging switch and wait for the device confirmation.
+    fn set_view_debugging(
+        &self,
+        _device_id: &str,
+        _feature: crate::ViewDebuggingFeature,
+        _enabled: bool,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("set view debugging"))
+    }
     fn take_screenshot(&self, _device_id: &str) -> CoreResult<DeviceScreen> {
         Err(crate::CoreError::NotImplemented("take_screenshot"))
     }

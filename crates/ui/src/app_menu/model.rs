@@ -18,6 +18,7 @@ pub(crate) struct Item {
     editor_only: bool,
     checked: Option<bool>,
     disabled: bool,
+    detail: Option<String>,
     run: Option<Box<dyn Fn()>>,
     pub(super) children: Vec<Item>,
 }
@@ -85,6 +86,10 @@ impl Item {
         self.run = Some(Box::new(run));
         self
     }
+    pub(super) fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
     fn disabled_or_empty(&self) -> bool {
         self.disabled || (self.children.is_empty() && self.role.is_none() && self.run.is_none())
     }
@@ -139,6 +144,9 @@ impl Item {
         if let Some(check) = self.checked {
             item = item.checked(check);
         }
+        if let Some(detail) = self.detail {
+            item = item.subtitle(detail);
+        }
         item.disabled(disabled)
     }
     pub(crate) fn custom(self) -> AnyElement {
@@ -146,6 +154,28 @@ impl Item {
             return menu_divider().into_element();
         }
         let disabled = self.disabled_or_empty();
+        if let Some(detail) = self.detail.clone() {
+            let checked = self.checked.unwrap_or(false).then_some(Lucide::Check);
+            let run = self.run;
+            let role = self.role;
+            return crate::controls::icon_menu_action_detail(
+                checked,
+                SharedString::from(self.label),
+                SharedString::from(detail),
+                move || {
+                    if disabled {
+                        return;
+                    }
+                    if let Some(role) = role {
+                        perform_menu_role(role);
+                    } else if let Some(run) = &run {
+                        run();
+                    }
+                },
+            )
+            .disabled(disabled)
+            .into_element();
+        }
         if !self.children.is_empty() {
             return context_submenu_with_state(
                 self.checked.unwrap_or(false).then_some(Lucide::Check),
@@ -1108,6 +1138,69 @@ mod tests {
         Headless::start(config)
             .expect("active tool menu")
             .wait_for("Active tool menu")
+    }
+
+    #[component]
+    fn ViewDebuggingMenuUi() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        view().size_full().flex_col().child(expanded_menu())
+    }
+
+    #[test]
+    fn view_debugging_nested_menu_is_keyboard_dismissible_and_explains_disabled_state()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ViewDebuggingMenuUi>());
+        config.viewport = nsh_engine::Size::new(px(1000.), px(700.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Tools")?;
+        app.press("Tools")?;
+        app.press("View Debugging")?;
+        app.wait_for("Overdraw")?;
+        app.wait_for("Select an online HarmonyOS device to toggle Overdraw.")?;
+        app.press_key("escape")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Overdraw", std::time::Duration::from_secs(1))?;
+        Ok(())
+    }
+
+    #[component]
+    fn ViewDebuggingMenu() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let tools = menus(false)()
+            .into_iter()
+            .find(|item| item.key == Some("menu.tools"))
+            .unwrap();
+        let debugging = tools
+            .children
+            .iter()
+            .find(|item| item.key == Some("view_debugging.title"))
+            .unwrap();
+        assert_eq!(debugging.label, "View Debugging");
+        assert!(!debugging.disabled);
+        let overdraw = &debugging.children[0];
+        assert_eq!(overdraw.label, "Overdraw");
+        assert!(overdraw.disabled);
+        assert!(overdraw.run.is_none());
+        assert_eq!(
+            overdraw.detail.as_deref(),
+            Some("Select an online HarmonyOS device to toggle Overdraw.")
+        );
+        text("View debugging menu")
+    }
+
+    #[test]
+    fn tools_menu_exposes_disabled_view_debugging_without_a_target() -> Result<(), String> {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<ViewDebuggingMenu>());
+        Headless::start(config)
+            .expect("view debugging menu")
+            .wait_for("View debugging menu")
     }
 
     #[test]

@@ -21,6 +21,7 @@ mod remote;
 mod screen;
 pub mod terminal;
 mod ui_record;
+mod view_debugging;
 
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
@@ -338,6 +339,21 @@ impl DeviceService for DeviceManager {
             }
         }
         management::apply_appearance(&self.current_toolchain(), device_id, appearance)
+    }
+    fn view_debugging_enabled(
+        &self,
+        device_id: &str,
+        feature: open_deveco_core::ViewDebuggingFeature,
+    ) -> CoreResult<bool> {
+        view_debugging::query(&self.current_toolchain(), device_id, feature)
+    }
+    fn set_view_debugging(
+        &self,
+        device_id: &str,
+        feature: open_deveco_core::ViewDebuggingFeature,
+        enabled: bool,
+    ) -> CoreResult<()> {
+        view_debugging::set(&self.current_toolchain(), device_id, feature, enabled)
     }
     fn take_screenshot(&self, device_id: &str) -> CoreResult<DeviceScreen> {
         screen::capture(&self.current_toolchain(), device_id)
