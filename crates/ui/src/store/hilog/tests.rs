@@ -231,6 +231,10 @@ fn two_device_tabs_keep_independent_output_and_confirm_before_device_clear() -> 
     app.press("Phone [a]")?;
     app.wait_for("Phone [b]")?;
     app.press("Phone [b]")?;
+    // The picker and the toolbar briefly share the selected device label.
+    // Wait for the menu-only action to leave before pressing the toolbar.
+    app.wait_for_gone("Refresh Devices", Duration::from_secs(1))?;
+    app.wait_for("Phone [b]")?;
     app.press("Start HiLog")?;
     app.wait_for("output-b")?;
     app.press("id:hilog.device.clear")?;
