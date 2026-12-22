@@ -7,6 +7,7 @@ use open_deveco_core::{CoreError, CoreResult, ToolchainSettings, ViewDebuggingFe
 
 fn spec(feature: ViewDebuggingFeature) -> (&'static str, &'static str, &'static str) {
     match feature {
+        ViewDebuggingFeature::ColorCache => ("rosen.drawingCache.enabledDfx", "1", "0"),
         ViewDebuggingFeature::Overdraw => ("debug.graphic.overdraw", "true", "false"),
         ViewDebuggingFeature::ShowViewBoundary => {
             ("persist.ace.debug.boundary.enabled", "true", "false")
@@ -54,6 +55,10 @@ mod tests {
     #[test]
     fn feature_spec_uses_the_dev_eco_parameters() {
         assert_eq!(
+            spec(ViewDebuggingFeature::ColorCache),
+            ("rosen.drawingCache.enabledDfx", "1", "0")
+        );
+        assert_eq!(
             spec(ViewDebuggingFeature::Overdraw),
             ("debug.graphic.overdraw", "true", "false")
         );
@@ -72,6 +77,8 @@ mod tests {
         let tc = ToolchainSettings::default();
         assert!(query(&tc, "", ViewDebuggingFeature::Overdraw).is_err());
         assert!(set(&tc, "-t", ViewDebuggingFeature::Overdraw, true).is_err());
+        assert!(query(&tc, "", ViewDebuggingFeature::ColorCache).is_err());
+        assert!(set(&tc, "-t", ViewDebuggingFeature::ColorCache, true).is_err());
     }
 
     #[cfg(unix)]
@@ -93,6 +100,9 @@ case "$*" in
   *"-t dev shell param get rosen.dirtyregiondebug.enabled"*) printf '6\r\n' ;;
   *"-t dev shell param set rosen.dirtyregiondebug.enabled 6"*) printf 'Set parameter success\r\n' ;;
   *"-t dev shell param set rosen.dirtyregiondebug.enabled 0"*) printf 'Set parameter success\r\n' ;;
+  *"-t dev shell param get rosen.drawingCache.enabledDfx"*) printf '1\r\n' ;;
+  *"-t dev shell param set rosen.drawingCache.enabledDfx 1"*) printf 'Set parameter success\r\n' ;;
+  *"-t dev shell param set rosen.drawingCache.enabledDfx 0"*) printf '[Fail] permission denied\r\n'; exit 1 ;;
   *) printf '[Fail] unexpected command\r\n'; exit 1 ;;
 esac
 "#,
@@ -115,6 +125,9 @@ esac
         assert!(query(&tc, "dev", ViewDebuggingFeature::ShowViewUpdates).unwrap());
         assert!(set(&tc, "dev", ViewDebuggingFeature::ShowViewUpdates, true).is_ok());
         assert!(set(&tc, "dev", ViewDebuggingFeature::ShowViewUpdates, false).is_ok());
+        assert!(query(&tc, "dev", ViewDebuggingFeature::ColorCache).unwrap());
+        assert!(set(&tc, "dev", ViewDebuggingFeature::ColorCache, true).is_ok());
+        assert!(set(&tc, "dev", ViewDebuggingFeature::ColorCache, false).is_err());
         let calls = std::fs::read_to_string(&log).unwrap();
         assert!(calls.contains("shell param get debug.graphic.overdraw"));
         assert!(calls.contains("shell param set debug.graphic.overdraw true"));
@@ -125,5 +138,8 @@ esac
         assert!(calls.contains("shell param get rosen.dirtyregiondebug.enabled"));
         assert!(calls.contains("shell param set rosen.dirtyregiondebug.enabled 6"));
         assert!(calls.contains("shell param set rosen.dirtyregiondebug.enabled 0"));
+        assert!(calls.contains("shell param get rosen.drawingCache.enabledDfx"));
+        assert!(calls.contains("shell param set rosen.drawingCache.enabledDfx 1"));
+        assert!(calls.contains("shell param set rosen.drawingCache.enabledDfx 0"));
     }
 }

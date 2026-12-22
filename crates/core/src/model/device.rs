@@ -45,6 +45,7 @@ pub struct BundleDetails {
 /// Live view debugging switches on a connected HarmonyOS device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ViewDebuggingFeature {
+    ColorCache,
     Overdraw,
     ShowViewBoundary,
     ShowViewUpdates,

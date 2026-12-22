@@ -1159,11 +1159,16 @@ mod tests {
         app.wait_for("Tools")?;
         app.press("Tools")?;
         app.press("View Debugging")?;
+        app.wait_for("Show View Updates")?;
+        app.wait_for("Color Cache Rendered")?;
         app.wait_for("Overdraw")?;
         app.wait_for("Select an online HarmonyOS device to toggle Overdraw.")?;
+        app.wait_for("Select an online HarmonyOS device to toggle Color Cache Rendered.")?;
+        app.wait_for("Select an online HarmonyOS device to toggle Show View Updates.")?;
         app.press_key("escape")?;
         app.press_key("escape")?;
         app.wait_for_gone("Overdraw", std::time::Duration::from_secs(1))?;
+        app.wait_for_gone("Color Cache Rendered", std::time::Duration::from_secs(1))?;
         Ok(())
     }
 
@@ -1188,11 +1193,27 @@ mod tests {
         assert_eq!(boundary.label, "Show View Boundary");
         assert!(boundary.disabled);
         assert!(boundary.run.is_none());
+        assert_eq!(
+            boundary.detail.as_deref(),
+            Some("Select an online HarmonyOS device to toggle Show View Boundary.")
+        );
         let updates = &debugging.children[1];
         assert_eq!(updates.label, "Show View Updates");
         assert!(updates.disabled);
         assert!(updates.run.is_none());
-        let overdraw = &debugging.children[2];
+        assert_eq!(
+            updates.detail.as_deref(),
+            Some("Select an online HarmonyOS device to toggle Show View Updates.")
+        );
+        let color_cache = &debugging.children[2];
+        assert_eq!(color_cache.label, "Color Cache Rendered");
+        assert!(color_cache.disabled);
+        assert!(color_cache.run.is_none());
+        assert_eq!(
+            color_cache.detail.as_deref(),
+            Some("Select an online HarmonyOS device to toggle Color Cache Rendered.")
+        );
+        let overdraw = &debugging.children[3];
         assert_eq!(overdraw.label, "Overdraw");
         assert!(overdraw.disabled);
         assert!(overdraw.run.is_none());

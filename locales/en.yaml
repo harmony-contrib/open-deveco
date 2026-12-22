@@ -880,9 +880,13 @@ view_debugging:
   show_view_updates: "Show View Updates"
   show_view_updates_failed: "Could not change Show View Updates"
   overdraw: "Overdraw"
+  color_cache: "Color Cache Rendered"
+  color_cache_failed: "Could not change Color Cache Rendered"
   target: "Live device: %{device}"
   no_device: "Select an online HarmonyOS device to toggle Overdraw."
+  no_device_feature: "Select an online HarmonyOS device to toggle %{feature}."
   emulator: "Overdraw is unavailable on emulators."
+  emulator_feature: "%{feature} is unavailable on emulators."
   failed: "Could not change Overdraw"
 
 workbench:

@@ -956,29 +956,38 @@ fn running_list() -> Item {
 
 fn view_debugging_menu() -> Item {
     let available = store::view_debugging::available_target().is_some();
-    let detail = store::view_debugging::menu_detail();
     let boundary = action_if(
         available,
         "view_debugging.show_view_boundary",
         store::view_debugging::toggle_view_boundary,
     )
     .checked(store::view_debugging::view_boundary_active())
-    .detail(detail.clone());
+    .detail(store::view_debugging::view_boundary_detail());
     let updates = action_if(
         available,
         "view_debugging.show_view_updates",
         store::view_debugging::toggle_view_updates,
     )
     .checked(store::view_debugging::view_updates_active())
-    .detail(detail.clone());
+    .detail(store::view_debugging::view_updates_detail());
+    let color_cache = action_if(
+        available,
+        "view_debugging.color_cache",
+        store::view_debugging::toggle_color_cache,
+    )
+    .checked(store::view_debugging::color_cache_active())
+    .detail(store::view_debugging::color_cache_detail());
     let overdraw = action_if(
         available,
         "view_debugging.overdraw",
         store::view_debugging::toggle_overdraw,
     )
     .checked(store::view_debugging::overdraw_active())
-    .detail(detail);
-    menu("view_debugging.title", [boundary, updates, overdraw])
+    .detail(store::view_debugging::menu_detail());
+    menu(
+        "view_debugging.title",
+        [boundary, updates, color_cache, overdraw],
+    )
 }
 
 fn layouts_menu(entries: store::layouts::Entries) -> Item {
