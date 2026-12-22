@@ -8,6 +8,9 @@ use open_deveco_core::{CoreError, CoreResult, ToolchainSettings, ViewDebuggingFe
 fn spec(feature: ViewDebuggingFeature) -> (&'static str, &'static str, &'static str) {
     match feature {
         ViewDebuggingFeature::Overdraw => ("debug.graphic.overdraw", "true", "false"),
+        ViewDebuggingFeature::ShowViewBoundary => {
+            ("persist.ace.debug.boundary.enabled", "true", "false")
+        }
         ViewDebuggingFeature::ShowViewUpdates => ("rosen.dirtyregiondebug.enabled", "6", "0"),
     }
 }
@@ -55,6 +58,10 @@ mod tests {
             ("debug.graphic.overdraw", "true", "false")
         );
         assert_eq!(
+            spec(ViewDebuggingFeature::ShowViewBoundary),
+            ("persist.ace.debug.boundary.enabled", "true", "false")
+        );
+        assert_eq!(
             spec(ViewDebuggingFeature::ShowViewUpdates),
             ("rosen.dirtyregiondebug.enabled", "6", "0")
         );
@@ -80,6 +87,9 @@ case "$*" in
   *"-t dev shell param get debug.graphic.overdraw"*) printf 'true\r\n' ;;
   *"-t dev shell param set debug.graphic.overdraw true"*) printf 'Set parameter success\r\n' ;;
   *"-t dev shell param set debug.graphic.overdraw false"*) printf '[Fail] permission denied\r\n'; exit 1 ;;
+  *"-t dev shell param get persist.ace.debug.boundary.enabled"*) printf 'true\r\n' ;;
+  *"-t dev shell param set persist.ace.debug.boundary.enabled true"*) printf 'Set parameter success\r\n' ;;
+  *"-t dev shell param set persist.ace.debug.boundary.enabled false"*) printf 'Set parameter success\r\n' ;;
   *"-t dev shell param get rosen.dirtyregiondebug.enabled"*) printf '6\r\n' ;;
   *"-t dev shell param set rosen.dirtyregiondebug.enabled 6"*) printf 'Set parameter success\r\n' ;;
   *"-t dev shell param set rosen.dirtyregiondebug.enabled 0"*) printf 'Set parameter success\r\n' ;;
@@ -99,6 +109,9 @@ esac
         assert!(query(&tc, "dev", ViewDebuggingFeature::Overdraw).unwrap());
         assert!(set(&tc, "dev", ViewDebuggingFeature::Overdraw, true).is_ok());
         assert!(set(&tc, "dev", ViewDebuggingFeature::Overdraw, false).is_err());
+        assert!(query(&tc, "dev", ViewDebuggingFeature::ShowViewBoundary).unwrap());
+        assert!(set(&tc, "dev", ViewDebuggingFeature::ShowViewBoundary, true).is_ok());
+        assert!(set(&tc, "dev", ViewDebuggingFeature::ShowViewBoundary, false).is_ok());
         assert!(query(&tc, "dev", ViewDebuggingFeature::ShowViewUpdates).unwrap());
         assert!(set(&tc, "dev", ViewDebuggingFeature::ShowViewUpdates, true).is_ok());
         assert!(set(&tc, "dev", ViewDebuggingFeature::ShowViewUpdates, false).is_ok());
@@ -106,6 +119,9 @@ esac
         assert!(calls.contains("shell param get debug.graphic.overdraw"));
         assert!(calls.contains("shell param set debug.graphic.overdraw true"));
         assert!(calls.contains("shell param set debug.graphic.overdraw false"));
+        assert!(calls.contains("shell param get persist.ace.debug.boundary.enabled"));
+        assert!(calls.contains("shell param set persist.ace.debug.boundary.enabled true"));
+        assert!(calls.contains("shell param set persist.ace.debug.boundary.enabled false"));
         assert!(calls.contains("shell param get rosen.dirtyregiondebug.enabled"));
         assert!(calls.contains("shell param set rosen.dirtyregiondebug.enabled 6"));
         assert!(calls.contains("shell param set rosen.dirtyregiondebug.enabled 0"));

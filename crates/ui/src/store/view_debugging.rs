@@ -7,6 +7,7 @@ use super::*;
 pub(crate) struct State {
     pub(super) target: Option<String>,
     pub(super) overdraw: Option<bool>,
+    pub(super) view_boundary: Option<bool>,
     pub(super) view_updates: Option<bool>,
     pub(super) revision: u64,
 }
@@ -14,6 +15,7 @@ pub(crate) struct State {
 fn field(s: &IdeState, feature: ViewDebuggingFeature) -> Option<bool> {
     match feature {
         ViewDebuggingFeature::Overdraw => s.view_debugging.overdraw,
+        ViewDebuggingFeature::ShowViewBoundary => s.view_debugging.view_boundary,
         ViewDebuggingFeature::ShowViewUpdates => s.view_debugging.view_updates,
     }
 }
@@ -21,6 +23,7 @@ fn field(s: &IdeState, feature: ViewDebuggingFeature) -> Option<bool> {
 fn set_field(s: &mut IdeState, feature: ViewDebuggingFeature, value: Option<bool>) {
     match feature {
         ViewDebuggingFeature::Overdraw => s.view_debugging.overdraw = value,
+        ViewDebuggingFeature::ShowViewBoundary => s.view_debugging.view_boundary = value,
         ViewDebuggingFeature::ShowViewUpdates => s.view_debugging.view_updates = value,
     }
 }
@@ -82,6 +85,10 @@ pub(crate) fn overdraw_active() -> bool {
     feature_active(ViewDebuggingFeature::Overdraw)
 }
 
+pub(crate) fn view_boundary_active() -> bool {
+    feature_active(ViewDebuggingFeature::ShowViewBoundary)
+}
+
 pub(crate) fn view_updates_active() -> bool {
     feature_active(ViewDebuggingFeature::ShowViewUpdates)
 }
@@ -97,6 +104,7 @@ pub(crate) fn sync() {
     state().update(|s| {
         s.view_debugging.target = target.clone();
         s.view_debugging.overdraw = None;
+        s.view_debugging.view_boundary = None;
         s.view_debugging.view_updates = None;
         s.view_debugging.revision = revision;
     });
@@ -109,13 +117,19 @@ pub(crate) fn sync() {
                     let overdraw = service
                         .view_debugging_enabled(&id, ViewDebuggingFeature::Overdraw)
                         .map_err(|error| error.to_string());
+                    let boundary = service
+                        .view_debugging_enabled(&id, ViewDebuggingFeature::ShowViewBoundary)
+                        .map_err(|error| error.to_string());
                     let updates = service
                         .view_debugging_enabled(&id, ViewDebuggingFeature::ShowViewUpdates)
                         .map_err(|error| error.to_string());
-                    (overdraw, updates)
+                    (overdraw, boundary, updates)
                 })
                 .await
-                .unwrap_or_else(|error| (Err(error.to_string()), Err(error.to_string())));
+                .unwrap_or_else(|error| {
+                    let error = error.to_string();
+                    (Err(error.clone()), Err(error.clone()), Err(error))
+                });
                 state().update(|s| {
                     if s.view_debugging.revision != revision
                         || s.view_debugging.target.as_deref() != Some(device.as_str())
@@ -132,6 +146,15 @@ pub(crate) fn sync() {
                         }
                     }
                     match results.1 {
+                        Ok(enabled) => s.view_debugging.view_boundary = Some(enabled),
+                        Err(error) => {
+                            log::warn!(
+                                "view debugging boundary query failed for {device}: {error}"
+                            );
+                            s.view_debugging.view_boundary = None;
+                        }
+                    }
+                    match results.2 {
                         Ok(enabled) => s.view_debugging.view_updates = Some(enabled),
                         Err(error) => {
                             log::warn!("view debugging updates query failed for {device}: {error}");
@@ -196,6 +219,13 @@ fn toggle_feature(feature: ViewDebuggingFeature, failure_key: &'static str) {
 
 pub(crate) fn toggle_overdraw() {
     toggle_feature(ViewDebuggingFeature::Overdraw, "view_debugging.failed");
+}
+
+pub(crate) fn toggle_view_boundary() {
+    toggle_feature(
+        ViewDebuggingFeature::ShowViewBoundary,
+        "view_debugging.show_view_boundary_failed",
+    );
 }
 
 pub(crate) fn toggle_view_updates() {
@@ -360,15 +390,22 @@ mod tests {
             )
             .child(
                 nsh_base::button()
+                    .on_press(toggle_view_boundary)
+                    .child(text("Toggle Boundary")),
+            )
+            .child(
+                nsh_base::button()
                     .on_press(toggle_view_updates)
                     .child(text("Toggle Updates")),
             )
             .child(text(move || {
                 format!(
-                    "Stored {:?}/{:?} | Checked {}/{} | Detail {}",
+                    "Stored {:?}/{:?}/{:?} | Checked {}/{}/{} | Detail {}",
                     state().with(|s| s.view_debugging.overdraw),
+                    state().with(|s| s.view_debugging.view_boundary),
                     state().with(|s| s.view_debugging.view_updates),
                     overdraw_active(),
+                    view_boundary_active(),
                     view_updates_active(),
                     menu_detail()
                 )
@@ -387,8 +424,10 @@ mod tests {
         let _restore = Restore(original.clone());
         let mock = Arc::new(MockDevice::new(&[
             ("a", ViewDebuggingFeature::Overdraw, true),
+            ("a", ViewDebuggingFeature::ShowViewBoundary, false),
             ("a", ViewDebuggingFeature::ShowViewUpdates, false),
             ("b", ViewDebuggingFeature::Overdraw, false),
+            ("b", ViewDebuggingFeature::ShowViewBoundary, true),
             ("b", ViewDebuggingFeature::ShowViewUpdates, true),
         ]));
         set_app_services(AppServices {
@@ -398,35 +437,35 @@ mod tests {
         let mut app =
             Headless::start(EngineConfig::new(nsh_testing::windowed_root::<Harness>())).unwrap();
         app.wait_for("Start devices")?;
-        app.wait_for("Stored None/None | Checked false/false | Detail Select an online HarmonyOS device to toggle Overdraw.")?;
+        app.wait_for("Stored None/None/None | Checked false/false/false | Detail Select an online HarmonyOS device to toggle Overdraw.")?;
         app.press("Start devices")?;
         app.wait_for(
-            "Stored Some(true)/Some(false) | Checked true/false | Detail Live device: Phone A [a]",
+            "Stored Some(true)/Some(false)/Some(false) | Checked true/false/false | Detail Live device: Phone A [a]",
         )?;
         assert!(mock.sets.lock().unwrap().is_empty());
 
         app.press("Use B")?;
         app.wait_for(
-            "Stored Some(false)/Some(true) | Checked false/true | Detail Live device: Phone B [b]",
+            "Stored Some(false)/Some(true)/Some(true) | Checked false/true/true | Detail Live device: Phone B [b]",
         )?;
-        assert_eq!(mock.queries.lock().unwrap().len(), 4);
+        assert_eq!(mock.queries.lock().unwrap().len(), 6);
 
         app.press("Use Emulator")?;
         app.wait_for(
-            "Stored None/None | Checked false/false | Detail Overdraw is unavailable on emulators.",
+            "Stored None/None/None | Checked false/false/false | Detail Overdraw is unavailable on emulators.",
         )?;
         app.press("Use Offline")?;
-        app.wait_for("Stored None/None | Checked false/false | Detail Select an online HarmonyOS device to toggle Overdraw.")?;
-        assert_eq!(mock.queries.lock().unwrap().len(), 4);
+        app.wait_for("Stored None/None/None | Checked false/false/false | Detail Select an online HarmonyOS device to toggle Overdraw.")?;
+        assert_eq!(mock.queries.lock().unwrap().len(), 6);
 
         app.press("Use B")?;
         app.wait_for(
-            "Stored Some(false)/Some(true) | Checked false/true | Detail Live device: Phone B [b]",
+            "Stored Some(false)/Some(true)/Some(true) | Checked false/true/true | Detail Live device: Phone B [b]",
         )?;
         mock.fail.store(true, Ordering::SeqCst);
         app.press("Toggle Overdraw")?;
         app.wait_for(
-            "Stored Some(false)/Some(true) | Checked false/true | Detail Live device: Phone B [b]",
+            "Stored Some(false)/Some(true)/Some(true) | Checked false/true/true | Detail Live device: Phone B [b]",
         )?;
         app.wait_for("Notice Could not change Overdraw · process failed: simulated denial")?;
         assert_eq!(mock.sets.lock().unwrap().as_slice(), [("b".into(), true)]);
@@ -434,7 +473,7 @@ mod tests {
         mock.fail.store(false, Ordering::SeqCst);
         app.press("Toggle Overdraw")?;
         app.wait_for(
-            "Stored Some(true)/Some(true) | Checked true/true | Detail Live device: Phone B [b]",
+            "Stored Some(true)/Some(true)/Some(true) | Checked true/true/true | Detail Live device: Phone B [b]",
         )?;
         assert_eq!(
             mock.sets.lock().unwrap().as_slice(),
@@ -442,9 +481,15 @@ mod tests {
         );
         app.press("Toggle Updates")?;
         app.wait_for(
-            "Stored Some(true)/Some(false) | Checked true/false | Detail Live device: Phone B [b]",
+            "Stored Some(true)/Some(true)/Some(false) | Checked true/true/false | Detail Live device: Phone B [b]",
         )?;
         assert_eq!(mock.sets.lock().unwrap().len(), 3);
+        assert!(!mock.sets.lock().unwrap().last().unwrap().1);
+        app.press("Toggle Boundary")?;
+        app.wait_for(
+            "Stored Some(true)/Some(false)/Some(false) | Checked true/false/false | Detail Live device: Phone B [b]",
+        )?;
+        assert_eq!(mock.sets.lock().unwrap().len(), 4);
         assert!(!mock.sets.lock().unwrap().last().unwrap().1);
         Ok(())
     }

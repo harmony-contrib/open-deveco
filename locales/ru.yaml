@@ -875,6 +875,8 @@ window:
 
 view_debugging:
   title: "Отладка представления"
+  show_view_boundary: "Показать границу представления"
+  show_view_boundary_failed: "Не удалось изменить отображение границы представления"
   show_view_updates: "Показать обновления представления"
   show_view_updates_failed: "Не удалось изменить отображение обновлений представления"
   overdraw: "Перерисовка"

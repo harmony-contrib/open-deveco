@@ -46,6 +46,7 @@ pub struct BundleDetails {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ViewDebuggingFeature {
     Overdraw,
+    ShowViewBoundary,
     ShowViewUpdates,
 }
 

@@ -957,6 +957,13 @@ fn running_list() -> Item {
 fn view_debugging_menu() -> Item {
     let available = store::view_debugging::available_target().is_some();
     let detail = store::view_debugging::menu_detail();
+    let boundary = action_if(
+        available,
+        "view_debugging.show_view_boundary",
+        store::view_debugging::toggle_view_boundary,
+    )
+    .checked(store::view_debugging::view_boundary_active())
+    .detail(detail.clone());
     let updates = action_if(
         available,
         "view_debugging.show_view_updates",
@@ -971,7 +978,7 @@ fn view_debugging_menu() -> Item {
     )
     .checked(store::view_debugging::overdraw_active())
     .detail(detail);
-    menu("view_debugging.title", [updates, overdraw])
+    menu("view_debugging.title", [boundary, updates, overdraw])
 }
 
 fn layouts_menu(entries: store::layouts::Entries) -> Item {
