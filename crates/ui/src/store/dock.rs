@@ -92,6 +92,8 @@ pub(crate) fn tools() -> impl Iterator<Item = Tool> {
                 R::Hvigor,
                 R::AppAnalyzer,
                 R::Previewer,
+                R::GraphicsProfiler,
+                R::Simulator,
                 R::Obfuscation,
                 R::Hierarchy,
                 R::IncludeHierarchy,
@@ -100,7 +102,10 @@ pub(crate) fn tools() -> impl Iterator<Item = Tool> {
             .into_iter()
             .map(Tool::Right),
         )
-        .chain([Tool::Bottom(B::ScreenMirroring)])
+        .chain([
+            Tool::Bottom(B::ScreenMirroring),
+            Tool::Bottom(B::SimulatorProfiler),
+        ])
 }
 
 fn side(slot: Slot) -> Option<CompactPane> {
@@ -635,6 +640,15 @@ pub(crate) fn toggle_bottom_maximize() {
 }
 pub fn select_left_stripe_tab(tab: LeftToolTab) {
     toggle(Tool::Left(tab))
+}
+/// Show a tool window without hiding it when it is already visible.
+pub(crate) fn ensure_tool(tab: impl Into<Tool>) {
+    let tool = tab.into();
+    if state().with(|s| s.tool_visible(tool)) {
+        set_active_tool(Some(tool));
+    } else {
+        toggle(tool);
+    }
 }
 pub fn select_right_stripe_tab(tab: RightPanelTab) {
     if tab == RightPanelTab::Inspector {

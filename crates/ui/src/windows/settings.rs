@@ -357,7 +357,7 @@ fn preference_page() -> impl IntoElement {
             ColorScheme | LiveTemplates | FileTemplates | Todo => {
                 Some(page(customization::page(selected)).into_element())
             }
-            Ohpm | ExternalTools | Debugger | Hvigor | AutoSync => {
+            Ohpm | ExternalTools | Debugger | GraphicsProfiler | Hvigor | AutoSync => {
                 Some(page(developer_tools::page(selected)).into_element())
             }
             FileTypes | FileEncodings | InlayHints | HotReload | Clangd | MemorySettings => {

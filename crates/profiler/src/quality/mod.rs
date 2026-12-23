@@ -1,5 +1,4 @@
 //! AppAnalyzer orchestrates only explicitly selected local sessions.
-pub(super) mod graphics;
 pub(super) mod history;
 mod metrics;
 mod package;
@@ -37,7 +36,7 @@ fn wait(cancel: &AtomicBool, duration: Duration) -> CoreResult<()> {
     check_cancel(cancel)
 }
 
-fn ensure_owner(device: &dyn DeviceService, id: &str, bundle: &str) -> CoreResult<()> {
+pub(crate) fn ensure_owner(device: &dyn DeviceService, id: &str, bundle: &str) -> CoreResult<()> {
     if bundle.is_empty() || id.is_empty() || device.foreground_bundle(id)? != bundle {
         return Err(CoreError::ProcessFailed(
             "Target is not the sole foreground application".into(),
@@ -46,7 +45,10 @@ fn ensure_owner(device: &dyn DeviceService, id: &str, bundle: &str) -> CoreResul
     Ok(())
 }
 
-fn scoped_page(mut page: UiInspectorSnapshot, bundle: &str) -> CoreResult<UiInspectorSnapshot> {
+pub(crate) fn scoped_page(
+    mut page: UiInspectorSnapshot,
+    bundle: &str,
+) -> CoreResult<UiInspectorSnapshot> {
     // A dump may also contain the notification strip and other windows.
     let named = page
         .nodes

@@ -1,5 +1,6 @@
 //! Synchronized power lanes. Keep missing intervals as gaps and select by time
 //! so live recording can evict old samples without moving the selected point.
+use super::super::super::time;
 use super::*;
 use open_deveco_core::energy::{EnergyAlert, EnergySample};
 
@@ -245,7 +246,7 @@ pub(super) fn panel(report: Arc<ProfileReport>, width: f32) -> View {
                         .w(px(width))
                         .flex_shrink_0()
                         .flex_col()
-                        .child(ruler(width, duration))
+                        .child(time::ruler(width, duration))
                         .child(plot),
                 ),
             ),

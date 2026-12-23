@@ -32,6 +32,13 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "tool_console.stdout",
             "tool_console.stderr",
         ],
+        GraphicsProfiler => &[
+            "graphics_profiler.executable",
+            "graphics_profiler.count",
+            "graphics_profiler.scope",
+            "graphics_profiler.ref_all",
+            "graphics_profiler.verify",
+        ],
         Hvigor => &[
             "developer.wrapper",
             "developer.offline",
@@ -122,6 +129,9 @@ pub(super) fn validate(prefs: &DeveloperToolPreferences) -> Result<(), String> {
         if !valid_tool(t) || !names.insert((&t.workspace, &t.name)) {
             return Err(nsh_core::t!("developer.invalid"));
         }
+    }
+    if let Err(key) = prefs.graphics_profiler.validate() {
+        return Err(nsh_core::t!(key));
     }
     Ok(())
 }
@@ -362,8 +372,60 @@ pub(super) fn page(page: SettingsPage) -> AnyElement {
             .child(note("developer.cmake_hint"))
             .into_element(),
         ExternalTools => tools().into_element(),
+        GraphicsProfiler => graphics_profiler().into_element(),
         _ => unreachable!(),
     }
+}
+
+fn graphics_profiler() -> View {
+    use open_deveco_core::GraphicsCaptureScope;
+    let count = signal(read(|p| p.graphics_profiler.capture_count.to_string()));
+    form()
+        .child(heading("graphics_profiler.title"))
+        .child(path_field(
+            "graphics_profiler.executable",
+            PathPickerKind::File,
+            move || read(|p| p.graphics_profiler.executable.clone()),
+            move |v| update(|p| p.graphics_profiler.executable = v),
+        ))
+        .child(note("graphics_profiler.executable_hint"))
+        .child(field(
+            "graphics_profiler.count",
+            move || count.get(),
+            move |raw| {
+                count.set(raw.clone());
+                let parsed = raw.trim().parse::<u32>().unwrap_or(0);
+                let bounded = parsed.clamp(1, 10) as u8;
+                update(|p| p.graphics_profiler.capture_count = bounded);
+            },
+        ))
+        .child(note("graphics_profiler.count_hint"))
+        .child(choice(
+            "graphics_profiler.scope",
+            [
+                (
+                    GraphicsCaptureScope::NextPresent,
+                    "graphics_profiler.scope_next",
+                ),
+                (
+                    GraphicsCaptureScope::RelatedPresents,
+                    "graphics_profiler.scope_related",
+                ),
+            ],
+            || read(|p| p.graphics_profiler.scope),
+            |v| update(|p| p.graphics_profiler.scope = v),
+        ))
+        .child(option_checkbox(
+            "graphics_profiler.ref_all",
+            || read(|p| p.graphics_profiler.ref_all_resources),
+            |v| update(|p| p.graphics_profiler.ref_all_resources = v),
+        ))
+        .child(option_checkbox(
+            "graphics_profiler.verify",
+            || read(|p| p.graphics_profiler.verify_buffer_access),
+            |v| update(|p| p.graphics_profiler.verify_buffer_access = v),
+        ))
+        .child(note("graphics_profiler.verify_hint"))
 }
 
 #[derive(Clone, PartialEq)]

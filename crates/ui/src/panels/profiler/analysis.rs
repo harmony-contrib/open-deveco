@@ -1,5 +1,6 @@
 //! Recording controls and asynchronous report delivery for the Profiler tool window.
 mod charts;
+mod gallery;
 mod requests;
 mod sessions;
 mod snapshots;
@@ -7,8 +8,8 @@ mod snapshots;
 use super::error_banner;
 use crate::{
     controls::{
-        button, config_menu, icon_button, lucide_icon, menu_action, primary_icon_button,
-        scope_chip, secondary_icon_button, text_field, version_badge,
+        button, config_menu, icon_button, menu_action, primary_icon_button, scope_chip,
+        secondary_icon_button, text_field, version_badge,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -43,10 +44,26 @@ struct State {
     download: Option<Arc<std::sync::atomic::AtomicBool>>,
     error: Option<SharedString>,
     inspector_node: Option<UiInspectorNode>,
+    compare: Option<usize>,
 }
 
 fn state() -> Signal<State> {
     crate::projects::local::<State>()
+}
+/// Baseline report selected in the Sessions menu for multi-session comparison.
+pub(super) fn compare_baseline() -> Option<Arc<ProfileReport>> {
+    state().with(|s| {
+        let index = s.compare?;
+        let baseline = s.sessions.get(index)?.clone();
+        if s.report.as_ref().is_some_and(|r| Arc::ptr_eq(r, &baseline)) {
+            None
+        } else {
+            Some(baseline)
+        }
+    })
+}
+pub(super) fn set_compare(index: Option<usize>) {
+    state().update(|s| s.compare = index);
 }
 pub(super) fn profiler_kind() -> Kind {
     state().with(|s| s.kind.unwrap_or(Kind::Frame))
@@ -753,7 +770,7 @@ fn scenes() -> impl IntoElement {
                         .selected(selected)
                         .disabled(locked)
                         .on_press(move || select_kind(kind))
-                        .child(lucide_icon(icon, 16., move || {
+                        .child(crate::controls::lucide_icon(icon, 16., move || {
                             color(if selected() {
                                 theme().primary
                             } else {
@@ -840,7 +857,21 @@ fn session() -> impl IntoElement {
                 .disabled(locked)
             },
         ))
-        .child(scenes())
+        .child(
+            secondary_icon_button(Lucide::LayoutGrid, tr("profile_view.scenarios"), || {
+                if locked() {
+                    return;
+                }
+                charts::clear_chart();
+                state().update(|s| {
+                    s.report = None;
+                    s.history = Default::default();
+                    s.compare = None;
+                });
+            })
+            .test_id("profiler.scenarios")
+            .disabled(locked),
+        )
         .child(when(
             || profiler_kind() == Kind::Heap,
             || {
@@ -946,6 +977,13 @@ fn sidebar(help: Signal<bool>) -> impl IntoElement {
             || version_badge(tr("panels.profiler_recording")),
         ))
         .child(when(move || help.get(), assistant).otherwise(session))
+        .child(when(
+            || {
+                profiler_kind() == Kind::Network
+                    || state().with(|s| s.report.is_some() || s.target.is_some())
+            },
+            scenes,
+        ))
         .child(crate::panels::quality::graphics_button())
 }
 
@@ -957,6 +995,14 @@ fn displayed_kind() -> Kind {
         return scene;
     }
     state().with(|s| s.report.as_ref().and_then(|r| r.kind).unwrap_or(scene))
+}
+
+#[cfg(test)]
+pub(super) fn gallery_test_panel() -> impl IntoElement {
+    view()
+        .flex_col()
+        .child(gallery::panel())
+        .child(text(|| format!("selected={:?}", profiler_kind())))
 }
 
 fn results(heap: bool) -> impl IntoElement {
@@ -1074,19 +1120,12 @@ fn report() -> impl IntoElement {
                 return charts::report(r, kind).into_element();
             }
             content = content.child(charts::report(r, kind));
-        } else {
-            let key = match kind {
-                Kind::Energy => "energy_view.help",
-                Kind::Launch => "panels.profiler_launch_help",
-                Kind::Network => "panels.profiler_network_help",
-                Kind::Heap => "panels.profiler_heap_help",
-                _ if target.is_some() => "panels.profiler_recording",
-                _ => "panels.profiler_no_report",
-            };
+        } else if target.is_some() {
             content = content.child(
                 view()
+                    .test_id("profiler-recording")
                     .w_full()
-                    .min_h(px(100.))
+                    .min_h(px(120.))
                     .gap_2()
                     .flex_col()
                     .items_center()
@@ -1098,19 +1137,14 @@ fn report() -> impl IntoElement {
                             .text_color(|| crate::icons::Tone::Success.color()),
                     )
                     .child(
-                        text(tr("profile_view.welcome"))
+                        text(tr("panels.profiler_recording"))
                             .text_center()
                             .text_size(px(14.))
                             .text_color(|| theme().foreground),
-                    )
-                    .child(
-                        text(tr(key))
-                            .w_full()
-                            .text_center()
-                            .text_size(px(12.))
-                            .text_color(|| theme().muted_foreground),
                     ),
             )
+        } else {
+            content = content.child(gallery::panel())
         }
         content.into_element()
     })

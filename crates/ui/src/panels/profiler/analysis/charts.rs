@@ -6,6 +6,7 @@ mod energy;
 mod heap;
 #[path = "lanes.rs"]
 mod lanes;
+use super::super::time;
 use crate::{
     controls::{
         button, context_menu_action, hint_tooltip, scope_chip, secondary_button, text_field,
@@ -34,13 +35,11 @@ enum Mode {
 
 #[derive(Default, Clone)]
 struct Options {
-    zoom: u8,
     high_rate: bool,
     query: String,
     expanded: HashSet<usize>,
     mode: Mode,
     pages: usize,
-    brush: Option<(f64, f64)>,
     range_filter: bool,
     focus_node: Option<usize>,
 }
@@ -67,18 +66,17 @@ pub(super) fn reset() {
 pub(super) fn clear_chart() {
     options().set(Options::default());
     selection().set(ChartSelection::default());
+    time::reset();
 }
 pub(super) fn active_window() -> Option<(f64, f64)> {
-    options().with(|s| s.brush)
+    time::range()
 }
 pub(super) fn focus_inspector_memory(node: &UiInspectorNode) {
     heap::focus_inspector_memory(node);
 }
 fn clear_brush() {
-    options().update(|s| {
-        s.brush = None;
-        s.range_filter = false;
-    });
+    options().update(|s| s.range_filter = false);
+    time::clear_range();
 }
 fn range_symbols(r: &ProfileReport, window: (f64, f64)) -> Option<HashSet<String>> {
     let symbols: HashSet<String> = r
@@ -90,8 +88,8 @@ fn range_symbols(r: &ProfileReport, window: (f64, f64)) -> Option<HashSet<String
     (!symbols.is_empty()).then_some(symbols)
 }
 fn jump_to_profile(window: (f64, f64)) {
+    time::set_range(Some(window));
     options().update(|s| {
-        s.brush = Some(window);
         s.range_filter = true;
         s.mode = Mode::Tree;
         s.pages = 0;
@@ -401,20 +399,76 @@ fn scale() -> impl IntoElement {
         .items_center()
         .gap_1()
         .child(
-            secondary_button("−", || {
-                options().update(|o| o.zoom = o.zoom.saturating_sub(1))
-            })
-            .disabled(|| options().with(|o| o.zoom == 0)),
+            secondary_button("−", time::zoom_out)
+                .test_id("profiler.zoom-out")
+                .disabled(|| time::zoom() == 0),
         )
         .child(scope_chip(
-            || -> SharedString { options().with(|o| format!("{}×", 1 << o.zoom).into()) },
+            || -> SharedString { format!("{}×", 1 << time::zoom()).into() },
             || false,
-            || options().update(|o| o.zoom = 0),
+            time::reset_zoom,
         ))
         .child(
-            secondary_button("+", || options().update(|o| o.zoom = (o.zoom + 1).min(6)))
-                .disabled(|| options().with(|o| o.zoom == 6)),
+            secondary_button("+", time::zoom_in)
+                .test_id("profiler.zoom-in")
+                .disabled(|| time::zoom() == 6),
         )
+}
+
+fn summary(r: &ProfileReport, kind: Kind) -> (usize, f64, f64, usize) {
+    let samples = if !r.timeline.is_empty() {
+        r.timeline.len()
+    } else {
+        r.monitor.len()
+    };
+    let peak = if !r.timeline.is_empty() {
+        r.timeline.iter().map(|p| p.value).fold(0., f64::max)
+    } else {
+        r.monitor.iter().filter_map(|s| s.fps).fold(0., f64::max)
+    };
+    let average = if !r.timeline.is_empty() {
+        let sum: f64 = r.timeline.iter().map(|p| p.value).sum();
+        sum / r.timeline.len().max(1) as f64
+    } else {
+        r.monitor.iter().filter_map(|s| s.fps).sum::<f64>() / r.monitor.len().max(1) as f64
+    };
+    let slow = if kind == Kind::Realtime || r.frames.is_empty() {
+        0
+    } else {
+        r.frames
+            .iter()
+            .filter(|f| f.duration_ms > budget(false))
+            .count()
+    };
+    (samples, peak, average, slow)
+}
+
+fn comparison_banner(
+    current: &ProfileReport,
+    kind: Kind,
+    baseline: &ProfileReport,
+) -> impl IntoElement {
+    let (samples, peak, average, slow) = summary(current, kind);
+    let (base_samples, base_peak, base_average, base_slow) = summary(baseline, Kind::Frame);
+    let delta = |a: f64, b: f64| format!("{a:.2} ({:+.2})", a - b);
+    text(format!(
+        "{} · {} ms ({:+} ms) · {} {:.0}% · {} {} · {} {} · {} {}",
+        tr("profile_view.compare_summary")(),
+        current.duration_ms,
+        current.duration_ms as i64 - baseline.duration_ms as i64,
+        tr("profile_view.samples")(),
+        samples as i64 - base_samples as i64,
+        tr("profile_view.peak")(),
+        delta(peak, base_peak),
+        tr("profile_view.slow_frames")(),
+        slow as i64 - base_slow as i64,
+        tr("profile_view.average")(),
+        delta(average, base_average)
+    ))
+    .test_id("profiler.compare-summary")
+    .w_full()
+    .text_size(px(11.))
+    .text_color(|| theme().ring)
 }
 
 pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
@@ -472,33 +526,42 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
         .gap_1p5()
         .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size.width.0))
         .child(controls)
-        .child(when(
-            || options().with(|s| s.brush.is_some()),
-            || {
-                view()
-                    .w_full()
-                    .flex_row()
-                    .items_center()
-                    .gap_1p5()
-                    .child(
-                        text(|| {
-                            options().with(|s| match s.brush {
-                                Some((t0, t1)) => format!(
-                                    "{}: {t0:.1}–{t1:.1} ms",
-                                    tr("panels.profiler_time_window")()
-                                ),
-                                None => String::new(),
-                            })
-                        })
-                        .text_size(px(11.))
-                        .text_color(crate::theme::link),
-                    )
-                    .child(
-                        secondary_button(tr("panels.profiler_clear_window"), clear_brush)
-                            .test_id("profiler.clear-window"),
-                    )
-            },
-        ))
+        .child(dynamic(|| {
+            let Some((t0, t1)) = time::range() else {
+                return view().into_element();
+            };
+            view()
+                .test_id("profiler.range-summary")
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    text(format!(
+                        "{}: {t0:.1}–{t1:.1} ms (Δ {:.1} ms)",
+                        tr("panels.profiler_time_window")(),
+                        t1 - t0
+                    ))
+                    .text_size(px(11.))
+                    .text_color(crate::theme::link),
+                )
+                .child(
+                    secondary_button(tr("panels.profiler_clear_window"), clear_brush)
+                        .test_id("profiler.clear-window"),
+                )
+                .into_element()
+        }))
+        .child(time::flags_bar())
+        .child({
+            let compare_source = r.clone();
+            dynamic(move || {
+                let Some(baseline) = super::compare_baseline() else {
+                    return view().into_element();
+                };
+                comparison_banner(&compare_source, kind, &baseline).into_element()
+            })
+        })
         .child(when(
             || selection().with(|s| s.selected.is_some()),
             || {
@@ -511,7 +574,8 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
         ))
         .child(dynamic(move || {
             let s = options().get();
-            let width = viewport.get().max(1.) * (1 << s.zoom) as f32;
+            let window = time::range();
+            let width = viewport.get().max(1.) * (1 << time::zoom()) as f32;
             if kind == Kind::Energy {
                 return energy::panel(r.clone(), width).into_element();
             }
@@ -519,7 +583,7 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
             let mut rows = Rows::new(&r, &s);
             out = out.child(caption(format!("{} ms", r.duration_ms)));
             if !r.monitor.is_empty() {
-                out = out.child(lanes::monitor(&r, width, s.brush));
+                out = out.child(lanes::monitor(&r, width, window));
             }
             if !r.allocations.is_empty() {
                 out = out.child(lanes::allocations(&r, &s));
@@ -539,7 +603,7 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
                     kind,
                     width,
                     s.high_rate,
-                    s.brush,
+                    window,
                     &s.query,
                 ));
             }
@@ -830,12 +894,7 @@ fn flame(
             .element_ref(&host)
             .on_wheel(move |e: &WheelEvent| {
                 if e.modifiers.ctrl || e.modifiers.cmd {
-                    let dy = e.delta.points(px(32.)).y.0;
-                    if dy < 0. {
-                        options().update(|o| o.zoom = (o.zoom + 1).min(6));
-                    } else if dy > 0. {
-                        options().update(|o| o.zoom = o.zoom.saturating_sub(1));
-                    }
+                    time::zoom_by_wheel(e.delta.points(px(32.)).y.0);
                 }
             })
             .child(plotted),
@@ -855,7 +914,7 @@ impl<'a> Rows<'a> {
             s,
             query: s.query.to_lowercase(),
             symbols: if s.range_filter {
-                s.brush.and_then(|window| range_symbols(report, window))
+                time::range().and_then(|window| range_symbols(report, window))
             } else {
                 None
             },
@@ -1075,30 +1134,6 @@ fn peaks(points: &[ProfilePoint], width: f32) -> Vec<(usize, ProfilePoint)> {
     }
     bins
 }
-fn ruler(width: f32, duration_ms: f64) -> View {
-    let mut bar = view()
-        .relative()
-        .w(px(width))
-        .h(px(18.))
-        .border_b_1()
-        .border_color(|| theme().border);
-    let ticks = 5usize;
-    for i in 0..ticks {
-        let ratio = i as f32 / (ticks - 1) as f32;
-        let ms = duration_ms * f64::from(ratio);
-        let left = (width * ratio - if i == ticks - 1 { 42. } else { 0. }).max(0.);
-        bar = bar.child(
-            text(format!("{ms:.0} ms"))
-                .absolute()
-                .left(px(left))
-                .top(px(2.))
-                .text_size(px(10.))
-                .text_color(|| theme().muted_foreground),
-        );
-    }
-    bar
-}
-
 fn brush_interaction(
     bars: View,
     samples: Vec<(ElementRef, f32)>,
@@ -1137,7 +1172,7 @@ fn brush_interaction(
         let (a, b) = range(event);
         drag.set(None);
         if let Some(interval) = window_from_drag(a, b, width, duration_ms) {
-            options().update(|s| s.brush = Some(interval));
+            time::set_range(Some(interval));
         }
     })
     .on_responder_terminate(move |_: &ResponderEvent| drag.set(None))
@@ -1184,6 +1219,30 @@ fn timeline_and_lanes(
             .h(px(100.))
             .bg(|| theme().muted)
             .overflow_hidden();
+        if let Some(baseline) = super::compare_baseline() {
+            let base_max = baseline
+                .timeline
+                .iter()
+                .map(|p| p.value)
+                .fold(f64::EPSILON, f64::max);
+            for p in &baseline.timeline {
+                if p.time_ms < 0. || p.time_ms > duration_ms {
+                    continue;
+                }
+                let left = (p.time_ms / duration_ms) as f32 * width;
+                let h = 96. * (p.value / base_max) as f32;
+                bars = bars.child(
+                    view()
+                        .test_id("profile-baseline-bar")
+                        .absolute()
+                        .bottom(px(0.))
+                        .left(px(left))
+                        .w(px(2.))
+                        .h(px(h.clamp(1., 96.)))
+                        .bg(|| theme().muted_foreground.opacity(0.45)),
+                );
+            }
+        }
         let bins = peaks(&r.timeline, width);
         let step = width / bins.len().max(1) as f32;
         let mut sample_offsets = Vec::with_capacity(bins.len());
@@ -1260,7 +1319,7 @@ fn timeline_and_lanes(
         ));
     }
 
-    stack = stack.child(ruler(width, duration_ms));
+    stack = stack.child(time::ruler(width, duration_ms));
 
     let q = query.to_lowercase();
     let filtered_stages: Vec<&LaunchStage> = r
@@ -1335,6 +1394,9 @@ fn timeline_and_lanes(
 
     // All timeline bars, the shared time ruler, and every launch swimlane
     // share this single horizontal scroll container so timestamps stay aligned.
+    let stack = time::track_hover(stack, width, duration_ms)
+        .relative()
+        .child(time::overlay(width, duration_ms, "profiler.hairline"));
     view()
         .w_full()
         .flex_col()
@@ -1342,12 +1404,7 @@ fn timeline_and_lanes(
         .child(caption(label))
         .on_wheel(move |e: &WheelEvent| {
             if e.modifiers.ctrl || e.modifiers.cmd {
-                let dy = e.delta.points(px(32.)).y.0;
-                if dy < 0. {
-                    options().update(|o| o.zoom = (o.zoom + 1).min(6));
-                } else if dy > 0. {
-                    options().update(|o| o.zoom = o.zoom.saturating_sub(1));
-                }
+                time::zoom_by_wheel(e.delta.points(px(32.)).y.0);
             }
         })
         .child(scroll().horizontal().w_full().child(stack))
@@ -1778,7 +1835,7 @@ mod tests {
             .child(
                 button()
                     .test_id("set-window")
-                    .on_press(|| options().update(|s| s.brush = Some((400., 650.))))
+                    .on_press(|| time::set_range(Some((400., 650.))))
                     .child(text("Set window")),
             )
             .child(report(data, Kind::Cpu))

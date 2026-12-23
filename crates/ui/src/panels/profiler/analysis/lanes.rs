@@ -1,3 +1,4 @@
+use super::super::super::time;
 use super::*;
 use open_deveco_core::{MonitorSample, TraceSpan};
 use std::collections::BTreeMap;
@@ -27,7 +28,7 @@ pub(super) fn monitor(
         .w(px(width))
         .flex_col()
         .gap_1()
-        .child(ruler(width, duration));
+        .child(time::ruler(width, duration));
     let drag = signal(None::<(f32, f32)>);
     for (i, (key, unit, metric)) in METRICS.into_iter().enumerate() {
         let samples: Vec<_> = report
@@ -106,6 +107,9 @@ pub(super) fn monitor(
             .child(caption(format!("{label} · {latest}")))
             .child(brush_interaction(bars, offsets, drag, width, duration));
     }
+    let lanes = time::track_hover(lanes, width, duration)
+        .relative()
+        .child(time::overlay(width, duration, "profiler.monitor-hairline"));
     scroll().horizontal().w_full().child(lanes)
 }
 

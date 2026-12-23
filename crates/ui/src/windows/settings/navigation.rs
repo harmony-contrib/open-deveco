@@ -7,7 +7,7 @@ use SettingsPage::*;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-const PAGES: [SettingsPage; 43] = [
+const PAGES: [SettingsPage; 44] = [
     Appearance,
     System,
     Updates,
@@ -48,6 +48,7 @@ const PAGES: [SettingsPage; 43] = [
     Tools,
     Terminal,
     ExternalTools,
+    GraphicsProfiler,
     ActionsOnSave,
     Mcp,
     Exposed,
@@ -78,6 +79,7 @@ fn label(page: SettingsPage) -> &'static str {
         Debugger => "settings_categories.debugger",
         Ohpm => "settings_categories.ohpm",
         ExternalTools => "settings_categories.external_tools",
+        GraphicsProfiler => "settings_categories.graphics_profiler",
         Hvigor => "settings_categories.hvigor",
         AutoSync => "settings_categories.auto_sync",
 
@@ -111,7 +113,7 @@ fn parent(page: SettingsPage) -> Option<SettingsPage> {
         AutoImport | Folding | SmartKeys | EditorTabs => Some(EditorGeneral),
         Debugger | Ohpm | Hvigor | AutoSync | HotReload | MemorySettings => Some(Build),
         Clangd => Some(Languages),
-        Terminal | ExternalTools => Some(Tools),
+        Terminal | ExternalTools | GraphicsProfiler => Some(Tools),
         Toolchains => Some(Build),
         Exposed => Some(Mcp),
         Mcp => Some(Tools),
@@ -140,6 +142,9 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         Debugger => "debugger",
         Ohpm => "ohpm",
         ExternalTools => "external tools",
+        GraphicsProfiler => {
+            "graphics profiler gpu render capture frame texture shader framebuffer 图形 渲染 抓帧 纹理 着色器 缓冲"
+        }
         Hvigor => "hvigor",
         AutoSync => "auto sync",
 

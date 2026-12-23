@@ -3098,6 +3098,18 @@ pub trait ProfilerService: Send + Sync {
     ) -> Vec<crate::OverdrawRegion> {
         Vec::new()
     }
+    /// Capture one or more Graphics Profiler frames. Implementations that
+    /// only support the AppAnalyzer frame return a single capture.
+    fn capture_graphics_profiler(
+        &self,
+        device_id: &str,
+        bundle: &str,
+        _settings: &crate::GraphicsProfilerPreferences,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<Vec<crate::GraphicsFrameCapture>> {
+        self.capture_graphics(device_id, bundle, cancel)
+            .map(|frame| vec![frame])
+    }
     fn render_quality_report(
         &self,
         _report: &crate::AppQualityReport,

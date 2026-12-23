@@ -89,6 +89,7 @@ pub enum SettingsPage {
     Debugger,
     Ohpm,
     ExternalTools,
+    GraphicsProfiler,
     Hvigor,
     AutoSync,
     Font,
@@ -276,6 +277,10 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
         ExternalTools => state().with(|s| {
             s.pref_draft.developer_tools.external_tools
                 != s.preferences.developer_tools.external_tools
+        }),
+        GraphicsProfiler => state().with(|s| {
+            s.pref_draft.developer_tools.graphics_profiler
+                != s.preferences.developer_tools.graphics_profiler
         }),
         Hvigor => state().with(|s| {
             s.pref_draft.developer_tools.hvigor != s.preferences.developer_tools.hvigor
@@ -904,7 +909,7 @@ fn sync_pages(draft: &mut IdePreferences, saved: &IdePreferences, incoming: &Ide
         inlay_hint_languages
     );
     page!(customization, colors, live_templates, file_templates, todo);
-    page!(developer_tools, debugger, ohpm, hvigor);
+    page!(developer_tools, debugger, ohpm, hvigor, graphics_profiler);
     let old = &saved.developer_tools;
     let new = &incoming.developer_tools;
     let local = &mut draft.developer_tools;
@@ -1044,6 +1049,8 @@ fn right_pins() -> impl Iterator<Item = &'static str> {
         R::Hvigor,
         R::AppAnalyzer,
         R::Previewer,
+        R::GraphicsProfiler,
+        R::Simulator,
     ]
     .into_iter()
     .map(R::i18n_key)

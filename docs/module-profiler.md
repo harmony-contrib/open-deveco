@@ -59,6 +59,14 @@
 
 图形分析在前台应用采集一次 RenderService 节点树与相邻设备截屏。以节点 ID 高位中的进程号筛选，按绝对绘制矩形和遍历顺序展示步骤。过度绘制使用最长边最多 96 格的网格统计当前步骤之前及当前步骤覆盖的区域，按 1、2、3、4 次及以上着色。未提供节点耗时、纹理和帧缓冲字节数时显示横线。缺少目标绘制树时明确标出按布局估算。区域叠加用于定位重叠，无法替代 GPU 片元计数或底层命令重放。
 
+### Graphics Profiler 与共享时间导航
+
+右侧 **Graphics Profiler** 工具窗通过 `ProfilerService::capture_graphics_profiler` 采集帧流。解析与 `crates/profiler/src/graphics.rs` 中的 AppAnalyzer 图形分析共用同一份 RenderService 解析器：节点生成为 Render Pass / Draw Call 树，并汇总帧耗时、GPU 耗时、GPU 功耗、Draw Call、三角形、顶点、纹理和帧缓冲内存等计数器；设备未上报的字段保留为空值并在界面显示不可用。纹理按节点纹理字节数或图片节点记录，Shader 来自节点上的着色器/管线名，帧缓冲汇总帧缓冲字节与屏幕尺寸。`verify_buffer_access` 会检查解析出的绘制矩形是否位于截屏范围内。缺少 RenderService 树时保留布局估算并明确标注 GPU 计时与 Draw Call 不可用。
+
+`GraphicsProfilerPreferences` 保存于开发者工具偏好：捕获帧数限制为 1 至 10，范围区分下一次呈现与相关呈现，可开关引用全部资源与缓冲区访问校验。外部可执行文件路径为可选预留配置；内置采集不依赖外部工具。捕获结果保存在当前工程会话的帧列表中，可切换帧并切换绘制边界或过度绘制叠加，画布支持缩放与滚动，资源检查器分纹理、着色器和帧缓冲三类展示元数据与预览。
+
+Profiler 首页使用 `PROFILE_SCENARIO_TEMPLATES` 场景模板库展示各采集场景的泳道图例、采样参数和进程要求。Trace、CPU、Graphics Profiler 与 Simulator Profiler 共用 `panels/profiler/time.rs` 的同步时间视图：鼠标悬停更新跨泳道垂直游标并显示毫秒读数，拖动标尺建立区段并显示区段摘要，滚轮或按钮缩放时间标尺，双击重置缩放；用户可在游标或区段处添加时间标记（Flags）并在各视图间同步显示。会话工具栏可选择另一份采样作为对比基线，比较摘要显示时长、采样点、峰值、平均值和慢帧差值，时间轴叠加基线柱形。
+
 ## 3. 独立测试验证
 
 ```bash

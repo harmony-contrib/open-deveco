@@ -212,6 +212,9 @@ actions! {
         "ui_generation.title", "", "", always, || store::select_bottom_stripe_tab(BottomTab::UiGeneration);
         "hvigor.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Hvigor);
         "tabs.previewer", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Previewer);
+        "tabs.graphics_profiler", "", "", always, || store::select_right_stripe_tab(RightPanelTab::GraphicsProfiler);
+        "tabs.simulator", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Simulator);
+        "tabs.simulator_profiler", "", "", always, || store::select_bottom_stripe_tab(BottomTab::SimulatorProfiler);
         "kit.title", "alt+k", "", always, || store::select_right_stripe_tab(RightPanelTab::Kits);
         "kit.partner", "", "", always, store::kit::open_partners;
         "kit.ohpm", "", "", always, store::open_ohpm_window;
