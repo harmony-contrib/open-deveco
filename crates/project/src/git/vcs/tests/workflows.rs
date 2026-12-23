@@ -935,3 +935,279 @@ fn non_conflicting_resolution_only_stages_fully_mergeable_files() {
         Snapshot::Progress(Some(Progress::Merging))
     );
 }
+
+#[test]
+fn branch_tree_actions_create_rebase_compare_and_browse() {
+    let repo = Repo::new("branch-actions");
+    commit(&repo, "file", "base");
+    let base = Repository(&repo.0).head().unwrap();
+    repo.apply(Operation::Workflow(Workflow::CreateBranchFrom {
+        id: base.clone(),
+        name: "feature".into(),
+        checkout: false,
+    }));
+    assert!(
+        execute(
+            &repo.0,
+            &request(Operation::Workflow(Workflow::CreateBranchFrom {
+                id: base.clone(),
+                name: "feature".into(),
+                checkout: false,
+            }))
+        )
+        .is_err()
+    );
+    assert_eq!(Repository(&repo.0).branch().unwrap(), "main");
+    repo.git(&["checkout", "feature"]);
+    commit(&repo, "feature", "feature change");
+    repo.git(&["checkout", "main"]);
+    commit(&repo, "main", "main change");
+    repo.apply(Operation::Workflow(Workflow::CheckoutRebase {
+        branch: "feature".into(),
+        onto: "main".into(),
+    }));
+    assert_eq!(Repository(&repo.0).branch().unwrap(), "feature");
+    let log = Repository(&repo.0).git(&["log", "--format=%s"]).unwrap();
+    assert!(log.contains("main change") && log.contains("feature change"));
+    assert!(
+        execute(
+            &repo.0,
+            &request(Operation::Workflow(Workflow::CheckoutRebase {
+                branch: "main".into(),
+                onto: "main".into(),
+            }))
+        )
+        .is_err()
+    );
+    let from = GitRef {
+        kind: RefKind::Local,
+        name: "feature".into(),
+    };
+    let to = GitRef {
+        kind: RefKind::Local,
+        name: "main".into(),
+    };
+    let Snapshot::CompareBranches { commits, files, .. } = snapshot(
+        &repo,
+        Query::CompareBranches {
+            from: from.clone(),
+            to: to.clone(),
+        },
+    ) else {
+        panic!()
+    };
+    assert!(commits.iter().any(|c| c.message == "feature change"));
+    assert!(files.iter().any(|f| f.path == "feature"));
+    let Response::Diff { patch } = repo.read(Operation::CompareBranches {
+        from: from.clone(),
+        to: to.clone(),
+        path: None,
+    }) else {
+        panic!()
+    };
+    assert!(patch.contains("+feature change"));
+    let Response::Diff { patch } = repo.read(Operation::CompareBranches {
+        from,
+        to,
+        path: Some("feature".into()),
+    }) else {
+        panic!()
+    };
+    assert!(patch.contains("+feature change"));
+    std::fs::write(repo.0.join("feature"), "local edit").unwrap();
+    let Response::Diff { patch } = repo.read(Operation::CompareWorkingTree {
+        reference: "refs/heads/feature".into(),
+    }) else {
+        panic!()
+    };
+    assert!(patch.contains("+local edit"));
+    repo.git(&["checkout", "--", "feature"]);
+    let head = Repository(&repo.0).head().unwrap();
+    repo.apply(Operation::Workflow(Workflow::CreateBranchFrom {
+        id: head,
+        name: "topic".into(),
+        checkout: true,
+    }));
+    assert_eq!(Repository(&repo.0).branch().unwrap(), "topic");
+    let Snapshot::BrowseRevision { files, .. } =
+        snapshot(&repo, Query::BrowseRevision { id: "HEAD".into() })
+    else {
+        panic!()
+    };
+    assert!(files.contains(&"file".to_owned()));
+}
+
+#[test]
+fn remote_branch_update_compare_and_push_up_to_commit() {
+    let repo = Repo::new("remote-branch");
+    let remote = Repo::new("remote-bare");
+    remote.git(&["config", "core.bare", "true"]);
+    commit(&repo, "file", "base");
+    repo.git(&[
+        "remote",
+        "add",
+        "origin",
+        remote.0.to_str().expect("temporary remote path is UTF-8"),
+    ]);
+    let base = Repository(&repo.0).head().unwrap();
+    repo.apply(Operation::Workflow(Workflow::PushUpTo {
+        id: base.clone(),
+        remote: "origin".into(),
+        branch: "main".into(),
+    }));
+    let remote_repo = Repository(&remote.0);
+    assert_eq!(remote_repo.resolve("refs/heads/main").unwrap(), base);
+    repo.apply(Operation::Workflow(Workflow::FetchRemote {
+        remote: "origin".into(),
+    }));
+    assert!(
+        Repository(&repo.0)
+            .references()
+            .unwrap()
+            .iter()
+            .any(|r| r.kind == RefKind::Remote && r.name == "origin/main")
+    );
+    repo.git(&["branch", "--track", "tracked", "origin/main"]);
+    let peer = Repo::new("remote-peer");
+    peer.git(&[
+        "remote",
+        "add",
+        "origin",
+        remote.0.to_str().expect("temporary remote path is UTF-8"),
+    ]);
+    peer.git(&["fetch", "origin"]);
+    peer.git(&["checkout", "-b", "main", "origin/main"]);
+    commit(&peer, "remote", "remote change");
+    let remote_tip = Repository(&peer.0).head().unwrap();
+    peer.git(&["push", "origin", "main"]);
+    repo.apply(Operation::Workflow(Workflow::FetchRemote {
+        remote: "origin".into(),
+    }));
+    repo.apply(Operation::Workflow(Workflow::UpdateBranch {
+        branch: "tracked".into(),
+    }));
+    assert_eq!(
+        Repository(&repo.0).resolve("refs/heads/tracked").unwrap(),
+        remote_tip
+    );
+    let Snapshot::PushTarget { target, .. } = snapshot(
+        &repo,
+        Query::PushUpTo {
+            id: remote_tip.clone(),
+        },
+    ) else {
+        panic!()
+    };
+    assert_eq!(target.source, remote_tip);
+    assert_eq!(target.remote, "origin");
+    assert_eq!(target.branch, "main");
+    assert!(
+        execute(
+            &repo.0,
+            &request(Operation::Workflow(Workflow::UpdateBranch {
+                branch: "main".into(),
+            }))
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn commit_history_reword_undo_fixup_drop_and_export() {
+    let repo = Repo::new("commit-history");
+    commit(&repo, "file", "one");
+    let first = Repository(&repo.0).head().unwrap();
+    commit(&repo, "file", "two");
+    commit(&repo, "other", "three");
+    let third = Repository(&repo.0).head().unwrap();
+    repo.apply(Operation::Workflow(Workflow::RewordCommit {
+        id: third.clone(),
+        message: "three edited".into(),
+    }));
+    let edited = Repository(&repo.0).head().unwrap();
+    assert_ne!(edited, third);
+    assert_eq!(
+        Repository(&repo.0)
+            .git(&["show", "-s", "--format=%s", "HEAD"])
+            .unwrap()
+            .trim(),
+        "three edited"
+    );
+    let second = Repository(&repo.0).resolve("HEAD~1").unwrap();
+    repo.apply(Operation::Workflow(Workflow::RewordCommit {
+        id: second,
+        message: "two edited".into(),
+    }));
+    let log = Repository(&repo.0).git(&["log", "--format=%s"]).unwrap();
+    assert!(log.contains("three edited") && log.contains("two edited") && log.contains("one"));
+    assert_eq!(std::fs::read_to_string(repo.0.join("file")).unwrap(), "two");
+    let head = Repository(&repo.0).head().unwrap();
+    repo.apply(Operation::Workflow(Workflow::ExportCommit {
+        id: head,
+        file: "head.patch".into(),
+    }));
+    let patch = std::fs::read_to_string(repo.0.join("head.patch")).unwrap();
+    assert!(patch.contains("three edited") && patch.contains("other"));
+    std::fs::write(repo.0.join("file"), "fixed").unwrap();
+    repo.git(&["add", "file"]);
+    let previous = Repository(&repo.0).resolve("HEAD~1").unwrap();
+    repo.apply(Operation::Workflow(Workflow::FixupCommit {
+        id: previous,
+        squash: false,
+    }));
+    let subjects = Repository(&repo.0).git(&["log", "--format=%s"]).unwrap();
+    assert!(!subjects.contains("fixup!"));
+    assert_eq!(
+        Repository(&repo.0)
+            .git(&["show", "-s", "--format=%s", "HEAD~1"])
+            .unwrap()
+            .trim(),
+        "two edited"
+    );
+    assert_eq!(
+        Repository(&repo.0).git(&["show", "HEAD~1:file"]).unwrap(),
+        "fixed"
+    );
+    let head = Repository(&repo.0).head().unwrap();
+    let parent = Repository(&repo.0).resolve("HEAD~1").unwrap();
+    repo.apply(Operation::Workflow(Workflow::UndoCommit {
+        id: head.clone(),
+    }));
+    assert_eq!(Repository(&repo.0).head().unwrap(), parent);
+    let Response::Status { changes, .. } = repo.read(Operation::Status) else {
+        panic!()
+    };
+    assert!(changes.iter().any(|c| c.staged && c.path == "other"));
+    repo.git(&["reset", "--hard", &parent]);
+    commit(&repo, "extra", "extra");
+    let drop_target = Repository(&repo.0).resolve("HEAD~1").unwrap();
+    repo.apply(Operation::Workflow(Workflow::DropCommit {
+        id: drop_target,
+    }));
+    let log = Repository(&repo.0).git(&["log", "--format=%s"]).unwrap();
+    assert!(!log.contains("two edited") && log.contains("extra") && log.contains("one"));
+    let head = Repository(&repo.0).head().unwrap();
+    repo.apply(Operation::Workflow(Workflow::DropCommit { id: head }));
+    assert_eq!(Repository(&repo.0).head().unwrap(), first);
+    for flow in [
+        Workflow::UndoCommit { id: first.clone() },
+        Workflow::RewordCommit {
+            id: first.clone(),
+            message: "  ".into(),
+        },
+        Workflow::FixupCommit {
+            id: first.clone(),
+            squash: false,
+        },
+        Workflow::DropCommit { id: first.clone() },
+        Workflow::ExportCommit {
+            id: first.clone(),
+            file: "head.patch".into(),
+        },
+    ] {
+        assert!(
+            execute(&repo.0, &request(Operation::Workflow(flow))).is_err(),
+            "expected validation error"
+        );
+    }
+}

@@ -2,6 +2,7 @@
 mod branches;
 mod changes;
 pub(super) use changes::format_patch;
+mod commits;
 mod management;
 mod replay;
 pub use replay::edit_rebase_sequence;
@@ -48,6 +49,34 @@ impl Repository<'_> {
             return Err(invalid("Invalid amend marker"));
         }
         Ok(std::fs::read_to_string(path).map_err(io)?.trim() == head)
+    }
+
+    pub(super) fn current_branch(&self) -> CoreResult<String> {
+        let branch = self.git(&["branch", "--show-current"])?.trim().to_owned();
+        if branch.is_empty() {
+            return Err(invalid("Select a local branch first"));
+        }
+        self.verify_branch(&branch)?;
+        Ok(branch)
+    }
+
+    pub(super) fn resolve_reference(&self, reference: &GitRef) -> CoreResult<String> {
+        let namespace = match reference.kind {
+            RefKind::Local => "heads",
+            RefKind::Remote => "remotes",
+            RefKind::Tag => "tags",
+        };
+        let full = format!("refs/{namespace}/{}", reference.name);
+        self.git(&["check-ref-format", &full])?;
+        self.resolve(&full)
+    }
+
+    pub(super) fn commit_parents(&self, id: &str) -> CoreResult<Vec<String>> {
+        Ok(self
+            .git(&["show", "-s", "--no-show-signature", "--format=%P", id, "--"])?
+            .split_ascii_whitespace()
+            .map(str::to_owned)
+            .collect())
     }
 
     pub(super) fn progress(&self) -> CoreResult<Option<Progress>> {
@@ -144,6 +173,20 @@ impl Repository<'_> {
                 .collect()
             }),
             Query::Replay { base } => Snapshot::Replay(self.replay(&self.resolve(base)?)?),
+            Query::CompareBranches { from, to } => self.compare_branches_snapshot(from, to)?,
+            Query::BrowseRevision { id } => {
+                let hash = self.resolve(id)?;
+                let raw = self.git(&["ls-tree", "-r", "--name-only", "-z", &hash, "--"])?;
+                Snapshot::BrowseRevision {
+                    id: hash,
+                    files: raw
+                        .split_terminator('\0')
+                        .filter(|path| !path.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                }
+            }
+            Query::PushUpTo { id } => self.push_up_to_target(id)?,
             Query::Compare {
                 path,
                 reference: GitRef { kind, name },
@@ -240,9 +283,20 @@ impl Repository<'_> {
             Workflow::Push(_)
             | Workflow::FetchAll
             | Workflow::DeleteRemoteBranch { .. }
+            | Workflow::CreateBranchFrom { .. }
             | Workflow::RenameBranch { .. }
             | Workflow::ForceDeleteBranch { .. }
+            | Workflow::CheckoutRebase { .. }
+            | Workflow::MergeRef { .. }
+            | Workflow::UpdateBranch { .. }
+            | Workflow::FetchRemote { .. }
             | Workflow::UpdateSubmodules => self.review_branch(flow, p)?,
+            Workflow::RewordCommit { .. }
+            | Workflow::UndoCommit { .. }
+            | Workflow::FixupCommit { .. }
+            | Workflow::DropCommit { .. }
+            | Workflow::PushUpTo { .. }
+            | Workflow::ExportCommit { .. } => self.review_commit(flow, p, &changes)?,
             Workflow::Update { .. } => {
                 let snapshot = self.worktree_snapshot()?;
                 p.revision.push_str(&format!("\nautostash={snapshot}\n"));
@@ -402,9 +456,20 @@ impl Repository<'_> {
             Workflow::Push(_)
             | Workflow::FetchAll
             | Workflow::DeleteRemoteBranch { .. }
+            | Workflow::CreateBranchFrom { .. }
             | Workflow::RenameBranch { .. }
             | Workflow::ForceDeleteBranch { .. }
+            | Workflow::CheckoutRebase { .. }
+            | Workflow::MergeRef { .. }
+            | Workflow::UpdateBranch { .. }
+            | Workflow::FetchRemote { .. }
             | Workflow::UpdateSubmodules => self.apply_branch(flow, plan),
+            Workflow::RewordCommit { .. }
+            | Workflow::UndoCommit { .. }
+            | Workflow::FixupCommit { .. }
+            | Workflow::DropCommit { .. }
+            | Workflow::PushUpTo { .. }
+            | Workflow::ExportCommit { .. } => self.apply_commit(flow, plan),
             Workflow::Revert { .. } => self.run_history(&["revert", "--no-edit", target]),
             Workflow::Commit {
                 message,

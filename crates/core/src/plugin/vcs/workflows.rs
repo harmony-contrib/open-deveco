@@ -1,6 +1,7 @@
 //! Native operations and snapshots. None are deserializable by VCS guests.
 use super::{Commit, GitRef};
 use crate::PullStrategy;
+use crate::plugin::VcsChange;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LogSearch {
@@ -132,12 +133,22 @@ pub enum Query {
         path: String,
         reference: GitRef,
     },
+    CompareBranches {
+        from: GitRef,
+        to: GitRef,
+    },
+    BrowseRevision {
+        id: String,
+    },
     Messages,
     Sources {
         only: Option<String>,
     },
     Replay {
         base: String,
+    },
+    PushUpTo {
+        id: String,
     },
 }
 
@@ -162,6 +173,16 @@ pub enum Snapshot {
     Messages(Vec<String>),
     Sources(Vec<CommitSource>),
     Replay(Vec<Commit>),
+    CompareBranches {
+        from: GitRef,
+        to: GitRef,
+        commits: Vec<Commit>,
+        files: Vec<VcsChange>,
+    },
+    BrowseRevision {
+        id: String,
+        files: Vec<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,6 +208,11 @@ pub enum Workflow {
     },
     Push(PushTarget),
     FetchAll,
+    CreateBranchFrom {
+        id: String,
+        name: String,
+        checkout: bool,
+    },
     RenameBranch {
         name: String,
         new_name: String,
@@ -194,12 +220,49 @@ pub enum Workflow {
     ForceDeleteBranch {
         name: String,
     },
+    CheckoutRebase {
+        branch: String,
+        onto: String,
+    },
+    MergeRef {
+        source: String,
+        target: String,
+    },
+    UpdateBranch {
+        branch: String,
+    },
+    FetchRemote {
+        remote: String,
+    },
     DeleteRemoteBranch {
         remote: String,
         branch: String,
     },
     Revert {
         id: String,
+    },
+    RewordCommit {
+        id: String,
+        message: String,
+    },
+    UndoCommit {
+        id: String,
+    },
+    FixupCommit {
+        id: String,
+        squash: bool,
+    },
+    DropCommit {
+        id: String,
+    },
+    PushUpTo {
+        id: String,
+        remote: String,
+        branch: String,
+    },
+    ExportCommit {
+        id: String,
+        file: String,
     },
     UpdateSubmodules,
     Update {

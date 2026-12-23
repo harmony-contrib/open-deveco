@@ -42,6 +42,12 @@ pub(crate) enum Dialog {
     UnstashAs,
     Apply,
     Compare,
+    CompareBranches,
+    NewBranch,
+    Reword,
+    ExportCommit,
+    PushUpTo,
+    BrowseRevision,
     Messages,
     Checks,
 }
@@ -70,6 +76,12 @@ impl Dialog {
             Self::UnstashAs => "vcs.unstash_as_branch",
             Self::Apply => "vcs.apply_patch",
             Self::Compare => "vcs.compare_ref",
+            Self::CompareBranches => "vcs.compare_branches",
+            Self::NewBranch => "vcs.new_branch",
+            Self::Reword => "vcs.edit_commit_message",
+            Self::ExportCommit => "vcs.create_patch_commit",
+            Self::PushUpTo => "vcs.push_up_to_here",
+            Self::BrowseRevision => "vcs.browse_revision",
             Self::Messages => "vcs.messages",
             Self::Checks => "vcs.options",
         }
@@ -88,10 +100,27 @@ pub(super) fn title(flow: &Workflow) -> &'static str {
         }
         Workflow::Push(_) => "vcs.push",
         Workflow::FetchAll => "vcs.fetch_all",
+        Workflow::CreateBranchFrom { .. } => "vcs.new_branch",
         Workflow::RenameBranch { .. } => "vcs.rename_branch",
         Workflow::ForceDeleteBranch { .. } => "vcs.force_delete",
         Workflow::DeleteRemoteBranch { .. } => "vcs.delete_remote",
+        Workflow::CheckoutRebase { .. } => "vcs.checkout_rebase",
+        Workflow::MergeRef { .. } => "vcs.merge_into",
+        Workflow::UpdateBranch { .. } => "vcs.update_action",
+        Workflow::FetchRemote { .. } => "vcs.fetch",
         Workflow::Revert { .. } => "vcs.revert_commit",
+        Workflow::RewordCommit { .. } => "vcs.edit_commit_message",
+        Workflow::UndoCommit { .. } => "vcs.undo_commit",
+        Workflow::FixupCommit { squash, .. } => {
+            if *squash {
+                "vcs.squash_into"
+            } else {
+                "vcs.fixup_commit"
+            }
+        }
+        Workflow::DropCommit { .. } => "vcs.drop_commit",
+        Workflow::PushUpTo { .. } => "vcs.push_up_to_commit",
+        Workflow::ExportCommit { .. } => "vcs.create_patch_commit",
         Workflow::UpdateSubmodules => "vcs.update_submodules",
         Workflow::SetRemote { .. } => "vcs.define_remote",
         Workflow::RemoveRemote { .. } => "vcs.remove_remote",
@@ -147,6 +176,7 @@ struct Fields {
     lease: bool,
     excluded: std::collections::BTreeSet<String>,
     steps: Vec<ReplayStep>,
+    loaded: bool,
 }
 
 pub(crate) fn visible() -> bool {
@@ -229,7 +259,24 @@ pub(super) fn at(page: Dialog, reference: String) {
         fields.location = root.parent().unwrap_or(&root).display().to_string();
         // Worktree creation needs an explicit source branch. Picking a
         // different local branch by sort order can target an unrelated ref.
-        fields.reference.clear();
+        if fields.reference.is_empty() || fields.reference == "HEAD" {
+            fields.reference.clear();
+        } else if fields.reference.starts_with("refs/remotes/") {
+            fields.flag = true;
+            fields.branch = fields
+                .reference
+                .split('/')
+                .skip(3)
+                .collect::<Vec<_>>()
+                .join("/");
+        }
+    }
+    if page == Dialog::NewBranch {
+        fields.flag = true;
+    }
+    if page == Dialog::ExportCommit {
+        let short = fields.reference.chars().take(8).collect::<String>();
+        fields.name = format!("{short}.patch");
     }
     if page == Dialog::Export {
         fields.name = "changes.patch".into();
@@ -243,6 +290,15 @@ pub(super) fn at(page: Dialog, reference: String) {
         Dialog::Remotes | Dialog::PushTag => Operation::Query(Query::Remotes),
         Dialog::Push => Operation::Query(Query::PushTarget {
             source: (fields.reference != "HEAD").then(|| fields.reference.clone()),
+        }),
+        Dialog::PushUpTo => Operation::Query(Query::PushUpTo {
+            id: fields.reference.clone(),
+        }),
+        Dialog::Reword => Operation::Query(Query::Details {
+            id: fields.reference.clone(),
+        }),
+        Dialog::BrowseRevision => Operation::Query(Query::BrowseRevision {
+            id: fields.reference.clone(),
         }),
         Dialog::Submodules => Operation::Query(Query::Submodules),
         Dialog::Worktrees => Operation::Query(Query::Worktrees),
@@ -402,8 +458,22 @@ pub(super) fn reset_saved() {
     saved::reset();
 }
 
+pub(super) fn seed_reword(message: &str) {
+    if crate::projects::local::<Route>().with_untracked(|r| r.page == Dialog::Reword) {
+        let fields = crate::projects::local::<Fields>();
+        if !fields.with_untracked(|f| f.loaded) {
+            fields.update(|f| {
+                f.name = message.to_owned();
+                f.loaded = true;
+            });
+        }
+    }
+}
+
 pub(super) fn seed_push(target: &vcs::PushTarget) {
-    if crate::projects::local::<Route>().with_untracked(|r| r.page == Dialog::Push) {
+    if crate::projects::local::<Route>()
+        .with_untracked(|r| matches!(r.page, Dialog::Push | Dialog::PushUpTo))
+    {
         crate::projects::local::<Fields>().update(|f| {
             f.branch = target.source.clone();
             f.name = target.branch.clone();
@@ -423,43 +493,222 @@ pub(crate) fn fetch() {
     begin(Provider::git(), Operation::Fetch);
 }
 
-pub(super) fn log_menu(root: &std::path::Path, id: &str) -> Vec<AnyElement> {
-    [
-        "vcs.cherry_pick",
-        "vcs.revert_commit",
-        "vcs.rebase",
-        "vcs.interactive",
-        "vcs.reset_to",
-        "vcs.new_tag",
-        "vcs.checkout",
-    ]
-    .into_iter()
-    .map(|key| {
-        let root = root.to_owned();
-        let id = id.to_owned();
-        crate::controls::context_menu_action(None, tr(key), None, writing, move || {
-            if writing() || !store::git::select(root.clone()) {
-                return;
-            }
-            match key {
-                "vcs.revert_commit" => begin(
-                    Provider::git(),
-                    Operation::Workflow(Workflow::Revert { id: id.clone() }),
-                ),
-                "vcs.cherry_pick" => begin(
-                    Provider::git(),
-                    Operation::Workflow(Workflow::CherryPick { id: id.clone() }),
-                ),
-                "vcs.rebase" => at(Dialog::Rebase, id.clone()),
-                "vcs.interactive" => at(Dialog::Interactive, id.clone()),
-                "vcs.reset_to" => at(Dialog::Reset, id.clone()),
-                "vcs.new_tag" => at(Dialog::Tag, id.clone()),
-                _ => at(Dialog::Checkout, id.clone()),
-            }
-        })
-        .into_element()
+pub(super) fn compare_branches(from: vcs::GitRef, to: vcs::GitRef) {
+    if writing() || store::git::selected().is_none() {
+        return;
+    }
+    crate::projects::local::<Fields>().set(Fields::default());
+    crate::projects::local::<Route>().set(Route {
+        root: store::git::selected(),
+        page: Dialog::CompareBranches,
+    });
+    begin(
+        Provider::git(),
+        Operation::Query(Query::CompareBranches { from, to }),
+    );
+}
+
+fn log_action(
+    icon: Option<Lucide>,
+    key: &'static str,
+    root: &std::path::Path,
+    run: impl Fn(&std::path::Path) + 'static,
+) -> AnyElement {
+    let root = root.to_owned();
+    crate::controls::context_menu_action(icon, tr(key), None, writing, move || {
+        if writing() || !store::git::select(root.clone()) {
+            return;
+        }
+        run(&root);
     })
-    .collect()
+    .into_element()
+}
+
+pub(super) fn log_menu(root: &std::path::Path, id: &str) -> Vec<AnyElement> {
+    let short = id.chars().take(8).collect::<String>();
+    let mut items = Vec::new();
+    {
+        let value = id.to_owned();
+        items.push(log_action(
+            Some(Lucide::Copy),
+            "vcs.copy_revision_number",
+            root,
+            move |_| {
+                store::copy_text_to_clipboard(
+                    &nsh_core::t!("vcs.copy_revision_number"),
+                    value.clone(),
+                );
+            },
+        ));
+    }
+    {
+        let value = short.clone();
+        items.push(log_action(
+            Some(Lucide::Copy),
+            "vcs.copy_revision_number_short",
+            root,
+            move |_| {
+                store::copy_text_to_clipboard(
+                    &nsh_core::t!("vcs.copy_revision_number_short"),
+                    value.clone(),
+                );
+            },
+        ));
+    }
+    {
+        let value = id.to_owned();
+        items.push(log_action(
+            Some(Lucide::GitBranch),
+            "vcs.new_branch_from_commit",
+            root,
+            move |_| at(Dialog::NewBranch, value.clone()),
+        ));
+    }
+    {
+        let value = id.to_owned();
+        items.push(log_action(
+            Some(Lucide::GitCompare),
+            "vcs.compare_with_local",
+            root,
+            move |root| {
+                super::diff_tabs::history_detail(
+                    root.to_owned(),
+                    Operation::CompareWorkingTree {
+                        reference: value.clone(),
+                    },
+                    false,
+                );
+            },
+        ));
+    }
+    {
+        let value = id.to_owned();
+        items.push(log_action(
+            Some(Lucide::FolderTree),
+            "vcs.browse_repository_at_revision",
+            root,
+            move |_| at(Dialog::BrowseRevision, value.clone()),
+        ));
+    }
+    items.push(crate::controls::menu_divider().into_element());
+    {
+        let value = id.to_owned();
+        items.push(log_action(
+            Some(Lucide::Undo2),
+            "vcs.undo_commit",
+            root,
+            move |_| {
+                begin(
+                    Provider::git(),
+                    Operation::Workflow(Workflow::UndoCommit { id: value.clone() }),
+                );
+            },
+        ));
+    }
+    {
+        let value = id.to_owned();
+        items.push(log_action(
+            Some(Lucide::Pencil),
+            "vcs.edit_commit_message",
+            root,
+            move |_| at(Dialog::Reword, value.clone()),
+        ));
+    }
+    {
+        let value = id.to_owned();
+        items.push(log_action(
+            Some(Lucide::GitCommitHorizontal),
+            "vcs.fixup_commit",
+            root,
+            move |_| {
+                begin(
+                    Provider::git(),
+                    Operation::Workflow(Workflow::FixupCommit {
+                        id: value.clone(),
+                        squash: false,
+                    }),
+                );
+            },
+        ));
+    }
+    {
+        let value = id.to_owned();
+        items.push(log_action(
+            Some(Lucide::GitMerge),
+            "vcs.squash_into",
+            root,
+            move |_| {
+                begin(
+                    Provider::git(),
+                    Operation::Workflow(Workflow::FixupCommit {
+                        id: value.clone(),
+                        squash: true,
+                    }),
+                );
+            },
+        ));
+    }
+    {
+        let value = id.to_owned();
+        items.push(log_action(
+            Some(Lucide::Trash),
+            "vcs.drop_commit",
+            root,
+            move |_| {
+                begin(
+                    Provider::git(),
+                    Operation::Workflow(Workflow::DropCommit { id: value.clone() }),
+                );
+            },
+        ));
+    }
+    items.push(crate::controls::menu_divider().into_element());
+    for (key, action) in [
+        ("vcs.cherry_pick", 0u8),
+        ("vcs.revert_commit", 1),
+        ("vcs.rebase", 2),
+        ("vcs.interactive", 3),
+        ("vcs.reset_to", 4),
+        ("vcs.new_tag", 5),
+        ("vcs.checkout", 6),
+    ] {
+        let value = id.to_owned();
+        items.push(log_action(None, key, root, move |_| match action {
+            0 => begin(
+                Provider::git(),
+                Operation::Workflow(Workflow::CherryPick { id: value.clone() }),
+            ),
+            1 => begin(
+                Provider::git(),
+                Operation::Workflow(Workflow::Revert { id: value.clone() }),
+            ),
+            2 => at(Dialog::Rebase, value.clone()),
+            3 => at(Dialog::Interactive, value.clone()),
+            4 => at(Dialog::Reset, value.clone()),
+            5 => at(Dialog::Tag, value.clone()),
+            _ => at(Dialog::Checkout, value.clone()),
+        }));
+    }
+    items.push(crate::controls::menu_divider().into_element());
+    {
+        let value = id.to_owned();
+        items.push(log_action(
+            Some(Lucide::ArrowUpFromLine),
+            "vcs.push_up_to_here",
+            root,
+            move |_| at(Dialog::PushUpTo, value.clone()),
+        ));
+    }
+    {
+        let value = id.to_owned();
+        items.push(log_action(
+            Some(Lucide::FileText),
+            "vcs.create_patch_commit",
+            root,
+            move |_| at(Dialog::ExportCommit, value.clone()),
+        ));
+    }
+    items
 }
 
 #[cfg(test)]
@@ -526,6 +775,54 @@ mod tests {
                 crate::modals::dismiss_on_escape(close);
                 dynamic(dialog)
             }))
+    }
+
+    #[component]
+    fn LogMenuHarness() -> impl IntoElement {
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        let root = PathBuf::from("/work/test");
+        crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+            selected: root.clone(),
+            repos: vec![root.clone()],
+            ready: true,
+            ..Default::default()
+        });
+        crate::controls::with_context_menu(
+            view().size_full().child(text("commit row")),
+            log_menu(
+                std::path::Path::new("/work/test"),
+                "0123456789abcdef0123456789abcdef01234567",
+            ),
+        )
+        .into_element()
+    }
+
+    #[test]
+    fn commit_context_menu_exposes_history_actions() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LogMenuHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(1200.), px(940.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("commit row")?;
+        app.right_click("commit row")?;
+        for label in [
+            "Copy Revision Number",
+            "New Branch from Commit…",
+            "Compare with Local",
+            "Browse Repository at Revision",
+            "Undo Commit…",
+            "Edit Commit Message…",
+            "Fixup…",
+            "Squash Into…",
+            "Drop Commit",
+            "Push All up to Here…",
+            "Create Patch…",
+        ] {
+            app.wait_for(label)?;
+        }
+        Ok(())
     }
 
     #[test]

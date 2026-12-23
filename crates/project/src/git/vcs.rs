@@ -27,7 +27,10 @@ use open_deveco_core::{
 };
 use std::path::Path;
 
-use super::{GIT_CMD_TIMEOUT, GitOutput, run_git_inner, validate_workspace_dir};
+use super::{
+    GIT_CMD_TIMEOUT, GitOutput, GitOverride, run_git_configured, run_git_inner,
+    validate_workspace_dir,
+};
 
 const MAX_BYTES: usize = 1024 * 1024;
 // Stream Git output through the bounded reader. Keep the narrower limit for
@@ -48,6 +51,22 @@ impl Repository<'_> {
 
     fn git(&self, args: &[&str]) -> CoreResult<String> {
         let out = self.run(args)?;
+        if !out.success() {
+            return Err(CoreError::ProcessFailed(out.err_summary()));
+        }
+        Ok(out.stdout)
+    }
+
+    fn git_with_env(&self, args: &[&str], env: &[(String, String)]) -> CoreResult<String> {
+        let out = run_git_configured(
+            Some(self.0),
+            args,
+            GIT_CMD_TIMEOUT,
+            Some(REVIEW_BYTES),
+            None,
+            None,
+            Some(GitOverride::Environment(env)),
+        )?;
         if !out.success() {
             return Err(CoreError::ProcessFailed(out.err_summary()));
         }
@@ -384,6 +403,10 @@ pub(crate) fn execute(workspace: &Path, request: &Request) -> CoreResult<Respons
         Operation::CommitFiles { id, from } => repo.revisions(id, from.as_deref(), None, true)?,
         Operation::CompareCommits { from, to, path } => {
             repo.revisions(to, Some(from), path.as_deref(), false)?
+        }
+        Operation::CompareWorkingTree { reference } => repo.compare_working_tree(reference)?,
+        Operation::CompareBranches { from, to, path } => {
+            repo.compare_branches_diff(from, to, path.as_deref())?
         }
         Operation::MergeEditor { path } => Response::MergeEditor(repo.merge_document(path)?.into()),
         Operation::MergeState => Response::MergeState {

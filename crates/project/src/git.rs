@@ -134,6 +134,7 @@ where
 enum GitOverride<'a> {
     Sequence(&'a str),
     Index(&'a Path),
+    Environment(&'a [(String, String)]),
 }
 
 fn run_git_configured<I, S>(
@@ -268,6 +269,11 @@ fn collect_git<S: AsRef<OsStr>>(
         cmd.env("PATH", path)
             .env("GIT_SEQUENCE_EDITOR", name)
             .env("OPEN_DEVECO_REBASE_PLAN", plan);
+    }
+    if let Some(GitOverride::Environment(env)) = override_ {
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
     }
     cmd.args(args)
         .stdin(if input.is_some() {

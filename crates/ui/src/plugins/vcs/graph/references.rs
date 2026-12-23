@@ -42,21 +42,25 @@ fn rows(mut refs: Vec<GitRef>, collapsed: &Folders) -> Vec<Row> {
     result
 }
 
-fn folder(id: GitRef, depth: usize, closed: bool) -> AnyElement {
+fn folder(id: GitRef, depth: usize, closed: bool, current: &str) -> AnyElement {
     let kind = id.kind;
     let name = id.name.rsplit('/').next().unwrap_or_default().to_owned();
-    let label = move || -> SharedString {
-        if depth == 0 {
-            tr(match kind {
-                RefKind::Local => "vcs.local",
-                RefKind::Remote => "vcs.remotes",
-                RefKind::Tag => "vcs.tags",
-            })()
-        } else {
-            name.clone().into()
+    let label = {
+        let name = name.clone();
+        move || -> SharedString {
+            if depth == 0 {
+                tr(match kind {
+                    RefKind::Local => "vcs.local",
+                    RefKind::Remote => "vcs.remotes",
+                    RefKind::Tag => "vcs.tags",
+                })()
+            } else {
+                name.clone().into()
+            }
         }
     };
-    button()
+    let toggle_id = id.clone();
+    let row = button()
         .w_full()
         .h(px(24.))
         .flex_row()
@@ -67,8 +71,8 @@ fn folder(id: GitRef, depth: usize, closed: bool) -> AnyElement {
         .hover(|s| s.bg(|| theme().accent))
         .on_press(move || {
             crate::projects::local::<Folders>().update(|f| {
-                if !f.0.remove(&id) {
-                    f.0.insert(id.clone());
+                if !f.0.remove(&toggle_id) {
+                    f.0.insert(toggle_id.clone());
                 }
             })
         })
@@ -95,67 +99,392 @@ fn folder(id: GitRef, depth: usize, closed: bool) -> AnyElement {
                 .truncate()
                 .text_size(px(12.))
                 .text_color(|| theme().foreground),
-        )
-        .into_element()
+        );
+    let mut items = Vec::new();
+    let toggle = id.clone();
+    let closed_text = if closed {
+        "vcs.expand_group"
+    } else {
+        "vcs.collapse_group"
+    };
+    items.push(
+        icon_menu_action(Some(Lucide::Folder), tr(closed_text), None, move || {
+            crate::projects::local::<Folders>().update(|f| {
+                if !f.0.remove(&toggle) {
+                    f.0.insert(toggle.clone());
+                }
+            })
+        })
+        .into_element(),
+    );
+    if !current.is_empty() {
+        let branch = current.to_owned();
+        items.push(
+            icon_menu_action(
+                Some(Lucide::GitBranch),
+                SharedString::from(nsh_core::t!("vcs.new_branch_from", branch = current)),
+                None,
+                move || workflows::at(workflows::Dialog::NewBranch, branch.clone()),
+            )
+            .disabled(writing)
+            .into_element(),
+        );
+        let source = current.to_owned();
+        items.push(
+            icon_menu_action(
+                Some(Lucide::ArrowUpFromLine),
+                tr("vcs.update_action"),
+                None,
+                move || workflows::at(workflows::Dialog::Update, source.clone()),
+            )
+            .disabled(writing)
+            .into_element(),
+        );
+    }
+    if kind == RefKind::Remote {
+        items.push(
+            icon_menu_action(
+                Some(Lucide::CloudDownload),
+                tr("vcs.fetch_all"),
+                None,
+                move || {
+                    begin(
+                        Provider::git(),
+                        Operation::Workflow(vcs::Workflow::FetchAll),
+                    )
+                },
+            )
+            .disabled(writing)
+            .into_element(),
+        );
+    }
+    with_context_menu(row, items).into_element()
+}
+
+fn show_diff_with_working_tree(reference: String) {
+    if writing() {
+        return;
+    }
+    let Some(root) = store::git::selected() else {
+        return;
+    };
+    super::super::diff_tabs::history_detail(
+        root,
+        Operation::CompareWorkingTree { reference },
+        false,
+    );
 }
 
 // The hover button and secondary click offer exactly the same operations.
 // begin() keeps writes on the existing review and confirmation path.
-fn actions(reference: &GitRef) -> Vec<AnyElement> {
-    let item = |icon, key, op: Operation| {
+fn actions(reference: &GitRef, current: &str) -> Vec<AnyElement> {
+    let item = |icon: Lucide, key: &'static str, op: Operation| {
         icon_menu_action(Some(icon), tr(key), None, move || {
             begin(Provider::git(), op.clone())
         })
         .disabled(writing)
         .into_element()
     };
+    let workflow = |icon: Lucide, key: &'static str, flow: vcs::Workflow| {
+        icon_menu_action(Some(icon), tr(key), None, move || {
+            begin(Provider::git(), Operation::Workflow(flow.clone()))
+        })
+        .disabled(writing)
+        .into_element()
+    };
     let name = reference.name.clone();
-    let tag = name.clone();
-    let rename = name.clone();
-    let source = name.clone();
+    let source_ref = match reference.kind {
+        RefKind::Local => name.clone(),
+        RefKind::Remote => format!("refs/remotes/{name}"),
+        RefKind::Tag => format!("refs/tags/{name}"),
+    };
+    let working_ref = source_ref.clone();
+    let new_branch_from = {
+        let name = name.clone();
+        let source = source_ref.clone();
+        move || -> AnyElement {
+            icon_menu_action(
+                Some(Lucide::GitBranch),
+                SharedString::from(nsh_core::t!("vcs.new_branch_from", branch = name.clone())),
+                None,
+                move || workflows::at(workflows::Dialog::NewBranch, source.clone()),
+            )
+            .disabled(writing)
+            .into_element()
+        }
+    };
+    let new_worktree_from = {
+        let name = name.clone();
+        let source = source_ref.clone();
+        move || -> AnyElement {
+            icon_menu_action(
+                Some(Lucide::FolderPlus),
+                SharedString::from(nsh_core::t!("vcs.new_worktree_from", branch = name.clone())),
+                None,
+                move || workflows::at(workflows::Dialog::NewWorktree, source.clone()),
+            )
+            .disabled(writing)
+            .into_element()
+        }
+    };
+    let show_diff = {
+        let reference = working_ref.clone();
+        let label = tr("vcs.show_diff_with_working_tree");
+        move || -> AnyElement {
+            let value = reference.clone();
+            icon_menu_action(Some(Lucide::GitCompare), label, None, move || {
+                show_diff_with_working_tree(value.clone())
+            })
+            .into_element()
+        }
+    };
+    let compare_with_current = {
+        let from = reference.clone();
+        let current = current.to_owned();
+        move || -> AnyElement {
+            let label = SharedString::from(nsh_core::t!(
+                "vcs.compare_with_branch",
+                branch = current.clone()
+            ));
+            let from = from.clone();
+            let to = GitRef {
+                kind: RefKind::Local,
+                name: current.clone(),
+            };
+            icon_menu_action(Some(Lucide::GitCompare), label, None, move || {
+                workflows::compare_branches(from.clone(), to.clone())
+            })
+            .into_element()
+        }
+    };
     match reference.kind {
-        RefKind::Local => vec![
-            item(
-                Lucide::ArrowRight,
-                "vcs.switch",
-                Operation::SwitchBranch { name: name.clone() },
-            ),
-            item(
-                Lucide::GitMerge,
-                "vcs.merge_into",
-                Operation::Merge { name: name.clone() },
-            ),
+        RefKind::Local if name == current => vec![
+            new_branch_from(),
             icon_menu_action(
                 Some(Lucide::ArrowUpFromLine),
-                tr("vcs.push"),
+                tr("vcs.update_action"),
                 None,
-                move || workflows::at(workflows::Dialog::Push, source.clone()),
+                {
+                    let source = name.clone();
+                    move || workflows::at(workflows::Dialog::Update, source.clone())
+                },
             )
             .disabled(writing)
             .into_element(),
-            icon_menu_action(None, tr("vcs.rename_branch"), None, move || {
-                workflows::at(workflows::Dialog::RenameBranch, rename.clone())
-            })
+            show_diff(),
+            icon_menu_action(
+                Some(Lucide::ArrowUpFromLine),
+                tr("vcs.push_branch"),
+                None,
+                {
+                    let source = name.clone();
+                    move || workflows::at(workflows::Dialog::Push, source.clone())
+                },
+            )
             .disabled(writing)
             .into_element(),
-            menu_divider().into_element(),
-            item(
-                Lucide::Trash,
-                "vcs.delete_branch",
-                Operation::DeleteBranch { name: name.clone() },
-            ),
-            item(
-                Lucide::Trash,
-                "vcs.force_delete",
-                Operation::Workflow(vcs::Workflow::ForceDeleteBranch { name }),
-            ),
+            icon_menu_action(
+                Some(Lucide::Pencil),
+                tr("vcs.rename_branch_action"),
+                None,
+                {
+                    let branch = name.clone();
+                    move || workflows::at(workflows::Dialog::RenameBranch, branch.clone())
+                },
+            )
+            .disabled(writing)
+            .into_element(),
+            new_worktree_from(),
         ],
+        RefKind::Local => {
+            let checkout_rebase = SharedString::from(nsh_core::t!(
+                "vcs.checkout_rebase_onto",
+                onto = current.to_owned()
+            ));
+            let merge_into = SharedString::from(nsh_core::t!(
+                "vcs.merge_branch_into",
+                branch = name.clone(),
+                into = current.to_owned()
+            ));
+            let rebase_onto = SharedString::from(nsh_core::t!(
+                "vcs.rebase_onto",
+                branch = current.to_owned(),
+                onto = name.clone()
+            ));
+            vec![
+                item(
+                    Lucide::ArrowRight,
+                    "vcs.checkout_branch",
+                    Operation::SwitchBranch { name: name.clone() },
+                ),
+                new_branch_from(),
+                {
+                    let branch = name.clone();
+                    let onto = current.to_owned();
+                    icon_menu_action(Some(Lucide::GitBranch), checkout_rebase, None, move || {
+                        begin(
+                            Provider::git(),
+                            Operation::Workflow(vcs::Workflow::CheckoutRebase {
+                                branch: branch.clone(),
+                                onto: onto.clone(),
+                            }),
+                        )
+                    })
+                    .disabled(writing)
+                    .into_element()
+                },
+                {
+                    let branch = name.clone();
+                    icon_menu_action(Some(Lucide::GitMerge), merge_into, None, move || {
+                        begin(
+                            Provider::git(),
+                            Operation::Merge {
+                                name: branch.clone(),
+                            },
+                        );
+                    })
+                    .disabled(writing)
+                    .into_element()
+                },
+                {
+                    let base = name.clone();
+                    icon_menu_action(Some(Lucide::GitBranch), rebase_onto, None, move || {
+                        begin(
+                            Provider::git(),
+                            Operation::Workflow(vcs::Workflow::Rebase {
+                                base: base.clone(),
+                                steps: None,
+                            }),
+                        );
+                    })
+                    .disabled(writing)
+                    .into_element()
+                },
+                workflow(
+                    Lucide::ArrowDownToLine,
+                    "vcs.update_action",
+                    vcs::Workflow::UpdateBranch {
+                        branch: name.clone(),
+                    },
+                ),
+                compare_with_current(),
+                show_diff(),
+                icon_menu_action(
+                    Some(Lucide::ArrowUpFromLine),
+                    tr("vcs.push_branch"),
+                    None,
+                    {
+                        let source = name.clone();
+                        move || workflows::at(workflows::Dialog::Push, source.clone())
+                    },
+                )
+                .disabled(writing)
+                .into_element(),
+                icon_menu_action(
+                    Some(Lucide::Pencil),
+                    tr("vcs.rename_branch_action"),
+                    None,
+                    {
+                        let branch = name.clone();
+                        move || workflows::at(workflows::Dialog::RenameBranch, branch.clone())
+                    },
+                )
+                .disabled(writing)
+                .into_element(),
+                new_worktree_from(),
+                menu_divider().into_element(),
+                item(
+                    Lucide::Trash,
+                    "vcs.delete_branch_action",
+                    Operation::DeleteBranch { name: name.clone() },
+                ),
+                item(
+                    Lucide::Trash,
+                    "vcs.force_delete",
+                    Operation::Workflow(vcs::Workflow::ForceDeleteBranch { name }),
+                ),
+            ]
+        }
         RefKind::Remote => {
-            let mut actions = vec![item(
-                Lucide::ArrowDownToLine,
-                "vcs.track",
-                Operation::Track { name: name.clone() },
-            )];
+            let rebase_label = SharedString::from(nsh_core::t!(
+                "vcs.rebase_onto",
+                branch = current.to_owned(),
+                onto = name.clone()
+            ));
+            let merge_label = SharedString::from(nsh_core::t!(
+                "vcs.merge_branch_into",
+                branch = name.clone(),
+                into = current.to_owned()
+            ));
+            let rebase_online = SharedString::from(nsh_core::t!(
+                "vcs.checkout_rebase_onto",
+                onto = current.to_owned()
+            ));
+            let mut actions = vec![
+                item(
+                    Lucide::ArrowRight,
+                    "vcs.checkout_branch",
+                    Operation::Track { name: name.clone() },
+                ),
+                new_branch_from(),
+                {
+                    let branch = name.clone();
+                    let onto = current.to_owned();
+                    icon_menu_action(Some(Lucide::GitBranch), rebase_online, None, move || {
+                        begin(
+                            Provider::git(),
+                            Operation::Workflow(vcs::Workflow::CheckoutRebase {
+                                branch: branch.clone(),
+                                onto: onto.clone(),
+                            }),
+                        )
+                    })
+                    .disabled(writing)
+                    .into_element()
+                },
+                {
+                    let source = name.clone();
+                    let target = current.to_owned();
+                    icon_menu_action(Some(Lucide::GitMerge), merge_label, None, move || {
+                        begin(
+                            Provider::git(),
+                            Operation::Workflow(vcs::Workflow::MergeRef {
+                                source: source.clone(),
+                                target: target.clone(),
+                            }),
+                        )
+                    })
+                    .disabled(writing)
+                    .into_element()
+                },
+                {
+                    let base = name.clone();
+                    icon_menu_action(Some(Lucide::GitBranch), rebase_label, None, move || {
+                        begin(
+                            Provider::git(),
+                            Operation::Workflow(vcs::Workflow::Rebase {
+                                base: base.clone(),
+                                steps: None,
+                            }),
+                        )
+                    })
+                    .disabled(writing)
+                    .into_element()
+                },
+            ];
+            if let Some((remote, _)) = name.split_once('/') {
+                actions.push(workflow(
+                    Lucide::CloudDownload,
+                    "vcs.update_action",
+                    vcs::Workflow::FetchRemote {
+                        remote: remote.to_owned(),
+                    },
+                ));
+            }
+            actions.push(compare_with_current());
+            actions.push(show_diff());
+            actions.push(new_worktree_from());
+            actions.push(menu_divider().into_element());
             if let Some((remote, branch)) = name.split_once('/') {
                 actions.push(item(
                     Lucide::Trash,
@@ -176,14 +505,12 @@ fn actions(reference: &GitRef) -> Vec<AnyElement> {
                     id: format!("refs/tags/{name}"),
                 }),
             ),
-            icon_menu_action(
-                Some(Lucide::ArrowUpFromLine),
-                tr("vcs.push_tag"),
-                None,
+            icon_menu_action(Some(Lucide::ArrowUpFromLine), tr("vcs.push_tag"), None, {
+                let tag = name.clone();
                 move || {
                     workflows::at(workflows::Dialog::PushTag, tag.clone());
-                },
-            )
+                }
+            })
             .disabled(writing)
             .into_element(),
             menu_divider().into_element(),
@@ -266,10 +593,11 @@ fn leaf(
                         .text_color(|| theme().foreground),
                 ),
         );
-    let Some(reference) = reference.filter(|_| !checked) else {
+    let Some(reference) = reference else {
         return row.into_element();
     };
-    let more = icon_menu(Lucide::Ellipsis, "vcs.branch_actions", 24.).children(actions(&reference));
+    let more = icon_menu(Lucide::Ellipsis, "vcs.branch_actions", 24.)
+        .children(actions(&reference, current));
     with_context_menu(
         row.child(
             view()
@@ -278,7 +606,7 @@ fn leaf(
                 .group_focus_within(|s| s.opacity(1.))
                 .child(more),
         ),
-        actions(&reference),
+        actions(&reference, current),
     )
     .into_element()
 }
@@ -355,7 +683,7 @@ pub(super) fn branches() -> AnyElement {
         list = list.child(match row {
             Row::Folder(id, depth) => {
                 let closed = collapsed.0.contains(&id);
-                folder(id, depth, closed)
+                folder(id, depth, closed, &current)
             }
             Row::Leaf(item, depth) => leaf(Some(item), depth, &selected, &current),
         });
@@ -415,6 +743,24 @@ mod tests {
             .flex_col()
             .child(leaf(local("main"), 1, &None, "main"))
             .child(leaf(local("topic/feature"), 2, &None, "main"))
+            .child(leaf(
+                Some(GitRef {
+                    kind: RefKind::Remote,
+                    name: "origin/upstream".into(),
+                }),
+                1,
+                &None,
+                "main",
+            ))
+            .child(folder(
+                GitRef {
+                    kind: RefKind::Local,
+                    name: String::new(),
+                },
+                0,
+                false,
+                "main",
+            ))
     }
 
     #[test]
@@ -424,12 +770,39 @@ mod tests {
         config.environment.os = nsh_core::platform::Os::MacOs;
         let mut app = nsh_testing::Headless::start(config).unwrap();
         app.wait_for("feature")?;
-        assert!(!app.shows("Delete merged branch"));
+        assert!(!app.shows("Force Delete Branch"));
         app.right_click("feature")?;
-        app.wait_for("Switch branch")?;
-        app.wait_for("Delete merged branch")?;
+        app.wait_for("Checkout")?;
+        app.wait_for("Force Delete Branch")?;
+        app.wait_for("Merge 'topic/feature' into 'main'")?;
         app.press_key("escape")?;
-        app.wait_for_gone("Delete merged branch", std::time::Duration::from_secs(1))?;
+        app.wait_for_gone("Force Delete Branch", std::time::Duration::from_secs(1))?;
         app.wait_for("main")
+    }
+
+    #[test]
+    fn current_remote_and_group_menus_expose_dev_eco_actions() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ReferenceRows>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(820.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("upstream")?;
+        app.right_click("main")?;
+        app.wait_for("Rename…")?;
+        app.wait_for("Push…")?;
+        app.wait_for("New Worktree from 'main'…")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Rename…", std::time::Duration::from_secs(1))?;
+        app.right_click("upstream")?;
+        app.wait_for("Compare with 'main'")?;
+        app.wait_for("Rebase 'main' onto 'origin/upstream'")?;
+        app.wait_for("Show Diff with Working Tree")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Compare with 'main'", std::time::Duration::from_secs(1))?;
+        app.right_click("Local")?;
+        app.wait_for("New Branch from 'main'…")?;
+        app.wait_for("Collapse")?;
+        Ok(())
     }
 }

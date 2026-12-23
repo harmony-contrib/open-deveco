@@ -1,6 +1,6 @@
 //! Pages of topologically ordered commits with real parent edges.
 use super::*;
-use open_deveco_core::plugin::vcs::{AuthorFilter, GitRef, GraphRow, RefKind};
+use open_deveco_core::plugin::vcs::{AuthorFilter, GitRef, GraphRow, RefKind, Snapshot};
 
 const PAGE: usize = 150;
 
@@ -42,6 +42,118 @@ impl Repository<'_> {
             });
         }
         Ok(items)
+    }
+
+    pub(super) fn compare_branches_snapshot(
+        &self,
+        from: &GitRef,
+        to: &GitRef,
+    ) -> CoreResult<Snapshot> {
+        let from_id = self.resolve_reference(from)?;
+        let to_id = self.resolve_reference(to)?;
+        let range = format!("{to_id}..{from_id}");
+        let raw = self.git(&[
+            "log",
+            "--no-show-signature",
+            "-n",
+            "200",
+            "--format=%H%x00%an%x00%aI%x00%s",
+            "-z",
+            &range,
+            "--",
+        ])?;
+        let fields = raw.split_terminator('\0').collect::<Vec<_>>();
+        let (records, tail) = fields.as_chunks::<4>();
+        if !tail.is_empty() {
+            return Err(invalid("Malformed Git log"));
+        }
+        let commits = records
+            .iter()
+            .map(|[id, author, date, message]| Commit {
+                id: (*id).into(),
+                author: (*author).into(),
+                date: (*date).into(),
+                message: (*message).into(),
+            })
+            .collect();
+        let diff = format!("{to_id}...{from_id}");
+        let files_raw = self.git(&[
+            "diff",
+            "--name-status",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            &diff,
+            "--",
+        ])?;
+        let mut files = Vec::new();
+        let mut items = files_raw.split_terminator('\0');
+        while let Some(code) = items.next() {
+            let status = match code.trim() {
+                "A" => ChangeKind::Added,
+                "M" | "T" => ChangeKind::Modified,
+                "D" => ChangeKind::Deleted,
+                _ => return Err(invalid("Unexpected branch comparison status")),
+            };
+            let path = items
+                .next()
+                .filter(|s| valid_path(s))
+                .ok_or_else(|| invalid("Unsupported branch comparison path"))?;
+            files.push(VcsChange {
+                path: path.into(),
+                status,
+                staged: false,
+                previous: None,
+                message: String::new(),
+            });
+        }
+        Ok(Snapshot::CompareBranches {
+            from: from.clone(),
+            to: to.clone(),
+            commits,
+            files,
+        })
+    }
+
+    pub(super) fn compare_branches_diff(
+        &self,
+        from: &GitRef,
+        to: &GitRef,
+        path: Option<&str>,
+    ) -> CoreResult<Response> {
+        let from_id = self.resolve_reference(from)?;
+        let to_id = self.resolve_reference(to)?;
+        let diff = format!("{to_id}...{from_id}");
+        let mut args = vec![
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            &diff,
+            "--",
+        ];
+        if let Some(path) = path {
+            args.push(path);
+        }
+        Ok(Response::Diff {
+            patch: self.git(&args)?,
+        })
+    }
+
+    pub(super) fn compare_working_tree(&self, reference: &str) -> CoreResult<Response> {
+        let hash = self.resolve(reference)?;
+        let patch = self.git(&[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            &hash,
+            "--",
+        ])?;
+        Ok(Response::Diff { patch })
     }
 
     pub(super) fn graph(
