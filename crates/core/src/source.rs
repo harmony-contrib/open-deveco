@@ -26,6 +26,18 @@ pub enum ArkAction {
     SafeDelete,
     ChangeSignature,
     MoveSymbol,
+    /// Wrap the selected ArkUI component or statement with a container.
+    WrapWith,
+    /// Remove the nearest ArkUI wrapper around the selected component.
+    RemoveWrap,
+    /// Insert an ArkTSDoc comment for the declaration at the caret.
+    ArkTsDoc,
+    /// Introduce a parameter object for the selected method parameters.
+    IntroduceParameterObject,
+    /// Apply the ArkTS Code Linter code style fixes to the whole buffer.
+    ApplyCodeStyle,
+    /// Extract a literal into a resource element file with explicit kind and qualifier.
+    CreateResource,
 }
 
 /// Host-supplied signature or inherited member. The key is round-tripped
@@ -36,6 +48,16 @@ pub struct RefactorOption {
     pub group: String,
     pub label: String,
     pub field: bool,
+}
+
+/// Request for Refactor -> Create Resource...
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResourceSpec {
+    pub name: String,
+    /// `string`, `color` or `float`; empty infers the kind from the literal.
+    pub kind: String,
+    /// Resource qualifier directory (`base`, `dark`, `en_US`, ...).
+    pub qualifier: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

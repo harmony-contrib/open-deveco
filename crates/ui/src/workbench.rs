@@ -166,6 +166,9 @@ actions! {
         "editing.inline_ai", "mod+i", "mod+i", editing::writable, store::ai::edit::begin;
         "ai.inline_question", "mod+shift+i", "mod+shift+i", editing::writable, store::ai::question::begin;
         "editing.complete", "ctrl+space", "ctrl+space", editing::writable, || editing::run(EditorCommand::ShowCompletions);
+        "editing.insert_live_template", "mod+j", "", editing::writable, || crate::editor::templates::open_catalog(false);
+        "editing.surround_live_template", "mod+alt+j", "", editing::writable, || crate::editor::templates::open_catalog(true);
+        "editing.complete_statement", "ctrl+shift+enter", "ctrl+shift+enter", editing::writable, editing::complete_statement;
         "editing.line_comment", "mod+/", "mod+/", editing::writable, || editing::run(EditorCommand::ToggleComment);
         "editing.block_comment", "mod+shift+/", "shift+alt+a", editing::writable, || editing::run(EditorCommand::ToggleBlockComment);
         "editing.move_down", "shift+alt+down", "alt+down", editing::writable, || editing::run(EditorCommand::MoveLinesDown);
@@ -176,6 +179,7 @@ actions! {
         "cpp.setter", "", "", store::cpp::is_cpp, || store::cpp::generate(open_deveco_core::cpp::Generate::Setter);
         "cpp.both", "", "", store::cpp::is_cpp, || store::cpp::generate(open_deveco_core::cpp::Generate::GetterSetter);
         "menu.code_format", "ctrl+alt+l", "shift+alt+f", document, store::format_active_file;
+        "menu.reformat_file", "ctrl+alt+shift+l", "", document, crate::modals::reformat::open;
         "vision.optimize", "ctrl+alt+o", "shift+alt+o", document, store::optimize_imports;
         "menu.code_lint", "", "", document, store::trigger_lint;
         "inspection.full", "", "", always, store::inspection::linter::full;
@@ -412,6 +416,8 @@ impl Action {
                 "tabs.project" => "mod+1",
                 "editor.close_tab" => "mod+w",
                 "menu.code_format" => "mod+alt+l",
+                "menu.reformat_file" => "mod+alt+shift+l",
+                "editing.complete_statement" => "mod+shift+enter",
                 "menu.build_target" => "mod+f9",
                 "menu.settings" => "mod+,",
                 "modals.workspace_symbol_title" => "mod+alt+o",

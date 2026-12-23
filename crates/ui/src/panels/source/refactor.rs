@@ -7,15 +7,20 @@ use std::collections::BTreeSet;
 
 pub(super) fn choosing() -> bool {
     source::draft().with(|d| {
-        matches!(d.action, Some(ArkAction::Override | ArkAction::Surround))
-            && !d.choices.is_empty()
+        matches!(
+            d.action,
+            Some(ArkAction::Override | ArkAction::Surround | ArkAction::WrapWith)
+        ) && !d.choices.is_empty()
             && d.preview.is_none()
     })
 }
 
 pub(super) fn chooser() -> AnyElement {
     let choices = source::draft().with_untracked(|d| d.choices.clone());
-    if source::draft().with_untracked(|d| d.action == Some(ArkAction::Surround)) {
+    if matches!(
+        source::draft().with_untracked(|d| d.action),
+        Some(ArkAction::Surround | ArkAction::WrapWith)
+    ) {
         surround(choices).into_element()
     } else {
         members(choices).into_element()

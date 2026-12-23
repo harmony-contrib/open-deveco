@@ -46,6 +46,49 @@ pub(crate) fn optimize_imports() {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ReformatScope {
+    #[default]
+    WholeFile,
+    SelectedText,
+    VcsChanges,
+}
+
+#[derive(Clone, Copy)]
+struct ReformatRequest {
+    scope: ReformatScope,
+    selection: Option<TextRange>,
+    rearrange: bool,
+}
+
+/// Show Reformat File Dialog (Cmd+Alt+Shift+L).
+pub(crate) fn reformat_file(
+    mut actions: SaveActions,
+    scope: ReformatScope,
+    selection: Option<TextRange>,
+    rearrange: bool,
+) {
+    if super::super::format::locked(false) || !crate::plugins::source_open() {
+        return;
+    }
+    match scope {
+        ReformatScope::VcsChanges => actions.changed_lines_only = true,
+        ReformatScope::WholeFile | ReformatScope::SelectedText => {
+            actions.changed_lines_only = false
+        }
+    }
+    actions.reformat = true;
+    run_with(
+        actions,
+        false,
+        Some(ReformatRequest {
+            scope,
+            selection,
+            rearrange,
+        }),
+    );
+}
+
 fn transform(
     actions: SaveActions,
     original: &str,
@@ -108,6 +151,10 @@ impl Revision {
 }
 
 fn run(actions: SaveActions, save: bool) {
+    run_with(actions, save, None);
+}
+
+fn run_with(actions: SaveActions, save: bool, request: Option<ReformatRequest>) {
     let Some((path, text)) = active_file_snapshot() else {
         return;
     };
@@ -128,6 +175,7 @@ fn run(actions: SaveActions, save: bool) {
     let style = formatting_style(&path);
     let services = app_services();
     let generation = services.plugins.catalog().generation;
+    let dialog_git = git.clone();
     // Format requests normally discard replies when the active revision
     // changes. A save belongs to the requested file even after switching
     // groups, and must never be superseded by formatting a different tab.
@@ -144,33 +192,135 @@ fn run(actions: SaveActions, save: bool) {
             let path = path.as_path();
             let content = text.as_str();
             let lsp = &*services.lsp;
-            Ok(transform(
-                actions,
-                content,
-                || lsp.organize_imports(path, content),
-                |s| {
-                    if matches!(
+            Ok((|| -> CoreResult<(String, Option<CoreError>)> {
+                let Some(request) = request else {
+                    return transform(
+                        actions,
+                        content,
+                        || lsp.organize_imports(path, content),
+                        |s| {
+                            if matches!(
+                                LanguageId::builtin(path),
+                                Some(LanguageId::ArkTs | LanguageId::TypeScript)
+                            ) {
+                                lsp.fix_document(path, s)
+                            } else {
+                                Ok(Vec::new())
+                            }
+                        },
+                        |s| {
+                            let options = options.as_ref().expect("reformat requested");
+                            lsp.format_with_style(path, s, options, style, content == s)
+                        },
+                        |s, formatted| {
+                            let Some((root, rel)) = git else {
+                                return Ok(s.to_owned());
+                            };
+                            services
+                                .project
+                                .git_format_changes(&root, &rel, s, formatted)
+                        },
+                    );
+                };
+                let mut next = if request.rearrange {
+                    lsp.rearrange_entries(path, content)?
+                } else {
+                    content.to_owned()
+                };
+                if actions.optimize_imports {
+                    next = lsp.organize_imports(path, &next)?;
+                }
+                if actions.cleanup
+                    && matches!(
                         LanguageId::builtin(path),
                         Some(LanguageId::ArkTs | LanguageId::TypeScript)
-                    ) {
-                        lsp.fix_document(path, s)
-                    } else {
-                        Ok(Vec::new())
+                    )
+                {
+                    let edits = lsp.fix_document(path, &next)?;
+                    if !edits.is_empty() {
+                        next = TextEdit::apply_all(&next, &edits)?;
                     }
-                },
-                |s| {
-                    let options = options.as_ref().expect("reformat requested");
-                    lsp.format_with_style(path, s, options, style, content == s)
-                },
-                |s, formatted| {
-                    let Some((root, rel)) = git else {
-                        return Ok(s.to_owned());
-                    };
-                    services
-                        .project
-                        .git_format_changes(&root, &rel, s, formatted)
-                },
-            ))
+                }
+                if actions.reformat {
+                    let opts = options.as_ref().expect("reformat requested");
+                    match request.scope {
+                        ReformatScope::SelectedText => {
+                            if let Some(range) = request.selection {
+                                let starts = TextRange::byte_ranges(
+                                    &next,
+                                    [TextRange {
+                                        start: range.start,
+                                        end: range.start,
+                                    }],
+                                )?;
+                                let ends = TextRange::byte_ranges(
+                                    &next,
+                                    [TextRange {
+                                        start: range.end,
+                                        end: range.end,
+                                    }],
+                                )?;
+                                let slice = &next[starts[0].start..ends[0].start];
+                                let formatted = match lsp.format_with_style(
+                                    path,
+                                    slice,
+                                    opts,
+                                    style,
+                                    next.as_str() == content,
+                                ) {
+                                    Err(
+                                        e @ (CoreError::MissingFormatter(_)
+                                        | CoreError::UnsupportedFormatting(_)),
+                                    ) => return Ok((next, Some(e))),
+                                    other => other?,
+                                };
+                                let mut out = String::with_capacity(next.len() + formatted.len());
+                                out.push_str(&next[..starts[0].start]);
+                                out.push_str(&formatted);
+                                out.push_str(&next[ends[0].start..]);
+                                next = out;
+                            }
+                        }
+                        ReformatScope::VcsChanges => {
+                            if let Some((root, rel)) = dialog_git.as_ref() {
+                                let formatted = match lsp.format_with_style(
+                                    path,
+                                    &next,
+                                    opts,
+                                    style,
+                                    next.as_str() == content,
+                                ) {
+                                    Err(
+                                        e @ (CoreError::MissingFormatter(_)
+                                        | CoreError::UnsupportedFormatting(_)),
+                                    ) => return Ok((next, Some(e))),
+                                    other => other?,
+                                };
+                                next = services
+                                    .project
+                                    .git_format_changes(root, rel, &next, &formatted)?;
+                            }
+                        }
+                        ReformatScope::WholeFile => {
+                            let formatted = match lsp.format_with_style(
+                                path,
+                                &next,
+                                opts,
+                                style,
+                                next.as_str() == content,
+                            ) {
+                                Err(
+                                    e @ (CoreError::MissingFormatter(_)
+                                    | CoreError::UnsupportedFormatting(_)),
+                                ) => return Ok((next, Some(e))),
+                                other => other?,
+                            };
+                            next = formatted;
+                        }
+                    }
+                }
+                Ok((next, None))
+            })())
         },
         move |result| {
             let Some(unchanged) = state().with_untracked(|s| revision.unchanged(s, save)) else {

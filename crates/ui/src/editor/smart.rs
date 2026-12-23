@@ -85,13 +85,18 @@ pub(super) fn bind(target: EditorTarget, focused: Signal<bool>) -> Signal<u64> {
         let _ = revision.get();
         let options = settings.get();
         for key in ["tab", "enter", "space"] {
-            if super::templates::ready(target, key) || extra(target, key, options).is_some() {
+            if super::templates::ready(target, key)
+                || (key == "tab" && super::templates::has_session(target))
+                || extra(target, key, options).is_some()
+            {
                 register(key, move || {
-                    if !focused.get_untracked()
-                        || target.locked()
-                        || crate::modals::is_open()
-                        || super::templates::expand(target, key)
-                    {
+                    if !focused.get_untracked() || target.locked() || crate::modals::is_open() {
+                        return;
+                    }
+                    if key == "tab" && super::templates::advance_tabstop(target) {
+                        return;
+                    }
+                    if super::templates::expand(target, key) {
                         return;
                     }
                     let Some((_, api)) = target.api() else {

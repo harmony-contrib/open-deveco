@@ -41,6 +41,8 @@ pub(crate) fn is_open() -> bool {
         || crate::plugins::vcs::merge::active()
         || crate::plugins::vcs::annotate::affected_open()
         || crate::plugins::vcs::workflows::visible()
+        || crate::editor::templates::catalog_open()
+        || crate::modals::reformat::is_open()
 }
 
 /// Bound to the modal's lifetime, including when an input owns focus.
@@ -62,8 +64,11 @@ pub(crate) mod folders;
 pub mod lsp;
 pub(crate) mod module_load;
 mod refactor;
+pub mod reformat;
 pub(crate) mod scratch;
+mod templates;
 pub use refactor::refactor_dialog;
+pub use templates::template_modal;
 
 pub use dialogs::{clone_repo_modal, local_history_modal, new_project_modal};
 pub use lsp::{actions_popup, symbol_field, workspace_symbol_modal};

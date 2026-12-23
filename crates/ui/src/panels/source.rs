@@ -309,6 +309,78 @@ pub(crate) fn editor_popup() -> impl IntoElement {
             move || source_input(options),
         ))
         .child(when(
+            || draft().with(|d| d.action == Some(open_deveco_core::source::ArkAction::Resource)),
+            || {
+                let qualifiers = {
+                    let mut list = vec!["base".to_owned()];
+                    let root = crate::store::current_project_root();
+                    match crate::services::app_services()
+                        .project
+                        .resource_catalog(&root)
+                    {
+                        Ok(catalog) => {
+                            for qualifier in catalog.qualifiers {
+                                if !list.contains(&qualifier) {
+                                    list.push(qualifier);
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            for qualifier in source::RESOURCE_QUALIFIERS {
+                                if !list.iter().any(|item| item.as_str() == qualifier) {
+                                    list.push(qualifier.to_owned());
+                                }
+                            }
+                        }
+                    }
+                    list
+                };
+                view()
+                    .w_full()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        text(tr("source.resource_type"))
+                            .text_size(px(11.))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(view().flex_row().items_center().gap_1().children(
+                        source::RESOURCE_KINDS.into_iter().map(|kind| {
+                            let label = match kind {
+                                "string" => "source.resource_string",
+                                "color" => "source.resource_color",
+                                _ => "source.resource_float",
+                            };
+                            crate::controls::scope_chip(
+                                tr(label),
+                                move || draft().with(|d| d.resource_kind == kind),
+                                move || source::set_resource_kind(kind),
+                            )
+                            .test_id(&format!("source.kind.{kind}"))
+                        }),
+                    ))
+                    .child(
+                        text(tr("source.resource_qualifier"))
+                            .text_size(px(11.))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(view().flex_row().flex_wrap().gap_1().children(
+                        qualifiers.into_iter().map(|qualifier| {
+                            let key = qualifier.clone();
+                            crate::controls::scope_chip(
+                                SharedString::from(qualifier.clone()),
+                                move || draft().with(|d| d.resource_qualifier == key),
+                                {
+                                    let qualifier = qualifier.clone();
+                                    move || source::set_resource_qualifier(&qualifier)
+                                },
+                            )
+                            .test_id(&format!("source.qualifier.{qualifier}"))
+                        }),
+                    ))
+            },
+        ))
+        .child(when(
             || draft().with(|d| d.to_directory),
             || {
                 view()
@@ -363,8 +435,13 @@ pub(crate) fn editor_popup() -> impl IntoElement {
             || {
                 draft().with(|d| {
                     d.picker.is_none()
-                        && (d.action != Some(open_deveco_core::source::ArkAction::Surround)
-                            || d.preview.is_some()
+                        && (!matches!(
+                            d.action,
+                            Some(
+                                open_deveco_core::source::ArkAction::Surround
+                                    | open_deveco_core::source::ArkAction::WrapWith
+                            )
+                        ) || d.preview.is_some()
                             || d.error.is_some())
                 })
             },

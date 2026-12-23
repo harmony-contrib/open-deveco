@@ -1,11 +1,15 @@
 //! Portable editor preferences. Templates are plain text, never scripts or paths.
 use serde::{Deserialize, Serialize};
 
+use super::templates::PostfixTemplate;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CustomizationPreferences {
     pub colors: Vec<EditorTint>,
     pub live_templates: LiveTemplates,
+    /// User-defined postfix templates appended to the built-in provider.
+    pub postfix_templates: Vec<PostfixTemplate>,
     pub file_templates: FileTemplates,
     /// None keeps the original, project-specific marker configuration.
     pub todo: Option<TodoRules>,
