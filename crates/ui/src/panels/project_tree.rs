@@ -11,6 +11,8 @@ use nsh_core::LineHeight;
 use nsh_core::element::{KeyOptions, list, on_key_with};
 use nsh_core::prelude::*;
 
+use open_deveco_core::ImageConvertFormat;
+
 use crate::controls::{
     FloatingMenuItem, context_menu_action, context_submenu, icon_button, item_background,
     lucide_icon, menu_divider, show_floating_context_menu, with_context_menu,
@@ -520,6 +522,20 @@ fn tree_empty_context_menu() -> Vec<FloatingMenuItem> {
     ]
 }
 
+fn media_convert_eligible(path: &std::path::Path, format: ImageConvertFormat) -> bool {
+    if let Some(ext) = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+    {
+        return matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp")
+            && ext != format.extension();
+    }
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("media"))
+}
+
 fn open_in_editor(index: usize) {
     store::keep_tab(store::split_focused(), index);
     crate::editor::activate_file(index);
@@ -978,6 +994,58 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
             )
             .into_element(),
         );
+    }
+    if let Some((root, paths)) = tree_ops::selection_paths(&snapshot.id) {
+        let show = |format| {
+            paths
+                .iter()
+                .any(|path| media_convert_eligible(path, format))
+        };
+        let webp = show(ImageConvertFormat::WebP);
+        let png = show(ImageConvertFormat::Png);
+        if webp || png {
+            menu_items.push(menu_divider().into_element());
+            if webp {
+                let root = root.clone();
+                let targets = paths.clone();
+                menu_items.push(
+                    context_menu_action(
+                        Some(Lucide::FileImage),
+                        tr("media.convert_webp_menu"),
+                        None,
+                        || false,
+                        move || {
+                            store::open_image_convert(
+                                root.clone(),
+                                targets.clone(),
+                                ImageConvertFormat::WebP,
+                            );
+                        },
+                    )
+                    .into_element(),
+                );
+            }
+            if png {
+                let root = root.clone();
+                let targets = paths.clone();
+                menu_items.push(
+                    context_menu_action(
+                        Some(Lucide::FileImage),
+                        tr("media.convert_png_menu"),
+                        None,
+                        || false,
+                        move || {
+                            store::open_image_convert(
+                                root.clone(),
+                                targets.clone(),
+                                ImageConvertFormat::Png,
+                            );
+                        },
+                    )
+                    .into_element(),
+                );
+            }
+        }
     }
     menu_items.push(crate::plugins::menu_items(
         "projectTree.context",
@@ -1503,4 +1571,41 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
             move || is_dir && store::creating_in(&id),
             move || crate::modals::entry::field(snapshot.depth + 1, false),
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_menu_eligibility_matches_convertible_formats_and_directories() {
+        assert!(media_convert_eligible(
+            std::path::Path::new("/Project/media/icon.png"),
+            ImageConvertFormat::WebP
+        ));
+        assert!(!media_convert_eligible(
+            std::path::Path::new("/Project/media/icon.png"),
+            ImageConvertFormat::Png
+        ));
+        assert!(media_convert_eligible(
+            std::path::Path::new("/Project/media/icon.webp"),
+            ImageConvertFormat::Png
+        ));
+        assert!(media_convert_eligible(
+            std::path::Path::new("/Project/resources/base/media"),
+            ImageConvertFormat::WebP
+        ));
+        assert!(media_convert_eligible(
+            std::path::Path::new("/Project/resources/base/media"),
+            ImageConvertFormat::Png
+        ));
+        assert!(!media_convert_eligible(
+            std::path::Path::new("/Project/resources/base/element"),
+            ImageConvertFormat::WebP
+        ));
+        assert!(!media_convert_eligible(
+            std::path::Path::new("/Project/media/icon.svg"),
+            ImageConvertFormat::WebP
+        ));
+    }
 }

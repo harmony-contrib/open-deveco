@@ -104,18 +104,22 @@ pub(super) fn open_tabs(
         if entry.content.is_some() {
             return;
         }
-        if MediaKind::from_path(&entry.full_path).is_some() {
-            // The media service loads the actual pixels on demand, never through a text buffer.
+        let raster = MediaKind::from_path(&entry.full_path) == Some(MediaKind::Raster);
+        if raster {
+            // Raster pixels load on demand, never through a text buffer.
             entry.content = Some(SharedString::default());
             entry.pinned = pinned;
             opened.push(idx);
             return;
         }
+        let is_media = MediaKind::from_path(&entry.full_path).is_some();
         match services.project.read_project_file(&entry.full_path) {
             Ok(text) => {
-                if let Err(e) = services
-                    .lsp
-                    .open_document(&entry.full_path, entry.language, &text)
+                if !is_media
+                    && let Err(e) =
+                        services
+                            .lsp
+                            .open_document(&entry.full_path, entry.language, &text)
                 {
                     log::warn!("LSP open {}: {e}", entry.full_path.display());
                 }
@@ -290,7 +294,6 @@ mod tests {
         update_active_content("changed".into());
         focus_group(true);
         assert_eq!(active_file_index(), Some(1));
-        update_active_content("changed".into());
         assert!(check_history_targets(&[tab_file_path(0).unwrap()].into(), true).is_err());
         assert!(check_history_targets(&[tab_file_path(1).unwrap()].into(), true).is_err());
         state().with_untracked(|s| {

@@ -1,5 +1,7 @@
 mod manifest;
 pub use manifest::*;
+mod media_convert;
+pub use media_convert::*;
 mod search;
 pub use search::*;
 mod testing;

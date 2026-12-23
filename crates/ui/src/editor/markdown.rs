@@ -604,10 +604,22 @@ mod tests {
         let mut app = nsh_testing::Headless::start(config).unwrap();
         app.wait_for("id:markdown-code")?;
         app.scroll("id:markdown-preview", px(100.))?;
-        app.press("Inspect source")?;
+        for _ in 0..50 {
+            app.press("Inspect source")?;
+            if app.screen().shows("Scrolled true") {
+                break;
+            }
+            app.next_change(std::time::Duration::from_millis(20))?;
+        }
         app.wait_for("Scrolled true")?;
         app.press("Go to top")?;
-        app.press("Inspect source")?;
+        for _ in 0..50 {
+            app.press("Inspect source")?;
+            if app.screen().shows("Scrolled false") {
+                break;
+            }
+            app.next_change(std::time::Duration::from_millis(20))?;
+        }
         app.wait_for("Scrolled false")?;
         app.press("Preview")?;
         app.wait_for_gone("id:workspace-editor", Duration::from_secs(1))?;

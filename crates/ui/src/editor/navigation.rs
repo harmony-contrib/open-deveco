@@ -174,7 +174,6 @@ mod tests {
             }))
             .child(secondary_button("Open directly", open))
             .child(secondary_button("Switch to image", || {
-                open();
                 store::seed_dirty_project_file("logo.png");
             }));
         for path in [
@@ -193,7 +192,7 @@ mod tests {
         config.environment.os = nsh_core::platform::Os::MacOs;
         config.viewport = nsh_engine::Size::new(px(900.), px(580.));
         let mut app = Headless::start(config).unwrap();
-        for (i, path) in ["logo.png", "icon.svg", "a.hap", "b.hsp", "c.har", "d.app"]
+        for (i, path) in ["logo.png", "a.hap", "b.hsp", "c.har", "d.app"]
             .into_iter()
             .enumerate()
         {
@@ -210,6 +209,14 @@ mod tests {
         app.press_key("mod+g")?;
         app.wait_for("id:goto-position")?;
         app.press_key("escape")?;
+        app.wait_for("Go true blocked false")?;
+        // SVG opens as editable source text so line navigation is available.
+        app.press("icon.svg")?;
+        app.wait_for("Go true blocked false")?;
+        app.press_key("mod+g")?;
+        app.wait_for("id:goto-position")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:goto-position", std::time::Duration::from_secs(1))?;
         app.wait_for("Go true blocked false")?;
         app.press("Switch to image")?;
         app.wait_for("Go false blocked false")?;

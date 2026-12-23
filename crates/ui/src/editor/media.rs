@@ -1,42 +1,91 @@
 //! Editor media preview: raster images and SVG documents rendered inside the
-//! main editor area with a checkerboard backdrop, zoom controls and metadata.
+//! main editor area with zoom, background, grid, pixel readout and metadata.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use nsh_base::theme;
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 use open_deveco_core::{MediaKind, MediaPreview};
 
-use crate::controls::{icon_button, lucide_icon};
+use crate::controls::{button, hint_tooltip, icon_button, lucide_icon, scope_chip};
 use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::services::app_services;
 use crate::store;
 
+/// Minimum continuous zoom factor (10%).
+pub(crate) const MIN_ZOOM: f32 = 0.10;
+/// Maximum continuous zoom factor (1600%).
+pub(crate) const MAX_ZOOM: f32 = 16.0;
+/// Zoom at which the pixel grid appears automatically (600%).
+pub(crate) const GRID_MIN_SCALE: f32 = 6.0;
+
 /// Media preview zoom modes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum MediaZoom {
     #[default]
     Fit,
     Actual,
     Double,
+    /// Continuous zoom used by the wheel and +/- buttons.
+    Custom(f32),
 }
 
 impl MediaZoom {
-    fn scale(self, fit: f32) -> f32 {
-        match self {
+    pub(crate) fn scale(self, fit: f32) -> f32 {
+        let raw = match self {
             Self::Fit => fit,
             Self::Actual => 1.0,
             Self::Double => 2.0,
-        }
+            Self::Custom(scale) => scale,
+        };
+        clamp_zoom(raw)
     }
+}
+
+pub(crate) fn clamp_zoom(scale: f32) -> f32 {
+    if !scale.is_finite() {
+        return 1.0;
+    }
+    scale.clamp(MIN_ZOOM, MAX_ZOOM)
+}
+
+pub(crate) fn wheel_zoom_scale(current: f32, delta_y: f32) -> f32 {
+    if delta_y == 0.0 || !delta_y.is_finite() {
+        return clamp_zoom(current);
+    }
+    let factor = (-delta_y * 0.0025).exp();
+    clamp_zoom(current * factor)
+}
+
+pub(crate) fn zoom_step_scale(current: f32, direction: i32) -> f32 {
+    let factor = if direction > 0 { 1.25 } else { 0.8 };
+    clamp_zoom(current * factor)
+}
+
+pub(crate) fn grid_visible(override_value: Option<bool>, scale: f32) -> bool {
+    override_value.unwrap_or(scale >= GRID_MIN_SCALE)
+}
+
+/// Canvas backdrop behind the transparent image.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MediaBackground {
+    #[default]
+    Checkerboard,
+    White,
+    Black,
+}
+
+fn tid<const SPLIT: bool>(single: &'static str, split: &'static str) -> &'static str {
+    if SPLIT { split } else { single }
 }
 
 #[derive(Clone)]
 struct LoadedMedia {
     path: PathBuf,
-    preview: Result<std::sync::Arc<MediaPreview>, String>,
+    preview: Result<Arc<MediaPreview>, String>,
 }
 
 #[derive(Clone, Default)]
@@ -44,11 +93,20 @@ struct MediaState<const SPLIT: bool> {
     loaded: Option<LoadedMedia>,
     pending: Option<PathBuf>,
     zoom: MediaZoom,
+    background: MediaBackground,
+    grid: Option<bool>,
     generation: u64,
 }
 
+#[derive(Clone, Default)]
+struct HoverState<const SPLIT: bool>(Option<(u32, u32)>);
+
 fn state<const SPLIT: bool>() -> Signal<MediaState<SPLIT>> {
     crate::projects::local::<MediaState<SPLIT>>()
+}
+
+fn hover_state<const SPLIT: bool>() -> Signal<HoverState<SPLIT>> {
+    crate::projects::local::<HoverState<SPLIT>>()
 }
 
 pub(crate) fn reset_workspace() {
@@ -63,6 +121,7 @@ fn reset<const SPLIT: bool>() {
             ..Default::default()
         }
     });
+    hover_state::<SPLIT>().update(|h| h.0 = None);
 }
 
 fn request_current<const SPLIT: bool>(path: &Path, generation: u64) -> bool {
@@ -79,15 +138,30 @@ pub(crate) fn check_window_isolation(visit: &mut impl FnMut(&mut dyn FnMut(u64))
             MediaZoom::Actual
         }
     };
+    let background_for = |id| {
+        if id == 0 {
+            MediaBackground::White
+        } else {
+            MediaBackground::Black
+        }
+    };
     let file = Path::new("logo.png");
     visit(&mut |id| {
         set_zoom::<false>(mode(id));
         set_zoom::<true>(mode(1 - id));
-        state::<false>().update(|s| s.pending = Some(file.into()));
+        set_background::<false>(background_for(id));
+        set_background::<true>(background_for(1 - id));
+        state::<false>().update(|s| {
+            s.pending = Some(file.into());
+            s.grid = Some(id == 0);
+        });
     });
     visit(&mut |id| {
         assert_eq!(zoom::<false>(), mode(id));
         assert_eq!(zoom::<true>(), mode(1 - id));
+        assert_eq!(background::<false>(), background_for(id));
+        assert_eq!(background::<true>(), background_for(1 - id));
+        assert_eq!(state::<false>().with_untracked(|s| s.grid), Some(id == 0));
         let generation = state::<false>().with_untracked(|s| s.generation);
         assert!(request_current::<false>(file, generation));
         reset_workspace();
@@ -95,6 +169,9 @@ pub(crate) fn check_window_isolation(visit: &mut impl FnMut(&mut dyn FnMut(u64))
         assert!(!request_current::<false>(file, generation));
         assert_eq!(zoom::<false>(), MediaZoom::Fit);
         assert_eq!(zoom::<true>(), MediaZoom::Fit);
+        assert_eq!(background::<false>(), MediaBackground::Checkerboard);
+        assert_eq!(background::<true>(), MediaBackground::Checkerboard);
+        assert_eq!(state::<false>().with_untracked(|s| s.grid), None);
         reset_workspace();
     });
 }
@@ -105,6 +182,33 @@ pub(crate) fn zoom<const SPLIT: bool>() -> MediaZoom {
 
 pub(crate) fn set_zoom<const SPLIT: bool>(next: MediaZoom) {
     state::<SPLIT>().update(|s| s.zoom = next);
+}
+
+#[cfg(test)]
+pub(crate) fn background<const SPLIT: bool>() -> MediaBackground {
+    state::<SPLIT>().with(|s| s.background)
+}
+
+pub(crate) fn set_background<const SPLIT: bool>(next: MediaBackground) {
+    state::<SPLIT>().update(|s| s.background = next);
+}
+
+fn zoom_by_wheel<const SPLIT: bool>(delta_y: f32, fit: f32) {
+    let current = zoom::<SPLIT>().scale(fit);
+    set_zoom::<SPLIT>(MediaZoom::Custom(wheel_zoom_scale(current, delta_y)));
+    hover_state::<SPLIT>().update(|h| h.0 = None);
+}
+
+fn zoom_by_step<const SPLIT: bool>(direction: i32, fit: f32) {
+    let current = zoom::<SPLIT>().scale(fit);
+    set_zoom::<SPLIT>(MediaZoom::Custom(zoom_step_scale(current, direction)));
+    hover_state::<SPLIT>().update(|h| h.0 = None);
+}
+
+fn toggle_grid<const SPLIT: bool>(fit: f32) {
+    let scale = zoom::<SPLIT>().scale(fit);
+    let visible = state::<SPLIT>().with(|s| grid_visible(s.grid, scale));
+    state::<SPLIT>().update(|s| s.grid = Some(!visible));
 }
 
 pub(super) fn media_root(folders: Vec<PathBuf>, path: &Path) -> Option<PathBuf> {
@@ -131,6 +235,7 @@ fn ensure_loaded<const SPLIT: bool>(path: &Path) {
         s.loaded = None;
         s.pending = Some(requested.clone());
     });
+    hover_state::<SPLIT>().update(|h| h.0 = None);
     let generation = state::<SPLIT>().with_untracked(|s| s.generation);
     // A second workspace folder may own the file. Only supply roots from
     // this window; the project service checks the canonical path again.
@@ -148,11 +253,12 @@ fn ensure_loaded<const SPLIT: bool>(path: &Path) {
             if !request_current::<SPLIT>(&requested, generation) {
                 return;
             }
+            hover_state::<SPLIT>().update(|h| h.0 = None);
             state::<SPLIT>().update(|s| {
                 s.pending = None;
                 s.loaded = Some(LoadedMedia {
                     path: requested,
-                    preview: result.map(std::sync::Arc::new),
+                    preview: result.map(Arc::new),
                 });
             });
         },
@@ -161,6 +267,94 @@ fn ensure_loaded<const SPLIT: bool>(path: &Path) {
 
 fn current_preview<const SPLIT: bool>() -> Option<LoadedMedia> {
     state::<SPLIT>().with(|s| s.loaded.clone())
+}
+
+pub(crate) fn pixel_from_position(
+    position_x: f32,
+    position_y: f32,
+    scale: f32,
+    width: u32,
+    height: u32,
+) -> Option<(u32, u32)> {
+    if !scale.is_finite() || scale <= 0.0 || width == 0 || height == 0 {
+        return None;
+    }
+    if position_x < 0.0 || position_y < 0.0 {
+        return None;
+    }
+    let x = (position_x / scale).floor() as i64;
+    let y = (position_y / scale).floor() as i64;
+    if x < 0 || y < 0 || x >= i64::from(width) || y >= i64::from(height) {
+        return None;
+    }
+    Some((x as u32, y as u32))
+}
+
+pub(crate) fn pixel_at(rgba: &[u8], width: u32, height: u32, x: u32, y: u32) -> Option<[u8; 4]> {
+    if x >= width || y >= height {
+        return None;
+    }
+    let offset = (y as usize)
+        .checked_mul(width as usize)?
+        .checked_add(x as usize)?;
+    let start = offset.checked_mul(4)?;
+    let pixel = rgba.get(start..start.checked_add(4)?)?;
+    Some([pixel[0], pixel[1], pixel[2], pixel[3]])
+}
+
+pub(crate) fn format_aarrggbb([r, g, b, a]: [u8; 4]) -> String {
+    format!("#{a:02X}{r:02X}{g:02X}{b:02X}")
+}
+
+pub(crate) fn format_rgba([r, g, b, a]: [u8; 4]) -> String {
+    format!("rgba({r}, {g}, {b}, {:.2})", f32::from(a) / 255.0)
+}
+
+pub(crate) fn grid_line_offsets(cells: u32, scale: f32) -> Vec<f32> {
+    if !scale.is_finite() || scale <= 0.0 || cells <= 1 {
+        return Vec::new();
+    }
+    let count = cells.min(1024) as usize;
+    (1..count).map(|index| index as f32 * scale).collect()
+}
+
+/// Extract the SVG viewport size from `width`/`height` or `viewBox`.
+pub(crate) fn svg_dimensions(svg: &str) -> (u32, u32) {
+    let parse_attr = |name: &str| -> Option<f32> {
+        let idx = svg.find(&format!("{name}="))?;
+        let rest = &svg[idx + name.len() + 1..];
+        let quote = rest.chars().next()?;
+        let end = rest[1..].find(quote)?;
+        let raw = &rest[1..1 + end];
+        let number: String = raw
+            .trim()
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        number.parse::<f32>().ok().filter(|value| *value > 0.0)
+    };
+    if let (Some(width), Some(height)) = (parse_attr("width"), parse_attr("height")) {
+        return (width.round() as u32, height.round() as u32);
+    }
+    if let Some(idx) = svg.find("viewBox=") {
+        let rest = &svg[idx + "viewBox=".len()..];
+        let quote = rest.chars().find(|c| *c == '"' || *c == '\'');
+        if let Some(q) = quote
+            && let Some(end) = rest.find(q).and_then(|start| rest[start + 1..].find(q))
+        {
+            let parts: Vec<f32> = rest[1..1 + end]
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter_map(|part| part.parse().ok())
+                .collect();
+            if parts.len() == 4 && parts[2] > 0.0 && parts[3] > 0.0 {
+                return (parts[2].round() as u32, parts[3].round() as u32);
+            }
+            if parts.len() == 2 {
+                return (parts[0].round() as u32, parts[1].round() as u32);
+            }
+        }
+    }
+    (300, 150)
 }
 
 fn checkerboard(width: f32, height: f32) -> impl IntoElement {
@@ -185,7 +379,52 @@ fn checkerboard(width: f32, height: f32) -> impl IntoElement {
     .size_full()
 }
 
-fn format_bytes(bytes: u64) -> String {
+fn backdrop<const SPLIT: bool>(
+    background: MediaBackground,
+    width: f32,
+    height: f32,
+) -> impl IntoElement {
+    let layer = view()
+        .test_id(tid::<SPLIT>("media.backdrop", "media.split.backdrop"))
+        .absolute()
+        .inset_0()
+        .size_full();
+    match background {
+        MediaBackground::Checkerboard => layer.child(checkerboard(width, height)),
+        MediaBackground::White => layer.bg(AdaptiveColor::from(rgb(0xffffff))),
+        MediaBackground::Black => layer.bg(AdaptiveColor::from(rgb(0x000000))),
+    }
+}
+
+fn pixel_grid<const SPLIT: bool>(
+    columns: u32,
+    rows: u32,
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> impl IntoElement {
+    canvas(move || {
+        let line = color(theme().muted_foreground).opacity(0.42);
+        let mut grid = Painter::new().fill_color(line);
+        for x in grid_line_offsets(columns, scale) {
+            grid = grid.fill_rect(x, 0.0, 1.0, height);
+        }
+        for y in grid_line_offsets(rows, scale) {
+            grid = grid.fill_rect(0.0, y, width, 1.0);
+        }
+        grid
+    })
+    .test_id(tid::<SPLIT>(
+        "media.grid-overlay",
+        "media.split.grid-overlay",
+    ))
+    .absolute()
+    .inset_0()
+    .size_full()
+    .pointer_events(nsh_core::PointerEvents::None)
+}
+
+pub(crate) fn format_bytes(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
         format!("{:.2} MB", bytes as f64 / 1024.0 / 1024.0)
     } else if bytes >= 1024 {
@@ -195,16 +434,71 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn toolbar<const SPLIT: bool>(loaded: &LoadedMedia, fit: Signal<f32>) -> impl IntoElement {
-    let available = loaded.preview.is_ok();
-    let kind_label = if MediaKind::from_path(&loaded.path) == Some(MediaKind::Svg) {
-        "media.kind_svg"
-    } else {
-        "media.kind_image"
+fn swatch_button<const SPLIT: bool>(
+    value: MediaBackground,
+    label_key: &'static str,
+    swatch: Option<u32>,
+    test_key: &'static str,
+) -> impl IntoElement {
+    let active = move || state::<SPLIT>().with(|s| s.background == value);
+    let swatch_view = match swatch {
+        Some(hex) => view()
+            .size(px(11.0))
+            .rounded(px(2.0))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(AdaptiveColor::from(rgb(hex)))
+            .into_element(),
+        None => {
+            lucide_icon(Lucide::LayoutGrid, 13.0, || color(theme().muted_foreground)).into_element()
+        }
     };
-    let info = loaded
-        .preview
-        .as_ref()
+    button()
+        .test_id(test_key)
+        .accessibility_label(tr(label_key))
+        .tooltip(hint_tooltip(tr(label_key)))
+        .selected(active)
+        .cursor_pointer()
+        .w(px(22.0))
+        .h(px(22.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(move || {
+            if active() {
+                theme().ring
+            } else {
+                theme().border
+            }
+        })
+        .bg(move || {
+            if active() {
+                theme().accent
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(|s| s.bg(|| theme().accent.opacity(0.65)))
+        .active(|s| s.opacity(0.82))
+        .on_press(move || set_background::<SPLIT>(value))
+        .child(swatch_view)
+}
+
+fn toolbar<const SPLIT: bool>(
+    path: &Path,
+    preview: Option<&MediaPreview>,
+    fit: Signal<f32>,
+) -> impl IntoElement {
+    let available = preview.is_some();
+    let kind_label = match preview.map(|preview| preview.kind) {
+        Some(MediaKind::Svg) => "media.kind_svg",
+        Some(MediaKind::Raster) => "media.kind_image",
+        None if MediaKind::from_path(path) == Some(MediaKind::Svg) => "media.kind_svg",
+        None => "media.kind_image",
+    };
+    let raster = preview.is_some_and(|preview| preview.kind == MediaKind::Raster);
+    let info = preview
         .map(|preview| {
             format!(
                 "{} × {} · {}",
@@ -215,8 +509,17 @@ fn toolbar<const SPLIT: bool>(loaded: &LoadedMedia, fit: Signal<f32>) -> impl In
         })
         .unwrap_or_default();
     let room = signal(350f32);
+    let grid_active = move || {
+        let scale = zoom::<SPLIT>().scale(fit.get());
+        state::<SPLIT>().with(|s| grid_visible(s.grid, scale))
+    };
+    let grid_toggle = move || toggle_grid::<SPLIT>(fit.get_untracked());
+    let grid_label = tr("media.grid");
     view()
-        .test_id("media.zoom-toolbar")
+        .test_id(tid::<SPLIT>(
+            "media.zoom-toolbar",
+            "media.split.zoom-toolbar",
+        ))
         .disabled(!available)
         .disabled_style(|s| s.opacity(0.45))
         .w_full()
@@ -261,49 +564,88 @@ fn toolbar<const SPLIT: bool>(loaded: &LoadedMedia, fit: Signal<f32>) -> impl In
                 .items_center()
                 .gap_1()
                 .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_0p5()
+                        .child(swatch_button::<SPLIT>(
+                            MediaBackground::Checkerboard,
+                            "media.bg_checker",
+                            None,
+                            tid::<SPLIT>("media.bg.checker", "media.split.bg.checker"),
+                        ))
+                        .child(swatch_button::<SPLIT>(
+                            MediaBackground::White,
+                            "media.bg_white",
+                            Some(0xffffff),
+                            tid::<SPLIT>("media.bg.white", "media.split.bg.white"),
+                        ))
+                        .child(swatch_button::<SPLIT>(
+                            MediaBackground::Black,
+                            "media.bg_black",
+                            Some(0x000000),
+                            tid::<SPLIT>("media.bg.black", "media.split.bg.black"),
+                        )),
+                )
+                .child(when(
+                    move || raster,
+                    move || {
+                        icon_button(Lucide::LayoutGrid, grid_label, grid_active, grid_toggle)
+                            .test_id(tid::<SPLIT>("media.grid", "media.split.grid"))
+                    },
+                ))
+                .child(
+                    icon_button(
+                        Lucide::Minus,
+                        tr("media.zoom_out"),
+                        || false,
+                        move || zoom_by_step::<SPLIT>(-1, fit.get_untracked()),
+                    )
+                    .disabled(!available)
+                    .test_id(tid::<SPLIT>("media.zoom_out", "media.split.zoom_out")),
+                )
+                .child(
                     icon_button(
                         Lucide::Maximize,
                         tr("media.fit"),
-                        || zoom::<SPLIT>() == MediaZoom::Fit,
-                        || set_zoom::<SPLIT>(MediaZoom::Fit),
+                        move || zoom::<SPLIT>() == MediaZoom::Fit,
+                        move || set_zoom::<SPLIT>(MediaZoom::Fit),
                     )
                     .disabled(!available)
-                    .test_id(if SPLIT {
-                        "media.split.fit"
-                    } else {
-                        "media.fit"
-                    }),
+                    .test_id(tid::<SPLIT>("media.fit", "media.split.fit")),
                 )
                 .child(
                     icon_button(
                         Lucide::Scan,
                         tr("media.actual"),
-                        || zoom::<SPLIT>() == MediaZoom::Actual,
-                        || set_zoom::<SPLIT>(MediaZoom::Actual),
+                        move || zoom::<SPLIT>() == MediaZoom::Actual,
+                        move || set_zoom::<SPLIT>(MediaZoom::Actual),
                     )
                     .disabled(!available)
-                    .test_id(if SPLIT {
-                        "media.split.actual"
-                    } else {
-                        "media.actual"
-                    }),
+                    .test_id(tid::<SPLIT>("media.actual", "media.split.actual")),
                 )
                 .child(
                     icon_button(
                         Lucide::ZoomIn,
                         tr("media.double"),
-                        || zoom::<SPLIT>() == MediaZoom::Double,
-                        || set_zoom::<SPLIT>(MediaZoom::Double),
+                        move || zoom::<SPLIT>() == MediaZoom::Double,
+                        move || set_zoom::<SPLIT>(MediaZoom::Double),
                     )
                     .disabled(!available)
-                    .test_id(if SPLIT {
-                        "media.split.double"
-                    } else {
-                        "media.double"
-                    }),
+                    .test_id(tid::<SPLIT>("media.double", "media.split.double")),
+                )
+                .child(
+                    icon_button(
+                        Lucide::Plus,
+                        tr("media.zoom_in"),
+                        || false,
+                        move || zoom_by_step::<SPLIT>(1, fit.get_untracked()),
+                    )
+                    .disabled(!available)
+                    .test_id(tid::<SPLIT>("media.zoom_in", "media.split.zoom_in")),
                 )
                 .child(when(
-                    move || room.get() >= 200.,
+                    move || available && room.get() >= 200.,
                     move || {
                         view()
                             .h(px(20.0))
@@ -319,12 +661,225 @@ fn toolbar<const SPLIT: bool>(loaded: &LoadedMedia, fit: Signal<f32>) -> impl In
                                         zoom::<SPLIT>().scale(fit.get()) * 100.0
                                     ))
                                 })
+                                .test_id(tid::<SPLIT>(
+                                    "media.zoom-percent",
+                                    "media.split.zoom-percent",
+                                ))
                                 .text_size(px(11.0))
                                 .text_color(|| theme().muted_foreground),
                             )
                     },
                 )),
         )
+}
+
+fn hover_status<const SPLIT: bool>(preview: Arc<MediaPreview>) -> impl IntoElement {
+    view()
+        .test_id(tid::<SPLIT>("media.status-bar", "media.split.status-bar"))
+        .h(px(24.0))
+        .w_full()
+        .flex_shrink_0()
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .border_t_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .child(dynamic(move || {
+            let Some((x, y)) = hover_state::<SPLIT>().with(|hover| hover.0) else {
+                return text(tr("media.hover_hint"))
+                    .text_size(px(11.0))
+                    .text_color(|| theme().muted_foreground)
+                    .into_element();
+            };
+            let pixel = preview
+                .rgba
+                .as_deref()
+                .and_then(|rgba| pixel_at(rgba, preview.width, preview.height, x, y));
+            let Some(pixel) = pixel else {
+                return view().into_element();
+            };
+            let hex = format_aarrggbb(pixel);
+            let css = format_rgba(pixel);
+            let readout = format!("({x}, {y})  {hex}  {css}");
+            let copy_value = hex.clone();
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    text(SharedString::from(readout))
+                        .test_id(tid::<SPLIT>(
+                            "media.pixel-readout",
+                            "media.split.pixel-readout",
+                        ))
+                        .text_size(px(11.5))
+                        .font_family("monospace")
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    icon_button(
+                        Lucide::Copy,
+                        tr("media.copy_color"),
+                        || false,
+                        move || {
+                            store::copy_text_to_clipboard(
+                                &nsh_core::t!("media.copy_color"),
+                                copy_value.clone(),
+                            )
+                        },
+                    )
+                    .test_id(tid::<SPLIT>("media.copy-color", "media.split.copy-color")),
+                )
+                .into_element()
+        }))
+}
+
+fn viewer_view<const SPLIT: bool>(
+    path: PathBuf,
+    preview: Arc<MediaPreview>,
+    fit: Signal<f32>,
+) -> impl IntoElement {
+    let base_w = preview.width.max(1) as f32;
+    let base_h = preview.height.max(1) as f32;
+    let preview_width = preview.width;
+    let preview_height = preview.height;
+    let raster = preview.kind == MediaKind::Raster;
+    let viewport = signal((0f32, 0f32));
+    let hover_preview = preview.clone();
+    effect(move || {
+        let (width, height) = viewport.get();
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let avail_w = (width - 48.0).max(40.0);
+        let avail_h = (height - 48.0).max(40.0);
+        let fit_scale = (avail_w / base_w).min(avail_h / base_h).min(4.0);
+        if (fit.get_untracked() - fit_scale).abs() > 0.001 {
+            fit.set(fit_scale);
+        }
+    });
+    view()
+        .w_full()
+        .h_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .flex_col()
+        .child(toolbar::<SPLIT>(&path, Some(preview.as_ref()), fit))
+        .child(
+            scroll()
+                .flex_1()
+                .w_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .on_layout(move |bounds: &Bounds<Points>| {
+                    viewport.set((bounds.size.width.0, bounds.size.height.0));
+                })
+                .child(
+                    scroll()
+                        .horizontal()
+                        .w_full()
+                        .h(move || {
+                            let (_, view_h) = viewport.get();
+                            let height = base_h * zoom::<SPLIT>().scale(fit.get());
+                            px(view_h.max(height + 24.))
+                        })
+                        .flex_shrink(0.)
+                        .child(
+                            view()
+                                .w(move || {
+                                    let (view_w, _) = viewport.get();
+                                    let width = base_w * zoom::<SPLIT>().scale(fit.get());
+                                    px(view_w.max(width + 24.))
+                                })
+                                .h_full()
+                                .flex_shrink(0.)
+                                .p_3()
+                                .items_center()
+                                .justify_center()
+                                .child(dynamic(move || {
+                                    let scale = zoom::<SPLIT>().scale(fit.get());
+                                    let width = base_w * scale;
+                                    let height = base_h * scale;
+                                    let backdrop_mode = state::<SPLIT>().with(|s| s.background);
+                                    let grid_on = raster
+                                        && state::<SPLIT>().with(|s| grid_visible(s.grid, scale));
+                                    let image_view = match preview.kind {
+                                        MediaKind::Svg => svg(ImageSrc::svg_markup(
+                                            preview.svg.as_deref().unwrap_or_default(),
+                                        ))
+                                        .w(px(width))
+                                        .h(px(height))
+                                        .into_element(),
+                                        MediaKind::Raster => {
+                                            let rgba = preview.rgba.clone().unwrap_or_default();
+                                            image(ImageSrc::rgba(
+                                                preview.width,
+                                                preview.height,
+                                                rgba,
+                                            ))
+                                            .w(px(width))
+                                            .h(px(height))
+                                            .into_element()
+                                        }
+                                    };
+                                    let mut surface = view()
+                                        .test_id(tid::<SPLIT>(
+                                            "media.surface",
+                                            "media.split.surface",
+                                        ))
+                                        .relative()
+                                        .w(px(width))
+                                        .h(px(height))
+                                        .rounded(px(4.0))
+                                        .overflow_hidden()
+                                        .on_wheel(move |event: &nsh_core::WheelEvent| {
+                                            let delta = event.delta.points(px(32.)).y.0;
+                                            if delta != 0.0 {
+                                                zoom_by_wheel::<SPLIT>(delta, fit.get_untracked());
+                                            }
+                                        })
+                                        .on_mouse_move(move |event: &nsh_core::MouseEvent| {
+                                            if !raster {
+                                                return;
+                                            }
+                                            if let Some(pixel) = pixel_from_position(
+                                                event.position.x.0,
+                                                event.position.y.0,
+                                                scale,
+                                                preview_width,
+                                                preview_height,
+                                            ) {
+                                                hover_state::<SPLIT>().update(|hover| {
+                                                    if hover.0 != Some(pixel) {
+                                                        hover.0 = Some(pixel);
+                                                    }
+                                                });
+                                            }
+                                        })
+                                        .on_mouse_leave(move |_: &nsh_core::MouseEvent| {
+                                            hover_state::<SPLIT>().update(|hover| hover.0 = None);
+                                        })
+                                        .child(backdrop::<SPLIT>(backdrop_mode, width, height))
+                                        .child(
+                                            view().absolute().left_0().top_0().child(image_view),
+                                        );
+                                    if grid_on {
+                                        surface = surface.child(pixel_grid::<SPLIT>(
+                                            preview.width,
+                                            preview.height,
+                                            width,
+                                            height,
+                                            scale,
+                                        ));
+                                    }
+                                    surface.into_element()
+                                })),
+                        ),
+                ),
+        )
+        .child(hover_status::<SPLIT>(hover_preview))
 }
 
 /// Render the media preview for a raster or SVG path.
@@ -338,7 +893,6 @@ pub(super) fn preview<const SPLIT: bool>(path: &Path) -> impl IntoElement {
     // Trigger the async load from an effect so rendering stays a pure read.
     effect(move || ensure_loaded::<SPLIT>(&load_path));
     let fit = signal(1.0f32);
-    let viewport = signal((0f32, 0f32));
     dynamic(move || {
         let Some(loaded) = current_preview::<SPLIT>().filter(|loaded| loaded.path == requested)
         else {
@@ -351,13 +905,13 @@ pub(super) fn preview<const SPLIT: bool>(path: &Path) -> impl IntoElement {
                 .into_element();
         };
         let preview = match &loaded.preview {
-            Ok(p) => p.clone(),
+            Ok(preview) => preview.clone(),
             Err(err) => {
                 return view()
                     .w_full()
                     .h_full()
                     .flex_col()
-                    .child(toolbar::<SPLIT>(&loaded, fit))
+                    .child(toolbar::<SPLIT>(&loaded.path, None, fit))
                     .child(
                         view()
                             .flex_1()
@@ -389,81 +943,102 @@ pub(super) fn preview<const SPLIT: bool>(path: &Path) -> impl IntoElement {
                     .into_element();
             }
         };
-        let base_w = preview.width.max(1) as f32;
-        let base_h = preview.height.max(1) as f32;
-        let scale = zoom::<SPLIT>().scale(fit.get());
-        let width = base_w * scale;
-        let height = base_h * scale;
-        let image_view = match preview.kind {
-            MediaKind::Svg => svg(ImageSrc::svg_markup(
-                preview.svg.as_deref().unwrap_or_default(),
-            ))
-            .w(px(width))
-            .h(px(height))
-            .into_element(),
-            MediaKind::Raster => {
-                let rgba = preview.rgba.clone().unwrap_or_default();
-                image(ImageSrc::rgba(preview.width, preview.height, rgba))
-                    .w(px(width))
-                    .h(px(height))
-                    .into_element()
-            }
-        };
+        viewer_view::<SPLIT>(loaded.path.clone(), preview, fit).into_element()
+    })
+}
+
+/// SVG editor mode bar: Code, Split or Preview.
+pub(crate) fn svg_toolbar(mode: Signal<super::markdown::PreviewMode>) -> impl IntoElement {
+    view()
+        .h(px(28.))
+        .w_full()
+        .px_2()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .bg(|| theme().sidebar)
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(
+            text(tr("media.svg_title"))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(
+                    scope_chip(
+                        tr("media.svg_code"),
+                        move || mode.get() == super::markdown::PreviewMode::Editor,
+                        move || mode.set(super::markdown::PreviewMode::Editor),
+                    )
+                    .test_id("media.svg.mode-code"),
+                )
+                .child(
+                    scope_chip(
+                        tr("media.svg_split"),
+                        move || mode.get() == super::markdown::PreviewMode::Split,
+                        move || mode.set(super::markdown::PreviewMode::Split),
+                    )
+                    .test_id("media.svg.mode-split"),
+                )
+                .child(
+                    scope_chip(
+                        tr("media.svg_preview"),
+                        move || mode.get() == super::markdown::PreviewMode::Preview,
+                        move || mode.set(super::markdown::PreviewMode::Preview),
+                    )
+                    .test_id("media.svg.mode-preview"),
+                ),
+        )
+}
+
+/// Live SVG vector preview rendered from the pane's editable source buffer.
+pub(super) fn svg_live_preview<const SPLIT: bool>() -> impl IntoElement {
+    let source = computed(move || store::pane_content(SPLIT));
+    let fit = signal(1.0f32);
+    dynamic(move || {
+        let content = source.get();
+        let markup = content.as_str();
+        if markup.trim().is_empty() {
+            return view()
+                .test_id(tid::<SPLIT>("svg-preview", "svg.split-preview"))
+                .flex_1()
+                .w_full()
+                .h_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .items_center()
+                .justify_center()
+                .child(
+                    text(tr("media.svg_empty"))
+                        .text_size(px(12.0))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .into_element();
+        }
+        let (width, height) = svg_dimensions(markup);
+        let preview = Arc::new(MediaPreview {
+            kind: MediaKind::Svg,
+            width,
+            height,
+            byte_len: markup.len() as u64,
+            rgba: None,
+            svg: Some(markup.to_owned()),
+        });
+        let path = store::pane_path(SPLIT).unwrap_or_else(|| PathBuf::from("icon.svg"));
         view()
+            .test_id(tid::<SPLIT>("svg-preview", "svg.split-preview"))
+            .flex_1()
             .w_full()
             .h_full()
             .min_w(px(0.0))
             .min_h(px(0.0))
-            .flex_col()
-            .child(toolbar::<SPLIT>(&loaded, fit))
-            .child(
-                scroll()
-                    .flex_1()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .min_h(px(0.0))
-                    .on_layout(move |bounds: &Bounds<Points>| {
-                        viewport.set((bounds.size.width.0, bounds.size.height.0));
-                        let avail_w = (bounds.size.width.0 - 48.0).max(40.0);
-                        let avail_h = (bounds.size.height.0 - 48.0).max(40.0);
-                        let fit_scale = (avail_w / base_w).min(avail_h / base_h).min(4.0);
-                        if (fit.get_untracked() - fit_scale).abs() > 0.001 {
-                            fit.set(fit_scale);
-                        }
-                    })
-                    .child(
-                        scroll()
-                            .horizontal()
-                            .w_full()
-                            .h(move || px(viewport.get().1.max(height + 24.)))
-                            .flex_shrink(0.)
-                            .child(
-                                view()
-                                    .w(move || px(viewport.get().0.max(width + 24.)))
-                                    .h_full()
-                                    .flex_shrink(0.)
-                                    .p_3()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        view()
-                                            .relative()
-                                            .w(px(width))
-                                            .h(px(height))
-                                            .rounded(px(4.0))
-                                            .overflow_hidden()
-                                            .child(checkerboard(width, height))
-                                            .child(
-                                                view()
-                                                    .absolute()
-                                                    .left_0()
-                                                    .top_0()
-                                                    .child(image_view),
-                                            ),
-                                    ),
-                            ),
-                    ),
-            )
+            .child(viewer_view::<SPLIT>(path, preview, fit))
             .into_element()
     })
 }
@@ -504,6 +1079,62 @@ mod tests {
             None
         );
         assert_eq!(media_root(vec!["first".into()], icon), None);
+    }
+
+    #[test]
+    fn continuous_zoom_and_grid_math_clamp_to_viewer_limits() {
+        assert_eq!(clamp_zoom(0.01), MIN_ZOOM);
+        assert_eq!(clamp_zoom(99.0), MAX_ZOOM);
+        assert!((MediaZoom::Actual.scale(0.3) - 1.0).abs() < f32::EPSILON);
+        assert!((MediaZoom::Double.scale(0.3) - 2.0).abs() < f32::EPSILON);
+        assert!((MediaZoom::Custom(5.5).scale(0.3) - 5.5).abs() < f32::EPSILON);
+        assert!(wheel_zoom_scale(1.0, -32.0) > 1.0);
+        assert!(wheel_zoom_scale(1.0, 32.0) < 1.0);
+        assert_eq!(wheel_zoom_scale(1.0, 0.0), 1.0);
+        assert_eq!(wheel_zoom_scale(MAX_ZOOM, -1000.0), MAX_ZOOM);
+        assert!(zoom_step_scale(1.0, 1) > 1.0);
+        assert!(zoom_step_scale(1.0, -1) < 1.0);
+        assert!(!grid_visible(None, 5.99));
+        assert!(grid_visible(None, 6.0));
+        assert!(!grid_visible(Some(false), 6.0));
+        assert!(grid_visible(Some(true), 1.0));
+    }
+
+    #[test]
+    fn pixel_readout_and_grid_boundaries_are_consistent() {
+        assert_eq!(pixel_from_position(12.0, 8.0, 4.0, 6, 4), Some((3, 2)));
+        assert_eq!(pixel_from_position(0.0, 0.0, 4.0, 6, 4), Some((0, 0)));
+        assert_eq!(pixel_from_position(24.0, 0.0, 4.0, 6, 4), None);
+        assert_eq!(pixel_from_position(-1.0, 0.0, 4.0, 6, 4), None);
+        let rgba = [
+            0x12, 0x34, 0x56, 0xff, 0xaa, 0xbb, 0xcc, 0x80, 1, 2, 3, 4, 5, 6, 7, 8,
+        ];
+        assert_eq!(pixel_at(&rgba, 2, 2, 0, 0), Some([0x12, 0x34, 0x56, 0xff]));
+        assert_eq!(pixel_at(&rgba, 2, 2, 1, 0), Some([0xaa, 0xbb, 0xcc, 0x80]));
+        assert_eq!(pixel_at(&rgba, 2, 2, 1, 1), Some([5, 6, 7, 8]));
+        assert_eq!(pixel_at(&rgba, 2, 2, 2, 0), None);
+        assert_eq!(format_aarrggbb([0x12, 0x34, 0x56, 0xff]), "#FF123456");
+        assert_eq!(
+            format_rgba([0x12, 0x34, 0x56, 0xff]),
+            "rgba(18, 52, 86, 1.00)"
+        );
+        assert_eq!(format_rgba([0, 0, 0, 0]), "rgba(0, 0, 0, 0.00)");
+        assert_eq!(grid_line_offsets(4, 6.0), vec![6.0, 12.0, 18.0]);
+        assert!(grid_line_offsets(0, 6.0).is_empty());
+        assert!(grid_line_offsets(1, 6.0).is_empty());
+    }
+
+    #[test]
+    fn svg_dimensions_read_width_height_or_viewbox() {
+        assert_eq!(
+            svg_dimensions("<svg xmlns='http://www.w3.org/2000/svg' width='24' height='16'></svg>"),
+            (24, 16)
+        );
+        assert_eq!(
+            svg_dimensions("<svg viewBox='0 0 120.5 60.2'></svg>"),
+            (121, 60)
+        );
+        assert_eq!(svg_dimensions("<svg></svg>"), (300, 150));
     }
 
     struct MockMedia {
@@ -725,6 +1356,46 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn viewer_supports_wheel_zoom_grid_background_and_pixel_readout() -> Result<(), String> {
+        let _restore = install(Ok(rgb_preview()));
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(Points(900.0), Points(560.0));
+        let mut app = Headless::start(config).expect("headless media preview should start");
+        app.wait_for("id:media.surface")?;
+        // 100% is exactly 6 × 4; wheel over the image zooms continuously.
+        app.press("id:media.actual")?;
+        app.wait_for("100%")?;
+        app.wheel("id:media.surface", point(px(0.), px(-30.)))?;
+        app.wait_for("108%")?;
+        // White/black backgrounds are selectable and the automatic grid shows at >= 600%.
+        assert!(!app.screen().matches("id:media.grid-overlay")?);
+        app.press("id:media.bg.black")?;
+        assert!(app.screen().selected("id:media.bg.black")?);
+        app.press("id:media.bg.white")?;
+        assert!(app.screen().selected("id:media.bg.white")?);
+        app.press("id:media.double")?;
+        for _ in 0..5 {
+            app.press("id:media.zoom_in")?;
+        }
+        app.wait_for("id:media.grid-overlay")?;
+        app.press("id:media.grid")?;
+        app.wait_for_gone(
+            "id:media.grid-overlay",
+            std::time::Duration::from_millis(500),
+        )?;
+        // Hover at the image center reads pixel (3, 2) on the white fixture.
+        app.press("id:media.fit")?;
+        app.hover("id:media.surface")?;
+        app.wait_for("text:/\\(3, 2\\)/")?;
+        app.wait_for("text:/#FFFFFFFF/")?;
+        app.wait_for("text:/rgba\\(255, 255, 255, 1\\.00\\)/")?;
+        app.press("id:media.copy-color")?;
+        assert_eq!(app.screen().clipboard(), Some("#FFFFFFFF"));
+        Ok(())
+    }
+
     #[component]
     fn SplitHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
@@ -849,6 +1520,57 @@ mod tests {
         app.wait_for("invalid input: unsupported image")?;
         assert!(!app.screen().enabled("id:media.fit")?);
         assert!(!app.screen().enabled("id:media.zoom-toolbar")?);
+        Ok(())
+    }
+
+    #[component]
+    fn SvgDesignHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::highlighter::register_ide_languages();
+        store::seed_dirty_project_file("icon.svg");
+        store::update_active_content(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"12\" height=\"8\"><rect width=\"12\" height=\"8\" fill=\"red\"/></svg>"
+                .into(),
+        );
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                button()
+                    .test_id("svg.update")
+                    .on_press(|| {
+                        store::update_active_content(
+                            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\" fill=\"blue\"/></svg>"
+                                .into(),
+                        );
+                    })
+                    .child("Update"),
+            )
+            .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn svg_editor_switches_code_split_preview_and_updates_live() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SvgDesignHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(Points(980.0), Points(570.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:svg-preview")?;
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for("text:/12 × 8/")?;
+        app.press("id:svg.update")?;
+        app.wait_for("text:/40 × 20/")?;
+        app.press("id:media.svg.mode-code")?;
+        app.wait_for_gone("id:svg-preview", std::time::Duration::from_secs(1))?;
+        app.wait_for("id:workspace-editor")?;
+        app.press("id:media.svg.mode-preview")?;
+        app.wait_for_gone("id:workspace-editor", std::time::Duration::from_secs(1))?;
+        app.wait_for("id:svg-preview")?;
+        app.press("id:media.svg.mode-split")?;
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for("id:svg-preview")?;
         Ok(())
     }
 }

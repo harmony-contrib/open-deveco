@@ -178,6 +178,25 @@ pub(crate) fn new_selection() -> Option<SharedString> {
     model().with(|s| (s.chosen.len() == 1).then(|| s.chosen[0].clone()))
 }
 
+/// Physical root and absolute paths for the chosen tree rows. This keeps the
+/// batch (including media directories) aligned with the tree's logical folder
+/// projections without letting external libraries into workspace operations.
+pub(crate) fn selection_paths(id: &SharedString) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let batch = targets(&ids(id), false)?;
+    let paths = batch
+        .paths
+        .iter()
+        .map(|path| {
+            if path.as_os_str().is_empty() {
+                batch.root.clone()
+            } else {
+                batch.root.join(path)
+            }
+        })
+        .collect();
+    Some((batch.root, paths))
+}
+
 pub(crate) fn drag(id: &SharedString) -> Option<Transfer> {
     targets(&ids(id), false)
 }

@@ -5,6 +5,7 @@ mod detect;
 pub(crate) mod entries;
 pub(crate) mod files;
 pub(crate) mod history;
+pub(crate) mod image_convert;
 pub(crate) mod obfuscation;
 mod outline;
 pub(crate) mod resource_edit;
