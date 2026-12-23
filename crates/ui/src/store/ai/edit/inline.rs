@@ -27,8 +27,8 @@ pub(crate) fn blocks(
                 snapshot.anchor_line
             } else {
                 let offset = Alignment::new(&snapshot.original, &current)
-                    .locate(&snapshot.range)
-                    .map_or(snapshot.range.start.min(current.len()), |r| r.start);
+                    .locate(&s.target)
+                    .map_or(s.target.start.min(current.len()), |r| r.start);
                 Document::new(&current)
                     .position(current.floor_char_boundary(offset))
                     .line
@@ -52,9 +52,16 @@ pub(crate) fn blocks(
                 let line = doc.position(current.floor_char_boundary(byte)).line;
                 let affected = snapshot.original[hunk.range.clone()].lines().count()
                     + hunk.text.lines().count();
-                let height = 62. + affected.clamp(2, 8) as f32 * 20.;
+                let parts = parts_of(&snapshot.original, hunk).len().max(1);
+                let further = if index == 0 { 34. } else { 0. };
+                let height = 62. + affected.clamp(2, 8) as f32 * 20. + parts as f32 * 30. + further;
                 let conflict = located.is_none();
-                EditorBlock::above(format!("ai:{}:{index}:{conflict}", s.id), line, px(height))
+                let selected = s.selected == index;
+                EditorBlock::above(
+                    format!("ai:{}:{index}:{conflict}:{selected}", s.id),
+                    line,
+                    px(height.min(520.)),
+                )
             })
             .collect()
     })
@@ -189,39 +196,134 @@ fn prompt(id: u64) -> View {
         )
 }
 
-fn review(id: u64, index: usize, conflict: bool) -> AnyElement {
-    let Some((old, new, count, split)) = session().with_untracked(|s| {
+fn further_row(id: u64, index: usize, conflict: bool) -> View {
+    let field = element_ref();
+    let pending = computed(|| session().with(|s| s.pending.is_some()));
+    let group = element_ref();
+    let focused = signal(false);
+    group.on_focus_in(move || focused.set(true));
+    group.on_focus_out(move || focused.set(false));
+    effect(move || {
+        if focused.get() {
+            crate::bind_main_shortcut("escape", move || close(id));
+        }
+    });
+    row()
+        .element_ref(&group)
+        .child(
+            text_field()
+                .element_ref(&field)
+                .test_id("ai-further-input")
+                .min_w(px(0.))
+                .flex_1()
+                .placeholder(tr_string("ai.further_edit_hint"))
+                .value(|| session().with(|s| s.further.clone()))
+                .readonly(move || pending.get())
+                .on_change(move |value: &str| {
+                    session().update(|s| {
+                        if s.id == id && s.pending.is_none() {
+                            s.further = value.to_owned();
+                            s.error.clear();
+                        }
+                    })
+                })
+                .on_submit(move |_: &str| further_submit(id)),
+        )
+        .child(
+            primary_button(tr("ai.further_edit"), move || further_submit(id))
+                .test_id(&format!("ai-further-{index}"))
+                .disabled(move || {
+                    conflict || pending.get() || session().with(|s| s.further.trim().is_empty())
+                }),
+        )
+        .child(when(
+            move || pending.get(),
+            move || {
+                icon_button(
+                    Lucide::Square,
+                    tr("ai.stop"),
+                    || false,
+                    move || {
+                        session().update(|s| {
+                            if s.id == id {
+                                s.pending = None;
+                            }
+                        });
+                        field.focus();
+                    },
+                )
+                .test_id("ai-further-stop")
+            },
+        ))
+}
+
+fn review(id: u64, index: usize, conflict: bool, selected: bool) -> AnyElement {
+    let Some((old, new, count, split, original, hunks, pending)) = session().with_untracked(|s| {
         let snapshot = s.snapshot.as_ref()?;
         let change = s.hunks.get(index)?;
         let old = SharedString::from(snapshot.original[change.range.clone()].to_owned());
-        Some((old, change.text.clone(), s.hunks.len(), snapshot.split()))
+        Some((
+            old,
+            change.text.clone(),
+            s.hunks.len(),
+            snapshot.split(),
+            snapshot.original.clone(),
+            s.hunks.clone(),
+            s.pending.is_some(),
+        ))
     }) else {
         return view().into_element();
     };
+    let parts = hunks
+        .get(index)
+        .map(|hunk| parts_of(&original, hunk))
+        .unwrap_or_default();
     let buttons = row()
         .child(text(format!("{} / {count}", index + 1)).text_size(px(11.)))
         .child(
             primary_button(tr("ai.accept"), move || decide(id, Some(index), true))
                 .test_id(&format!("ai-accept-{index}"))
-                .disabled(conflict),
+                .disabled(conflict || pending),
         )
         .child(
             secondary_button(tr("ai.reject"), move || decide(id, Some(index), false))
-                .test_id(&format!("ai-reject-{index}")),
+                .test_id(&format!("ai-reject-{index}"))
+                .disabled(pending),
         )
         .child(view().flex_1())
         .when(count > 1, |row| {
             row.child(
                 secondary_button(tr("ai.accept_all"), move || decide(id, None, true))
-                    .test_id(&format!("ai-accept-all-{index}")),
+                    .test_id(&format!("ai-accept-all-{index}"))
+                    .disabled(pending),
             )
             .child(
                 secondary_button(tr("ai.reject_all"), move || decide(id, None, false))
-                    .test_id(&format!("ai-reject-all-{index}")),
+                    .test_id(&format!("ai-reject-all-{index}"))
+                    .disabled(pending),
             )
-        });
-    frame()
+        })
+        .child(when(
+            move || session().with(|s| s.pending.is_some()),
+            move || {
+                icon_button(
+                    Lucide::Square,
+                    tr("ai.stop"),
+                    || false,
+                    move || {
+                        session().update(|s| {
+                            if s.id == id {
+                                s.pending = None;
+                            }
+                        })
+                    },
+                )
+                .test_id("ai-review-stop")
+            },
+        ));
+    let mut frame = frame()
         .test_id(&format!("ai-review-{index}"))
+        .style_when(selected, |s| s.border_color(|| theme().primary))
         .child(
             scroll()
                 .horizontal()
@@ -229,22 +331,103 @@ fn review(id: u64, index: usize, conflict: bool) -> AnyElement {
                 .h(px(29.))
                 .flex_shrink_0()
                 .child(buttons),
-        )
-        .child(when(
-            move || conflict || session().with(|s| !s.error.is_empty()),
-            move || {
-                text(move || {
-                    if conflict {
-                        tr("ai.stale")()
-                    } else {
-                        session().with(|s| SharedString::from(s.error.clone()))
-                    }
-                })
-                .text_color(|| theme().destructive)
-                .text_size(px(11.))
-                .truncate()
-            },
-        ))
+        );
+    if parts.len() > 1 {
+        let mut list = view().flex_col().w_full().min_w(px(0.));
+        for (part_index, part) in parts.iter().enumerate() {
+            let old_line = original
+                .get(part.old.clone())
+                .unwrap_or_default()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            let new_line = part
+                .text
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            let preview: SharedString =
+                format!("{}: {old_line} -> {new_line}", part_index + 1).into();
+            list = list.child(
+                row()
+                    .child(
+                        text(preview)
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(
+                        secondary_button(tr("ai.accept_part"), move || {
+                            decide_part(id, index, part_index, true)
+                        })
+                        .test_id(&format!("ai-accept-part-{index}-{part_index}"))
+                        .disabled(conflict || pending),
+                    )
+                    .child(
+                        secondary_button(tr("ai.refuse_part"), move || {
+                            decide_part(id, index, part_index, false)
+                        })
+                        .test_id(&format!("ai-refuse-part-{index}-{part_index}"))
+                        .disabled(pending),
+                    ),
+            );
+        }
+        frame = frame.child(scroll().w_full().max_h(px(92.)).child(list));
+    } else if let Some(part) = parts.first() {
+        frame = frame.child(
+            row()
+                .test_id(&format!("ai-part-row-{index}"))
+                .child(
+                    text(SharedString::from(
+                        part.text.lines().next().unwrap_or_default().to_owned(),
+                    ))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    secondary_button(tr("ai.accept_part"), move || {
+                        decide_part(id, index, 0, true)
+                    })
+                    .test_id(&format!("ai-accept-part-{index}-0"))
+                    .disabled(conflict || pending),
+                )
+                .child(
+                    secondary_button(tr("ai.refuse_part"), move || {
+                        decide_part(id, index, 0, false)
+                    })
+                    .test_id(&format!("ai-refuse-part-{index}-0"))
+                    .disabled(pending),
+                ),
+        );
+    }
+    if index == 0 {
+        frame = frame.child(further_row(id, index, conflict));
+    }
+    frame = frame.child(when(
+        move || conflict || session().with(|s| !s.error.is_empty()),
+        move || {
+            text(move || {
+                if conflict {
+                    tr("ai.stale")()
+                } else {
+                    session().with(|s| SharedString::from(s.error.clone()))
+                }
+            })
+            .text_color(|| theme().destructive)
+            .text_size(px(11.))
+            .truncate()
+        },
+    ));
+    frame
         .child(
             nsh_base::diff_view()
                 .classes(crate::theme::diff_classes())
@@ -270,10 +453,18 @@ pub(crate) fn render(block: &EditorBlock) -> AnyElement {
     if key == "prompt" {
         return prompt(id).into_element();
     }
-    if let Some((index, conflict)) = key.split_once(':')
-        && let Ok(index) = index.parse()
-    {
-        return review(id, index, conflict == "true");
+    let mut parts = key.rsplitn(3, ':');
+    let Some(selected) = parts.next() else {
+        return view().into_element();
+    };
+    let Some(conflict) = parts.next() else {
+        return view().into_element();
+    };
+    let Some(index) = parts.next() else {
+        return view().into_element();
+    };
+    if let Ok(index) = index.parse() {
+        return review(id, index, conflict == "true", selected == "true");
     }
     view().into_element()
 }

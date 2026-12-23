@@ -2,7 +2,9 @@
 mod agent;
 mod context;
 mod history;
+mod knowledge;
 mod mentions;
+mod prompts;
 mod settings;
 use super::console::{at_end, copy, selection::Selection};
 use crate::controls::button;
@@ -26,6 +28,14 @@ use nsh_core::{
 };
 use open_deveco_core::ai::Task;
 pub(crate) use settings::settings;
+
+pub(crate) fn agent_consent() -> impl IntoElement {
+    agent::consent()
+}
+
+pub(crate) fn agent_calls(index: usize) -> impl IntoElement {
+    agent::calls(index)
+}
 
 fn col() -> View {
     view().flex_col().min_w(px(0.)).min_h(px(0.)).w_full()
@@ -70,6 +80,8 @@ fn header() -> View {
         (Lucide::Plug, "ai.mcp", Page::Tools),
         (Lucide::Box, "ai.model", Page::Model),
         (Lucide::BookOpen, "ai.rules", Page::Rules),
+        (Lucide::BookPlus, "ai.prompts", Page::Prompts),
+        (Lucide::LibraryBig, "ai.knowledge", Page::Knowledge),
     ] {
         let active = move || chat().with(|s| s.page == page);
         head = head.child(icon_button(icon, tr(key), active, move || {
@@ -600,6 +612,8 @@ fn secondary(page: Page) -> View {
         (Page::Tools, "ai.mcp"),
         (Page::Model, "ai.model"),
         (Page::Rules, "ai.rules"),
+        (Page::Prompts, "ai.prompts"),
+        (Page::Knowledge, "ai.knowledge"),
     ] {
         tabs = tabs.child(scope_chip(
             tr(key),
@@ -613,6 +627,8 @@ fn secondary(page: Page) -> View {
         Page::Tools => settings::tools().into_element(),
         Page::Rules => settings::form(true).into_element(),
         Page::Model => settings::form(false).into_element(),
+        Page::Prompts => prompts::panel().into_element(),
+        Page::Knowledge => knowledge::panel().into_element(),
         Page::Chat => unreachable!("chat has its own composer"),
     };
     col()
@@ -754,6 +770,28 @@ mod tests {
 "
             )
         );
+        Ok(())
+    }
+
+    #[test]
+    fn prompt_templates_and_knowledge_pages_expose_local_controls() -> Result<(), String> {
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<AssistantHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(520.), px(820.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("Work with AI Assistant")?;
+        ui.press("Prompt Templates")?;
+        ui.wait_for("id:prompt-name")?;
+        ui.wait_for("id:prompt-create")?;
+        ui.type_text("id:prompt-name", "Review")?;
+        ui.type_text("id:prompt-text", "Review this change")?;
+        ui.press("id:prompt-create")?;
+        ui.wait_for("AI service unavailable")?;
+        ui.press("Knowledge Index")?;
+        ui.wait_for("id:knowledge-update")?;
+        ui.wait_for("id:knowledge-status")?;
+        ui.press("Knowledge Index")?;
+        ui.wait_for("id:assistant-prompt")?;
         Ok(())
     }
 

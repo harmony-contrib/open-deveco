@@ -68,6 +68,119 @@ pub(super) fn hunks(before: &str, after: &str, base: usize) -> Vec<Hunk> {
         .collect()
 }
 
+/// A line or sub-block inside a hunk. `new` is relative to the hunk text and
+/// `old` is absolute in the document the hunk applies to.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct HunkPart {
+    pub old: Range<usize>,
+    pub new: Range<usize>,
+    pub text: SharedString,
+}
+
+fn line_offsets(text: &str) -> Vec<(usize, usize)> {
+    let mut offset = 0;
+    text.split_inclusive('\n')
+        .map(|line| {
+            let start = offset;
+            offset += line.len();
+            (start, offset)
+        })
+        .collect()
+}
+
+/// Split a replacement hunk into independently applicable line/block parts.
+/// Unequal multi-line replacements remain one sub-block to preserve validity.
+pub(super) fn parts_of(original: &str, hunk: &Hunk) -> Vec<HunkPart> {
+    let old_text = &original[hunk.range.clone()];
+    let new_text = hunk.text.as_str();
+    let old_lines = line_offsets(old_text);
+    let new_lines = line_offsets(new_text);
+    let whole = || {
+        vec![HunkPart {
+            old: hunk.range.clone(),
+            new: 0..new_text.len(),
+            text: hunk.text.clone(),
+        }]
+    };
+    if old_text == new_text {
+        return Vec::new();
+    }
+    if old_lines.len() == new_lines.len() && old_lines.len() > 1 {
+        let parts: Vec<_> = old_lines
+            .iter()
+            .zip(new_lines.iter())
+            .filter_map(|((os, oe), (ns, ne))| {
+                let old_line = &old_text[*os..*oe];
+                let new_line = &new_text[*ns..*ne];
+                (old_line != new_line).then(|| HunkPart {
+                    old: hunk.range.start + os..hunk.range.start + oe,
+                    new: *ns..*ne,
+                    text: new_line.to_owned().into(),
+                })
+            })
+            .collect();
+        if !parts.is_empty() {
+            return parts;
+        }
+        return whole();
+    }
+    if old_text.is_empty() && new_lines.len() > 1 {
+        let parts: Vec<_> = new_lines
+            .iter()
+            .map(|(ns, ne)| HunkPart {
+                old: hunk.range.start..hunk.range.start,
+                new: *ns..*ne,
+                text: new_text[*ns..*ne].to_owned().into(),
+            })
+            .collect();
+        if parts.len() > 1 {
+            return parts;
+        }
+    }
+    whole()
+}
+
+/// Apply non-overlapping baseline hunks in order to produce the proposal.
+pub(super) fn apply_hunks(before: &str, hunks: &[Hunk]) -> String {
+    let mut result = String::with_capacity(before.len());
+    let mut cursor = 0;
+    for hunk in hunks {
+        if hunk.range.start < cursor || hunk.range.end > before.len() {
+            continue;
+        }
+        result.push_str(&before[cursor..hunk.range.start]);
+        result.push_str(&hunk.text);
+        cursor = hunk.range.end;
+    }
+    result.push_str(&before[cursor..]);
+    result
+}
+
+fn saturating_shift(value: usize, delta: isize) -> usize {
+    if delta >= 0 {
+        value.saturating_add(delta as usize)
+    } else {
+        value.saturating_sub(delta.unsigned_abs())
+    }
+}
+
+/// Track a baseline range through non-overlapping hunks applied in order.
+pub(super) fn map_range(range: &Range<usize>, hunks: &[Hunk]) -> Range<usize> {
+    let mut start = range.start;
+    let mut end = range.end;
+    for hunk in hunks {
+        let delta = hunk.text.len() as isize - hunk.range.len() as isize;
+        let inserts_at_start = hunk.range.is_empty() && hunk.range.start == start;
+        if hunk.range.end <= start && !inserts_at_start {
+            start = saturating_shift(start, delta);
+            end = saturating_shift(end, delta);
+        } else if hunk.range.start < end && !(hunk.range.start >= range.end && range.is_empty()) {
+            end = saturating_shift(end, delta).max(start);
+        }
+    }
+    start..end
+}
+
 /// Relocate through unrelated changes. Trimming both edges of each changed
 /// run allows a prefix edit on the very same line as the selected code.
 /// Never search the whole document for a similar-looking replacement target.
@@ -175,6 +288,30 @@ pub(super) fn advance(original: &mut SharedString, remaining: &mut [Hunk], appli
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parts_split_equal_line_hunks_and_map_ranges_through_pending_edits() {
+        let original = "one\ntwo\nthree";
+        let hunk = Hunk {
+            range: 0..8,
+            text: "ONE\nTWO\n".into(),
+        };
+        let parts = parts_of(original, &hunk);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(&original[parts[0].old.clone()], "one\n");
+        assert_eq!(parts[1].text.as_str(), "TWO\n");
+        let mapped = map_range(&(0..original.len()), std::slice::from_ref(&hunk));
+        assert_eq!(mapped, 0..original.len());
+        let inserted = Hunk {
+            range: 0..0,
+            text: "prefix\n".into(),
+        };
+        assert_eq!(
+            map_range(&(0..original.len()), &[inserted]),
+            0..original.len() + "prefix\n".len()
+        );
+        assert_eq!(apply_hunks(original, &[hunk]), "ONE\nTWO\nthree");
+    }
 
     #[test]
     fn rebases_the_original_range_without_following_matching_text_elsewhere() {

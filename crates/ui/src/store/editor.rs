@@ -1789,6 +1789,10 @@ pub fn active_file_diagnostics() -> Vec<Diagnostic> {
 }
 
 /// 读取并消费待跳转的光标行列位置（0-based）。
+pub(crate) fn has_pending_jump() -> bool {
+    state().with(|s| s.pending_jump.is_some())
+}
+
 pub fn take_pending_jump() -> Option<(u32, u32)> {
     state().with(|s| s.pending_jump).inspect(|_| {
         state().update(|s| s.pending_jump = None);

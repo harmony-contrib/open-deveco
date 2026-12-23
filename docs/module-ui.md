@@ -35,7 +35,7 @@
 | [../crates/ui/src/services.rs](../crates/ui/src/services.rs) | `set_app_services` / `app_services` 注入点、`WorkspaceShellState` 与无头默认 `FallbackStub` |
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、新建/打开/克隆工程入口、最近项目搜索与移除、语言与日志等级卡片） |
 | [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | 三栏工作区（单行菜单与运行工具栏、Git 分支、左右工具条、多区域停靠布局、底部路径和状态信息） |
-| [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`ohpm_index`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`、`kit`、`source`、`migration`） |
+| [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`ohpm_index`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`、`kit`、`source`、`migration`、`ui_generation`、`application_agent`、`assistant`） |
 | [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰）与标签右键菜单（`tab_menu.rs`） |
 | [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 工作区交互（`entry.rs` 管理工程树行内编辑与删除确认，`lsp.rs` 管理光标旁的重命名、代码动作、签名帮助与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
 | [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
@@ -273,6 +273,7 @@ Profiler 的故障日志使用独立页签。Profiler、代码检查、故障日
 - 可折叠文件、切换严重级别、按规则名称过滤。导出通过系统保存对话框写入 `inspection-report.json`，包含当前范围的全部诊断，筛选仅影响面板显示。路径优先相对于主工程根目录。
 - 文件标题上的修复操作会打开对应文件。工程级操作针对报告中全部文件。后台通过 `LspService::fix_document` 获取补丁，提交时再次核对文件和编辑器快照。过期批次会中止。
 - 修复只更新编辑器缓冲区，整个批次可以一次撤销。检查修改后再保存文件。规则与格式化配置见[语言服务文档](module-lsp.md)。
+- 问题列表和 Code Linter 的行内操作、详情页及右键菜单提供「AI Fix」，对任意严重级别和代码检查结果都可用：定位到源码行后启动内联 AI Diff，审阅、继续修改并逐块或逐行应用。构建输出的错误树与控制台同样提供「AI Fix」和本地 API 参考「Search Error Code」右键入口。详见 [AI 助手](module-ai.md#一键-ai-fix)。
 
 ## 3. 插件编辑器与预览
 
@@ -389,7 +390,7 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 从 **工具 → AppAnalyzer** 或右侧工具栏打开。面板与运行工具栏共用设备、产品和构建模式。选择体验、性能、稳定性或包合规检查，可在体检设置中调整阈值。只选包合规时无需在线设备。设备操作见[性能模块](module-profiler.md)。
 
-点选体验问题可查看页面标注并在 Inspector 中选中关联节点，有来源信息时可跳到源码。体检历史保留最近 50 份工程报告摘要，可选择同一应用的历史报告作为对比基线。可将报告另存为 JSON、Markdown 或 HTML。Profiler、Inspector 与 AppAnalyzer 均提供图形分析入口，可按捕获顺序选择节点或切换过度绘制叠加层。
+点选体验问题可查看页面标注并在 Inspector 中选中关联节点，有来源信息时可跳到源码。检查明细与选中问题还提供「AI Fix」按来源行启动内联 AI Diff；性能、卡顿、内存、冷启动与能耗规则提供「Open in Profiler」，按规则打开对应的 Frame、Launch、Heap 或 Energy 场景。体检历史保留最近 50 份工程报告摘要，可选择同一应用的历史报告作为对比基线。可将报告另存为 JSON、Markdown 或 HTML。Profiler、Inspector 与 AppAnalyzer 均提供图形分析入口，可按捕获顺序选择节点或切换过度绘制叠加层。
 
 ## ArkUI Inspector
 
@@ -474,7 +475,7 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 ## [AI 助手](module-ai.md)
 
-通过右侧工具窗口打开对话，输入 `@` 选择上下文。编辑器中的行内修改和聊天代码块共用差异审阅，确认后再写入缓冲区。
+通过右侧工具窗口打开对话，输入 `@` 选择上下文。编辑器中的行内修改和聊天代码块共用差异审阅，确认后再写入缓冲区。内联差异支持「Further Edit」多轮追加要求、「Accept Part」/「Refuse Part」逐行局部应用以及 `Alt+↑/↓`、`Mod+Enter`、`Esc` 快捷键；编辑器还提供内联提问气泡（`Mod+Shift+I`）。底部「UI Generation」面板根据描述或 PNG 设计稿生成 ArkUI 代码与脚手架预览，右侧「Application Agent」面板编排工程级智能体任务并列出模块清单中的 InsightIntent。助手页面提供提示词模板管理与本机 SDK 知识库索引更新。所有发送均遵循显式确认，未配置服务商时显示配置提示。
 
 ## 鸿蒙宿主与远程开发
 

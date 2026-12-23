@@ -981,6 +981,10 @@ pub fn current_project_root() -> PathBuf {
     state().with(|s| s.project.root.clone())
 }
 
+pub(crate) fn project_modules() -> Vec<open_deveco_core::ModuleInfo> {
+    state().with(|s| s.project.modules.clone())
+}
+
 pub fn git_branch() -> Option<String> {
     state().with(|s| s.git_branch.clone())
 }

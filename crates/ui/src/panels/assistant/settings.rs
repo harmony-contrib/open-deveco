@@ -388,6 +388,7 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                             },
                             mcp_args,
                             instructions: rules.get_untracked(),
+                            prompt_templates: previous.prompt_templates.clone(),
                         }
                     };
                     let secret = key.get_untracked();

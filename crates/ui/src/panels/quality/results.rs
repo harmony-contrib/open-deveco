@@ -1,8 +1,9 @@
 use super::*;
-use crate::panels::inspector;
+use crate::{panels::inspector, panels::profiler};
 use nsh_core::{PointerEvents, element::ImageSrc};
 use open_deveco_core::{
-    OverdrawRegion, QualityOutcome, QualitySource, UiInspectorSnapshot, UiRect,
+    Diagnostic, DiagnosticSeverity, OverdrawRegion, QualityOutcome, QualityRule, QualitySource,
+    UiInspectorSnapshot, UiRect,
 };
 
 pub(super) fn rule_key(rule: Rule) -> &'static str {
@@ -126,6 +127,26 @@ fn locate(source: &QualitySource) {
     );
 }
 
+fn quality_diagnostic(source: &QualitySource, rule: QualityRule, value: Option<f64>) -> Diagnostic {
+    let mut message = tr(rule_key(rule))().to_string();
+    if let Some(value) = value {
+        if value.fract() == 0. {
+            message.push_str(&format!(": {value:.0}"));
+        } else {
+            message.push_str(&format!(": {value:.2}"));
+        }
+    }
+    Diagnostic {
+        file: store::current_project_root().join(&source.path),
+        line: source.line as u32,
+        column: source.column as u32,
+        severity: DiagnosticSeverity::Warning,
+        code: Some(rule_key(rule).to_owned()),
+        message,
+        range: None,
+    }
+}
+
 fn level_color(n: u8) -> AdaptiveColor {
     match n {
         1 => theme().ring,
@@ -247,6 +268,13 @@ fn selected_issue(report: &AppQualityReport, i: usize) -> View {
                 ),
         )
         .child(canvas(snapshot, issue.rect, vec![]));
+    let ai_available = issue.source.is_some();
+    let ai_source = issue.source.clone();
+    let ai_value = report
+        .checks
+        .iter()
+        .find(|check| check.threshold.rule == issue.rule)
+        .and_then(|check| check.value);
     let mut actions = row().child(secondary_button(tr("quality.inspect"), move || {
         let Some(report) = state().with_untracked(|s| s.reports.get(s.selected).cloned()) else {
             return;
@@ -260,6 +288,28 @@ fn selected_issue(report: &AppQualityReport, i: usize) -> View {
     }));
     if let Some(src) = issue.source.clone() {
         actions = actions.child(secondary_button(tr("quality.source"), move || locate(&src)));
+    }
+    {
+        let rule = issue.rule;
+        actions = actions.child(
+            secondary_button(tr("ai.fix_action"), move || {
+                let Some(source) = ai_source.clone() else {
+                    return;
+                };
+                store::ai::fix(quality_diagnostic(&source, rule, ai_value));
+            })
+            .test_id("quality-ai-fix")
+            .disabled(move || !ai_available),
+        );
+    }
+    if profiler::quality_has_profiler(issue.rule) {
+        let rule = issue.rule;
+        actions = actions.child(
+            secondary_button(tr("quality.open_profiler"), move || {
+                profiler::open_quality_rule(rule);
+            })
+            .test_id("quality-open-profiler"),
+        );
     }
     if snapshot.screenshot_png.is_none() {
         detail = detail.child(hint("quality.no_image"))
@@ -328,10 +378,13 @@ pub(super) fn report() -> impl IntoElement {
             body = body.child(selected_issue(&report, i))
         }
         let mut list = column().gap_1();
-        for check in &report.checks {
+        for (check_index, check) in report.checks.iter().enumerate() {
             let rule = check.threshold.rule;
             let finding = report.violations.iter().position(|v| v.rule == rule);
-            let source = check.source.clone();
+            let source = check
+                .source
+                .clone()
+                .or_else(|| finding.and_then(|i| report.violations.get(i)?.source.clone()));
             let enabled = finding.is_some() || source.is_some();
             let value = check.value.map_or_else(
                 || "—".to_owned(),
@@ -352,51 +405,88 @@ pub(super) fn report() -> impl IntoElement {
                 Some(check.value? - old)
             });
             let value = delta.map_or_else(|| value.clone(), |d| format!("{value} ({d:+.2})"));
-            list = list.child(
-                button()
-                    .flex_row()
-                    .flex_shrink_0()
-                    .w_full()
-                    .min_w(px(0.))
-                    .h(px(26.))
-                    .px_1()
-                    .gap_2()
-                    .items_center()
-                    .disabled(move || !enabled)
-                    .hover(move |s| if enabled { s.bg(|| theme().accent) } else { s })
-                    .on_press(move || {
-                        if let Some(src) = &source {
-                            locate(src)
-                        } else if finding.is_some() {
-                            state().update(|s| s.violation = finding)
-                        }
-                    })
-                    .child(
-                        text(tr(rule_key(rule)))
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(move || {
-                                if enabled {
-                                    theme().foreground
-                                } else {
-                                    theme().muted_foreground
-                                }
-                            }),
-                    )
-                    .child(text(value).text_size(px(12.)))
-                    .child(outcome(check.outcome))
-                    .child(lucide_icon(
-                        if enabled {
-                            Lucide::ChevronRight
-                        } else {
-                            Lucide::Minus
-                        },
-                        12.,
-                        || color(theme().muted_foreground),
-                    )),
+            let ai_available = source.is_some();
+            let ai_source = source.clone();
+            let ai_value = check.value;
+            let mut row_view = view()
+                .w_full()
+                .min_w(px(0.))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(
+                    button()
+                        .flex_row()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(26.))
+                        .px_1()
+                        .gap_2()
+                        .items_center()
+                        .disabled(move || !enabled)
+                        .hover(move |s| if enabled { s.bg(|| theme().accent) } else { s })
+                        .on_press(move || {
+                            if let Some(src) = &source {
+                                locate(src)
+                            } else if finding.is_some() {
+                                state().update(|s| s.violation = finding)
+                            }
+                        })
+                        .child(
+                            text(tr(rule_key(rule)))
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(move || {
+                                    if enabled {
+                                        theme().foreground
+                                    } else {
+                                        theme().muted_foreground
+                                    }
+                                }),
+                        )
+                        .child(text(value).text_size(px(12.)))
+                        .child(outcome(check.outcome))
+                        .child(lucide_icon(
+                            if enabled {
+                                Lucide::ChevronRight
+                            } else {
+                                Lucide::Minus
+                            },
+                            12.,
+                            || color(theme().muted_foreground),
+                        )),
+                );
+            row_view = row_view.child(
+                icon_button(
+                    Lucide::Sparkles,
+                    tr("ai.fix_action"),
+                    || false,
+                    move || {
+                        let Some(source) = ai_source.clone() else {
+                            return;
+                        };
+                        store::ai::fix(quality_diagnostic(&source, rule, ai_value));
+                    },
+                )
+                .test_id(&format!("quality-check-ai-fix-{check_index}"))
+                .disabled(move || !ai_available),
             );
+            if profiler::quality_has_profiler(rule) {
+                row_view = row_view.child(
+                    icon_button(
+                        Lucide::Gauge,
+                        tr("quality.open_profiler"),
+                        || false,
+                        move || {
+                            profiler::open_quality_rule(rule);
+                        },
+                    )
+                    .test_id(&format!("quality-check-profiler-{check_index}")),
+                );
+            }
+            list = list.child(row_view);
         }
         body.child(list)
             .child(hint("quality.score_hint"))

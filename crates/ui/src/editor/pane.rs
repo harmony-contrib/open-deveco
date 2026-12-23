@@ -816,6 +816,7 @@ fn code_editor_pane(
     let source = computed(move || store::pane_content(split));
     let path = computed(move || store::pane_path(split));
     let suggestions = computed(move || store::ai::edit::blocks(split, source, path));
+    let questions = computed(move || store::ai::question::blocks(split, source, path));
     let focused = super::find::source_focus(target);
     let focus = move |active| {
         focused.set(active);
@@ -1093,6 +1094,7 @@ fn code_editor_pane(
                                 Vec::new()
                             };
                             blocks.extend(suggestions.get());
+                            blocks.extend(questions.get());
                             blocks.extend(store::vision::blocks(split));
                             blocks.extend(crate::panels::testing::lenses(split));
                             blocks
@@ -1100,6 +1102,8 @@ fn code_editor_pane(
                         .render_block(move |block| {
                             if block.id.starts_with("ai:") {
                                 store::ai::edit::render(block)
+                            } else if block.id.starts_with("aiq:") {
+                                store::ai::question::render(block)
                             } else if block.id.starts_with("vision:") {
                                 store::vision::render(split, block)
                             } else if block.id.starts_with("hypium:") {

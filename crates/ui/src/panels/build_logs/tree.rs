@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    controls::{rows::Rows, semantic_icon},
+    controls::{FloatingMenuItem, rows::Rows, semantic_icon, show_floating_context_menu},
     i18n::diagnostic_message,
     icons::{Tone, diagnostic_icon},
 };
@@ -315,6 +315,8 @@ fn list(m: Model, summary: Arc<Summary>, rows: Rows) -> View {
                     }
                     m.selection.set(key);
                 });
+            let menu_diag = d.clone();
+            let menu_message = message.clone();
             list = list.child(
                 row(m, item, key)
                     .pl(px(43.))
@@ -332,7 +334,61 @@ fn list(m: Model, summary: Arc<Summary>, rows: Rows) -> View {
                         .max_w(px(112.))
                         .truncate()
                         .text_color(|| theme().muted_foreground)
-                    })),
+                    }))
+                    .on_context_menu(move |event: &ContextMenuEvent| {
+                        let open_diag = menu_diag.clone();
+                        let fix_diag = menu_diag.clone();
+                        let copy_location = location(&menu_diag).map(|location| {
+                            format!("{location}  {}", diagnostic_message(&menu_diag))
+                        });
+                        let code = menu_diag.code.clone().or_else(|| {
+                            crate::store::hilog::extract_error_code(&menu_diag.message)
+                        });
+                        let mut menu = vec![
+                            FloatingMenuItem::action(
+                                Some(Lucide::FileCode),
+                                nsh_core::t!("context.open"),
+                                None,
+                                false,
+                                move || open(&open_diag),
+                            ),
+                            FloatingMenuItem::action(
+                                Some(Lucide::Sparkles),
+                                nsh_core::t!("ai.fix_action"),
+                                None,
+                                fix_diag.file.as_os_str().is_empty(),
+                                move || store::ai::fix(fix_diag.clone()),
+                            ),
+                        ];
+                        if let Some(code) = code {
+                            menu.push(FloatingMenuItem::action(
+                                Some(Lucide::BookOpen),
+                                nsh_core::t!("hilog.search_error"),
+                                None,
+                                false,
+                                move || store::source::reference::open_query(code.clone()),
+                            ));
+                        }
+                        menu.push(FloatingMenuItem::divider());
+                        let message = menu_message.clone();
+                        menu.push(FloatingMenuItem::action(
+                            Some(Lucide::Copy),
+                            nsh_core::t!("context.copy_message"),
+                            None,
+                            false,
+                            move || crate::panels::console::copy(message.clone()),
+                        ));
+                        if let Some(location) = copy_location {
+                            menu.push(FloatingMenuItem::action(
+                                Some(Lucide::Copy),
+                                nsh_core::t!("context.copy_message_location"),
+                                None,
+                                false,
+                                move || crate::panels::console::copy(location.clone()),
+                            ));
+                        }
+                        show_floating_context_menu(event.page_position, menu)
+                    }),
             );
         }
     }

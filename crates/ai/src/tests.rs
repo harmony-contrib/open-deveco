@@ -208,3 +208,48 @@ fn truncated_generations_cannot_be_applied() {
 }
 
 mod providers;
+
+#[test]
+fn ui_generation_request_carries_explicit_knowledge_and_prompt_templates_round_trip() {
+    let request = AiRequest {
+        task: Task::UiGeneration,
+        prompt: "Build a login page".into(),
+        context: AiContext {
+            knowledge: "ArkUI LazyForEach notes".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let body = messages(&request, &AiSettings::default())
+        .unwrap()
+        .to_string();
+    assert!(body.contains("Build a login page"));
+    assert!(body.contains("ArkUI LazyForEach notes"));
+    assert!(body.contains("fenced code block"));
+
+    let settings = AiSettings {
+        prompt_templates: vec![open_deveco_core::ai::PromptTemplate {
+            name: "Review".into(),
+            prompt: "Review this code".into(),
+        }],
+        ..Default::default()
+    };
+    let json = serde_json::to_string(&settings).unwrap();
+    assert_eq!(
+        serde_json::from_str::<AiSettings>(&json)
+            .unwrap()
+            .prompt_templates,
+        settings.prompt_templates
+    );
+
+    let ai = Assistant::default();
+    let mut invalid = settings.clone();
+    invalid
+        .prompt_templates
+        .push(open_deveco_core::ai::PromptTemplate {
+            name: "review".into(),
+            prompt: "Duplicate".into(),
+        });
+    assert!(ai.configure(invalid, String::new()).is_err());
+    assert!(ai.configure(settings, String::new()).is_ok());
+}

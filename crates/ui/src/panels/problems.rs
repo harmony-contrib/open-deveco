@@ -403,22 +403,17 @@ fn issue(
                     "{message}  {code}"
                 )))),
         )
-        .child((!inspect).then(|| {
+        .child(
             icon_button(
                 Lucide::Sparkles,
-                tr("ai.fix"),
+                tr("ai.fix_action"),
                 || false,
                 move || {
-                    store::open_diagnostic_location(
-                        diagnostic.file.clone(),
-                        diagnostic.line,
-                        diagnostic.column,
-                    );
-                    store::ai::prepare(open_deveco_core::ai::Task::Fix, Some(diagnostic.clone()));
+                    store::ai::fix(diagnostic.clone());
                 },
             )
-            .test_id("assistant-fix-problem")
-        }));
+            .test_id("assistant-fix-problem"),
+        );
     row_el.on_context_menu(move |event: &ContextMenuEvent| {
         let open_file = menu_diagnostic.file.clone();
         let copy_file = open_file.clone();
@@ -453,18 +448,23 @@ fn issue(
             false,
             move || store::copy_path(&copy_file, store::CopyPathKind::Absolute),
         ));
-        if !inspect {
-            let fix_diag = menu_diagnostic.clone();
-            menu.push(FloatingMenuItem::divider());
+        let fix_diag = menu_diagnostic.clone();
+        menu.push(FloatingMenuItem::divider());
+        menu.push(FloatingMenuItem::action(
+            Some(Lucide::Sparkles),
+            nsh_core::t!("ai.fix_action"),
+            None,
+            fix_diag.file.as_os_str().is_empty(),
+            move || store::ai::fix(fix_diag.clone()),
+        ));
+        if !code.is_empty() {
+            let error_code = code.clone();
             menu.push(FloatingMenuItem::action(
-                Some(Lucide::Sparkles),
-                nsh_core::t!("ai.fix"),
+                Some(Lucide::BookOpen),
+                nsh_core::t!("hilog.search_error"),
                 None,
                 false,
-                move || {
-                    store::open_diagnostic_location(fix_diag.file.clone(), line, col);
-                    store::ai::prepare(open_deveco_core::ai::Task::Fix, Some(fix_diag.clone()));
-                },
+                move || store::source::reference::open_query(error_code.clone()),
             ));
         }
         show_floating_context_menu(event.page_position, menu)

@@ -24,6 +24,12 @@ pub struct McpServer {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptTemplate {
+    pub name: String,
+    pub prompt: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiSettings {
     pub enabled: bool,
@@ -47,6 +53,8 @@ pub struct AiSettings {
     /// Other servers never inherit primary credentials.
     pub mcp_servers: Vec<McpServer>,
     pub instructions: String,
+    /// User-created prompt presets stored with assistant settings.
+    pub prompt_templates: Vec<PromptTemplate>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,6 +65,7 @@ pub enum Task {
     Explain,
     Fix,
     Component,
+    UiGeneration,
     Tests,
     Complete,
 }
@@ -71,6 +80,8 @@ pub struct AiContext {
     pub diagnostic: String,
     pub sdk: String,
     pub tool_result: String,
+    /// Local knowledge snippets explicitly attached to the request.
+    pub knowledge: String,
 }
 
 #[derive(Clone, Default)]

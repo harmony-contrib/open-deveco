@@ -161,6 +161,7 @@ actions! {
     }
     "menu.code" {
         "editing.inline_ai", "mod+i", "mod+i", editing::writable, store::ai::edit::begin;
+        "ai.inline_question", "mod+shift+i", "mod+shift+i", editing::writable, store::ai::question::begin;
         "editing.complete", "ctrl+space", "ctrl+space", editing::writable, || editing::run(EditorCommand::ShowCompletions);
         "editing.line_comment", "mod+/", "mod+/", editing::writable, || editing::run(EditorCommand::ToggleComment);
         "editing.block_comment", "mod+shift+/", "shift+alt+a", editing::writable, || editing::run(EditorCommand::ToggleBlockComment);
@@ -205,6 +206,8 @@ actions! {
         "testing.title", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Tests);
         "tabs.references", "", "", always, || store::select_bottom_stripe_tab(BottomTab::References);
         "ai.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Assistant);
+        "application_agent.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::ApplicationAgent);
+        "ui_generation.title", "", "", always, || store::select_bottom_stripe_tab(BottomTab::UiGeneration);
         "hvigor.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Hvigor);
         "tabs.previewer", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Previewer);
         "kit.title", "alt+k", "", always, || store::select_right_stripe_tab(RightPanelTab::Kits);
