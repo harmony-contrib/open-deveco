@@ -48,6 +48,18 @@ pub(super) fn wireless(tc: &Settings, id: &str, port: u16) -> CoreResult<()> {
 pub(super) fn restart(tc: &Settings) -> CoreResult<()> {
     run(tc, &["kill", "-r"])
 }
+pub(super) fn reboot(tc: &Settings, id: &str) -> CoreResult<()> {
+    device(id)?;
+    run(tc, &["-t", id, "target", "boot"])
+}
+pub(super) fn reconnect(tc: &Settings, id: &str) -> CoreResult<()> {
+    device(id)?;
+    if id.parse::<SocketAddr>().is_ok() {
+        run(tc, &["tconn", id])
+    } else {
+        run(tc, &["reconnect", id])
+    }
+}
 fn parse_bundles(text: &str) -> Vec<String> {
     let mut bundles = text
         .lines()

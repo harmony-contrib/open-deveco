@@ -3,11 +3,15 @@ mod controls;
 use super::*;
 use crate::controls::{
     button, icon_button, icon_menu, menu_action, menu_divider, primary_button, primary_icon_button,
-    progress_bar, secondary_button, text_field,
+    progress_bar, secondary_button, text_field, with_context_menu,
 };
 use crate::store::emulator::{self as model, Page, state};
 
-use open_deveco_core::{EmulatorBackend, EmulatorCommand as Command, EmulatorStatus as Status};
+use open_deveco_core::{
+    DeviceState, EmulatorBackend, EmulatorCommand as Command, EmulatorStatus as Status,
+};
+
+const LOCAL_ACTIONS_WIDTH: f32 = 370.;
 
 fn row() -> View {
     view().flex_row().items_center().gap_2().min_w(px(0.))
@@ -171,7 +175,11 @@ pub(super) fn list() -> impl IntoElement {
                 .child(view().w(px(150.)).child(caption("emulator.version")))
                 .child(view().w(px(110.)).child(caption("profiles.resolution")))
                 .child(view().w(px(109.)).child(caption("panels.device_status")))
-                .child(view().w(px(98.)).child(caption("emulator.actions"))),
+                .child(
+                    view()
+                        .w(px(LOCAL_ACTIONS_WIDTH))
+                        .child(caption("emulator.actions")),
+                ),
         )
         .child(
             scroll().min_h(px(0.)).flex_1().w_full().child(
@@ -203,6 +211,7 @@ pub(super) fn list() -> impl IntoElement {
                         |d| d.id.clone(),
                         |item, _| {
                             let spec = item.get_untracked().spec;
+                            let row_key = item.get_untracked().id;
                             let managed = spec.provider == EmulatorBackend::OhosQemu;
                             let running = move || item.get().status == Status::Running;
                             let live = move || {
@@ -213,6 +222,15 @@ pub(super) fn list() -> impl IntoElement {
                             };
                             let detail =
                                 move || item.with(|d| SharedString::from(d.detail.clone()));
+                            let serial = move || model::serial(&item.get());
+                            let ready = move || serial().is_some();
+                            let online = move || {
+                                serial().is_some_and(|id| {
+                                    store::devices()
+                                        .iter()
+                                        .any(|d| d.id == id && d.state == DeviceState::Online)
+                                })
+                            };
                             let act = move |page| move || model::action(item.get_untracked(), page);
                             let id = move || item.get_untracked().id;
                             let mut menu =
@@ -246,9 +264,20 @@ pub(super) fn list() -> impl IntoElement {
                                             .disabled(move || live() || model::busy()),
                                     );
                             }
-                            row()
+                            let mut context_items = Vec::new();
+                            for action in actions() {
+                                let target_item = item;
+                                context_items.push(action_menu_item(
+                                    action,
+                                    ready,
+                                    online,
+                                    move || model::serial(&target_item.get()).unwrap_or_default(),
+                                ));
+                            }
+                            let row_view = row()
+                                .test_id(&format!("emulator.row-{row_key}"))
                                 .w_full()
-                                .h(px(56.))
+                                .h(px(62.))
                                 .px_4()
                                 .border_b_1()
                                 .border_color(|| theme().border)
@@ -294,7 +323,20 @@ pub(super) fn list() -> impl IntoElement {
                                                     .truncate()
                                                     .text_size(px(11.5))
                                                     .text_color(|| theme().muted_foreground),
-                                                ),
+                                                )
+                                                .child(when(
+                                                    move || serial().is_some(),
+                                                    move || {
+                                                        text(move || serial().unwrap_or_default())
+                                                            .test_id(&format!(
+                                                                "emulator.serial-{}",
+                                                                item.get_untracked().id
+                                                            ))
+                                                            .truncate()
+                                                            .text_size(px(11.))
+                                                            .text_color(|| theme().muted_foreground)
+                                                    },
+                                                )),
                                         ),
                                 )
                                 .child(
@@ -367,9 +409,29 @@ pub(super) fn list() -> impl IntoElement {
                                 )
                                 .child(
                                     row()
-                                        .w(px(98.))
+                                        .w(px(LOCAL_ACTIONS_WIDTH))
                                         .gap_1()
                                         .justify_end()
+                                        .child(when(running, move || {
+                                            let suffix =
+                                                serial().unwrap_or_else(|| item.get_untracked().id);
+                                            let mut bar =
+                                                view().flex_row().items_center().gap_0p5();
+                                            for action in actions() {
+                                                let target_item = item;
+                                                bar = bar.child(action_button(
+                                                    action,
+                                                    format!("{}-{}", action.test_key(), suffix),
+                                                    ready,
+                                                    online,
+                                                    move || {
+                                                        model::serial(&target_item.get())
+                                                            .unwrap_or_default()
+                                                    },
+                                                ));
+                                            }
+                                            bar
+                                        }))
                                         .child(when(
                                             move || !live(),
                                             move || {
@@ -379,6 +441,10 @@ pub(super) fn list() -> impl IntoElement {
                                                     || false,
                                                     move || model::start(id(), false),
                                                 )
+                                                .test_id(&format!(
+                                                    "emulator.start-{}",
+                                                    item.get_untracked().id
+                                                ))
                                                 .disabled(model::busy)
                                             },
                                         ))
@@ -389,6 +455,10 @@ pub(super) fn list() -> impl IntoElement {
                                                 || false,
                                                 move || model::execute(Command::Stop(id())),
                                             )
+                                            .test_id(&format!(
+                                                "emulator.stop-{}",
+                                                item.get_untracked().id
+                                            ))
                                             .disabled(
                                                 move || {
                                                     model::busy()
@@ -424,7 +494,8 @@ pub(super) fn list() -> impl IntoElement {
                                             },
                                         ))
                                         .child(menu),
-                                )
+                                );
+                            with_context_menu(row_view, context_items)
                         },
                     ))
                     .child(when(

@@ -60,6 +60,7 @@ pub fn workspace_shell() -> impl IntoElement {
     let shift = crate::projects::local::<crate::workbench::DoubleShift>();
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
+    let _emulator_poll = set_interval(Duration::from_millis(200), store::emulator::poll);
 
     view()
         .on_key_down(move |e: &nsh_core::KeyEvent| {
@@ -894,8 +895,151 @@ pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> im
     })
 }
 
+fn emulator_menu_row(
+    emulator: open_deveco_core::EmulatorInstance,
+    menu: ToolbarPopup,
+    available: bool,
+) -> AnyElement {
+    let emu_id = emulator.id.clone();
+    let kind_icon = device_form_icon(&emulator.spec.name, &emulator.id, Some(&emulator.spec.kind));
+    let status_key = match emulator.status {
+        EmulatorStatus::Running => "emulator.running",
+        EmulatorStatus::Starting => "emulator.starting",
+        EmulatorStatus::Stopping => "emulator.stopping",
+        EmulatorStatus::Error => "emulator.error",
+        EmulatorStatus::Stopped => "emulator.stopped",
+    };
+    let running = emulator.status == EmulatorStatus::Running;
+    let stopping = emulator.status == EmulatorStatus::Stopping;
+    let ready = matches!(
+        emulator.status,
+        EmulatorStatus::Stopped | EmulatorStatus::Error
+    );
+    let for_controls = emulator.clone();
+    let start_id = emu_id.clone();
+    let cold_id = emu_id.clone();
+    let stop_id = emu_id.clone();
+    let mut controls = view().flex_row().items_center().gap_1();
+    if available {
+        controls = controls
+            .child(
+                inline_mini_button(
+                    Lucide::Play,
+                    || crate::icons::Tone::Success.color(),
+                    tr("emulator.start"),
+                    move || !ready || store::emulator::busy(),
+                    move || {
+                        menu.dispatch(|| {
+                            store::emulator::start(start_id.clone(), false);
+                        })
+                    },
+                )
+                .test_id(&format!("toolbar.emulator.start-{emu_id}")),
+            )
+            .child(
+                inline_mini_button(
+                    Lucide::RotateCw,
+                    || theme().muted_foreground,
+                    tr("emulator.cold"),
+                    move || !ready || store::emulator::busy(),
+                    move || {
+                        menu.dispatch(|| {
+                            store::emulator::start(cold_id.clone(), true);
+                        })
+                    },
+                )
+                .test_id(&format!("toolbar.emulator.cold-{emu_id}")),
+            );
+    } else {
+        if running {
+            controls = controls.child(
+                inline_mini_button(
+                    Lucide::SlidersHorizontal,
+                    || theme().muted_foreground,
+                    tr("extended.title"),
+                    store::emulator::busy,
+                    move || {
+                        menu.dispatch(|| {
+                            store::open_device_window();
+                            store::emulator::action(
+                                for_controls.clone(),
+                                store::emulator::Page::Controls,
+                            );
+                        })
+                    },
+                )
+                .test_id(&format!("toolbar.emulator.extended-{emu_id}")),
+            );
+        }
+        controls = controls.child(
+            inline_mini_button(
+                Lucide::Square,
+                || theme().destructive,
+                tr("emulator.stop"),
+                move || store::emulator::busy() || stopping,
+                move || {
+                    menu.dispatch(|| {
+                        store::emulator::execute(EmulatorCommand::Stop(stop_id.clone()));
+                    })
+                },
+            )
+            .test_id(&format!("toolbar.emulator.stop-{emu_id}")),
+        );
+    }
+    view()
+        .test_id(&format!("toolbar.emulator.row-{emu_id}"))
+        .h(px(36.))
+        .w_full()
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .rounded(px(4.))
+        .hover(|s| s.bg(|| theme().accent))
+        .child(lucide_icon(kind_icon, 15., move || {
+            color(if running {
+                crate::icons::Tone::Success.color()
+            } else {
+                theme().muted_foreground
+            })
+        }))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .flex_col()
+                .child(
+                    text(emulator.spec.name)
+                        .w_full()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(|| theme().popover_foreground),
+                )
+                .child(
+                    text(tr(status_key))
+                        .w_full()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+        .child(controls)
+        .into_element()
+}
+
 fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl IntoElement {
     let menu = ToolbarPopup::new();
+    let shown = menu.shown;
+    effect(move || {
+        if shown.get() {
+            untracked(|| {
+                if store::emulator::instances().is_empty() && !store::emulator::busy() {
+                    store::emulator::refresh(false);
+                }
+            });
+        }
+    });
     let devices = computed(store::devices);
     let has_online = computed(move || {
         devices
@@ -1092,140 +1236,44 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         }
 
                         let emulators = store::emulator::instances();
-                        if !emulators.is_empty() {
+                        let available: Vec<_> = emulators
+                            .iter()
+                            .filter(|e| {
+                                matches!(e.status, EmulatorStatus::Stopped | EmulatorStatus::Error)
+                            })
+                            .cloned()
+                            .collect();
+                        let live: Vec<_> = emulators
+                            .into_iter()
+                            .filter(|e| {
+                                !matches!(e.status, EmulatorStatus::Stopped | EmulatorStatus::Error)
+                            })
+                            .collect();
+                        if !available.is_empty() {
+                            items.push(menu_divider().into_element());
+                            items.push(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(project_menu_heading("inline.available_devices"))
+                                    .child(
+                                        text(tr("inline.emulators"))
+                                            .px_2()
+                                            .text_size(px(11.))
+                                            .text_color(|| theme().muted_foreground),
+                                    )
+                                    .into_element(),
+                            );
+                            for emulator in available {
+                                items.push(emulator_menu_row(emulator, menu, true));
+                            }
+                        }
+                        if !live.is_empty() {
                             items.push(menu_divider().into_element());
                             items.push(project_menu_heading("inline.emulators").into_element());
-                            for emulator in emulators {
-                                let emu_id = emulator.id.clone();
-                                let kind_icon = device_form_icon(
-                                    &emulator.spec.name,
-                                    &emulator.id,
-                                    Some(&emulator.spec.kind),
-                                );
-                                let status_key = match emulator.status {
-                                    EmulatorStatus::Running => "emulator.running",
-                                    EmulatorStatus::Starting => "emulator.starting",
-                                    EmulatorStatus::Stopping => "emulator.stopping",
-                                    EmulatorStatus::Error => "emulator.error",
-                                    EmulatorStatus::Stopped => "emulator.stopped",
-                                };
-                                let running = emulator.status == EmulatorStatus::Running;
-                                let ready = matches!(
-                                    emulator.status,
-                                    EmulatorStatus::Stopped | EmulatorStatus::Error
-                                );
-                                let for_controls = emulator.clone();
-                                let start_id = emu_id.clone();
-                                let cold_id = emu_id.clone();
-                                let stop_id = emu_id.clone();
-                                items.push(
-                                    view()
-                                        .h(px(36.))
-                                        .w_full()
-                                        .px_2()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_2()
-                                        .rounded(px(4.))
-                                        .hover(|s| s.bg(|| theme().accent))
-                                        .child(lucide_icon(kind_icon, 15., move || {
-                                            color(if running {
-                                                crate::icons::Tone::Success.color()
-                                            } else {
-                                                theme().muted_foreground
-                                            })
-                                        }))
-                                        .child(
-                                            view()
-                                                .flex_1()
-                                                .min_w(px(0.))
-                                                .flex_col()
-                                                .child(
-                                                    text(emulator.spec.name)
-                                                        .w_full()
-                                                        .truncate()
-                                                        .text_size(px(12.5))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(|| theme().popover_foreground),
-                                                )
-                                                .child(
-                                                    text(tr(status_key))
-                                                        .w_full()
-                                                        .truncate()
-                                                        .text_size(px(11.))
-                                                        .text_color(|| theme().muted_foreground),
-                                                ),
-                                        )
-                                        .child(
-                                            view()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap_1()
-                                                .when(running, |v| {
-                                                    v.child(inline_mini_button(
-                                                        Lucide::SlidersHorizontal,
-                                                        || theme().muted_foreground,
-                                                        tr("extended.title"),
-                                                        store::emulator::busy,
-                                                        move || {
-                                                            menu.dispatch(|| {
-                                                                store::open_device_window();
-                                                                store::emulator::action(
-                                                                    for_controls.clone(),
-                                                                    store::emulator::Page::Controls,
-                                                                )
-                                                            })
-                                                        },
-                                                    ))
-                                                    .child(inline_mini_button(
-                                                        Lucide::Square,
-                                                        || theme().destructive,
-                                                        tr("emulator.stop"),
-                                                        store::emulator::busy,
-                                                        move || {
-                                                            menu.dispatch(|| {
-                                                                store::emulator::execute(
-                                                                    EmulatorCommand::Stop(
-                                                                        stop_id.clone(),
-                                                                    ),
-                                                                )
-                                                            })
-                                                        },
-                                                    ))
-                                                })
-                                                .when(!running, |v| {
-                                                    v.child(inline_mini_button(
-                                                        Lucide::Play,
-                                                        || crate::icons::Tone::Success.color(),
-                                                        tr("emulator.start"),
-                                                        move || !ready || store::emulator::busy(),
-                                                        move || {
-                                                            menu.dispatch(|| {
-                                                                store::emulator::start(
-                                                                    start_id.clone(),
-                                                                    false,
-                                                                )
-                                                            })
-                                                        },
-                                                    ))
-                                                    .child(inline_mini_button(
-                                                        Lucide::RotateCw,
-                                                        || theme().muted_foreground,
-                                                        tr("emulator.cold"),
-                                                        move || !ready || store::emulator::busy(),
-                                                        move || {
-                                                            menu.dispatch(|| {
-                                                                store::emulator::start(
-                                                                    cold_id.clone(),
-                                                                    true,
-                                                                )
-                                                            })
-                                                        },
-                                                    ))
-                                                }),
-                                        )
-                                        .into_element(),
-                                );
+                            for emulator in live {
+                                items.push(emulator_menu_row(emulator, menu, false));
                             }
                         }
                         items

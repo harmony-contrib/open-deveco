@@ -61,6 +61,18 @@ pub(crate) fn state() -> Signal<Session> {
 pub(crate) fn instances() -> Vec<EmulatorInstance> {
     state().with(|s| s.inventory.instances.clone())
 }
+/// The HDC serial bound to a running local emulator, when available.
+pub(crate) fn serial(d: &EmulatorInstance) -> Option<String> {
+    if d.status != EmulatorStatus::Running {
+        return None;
+    }
+    let detail = d.detail.trim();
+    if !detail.is_empty() {
+        Some(detail.to_owned())
+    } else {
+        d.hdc_port.map(|port| format!("127.0.0.1:{port}"))
+    }
+}
 pub(crate) fn page() -> Page {
     state().with(|s| s.page)
 }
@@ -99,7 +111,7 @@ fn snapshot(inventory: EmulatorInventory) {
             }
             if item.status == EmulatorStatus::Running {
                 refresh = true;
-                select = Some(item.detail.clone());
+                select = serial(item).or_else(|| select.take());
             } else if prev.is_some_and(|p| p.hdc_port.is_some()) {
                 refresh = true;
             }

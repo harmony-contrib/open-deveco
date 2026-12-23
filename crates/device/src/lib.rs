@@ -267,6 +267,12 @@ impl DeviceService for DeviceManager {
     fn restart_hdc(&self) -> CoreResult<()> {
         management::restart(&self.current_toolchain())
     }
+    fn reconnect_device(&self, device_id: &str) -> CoreResult<()> {
+        management::reconnect(&self.current_toolchain(), device_id)
+    }
+    fn reboot_device(&self, device_id: &str) -> CoreResult<()> {
+        management::reboot(&self.current_toolchain(), device_id)
+    }
     fn list_installed_bundles(&self, device_id: &str) -> CoreResult<Vec<String>> {
         management::bundles(&self.current_toolchain(), device_id)
     }

@@ -128,6 +128,17 @@ fn Harness() -> impl IntoElement {
             store::set_device_window_open(false)
         }))
         .child(text(store::device_summary))
+        .child(text(|| format!("Target {:?}", store::selected_device_id())))
+        .child(text(|| {
+            format!(
+                "HiLog {} {:?}",
+                store::BottomTab::HiLog.visible(),
+                store::hilog_device()
+            )
+        }))
+        .child(text(|| {
+            format!("Files {}", store::RightPanelTab::DeviceFiles.visible())
+        }))
         .child(super::super::device_window())
 }
 
@@ -141,6 +152,8 @@ fn wizard_validates_fields_and_selects_a_ready_device_after_closing() -> Result<
         ..old
     });
     let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    config.environment.idiom = nsh_core::platform::Idiom::Desktop;
     config.viewport = Size::new(px(1024.), px(710.));
     let mut app = Headless::start(config).unwrap();
     app.wait_for("Manager")?;
@@ -354,4 +367,83 @@ fn qemu_controls_follow_the_running_guests_reported_capabilities() -> Result<(),
         ]
     );
     Ok(())
+}
+
+#[test]
+fn running_emulator_shows_serial_and_routes_l4_actions_to_it() -> Result<(), String> {
+    use open_deveco_core::EmulatorSpec;
+    let old = app_services();
+    let devices = Arc::new(Devices::default());
+    let _restore = Restore(old.clone());
+    devices
+        .inventory
+        .lock()
+        .unwrap()
+        .instances
+        .push(EmulatorInstance {
+            id: "device".into(),
+            spec: EmulatorSpec {
+                host_audio: false,
+                name: "Atlas".into(),
+                provider: EmulatorBackend::OhosQemu,
+                version: "test".into(),
+                arch: "arm64".into(),
+                kind: "phone".into(),
+                api_version: None,
+                cpu: 2,
+                memory_mb: 1024,
+                storage_gb: 2,
+                width: 720,
+                height: 1280,
+                image: "fixture".into(),
+            },
+            pid: Some(123),
+            hdc_port: Some(10001),
+            status: Status::Running,
+            detail: "127.0.0.1:10001".into(),
+        });
+    set_app_services(AppServices {
+        device: devices.clone(),
+        ..old
+    });
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    config.viewport = Size::new(px(1024.), px(710.));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("Manager")?;
+    app.press("Manager")?;
+    app.wait_for("id:emulator.local")?;
+    app.press("id:emulator.local")?;
+    app.wait_for("emulator.row-device")?;
+    app.wait_for("emulator.serial-device")?;
+    app.wait_for("Target Some(\"127.0.0.1:10001\")")?;
+
+    app.press("id:device_tools.open_hilog-127.0.0.1:10001")?;
+    app.wait_for("HiLog true Some(\"127.0.0.1:10001\")")?;
+    app.wait_for_gone("emulator.row-device", Duration::from_secs(1))?;
+
+    app.press("Manager")?;
+    app.wait_for("id:emulator.local")?;
+    app.press("id:emulator.local")?;
+    app.wait_for("emulator.row-device")?;
+    app.right_click("emulator.row-device")?;
+    for label in [
+        "Open HiLog",
+        "Open HDC Shell Terminal",
+        "Device File Browser",
+        "Screen Mirroring",
+        "ArkUI Inspector",
+        "Profiler",
+        "App Manager",
+        "Install HAP/HSP…",
+        "Take Screenshot",
+        "Reconnect",
+        "Reboot",
+    ] {
+        app.wait_for(label)?;
+    }
+    app.press("Device File Browser")?;
+    app.wait_for("Files true")?;
+    app.wait_for("Target Some(\"127.0.0.1:10001\")")
 }

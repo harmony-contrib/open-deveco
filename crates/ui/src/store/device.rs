@@ -188,6 +188,157 @@ pub(crate) fn selected_online_device() -> Option<String> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeviceAction {
+    HiLog,
+    Shell,
+    Files,
+    Mirror,
+    Inspector,
+    Profiler,
+    Apps,
+    Install,
+    Screenshot,
+    Reconnect,
+    Reboot,
+}
+
+impl DeviceAction {
+    pub(crate) const ALL: [Self; 11] = [
+        Self::HiLog,
+        Self::Shell,
+        Self::Files,
+        Self::Mirror,
+        Self::Inspector,
+        Self::Profiler,
+        Self::Apps,
+        Self::Install,
+        Self::Screenshot,
+        Self::Reconnect,
+        Self::Reboot,
+    ];
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::HiLog => "device_tools.open_hilog",
+            Self::Shell => "device_tools.open_hdc_shell",
+            Self::Files => "device_tools.files",
+            Self::Mirror => "device_tools.mirror",
+            Self::Inspector => "tabs.inspector",
+            Self::Profiler => "tabs.profiler",
+            Self::Apps => "device_tools.app_manager",
+            Self::Install => "device_tools.install_pkg",
+            Self::Screenshot => "device_tools.take_screenshot",
+            Self::Reconnect => "device_tools.reconnect",
+            Self::Reboot => "device_tools.reboot",
+        }
+    }
+
+    pub(crate) fn test_key(self) -> &'static str {
+        match self {
+            Self::HiLog => "device_tools.open_hilog",
+            Self::Shell => "terminal.hdc",
+            Self::Files => "device_tools.files",
+            Self::Mirror => "device_tools.mirror",
+            Self::Inspector => "device_tools.inspector",
+            Self::Profiler => "device_tools.profiler",
+            Self::Apps => "device_tools.apps",
+            Self::Install => "device_tools.install",
+            Self::Screenshot => "device_tools.screenshot",
+            Self::Reconnect => "device_tools.reconnect",
+            Self::Reboot => "device_tools.reboot",
+        }
+    }
+}
+
+fn device_lifecycle(id: String, action: DeviceAction) {
+    let service = app_services().device;
+    let toolchain = current_toolchain();
+    crate::plugins::background_task(
+        move |_| {
+            service.configure_toolchain(&toolchain);
+            match action {
+                DeviceAction::Reconnect => service.reconnect_device(&id),
+                DeviceAction::Reboot => service.reboot_device(&id),
+                _ => Ok(()),
+            }
+            .map_err(|e| e.to_string())
+        },
+        move |result| match result {
+            Ok(()) => {
+                if action == DeviceAction::Reconnect {
+                    set_status_custom(nsh_core::t!("device_tools.reconnected").to_string());
+                } else {
+                    set_status_custom(nsh_core::t!("device_tools.rebooting").to_string());
+                }
+                refresh_devices();
+            }
+            Err(error) => super::notices::post(super::notices::Level::Error, error, None),
+        },
+    );
+}
+
+fn open_hilog_for(id: String) {
+    let current = hilog::with(|tab| !tab.busy && tab.device.as_deref() == Some(id.as_str()));
+    if !current {
+        hilog::add();
+        select_hilog_device(id);
+    }
+}
+
+/// Route a per-device L4 action to its exact target serial.
+pub(crate) fn device_action(id: String, action: DeviceAction) {
+    if id.trim().is_empty() {
+        return;
+    }
+    if matches!(action, DeviceAction::Reconnect | DeviceAction::Reboot) {
+        device_lifecycle(id, action);
+        return;
+    }
+    crate::projects::on_project(move || {
+        if !devices()
+            .iter()
+            .any(|d| d.id == id && d.state == DeviceState::Online)
+        {
+            return;
+        }
+        select_device(id.clone());
+        match action {
+            DeviceAction::HiLog => {
+                open_hilog_for(id);
+                focus_hilog_panel();
+            }
+            DeviceAction::Shell => {
+                #[cfg(feature = "terminal")]
+                {
+                    terminal::open_device_for(id);
+                    state().update(|s| s.open_tool(BottomTab::Terminal));
+                }
+                #[cfg(not(feature = "terminal"))]
+                let _ = id;
+            }
+            DeviceAction::Files => state().update(|s| s.open_tool(RightPanelTab::DeviceFiles)),
+            DeviceAction::Mirror => state().update(|s| s.open_tool(BottomTab::ScreenMirroring)),
+            DeviceAction::Inspector => state().update(|s| s.open_tool(BottomTab::Inspector)),
+            DeviceAction::Profiler => state().update(|s| s.open_tool(BottomTab::Profiler)),
+            DeviceAction::Apps => {
+                crate::windows::device::open_apps_for(id);
+                return;
+            }
+            DeviceAction::Install => {
+                crate::windows::device::install_for(id);
+                return;
+            }
+            DeviceAction::Screenshot => {
+                crate::windows::device::screenshot_for(id);
+                state().update(|s| s.open_tool(BottomTab::ScreenMirroring));
+            }
+            DeviceAction::Reconnect | DeviceAction::Reboot => unreachable!(),
+        }
+        set_device_window_open(false);
+    });
+}
+
 pub fn select_device(device_id: String) {
     state().update(|s| {
         s.run_devices = None;
@@ -316,10 +467,22 @@ pub fn focus_hilog_panel() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::{app_services, set_app_services};
     use nsh_engine::EngineConfig;
     use nsh_testing::Headless;
-    use open_deveco_core::CoreResult;
-    use std::{path::Path, sync::mpsc, time::Duration};
+    use open_deveco_core::{
+        AppServices, CoreResult, EmulatorCapabilities, EmulatorCommand, EmulatorInstance,
+        EmulatorInventory, EmulatorService, EmulatorSpec, EmulatorStatus,
+    };
+    use std::{
+        path::Path,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        time::Duration,
+    };
 
     #[test]
     fn device_labels_show_the_target_id_once() {
@@ -702,5 +865,156 @@ mod tests {
         app.wait_for("test-device")?;
         app.wait_for_gone(failure, Duration::from_secs(1))?;
         app.wait_for_gone("Complete", Duration::from_secs(1))
+    }
+
+    struct Restore(AppServices);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_app_services(self.0.clone());
+        }
+    }
+
+    #[derive(Default)]
+    struct ToolbarEmulatorService {
+        running: AtomicBool,
+        starts: Mutex<Vec<(String, bool)>>,
+    }
+
+    impl ToolbarEmulatorService {
+        fn instance(&self) -> EmulatorInstance {
+            let running = self.running.load(Ordering::SeqCst);
+            EmulatorInstance {
+                id: "device".into(),
+                spec: EmulatorSpec {
+                    host_audio: false,
+                    name: "Atlas Phone".into(),
+                    provider: open_deveco_core::EmulatorBackend::OhosQemu,
+                    version: "test".into(),
+                    arch: "arm64".into(),
+                    kind: "phone".into(),
+                    api_version: None,
+                    cpu: 2,
+                    memory_mb: 1024,
+                    storage_gb: 2,
+                    width: 720,
+                    height: 1280,
+                    image: "fixture".into(),
+                },
+                status: if running {
+                    EmulatorStatus::Running
+                } else {
+                    EmulatorStatus::Stopped
+                },
+                hdc_port: running.then_some(10001),
+                pid: running.then_some(123),
+                detail: if running {
+                    "127.0.0.1:10001".into()
+                } else {
+                    String::new()
+                },
+            }
+        }
+    }
+
+    impl DeviceService for ToolbarEmulatorService {
+        fn name(&self) -> &'static str {
+            "toolbar-emulator"
+        }
+        fn emulators(&self) -> Option<&dyn EmulatorService> {
+            Some(self)
+        }
+        fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
+            Ok(vec![DeviceInfo {
+                id: "127.0.0.1:10001".into(),
+                name: "Local".into(),
+                is_emulator: true,
+                state: if self.running.load(Ordering::SeqCst) {
+                    DeviceState::Online
+                } else {
+                    DeviceState::Offline
+                },
+            }])
+        }
+        fn install_package(&self, _: &str, _: &Path) -> CoreResult<()> {
+            unreachable!()
+        }
+    }
+
+    impl EmulatorService for ToolbarEmulatorService {
+        fn capabilities(&self, _: &str) -> CoreResult<EmulatorCapabilities> {
+            Ok(Default::default())
+        }
+        fn inventory(&self) -> EmulatorInventory {
+            EmulatorInventory {
+                directory: Path::new("/tmp/emulators").into(),
+                instances: vec![self.instance()],
+                ..Default::default()
+            }
+        }
+        fn execute(&self, cmd: EmulatorCommand) -> CoreResult<()> {
+            if let EmulatorCommand::Start(id, cold) = cmd {
+                self.starts.lock().unwrap().push((id, cold));
+                self.running.store(true, Ordering::SeqCst);
+            }
+            Ok(())
+        }
+        fn cancel_download(&self) {}
+        fn startup_log(&self, _: &str) -> CoreResult<String> {
+            Ok(String::new())
+        }
+        fn shutdown(&self) {}
+    }
+
+    #[component]
+    fn EmulatorMenuHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        let _poll = set_interval(Duration::from_millis(30), crate::store::emulator::poll);
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::controls::secondary_button(
+                "Refresh Emulators",
+                || crate::store::emulator::refresh(false),
+            ))
+            .child(crate::workspace::device_menu(|| px(260.)))
+            .child(text(|| {
+                format!("Selected {:?}", crate::store::selected_device_id())
+            }))
+            .child(text(crate::store::device_summary))
+    }
+
+    #[test]
+    fn toolbar_available_emulator_starts_and_selects_its_serial() -> Result<(), String> {
+        let old = app_services();
+        let service = Arc::new(ToolbarEmulatorService::default());
+        let _restore = Restore(old.clone());
+        set_app_services(AppServices {
+            device: service.clone(),
+            ..old
+        });
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<EmulatorMenuHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(900.), px(520.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Refresh Emulators")?;
+        app.press("Refresh Emulators")?;
+        app.wait_for("id:toolbar.device")?;
+        app.press("id:toolbar.device")?;
+        app.wait_for("Available Devices")?;
+        app.wait_for("toolbar.emulator.row-device")?;
+        app.wait_for("toolbar.emulator.cold-device")?;
+        app.press("toolbar.emulator.start-device")?;
+        app.wait_until("Start requested", Duration::from_secs(3), |_| {
+            !service.starts.lock().unwrap().is_empty()
+        })?;
+        assert_eq!(
+            service.starts.lock().unwrap().as_slice(),
+            [("device".to_string(), false)]
+        );
+        app.wait_for("Selected Some(\"127.0.0.1:10001\")")
     }
 }
