@@ -32,7 +32,7 @@
 | [../crates/project/src/db.rs](../crates/project/src/db.rs) | `ProjectDb`：SQLite `recent_projects`（含 `remove_recent_project`）、`settings`（工具链、`ui.locale`、`log.level`、`ohpm.custom_host`）、`bookmarks`（按工程保存位置、描述、助记符与列表）与 `local_history`（单文件最多保留 50 条快照，保存时事务裁剪） |
 | [../crates/project/src/toolchain.rs](../crates/project/src/toolchain.rs) | `detect_toolchain_settings` 自动探测 SDK、`JAVA_HOME`、内置 `ohpm-core`、`arkdown`、`hdc`、`node`，并从 `<sdk>/API*` 回填 NDK/Previewer 路径 |
 | [../crates/project/src/sdk_manager.rs](../crates/project/src/sdk_manager.rs) | OpenHarmony SDK Manager：扫描多 API 版本与组件状态、从华为云镜像版本目录（或自定义 JSON 清单）拉取在线包列表（支持镜像源与 HTTP 代理）、流式下载与 Range 断点续传、SHA-256 校验、`.zip`/`.tar.gz` 跨平台安全解压、卸载与配置持久化；`ProjectManager` 通过 `SdkService` 暴露 |
-| [../crates/project/src/ohpm.rs](../crates/project/src/ohpm.rs) | 多模块 `oh-package.json5` 扫描与按 `OhpmDepScope`（`dependencies` / `devDependencies` / `dynamicDependencies`）增删改、官方/自建 OHPM 在线仓库搜索分页（参考 `dove-ohos/ohpm_dashboard`） |
+| [../crates/project/src/ohpm.rs](../crates/project/src/ohpm.rs) | 多模块 `oh-package.json5` 扫描与按 `OhpmDepScope`（`dependencies` / `devDependencies` / `dynamicDependencies`）增删改、官方/自建 OHPM 在线仓库搜索分页与包详情元数据（声明的源码仓库地址）读取（参考 `dove-ohos/ohpm_dashboard`） |
 | [../crates/project/src/git.rs](../crates/project/src/git.rs) | 系统 `git` CLI 安全封装（`git_branch` / `git_clone` / `git_file_history` / `git_diff_file` / `git_show_file_at_commit` / `git_rollback_file`），含命令超时、URL/Commit 参数注入防护与工作区边界校验 |
 | [../crates/project/src/watcher.rs](../crates/project/src/watcher.rs) | `WorkspaceWatcher` 基于 `notify` 的工作区监听与构建缓存过滤 |
 

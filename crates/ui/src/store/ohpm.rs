@@ -7,6 +7,7 @@ use crate::services::app_services;
 
 use super::*;
 
+pub(crate) mod ohpm_detail;
 pub(crate) mod ohpm_tools;
 
 pub fn show_ohpm_window() -> bool {
@@ -23,6 +24,9 @@ pub fn toggle_ohpm_window() {
     if will_open {
         refresh_ohpm_modules();
     }
+    if !will_open {
+        ohpm_detail::reset();
+    }
     state().update(|s| {
         s.show_ohpm_window = will_open;
         if !will_open {
@@ -35,6 +39,7 @@ pub fn set_ohpm_window_open(open: bool) {
     if open {
         refresh_ohpm_modules();
     } else {
+        ohpm_detail::reset();
         ohpm_tools::reset();
     }
     state().update(|s| {

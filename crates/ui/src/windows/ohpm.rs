@@ -6,6 +6,7 @@
 //! - 左侧：在线仓库关键词检索、快捷热门包标签、自定义私服地址、富信息包卡片与上下分页；
 //! - 右侧：手动添加依赖表单、已安装依赖实时过滤与按 `OhpmDepScope` 分组管理。
 
+mod detail;
 mod graph;
 mod tools;
 use std::path::{Path, PathBuf};
@@ -47,6 +48,7 @@ pub(crate) fn reset_workspace() {
     local_state().set(Default::default());
     pending_removal().set(None);
     graph::reset_workspace();
+    detail::reset();
     store::ohpm_tools::reset();
 }
 
@@ -319,7 +321,9 @@ fn ohpm_window_content() -> impl IntoElement {
     cleanup(move || pending.set(None));
     let inline = super::inline_host();
     crate::modals::dismiss_on_escape(move || {
-        if pending.with_untracked(Option::is_some) {
+        if store::ohpm_detail::visible_untracked() {
+            store::ohpm_detail::close();
+        } else if pending.with_untracked(Option::is_some) {
             cancel_removal();
         } else if store::pending_registry().is_some() {
             store::confirm_registry(false);
@@ -409,6 +413,7 @@ fn ohpm_window_content() -> impl IntoElement {
                 .otherwise(|| when(graph::visible, graph::body).otherwise(package_columns)),
         ))
         .child(dynamic(move || pending.get().map(confirmation)))
+        .child(when(store::ohpm_detail::visible, detail::modal))
 }
 
 fn package_columns() -> impl IntoElement {
@@ -1017,7 +1022,6 @@ fn custom_host_section() -> impl IntoElement {
 fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
     let pkg_name = pkg.name.clone();
     let pkg_ver = pkg.latest_version.clone();
-    let pkg_id = pkg.id.clone();
 
     let name_icon = pkg_name.clone();
     let name_not_inst = pkg_name.clone();
@@ -1032,7 +1036,8 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
     let name_other_scope_check = pkg_name.clone();
     let name_other_scope_label = pkg_name.clone();
 
-    let name_for_view = pkg_name.clone();
+    let pkg_for_view = pkg.clone();
+    let view_anchor = element_ref();
     let name_for_install = pkg_name.clone();
     let ver_for_install = pkg_ver.clone();
     let name_for_update = pkg_name.clone();
@@ -1308,13 +1313,16 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                 .flex_wrap()
                 .items_center()
                 .gap_1p5()
-                .child(secondary_icon_button(
-                    Lucide::ExternalLink,
-                    tr("panels.ohpm_view"),
-                    move || {
-                        store::ohpm_open_detail_url(name_for_view.clone(), pkg_id.clone());
-                    },
-                ))
+                .child(
+                    secondary_icon_button(
+                        Lucide::ExternalLink,
+                        tr("panels.ohpm_view"),
+                        move || {
+                            detail::open(pkg_for_view.clone(), Some(view_anchor));
+                        },
+                    )
+                    .element_ref(&view_anchor),
+                )
                 .child(when(
                     move || {
                         installed_version_in_scope(&check_not_installed, selected_scope()).is_none()
@@ -2065,6 +2073,180 @@ mod tests {
         assert!(!app.screen().enabled("id:ohpm.next")?);
         app.wait_for("25 · 2/3")?;
         app.wait_for(online)?;
+        Ok(())
+    }
+
+    fn detail_fixture() -> OhpmRegistryPackage {
+        OhpmRegistryPackage {
+            id: Some("101".to_owned()),
+            name: "@ohos/axios".to_owned(),
+            description: "Promise based HTTP client for OpenHarmony".to_owned(),
+            org: Some("openharmony-sig".to_owned()),
+            author_name: "openharmony-sig".to_owned(),
+            latest_version: "2.2.4".to_owned(),
+            license: "MIT".to_owned(),
+            keywords: vec!["http".to_owned(), "axios".to_owned()],
+            likes: 120,
+            popularity: 9999,
+        }
+    }
+
+    #[component]
+    fn DetailHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            store::seed_ohpm_window(false);
+        });
+        let repo = "https://git.example.test/ohos/axios.git";
+        view()
+            .size_full()
+            .flex_col()
+            .child(primary_button("Seed valid", move || {
+                store::ohpm_detail::seed(
+                    detail_fixture(),
+                    store::ohpm_detail::DetailTab::Basic,
+                    store::ohpm_detail::RepositoryState::Ready(Some(repo.to_owned())),
+                )
+            }))
+            .child(primary_button("Seed missing", || {
+                store::ohpm_detail::seed(
+                    detail_fixture(),
+                    store::ohpm_detail::DetailTab::Other,
+                    store::ohpm_detail::RepositoryState::Ready(None),
+                )
+            }))
+            .child(primary_button("Seed invalid", || {
+                store::ohpm_detail::seed(
+                    detail_fixture(),
+                    store::ohpm_detail::DetailTab::Other,
+                    store::ohpm_detail::RepositoryState::Ready(Some(
+                        "javascript:alert(1)".to_owned(),
+                    )),
+                )
+            }))
+            .child(ohpm_window_content())
+    }
+
+    fn detail_app() -> Headless {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DetailHarness>());
+        config.viewport = Size::new(Points(1100.), Points(760.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        Headless::start(config).unwrap()
+    }
+
+    #[test]
+    fn package_detail_other_tab_copies_and_opens_declared_repository() -> Result<(), String> {
+        let mut app = detail_app();
+        app.wait_for("Seed valid")?;
+        app.wait_for("Online Registry")?;
+        app.press("Seed valid")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.wait_for("Basic information")?;
+        app.wait_for("Promise based HTTP client for OpenHarmony")?;
+        assert!(app.screen().opened_urls().is_empty());
+
+        app.press("id:ohpm.detail.tab.other")?;
+        let url = "https://git.example.test/ohos/axios.git";
+        app.wait_for("id:ohpm.detail.repository")?;
+        assert!(app.screen().texts().contains(&url));
+        app.press("id:ohpm.detail.repository.copy")?;
+        assert_eq!(app.screen().clipboard(), Some(url));
+        assert!(app.screen().opened_urls().is_empty());
+        app.press("id:ohpm.detail.repository.open")?;
+        assert_eq!(app.screen().opened_urls(), [url]);
+
+        app.press("id:ohpm.detail.tab.basic")?;
+        app.wait_for("Promise based HTTP client for OpenHarmony")?;
+        assert!(!app.screen().matches("id:ohpm.detail.repository")?);
+        // Switching tabs keeps the same package and does not open the registry page.
+        assert_eq!(app.screen().opened_urls(), [url]);
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+        app.wait_for("Online Registry")?;
+        Ok(())
+    }
+
+    #[test]
+    fn package_detail_missing_or_invalid_repository_never_opens_the_registry() -> Result<(), String>
+    {
+        for (button, message) in [
+            (
+                "Seed missing",
+                "No repository URL is provided by this package.",
+            ),
+            (
+                "Seed invalid",
+                "The repository URL in package metadata is not a valid web URL.",
+            ),
+        ] {
+            let mut app = detail_app();
+            app.wait_for(button)?;
+            app.wait_for("Online Registry")?;
+            app.press(button)?;
+            app.wait_for("id:ohpm.detail")?;
+            app.wait_for(message)?;
+            assert!(!app.screen().enabled("id:ohpm.detail.repository.copy")?);
+            assert!(!app.screen().enabled("id:ohpm.detail.repository.open")?);
+            assert!(app.screen().opened_urls().is_empty());
+            assert!(app.screen().clipboard().is_none());
+            app.press_key("escape")?;
+            app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn package_detail_tabs_work_from_the_keyboard_and_escape_returns() -> Result<(), String> {
+        let mut app = detail_app();
+        app.wait_for("Seed valid")?;
+        app.wait_for("Online Registry")?;
+        app.press("Seed valid")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.wait_for("Basic information")?;
+        // The modal owns focus: its first tab is focused, Tab moves to Other.
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("id:ohpm.detail.repository")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+        app.wait_for("Online Registry")?;
+        Ok(())
+    }
+
+    #[test]
+    fn package_card_view_opens_details_without_opening_the_registry_page() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PackageActions>());
+        config.viewport = Size::new(Points(1160.), Points(900.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("View")?;
+        app.press("View")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.wait_for("Basic information")?;
+        assert!(app.screen().opened_urls().is_empty());
+        app.press("id:ohpm.detail.tab.other")?;
+        app.wait_for("Could not load package metadata.")?;
+        assert!(!app.screen().enabled("id:ohpm.detail.repository.open")?);
+        assert!(app.screen().opened_urls().is_empty());
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+        Ok(())
+    }
+
+    #[test]
+    fn package_detail_close_button_returns_to_the_package_list() -> Result<(), String> {
+        let mut app = detail_app();
+        app.wait_for("Seed valid")?;
+        app.wait_for("Online Registry")?;
+        app.press("Seed valid")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.press("id:ohpm.detail.close")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
         Ok(())
     }
 

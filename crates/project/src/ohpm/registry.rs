@@ -1,9 +1,11 @@
 //! Read-only, module-scoped package search. Never persist an rc or redirect credentials.
 use std::{path::Path, time::Duration};
 
-use super::{parse_registry_response, percent_encode_component};
+use super::{parse_package_detail_response, parse_registry_response, percent_encode_component};
 use ohpm_core::{config::Config, constants::DEFAULT_REGISTRY, install::packument::registry_list};
-use open_deveco_core::{CoreError, CoreResult, IdePreferences, OhpmSearchResult};
+use open_deveco_core::{
+    CoreError, CoreResult, IdePreferences, OhpmPackageDetail, OhpmSearchResult,
+};
 use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
 
 fn invalid(reason: &str) -> CoreError {
@@ -126,13 +128,12 @@ fn check_rc_paths(dir: &Path) -> CoreResult<()> {
     Ok(())
 }
 
-pub(crate) fn search_ohpm_registry(
+fn load_config(
     dir: Option<&Path>,
     custom_host: Option<&str>,
     keywords: &str,
-    page: u32,
     prefs: &IdePreferences,
-) -> CoreResult<OhpmSearchResult> {
+) -> CoreResult<(Config, Endpoint)> {
     let mut config = Config::new();
     if let Some(dir) = dir {
         check_rc_paths(dir)?;
@@ -151,7 +152,90 @@ pub(crate) fn search_ohpm_registry(
             proxy
         },
     )?;
+    Ok((config, source))
+}
+
+pub(crate) fn search_ohpm_registry(
+    dir: Option<&Path>,
+    custom_host: Option<&str>,
+    keywords: &str,
+    page: u32,
+    prefs: &IdePreferences,
+) -> CoreResult<OhpmSearchResult> {
+    let (config, source) = load_config(dir, custom_host, keywords, prefs)?;
     query(&config, source, keywords, page)
+}
+
+pub(crate) fn fetch_ohpm_package_detail(
+    dir: Option<&Path>,
+    custom_host: Option<&str>,
+    package_name: &str,
+    prefs: &IdePreferences,
+) -> CoreResult<OhpmPackageDetail> {
+    let name = package_name.trim();
+    if name.is_empty() {
+        return Err(invalid("Missing OHPM package name"));
+    }
+    let (config, source) = load_config(dir, custom_host, name, prefs)?;
+    let encoded = percent_encode_component(name);
+    let url = if source.base != DEFAULT_REGISTRY {
+        format!("{}api/packages/{encoded}", source.base)
+    } else {
+        format!(
+            "https://ohpm.openharmony.cn/ohpmweb/registry/oh-package/openapi/v1/detail/{encoded}"
+        )
+    };
+    let body = request_text(&config, &source, &url)?;
+    let mut detail = parse_package_detail_response(&body)?;
+    if detail.name.is_empty() {
+        detail.name = name.to_owned();
+    }
+    Ok(detail)
+}
+
+fn request_text(config: &Config, source: &Endpoint, url: &str) -> CoreResult<String> {
+    let mut cfg = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(8)))
+        .max_redirects(0)
+        .max_redirects_will_error(true)
+        .proxy(
+            source
+                .proxy
+                .as_deref()
+                .map(ureq::Proxy::new)
+                .transpose()
+                .map_err(|_| invalid("Invalid OHPM proxy"))?,
+        );
+    if let Some(tls) = certificates(config)? {
+        cfg = cfg.tls_config(tls);
+    }
+    let agent: ureq::Agent = cfg.build().into();
+    let custom = source.base != DEFAULT_REGISTRY;
+    let mut req = agent.get(url);
+    if !custom {
+        req = req
+            .header("Origin", "https://ohpm.openharmony.cn")
+            .header("Referer", "https://ohpm.openharmony.cn");
+    } else if !source.authorization.is_empty() {
+        req = req.header("Authorization", source.authorization.as_str());
+    }
+    let mut response = req.call().map_err(|err| {
+        let reason = match err {
+            ureq::Error::StatusCode(code) => format!("HTTP {code}"),
+            _ => "check network, proxy and TLS".into(),
+        };
+        CoreError::ProcessFailed(format!("OHPM registry request failed: {reason}"))
+    })?;
+    if !response.status().is_success() {
+        return Err(CoreError::ProcessFailed(format!(
+            "OHPM HTTP {}",
+            response.status()
+        )));
+    }
+    response
+        .body_mut()
+        .read_to_string()
+        .map_err(|_| CoreError::ProcessFailed("OHPM registry read failed".into()))
 }
 
 fn query(
@@ -173,47 +257,7 @@ fn query(
             "https://ohpm.openharmony.cn/ohpmweb/registry/oh-package/openapi/v1/search?condition={cond}&pageNum={page}&pageSize=10&sortedType=relevancy&isHomePage=false"
         )
     };
-    let mut cfg = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(8)))
-        .max_redirects(0)
-        .max_redirects_will_error(true)
-        .proxy(
-            source
-                .proxy
-                .as_deref()
-                .map(ureq::Proxy::new)
-                .transpose()
-                .map_err(|_| invalid("Invalid OHPM proxy"))?,
-        );
-    if let Some(tls) = certificates(config)? {
-        cfg = cfg.tls_config(tls);
-    }
-    let agent: ureq::Agent = cfg.build().into();
-    let mut req = agent.get(&url);
-    if !custom {
-        req = req
-            .header("Origin", "https://ohpm.openharmony.cn")
-            .header("Referer", "https://ohpm.openharmony.cn");
-    } else if !source.authorization.is_empty() {
-        req = req.header("Authorization", source.authorization);
-    }
-    let mut response = req.call().map_err(|err| {
-        let reason = match err {
-            ureq::Error::StatusCode(code) => format!("HTTP {code}"),
-            _ => "check network, proxy and TLS".into(),
-        };
-        CoreError::ProcessFailed(format!("OHPM registry request failed: {reason}"))
-    })?;
-    if !response.status().is_success() {
-        return Err(CoreError::ProcessFailed(format!(
-            "OHPM HTTP {}",
-            response.status()
-        )));
-    }
-    let body = response
-        .body_mut()
-        .read_to_string()
-        .map_err(|_| CoreError::ProcessFailed("OHPM registry read failed".into()))?;
+    let body = request_text(config, &source, &url)?;
     let mut result = parse_registry_response(custom, page, &body)?;
     result.registry = Some(source.base);
     Ok(result)
@@ -337,6 +381,62 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn detail_request_reads_declared_repository_without_using_the_registry_page() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/r/", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let worker = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && start.elapsed() < Duration::from_secs(4) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(err) => panic!("Expected loopback request: {err}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let headers = BufReader::new(&stream)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|s| !s.is_empty())
+                .collect::<Vec<_>>();
+            let body = r#"{"code":200,"body":{"name":"@s/test","version":"1.2.3","repository":"https://git.example.test/s/test.git"}}"#;
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            headers
+        });
+        let detail = fetch_ohpm_package_detail(
+            None,
+            Some(url.as_str()),
+            "@s/test",
+            &IdePreferences::default(),
+        )
+        .unwrap();
+        let headers = worker.join().unwrap();
+        assert!(headers[0].starts_with("GET /r/api/packages/%40s%2Ftest "));
+        assert!(
+            !headers
+                .iter()
+                .any(|h| h.to_lowercase().starts_with("authorization:"))
+        );
+        assert_eq!(detail.name, "@s/test");
+        assert_eq!(detail.version, "1.2.3");
+        assert_eq!(
+            detail.repository.as_deref(),
+            Some("https://git.example.test/s/test.git")
+        );
+    }
+
     #[test]
     fn neither_insecure_sources_nor_inline_credentials_are_accepted() {
         let mut cfg = Config::new();

@@ -9,11 +9,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 mod registry;
-pub(super) use registry::search_ohpm_registry;
+pub(super) use registry::{fetch_ohpm_package_detail, search_ohpm_registry};
 
 use open_deveco_core::path::canonicalize_clean;
 use open_deveco_core::{
-    CoreError, CoreResult, OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult,
+    CoreError, CoreResult, OhpmDepScope, OhpmModuleDeps, OhpmPackageDetail, OhpmRegistryPackage,
+    OhpmSearchResult,
 };
 use serde_json::Value;
 
@@ -275,6 +276,53 @@ fn parse_pkg_item(item: &Value) -> Option<OhpmRegistryPackage> {
     })
 }
 
+fn parse_repository(value: Option<&Value>) -> Option<String> {
+    let value = value?;
+    let raw = value.as_str().or_else(|| {
+        value
+            .get("url")
+            .and_then(Value::as_str)
+            .or_else(|| value.get("repositoryUrl").and_then(Value::as_str))
+    })?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Parse the registry's package metadata response. Official registries wrap
+/// the object in `body`; custom registries may return `data` or the object
+/// directly. Only metadata fields needed by the IDE are kept.
+pub fn parse_package_detail_response(raw_json: &str) -> CoreResult<OhpmPackageDetail> {
+    let root: Value = serde_json::from_str(raw_json)
+        .map_err(|err| CoreError::Internal(format!("invalid OHPM detail JSON: {err}")))?;
+    let body = ["body", "data"]
+        .into_iter()
+        .find_map(|key| root.get(key).filter(|value| value.is_object()))
+        .unwrap_or(&root);
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let version = body
+        .get("version")
+        .and_then(Value::as_str)
+        .or_else(|| body.get("latestVersion").and_then(Value::as_str))
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let repository = parse_repository(
+        body.get("repository")
+            .or_else(|| body.get("repositoryUrl"))
+            .or_else(|| body.get("repoUrl")),
+    );
+    Ok(OhpmPackageDetail {
+        name,
+        version,
+        repository,
+    })
+}
+
 pub fn parse_registry_response(
     is_custom_host: bool,
     page: u32,
@@ -485,6 +533,47 @@ mod tests {
         assert_eq!(cust.total, 1);
         assert_eq!(cust.rows[0].name, "@corp/ui-kit");
         assert_eq!(cust.rows[0].latest_version, "1.3.0");
+    }
+
+    #[test]
+    fn parses_declared_repository_from_package_detail_metadata() {
+        let official = r#"{
+            "code": 200,
+            "body": {
+                "name": "@ohos/axios",
+                "version": "2.2.15",
+                "repository": "https://gitcode.com/CPF-ApplicationTPC/ohos_axios.git"
+            }
+        }"#;
+        let detail = parse_package_detail_response(official).unwrap();
+        assert_eq!(detail.name, "@ohos/axios");
+        assert_eq!(detail.version, "2.2.15");
+        assert_eq!(
+            detail.repository.as_deref(),
+            Some("https://gitcode.com/CPF-ApplicationTPC/ohos_axios.git")
+        );
+
+        let custom = r#"{
+            "code": 200,
+            "data": {
+                "name": "@corp/ui-kit",
+                "latestVersion": "1.3.0",
+                "repository": { "type": "git", "url": " https://git.example.test/corp/ui-kit.git " }
+            }
+        }"#;
+        let detail = parse_package_detail_response(custom).unwrap();
+        assert_eq!(detail.name, "@corp/ui-kit");
+        assert_eq!(detail.version, "1.3.0");
+        assert_eq!(
+            detail.repository.as_deref(),
+            Some("https://git.example.test/corp/ui-kit.git")
+        );
+
+        let missing =
+            r#"{"code":200,"body":{"name":"@ohos/plain","version":"1.0.0","repository":"  "}}"#;
+        let detail = parse_package_detail_response(missing).unwrap();
+        assert_eq!(detail.repository, None);
+        assert!(parse_package_detail_response("not json").is_err());
     }
 
     #[test]
