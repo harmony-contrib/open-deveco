@@ -48,7 +48,8 @@ fn file(s: &IdeState, split: bool) -> Option<&FileEntry> {
     }?)
 }
 pub(crate) fn is_text(path: &std::path::Path) -> bool {
-    !super::analysis::is_package(path) && open_deveco_core::MediaKind::from_path(path).is_none()
+    !super::analysis::is_package(path)
+        && open_deveco_core::MediaKind::from_path(path) != Some(open_deveco_core::MediaKind::Raster)
 }
 pub(crate) fn active_is_text() -> bool {
     state().with(|s| file(s, false).is_some_and(|f| is_text(&f.full_path)))
@@ -433,7 +434,7 @@ mod tests {
         use open_deveco_core::LanguageId;
         store::seed_plugin_editor();
         assert!(store::active_file_path().as_deref().is_some_and(is_text));
-        for name in ["image.png", "icon.svg", "entry.hap"] {
+        for name in ["image.png", "entry.hap"] {
             state().update(|s| {
                 let f = &mut s.files[0];
                 f.full_path = name.into();
@@ -454,6 +455,15 @@ mod tests {
                 assert!(s.formats.is_empty());
             });
         }
+        // SVG is editable source text so the media editor can show live vector previews.
+        state().update(|s| {
+            let f = &mut s.files[0];
+            f.full_path = "icon.svg".into();
+            f.content = Some(SharedString::default());
+            f.language = LanguageId::PlainText;
+        });
+        assert!(store::active_file_path().as_deref().is_some_and(is_text));
+        assert!(!locked(false));
         text("Read-only preview")
     }
 

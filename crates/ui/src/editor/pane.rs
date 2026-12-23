@@ -185,6 +185,9 @@ fn group_editor(split: bool) -> impl IntoElement {
 fn source_editor(split: bool) -> View {
     let markdown =
         move || store::pane_path(split).is_some_and(|p| super::markdown::is_markdown_path(&p));
+    let svg = move || {
+        store::pane_path(split).is_some_and(|p| MediaKind::from_path(&p) == Some(MediaKind::Svg))
+    };
     let mode = signal(super::markdown::PreviewMode::Split);
     let scroll = super::markdown::ScrollSync::new(split, mode);
     let breadcrumbs = super::breadcrumbs::Bar::new(split);
@@ -222,8 +225,9 @@ fn source_editor(split: bool) -> View {
             .otherwise(move || {
                 when(
                     move || {
-                        store::pane_path(split)
-                            .is_some_and(|path| MediaKind::from_path(&path).is_some())
+                        store::pane_path(split).is_some_and(|path| {
+                            MediaKind::from_path(&path) == Some(MediaKind::Raster)
+                        })
                     },
                     move || {
                         dynamic(move || {
@@ -247,6 +251,7 @@ fn source_editor(split: bool) -> View {
                         .child(when(markdown, move || {
                             super::markdown::preview_toolbar(mode)
                         }))
+                        .child(when(svg, move || super::media::svg_toolbar(mode)))
                         .child(
                             view()
                                 .flex_1()
@@ -255,7 +260,7 @@ fn source_editor(split: bool) -> View {
                                 .flex_row()
                                 .child(when(
                                     move || {
-                                        !markdown()
+                                        (!markdown() && !svg())
                                             || mode.get() != super::markdown::PreviewMode::Preview
                                     },
                                     move || {
@@ -285,7 +290,7 @@ fn source_editor(split: bool) -> View {
                                 ))
                                 .child(when(
                                     move || {
-                                        markdown()
+                                        (markdown() || svg())
                                             && mode.get() != super::markdown::PreviewMode::Editor
                                     },
                                     move || {
@@ -297,6 +302,15 @@ fn source_editor(split: bool) -> View {
                                             .border_l_1()
                                             .border_color(|| theme().border)
                                             .child(dynamic(move || {
+                                                if svg() {
+                                                    return if split {
+                                                        super::media::svg_live_preview::<true>()
+                                                            .into_element()
+                                                    } else {
+                                                        super::media::svg_live_preview::<false>()
+                                                            .into_element()
+                                                    };
+                                                }
                                                 let Some(path) = path.get() else {
                                                     return view().into_element();
                                                 };

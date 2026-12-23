@@ -1325,6 +1325,28 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::MediaPreview> {
         scanner::resource_edit::read_media_preview(root, file)
     }
+    fn estimate_image_conversion(
+        &self,
+        root: &Path,
+        request: &open_deveco_core::ImageConvertRequest,
+    ) -> CoreResult<open_deveco_core::ImageConvertReport> {
+        scanner::image_convert::estimate(root, request)
+    }
+    fn convert_images(
+        &self,
+        root: &Path,
+        request: &open_deveco_core::ImageConvertRequest,
+    ) -> CoreResult<open_deveco_core::ImageConvertReport> {
+        scanner::image_convert::convert(root, request)
+    }
+    fn preview_image_conversion(
+        &self,
+        root: &Path,
+        source: &Path,
+        options: &open_deveco_core::ImageConvertOptions,
+    ) -> CoreResult<open_deveco_core::ImageConvertPreview> {
+        scanner::image_convert::preview(root, source, options)
+    }
     fn resource_table(
         &self,
         root: &Path,

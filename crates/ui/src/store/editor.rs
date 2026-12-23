@@ -452,7 +452,9 @@ pub(super) fn select(index: usize, record: bool) {
                 return;
             }
             let media = open_deveco_core::MediaKind::from_path(&entry.full_path).is_some();
-            if media {
+            let raster = open_deveco_core::MediaKind::from_path(&entry.full_path)
+                == Some(open_deveco_core::MediaKind::Raster);
+            if raster {
                 if entry.content.is_none() {
                     entry.content = Some(SharedString::default());
                 }
@@ -1077,7 +1079,9 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
             let Some(entry) = s.files.get_mut(index) else {
                 return;
             };
-            if open_deveco_core::MediaKind::from_path(&entry.full_path).is_some() {
+            if open_deveco_core::MediaKind::from_path(&entry.full_path)
+                == Some(open_deveco_core::MediaKind::Raster)
+            {
                 entry.content = Some(SharedString::default());
             } else if entry.content.is_none() {
                 match services.project.read_project_file(&entry.full_path) {
@@ -1541,11 +1545,13 @@ pub(crate) fn update_file_content(idx: usize, next: SharedString) {
         {
             return;
         }
-        let (full_path, language, next) = {
+        let (full_path, language, next, media) = {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
             };
-            if open_deveco_core::MediaKind::from_path(&file.full_path).is_some() {
+            if open_deveco_core::MediaKind::from_path(&file.full_path)
+                == Some(open_deveco_core::MediaKind::Raster)
+            {
                 return;
             }
             let next = super::format::encode(&s.formats, file, next);
@@ -1560,7 +1566,8 @@ pub(crate) fn update_file_content(idx: usize, next: SharedString) {
             );
             file.content = Some(next.clone());
             file.dirty = true;
-            (file.full_path.clone(), file.language, next)
+            let media = open_deveco_core::MediaKind::from_path(&file.full_path).is_some();
+            (file.full_path.clone(), file.language, next, media)
         };
         s.promote(idx);
         if s.plugin_undo
@@ -1569,11 +1576,13 @@ pub(crate) fn update_file_content(idx: usize, next: SharedString) {
         {
             s.plugin_undo = None;
         }
-        let _ = services
-            .lsp
-            .change_document(&full_path, language, next.as_str());
-        if s.active_file_index == Some(idx) {
-            refresh_active_lsp_analysis(&services, s);
+        if !media {
+            let _ = services
+                .lsp
+                .change_document(&full_path, language, next.as_str());
+            if s.active_file_index == Some(idx) {
+                refresh_active_lsp_analysis(&services, s);
+            }
         }
     });
     if active_file_index() == Some(idx) {
@@ -1617,9 +1626,12 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
             };
-            // Media files are rendered from disk; never overwrite them with the
-            // empty placeholder buffer that keeps the tab model uniform.
-            if open_deveco_core::MediaKind::from_path(&file.full_path).is_some() {
+            // Raster media is rendered from disk; never overwrite it with the
+            // empty placeholder buffer that keeps the tab model uniform. SVG
+            // source is editable so the vector preview updates live.
+            if open_deveco_core::MediaKind::from_path(&file.full_path)
+                == Some(open_deveco_core::MediaKind::Raster)
+            {
                 return;
             }
             let Some(content) = file.content.as_ref() else {
@@ -1745,7 +1757,9 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
     let services = app_services();
     state().update(|s| {
         let media = open_deveco_core::MediaKind::from_path(&file).is_some();
-        let readable = if media {
+        let raster = open_deveco_core::MediaKind::from_path(&file)
+            == Some(open_deveco_core::MediaKind::Raster);
+        let readable = if raster {
             file.is_file().then(String::new)
         } else if file.is_file() {
             services.project.read_project_file(&file).ok()

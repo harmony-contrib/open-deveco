@@ -187,6 +187,7 @@ fn shell() -> impl IntoElement {
             .child(windows::signing::upload())
             .child(windows::resources::table_window())
             .child(windows::resources::layered_icon_window())
+            .child(windows::resources::convert_window())
             .child(windows::ohpm_window())
             .child(panels::kit::partners_window())
             .child(windows::device_window())

@@ -1519,6 +1519,33 @@ pub trait ProjectService: Send + Sync {
     fn read_media_preview(&self, _root: &Path, _file: &Path) -> CoreResult<crate::MediaPreview> {
         Err(crate::CoreError::NotImplemented("media preview"))
     }
+    /// Encode a batch of images in memory and report per-file sizes without writing.
+    fn estimate_image_conversion(
+        &self,
+        _root: &Path,
+        _request: &crate::ImageConvertRequest,
+    ) -> CoreResult<crate::ImageConvertReport> {
+        Err(crate::CoreError::NotImplemented(
+            "image conversion estimate",
+        ))
+    }
+    /// Convert a batch of project images to WebP or PNG and write new files atomically.
+    fn convert_images(
+        &self,
+        _root: &Path,
+        _request: &crate::ImageConvertRequest,
+    ) -> CoreResult<crate::ImageConvertReport> {
+        Err(crate::CoreError::NotImplemented("image conversion"))
+    }
+    /// Decode the candidate output for one source image without writing it.
+    fn preview_image_conversion(
+        &self,
+        _root: &Path,
+        _source: &Path,
+        _options: &crate::ImageConvertOptions,
+    ) -> CoreResult<crate::ImageConvertPreview> {
+        Err(crate::CoreError::NotImplemented("image conversion preview"))
+    }
     /// Read every qualifier column of one `element/string.json` or `color.json`.
     fn resource_table(
         &self,

@@ -1143,6 +1143,8 @@ mod tests {
         assert_eq!(app.screen().count("role:menu")?, 0);
         app.right_click("id:project-node:entries/sample/src/main/resources/base/media")?;
         app.wait_for("Layered Icon Wizard")?;
+        app.wait_for("Convert to WebP…")?;
+        app.wait_for("Convert to PNG…")?;
         app.press_key("escape")?;
         app.wait_for_gone("Layered Icon Wizard", timeout)?;
 

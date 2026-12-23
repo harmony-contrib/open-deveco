@@ -5,6 +5,19 @@ use crate::plugins::EditorTarget;
 use nsh_base::editor::{EditorEdit, EditorPosition, EditorRange, EditorSelection};
 
 pub(crate) fn save() {
+    let svg = state().with_untracked(|s| {
+        s.active_file_index
+            .and_then(|index| s.files.get(index))
+            .is_some_and(|file| {
+                open_deveco_core::MediaKind::from_path(&file.full_path)
+                    == Some(open_deveco_core::MediaKind::Svg)
+            })
+    });
+    if svg {
+        // SVG buffers are edited as source text but have no LSP save actions.
+        super::super::editor::write_active_file();
+        return;
+    }
     let actions = state().with_untracked(|s| {
         let file = s.files.get(s.active_file_index?)?;
         file.dirty

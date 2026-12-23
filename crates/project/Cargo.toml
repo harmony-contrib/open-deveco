@@ -12,6 +12,7 @@ regex.workspace = true
 ignore.workspace = true
 globset.workspace = true
 image.workspace = true
+image-webp.workspace = true
 resvg.workspace = true
 imara-diff.workspace = true
 tempfile.workspace = true

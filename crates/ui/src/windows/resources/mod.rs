@@ -1,10 +1,13 @@
 //! Resource visualization windows: multi-qualifier string/color matrix and
 //! layered icon generator.
 
+mod convert;
 mod icon;
 mod matrix;
 pub(crate) use matrix::tabs as string_tabs;
 
+pub(crate) use convert::open as open_image_convert;
+pub(crate) use convert::window as convert_window;
 pub(crate) use icon::open as open_layered_icon;
 pub(crate) use icon::window as layered_icon_window;
 pub(crate) use matrix::open as open_table;
@@ -18,7 +21,7 @@ use super::{tool_window, window_title_bar};
 use crate::icons::Lucide;
 
 pub(crate) fn is_open() -> bool {
-    icon::is_open() || matrix::is_open() || string_tabs::dialog()
+    convert::is_open() || icon::is_open() || matrix::is_open() || string_tabs::dialog()
 }
 
 /// Drop the previous project's drafts before binding a new root in this window.
@@ -28,6 +31,7 @@ pub(crate) fn reset_workspace() {
     matrix::strings::clear_hidden();
     matrix::reset_workspace();
     icon::reset_workspace();
+    convert::reset_workspace();
 }
 
 #[cfg(test)]
@@ -35,6 +39,7 @@ pub(crate) fn check_window_isolation(visit: &mut impl FnMut(&mut dyn FnMut(u64))
     crate::editor::media::check_window_isolation(visit);
     icon::check_window_isolation(visit);
     matrix::check_window_isolation(visit);
+    convert::check_window_isolation(visit);
 }
 
 pub(crate) fn shell(
