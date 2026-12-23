@@ -362,3 +362,51 @@ fn local_manifest_checks_identify_constraints_and_exported_components() {
     assert_eq!(value(UnprotectedAbilities), Some(1.));
     assert_eq!(value(UnprotectedExtensions), Some(0.));
 }
+
+#[test]
+fn progress_reports_install_scenario_and_aggregation_in_order() {
+    use std::sync::Mutex;
+    let stages = Mutex::new(Vec::new());
+    let report = analyze_with_progress(
+        Some(&Mock::default()),
+        &request(),
+        &false.into(),
+        &|stage| stages.lock().unwrap().push(stage),
+    )
+    .unwrap();
+    assert!(report.score.is_some());
+    assert_eq!(
+        *stages.lock().unwrap(),
+        vec![
+            open_deveco_core::QualityStage::InstallCheck,
+            open_deveco_core::QualityStage::ScenarioRun,
+            open_deveco_core::QualityStage::DataAggregation,
+        ]
+    );
+}
+
+#[test]
+fn reports_expose_category_scorecards() {
+    let mut run = Run {
+        report: Default::default(),
+        settings: &QualitySettings::default(),
+    };
+    run.check(Performance, ColdStartMs, Some(2000.), None);
+    run.check(Performance, JankPercent, Some(0.), None);
+    run.check(Stability, JsCrash, Some(0.), None);
+    let report = run.finish();
+    let summaries = report.category_summaries();
+    assert_eq!(summaries.len(), 6);
+    let performance = summaries
+        .iter()
+        .find(|s| s.category == Performance)
+        .unwrap();
+    assert_eq!(performance.score, Some(75));
+    assert_eq!(performance.outcome, QualityOutcome::Warning);
+    let stability = summaries.iter().find(|s| s.category == Stability).unwrap();
+    assert_eq!(stability.score, Some(100));
+    assert_eq!(stability.outcome, QualityOutcome::Pass);
+    let ux = summaries.iter().find(|s| s.category == Ux).unwrap();
+    assert_eq!(ux.outcome, QualityOutcome::Unavailable);
+    assert_eq!(ux.score, None);
+}

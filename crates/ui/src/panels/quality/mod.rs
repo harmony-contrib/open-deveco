@@ -20,13 +20,13 @@ use nsh_core::{
 use open_deveco_core::{
     AppAnalyzerCategory as Category, AppQualityReport, BuildMode, DeviceState,
     GraphicsFrameCapture, QualityFormat, QualityMode, QualityRule as Rule, QualitySettings,
-    UiInspectorNode,
+    QualityStage, UiInspectorNode,
 };
 use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
 };
 
@@ -56,6 +56,11 @@ struct State {
     step: usize,
     heat: bool,
     inspector_import: Option<UiInspectorNode>,
+    category_filter: Option<Category>,
+    failures_only: bool,
+    selected_check: Option<usize>,
+    stage: QualityStage,
+    progress: Option<Arc<AtomicU8>>,
 }
 
 fn state() -> Signal<State> {
@@ -131,6 +136,7 @@ fn run(mode: Option<QualityMode>) {
     if busy() {
         return;
     }
+    let report_run = mode.is_some();
     let mut request = config::quality_target();
     state().with_untracked(|s| {
         request.settings = s.settings.clone();
@@ -160,29 +166,43 @@ fn run(mode: Option<QualityMode>) {
         return;
     }
     let token = Arc::new(AtomicBool::new(false));
+    let progress =
+        report_run.then(|| Arc::new(AtomicU8::new(QualityStage::InstallCheck.index() as u8)));
     state().update(|s| {
         s.task = Some(token.clone());
-        s.error = None
+        s.error = None;
+        s.progress = progress.clone();
+        s.stage = QualityStage::InstallCheck;
     });
     let task = token.clone();
+    let stage_token = progress.clone();
     let services = app_services();
     let tools = store::current_toolchain();
     crate::plugins::background_task(
         move |_| {
             services.device.configure_toolchain(&tools);
             if mode.is_some() {
-                services.profiler.analyze_quality(&request, &task).map(|r| {
-                    let warning = if task.load(Ordering::Acquire) {
-                        None
-                    } else {
-                        services
-                            .profiler
-                            .save_quality_report(&request.project_root, &r)
-                            .err()
-                            .map(|e| e.to_string())
-                    };
-                    Analysis::Report(Arc::new(r), warning)
-                })
+                let shared = stage_token;
+                let progress = move |next: QualityStage| {
+                    if let Some(shared) = &shared {
+                        shared.store(next.index() as u8, Ordering::Release);
+                    }
+                };
+                services
+                    .profiler
+                    .analyze_quality_with_progress(&request, &task, &progress)
+                    .map(|r| {
+                        let warning = if task.load(Ordering::Acquire) {
+                            None
+                        } else {
+                            services
+                                .profiler
+                                .save_quality_report(&request.project_root, &r)
+                                .err()
+                                .map(|e| e.to_string())
+                        };
+                        Analysis::Report(Arc::new(r), warning)
+                    })
             } else {
                 services
                     .profiler
@@ -205,6 +225,7 @@ fn run(mode: Option<QualityMode>) {
                     return;
                 }
                 s.task = None;
+                s.progress = None;
                 if token.load(Ordering::Acquire) {
                     return;
                 }
@@ -215,12 +236,17 @@ fn run(mode: Option<QualityMode>) {
                         s.reports.truncate(5);
                         s.selected = 0;
                         s.violation = None;
+                        s.selected_check = None;
+                        s.category_filter = None;
+                        s.failures_only = false;
+                        s.progress = None;
                         s.page = Page::Report;
                     }
                     Ok(Analysis::Frame(frame)) => {
                         s.step = frame.steps.len();
                         s.heat = true;
                         s.frame = Some(frame);
+                        s.progress = None;
                         s.page = Page::Graphics;
                     }
                     Err(e) => s.error = Some(e.into()),
@@ -606,7 +632,91 @@ fn home() -> impl IntoElement {
         .child(graphics_button())
 }
 
+fn stage_key(stage: QualityStage) -> &'static str {
+    match stage {
+        QualityStage::InstallCheck => "quality.step_install",
+        QualityStage::ScenarioRun => "quality.step_scenario",
+        QualityStage::DataAggregation => "quality.step_aggregate",
+    }
+}
+
+fn wizard() -> impl IntoElement {
+    dynamic(|| {
+        let active = state().with(|s| s.stage);
+        let mut steps = column().w_full().gap_1().test_id("quality.wizard");
+        for stage in QualityStage::ALL {
+            let done = stage.index() < active.index();
+            let current = stage == active;
+            steps = steps.child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        view()
+                            .w(px(18.))
+                            .h(px(18.))
+                            .rounded_full()
+                            .items_center()
+                            .justify_center()
+                            .bg(move || {
+                                if done {
+                                    crate::theme::success()
+                                } else if current {
+                                    theme().primary
+                                } else {
+                                    theme().muted
+                                }
+                            })
+                            .child(lucide_icon(
+                                if done { Lucide::Check } else { Lucide::Circle },
+                                11.,
+                                move || {
+                                    color(if done || current {
+                                        theme().primary_foreground
+                                    } else {
+                                        theme().muted_foreground
+                                    })
+                                },
+                            )),
+                    )
+                    .child(
+                        text(tr(stage_key(stage)))
+                            .text_size(px(12.))
+                            .font_weight(if current {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(move || {
+                                if current {
+                                    theme().foreground
+                                } else if done {
+                                    crate::theme::success()
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            }),
+                    ),
+            );
+        }
+        steps.into_element()
+    })
+}
+
 pub(crate) fn body() -> impl IntoElement {
+    let _poll = set_interval(std::time::Duration::from_millis(80), || {
+        let next = state().with_untracked(|s| {
+            s.progress
+                .as_ref()
+                .map(|p| QualityStage::from_index(p.load(Ordering::Acquire)))
+        });
+        if let Some(next) = next
+            && state().with_untracked(|s| s.stage != next)
+        {
+            state().update(|s| s.stage = next);
+        }
+    });
     column()
         .child(when(
             || state().with(|s| s.error.is_some()),
@@ -614,11 +724,21 @@ pub(crate) fn body() -> impl IntoElement {
         ))
         .child(
             when(busy, || {
+                let report_run = || state().with(|s| s.progress.is_some());
                 column()
-                    .child(
-                        when(cancelling, || hint("quality.cancelling"))
-                            .otherwise(|| hint("quality.collecting")),
-                    )
+                    .child(when(report_run, || {
+                        column().test_id("quality.progress").child(wizard()).child(
+                            when(cancelling, || hint("quality.cancelling"))
+                                .otherwise(|| hint("quality.collecting")),
+                        )
+                    }))
+                    .child(when(
+                        move || !report_run(),
+                        || {
+                            when(cancelling, || hint("quality.cancelling"))
+                                .otherwise(|| hint("quality.collecting"))
+                        },
+                    ))
                     .child(
                         secondary_icon_button(Lucide::Square, tr("quality.stop"), cancel)
                             .disabled(cancelling),
@@ -765,6 +885,218 @@ mod tests {
         app.press("返回 AppAnalyzer")?;
         app.press("图形分析器")?;
         app.wait_for("捕获单帧")?;
+        Ok(())
+    }
+
+    #[component]
+    fn ReportHarness() -> impl IntoElement {
+        use open_deveco_core::{
+            BenchmarkThreshold, QualityCheck, QualityOutcome, UiInspectorSnapshot, UiRect,
+            UxViolation,
+        };
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        state().set(State::default());
+        let snapshot = UiInspectorSnapshot {
+            screen_width: 100,
+            screen_height: 100,
+            screenshot_png: Some(vec![1, 2, 3]),
+            ..Default::default()
+        };
+        let violation = UxViolation {
+            rule: Rule::Touch,
+            page: 0,
+            node: 0,
+            component: "Button".into(),
+            rect: UiRect {
+                left: 0,
+                top: 0,
+                right: 24,
+                bottom: 24,
+            },
+            source: None,
+        };
+        let report = AppQualityReport {
+            recorded_ms: 1000,
+            bundle: "org.demo".into(),
+            product: "default".into(),
+            build_mode: "debug".into(),
+            score: Some(80),
+            outcome: Some(QualityOutcome::Fail),
+            checks: vec![
+                QualityCheck {
+                    category: Category::Ux,
+                    threshold: BenchmarkThreshold {
+                        rule: Rule::Touch,
+                        pass_max: 0.,
+                        warn_max: 0.,
+                    },
+                    value: Some(2.),
+                    outcome: QualityOutcome::Fail,
+                    source: None,
+                },
+                QualityCheck {
+                    category: Category::Performance,
+                    threshold: BenchmarkThreshold {
+                        rule: Rule::ColdStartMs,
+                        pass_max: 1500.,
+                        warn_max: 2500.,
+                    },
+                    value: Some(1200.),
+                    outcome: QualityOutcome::Pass,
+                    source: None,
+                },
+                QualityCheck {
+                    category: Category::Performance,
+                    threshold: BenchmarkThreshold {
+                        rule: Rule::JankPercent,
+                        pass_max: 5.,
+                        warn_max: 10.,
+                    },
+                    value: Some(7.),
+                    outcome: QualityOutcome::Warning,
+                    source: None,
+                },
+                QualityCheck {
+                    category: Category::Security,
+                    threshold: BenchmarkThreshold {
+                        rule: Rule::UnprotectedAbilities,
+                        pass_max: 0.,
+                        warn_max: 0.,
+                    },
+                    value: Some(1.),
+                    outcome: QualityOutcome::Fail,
+                    source: None,
+                },
+            ],
+            violations: vec![
+                violation.clone(),
+                UxViolation {
+                    page: 1,
+                    ..violation
+                },
+            ],
+            pages: vec![snapshot.clone(), UiInspectorSnapshot { ..snapshot }],
+            ..Default::default()
+        };
+        let baseline = AppQualityReport {
+            recorded_ms: 500,
+            bundle: "org.demo".into(),
+            product: "default".into(),
+            build_mode: "debug".into(),
+            score: Some(60),
+            outcome: Some(QualityOutcome::Warning),
+            checks: vec![QualityCheck {
+                category: Category::Performance,
+                threshold: BenchmarkThreshold {
+                    rule: Rule::ColdStartMs,
+                    pass_max: 1500.,
+                    warn_max: 2500.,
+                },
+                value: Some(2000.),
+                outcome: QualityOutcome::Warning,
+                source: None,
+            }],
+            ..Default::default()
+        };
+        state().update(|s| {
+            s.reports.push(Arc::new(report));
+            s.reports.push(Arc::new(baseline));
+            s.selected = 0;
+            s.baseline = Some(s.reports[1].clone());
+            s.page = Page::Report;
+        });
+        view()
+            .size_full()
+            .w(px(440.))
+            .h_full()
+            .child(scroll().size_full().child(body()))
+    }
+
+    #[test]
+    fn scorecard_dashboard_filters_and_drilldown_show_measured_vs_threshold() -> Result<(), String>
+    {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ReportHarness>());
+        config.viewport = nsh_engine::Size::new(px(460.), px(1200.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("80 / 100")?;
+        app.wait_for("id:quality.score-ring")?;
+        app.wait_for("id:quality.category.performance")?;
+        app.wait_for("id:quality.category.security")?;
+        app.wait_for("id:quality.baseline-summary")?;
+        app.wait_for("id:quality.check.0")?;
+
+        // Failures-only filters pass and warning rows out.
+        app.press("id:quality.filter.failures")?;
+        app.wait_for_gone("id:quality.check.1", std::time::Duration::from_secs(1))?;
+        app.wait_for("id:quality.check.0")?;
+        app.wait_for("id:quality.check.3")?;
+        app.press("id:quality.filter.failures")?;
+        app.wait_for("id:quality.check.1")?;
+
+        // Category cards filter the check list, and All restores it.
+        app.press("id:quality.category.performance")?;
+        app.wait_for_gone("id:quality.check.0", std::time::Duration::from_secs(1))?;
+        app.wait_for("id:quality.check.1")?;
+        app.wait_for("id:quality.check.2")?;
+        app.press("id:quality.filter.all")?;
+        app.wait_for("id:quality.check.0")?;
+
+        // Selecting a failed check opens the detail drawer with threshold bars
+        // and the related screenshot filmstrip.
+        app.press("id:quality.check.0")?;
+        app.wait_for("id:quality-rule-drawer")?;
+        app.wait_for("Measured")?;
+        app.wait_for("Pass ≤")?;
+        app.wait_for("Warning ≤")?;
+        app.wait_for("id:quality.threshold-bar")?;
+        app.wait_for("id:quality-show-finding")?;
+        app.wait_for("id:quality.filmstrip.0")?;
+        app.wait_for("id:quality.filmstrip.1")?;
+        app.wait_for("1/2 · Button #1 · Touch area < 48 vp")?;
+        app.press("id:quality.filmstrip.1")?;
+        app.wait_for("2/2 · Button #1 · Touch area < 48 vp")?;
+        app.press("id:quality-close-check")?;
+        app.wait_for_gone("id:quality-rule-drawer", std::time::Duration::from_secs(1))?;
+
+        // A non-UX check still shows its thresholds and baseline reading.
+        app.press("id:quality.check.1")?;
+        app.wait_for("id:quality-rule-drawer")?;
+        app.wait_for("1200")?;
+        app.wait_for("1500")?;
+        app.wait_for("2500")?;
+        Ok(())
+    }
+
+    #[component]
+    fn WizardHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        state().set(State::default());
+        state().update(|s| {
+            s.task = Some(Arc::new(AtomicBool::new(false)));
+            s.progress = Some(Arc::new(AtomicU8::new(1)));
+            s.stage = QualityStage::ScenarioRun;
+        });
+        view()
+            .size_full()
+            .w(px(440.))
+            .h_full()
+            .child(scroll().size_full().child(body()))
+    }
+
+    #[test]
+    fn app_analyzer_wizard_lists_each_detection_stage() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<WizardHarness>());
+        config.viewport = nsh_engine::Size::new(px(460.), px(520.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:quality.wizard")?;
+        app.wait_for("Install & target check")?;
+        app.wait_for("Scenario run")?;
+        app.wait_for("Data aggregation")?;
+        app.wait_for("Collecting evidence from the selected app…")?;
         Ok(())
     }
 

@@ -9,7 +9,8 @@ mod tests;
 mod ux;
 use open_deveco_core::{
     AppAnalyzerCategory::*, AppQualityReport, AppQualityRequest, CoreError, CoreResult,
-    DeviceInput, DeviceService, ProfileSampleKind, ProfileTarget, QualityMode, UiInspectorSnapshot,
+    DeviceInput, DeviceService, ProfileSampleKind, ProfileTarget, QualityMode, QualityStage,
+    UiInspectorSnapshot,
 };
 use report::Run;
 use std::{
@@ -140,9 +141,19 @@ pub(super) fn analyze(
     request: &AppQualityRequest,
     cancel: &AtomicBool,
 ) -> CoreResult<AppQualityReport> {
+    analyze_with_progress(device, request, cancel, &|_| {})
+}
+
+pub(super) fn analyze_with_progress(
+    device: Option<&dyn DeviceService>,
+    request: &AppQualityRequest,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(QualityStage) + Send + Sync),
+) -> CoreResult<AppQualityReport> {
     let settings = &request.settings;
     report::validate(settings)?;
     check_cancel(cancel)?;
+    progress(QualityStage::InstallCheck);
     let launch = &request.launch;
     let id = &launch.device_id;
     let bundle = &launch.bundle_name;
@@ -162,6 +173,7 @@ pub(super) fn analyze(
             ..Default::default()
         },
     };
+    progress(QualityStage::ScenarioRun);
     if selected(Compatibility) || selected(Security) {
         package::inspect_manifest(request, &mut run)?;
     }
@@ -169,6 +181,7 @@ pub(super) fn analyze(
         package::inspect(request, &mut run)?;
     }
     if !(selected(Ux) || selected(Performance) || selected(Stability)) {
+        progress(QualityStage::DataAggregation);
         return Ok(run.finish());
     }
     let device = device.ok_or(CoreError::NotImplemented("device"))?;
@@ -234,6 +247,7 @@ pub(super) fn analyze(
     })();
     check_cancel(cancel)?;
     let raw = recording.and_then(|s| s.finish().ok());
+    progress(QualityStage::DataAggregation);
     let mut crash = false;
     if selected(Stability) {
         let growth = pss.and_then(|start| Some(metrics::memory(device, &target)? - start));

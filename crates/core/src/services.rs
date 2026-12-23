@@ -388,6 +388,18 @@ pub trait LspService: Send + Sync {
     fn save_lint_rules(&self, _root: &Path, _rules: &[crate::LintRuleInfo]) -> CoreResult<PathBuf> {
         Err(crate::CoreError::NotImplemented("save code-linter rules"))
     }
+    /// Complete rule reference for the Code Linter help pane. An empty list
+    /// means documentation is unavailable on this host.
+    fn lint_rule_docs(&self) -> CoreResult<Vec<crate::LintRuleDocumentation>> {
+        Ok(Vec::new())
+    }
+    /// Look up one rule by canonical code or alias.
+    fn lint_rule_doc(&self, code: &str) -> CoreResult<Option<crate::LintRuleDocumentation>> {
+        Ok(self
+            .lint_rule_docs()?
+            .into_iter()
+            .find(|doc| doc.matches_code(code)))
+    }
     fn export_lint(
         &self,
         _root: &Path,
@@ -3012,6 +3024,17 @@ pub trait ProfilerService: Send + Sync {
         _cancel: &std::sync::atomic::AtomicBool,
     ) -> CoreResult<crate::AppQualityReport> {
         Err(crate::CoreError::NotImplemented("AppAnalyzer"))
+    }
+    /// Run AppAnalyzer and report coarse progress stages. Hosts without live
+    /// progress fall back to `analyze_quality`.
+    fn analyze_quality_with_progress(
+        &self,
+        request: &crate::AppQualityRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &(dyn Fn(crate::QualityStage) + Send + Sync),
+    ) -> CoreResult<crate::AppQualityReport> {
+        let _ = progress;
+        self.analyze_quality(request, cancel)
     }
     fn capture_graphics(
         &self,

@@ -62,10 +62,10 @@ pub use lsp::{
     ApiMigrationReport, ApiMigrationRequest, BindingEdit, BreadcrumbSymbol, CodeAction, CodeLens,
     CompletionItem, CompletionKind, Diagnostic, DiagnosticSeverity, DocumentHighlight, FileEdit,
     FoldingRange, HighlightKind, HoverInfo, InlayHint, LanguageId, LensAction, LinkedEditingRanges,
-    LintChange, LintFormat, LintRuleInfo, LocationLink, ParameterInfo, PluginHighlight,
-    SaveActions, SemanticToken, SignatureHelp, SignatureInfo, StructureSymbol, SysCapDiagnostic,
-    TextEdit, TextPosition, TextRange, WatchedFileChange, WatchedFileKind, WorkspaceEdit,
-    WorkspaceEditSnapshot, WorkspaceSymbol,
+    LintChange, LintFormat, LintRuleDocumentation, LintRuleExample, LintRuleInfo, LocationLink,
+    ParameterInfo, PluginHighlight, SaveActions, SemanticToken, SignatureHelp, SignatureInfo,
+    StructureSymbol, SysCapDiagnostic, TextEdit, TextPosition, TextRange, WatchedFileChange,
+    WatchedFileKind, WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSymbol,
 };
 pub use project::{
     AbilityKind, ArkUiXInfo, ExtensionAbilityTemplateKind, ExternalLibraryRoot, GitCommitEntry,

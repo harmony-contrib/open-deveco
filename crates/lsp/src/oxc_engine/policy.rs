@@ -92,7 +92,7 @@ impl Style {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Group {
+pub(crate) enum Group {
     Recommended,
     Strict,
     Performance,
@@ -107,7 +107,7 @@ pub(super) enum Group {
 }
 
 impl Group {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Recommended => "ArkTS Recommended",
             Self::Strict => "ArkTS Strict",
@@ -136,7 +136,11 @@ macro_rules! rules {
                 }
             }
 
-            fn catalog() -> &'static [(Group, Self, &'static str, Level)] {
+            pub(crate) fn codes(self) -> &'static [&'static str] {
+                match self { $(Self::$name => &[$code $(, $alias)*],)+ }
+            }
+
+            pub(crate) fn catalog() -> &'static [(Group, Self, &'static str, Level)] {
                 &[$( (Group::$group, Self::$name, $code, Level::$level), )+]
             }
 
