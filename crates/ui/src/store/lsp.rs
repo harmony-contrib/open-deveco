@@ -1302,6 +1302,21 @@ pub fn request_code_actions(range: TextRange) {
                 .collect()
         })
     });
+    let cpp = matches!(LanguageId::builtin(&full_path), Some(LanguageId::Cpp)).then(|| {
+        state().with_untracked(|s| {
+            let mut files = Vec::new();
+            let mut open = Vec::new();
+            for f in &s.files {
+                if f.language == LanguageId::Cpp && f.full_path.starts_with(&root) {
+                    files.push(f.full_path.clone());
+                    if let Some(text) = &f.content {
+                        open.push((f.full_path.clone(), text.to_string()));
+                    }
+                }
+            }
+            (files, open)
+        })
+    });
     request(
         Query::Actions,
         app_services(),
@@ -1315,13 +1330,49 @@ pub fn request_code_actions(range: TextRange) {
                     Err(err) => log::warn!("NAPI action unavailable: {err}"),
                 }
             }
-            let actions = match services.lsp.code_actions(path, text, range) {
+            let mut actions = match services.lsp.code_actions(path, text, range) {
                 Err(err) if edit.is_some() => {
                     log::warn!("Language server actions unavailable: {err}");
                     Vec::new()
                 }
                 other => other?,
             };
+            if let Some((files, buffers)) = &cpp
+                && let Some(language) = services.lsp.cpp_language()
+            {
+                let docs = buffers
+                    .iter()
+                    .map(|(file, content)| open_deveco_core::cpp::Document {
+                        path: file.as_path(),
+                        text: content.as_str(),
+                    })
+                    .collect::<Vec<_>>();
+                for kind in [
+                    open_deveco_core::cpp::RefactorKind::DefineInline,
+                    open_deveco_core::cpp::RefactorKind::DefineOutline,
+                    open_deveco_core::cpp::RefactorKind::ExpandAuto,
+                    open_deveco_core::cpp::RefactorKind::Inline,
+                    open_deveco_core::cpp::RefactorKind::SwapIfBranches,
+                    open_deveco_core::cpp::RefactorKind::ConvertRawString,
+                    open_deveco_core::cpp::RefactorKind::AddUsing,
+                    open_deveco_core::cpp::RefactorKind::RemoveUsing,
+                ] {
+                    if let Ok(edit) = language.refactor(&root, path, files, &docs, range, kind, "")
+                        && !edit.is_empty()
+                    {
+                        actions.push(CodeAction {
+                            title: crate::i18n::tr(super::cpp::refactor_key(kind))().to_string(),
+                            kind: Some("refactor.cpp".into()),
+                            edit: Some(edit),
+                            is_preferred: matches!(
+                                kind,
+                                open_deveco_core::cpp::RefactorKind::ExpandAuto
+                                    | open_deveco_core::cpp::RefactorKind::SwapIfBranches
+                            ),
+                        });
+                    }
+                }
+            }
             let unused = if resource {
                 services
                     .project

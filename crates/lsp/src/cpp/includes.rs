@@ -13,7 +13,7 @@ pub(super) fn inventory(
     files: &[PathBuf],
     path: &Path,
 ) -> CoreResult<BTreeSet<PathBuf>> {
-    let canonical = root.canonicalize().map_err(|e| invalid(&e.to_string()))?;
+    let canonical = root.canonicalize().map_err(|e| invalid(e.to_string()))?;
     let set: BTreeSet<_> = files
         .iter()
         .filter(|file| {
@@ -171,7 +171,7 @@ pub(super) fn index(
     active: &Path,
     incoming: bool,
 ) -> CoreResult<Edges> {
-    let home = root.canonicalize().map_err(|e| invalid(&e.to_string()))?;
+    let home = root.canonicalize().map_err(|e| invalid(e.to_string()))?;
     let mut dirs = Directories::default();
     let mut databases = vec![root.join("compile_commands.json")];
     if let Some(tool) = manager.toolchains.get(&LanguageId::Cpp) {
@@ -238,7 +238,7 @@ pub(super) fn index(
                 }
             }
         }
-        let canonical = path.canonicalize().map_err(|e| invalid(&e.to_string()))?;
+        let canonical = path.canonicalize().map_err(|e| invalid(e.to_string()))?;
         let search = dirs.by_file.get(&canonical).unwrap_or(&dirs.all);
         for (include, quoted, line) in directives(text, &mut parser)? {
             let selected = links.get(&line).copied().or_else(|| {

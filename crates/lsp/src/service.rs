@@ -545,6 +545,9 @@ impl LspService for LspManager {
         if rows.is_empty() || rows.iter().any(|d| d.file != path) {
             return Ok(Vec::new());
         }
+        if self.dispatch(path, content).kind == LanguageId::Cpp {
+            return Ok(crate::cpp::tidy_fixes(self, path, rows));
+        }
         if self.dispatch(path, content).script() {
             return self.script_fixes(path, content, Some(rows));
         }

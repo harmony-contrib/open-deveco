@@ -9,6 +9,7 @@ mod cmake;
 use cmake::OUT;
 mod assistant;
 mod source_lists;
+mod tidy;
 use open_deveco_core::{LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest};
 use open_deveco_toolchain as tools;
 use std::env;
@@ -227,6 +228,21 @@ impl LanguageToolchainService for CppNdkManager {
         style: open_deveco_core::model::LanguageStyle,
     ) -> CoreResult<String> {
         Self::format_cpp(path, content, settings, Some(style))
+    }
+    fn clang_tidy_config(
+        &self,
+        root: &Path,
+        file: &Path,
+    ) -> CoreResult<Option<open_deveco_core::cpp::ClangTidyConfig>> {
+        tidy::config(root, file)
+    }
+    fn clang_tidy(
+        &self,
+        root: &Path,
+        file: &Path,
+        settings: &ToolchainSettings,
+    ) -> CoreResult<Vec<open_deveco_core::Diagnostic>> {
+        tidy::run(root, file, settings)
     }
 }
 

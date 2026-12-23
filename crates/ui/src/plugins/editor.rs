@@ -524,22 +524,23 @@ fn append_code_items(items: &mut Vec<FloatingMenuItem>, pos: EditorPosition, rea
         column: pos.column,
     };
     if store::cpp::is_cpp() {
+        push_divider(items);
         items.push(FloatingMenuItem::action(
-            None,
+            Some(Lucide::FileCode),
             nsh_core::t!("cpp.switch"),
             None,
             false,
             store::cpp::switch,
         ));
         items.push(FloatingMenuItem::action(
-            None,
+            Some(Lucide::Compass),
             nsh_core::t!("cpp.import"),
             None,
             false,
             store::cpp::hierarchy,
         ));
         items.push(FloatingMenuItem::submenu(
-            None,
+            Some(Lucide::Sparkles),
             nsh_core::t!("cpp.generate"),
             store::cpp::ACTIONS
                 .into_iter()
@@ -550,6 +551,22 @@ fn append_code_items(items: &mut Vec<FloatingMenuItem>, pos: EditorPosition, rea
                         None,
                         read_only,
                         move || store::cpp::generate_at(kind, at),
+                    )
+                })
+                .collect(),
+        ));
+        items.push(FloatingMenuItem::submenu(
+            Some(Lucide::Wrench),
+            nsh_core::t!("cpp.refactor"),
+            store::cpp::REFACTORS
+                .into_iter()
+                .map(|kind| {
+                    FloatingMenuItem::action(
+                        None,
+                        nsh_core::t!(store::cpp::refactor_key(kind)),
+                        None,
+                        read_only,
+                        move || store::cpp::refactor(kind),
                     )
                 })
                 .collect(),

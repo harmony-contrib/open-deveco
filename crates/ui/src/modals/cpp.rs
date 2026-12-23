@@ -201,6 +201,13 @@ fn members() -> View {
     let mut list = view().w_full().flex_col().gap_2();
     if let Some(Dialog::Generate { record, kind, .. }) = read(|s| s.dialog.clone()) {
         list = list.child(text(record.name).font_weight(FontWeight::MEDIUM));
+        if kind == Generate::CopyMove {
+            return list.child(
+                text(tr("cpp.copy_move_hint"))
+                    .text_size(px(12.5))
+                    .text_color(|| theme().muted_foreground),
+            );
+        }
         let mut any = false;
         for f in record
             .fields
@@ -313,6 +320,48 @@ fn insert() -> View {
         .child(list)
 }
 
+fn refactor() -> View {
+    let name = || {
+        read(|s| match &s.dialog {
+            Some(Dialog::Refactor { name, .. }) => name.clone(),
+            _ => String::new(),
+        })
+    };
+    let mut form = view().w_full().flex_col().gap_2().child(row(
+        "cpp.refactor_name",
+        text_field()
+            .h(px(28.))
+            .w_full()
+            .auto_focus(true)
+            .test_id("cpp.refactor.name")
+            .value(name)
+            .on_change(|s: &str| {
+                update(|d| {
+                    if let Dialog::Refactor { name, .. } = d {
+                        *name = s.to_owned();
+                    }
+                })
+            })
+            .on_submit(|_: &str| cpp::submit()),
+    ));
+    if let Some(Dialog::Refactor { kind, .. }) = read(|s| s.dialog.clone()) {
+        let hint = match kind {
+            open_deveco_core::cpp::RefactorKind::ExtractVariable => "cpp.refactor_hint_variable",
+            open_deveco_core::cpp::RefactorKind::ExtractDefine => "cpp.refactor_hint_define",
+            open_deveco_core::cpp::RefactorKind::AddUsing => "cpp.refactor_hint_using",
+            _ => "",
+        };
+        if !hint.is_empty() {
+            form = form.child(
+                text(tr(hint))
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+            );
+        }
+    }
+    form
+}
+
 pub(crate) fn dialog() -> impl IntoElement {
     super::dismiss_on_escape(cpp::close);
     let (title, form) = match read(|s| s.dialog.clone()) {
@@ -326,6 +375,7 @@ pub(crate) fn dialog() -> impl IntoElement {
         ),
         Some(Dialog::Generate { kind, .. }) => (cpp::generate_key(kind), members()),
         Some(Dialog::Insert { .. }) => ("cpp.insert", insert()),
+        Some(Dialog::Refactor { kind, .. }) => (cpp::refactor_key(kind), refactor()),
         None => return view(),
     };
     modal_layer(
@@ -377,10 +427,15 @@ pub(crate) fn dialog() -> impl IntoElement {
                                     {
                                         tr("cpp.hint_target_required")()
                                     }
-                                    Some(Dialog::Generate { checked, .. })
-                                        if checked.is_empty() =>
+                                    Some(Dialog::Generate { checked, kind, .. })
+                                        if *kind != Generate::CopyMove && checked.is_empty() =>
                                     {
                                         tr("cpp.hint_member_required")()
+                                    }
+                                    Some(Dialog::Refactor { name, .. })
+                                        if name.trim().is_empty() =>
+                                    {
+                                        tr("cpp.hint_name_required")()
                                     }
                                     Some(Dialog::Insert { selected, .. }) if selected.is_none() => {
                                         tr("cpp.hint_source_required")()

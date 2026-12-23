@@ -832,10 +832,36 @@ fn parse_diagnostics(path: &Path, arr: &[Value]) -> Vec<Diagnostic> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        let code = d.get("code").map(|c| match c {
+        let source = d.get("source").and_then(Value::as_str).unwrap_or_default();
+        let raw_code = d.get("code").map(|c| match c {
             Value::String(s) => s.clone(),
             other => other.to_string(),
         });
+        let code = if source == "clang-tidy"
+            || raw_code
+                .as_deref()
+                .is_some_and(|c| c.starts_with("clang-tidy"))
+        {
+            let check = raw_code
+                .as_deref()
+                .map(|c| c.strip_prefix("clang-tidy/").unwrap_or(c).trim())
+                .filter(|c| !c.is_empty() && *c != "clang-tidy")
+                .map(str::to_owned)
+                .or_else(|| {
+                    message
+                        .rsplit_once(" [")
+                        .and_then(|(_, tail)| tail.strip_suffix(']'))
+                        .map(|tail| tail.trim().to_owned())
+                        .filter(|tail| !tail.is_empty())
+                });
+            Some(match check {
+                Some(check) if !check.starts_with("clang-tidy/") => format!("clang-tidy/{check}"),
+                Some(check) => check,
+                None => "clang-tidy".to_owned(),
+            })
+        } else {
+            raw_code
+        };
         out.push(Diagnostic {
             file: path.to_owned(),
             line,
@@ -1328,5 +1354,45 @@ mod tests {
         let range = completions[0].range.expect("textEdit range");
         assert_eq!(range.start.column, 20);
         assert_eq!(range.end.column, 31);
+    }
+
+    #[test]
+    fn normalizes_clang_tidy_diagnostic_sources_and_check_codes() {
+        let rows = parse_diagnostics(
+            Path::new("/work/main.cpp"),
+            &[json!({
+                "range": {
+                    "start": { "line": 2, "character": 4 },
+                    "end": { "line": 2, "character": 9 }
+                },
+                "severity": 2,
+                "source": "clang-tidy",
+                "code": "modernize-use-nullptr",
+                "message": "use nullptr"
+            })],
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].code.as_deref(),
+            Some("clang-tidy/modernize-use-nullptr")
+        );
+        assert_eq!(rows[0].line, 3);
+        let fallback = parse_diagnostics(
+            Path::new("/work/main.cpp"),
+            &[json!({
+                "range": {
+                    "start": { "line": 0, "character": 0 },
+                    "end": { "line": 0, "character": 1 }
+                },
+                "severity": 2,
+                "source": "clang-tidy",
+                "code": "clang-tidy",
+                "message": "do it [readability-magic-numbers]"
+            })],
+        );
+        assert_eq!(
+            fallback[0].code.as_deref(),
+            Some("clang-tidy/readability-magic-numbers")
+        );
     }
 }

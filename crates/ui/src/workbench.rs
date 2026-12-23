@@ -181,6 +181,18 @@ actions! {
         "cpp.getter", "", "", store::cpp::is_cpp, || store::cpp::generate(open_deveco_core::cpp::Generate::Getter);
         "cpp.setter", "", "", store::cpp::is_cpp, || store::cpp::generate(open_deveco_core::cpp::Generate::Setter);
         "cpp.both", "", "", store::cpp::is_cpp, || store::cpp::generate(open_deveco_core::cpp::Generate::GetterSetter);
+        "cpp.copy_move", "", "", store::cpp::is_cpp, || store::cpp::generate(open_deveco_core::cpp::Generate::CopyMove);
+        "cpp.napi", "", "", store::cpp::is_cpp, || store::cpp::generate(open_deveco_core::cpp::Generate::NapiBinding);
+        "cpp.define_inline", "", "", store::cpp::is_cpp, || store::cpp::refactor(open_deveco_core::cpp::RefactorKind::DefineInline);
+        "cpp.define_outline", "ctrl+alt+shift+o", "", store::cpp::is_cpp, || store::cpp::refactor(open_deveco_core::cpp::RefactorKind::DefineOutline);
+        "cpp.expand_auto", "", "", store::cpp::is_cpp, || store::cpp::refactor(open_deveco_core::cpp::RefactorKind::ExpandAuto);
+        "cpp.extract_variable", "ctrl+alt+shift+v", "", store::cpp::is_cpp, || store::cpp::refactor(open_deveco_core::cpp::RefactorKind::ExtractVariable);
+        "cpp.inline", "ctrl+alt+shift+i", "", store::cpp::is_cpp, || store::cpp::refactor(open_deveco_core::cpp::RefactorKind::Inline);
+        "cpp.extract_define", "ctrl+alt+shift+d", "", store::cpp::is_cpp, || store::cpp::refactor(open_deveco_core::cpp::RefactorKind::ExtractDefine);
+        "cpp.swap_branches", "", "", store::cpp::is_cpp, || store::cpp::refactor(open_deveco_core::cpp::RefactorKind::SwapIfBranches);
+        "cpp.convert_raw_string", "", "", store::cpp::is_cpp, || store::cpp::refactor(open_deveco_core::cpp::RefactorKind::ConvertRawString);
+        "cpp.add_using", "", "", store::cpp::is_cpp, || store::cpp::refactor(open_deveco_core::cpp::RefactorKind::AddUsing);
+        "cpp.remove_using", "", "", store::cpp::is_cpp, || store::cpp::refactor(open_deveco_core::cpp::RefactorKind::RemoveUsing);
         "menu.code_format", "ctrl+alt+l", "shift+alt+f", document, store::format_active_file;
         "menu.reformat_file", "ctrl+alt+shift+l", "", document, crate::modals::reformat::open;
         "vision.optimize", "ctrl+alt+o", "shift+alt+o", document, store::optimize_imports;

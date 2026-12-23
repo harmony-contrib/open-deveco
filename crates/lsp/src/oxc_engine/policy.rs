@@ -101,6 +101,7 @@ pub(crate) enum Group {
     CrossDevice,
     Stylistic,
     Native,
+    ClangTidy,
     I18n,
     Previewer,
     Compatibility,
@@ -117,6 +118,7 @@ impl Group {
             Self::CrossDevice => "Cross-Device",
             Self::Stylistic => "Stylistic",
             Self::Native => "C/C++ Native",
+            Self::ClangTidy => "C/C++ Clang-Tidy",
             Self::I18n => "I18N",
             Self::Previewer => "Previewer",
             Self::Compatibility => "Compatibility",
@@ -215,6 +217,7 @@ rules! {
     Scope, Native, Error, "@cppaudit/close-handle-scope";
     Environment, Native, Warning, "@cppaudit/no-shared-env";
     Status, Native, Warning, "@cppaudit/check-napi-status";
+    ClangTidy, ClangTidy, Warning, "clang-tidy";
     Eval, Security, Error, "@security/no-eval" | "no-eval";
     WebJsProxy, Security, Error, "@security/no-unsafe-js-proxy";
     WantDeserialization, Security, Warning, "@security/validate-want-parameters";
@@ -305,6 +308,7 @@ impl Default for Policy {
                         | Rule::PrivacyApi
                 )
             }))
+            .chain(Rule::preset(Group::ClangTidy))
             .chain(Rule::preset(Group::Previewer))
             .chain(Rule::preset(Group::Compatibility))
             .chain(Rule::preset(Group::Performance).filter(|(rule, _)| {
@@ -379,6 +383,7 @@ impl Policy {
                 Self::override_rule(&mut settings, rule, &setting.code, &value)?;
             }
         }
+        settings.extend(Rule::preset(Group::ClangTidy));
         let mut allowed_terms = Vec::new();
         let mut external = BTreeMap::new();
         for (code, value) in cfg.rules {
@@ -510,6 +515,9 @@ impl Policy {
 }
 
 pub(crate) fn canonical_code(code: &str) -> &str {
+    if code.starts_with("clang-tidy/") {
+        return "clang-tidy";
+    }
     code.strip_prefix("eslint(")
         .and_then(|id| id.strip_suffix(')'))
         .unwrap_or(code)
@@ -717,5 +725,21 @@ mod tests {
             map.get("arkts-no-any-unknown").and_then(Value::as_str),
             Some("error")
         );
+    }
+
+    #[test]
+    fn clang_tidy_group_is_enabled_and_selectable() {
+        let policy = Policy::default();
+        assert!(policy.enabled("clang-tidy/modernize-use-nullptr"));
+        assert!(
+            policy
+                .rules_info()
+                .iter()
+                .any(|rule| rule.code == "clang-tidy" && rule.group == "C/C++ Clang-Tidy")
+        );
+        let limited = policy.limited(&["C/C++ Clang-Tidy".into()]);
+        assert!(limited.enabled("clang-tidy/readability-magic-numbers"));
+        let native = policy.limited(&["C/C++ Native".into()]);
+        assert!(!native.enabled("clang-tidy/readability-magic-numbers"));
     }
 }

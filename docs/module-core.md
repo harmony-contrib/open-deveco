@@ -143,7 +143,7 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 - `rs: Arc<dyn LanguageToolchainService>` — 鸿蒙 Rust（`open-deveco-rs`）工具链探测、构建和格式化
 - `cpp: Arc<dyn LanguageToolchainService>` — C/C++ Native NDK（`open-deveco-cpp`）工具链探测、构建和格式化
 
-`LanguageBuildRequest` 传递子工程目录、工具链设置、取消标志与逐行回调。`LanguageToolchainService::run` 接受 `LanguageBuildAction`，`run_build` 和 `run_clean` 为快捷入口。`LanguageBuildReport` 保留成功标志、诊断与产物。`format_file` 处理内存文本，`detect_bindings` 与 `generate_bindings` 分别检查和生成互操作文件。默认实现对未支持的操作返回 `NotImplemented`，检测不到绑定时返回空列表。
+`LanguageBuildRequest` 传递子工程目录、工具链设置、取消标志与逐行回调。`LanguageToolchainService::run` 接受 `LanguageBuildAction`，`run_build` 和 `run_clean` 为快捷入口。`LanguageBuildReport` 保留成功标志、诊断与产物。`format_file` 处理内存文本，`detect_bindings` 与 `generate_bindings` 分别检查和生成互操作文件。`clang_tidy_config` 与 `clang_tidy` 为 C/C++ 提供 `.clang-tidy` 发现和工程检查诊断。默认实现对未支持的操作返回 `NotImplemented`，检测不到绑定时返回空列表。`CppLanguage` 在成员生成之外暴露 `refactor`（`RefactorKind`）、`napi_binding` 与 `clang_tidy_config`，供 UI 和检查面板统一调用。
 
 ### 2.2 Phase 6 新增核心 DTO（`model/`）
 

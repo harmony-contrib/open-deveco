@@ -347,7 +347,13 @@ API Reference 从已保存的 SDK 路径读取 `ets/kits` 和 `ets/api` 中的�
 
 “导航 → 包含层次结构”从当前文件打开右侧层次结构面板。默认显示包含它的文件，可切换到它包含的文件。树会标记循环并停止继续展开该分支，支持展开、折叠、刷新和跳转。双击节点打开文件，开启“单击跳转”后点击一次即可打开。索引使用未保存的缓冲区、Tree-sitter 识别的字面量包含指令、clangd 文档链接和 `compile_commands.json` 的包含目录。宏生成的头文件名、工程外的系统库和未纳入工作区的文件不会作为本地跳转目标。
 
-编辑器的“生成”菜单提供构造函数、Getter、Setter 及成对生成。选择类或结构体的字段后，[成员解析器](../crates/lsp/src/cpp/members.rs)为当前文档生成 `WorkspaceEdit`。存在对应实现文件时分开写入声明和定义，只有头文件时内联实现。操作保留已有缓冲区的未保存修改，提交前复核两个文件的文本。仅支持可安全解析的非模板类或结构体，跳过静态字段、数组和位域，常量字段不生成 Setter。
+编辑器的“生成”菜单提供构造函数、Getter、Setter、成对生成、Copy/Move Members 与 NAPI Binding。构造函数和访问器选择类或结构体的字段后，[成员解析器](../crates/lsp/src/cpp/members.rs)为当前文档生成 `WorkspaceEdit`。Copy/Move Members 只需类或结构体，为尚不存在的拷贝/移动构造函数和赋值运算符写入 `= default` 声明及定义（存在实现文件时分开写入）。操作保留已有缓冲区的未保存修改，提交前复核两个文件的文本。仅支持可安全解析的非模板类或结构体，跳过静态字段、数组和位域，常量字段不生成 Setter。
+
+NAPI Binding 从光标所在自由函数生成 `napi_value` 回调、参数读取、返回值转换和属性注册脚手架，并向模块已有的 `types/lib<名称>/index.d.ts` 追加对应的 `export const` 声明。只支持可映射的基础类型、`bool`、`std::string` 与 `napi_value`；指针、可变参数、重载与已有回调名会明确报告为不可用。已有 `napi_define_properties` 列表会安全追加描述项并调整计数；未包含注册代码时生成完整的 `Init` 与模块注册脚手架。
+
+“重构”菜单与编辑器上下文菜单提供 [C++ 重构](../crates/lsp/src/cpp/refactor.rs)：Define Inline（把实现文件中的成员定义移入头文件类内并替换对应声明）、Define Outline（把头文件类内联成员移入对应源文件，保留签名与换行风格）、Expand Auto Type（从字面量、构造表达式、`make_unique`/`make_shared`、类型转换及同文件符号推断类型）、Extract Variable、Inline（局部变量或单一 `return` 函数）、Extract #define、Swap If Branches、Convert Raw String、Add using namespace 与 Remove using namespace。跨文件变换使用成对的头/源文件编辑；无法推断类型、无法安全求值、目标已存在或选择不完整时返回具体校验错误，不写入部分结果。Extract Variable、Extract #define 和 Add using namespace 在输入名称的对话框中提交。编辑器 `Alt+Enter` 的代码动作列表会合并 clangd 返回的快速修复和当前光标可用的本地 C++ 重构（其中 Expand Auto Type 与 Swap If Branches 作为首选动作），无法应用的重构不会出现在列表中。
+
+Clang-Tidy 通过 `.clang-tidy` 配置启用。语言服务启动 clangd 时附加 `--clang-tidy`，把 clangd 推送的 Clang-Tidy 诊断规范化为 `clang-tidy/<check>`；编辑器的代码动作继续使用 clangd 的快速修复。Clang-Tidy 规则在 Code Linter 中归入“C/C++ Clang-Tidy”分组，[工程检查](../crates/lsp/src/inspection.rs)对非打开文件通过 NDK 或 PATH 中的 `clang-tidy` 执行检查，并通过 `fix_lint_findings` 汇总 clangd 快速修复。
 
 新建类和 CMake 目标更新见 [C++ 工程辅助](module-cpp.md#编辑与新建)。
 

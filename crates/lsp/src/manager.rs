@@ -392,6 +392,19 @@ impl LspManager {
         server.client()
     }
 
+    pub(crate) fn active_client(&self, route: Adapter, path: &Path) -> Option<Arc<LspClient>> {
+        let servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        servers.backend(route, path)?.active()
+    }
+
+    pub(crate) fn toolchain_settings(&self) -> ToolchainSettings {
+        self.sidecars
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .clone()
+    }
+
     pub(super) fn configure_backends(&self, root: Option<&Path>, settings: &ToolchainSettings) {
         let registry = self.registry();
         let mut servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());

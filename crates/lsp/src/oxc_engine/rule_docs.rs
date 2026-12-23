@@ -63,6 +63,14 @@ pub(crate) fn rule_docs() -> Vec<LintRuleDocumentation> {
 fn entry(rule: Rule) -> RuleDoc {
     use Rule::*;
     match rule {
+        ClangTidy => RuleDoc {
+            title: r#"Clang-Tidy diagnostic"#,
+            description: r#"The C/C++ Clang-Tidy inspection reported a finding for this file."#,
+            guidance: r#"Resolve the reported C++ issue or adjust the project .clang-tidy configuration, then rerun the inspection."#,
+            bad: Some(r#"clang-tidy reports a potential bug in the selected C++ code"#),
+            good: Some(r#"fix the reported C++ issue before rerunning clang-tidy"#),
+            fixable: true,
+        },
         Missing => RuleDoc {
             title: r#"Translation key missing"#,
             description: r#"The current locale does not define an entry present in the base resource table."#,

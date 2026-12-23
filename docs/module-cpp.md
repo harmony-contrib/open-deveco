@@ -28,4 +28,10 @@
 
 在 `CMakeLists.txt` 编辑器使用“插入源文件路径”从当前目录树选择工程文件，路径插入当前光标处。保存清单后使用“构建 → 对应 CMake 工程 → 刷新 C++ 工程”，只运行配置步骤，成功后重载 clangd 和打开的缓冲区。CMake 可以执行工程脚本，应对可信工程使用此操作。
 
-[原生编辑服务](module-lsp.md#cc-编辑辅助)提供头源切换、包含层次结构和成员生成。
+[原生编辑服务](module-lsp.md#cc-编辑辅助)提供头源切换、包含层次结构、成员生成、C++ 重构与 NAPI 绑定脚手架。
+
+## Clang-Tidy 检查
+
+工程根或子目录中的 `.clang-tidy` 会被识别并解析 `Checks`、`HeaderFilterRegex`、`WarningsAsErrors` 与 `InheritParentConfig`。检查从源文件所在目录向上查找，不越过当前工作区；`InheritParentConfig: true` 会继续合并父级配置中尚未设置的字段。`clang-tidy` 可执行文件优先从 NDK 和 SDK 的 `llvm/bin` 查找，其次使用 `PATH`。
+
+在 Code Linter 与 Problems 面板运行检查时，未打开的 C++ 文件由 `clang-tidy` 执行，优先使用包含该文件的 `compile_commands.json` 目录，单次运行限制在 30 秒内；打开的文件使用 clangd 已发布的 Clang-Tidy 诊断。缺少可执行文件或配置时检查保持可用并跳过 Clang-Tidy 规则。诊断代码使用 `clang-tidy/<检查名>`，可在编辑器、Problems 行内灯泡或 Code Linter 的快速修复中通过 clangd 应用修复。

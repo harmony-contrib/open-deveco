@@ -1,5 +1,7 @@
 //! C/C++ editor contracts. Workspace offsets use the LSP UTF-16 convention.
-use crate::{CoreResult, LanguageBuildReport, LanguageBuildRequest, TextPosition, WorkspaceEdit};
+use crate::{
+    CoreResult, LanguageBuildReport, LanguageBuildRequest, TextPosition, TextRange, WorkspaceEdit,
+};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +54,38 @@ pub enum Generate {
     Getter,
     Setter,
     GetterSetter,
+    /// Copy and move constructors and assignment operators.
+    CopyMove,
+    /// Generated through `CppLanguage::napi_binding` at the cursor.
+    NapiBinding,
+}
+
+/// Editor-level C/C++ refactorings backed by tree-sitter and clangd.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefactorKind {
+    /// Move an out-of-line definition into the class in its header.
+    DefineInline,
+    /// Move an inline member function definition into the paired source file.
+    DefineOutline,
+    ExpandAuto,
+    ExtractVariable,
+    /// Inline a local variable or a single-return function at the cursor.
+    Inline,
+    ExtractDefine,
+    SwapIfBranches,
+    ConvertRawString,
+    AddUsing,
+    RemoveUsing,
+}
+
+/// Parsed `.clang-tidy` file discovered from the selected source upward.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ClangTidyConfig {
+    pub file: PathBuf,
+    pub checks: Vec<String>,
+    pub header_filter: Option<String>,
+    pub warnings_as_errors: Option<String>,
+    pub inherit_parent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,4 +143,30 @@ pub trait CppLanguage: Send + Sync {
         kind: Generate,
         fields: &[String],
     ) -> CoreResult<WorkspaceEdit>;
+    /// Apply one refactoring at `range` to the supplied in-memory snapshots.
+    #[allow(clippy::too_many_arguments)]
+    fn refactor(
+        &self,
+        root: &Path,
+        path: &Path,
+        files: &[PathBuf],
+        buffers: &[Document<'_>],
+        range: TextRange,
+        kind: RefactorKind,
+        name: &str,
+    ) -> CoreResult<WorkspaceEdit>;
+    /// Generate Node-API glue and a matching TypeScript declaration for the
+    /// function under `at`. The workspace inventory supplies the module root.
+    fn napi_binding(
+        &self,
+        root: &Path,
+        path: &Path,
+        files: &[PathBuf],
+        buffers: &[Document<'_>],
+        at: TextPosition,
+    ) -> CoreResult<WorkspaceEdit>;
+    /// Clang-Tidy availability for the editor and inspection panels.
+    fn clang_tidy_config(&self, _root: &Path, _path: &Path) -> CoreResult<Option<ClangTidyConfig>> {
+        Ok(None)
+    }
 }

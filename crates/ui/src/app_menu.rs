@@ -622,6 +622,13 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
         false,
         document && store::source::available(),
     ));
+    if store::cpp::is_cpp() {
+        refactorings.extend(store::cpp::REFACTORS.into_iter().map(|kind| {
+            action(store::cpp::refactor_key(kind), move || {
+                store::cpp::refactor(kind)
+            })
+        }));
+    }
     if refactor {
         refactorings.push(action("refactor.open", store::refactor::open));
     }

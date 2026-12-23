@@ -3,6 +3,7 @@
 //! for the native server's asynchronous index.
 use super::*;
 use open_deveco_core::{FileEdit, TextEdit, TextRange, cpp::Field};
+use regex::Regex;
 use std::collections::BTreeSet;
 use tree_sitter::Node;
 
@@ -12,6 +13,7 @@ pub(super) struct Class {
     methods: BTreeSet<String>,
     insertion: usize,
     public: bool,
+    body: String,
 }
 
 fn position(text: &str) -> TextPosition {
@@ -107,6 +109,7 @@ pub(super) fn record(text: &str, at: TextPosition) -> CoreResult<Class> {
         methods: BTreeSet::new(),
         insertion: body.end_byte() - 1,
         public: class.kind() == "struct_specifier",
+        body: text[body.byte_range()].to_owned(),
     };
     for node in body.named_children(&mut body.walk()) {
         if node.kind() == "access_specifier" {
@@ -176,7 +179,79 @@ struct Method {
     body: String,
 }
 
+fn has_pattern(body: &str, pattern: String) -> bool {
+    Regex::new(&pattern)
+        .ok()
+        .is_some_and(|regex| regex.is_match(body))
+}
+
+fn copy_move_methods(class: &Class) -> CoreResult<Vec<Method>> {
+    let name = &class.record.name;
+    let scope = &class.qualified;
+    let escaped = regex::escape(name);
+    let qualified_name = format!(r"(?:[A-Za-z_][A-Za-z0-9_]*::)*{escaped}");
+    let copy_ctor = has_pattern(
+        &class.body,
+        format!(r"\b{escaped}\s*\(\s*const\s+{qualified_name}\s*&"),
+    );
+    let move_ctor = has_pattern(
+        &class.body,
+        format!(r"\b{escaped}\s*\(\s*{qualified_name}\s*&&"),
+    );
+    let copy_assign = has_pattern(
+        &class.body,
+        format!(r"operator\s*=\s*\(\s*const\s+{qualified_name}\s*&"),
+    );
+    let move_assign = has_pattern(
+        &class.body,
+        format!(r"operator\s*=\s*\(\s*{qualified_name}\s*&&"),
+    );
+    let mut out = Vec::new();
+    if !copy_ctor {
+        out.push(Method {
+            declaration: format!("{name}(const {name}&)"),
+            definition: format!("{scope}::{name}(const {name}&)"),
+            body: "= default;".into(),
+        });
+    }
+    if !move_ctor {
+        out.push(Method {
+            declaration: format!("{name}({name}&&) noexcept"),
+            definition: format!("{scope}::{name}({name}&&) noexcept"),
+            body: "= default;".into(),
+        });
+    }
+    if !copy_assign {
+        out.push(Method {
+            declaration: format!("{name}& operator=(const {name}&)"),
+            definition: format!("{scope}& {scope}::operator=(const {name}&)"),
+            body: "= default;".into(),
+        });
+    }
+    if !move_assign {
+        out.push(Method {
+            declaration: format!("{name}& operator=({name}&&) noexcept"),
+            definition: format!("{scope}& {scope}::operator=({name}&&) noexcept"),
+            body: "= default;".into(),
+        });
+    }
+    if out.is_empty() {
+        return Err(invalid("copy/move members are already declared"));
+    }
+    Ok(out)
+}
+
 fn methods(class: &Class, kind: Generate, fields: &[String]) -> CoreResult<Vec<Method>> {
+    let name = &class.record.name;
+    let scope = &class.qualified;
+    if kind == Generate::CopyMove {
+        return copy_move_methods(class);
+    }
+    if kind == Generate::NapiBinding {
+        return Err(invalid(
+            "NAPI bindings are generated from the function under the cursor",
+        ));
+    }
     let selected: Vec<_> = class
         .record
         .fields
@@ -186,8 +261,6 @@ fn methods(class: &Class, kind: Generate, fields: &[String]) -> CoreResult<Vec<M
     if fields.is_empty() || selected.len() != fields.len() {
         return Err(invalid("select current C++ fields"));
     }
-    let name = &class.record.name;
-    let scope = &class.qualified;
     let mut existing = class.methods.clone();
     let mut out = Vec::new();
     if kind == Generate::Constructor {
@@ -247,7 +320,7 @@ fn methods(class: &Class, kind: Generate, fields: &[String]) -> CoreResult<Vec<M
     Ok(out)
 }
 
-fn include_path(header: &Path, source: &Path) -> CoreResult<String> {
+pub(super) fn include_path_for(header: &Path, source: &Path) -> CoreResult<String> {
     let dir = source
         .parent()
         .ok_or_else(|| invalid("missing source directory"))?;
@@ -306,7 +379,7 @@ pub(super) fn generate(
             return Err(invalid("expected a separate C++ source file"));
         }
         if src.text.trim().is_empty() {
-            let name = include_path(header.path, src.path)?;
+            let name = include_path_for(header.path, src.path)?;
             defs.insert_str(0, &format!("#include \"{name}\"\n"));
         }
         plan.file_edits.push(edit(src, src.text.len(), defs));
