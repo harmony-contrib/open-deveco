@@ -852,6 +852,12 @@ pub fn poll_runtime_streams() {
 }
 
 pub fn trigger_preview() {
+    let active = super::editor::active_file_snapshot().map(|(path, content)| (path, Some(content)));
+    super::preview::request(active);
+    open_previewer();
+}
+
+pub(crate) fn open_previewer() {
     state().update(|s| {
         s.open_tool(RightPanelTab::Previewer);
         s.preview_revision = s.preview_revision.wrapping_add(1);

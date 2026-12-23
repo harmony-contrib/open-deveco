@@ -8,7 +8,7 @@ use crate::{
 use nsh_core::{element::TextSelectionEvent, prelude::*};
 
 #[derive(Clone, Copy)]
-pub(crate) struct Selection(Signal<String>);
+pub(crate) struct Selection(pub(crate) Signal<String>);
 
 impl Selection {
     pub fn new() -> Self {

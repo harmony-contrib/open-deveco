@@ -67,6 +67,7 @@ pub(crate) fn tools() -> impl Iterator<Item = Tool> {
                 B::Operation,
                 B::Requestor,
                 B::HiLog,
+                B::PreviewerLog,
                 B::Profiler,
                 B::Debug,
                 B::Run,
@@ -187,6 +188,7 @@ impl Tool {
         }
         state().with(|s| s.dock.recent.contains(&self))
             || match self {
+                Self::Bottom(BottomTab::PreviewerLog) => preview::has_output(),
                 Self::Bottom(BottomTab::CodeLinter) => inspection::linter::visible(),
                 Self::Bottom(BottomTab::ApiChange) => migration::visible(),
                 Self::Bottom(BottomTab::MigrateAssistant) => migration::migrate_visible(),

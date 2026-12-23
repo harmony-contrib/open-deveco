@@ -8,10 +8,11 @@ use crate::{
 };
 use futures_util::{SinkExt, StreamExt};
 use open_deveco_core::{
-    PreviewFrame, PreviewInputEvent, PreviewRequest, PreviewState, PreviewUpdate,
+    PreviewFailure, PreviewFrame, PreviewInputEvent, PreviewRequest, PreviewState, PreviewUpdate,
 };
 use std::{
     io,
+    path::Path,
     process::Stdio,
     sync::{Arc, Mutex},
     thread,
@@ -33,6 +34,7 @@ struct Output {
     target: Option<PreviewDebugTarget>,
     state: PreviewState,
     changes: PreviewUpdate,
+    recent_errors: Vec<String>,
 }
 #[derive(Clone, Debug)]
 struct Shared(Arc<Mutex<Output>>);
@@ -42,13 +44,53 @@ impl Shared {
     }
     fn log(&self, line: String) {
         self.edit(|s| {
+            let line: String = line.chars().take(2048).collect();
             let logs = &mut s.changes.logs;
             if logs.len() >= 128 {
                 logs.drain(..32);
             }
-            logs.push(line.chars().take(2048).collect());
+            if looks_like_error(&line) {
+                if s.recent_errors.len() >= 16 {
+                    s.recent_errors.remove(0);
+                }
+                s.recent_errors.push(line.clone());
+            }
+            logs.push(line);
         });
     }
+    fn recent_errors(&self) -> Vec<String> {
+        self.edit(|s| s.recent_errors.clone())
+    }
+    fn set_error(&self, message: String, entry_file: &Path) {
+        let details = self.recent_errors();
+        let failure =
+            PreviewFailure::from_output(&message, Some(entry_file.to_path_buf()), &details);
+        self.edit(|s| {
+            s.changes.error = Some(message);
+            s.changes.failure = Some(failure);
+        });
+    }
+}
+
+fn looks_like_error(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("0 error") || lower.contains("no errors") {
+        return false;
+    }
+    [
+        "error",
+        "failed",
+        "failure",
+        "exception",
+        "uncaught",
+        "cannot resolve",
+        "cannot find",
+        "not assignable",
+        "unresolved",
+        "syntax",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 /// A generation is shared by all viewports. Exactly one worker runs Hvigor,
@@ -241,6 +283,7 @@ impl Session {
             target: None,
             state: PreviewState::Starting,
             changes: Default::default(),
+            recent_errors: vec![],
         })));
         let (tx, input) = mpsc::channel(128);
         self.tx
@@ -298,11 +341,12 @@ async fn work(mut rx: mpsc::UnboundedReceiver<Job>) {
             }
             result = run(&mut job, &mut version) => {
                 if let Err(err) = result {
-                    output.log(err.to_string());
+                    let message = err.to_string();
+                    output.log(message.clone());
+                    output.set_error(message, &job.request.entry_file);
                     output.edit(|s| {
                         s.state = PreviewState::Stopped;
                         s.target=None;
-                        s.changes.error = Some(err.to_string());
                     });
                 }
             }
@@ -437,14 +481,24 @@ async fn compile(request: &PreviewRequest, output: &Shared) -> io::Result<Artifa
         let mut compiler = spawn(project.build(request)?, output, true)?;
         let status = timeout(Duration::from_secs(180), compiler.0.wait()).await??;
         if !status.success() {
-            return Err(invalid(format!(
-                "{}: {status}",
-                if project.lite() {
-                    "ace-loader"
-                } else {
-                    "Hvigor PreviewBuild"
-                }
-            )));
+            let tool = if project.lite() {
+                "ace-loader"
+            } else {
+                "Hvigor PreviewBuild"
+            };
+            let recent = output.recent_errors();
+            let reason = recent
+                .iter()
+                .rev()
+                .find(|line| {
+                    let lower = line.to_ascii_lowercase();
+                    lower.contains("error:") || lower.contains("error ") || lower.contains("failed")
+                })
+                .or_else(|| recent.last());
+            return Err(invalid(match reason {
+                Some(reason) => format!("{tool}: {reason}"),
+                None => format!("{tool}: {status}"),
+            }));
         }
     }
     if !mocks.is_empty() {
@@ -751,8 +805,9 @@ async fn communicate(
                 let prepared = match result? {
                     Ok(next) => next,
                     Err(err) => {
-                        job.output.log(err.to_string());
-                        job.output.edit(|s| s.changes.error = Some(err.to_string()));
+                        let message = err.to_string();
+                        job.output.log(message.clone());
+                        job.output.set_error(message, &job.request.entry_file);
                         continue;
                     }
                 };
@@ -780,7 +835,7 @@ async fn communicate(
                             return Ok(());
                         }
                         settings.font_scale = previous_scale;
-                        job.output.edit(|s| s.changes.error = Some(err.to_string()));
+                        job.output.set_error(err.to_string(), &job.request.entry_file);
                     }
                 }
                 if !data.is_empty() {
@@ -973,6 +1028,7 @@ mod tests {
             target: None,
             state: PreviewState::Starting,
             changes: Default::default(),
+            recent_errors: vec![],
         })));
         let mut frame = PreviewFrame {
             version: 1,
@@ -999,6 +1055,7 @@ mod tests {
             target: None,
             state: PreviewState::Running,
             changes: Default::default(),
+            recent_errors: vec![],
         })));
         let input =
             b"keepalive\nUncaught TypeError: missing\nStacktrace:\n  at render (Index.ets:8:2)\n";
@@ -1042,7 +1099,32 @@ mod tests {
         assert_eq!(session.state(), Some(PreviewState::Stopped));
         let update = session.poll();
         assert_eq!(update.error.as_deref(), Some("SDK Previewer unavailable"));
+        assert_eq!(
+            update.failure.as_ref().map(|failure| failure.kind),
+            Some(open_deveco_core::PreviewFailureKind::SdkUnavailable)
+        );
         assert_eq!(update.logs.len(), 1);
         assert!(session.poll().error.is_none());
+    }
+
+    #[test]
+    fn build_failure_prefers_the_real_compiler_reason() {
+        let failure = PreviewFailure::from_output(
+            "Hvigor PreviewBuild: exit status: 1",
+            Some("entry/src/main/ets/pages/Index.ets".into()),
+            &[
+                "ERROR: ArkTS:ERROR File: entry/src/main/ets/pages/Index.ets:12:3".into(),
+                "Type 'string' is not assignable to type 'number'.".into(),
+            ],
+        );
+        assert_eq!(failure.kind, open_deveco_core::PreviewFailureKind::Compile);
+        assert!(failure.message.contains("not assignable"));
+        assert!(
+            failure
+                .details
+                .iter()
+                .any(|line| line.contains("Index.ets:12:3"))
+        );
+        assert_eq!(failure.details.len(), 2);
     }
 }

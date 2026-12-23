@@ -279,6 +279,7 @@ impl BottomTab {
             Self::CodeScanner => Lucide::ScanSearch,
             Self::ScreenMirroring => Lucide::MonitorSmartphone,
             Self::HiLog => Lucide::ScrollText,
+            Self::PreviewerLog => Lucide::FileTerminal,
             Self::Inspector => Lucide::ScanEye,
             Self::UiGeneration => Lucide::WandSparkles,
             Self::Profiler => Lucide::Gauge,

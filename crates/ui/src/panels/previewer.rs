@@ -17,9 +17,9 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 use nsh_core::{KeyEvent, LineHeight, TouchEvent, TouchPhase, WheelEvent, element::ImageSrc};
 use open_deveco_core::{
-    PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewNode,
-    PreviewPreset, PreviewRegion, PreviewReload, PreviewRequest, PreviewSnapshot, PreviewState,
-    PreviewTarget, PreviewVariant, ToolchainSettings, UiInspectorNode,
+    PreviewDevice, PreviewDeviceProfile, PreviewFailure, PreviewFrame, PreviewInputEvent,
+    PreviewNode, PreviewPreset, PreviewRegion, PreviewReload, PreviewRequest, PreviewSnapshot,
+    PreviewState, PreviewTarget, PreviewUpdate, PreviewVariant, ToolchainSettings, UiInspectorNode,
 };
 use std::{path::PathBuf, time::Duration};
 
@@ -99,7 +99,6 @@ struct Panel {
     draft: Signal<Option<profiles::Draft>>,
     custom: Signal<Vec<PreviewPreset>>,
     multi: Signal<bool>,
-    output: console::Log,
 
     source: Signal<Option<Source>>,
     snapshot: Signal<Option<PreviewSnapshot>>,
@@ -137,7 +136,6 @@ impl Panel {
             draft: signal(None),
             custom: signal(Vec::new()),
             multi: signal(false),
-            output: console::Log::new(),
             source: signal(None),
             snapshot: signal(None),
             target: first.target,
@@ -259,10 +257,14 @@ impl Panel {
         toolchain: ToolchainSettings,
         active: Option<(PathBuf, SharedString)>,
         variant: PreviewVariant,
+        requested: Option<(PathBuf, Option<SharedString>)>,
     ) {
+        let forced = requested.is_some();
+        let active = requested.or_else(|| active.map(|(path, content)| (path, Some(content))));
         let previous = self.source.get_untracked().filter(|s| s.root == root);
         // Stack navigation must not replace a paused Previewer with the selected source.
-        if self.debugging.get_untracked()
+        if !forced
+            && self.debugging.get_untracked()
             && let Some(source) = previous.as_ref()
         {
             if source.revision != revision
@@ -280,20 +282,33 @@ impl Panel {
             }
             return;
         }
-
+        let active_problem = active.as_ref().and_then(|(path, _)| {
+            app_services()
+                .preview
+                .preview_entry_problem(path)
+                .map(|problem| (path.clone(), problem))
+        });
+        if let Some((path, problem)) = active_problem.clone()
+            && (forced || previous.is_none())
+        {
+            self.source.set(None);
+            self.snapshot.set(None);
+            self.stop();
+            self.clear();
+            let failure = store::preview::record_entry_failure(&path, problem);
+            let message = store::preview::failure_reason(&failure);
+            self.error.set(message);
+            return;
+        }
+        let usable = active_problem.is_none();
         let Some((entry, content)) = active.and_then(|(path, content)| {
-            let source = matches!(path.extension().and_then(|e| e.to_str()), Some("ets"))
-                || (matches!(
-                    path.extension().and_then(|e| e.to_str()),
-                    Some("js" | "hml")
-                ) && path.components().any(|p| p.as_os_str() == "pages"));
             let inspecting = (self.inspect.get_untracked() || self.tree.get_untracked())
                 && self.views.iter().take(self.count.get_untracked()).any(|v| {
                     v.regions
                         .with_untracked(|rs| rs.iter().any(|r| r.file == path))
                 });
-            if source && !inspecting {
-                Some((path, Some(content)))
+            if usable && (!inspecting || forced) {
+                Some((path, content))
             } else {
                 previous.as_ref().map(|s| (s.entry.clone(), None))
             }
@@ -302,6 +317,7 @@ impl Panel {
                 self.source.set(None);
                 self.snapshot.set(None);
                 self.stop();
+                self.clear();
             }
             return;
         };
@@ -313,13 +329,15 @@ impl Panel {
             revision,
             content,
         };
-        if previous.as_ref() == Some(&source) {
+        if !forced && previous.as_ref() == Some(&source) {
             return;
         }
-        let new_file = previous
-            .as_ref()
-            .is_none_or(|old| old.entry != source.entry);
-        let reload = new_file
+        let new_file = forced
+            || previous
+                .as_ref()
+                .is_none_or(|old| old.entry != source.entry);
+        let reload = forced
+            || new_file
             || previous.as_ref().is_some_and(|old| {
                 old.revision != revision
                     || old.toolchain != source.toolchain
@@ -337,7 +355,7 @@ impl Panel {
         if previous.is_none() {
             match app_services().project.preview_presets(&source.root) {
                 Ok(items) => self.custom.set(items),
-                Err(e) => self.output.append(0, e.to_string()),
+                Err(e) => store::preview::append(0, e.to_string()),
             }
             self.multi.set(false);
             self.count.set(1);
@@ -353,7 +371,14 @@ impl Panel {
             Err(e) => {
                 self.stop();
                 self.snapshot.set(None);
-                self.error.set(e.to_string().into());
+                let message = e.to_string();
+                store::preview::append(0, message.clone());
+                store::preview::record_failure(PreviewFailure::from_output(
+                    &message,
+                    Some(source.entry.clone()),
+                    &[],
+                ));
+                self.error.set(message.into());
                 return;
             }
         };
@@ -408,12 +433,14 @@ impl Panel {
             return;
         }
         self.paused.set(false);
+        store::preview::clear_failure();
         let mut profiles = vec![];
         for index in 0..self.count.get_untracked() {
             let slot = self.slot(index);
             slot.error.set(SharedString::default());
             profiles.push(slot.target.get_untracked().profile);
         }
+        let entry_file = source.entry.clone();
         let request = PreviewRequest {
             variant: source.variant,
             entry_file: source.entry,
@@ -435,9 +462,11 @@ impl Panel {
         if let Err(err) = result {
             self.stop();
             let message = err.to_string();
-            self.output.append(0, message.clone());
-            self.output.visible.set(true);
-            self.main().error.set(message.into());
+            store::preview::append(0, message.clone());
+            let failure = PreviewFailure::from_output(&message, Some(entry_file), &[]);
+            let reason = store::preview::failure_reason(&failure);
+            store::preview::record_failure(failure);
+            self.main().error.set(reason);
         } else {
             self.main().status.set(service.state());
         }
@@ -460,32 +489,44 @@ impl Panel {
                 self.debugging.set(false);
             }
         }
-        for line in update.logs {
-            self.output.append(self.index, line);
+        let PreviewUpdate {
+            components,
+            frame,
+            original_frame,
+            regions,
+            logs,
+            error,
+            failure,
+        } = update;
+        for line in &logs {
+            store::preview::append(self.index, line.clone());
         }
-        if let Some(components) = update.components {
+        if let Some(components) = components {
             inspect::install(self.views[self.index], components);
         }
-        if let Some(frame) = update.frame {
+        if let Some(frame) = frame {
             self.views[self.index]
                 .bitmap
-                .set(Some(update.original_frame.unwrap_or_else(|| frame.clone())));
+                .set(Some(original_frame.unwrap_or_else(|| frame.clone())));
             self.screen.set((frame.screen_width, frame.screen_height));
             self.frame
                 .set(Some(ImageSrc::rgba(frame.width, frame.height, frame.rgba)));
         }
-        if let Some(regions) = update.regions {
+        if let Some(regions) = regions {
             self.regions.set(regions);
         }
-        if let Some(error) = update.error {
-            let show_logs = !error.is_empty();
+        let error = error.filter(|error| !error.is_empty());
+        if error.is_some() || failure.is_some() {
             if status == PreviewState::Stopped {
                 self.clear();
             }
-            if show_logs {
-                self.output.visible.set(true);
+            let entry = self.source.get_untracked().map(|source| source.entry);
+            store::preview::record_update_failure(entry, error.clone(), failure, &logs);
+            if let Some(failure) = store::preview::failure() {
+                self.error.set(store::preview::failure_reason(&failure));
+            } else if let Some(error) = error {
+                self.error.set(error.into());
             }
-            self.error.set(error.into());
         }
     }
 }
@@ -504,7 +545,8 @@ pub fn previewer_body() -> impl IntoElement {
                 .map(|(module, selected, _)| (module, selected))
                 .collect(),
         };
-        untracked(|| panel.sync(root, revision, toolchain, active, variant));
+        let requested = store::preview::take_request();
+        untracked(|| panel.sync(root, revision, toolchain, active, variant, requested));
     });
     let viewport = computed(store::emulator::controls::screen);
     effect(move || {
@@ -540,6 +582,10 @@ pub fn previewer_body() -> impl IntoElement {
         }
     });
     panel_body(panel)
+}
+
+pub fn previewer_log_panel() -> impl IntoElement {
+    console::panel()
 }
 
 fn panel_body(panel: Panel) -> impl IntoElement {
@@ -592,7 +638,7 @@ fn panel_body(panel: Panel) -> impl IntoElement {
                                             crate::controls::secondary_icon_button(
                                                 Lucide::Terminal,
                                                 tr("panels.preview_open_logs"),
-                                                move || panel.output.visible.set(true),
+                                                store::preview::open_tool,
                                             )
                                             .test_id("preview.open-logs"),
                                         ),
@@ -733,7 +779,6 @@ fn panel_body(panel: Panel) -> impl IntoElement {
                     move || dynamic(move || settings_panel(panel.slot(panel.active.get()), room)),
                 )),
         )
-        .child(console::footer(panel.output))
         .child(when(
             move || panel.manager.get(),
             move || profiles::manager(panel, room),
@@ -857,39 +902,40 @@ fn titlebar(panel: Panel) -> impl IntoElement {
             )
             .test_id("preview.live"),
         )
-        .child(when(
-            move || panel.views[panel.active.get()].frame.with(Option::is_some),
-            move || {
-                view()
-                    .flex_row()
-                    .child(
+        .child(
+            view()
+                .flex_row()
+                .child(when(
+                    move || panel.views[panel.active.get()].frame.with(Option::is_some),
+                    move || {
                         icon_button(
                             Lucide::Camera,
                             tr("panels.preview_screenshot"),
                             || false,
                             move || screenshot(panel),
                         )
-                        .test_id("preview.screenshot"),
+                        .test_id("preview.screenshot")
+                    },
+                ))
+                .child(
+                    icon_button(
+                        Lucide::Terminal,
+                        tr("panels.preview_open_logs"),
+                        || store::BottomTab::PreviewerLog.visible(),
+                        store::preview::open_tool,
                     )
-                    .child(
-                        icon_button(
-                            Lucide::Terminal,
-                            tr("panels.preview_open_logs"),
-                            move || panel.output.visible.get(),
-                            move || panel.output.toggle(),
-                        )
-                        .test_id("preview.logs"),
-                    )
-            },
-        ))
+                    .test_id("preview.logs"),
+                ),
+        )
         .child(
             icon_menu(Lucide::EllipsisVertical, "panels.preview_options", 26.)
                 .child(menu_action(tr("panels.preview_settings"), move || {
                     panel.settings.update(|v| *v = !*v)
                 }))
-                .child(menu_action(tr("panels.preview_logs"), move || {
-                    panel.output.toggle()
-                }))
+                .child(menu_action(
+                    tr("panels.preview_logs"),
+                    store::preview::open_tool,
+                ))
                 .child(
                     menu_action(tr("profiles.mocks"), move || profiles::create_mocks(panel))
                         .test_id("preview.mocks")
@@ -1638,8 +1684,7 @@ fn screenshot(panel: Panel) {
             Ok(None) => return,
             Err(err) => err.to_string(),
         };
-        panel.output.append(index, error);
-        panel.output.visible.set(true);
+        store::preview::append(index, error);
     });
 }
 

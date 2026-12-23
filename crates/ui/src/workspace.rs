@@ -25,7 +25,7 @@ use crate::icons::Lucide;
 use crate::modals::{actions_popup, local_history_modal, symbol_field, workspace_symbol_modal};
 use crate::panels::{
     debug_panel, hilog_panel, inspector_body, left_explorer_panel, logs_panel, previewer_body,
-    problems_panel, profiler_panel, references_panel, terminal_panel,
+    previewer_log_panel, problems_panel, profiler_panel, references_panel, terminal_panel,
 };
 use crate::store::{self, Activity, BottomTab, LeftToolTab, RightPanelTab};
 

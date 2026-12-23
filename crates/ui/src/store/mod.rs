@@ -63,6 +63,7 @@ pub(crate) mod navigation;
 pub(crate) mod notices;
 mod ohpm;
 mod plugin;
+pub(crate) mod preview;
 mod project;
 pub(crate) mod quality_settings;
 mod requests;
@@ -205,6 +206,7 @@ pub enum BottomTab {
     Inspector,
     UiGeneration,
     HiLog,
+    PreviewerLog,
     Profiler,
     SimulatorProfiler,
     Debug,
@@ -220,7 +222,7 @@ pub enum BottomTab {
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Operation,
         Self::Requestor,
         Self::BuildOutput,
@@ -233,6 +235,7 @@ impl BottomTab {
         Self::Inspector,
         Self::UiGeneration,
         Self::HiLog,
+        Self::PreviewerLog,
         Self::Profiler,
         Self::SimulatorProfiler,
         Self::Debug,
@@ -270,6 +273,7 @@ impl BottomTab {
             Self::Inspector => "tabs.inspector",
             Self::UiGeneration => "ui_generation.title",
             Self::HiLog => "tabs.hilog",
+            Self::PreviewerLog => "panels.preview_logs",
             Self::Profiler => "tabs.profiler",
             Self::SimulatorProfiler => "tabs.simulator_profiler",
             Self::Debug => "tabs.debug",

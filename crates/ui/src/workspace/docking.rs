@@ -93,6 +93,7 @@ fn panel(tool: Tool) -> AnyElement {
             B::CodeScanner => crate::panels::codescanner::panel().into_element(),
             B::ScreenMirroring => crate::windows::device::mirror_panel().into_element(),
             B::HiLog => hilog_panel().into_element(),
+            B::PreviewerLog => previewer_log_panel().into_element(),
             B::Inspector => inspector_body().into_element(),
             B::UiGeneration => crate::panels::ui_generation::panel().into_element(),
             B::Profiler => profiler_panel().into_element(),
@@ -646,6 +647,62 @@ mod tests {
         app.press(hilog)?;
         app.wait_for_gone("id:hilog.query", Duration::from_secs(1))?;
         app.wait_for("id:debugger.idle")
+    }
+
+    #[component]
+    fn PreviewLogHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::store::seed_plugin_editor();
+        store::preview::reset();
+        store::preview::append(
+            0,
+            "ArkTS:ERROR File: entry/src/main/ets/pages/Index.ets:12:3",
+        );
+        store::preview::append(0, "at render (entry/src/main/ets/pages/Index.ets:18:5)");
+        workspace_shell()
+    }
+
+    #[test]
+    fn previewer_log_entry_keeps_output_across_preview_and_right_tool_switches()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PreviewLogHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1280.), px(820.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:stripe.more")?;
+        app.wait_for("id:stripe.tool.panels.preview_logs")?;
+        app.press_key("alt+8")?;
+        app.wait_for("id:preview-log")?;
+        app.wait_for("id:preview.log-text")?;
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.contains("Index.ets:12:3"))
+        );
+        assert!(app.screen().in_selectable_view("id:preview.log-text")?);
+        app.press("Previewer")?;
+        app.wait_for("id:preview.refresh")?;
+        app.press("Hide Auxiliary Panel")?;
+        app.wait_for_gone("id:preview.refresh", Duration::from_secs(1))?;
+        app.press("id:stripe.tool.hvigor.title >> Hvigor")?;
+        app.wait_for("id:preview-log")?;
+        app.wait_for("id:preview.log-text")?;
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.contains("Index.ets:12:3"))
+        );
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.contains("Index.ets:18:5"))
+        );
+        Ok(())
     }
 
     #[test]
