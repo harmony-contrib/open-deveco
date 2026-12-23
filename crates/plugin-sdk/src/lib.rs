@@ -37,7 +37,7 @@ pub use psi::{PsiEdit, PsiEditor};
 mod language;
 mod panel;
 mod storage;
-pub use storage::Storage;
+pub use storage::{Secrets, Storage};
 
 pub use language::{
     CURRENT_DOCUMENT, CodeAction, Completion, Diagnostic, DocumentSymbol, FoldingRange, InlayHint,
@@ -45,6 +45,7 @@ pub use language::{
     TextEdit, WorkspaceDocument, WorkspaceEdit,
 };
 pub use open_deveco_core::plugin as api;
+pub use open_deveco_core::plugin::host::{HttpMethod, HttpResponse, NotificationAction};
 pub use open_deveco_core::plugin::{
     Annotation, ChangeKind, Request, Response, TestCase, TestRequest, TestStatus, ToolReport,
     VcsChange,

@@ -7,20 +7,34 @@ use crate::{
     PluginHost, Registry,
     api::{
         Request,
-        host::{Context, HostCall, HostEvent, HostOptions},
+        host::{
+            Context, HostCall, HostEvent, HostOptions, NOTIFICATION_GROUPS,
+            NOTIFICATION_SEVERITIES, PluginNotification,
+        },
     },
     package::valid_id,
+    secrets::{self, SecretVault},
+    tasks::{TaskHub, valid_message, valid_task_id},
 };
 use serde::Serialize;
 use std::{
-    sync::{Arc, RwLock, Weak, mpsc::SyncSender},
+    path::Path,
+    sync::{
+        Arc, RwLock, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc::SyncSender,
+    },
     time::Instant,
 };
 
-const MAX_CALLS: usize = 32;
+const MAX_CALLS: usize = 128;
+const MAX_BACKGROUND_CALLS: usize = 1024;
 const MAX_REQUEST: usize = 512 << 10;
 const MAX_EVENT: usize = 16 << 10;
 const MAX_TRAFFIC: usize = 4 << 20;
+const MAX_BACKGROUND_TRAFFIC: usize = 16 << 20;
+const MAX_HTTPS: usize = 8;
+const MAX_NOTIFICATION_ACTIONS: usize = 4;
 
 pub(super) fn validate(options: &HostOptions, permissions: &[String]) -> Result<(), String> {
     for (permission, scopes) in [
@@ -61,6 +75,7 @@ impl PluginHost {
         snapshot: &Registry,
         id: &str,
         request: &Request,
+        background: bool,
     ) -> Result<HostContext, String> {
         let manifest = &snapshot.entries[id]
             .package
@@ -97,7 +112,13 @@ impl PluginHost {
             incoming,
             calls: 0,
             traffic: 0,
-            downloaded: false,
+            https_requests: 0,
+            tasks: self.tasks.clone(),
+            secrets: self.secret_vault(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            task_ids: Vec::new(),
+            background,
+            promoted: false,
         })
     }
 }
@@ -114,7 +135,22 @@ pub(super) struct HostContext {
     incoming: bool,
     calls: usize,
     traffic: usize,
-    downloaded: bool,
+    https_requests: usize,
+    tasks: Arc<TaskHub>,
+    secrets: Arc<dyn SecretVault>,
+    cancel: Arc<AtomicBool>,
+    task_ids: Vec<String>,
+    background: bool,
+    promoted: bool,
+}
+
+impl Drop for HostContext {
+    fn drop(&mut self) {
+        if !self.task_ids.is_empty() {
+            self.tasks
+                .finish(&self.meta.plugin_id, &self.task_ids, &self.cancel);
+        }
+    }
 }
 
 fn encode(value: impl Serialize) -> Result<String, String> {
@@ -124,6 +160,34 @@ fn encode(value: impl Serialize) -> Result<String, String> {
 impl HostContext {
     pub(super) fn persistent_generation(&self) -> Option<u64> {
         (self.options.persistent && !self.incoming).then_some(self.meta.generation)
+    }
+
+    pub(super) fn set_cancel_token(&mut self, cancel: Arc<AtomicBool>) {
+        self.cancel = cancel;
+    }
+
+    pub(super) fn take_promoted(&mut self) -> bool {
+        std::mem::take(&mut self.promoted)
+    }
+
+    fn call_limit(&self) -> usize {
+        if self.background {
+            MAX_BACKGROUND_CALLS
+        } else {
+            MAX_CALLS
+        }
+    }
+
+    fn traffic_limit(&self) -> usize {
+        if self.background {
+            MAX_BACKGROUND_TRAFFIC
+        } else {
+            MAX_TRAFFIC
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
     }
 
     /// Parse before mutably borrowing the store so guest strings need no
@@ -141,6 +205,9 @@ impl HostContext {
         deadline: Instant,
         action: impl FnOnce(&Registry) -> Result<T, String>,
     ) -> Result<T, String> {
+        if self.cancelled() {
+            return Err("Task cancelled".into());
+        }
         let shared = self.current.upgrade().ok_or("Plugin host stopped")?;
         let registry = shared.read().map_err(|_| "Plugin host interrupted")?;
         let catalog = &registry.catalog;
@@ -167,6 +234,9 @@ impl HostContext {
         bytes: usize,
         deadline: Instant,
     ) -> Result<String, String> {
+        if self.cancelled() {
+            return Err("Task cancelled".into());
+        }
         // A 64-document refactoring must be able to inspect each document,
         // without increasing the budget for unrelated host operations.
         if !matches!(&call, HostCall::DocumentSyntaxTree { language,uri }
@@ -175,7 +245,7 @@ impl HostContext {
             self.calls += 1;
         }
         self.traffic += bytes;
-        if self.calls > MAX_CALLS || self.traffic > MAX_TRAFFIC {
+        if self.calls > self.call_limit() || self.traffic > self.traffic_limit() {
             return Err("Host request quota exceeded".into());
         }
         let result = match call {
@@ -220,15 +290,150 @@ impl HostContext {
                 })?
             }
             HostCall::Download { url } => {
-                if self.downloaded {
-                    return Err("Only one download per invocation".into());
+                self.https_requests += 1;
+                if self.https_requests > MAX_HTTPS {
+                    return Err("Too many HTTPS requests per invocation".into());
                 }
-                self.downloaded = true;
                 self.authorized(Some("network.https"), deadline, |_| Ok(()))?;
                 // Never hold the registry guard while waiting for DNS or TLS.
-                let data = https::download(&self.options.hosts, &url, deadline)?;
+                let data = https::download(&self.options.hosts, &url, deadline, &self.cancel)?;
                 self.authorized(Some("network.https"), deadline, |_| Ok(()))?;
                 encode(data)?
+            }
+            HostCall::Http {
+                method,
+                url,
+                headers,
+                body,
+            } => {
+                self.https_requests += 1;
+                if self.https_requests > MAX_HTTPS {
+                    return Err("Too many HTTPS requests per invocation".into());
+                }
+                self.authorized(Some("network.https"), deadline, |_| Ok(()))?;
+                let response = https::request(
+                    &self.options.hosts,
+                    method,
+                    &url,
+                    &headers,
+                    body.as_deref(),
+                    deadline,
+                    &self.cancel,
+                )?;
+                self.authorized(Some("network.https"), deadline, |_| Ok(()))?;
+                encode(response)?
+            }
+            HostCall::ReportProgress {
+                task_id,
+                fraction,
+                message,
+                cancellable,
+            } => {
+                self.authorized(Some("host.progress"), deadline, |_| Ok(()))?;
+                if !valid_task_id(&task_id) || !valid_message(&message) {
+                    return Err("Invalid task progress payload".into());
+                }
+                self.tasks.report(
+                    &self.meta.plugin_id,
+                    self.meta.generation,
+                    &task_id,
+                    fraction,
+                    &message,
+                    cancellable,
+                    self.cancel.clone(),
+                )?;
+                if !self.task_ids.iter().any(|id| id == &task_id) {
+                    self.task_ids.push(task_id);
+                }
+                self.background = true;
+                self.promoted = true;
+                encode(())?
+            }
+            HostCall::Notify {
+                group,
+                severity,
+                title,
+                body,
+                actions,
+            } => {
+                if !NOTIFICATION_GROUPS.contains(&group.as_str()) {
+                    return Err("Unknown notification group".into());
+                }
+                if !NOTIFICATION_SEVERITIES.contains(&severity.as_str()) {
+                    return Err("Unknown notification severity".into());
+                }
+                if title.trim().is_empty()
+                    || title.len() > 256
+                    || title.chars().any(char::is_control)
+                {
+                    return Err("Notification title must be one line up to 256 bytes".into());
+                }
+                if body.len() > 4096
+                    || body
+                        .chars()
+                        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                {
+                    return Err("Notification body exceeds 4096 bytes or has controls".into());
+                }
+                if actions.len() > MAX_NOTIFICATION_ACTIONS {
+                    return Err("Too many notification actions".into());
+                }
+                for action in &actions {
+                    if action.title.trim().is_empty()
+                        || action.title.len() > 64
+                        || action.title.chars().any(char::is_control)
+                    {
+                        return Err("Invalid notification action title".into());
+                    }
+                }
+                let plugin_id = self.meta.plugin_id.clone();
+                let generation = self.meta.generation;
+                let notification = self.authorized(
+                    Some("host.notifications"),
+                    deadline,
+                    |registry| {
+                        for action in &actions {
+                            if !registry.catalog.commands.iter().any(|command| {
+                                command.id == action.command && command.plugin_id == plugin_id
+                            }) {
+                                return Err(format!(
+                                    "Notification action command is not registered by this plugin: {}",
+                                    action.command
+                                ));
+                            }
+                        }
+                        Ok(PluginNotification {
+                            plugin_id: plugin_id.clone(),
+                            generation,
+                            group: group.clone(),
+                            severity: severity.clone(),
+                            title: title.clone(),
+                            body: body.clone(),
+                            actions: actions.clone(),
+                        })
+                    },
+                )?;
+                self.tasks.notify(notification)?;
+                encode(())?
+            }
+            HostCall::SecretsGet { key } => {
+                let (vault, account) = self.secret_target(&key, deadline)?;
+                let value = vault.get(&account)?;
+                self.authorized(Some("storage.secrets"), deadline, |_| Ok(()))?;
+                encode(value)?
+            }
+            HostCall::SecretsSet { key, value } => {
+                secrets::validate_value(&value)?;
+                let (vault, account) = self.secret_target(&key, deadline)?;
+                vault.set(&account, &value)?;
+                self.authorized(Some("storage.secrets"), deadline, |_| Ok(()))?;
+                encode(())?
+            }
+            HostCall::SecretsDelete { key } => {
+                let (vault, account) = self.secret_target(&key, deadline)?;
+                let removed = vault.delete(&account)?;
+                self.authorized(Some("storage.secrets"), deadline, |_| Ok(()))?;
+                encode(removed)?
             }
             HostCall::ListDir { path } => {
                 let dir = self.workspace("workspace.read", deadline)?;
@@ -253,10 +458,30 @@ impl HostContext {
             }
         };
         self.traffic += result.len();
-        if self.traffic > MAX_TRAFFIC {
+        if self.traffic > self.traffic_limit() {
             return Err("Host response quota exceeded".into());
         }
         self.authorized(None, deadline, |_| Ok(result))
+    }
+
+    fn secret_target(
+        &self,
+        key: &str,
+        deadline: Instant,
+    ) -> Result<(Arc<dyn SecretVault>, String), String> {
+        secrets::validate(key)?;
+        let account = self.authorized(Some("storage.secrets"), deadline, |registry| {
+            let workspace = registry
+                .workspace
+                .as_ref()
+                .ok_or("No active workspace for plugin secrets")?;
+            Ok(secrets::account(
+                &self.meta.plugin_id,
+                Path::new(workspace),
+                key,
+            ))
+        })?;
+        Ok((self.secrets.clone(), account))
     }
 
     fn workspace(&self, permission: &str, deadline: Instant) -> Result<cap_std::fs::Dir, String> {
@@ -364,7 +589,13 @@ mod tests {
             incoming: false,
             calls: 0,
             traffic: 0,
-            downloaded: false,
+            https_requests: 0,
+            tasks: Arc::default(),
+            secrets: Arc::new(crate::secrets::MemorySecretVault::new()),
+            cancel: Arc::new(AtomicBool::new(false)),
+            task_ids: vec![],
+            background: false,
+            promoted: false,
         };
         let deadline = Instant::now() + Duration::from_secs(1);
         let event = || HostCall::Emit {

@@ -1,6 +1,28 @@
 use crate::api::storage::{Values, validate, validate_key};
 use serde::{Serialize, de::DeserializeOwned};
 
+/// OS keyring credentials exposed by the `storage.secrets` permission.
+/// Values are scoped by plugin ID and active workspace and are never written
+/// to the plaintext private storage snapshot.
+pub struct Secrets;
+
+impl Secrets {
+    /// Read a credential. A missing key returns `None`.
+    pub fn get(key: &str) -> Result<Option<String>, String> {
+        crate::host::secret_get(key)
+    }
+
+    /// Store or replace a credential.
+    pub fn set(key: &str, value: &str) -> Result<(), String> {
+        crate::host::secret_set(key, value)
+    }
+
+    /// Delete a credential and report whether it was present.
+    pub fn delete(key: &str) -> Result<bool, String> {
+        crate::host::secret_delete(key)
+    }
+}
+
 /// The calling plugin's private JSON snapshot, available with `storage.private`.
 /// Changes commit together only after a successful invocation. Use these values
 /// for non-sensitive preferences or history, never for credentials.

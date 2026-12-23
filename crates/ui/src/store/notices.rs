@@ -5,6 +5,7 @@ use nsh_core::{
     prelude::*,
     time::{Instant, now},
 };
+use open_deveco_core::plugin::host::PluginNotification;
 use std::{
     collections::{BTreeSet, VecDeque},
     time::Duration,
@@ -49,17 +50,19 @@ pub(crate) enum NotificationGroup {
     Device,
     Debug,
     Learn,
+    Plugins,
     General,
 }
 
 impl NotificationGroup {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Build,
         Self::Toolchain,
         Self::Git,
         Self::Device,
         Self::Debug,
         Self::Learn,
+        Self::Plugins,
         Self::General,
     ];
 
@@ -71,6 +74,7 @@ impl NotificationGroup {
             Self::Device => "device",
             Self::Debug => "debug",
             Self::Learn => "learn",
+            Self::Plugins => "plugins",
             Self::General => "general",
         }
     }
@@ -83,22 +87,39 @@ impl NotificationGroup {
             Self::Device => "interaction.group_device",
             Self::Debug => "interaction.group_debug",
             Self::Learn => "interaction.group_learn",
+            Self::Plugins => "interaction.group_plugins",
             Self::General => "interaction.group_general",
         }
     }
 
-    fn for_action(action: Option<Action>) -> Self {
+    fn from_plugin(group: &str) -> Self {
+        match group {
+            "build" => Self::Build,
+            "toolchain" => Self::Toolchain,
+            "git" => Self::Git,
+            "device" => Self::Device,
+            "debug" => Self::Debug,
+            "learn" => Self::Learn,
+            "plugins" => Self::Plugins,
+            _ => Self::General,
+        }
+    }
+
+    fn for_action(action: Option<&Action>) -> Self {
         match action {
-            Some(Action::Output) => Self::Build,
-            Some(Action::Toolchain | Action::LanguageToolchain | Action::ArkUiX) => Self::Toolchain,
-            Some(Action::Git) => Self::Git,
-            Some(Action::CopyGuideLink) => Self::Learn,
             None => Self::General,
+            Some(action) => match action {
+                Action::Output => Self::Build,
+                Action::Toolchain | Action::LanguageToolchain | Action::ArkUiX => Self::Toolchain,
+                Action::Git => Self::Git,
+                Action::CopyGuideLink => Self::Learn,
+                Action::Plugin { .. } => Self::Plugins,
+            },
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Action {
     Output,
     Toolchain,
@@ -106,6 +127,11 @@ pub(crate) enum Action {
     ArkUiX,
     Git,
     CopyGuideLink,
+    Plugin {
+        plugin_id: String,
+        command: String,
+        title: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,6 +365,40 @@ fn post_actions_group(
     });
 }
 
+fn plugin_notice(
+    notification: PluginNotification,
+) -> (NotificationGroup, Level, SharedString, Vec<Action>) {
+    let group = NotificationGroup::from_plugin(&notification.group);
+    let level = match notification.severity.as_str() {
+        "error" => Level::Error,
+        "warning" => Level::Warning,
+        "success" => Level::Success,
+        _ => Level::Info,
+    };
+    let message = if notification.body.trim().is_empty() {
+        notification.title.into()
+    } else {
+        format!("{}\n{}", notification.title, notification.body).into()
+    };
+    let plugin_id = notification.plugin_id;
+    let actions = notification
+        .actions
+        .into_iter()
+        .map(|action| Action::Plugin {
+            plugin_id: plugin_id.clone(),
+            command: action.command,
+            title: action.title,
+        })
+        .collect();
+    (group, level, message, actions)
+}
+
+/// Present a host-validated plugin notification as a toast and history entry.
+pub(crate) fn post_plugin(notification: PluginNotification) {
+    let (group, level, message, actions) = plugin_notice(notification);
+    post_actions_group(group, level, message, actions);
+}
+
 pub(crate) fn post_in(
     group: NotificationGroup,
     level: Level,
@@ -358,12 +418,8 @@ pub(crate) fn post_actions(
 }
 
 pub(crate) fn post(level: Level, message: impl Into<SharedString>, action: Option<Action>) {
-    post_in(
-        NotificationGroup::for_action(action),
-        level,
-        message,
-        action,
-    );
+    let group = NotificationGroup::for_action(action.as_ref());
+    post_in(group, level, message, action);
 }
 
 #[cfg(test)]
@@ -373,13 +429,8 @@ pub(crate) fn post_at(
     action: Option<Action>,
     recorded_at: chrono::DateTime<chrono::Local>,
 ) {
-    post_at_in(
-        NotificationGroup::for_action(action),
-        level,
-        message,
-        action,
-        recorded_at,
-    );
+    let group = NotificationGroup::for_action(action.as_ref());
+    post_at_in(group, level, message, action, recorded_at);
 }
 
 #[cfg(test)]
@@ -618,6 +669,48 @@ mod tests {
         assert_eq!(center.history[0].timestamp, updated);
         assert_eq!(center.history[0].time.as_str(), "09:16");
         assert_eq!(center.history[0].full_time.as_str(), "2026-12-21 09:16:05");
+    }
+
+    #[test]
+    fn plugin_notifications_map_group_severity_body_and_actions() {
+        let (group, level, message, actions) = plugin_notice(PluginNotification {
+            plugin_id: "demo.tools".into(),
+            generation: 4,
+            group: "plugins".into(),
+            severity: "success".into(),
+            title: "Upload complete".into(),
+            body: "All artifacts were published".into(),
+            actions: vec![open_deveco_core::plugin::host::NotificationAction::new(
+                "Open report",
+                "demo.tools.report",
+            )],
+        });
+        assert_eq!(group, NotificationGroup::Plugins);
+        assert_eq!(level, Level::Success);
+        assert_eq!(
+            message.as_str(),
+            "Upload complete\nAll artifacts were published"
+        );
+        assert_eq!(
+            actions,
+            [Action::Plugin {
+                plugin_id: "demo.tools".into(),
+                command: "demo.tools.report".into(),
+                title: "Open report".into(),
+            }]
+        );
+        let (_, level, message, actions) = plugin_notice(PluginNotification {
+            plugin_id: "demo.tools".into(),
+            generation: 4,
+            group: "build".into(),
+            severity: "warning".into(),
+            title: "Title only".into(),
+            body: "  ".into(),
+            actions: vec![],
+        });
+        assert_eq!(level, Level::Warning);
+        assert_eq!(message.as_str(), "Title only");
+        assert!(actions.is_empty());
     }
 
     #[test]

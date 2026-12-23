@@ -62,12 +62,20 @@ cargo run -p open-deveco-desktop
 | `host::syntax_tree(language)` | `syntax.read` 和 `editor.read-document` | 当前请求提供的源码最多 512 KiB，树最多 4096 个节点，超限时返回错误 |
 | `host::list_dir(path)`、`host::read_file(path)` | `workspace.read` 与 `host.read` | 目录最多 512 项，UTF-8 文件最多 256 KiB |
 | `host::write_file(path, text)` | `workspace.write` 与 `host.write` | 仅允许命令新建最多 256 KiB 的源码或资源文件。父目录必须存在 |
-| `host::download(url)`、`host::get(url)` | `network.https` 与 `host.hosts` | 每次调用一次 HTTPS GET，最多 256 KiB，超时 1.5 秒。分别返回字节或 UTF-8 字符串 |
+| `host::download(url)`、`host::get(url)` | `network.https` 与 `host.hosts` | 受限 HTTPS GET，流式响应最多 1 MiB。分别返回字节或 UTF-8 字符串 |
+| `host::request(method, url, headers, body)`、`post`/`put`/`delete` | `network.https` 与 `host.hosts` | 支持 GET/POST/PUT/DELETE，白名单请求头，每次调用最多 8 个请求，响应最多 1 MiB |
+| `host::report_progress(task_id, fraction, message, cancellable)` | `host.progress` | 状态栏后台任务进度与取消；首次调用提升为 30 秒后台通道 |
+| `host::notify(group, severity, title, body, actions)` | `host.notifications` | 气泡与 Notifications 历史通知，动作引用本插件命令 |
+| `host::secret_get/set/delete(key)`、`Secrets::get/set/delete` | `storage.secrets` | 按插件 ID 与工作区隔离的操作系统密钥库凭据 |
 | `host::emit(topic, &data)` | `host.events` | 发送最多 16 KiB 的 JSON 通知。队列已满或未启用时返回错误 |
 
 路径必须是工程内的相对路径，不允许 `..`、隐藏目录、符号链接或跨目录前缀匹配。读取时拒绝多硬链接文件。写入使用独占创建，无法覆盖已有文件或运行脚本。HTTPS 仅接受精确的小写域名和默认 443 端口，直接校验连接所用 DNS 结果，禁用代理、重定向和内网地址。下载数据只交给调用者，不自动保存或执行。
 
-每个组件调用最多发出 32 次宿主请求，单次请求上限 512 KiB，宿主请求与回复累计上限 4 MiB。执行期间计时持续有效。已完成的文件创建、事件入队和网络请求不会因后续插件错误而回滚。请在非 UI 线程执行插件调用。
+快速调用最多发出 128 次宿主请求、累计 4 MiB；报告进度或使用后台通道后提升为 1024 次、16 MiB。单次请求上限 512 KiB。执行期间计时持续有效。已完成的文件创建、事件入队和网络请求不会因后续插件错误而回滚。请在非 UI 线程执行插件调用。
+
+### API 1.7 的后台任务、通知与密钥
+
+在清单根级声明 `api_version = "^1.7"` 并按需加入 `host.progress`、`host.notifications` 或 `storage.secrets`。`host::report_progress("sync", 0.5, "Applying", true)?` 会立即把当前命令接入状态栏「进程」窗格，取消按钮通过协作令牌中断 Wasm 与网络读取。`host::notify("plugins", "success", "Done", "Artifacts uploaded", &[NotificationAction::new("Open report", "example.tools.report")])?` 同时显示气泡和历史条目；动作命令必须属于当前插件。`Secrets::set("api.token", "…")?`、`Secrets::get` 与 `Secrets::delete` 使用系统密钥库，按插件 ID 与当前工作区隔离；缺少工作区或无权限时返回错误，明文存储不得保存凭据。`host::post(url, &[("Authorization", "Bearer …")], "{}")` 等请求只允许授权域名和安全白名单请求头，详见[宿主说明](module-plugin.md#api-17-后台任务通知密钥与-https)。
 
 ### 只读语法树
 
@@ -181,7 +189,7 @@ impl Extension for Rename {
 
 `PsiEditor` 以首份快照的节点序号为准。支持 `replace(i, text)`、`delete(i)`、`insert_before(i, text)`、`insert_after(i, text)`、`wrap(i, prefix, suffix)`，以及同一文档内的 `move_before(i, target)`、`move_after`、`copy_before`、`copy_after`。移动和复制保留节点的原始文本，分隔符与外部空白需单独处理。源节点和目标节点不能相互包含。每份文档最多 256 个操作，原文和结果各最多 512 KiB。重叠、同位置多次插入、在替换边界另行插入、空节点以及失效的节点内容或父子关系会使整个计划失败。
 
-跨文档提供方还需声明 `workspace = true`，并获得 `editor.read-workspace` 和 `editor.edit-workspace`。仅在重构回调中对 `input.documents` 里的每个 `doc` 调用 `host::document_syntax_tree(&doc.syntax, &doc.uri)?`。使用相应的 `doc.text` 构建编辑器，向 `plan.changes` 追加 `refactor::Change::nodes(doc.uri, edits)`。URI 是本次请求内有效的文档编号。不能指定文件路径、替换语法或上传自定义文本。主文档仍使用 `host::syntax_tree(&input.syntax)?`。每次最多 64 份文档，含主文档的文本总量不超过 1 MiB。每份辅助文档的首次语法查询享有一个独立名额，其他请求仍受 32 次调用上限约束。4 MiB 总流量和截止时间仍适用。
+跨文档提供方还需声明 `workspace = true`，并获得 `editor.read-workspace` 和 `editor.edit-workspace`。仅在重构回调中对 `input.documents` 里的每个 `doc` 调用 `host::document_syntax_tree(&doc.syntax, &doc.uri)?`。使用相应的 `doc.text` 构建编辑器，向 `plan.changes` 追加 `refactor::Change::nodes(doc.uri, edits)`。URI 是本次请求内有效的文档编号。不能指定文件路径、替换语法或上传自定义文本。主文档仍使用 `host::syntax_tree(&input.syntax)?`。每次最多 64 份文档，含主文档的文本总量不超过 1 MiB。每份辅助文档的首次语法查询享有一个独立名额，其他请求仍受快速 128 次（后台通道 1024 次）调用上限约束。4 MiB（后台 16 MiB）总流量和截止时间仍适用。
 
 嵌入式应用通过 `open_deveco_core::plugin::psi::resolve(text, nodes, edits)` 校验节点并生成按 UTF-8 字节起点升序排列的替换。必须传入宿主从当前原文重新解析得到的语法树，先核对授权、完整原文、版本和代际。在应用时重复检查并从后向前替换，避免位置偏移。
 

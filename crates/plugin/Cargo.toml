@@ -7,6 +7,7 @@ description = "Standalone local plugin registry and WebAssembly component host f
 
 [dependencies]
 open-deveco-core.workspace = true
+keyring.workspace = true
 log.workspace = true
 ureq.workspace = true
 cap-fs-ext.workspace = true

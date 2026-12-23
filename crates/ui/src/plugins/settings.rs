@@ -57,6 +57,9 @@ pub(super) fn permission_label(permission: &str) -> String {
         "workspace.write" => "plugins.workspace_write",
         "network.https" => "plugins.network_https",
         "host.events" => "plugins.host_events",
+        "host.progress" => "plugins.host_progress",
+        "host.notifications" => "plugins.host_notifications",
+        "storage.secrets" => "plugins.storage_secrets",
         "extension.plugin.events" => "plugins.plugin_events",
         _ if permission.starts_with("service.call.") => {
             return format!(

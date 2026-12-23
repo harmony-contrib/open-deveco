@@ -22,6 +22,7 @@ mod tools;
 pub(crate) mod vcs;
 pub(super) use tools::{main_menu, menu_revision, native_tools};
 
+pub(crate) use commands::run_from_notification as run_command;
 pub(super) use commands::{
     bind_shortcuts, command_menu, menu_items, open_everywhere, open_palette,
 };
@@ -30,6 +31,7 @@ pub(super) use controller::{
     app_owner, background_task, catalog, initialize, open_manager, refresh_catalog,
     workspace_changed,
 };
+pub(crate) use controller::{cancel_task, poll_host_events};
 pub(super) use custom_editor::{editor_workspace, show_source};
 pub(super) use editor::{
     EditorTarget, Target, byte_at, editor_menu, editor_menu_at, refactor_range, source_open,

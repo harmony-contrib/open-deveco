@@ -145,9 +145,9 @@ fn report() -> Result<Response, String> {
 - `host::project()` 使用 `project.read` 读取内存中的工程、模块与构建目标，不含目录或工具链路径。`host::read_file(path)` 和 `host::list_dir(path)` 要求 `workspace.read` 与 `host.read`。路径从工作区根目录开始，用 `/` 分隔。
 - `host::syntax_tree("arkts")` 或 `host::syntax_tree("plugin:demots")` 对当前请求的非空文档文本进行只读解析。需要同时申请 `editor.read-document` 和 `syntax.read`。文本上限 512 KiB，节点上限 4096。用 `host::children(&tree, index)` 或 `host::ancestors(&tree, index)` 遍历，通过 `node.text(&request.text)` 提取源码。节点范围是 UTF-8 字节偏移。
 - `host::write_file(path, text)` 只允许显式命令在 `host.write` 范围内新建源码或资源文件。写入立即生效，后续步骤失败也不会自动撤销。需要维护内部状态时首选 `Storage`。
-- 在根级权限数组加入 `network.https`，在 `[host]` 加入 `hosts = ["example.org"]` 后，可用 `host::get("https://example.org/data")?` 获取 UTF-8 文本，或用 `host::download(url)?` 获取字节。每次调用只允许一次请求。不能自行设置凭据、请求头或输出路径。
+- 在根级权限数组加入 `network.https`，在 `[host]` 加入 `hosts = ["example.org"]` 后，可用 `host::get("https://example.org/data")?` 获取 UTF-8 文本，或用 `host::download(url)?` 获取字节。`host::request(HttpMethod::Post, url, &[("Authorization", "Bearer …"), ("Content-Type", "application/json")], Some(body))?` 以及 `host::post`/`put`/`delete` 支持 GET/POST/PUT/DELETE；仅允许安全白名单请求头，每次调用最多 8 个请求，流式响应上限 1 MiB。插件不能设置 `Host`/`Cookie`、跟随重定向或指定输出路径。
 - `host::emit(topic, &data)` 需要 `host.events`。接收方通过 `plugin.events` 声明来源与主题，在 `Extension::event` 区分 `request.data["point"]` 为 `"ide.events"` 或 `"plugin.events"`。跨插件通知携带 `source`、`topic` 和 `data`。
-- `persistent = true` 仅用于可丢弃的内存缓存。并发调用会立即返回忙碌错误。错误、超时、插件重载、禁用或代际切换都会使缓存失效。持久化数据仍需 `storage.private`。
+- `persistent = true` 仅用于可丢弃的内存缓存。UI 快速调用并发时会立即返回忙碌错误；后台任务通道按插件排队。错误、超时、插件重载、禁用或代际切换都会使缓存失效。持久化数据仍需 `storage.private`。
 
 ### 补充已有语言与编辑器标记
 
@@ -178,11 +178,11 @@ fn report() -> Result<Response, String> {
 
 - 接口版本 `1` 导出 `invoke-v1`。SDK 将请求和结果编码为 JSON。默认每次调用使用独立实例。使用 1.5 的 `[host]` 选项可复用实例。
 - 宿主仅提供获准的上下文。插件不能直接读取环境、文件系统、网络和标准输入输出。WASI 导入函数一旦调用会终止本次执行。
-- 单次调用限制 64 MiB 线性内存、2 秒和 1 亿个 Wasmtime fuel 单位，请求和返回的 JSON 各最多 4 MiB。插件可通过 `Err(String)` 返回错误，避免包含源码或敏感信息。
+- 快速调用限制 64 MiB 线性内存、2 秒和 1 亿个 Wasmtime fuel 单位；后台任务通道限制 30 秒和 50 亿个 fuel 单位，并可协作取消。请求和返回的 JSON 各最多 4 MiB。插件可通过 `Err(String)` 返回错误，避免包含源码或敏感信息。
 
 ## 版本与权限
 
-`schema_version = 1` 控制清单格式，`api_version` 是宿主 API 的 SemVer 约束。当前版本为 `1.5.0`。只需初版能力的插件可继续声明 `"1"`，使用设置、表单或语义高亮时声明 `"^1.1"`，使用私有存储或跨文件语言能力时声明 `"^1.2"`。每个 `[[extensions]]` 的正整数 `version` 独立控制该扩展点的数据格式。
+`schema_version = 1` 控制清单格式，`api_version` 是宿主 API 的 SemVer 约束。当前版本为 `1.7.0`。只需初版能力的插件可继续声明 `"1"`，使用设置、表单或语义高亮时声明 `"^1.1"`，使用私有存储或跨文件语言能力时声明 `"^1.2"`，使用后台任务、通知、系统密钥库或多方法 HTTPS 时声明 `"^1.7"`。每个 `[[extensions]]` 的正整数 `version` 独立控制该扩展点的数据格式。
 
 宿主可以通过 `ExtensionPoint::COMPATIBLE_VERSIONS` 接受额外的数据版本，使用 `parse_config` 迁移旧配置。设置 `REQUIRES_APPROVAL = true` 时，宿主只向该扩展点暴露已经启用并获准访问的贡献项。插件清单需要同时声明扩展点与对应权限。例如，在清单根级的 `permissions` 中加入 `extension.tools.check`，再声明 `[[extensions]]` 的 `point = "tools.check"`。新增权限后必须重新授权。声明扩展点本身不会授予文件、网络或进程权限。
 
@@ -276,6 +276,23 @@ public_key = "<64 hexadecimal digits>"
 - `Extension::refactor` 接收带选区和可选跨文件快照的输入。使用 `PsiEditor::new(&request.text, &nodes).replace(i, name).finish()?` 和 `refactor::Plan::current` 返回节点编辑。参见[权限、注册和预览](../../docs/module-plugin-sdk.md#api-16-的节点级重构)。
 - `test.runner` 声明 `coverage = true` 后可以处理 `TestRequest::Coverage` 并返回 `ToolReport::Coverage { files }`。详见[覆盖率计数](../../docs/module-plugin.md#测试覆盖率)。
 - `Extension::vcs` 可返回只读数据或 `vcs::Response::DelegateGit`。详见[授权和 Git 操作](../../docs/module-plugin.md#版本控制提供方api-16)。
+
+## 1.7 版的后台任务、通知、密钥与 HTTPS
+
+在清单中声明 `api_version = "^1.7"`，并按需申请权限。新增权限会使旧版本授权失效，需要用户重新确认。
+
+```toml
+api_version = "^1.7"
+permissions = ["host.progress", "host.notifications", "storage.secrets"]
+[host]
+hosts = ["api.example.org"]
+```
+
+- `host::report_progress(task_id, fraction, message, cancellable)` 需要 `host.progress`。首次调用把当前命令提升到可取消的后台通道，并在 IDE 状态栏「进程」窗格显示百分比、消息和取消按钮。任务在调用结束时自动移除；插件在被取消时收到错误并应停止后续写入。
+- `host::notify(group, severity, title, body, &[NotificationAction::new("Open", "example.tools.report")])` 需要 `host.notifications`。分组为 `general`/`build`/`toolchain`/`git`/`device`/`debug`/`learn`/`plugins`，级别为 `info`/`success`/`warning`/`error`。动作只能引用当前插件声明的命令，IDE 在点击时重新校验并调度。
+- `Secrets::get/set/delete`（或 `host::secret_get/set/delete`）需要 `storage.secrets` 和活动工作区，通过操作系统密钥库按插件 ID 与工作区隔离保存 1–4096 字节凭据；`storage.private` 仍为明文 JSON，不得保存令牌。
+- `host::request`/`post`/`put`/`delete` 需要 `network.https` 与 `[host] hosts` 精确白名单，支持 GET/POST/PUT/DELETE 和白名单请求头（`Authorization`、`Content-Type`、`Accept`、`X-Api-Key` 等）。请求体最多 256 KiB；响应为 UTF-8 文本、状态码与有限响应头，最多 1 MiB；3xx、压缩响应、代理、非公网地址和非 443 端口均被拒绝。
+- 后台通道每次调用最多 1024 个宿主请求和 16 MiB 传输；持久插件上的并发后台调用排队执行。详见[宿主 API 1.7](../../docs/module-plugin.md#api-17-后台任务通知密钥与-https)。
 
 ## 发布到静态插件仓库
 

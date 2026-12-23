@@ -119,7 +119,7 @@ config = { clients = ["example.client"] }
 1. 桌面版默认使用 `dirs::data_local_dir()/open-deveco/plugins`。[便携配置](module-core.md)使用 `OPEN_DEVECO_HOME/data/plugins`。仅加载用户安装索引，不扫描工程。路径按操作系统直接保存，包内路径使用相对路径，拒绝越界引用和符号链接。单项文本 512 KiB，包总计 32 MiB，最多 256 个贡献项。摘要覆盖资源名称、长度与字节。摘要检测本地内容变动，无法证明作者身份。
 2. 安装时先验证组件与清单，复制清单显式引用的内容到摘要目录。刷新读取原始开发目录并校验完整候选版本。冲突或解析失败保留旧快照。写者持有独占文件锁，索引通过临时文件原子替换。其他进程写入后需重开 IDE 再管理。新版本新增权限会撤销既有授权。
 3. 无权限的资源包安装后可直接使用。有权限的插件须在管理页明确启用，可以只授权当前工作区。禁用会撤销全部授权，移除菜单、主题和语言注册项并取消执行。卸载清理已管理副本和该安装实例的私有存储，保留原始开发目录。多工作区切换按绝对工程根路径匹配，冲突 ID 在所有已授权工程中保留。
-4. Wasm 按需实例化。默认每次调用使用新 Store。设置 `[host] persistent = true` 后，同一代的常规请求可复用实例。并发占用会返回忙，陷阱、超时、撤销或切换工作区后释放实例。WASI 0.2 导入只提供触发 trap 的桩，不继承文件、环境、网络或进程权限。唯一可选的宿主导入是 `host-call-v1`。其余非 WASI 导入和签名错误在安装时拒绝。每次调用最多 64 MiB 线性内存、1 亿 fuel 单位、2 秒执行时间，请求和响应各 4 MiB。编译在执行预算之外。取消与越时通过 epoch 检查生效。
+4. Wasm 按需实例化。默认每次调用使用新 Store。设置 `[host] persistent = true` 后，同一代的常规请求可复用实例。UI 快速调用占用时立即返回忙；后台任务通道按插件排队，不阻塞前序 UI 响应。陷阱、超时、撤销或切换工作区后释放实例。WASI 0.2 导入只提供触发 trap 的桩，不继承文件、环境、网络或进程权限。唯一可选的宿主导入是 `host-call-v1`。其余非 WASI 导入和签名错误在安装时拒绝。每次调用最多 64 MiB 线性内存；快速调用 1 亿 fuel 单位、2 秒，后台命令 50 亿 fuel 单位、30 秒，且可在运行中取消。请求和响应各 4 MiB。编译在执行预算之外。取消与越时通过 epoch 检查生效。
 5. 快照代号隔离旧请求。语言适配层核对文件与内容，编辑器核对目标、选区、修订和原始文档。失败不会提交部分选区更改。命令输出使用原生结构化面板，无法传递任意 UI 代码。
 
 嵌入应用可调用一次 `PluginHost::on_lifecycle` 注册回调，并通过 `catalog()` 获取初始状态。宿主提交变更、释放注册锁后批量发送 `Vec<Lifecycle>`。每项包含 `generation`、`plugin_id`、`version` 和 `kind`。注册开始生效时收到 `Activated`，失效时收到 `Deactivated`，已生效的组件被替换时收到 `Reloaded`。例如，必需依赖被停用也会触发下游的 `Deactivated`。不同线程的通知可能乱序，接收方应按快照代号重新核对当前状态。回调运行在发起变更的线程上，耗时工作应另行调度。
@@ -140,9 +140,9 @@ persistent = true
 
 - `project.read` 只返回当前工程名称、包名、模块、目标、能力和 SDK 元数据。工程根路径由宿主维护。
 - 文件路径从当前工作区根目录计算。只能在指定目录内列举或读取 UTF-8 文本，写入限命令新建文件，父目录必须存在。单文件上限 256 KiB。拒绝隐藏路径、符号链接与敏感文件。创建文件与发送事件会立即生效，不随后续插件错误回滚。
-- `network.https` 每次调用最多一次 GET。仅允许授权域名的公网地址和 443 端口，禁止重定向、代理和压缩响应，最多 256 KiB。插件不得自行打开套接字。
+- `network.https` 升级为受限多方法请求：支持 `GET`、`POST`、`PUT`、`DELETE`，每次调用最多 8 次请求，单次响应流式读取上限 1 MiB。只允许授权域名的公网地址和 443 端口，禁止重定向、代理、压缩响应和内网地址。请求头严格使用白名单（如 `Authorization`、`Content-Type`、`Accept`、`X-Api-Key`），`Host`、`Cookie`、`Proxy-Authorization` 等一律拒绝。插件不得自行打开套接字。
 - `syntax.read` 必须配合 `editor.read-document`。详见[只读语法树](module-syntax.md#结构查询和只读语法树)。
-- 单次执行限 32 个宿主请求和 4 MiB 累计传输。`host::context` 与 `host::log` 无需额外权限。接口见 [Rust SDK](module-plugin-sdk.md)。
+- 快速调用限 128 个宿主请求和 4 MiB 累计传输；报告后台进度后提升为 1024 个请求和 16 MiB。`host::context` 与 `host::log` 无需额外权限。接口见 [Rust SDK](module-plugin-sdk.md)。
 
 ### 插件事件
 
@@ -162,6 +162,15 @@ config = { source = "example.demo-tools", topics = ["report.created"] }
 ```
 
 `PluginHost::start_event_dispatch` 为桌面宿主启动容量为 64 的串行通知队列。队列满时发布失败。服务端填入发送者身份和代号，仅向同代已启用的订阅者传递 `source`、`topic`、`data`。通知处理器不能递归发布或调用服务。独立应用可改用 `set_event_sender` 自行消费。
+
+## API 1.7 后台任务、通知、密钥与 HTTPS
+
+声明 `api_version = "^1.7"` 后可使用下列能力。新增权限会撤销旧版本授权，须由用户在插件管理页重新确认。
+
+- **后台任务进度**：`host::report_progress(task_id, fraction, message, cancellable)` 需要 `host.progress`。首次调用把当前命令提升到可取消的后台任务通道，并在 IDE 状态栏「进程」窗格显示百分比、消息和取消按钮。同一插件同时最多 32 个活动任务；任务 ID 仅允许 1–64 字节的 ASCII 字母、数字和 `. _ -`，进度为 0–1 的有限数。运行结束时宿主自动移除任务。`PluginService::invoke_background` 显式使用后台通道，持久插件按顺序排队；取消通过 `PluginService::cancel_task` 设置协作取消令牌，在宿主调用与 Wasm epoch 检查中生效。嵌入应用可在 UI 线程轮询 `PluginService::drain_ui_events` 接收宿主绑定的任务与通知事件。
+- **通知**：`host::notify(group, severity, title, body, actions)` 需要 `host.notifications`。`group` 取 `general`、`build`、`toolchain`、`git`、`device`、`debug`、`learn` 或 `plugins`，`severity` 取 `info`、`success`、`warning` 或 `error`。标题最多 256 字节单行，正文最多 4096 字节，最多 4 个动作。每个动作的 `command` 必须为本插件已声明的命令，IDE 在点击时重新核对插件启用状态与命令可用性，再以命令面板位置调度。通知同时进入右下角气泡和 Notifications 工具窗历史，并遵守免打扰与分组静音设置。
+- **系统密钥库**：`host::secret_get/set/delete(key)`（SDK 同时提供 `Secrets::get/set/delete`）需要 `storage.secrets` 和活动工作区。宿主使用 `keyring` 写入操作系统密钥库，账户由「插件 ID + 工作区根路径 + 键名」的哈希派生，插件之间与工作区之间相互隔离。键名遵循私有存储键规则（1–128 字节、无控制字符），值限制 1–4096 字节且不含 NUL。无头宿主和测试可通过 `PluginHost::set_secret_vault` 注入 `SecretVault`（内置 `MemorySecretVault` 仅用于非持久测试）。明文 `storage.private` 仍不得保存凭据。
+- **多方法受限 HTTPS**：`host::request(method, url, headers, body)` 以及便捷的 `post`/`put`/`delete` 需要 `network.https` 与 `[host] hosts` 精确域名白名单。仅允许 `GET`/`POST`/`PUT`/`DELETE`（请求体仅限 `POST`/`PUT`，最多 256 KiB），`Download`/`get` 保持向后兼容。响应返回状态码、最多 64 个响应头和 UTF-8 正文；3xx 重定向一律拒绝，4xx/5xx 作为响应返回。连接失败对幂等的 `GET`/`PUT`/`DELETE` 最多重试一次；单次请求超时取后台截止时间与 20 秒的较小值，响应分块读取并在每块检查截止时间与取消令牌。DNS 结果在连接前逐地址过滤，仍拒绝回环、私网、链路本地、文档与过渡地址以及非 443 端口。
 
 ## 文档事件、编辑器与语言资源
 
@@ -204,6 +213,9 @@ config = { events = ["document.opened", "document.saved"], extensions = ["demo"]
 | `editor.index-workspace` | 允许语言模块将匹配的索引文档加入已有工作区上下文，另需 `workspace = true`、`index_workspace = true`、文档和工作区读取权限 |
 | `service.call.<插件 ID>` | 调用一个已声明依赖的服务，服务端须明确接受客户端 |
 | `storage.private` | 读写每个安装实例的私有明文 JSON，上限 256 键、64 KiB |
+| `storage.secrets` | 通过操作系统密钥库按插件 ID 与工作区读写加密凭据 |
+| `host.progress` | 在状态栏后台任务窗格报告可取消进度 |
+| `host.notifications` | 显示带可选插件命令动作的 IDE 通知 |
 | `extension.<point>` | 受限扩展点需要单独授权，原生程序还需用户配置 |
 | `process.language-server` | 请求使用用户独立配置的语言服务器，插件不能指定进程路径与参数 |
 

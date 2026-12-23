@@ -15,6 +15,38 @@ use nsh_core::prelude::*;
 use std::collections::BTreeSet;
 
 fn action_link(action: Action, id: u64, transient: bool) -> AnyElement {
+    let action = match action {
+        Action::Plugin {
+            plugin_id,
+            command,
+            title,
+        } => {
+            let run = move || {
+                notices::mark_read(id);
+                if transient {
+                    notices::dismiss(id);
+                }
+                crate::plugins::run_command(&plugin_id, &command);
+            };
+            return button()
+                .test_id("plugin-action")
+                .cursor_pointer()
+                .tooltip(hint_tooltip(title.clone()))
+                .on_press(run)
+                .h(px(23.))
+                .px_1()
+                .rounded(px(4.))
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .child(
+                    text(title)
+                        .text_size(px(12.))
+                        .text_color(crate::theme::link),
+                )
+                .into_element();
+        }
+        other => other,
+    };
     let (key, run): (_, fn()) = match action {
         Action::Output => ("interaction.output", || {
             if store::show_ohpm_window() {
@@ -34,6 +66,7 @@ fn action_link(action: Action, id: u64, transient: bool) -> AnyElement {
             store::select_settings_page(store::SettingsPage::Languages)
         }),
         Action::Git => ("vcs.open", || crate::plugins::vcs::graph::open(None)),
+        Action::Plugin { .. } => unreachable!("plugin action handled above"),
     };
     link(key, move || {
         notices::mark_read(id);
@@ -793,6 +826,47 @@ mod tests {
         app.press("id:test-post-build")?;
         app.wait_for("dnd false build-muted false unread 4 history 4")?;
         app.wait_for("muted build event")
+    }
+
+    #[component]
+    fn PluginNotificationHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::set_status_custom("Ready");
+        notices::clear();
+        notices::post_plugin(open_deveco_core::plugin::host::PluginNotification {
+            plugin_id: "demo.tools".into(),
+            generation: 1,
+            group: "plugins".into(),
+            severity: "success".into(),
+            title: "Upload complete".into(),
+            body: "All artifacts were published".into(),
+            actions: vec![open_deveco_core::plugin::host::NotificationAction::new(
+                "Open report",
+                "demo.tools.report",
+            )],
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(crate::store::status_message))
+            .child(view().flex_1().min_h(px(0.)).child(timeline()))
+            .child(crate::notices::stack())
+    }
+
+    #[test]
+    fn plugin_notification_shows_action_and_revalidates_command_on_press() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            PluginNotificationHarness,
+        >());
+        config.viewport = nsh_engine::Size::new(px(520.), px(760.));
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.wait_for("text:/Upload complete/")?;
+        app.wait_for("Open report")?;
+        app.press("id:plugin-action >> nth=1")?;
+        app.wait_for("Plugins · This command is unavailable in the current context.")
     }
 
     #[test]

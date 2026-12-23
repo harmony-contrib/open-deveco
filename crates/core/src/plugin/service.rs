@@ -1,3 +1,4 @@
+use super::host::PluginUiEvent;
 use super::marketplace::*;
 use super::{Catalog, Release, Request, Response};
 use serde_json::Value;
@@ -106,6 +107,20 @@ pub trait PluginService: Send + Sync {
     }
     fn invoke(&self, _request: Request) -> Result<Response, String> {
         unavailable()
+    }
+    /// Run a long-running command on the cancellable background task channel.
+    /// Hosts that do not support background execution fall back to `invoke`.
+    fn invoke_background(&self, request: Request) -> Result<Response, String> {
+        self.invoke(request)
+    }
+    /// Return UI progress and notification requests queued since the last call.
+    /// The embedding application drains these from its UI thread.
+    fn drain_ui_events(&self) -> Vec<PluginUiEvent> {
+        Vec::new()
+    }
+    /// Request cooperative cancellation of a plugin background task.
+    fn cancel_task(&self, _plugin_id: &str, _task_id: &str) -> bool {
+        false
     }
 }
 

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 /// ABI major and host protocol version negotiated with the manifest.
 pub const API_VERSION: &str = "1";
-pub const HOST_API_VERSION: &str = "1.6.0";
+pub const HOST_API_VERSION: &str = "1.7.0";
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// UTF-16 LSP coordinates. The host redacts fields the user did not grant.

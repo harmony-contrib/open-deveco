@@ -64,6 +64,7 @@ pub fn workspace_shell() -> impl IntoElement {
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
     let _emulator_poll = set_interval(Duration::from_millis(200), store::emulator::poll);
+    let _plugin_poll = set_interval(Duration::from_millis(100), crate::plugins::poll_host_events);
 
     view()
         .on_key_down(move |e: &nsh_core::KeyEvent| {

@@ -33,7 +33,7 @@
 | 模块文档 | Crate 名 | 职责定位 | 当前成熟度 |
 | :--- | :--- | :--- | :--- |
 | [module-syntax.md](./module-syntax.md) | `open-deveco-syntax` | Tree-sitter 高亮、语法树、结构查询与插件语法隔离 | 内置与插件可用 |
-| [module-plugin-sdk.md](./module-plugin-sdk.md) | `open-deveco-plugin-sdk` | Rust SDK、WIT 宿主调用、节点重构、覆盖率与 Git 示例 | v1.6 |
+| [module-plugin-sdk.md](./module-plugin-sdk.md) | `open-deveco-plugin-sdk` | Rust SDK、WIT 宿主调用、后台任务、通知、密钥、节点重构、覆盖率与 Git 示例 | v1.7 |
 | [module-mcp.md](./module-mcp.md) | `open-deveco-mcp` | MCP 服务端、回环 HTTP、stdio、按工程授权与审计 | 默认关闭 |
 | [module-ai.md](./module-ai.md) | `open-deveco-ai` | 模型配置、流式对话、代码建议与 MCP 工具 | 可选，需配置模型 |
 | [module-plugin.md](./module-plugin.md) | `open-deveco-plugin` | 本地安装、Wasm、权限、扩展点与开发工具 | 本地可用 |
