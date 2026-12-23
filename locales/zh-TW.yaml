@@ -1551,6 +1551,8 @@ panels:
   preview_state_vars: "@State 狀態變數"
   preview_empty_hint: "開啟包含 @Component build() 的 .ets 檔案以解析並預覽 ArkUI 元件樹。"
   preview_open_logs: "檢視預覽器記錄"
+  preview_stack_up: "上移堆疊追蹤"
+  preview_stack_down: "下移堆疊追蹤"
   preview_sdk_missing: "尚未設定 HarmonyOS SDK 預覽引擎（rich_previewer），目前顯示結構大綱。"
   preview_configure_sdk: "前往設定 SDK…"
   inspector_capture: "擷取版面樹"

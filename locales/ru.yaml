@@ -1551,6 +1551,8 @@ panels:
   preview_state_vars: "Переменные @State"
   preview_empty_hint: "Откройте файл .ets с @Component build() для разбора и предпросмотра дерева ArkUI."
   preview_open_logs: "Открыть журнал Previewer"
+  preview_stack_up: "Вверх по стеку"
+  preview_stack_down: "Вниз по стеку"
   preview_sdk_missing: "Движок предпросмотра HarmonyOS SDK (rich_previewer) не настроен; показана структура."
   preview_configure_sdk: "Настроить SDK…"
   inspector_capture: "Снять разметку"
