@@ -3404,6 +3404,14 @@ pub trait LogService: Send + Sync {
     fn current_log_file(&self) -> PathBuf;
     fn write(&self, level: LogRecordLevel, module: &str, message: &str) -> CoreResult<bool>;
     fn recent_lines(&self, limit: usize) -> CoreResult<Vec<String>>;
+    /// 宿主是否提供最近错误读取能力；未接入可读文件日志时返回 `false`。
+    fn supports_recent_errors(&self) -> bool {
+        false
+    }
+    /// 读取最近错误记录（最新在前），由 `crates/log` 统一脱敏并屏蔽敏感内容。
+    fn recent_errors(&self, _limit: usize) -> CoreResult<Vec<String>> {
+        Err(crate::CoreError::NotImplemented("recent errors"))
+    }
 }
 
 /// 独立语言扩展工具链抽象接口（分别由 `crates/cj`、`crates/rs`、`crates/cpp` 实现）。

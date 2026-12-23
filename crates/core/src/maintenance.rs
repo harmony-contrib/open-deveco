@@ -102,7 +102,6 @@ pub trait AppMaintenanceService: Send + Sync {
         channel: UpdateChannel,
         http_proxy: &str,
     ) -> CoreResult<Option<AppUpdateInfo>>;
-    fn recent_errors(&self, limit: usize) -> CoreResult<Vec<String>>;
     fn export_bundle(&self, enabled_plugins: &[(String, String)]) -> CoreResult<DiagnosticBundle>;
     /// Consume the previous session's notice once, keeping the report on disk.
     fn take_crash_report(&self) -> Option<PathBuf>;

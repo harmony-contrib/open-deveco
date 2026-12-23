@@ -7,7 +7,7 @@
 | 功能 | 端侧实现 |
 | --- | --- |
 | 打开工程和编辑 | 使用应用内目录选择器访问有权读写的目录，可通过“浏览”调用系统选择器。项目服务复用文件树、搜索、保存和最近项目功能 |
-| 配置和日志 | 使用 Ability 的 `filesDir`。项目数据库位于 `open-deveco/projects.db`，日志写入 `open-deveco/logs` |
+| 配置和日志 | 使用 Ability 的 `filesDir`。项目数据库位于 `open-deveco/projects.db`，日志写入 `open-deveco/logs`，设置日志页通过 `LogService` 读取最近错误 |
 | 语法和诊断 | 内置 Tree-sitter 语法高亮，OXC 和 JSON5 检查均在应用内完成。不会启动语言服务器或 Wasm 语法子进程 |
 | 预览 | 应用内解析 ArkUI 结构，不启动桌面 SDK 的预览器 |
 | AI 与插件 | AI 使用沙箱配置和会话密钥。允许 HTTPS 模型服务，不启动 MCP 子进程。Wasm 插件安装在应用私有目录，不授予原生工具执行能力 |
