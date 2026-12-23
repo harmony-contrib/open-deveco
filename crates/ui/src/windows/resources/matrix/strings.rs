@@ -6,13 +6,16 @@ use super::*;
 use crate::controls::{config_menu, icon_menu_check_action};
 use open_deveco_core::ResourceTableRow;
 
+#[cfg(test)]
 #[derive(Clone, Default)]
 struct Hidden(BTreeSet<PathBuf>);
 
+#[cfg(test)]
 pub(in crate::windows::resources) fn clear_hidden() {
     crate::projects::local::<Hidden>().set(Hidden::default());
 }
 
+#[cfg(test)]
 fn source(path: &Path) -> Option<&Path> {
     if !path.ends_with("element/string.json") && !path.ends_with("element/string.json5") {
         return None;
@@ -27,6 +30,7 @@ fn source(path: &Path) -> Option<&Path> {
     .then_some(root)
 }
 
+#[cfg(test)]
 pub(crate) fn notice(path: Option<&Path>, split: bool) -> Option<AnyElement> {
     let path = path?;
     let directory = source(path)?.to_owned();

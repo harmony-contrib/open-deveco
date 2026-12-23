@@ -122,7 +122,38 @@ pub(crate) fn refresh(project: &NativeProject) {
         set_status_custom(nsh_core::t!("scaffold.save_first"));
         return;
     }
+    state().update(|s| {
+        s.cmake_changes
+            .retain(|path| !path.starts_with(&project.root));
+    });
     run(project, LanguageBuildAction::Build, true);
+}
+
+/// Nearest configured CMake project root containing `path`.
+pub(super) fn cmake_root_for(s: &IdeState, path: &Path) -> Option<PathBuf> {
+    s.native_projects
+        .iter()
+        .filter(|project| project.language == LanguageId::Cpp && path.starts_with(&project.root))
+        .min_by_key(|project| project.root.components().count())
+        .map(|project| project.root.clone())
+        .or_else(|| path.parent().map(Path::to_path_buf))
+}
+
+/// Reload the CMake project containing `path` after a build file edit.
+/// Missing projects are not invented from an arbitrary file path.
+pub(crate) fn reload_cmake(path: &Path) -> bool {
+    let project = state().with_untracked(|s| {
+        s.native_projects
+            .iter()
+            .filter(|p| p.language == LanguageId::Cpp && path.starts_with(&p.root))
+            .min_by_key(|p| p.root.components().count())
+            .cloned()
+    });
+    let Some(project) = project else {
+        return false;
+    };
+    refresh(&project);
+    true
 }
 
 fn run(project: &NativeProject, action: LanguageBuildAction, refresh: bool) {

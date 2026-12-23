@@ -1575,6 +1575,7 @@ pub(crate) fn update_file_content(idx: usize, next: SharedString) {
             (file.full_path.clone(), file.language, next, media)
         };
         s.promote(idx);
+        super::banners::note_edit(s, &full_path);
         if s.plugin_undo
             .as_ref()
             .is_some_and(|undo| undo.contains(&full_path))
@@ -1671,6 +1672,7 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
                     history.saved(&full_path, &snapshot);
                 }
                 profile = full_path == s.project.root.join("build-profile.json5");
+                super::banners::note_edit(s, &full_path);
                 log::info!("Saved file {}", rel_path);
                 crate::plugins::saved(&full_path);
                 if changed {

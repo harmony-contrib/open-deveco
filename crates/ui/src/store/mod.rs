@@ -1,6 +1,6 @@
 //! NSH 响应式应用状态仓库（按领域拆分子模块）。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
@@ -22,6 +22,7 @@ pub(crate) mod ai;
 pub(crate) mod analysis;
 pub(crate) mod application_agent;
 pub(crate) mod arkui_x;
+pub(crate) mod banners;
 mod build;
 pub(crate) mod build_output;
 pub(crate) mod cloud;
@@ -534,6 +535,10 @@ pub(super) struct IdeState {
     diagnostics: Vec<Diagnostic>,
     navigation: navigation::Navigation,
     formats: format::Formats,
+    config_changes: BTreeSet<PathBuf>,
+    cmake_changes: BTreeSet<PathBuf>,
+    banner_dismissed: HashSet<String>,
+    simplified_editors: HashSet<PathBuf>,
     binding_revision: u64,
     pending_jump: Option<(u32, u32)>,
     hvigor: Option<hvigor::Listing>,
@@ -866,6 +871,10 @@ impl Default for IdeState {
             diagnostics: Vec::new(),
             navigation: Default::default(),
             formats: Default::default(),
+            config_changes: BTreeSet::new(),
+            cmake_changes: BTreeSet::new(),
+            banner_dismissed: HashSet::new(),
+            simplified_editors: HashSet::new(),
             binding_revision: 0,
             pending_jump: None,
             hvigor: None,

@@ -11,7 +11,6 @@ pub(crate) use convert::window as convert_window;
 pub(crate) use icon::open as open_layered_icon;
 pub(crate) use icon::window as layered_icon_window;
 pub(crate) use matrix::open as open_table;
-pub(crate) use matrix::strings::notice as string_notice;
 pub(crate) use matrix::window as table_window;
 
 use nsh_core::desktop::WindowKind;
@@ -28,6 +27,7 @@ pub(crate) fn is_open() -> bool {
 /// Each tool advances its generation to retire callbacks already in flight.
 pub(crate) fn reset_workspace() {
     string_tabs::reset();
+    #[cfg(test)]
     matrix::strings::clear_hidden();
     matrix::reset_workspace();
     icon::reset_workspace();

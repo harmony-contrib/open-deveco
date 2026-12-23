@@ -202,6 +202,9 @@ pub struct IdePreferences {
     pub tree_view: TreeViewPreferences,
     /// Module names unloaded per workspace root to skip indexing and builds.
     pub unloaded_modules: BTreeMap<PathBuf, std::collections::BTreeSet<String>>,
+    /// Editor notification banners dismissed with "Don't Show Again".
+    #[serde(default)]
+    pub dismissed_editor_banners: std::collections::BTreeSet<String>,
 }
 
 impl Default for IdePreferences {
@@ -243,6 +246,7 @@ impl Default for IdePreferences {
             notifications: NotificationPreferences::default(),
             tree_view: TreeViewPreferences::default(),
             unloaded_modules: BTreeMap::new(),
+            dismissed_editor_banners: Default::default(),
         }
     }
 }
