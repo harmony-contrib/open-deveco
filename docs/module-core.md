@@ -225,7 +225,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 ## 应用体检和绘制区域
 
-[CodeScanner 契约](../crates/core/src/codescanner.rs) 与 [WhiteScan 契约](../crates/core/src/whitescan.rs) 由 `ide` 特性启用。前者定义扫描配置、类别、风险、发现项、建议修复、报告、导出格式与外部扫描器 Trait；后者定义信任条目、人工确认项、模块选项、请求/报告与保留注释的规则合并函数。
+[CodeScanner 契约](../crates/core/src/codescanner.rs) 与 [WhiteScan 契约](../crates/core/src/whitescan.rs) 由 `ide` 特性启用。前者定义扫描配置、类别、风险、`CodeScannerSeverity` 级别与风险到 Fatal/Error/Warn 的映射、发现项、建议修复、报告、导出格式与外部扫描器 Trait；后者定义信任条目、人工确认项、模块选项、请求/报告与保留注释的规则合并函数。
 
 [质量契约](../crates/core/src/quality.rs) 由 `ide` 特性启用。`AppQualityRequest` 捕获启动目标、模块、可选 HAP 和本次 `QualitySettings`。`ProfilerService::analyze_quality` 接收请求和原子取消标志。`AppQualityReport` 的检查项包含阈值、观测值、结论和可选工程相对位置，`UxViolation` 引用报告内页码及对应节点。页码与节点索引从 0 开始，源码行列从 1 开始。序列化时跳过原始页面及图片。
 
