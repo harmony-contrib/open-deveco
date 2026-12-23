@@ -61,6 +61,15 @@
 
 助手页面的「Knowledge Index」可从当前配置的 HarmonyOS SDK 本地声明中更新轻量知识索引。索引只读取本机 SDK 的 API 声明，不访问网络也不上传工程数据；未配置 SDK 时明确提示先配置 SDK。显式发送的对话、内联修复和内联提问请求会附带与提示词相关的本地声明摘要（`AiContext.knowledge`），不会在后台自动发送。更新完成后可在页面查看已索引的声明数量与条目。
 
+### 技能（Skills）
+
+助手标题栏在 MCP 与模型入口之间提供独立的 **Skills** 按钮；也可按 `Ctrl+Alt+Shift+K`（macOS 为 `Control+Option+Shift+K`）打开，按 `Esc` 或「返回对话」关闭。技能是包含 `SKILL.md` 的本地指令文件夹，与模型和 MCP 工具分离。页面只读列出以下位置发现的技能：
+
+- 当前工程 `.codegenie/skills/<name>/SKILL.md`（工程技能）。
+- 助手配置目录下 `codegenie/skills/<name>/SKILL.md`（全局技能）。
+
+`SKILL.md` 使用 YAML 前置信息填写 `name` 与 `description`（可选 `enabled: false` 标记停用），正文为指令内容。列表显示来源、启用状态与可用性（缺少文件、内容无效或无法读取），支持按名称、描述或位置筛选及刷新。没有技能时页面给出目录和文件格式的配置引导；助手禁用时提示在模型设置中启用。浏览技能只读取本地文件，不执行任务、不发送请求、不更改工具或 MCP 授权。
+
 在模型设置中选择关闭、Streamable HTTP 或 stdio。HTTP 使用单独的请求头和凭据。stdio 需要指定可信可执行文件的绝对路径和参数。助手会在本机启动该程序，请先检查来源。工具页可手动查看工具、填写 JSON 参数、运行和附加结果。助手内部的工程工具使用独立会话，无需开启[对外的 MCP 服务端](module-mcp.md)。
 
 ### 多个 MCP 服务

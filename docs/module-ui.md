@@ -489,7 +489,7 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 ## [AI 助手](module-ai.md)
 
-通过右侧工具窗口打开对话，输入 `@` 选择上下文。编辑器中的行内修改和聊天代码块共用差异审阅，确认后再写入缓冲区。内联差异支持「Further Edit」多轮追加要求、「Accept Part」/「Refuse Part」逐行局部应用以及 `Alt+↑/↓`、`Mod+Enter`、`Esc` 快捷键；编辑器还提供内联提问气泡（`Mod+Shift+I`）。底部「UI Generation」面板根据描述或 PNG 设计稿生成 ArkUI 代码与脚手架预览，右侧「Application Agent」面板编排工程级智能体任务并列出模块清单中的 InsightIntent。助手页面提供提示词模板管理与本机 SDK 知识库索引更新。所有发送均遵循显式确认，未配置服务商时显示配置提示。
+通过右侧工具窗口打开对话，输入 `@` 选择上下文。编辑器中的行内修改和聊天代码块共用差异审阅，确认后再写入缓冲区。内联差异支持「Further Edit」多轮追加要求、「Accept Part」/「Refuse Part」逐行局部应用以及 `Alt+↑/↓`、`Mod+Enter`、`Esc` 快捷键；编辑器还提供内联提问气泡（`Mod+Shift+I`）。底部「UI Generation」面板根据描述或 PNG 设计稿生成 ArkUI 代码与脚手架预览，右侧「Application Agent」面板编排工程级智能体任务并列出模块清单中的 InsightIntent。助手页面提供提示词模板管理、本机 SDK 知识库索引更新以及只读的技能列表（标题栏 MCP 与模型之间的 Skills 入口，支持 `Ctrl+Alt+Shift+K` 和 `Esc` 返回）。所有发送均遵循显式确认，未配置服务商时显示配置提示。
 
 ## 鸿蒙宿主与远程开发
 

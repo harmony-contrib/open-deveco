@@ -6,6 +6,7 @@ mod knowledge;
 mod mentions;
 mod prompts;
 mod settings;
+mod skills;
 use super::console::{at_end, copy, selection::Selection};
 use crate::controls::button;
 use crate::{
@@ -78,15 +79,24 @@ fn header() -> View {
         (Lucide::Clock, "ai.history", Page::History),
         (Lucide::Bot, "ai.agent", Page::Agents),
         (Lucide::Plug, "ai.mcp", Page::Tools),
+        (Lucide::Blocks, "ai.skills", Page::Skills),
         (Lucide::Box, "ai.model", Page::Model),
         (Lucide::BookOpen, "ai.rules", Page::Rules),
         (Lucide::BookPlus, "ai.prompts", Page::Prompts),
         (Lucide::LibraryBig, "ai.knowledge", Page::Knowledge),
     ] {
         let active = move || chat().with(|s| s.page == page);
-        head = head.child(icon_button(icon, tr(key), active, move || {
+        let button = icon_button(icon, tr(key), active, move || {
             ai::page(if active() { Page::Chat } else { page })
-        }));
+        });
+        let button = if key == "ai.skills" {
+            button
+                .test_id("assistant-skills")
+                .tooltip(crate::controls::hint_tooltip_with_shortcut("ai.skills"))
+        } else {
+            button
+        };
+        head = head.child(button);
     }
     head.child(icon_button(
         Lucide::Settings,
@@ -610,6 +620,7 @@ fn secondary(page: Page) -> View {
     for (id, key) in [
         (Page::Agents, "ai.agent"),
         (Page::Tools, "ai.mcp"),
+        (Page::Skills, "ai.skills"),
         (Page::Model, "ai.model"),
         (Page::Rules, "ai.rules"),
         (Page::Prompts, "ai.prompts"),
@@ -625,6 +636,7 @@ fn secondary(page: Page) -> View {
         Page::Agents => agents().into_element(),
         Page::History => history().into_element(),
         Page::Tools => settings::tools().into_element(),
+        Page::Skills => skills::panel().into_element(),
         Page::Rules => settings::form(true).into_element(),
         Page::Model => settings::form(false).into_element(),
         Page::Prompts => prompts::panel().into_element(),
@@ -633,12 +645,12 @@ fn secondary(page: Page) -> View {
     };
     col()
         .flex_1()
-        .child(tabs.child(view().flex_1()).child(icon_button(
-            Lucide::X,
-            tr("ai.close"),
-            || false,
-            || ai::page(Page::Chat),
-        )))
+        .child(
+            tabs.child(view().flex_1()).child(
+                icon_button(Lucide::X, tr("ai.close"), || false, || ai::page(Page::Chat))
+                    .test_id("assistant-close"),
+            ),
+        )
         .child(scroll().w_full().flex_1().min_h(px(0.)).child(body))
 }
 

@@ -5,6 +5,7 @@ pub(crate) mod history;
 pub(crate) mod knowledge;
 pub(crate) mod mentions;
 pub(crate) mod question;
+pub(crate) mod skills;
 pub(crate) use edit::{Part, Snapshot, parts};
 
 use super::*;
@@ -45,6 +46,7 @@ pub(crate) enum Page {
     Agents,
     Model,
     Tools,
+    Skills,
     Rules,
     Prompts,
     Knowledge,
@@ -159,6 +161,11 @@ pub(crate) fn page(next: Page) {
         history::load();
     }
     chat().update(|c| c.page = next)
+}
+/// Open the assistant tool window on a specific page from a menu or shortcut.
+pub(crate) fn open(next: Page) {
+    state().update(|s| s.open_tool(RightPanelTab::Assistant));
+    self::page(next);
 }
 pub(crate) fn new_chat(id: Option<i64>) {
     if id.is_some() && chat().with_untracked(|c| c.history.active == id) {

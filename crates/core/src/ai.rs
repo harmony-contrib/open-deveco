@@ -1,7 +1,7 @@
 //! Explicit, user-initiated AI requests. No filesystem or implicit project access.
 use crate::CoreResult;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::AtomicBool;
+use std::{path::Path, sync::atomic::AtomicBool};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Provider {
@@ -98,6 +98,35 @@ pub struct McpTool {
     pub name: String,
     pub description: String,
     pub input_schema: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SkillSource {
+    #[default]
+    Project,
+    Global,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SkillAvailability {
+    #[default]
+    Available,
+    MissingFile,
+    Invalid,
+    Unreadable,
+}
+
+/// A locally discovered `SKILL.md` instruction folder. Listing skills is
+/// read-only: it never executes tasks or changes tool authorization.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssistantSkill {
+    pub name: String,
+    pub description: String,
+    pub source: SkillSource,
+    /// Path shown to the user, relative to the skill root where possible.
+    pub location: String,
+    pub enabled: bool,
+    pub availability: SkillAvailability,
 }
 
 /// Provider-reported counts and explicitly public summaries only.
@@ -199,6 +228,11 @@ pub trait AiService: Send + Sync {
             return Err(crate::CoreError::NotImplemented("MCP credentials"));
         }
         self.configure(settings, key)
+    }
+    /// Read-only discovery of project and global assistant skills. Never
+    /// executes a skill, runs a task or changes tool authorization.
+    fn skills(&self, _project_root: Option<&Path>) -> CoreResult<Vec<AssistantSkill>> {
+        Ok(Vec::new())
     }
     /// Does not read the system credential store or disclose secret values.
     fn credential_state(&self) -> CredentialState {
