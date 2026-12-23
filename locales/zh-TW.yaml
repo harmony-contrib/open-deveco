@@ -2222,6 +2222,7 @@ release:
   modules: "模組"
   history: "歷程"
   choose: "請選擇"
+  no_modules: "目前工程中沒有支援 ArkGuard 混淆規則的模組。"
   enabled: "為目前的建置模式啟用 ArkGuard"
   scenarios: "情境"
   all: "全選"

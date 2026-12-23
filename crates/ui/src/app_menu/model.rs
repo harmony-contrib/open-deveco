@@ -1221,6 +1221,14 @@ mod tests {
             overdraw.detail.as_deref(),
             Some("Select an online HarmonyOS device to toggle Overdraw.")
         );
+        let helper = tools
+            .children
+            .iter()
+            .find(|item| item.label == "ObfuscationHelper")
+            .unwrap();
+        assert_eq!(helper.label, "ObfuscationHelper");
+        assert!(!helper.disabled);
+        assert!(helper.run.is_some());
         text("View debugging menu")
     }
 

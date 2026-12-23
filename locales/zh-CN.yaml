@@ -2222,6 +2222,7 @@ release:
   modules: "模块"
   history: "历史"
   choose: "请选择"
+  no_modules: "当前工程中没有支持 ArkGuard 混淆规则的模块。"
   enabled: "为当前构建模式启用 ArkGuard"
   scenarios: "场景"
   all: "全选"
