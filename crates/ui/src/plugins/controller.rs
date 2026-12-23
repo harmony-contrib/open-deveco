@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use nsh_core::prelude::*;
-use open_deveco_core::plugin::{Catalog, PluginService};
+use open_deveco_core::plugin::{Catalog, PluginService, host::PluginUiEvent};
 
 use super::contributions::Workbench;
 use crate::{services::app_services, store, theme};
@@ -118,6 +118,23 @@ pub(crate) fn refresh_catalog() -> Arc<Catalog> {
 pub(crate) fn workspace_changed() {
     show(None);
     refresh_catalog();
+    store::tasks::clear_plugin_tasks();
+}
+
+/// Drain host progress and notifications on the UI thread. Host calls enqueue
+/// these into a bounded queue; UI state is only mutated here.
+pub(crate) fn poll_host_events() {
+    let events = service().drain_ui_events();
+    for event in events {
+        match event {
+            PluginUiEvent::Task(update) => store::tasks::plugin_update(update),
+            PluginUiEvent::Notification(notification) => store::notices::post_plugin(notification),
+        }
+    }
+}
+
+pub(crate) fn cancel_task(plugin_id: &str, task_id: &str) -> bool {
+    service().cancel_task(plugin_id, task_id)
 }
 
 pub(crate) fn open_manager() {

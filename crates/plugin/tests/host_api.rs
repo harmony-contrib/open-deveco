@@ -1,18 +1,23 @@
 //! End-to-end tests of the optional WIT import using a real component. The
 //! guest forwards one host response as its Response.data or propagates Err.
+use open_deveco_core::plugin::host::PluginUiEvent;
 use open_deveco_plugin::{
-    PluginHost,
+    MemorySecretVault, PluginHost,
     api::{PluginService, Request, host::HostEvent},
 };
 use serde_json::{Value, json};
-use std::{fs, sync::mpsc::sync_channel};
+use std::{
+    fs,
+    sync::{Arc, mpsc::sync_channel},
+    time::{Duration, Instant},
+};
 use tempfile::TempDir;
 
 mod support;
-use support::component;
+use support::{component, script};
 
 struct Fixture {
-    host: PluginHost,
+    host: Arc<PluginHost>,
     root: TempDir,
     package: TempDir,
 }
@@ -28,7 +33,7 @@ persistent = true
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let host = PluginHost::open(root.path().join("profile")).unwrap();
+        let host = Arc::new(PluginHost::open(root.path().join("profile")).unwrap());
         host.set_workspace(Some(root.path()));
         Self {
             host,
@@ -38,7 +43,11 @@ impl Fixture {
     }
 
     fn install(&self, options: &str, op: Value) -> Result<(), String> {
-        fs::write(self.package.path().join("plugin.wasm"), component(op)).unwrap();
+        self.install_wasm(options, component(op))
+    }
+
+    fn install_wasm(&self, options: &str, wasm: Vec<u8>) -> Result<(), String> {
+        fs::write(self.package.path().join("plugin.wasm"), wasm).unwrap();
         fs::write(
             self.package.path().join("extension.toml"),
             format!(
@@ -47,7 +56,7 @@ id = "sample"
 name = "Sample"
 version = "1.0.0"
 schema_version = 1
-api_version = "^1.5"
+api_version = "^1.7"
 component = "plugin.wasm"
 {options}
 [[commands]]
@@ -214,4 +223,206 @@ fn project_requires_separate_approval_and_a_matching_current_workspace() {
     f.host.set_workspace(None);
     f.host.set_workspace(Some(root));
     assert!(f.invoke().is_err());
+}
+
+#[test]
+fn background_progress_and_notifications_reach_the_host_outbox() {
+    let f = Fixture::new();
+    let operations = [
+        json!({"op":"reportProgress","task_id":"sync","fraction":0.25,"message":"Fetching","cancellable":true}),
+        json!({"op":"reportProgress","task_id":"sync","fraction":0.5,"message":"Applying","cancellable":true}),
+        json!({"op":"reportProgress","task_id":"sync","fraction":1.0,"message":"Done","cancellable":false}),
+        json!({"op":"notify","group":"plugins","severity":"success","title":"Sync complete","body":"All modules updated","actions":[{"title":"Open","command":"sample.run"}]}),
+    ];
+    f.install("", operations[0].clone()).unwrap();
+    assert!(f.invoke().unwrap_err().contains("host.progress"));
+    f.install_wasm(
+        "permissions=['host.progress','host.notifications']",
+        script(&operations, false),
+    )
+    .unwrap();
+    f.authorize();
+    let generation = f.host.catalog().generation;
+    assert_eq!(f.invoke().unwrap(), Value::Null);
+    let events = f.host.drain_ui_events();
+    let updates: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            PluginUiEvent::Task(update) if update.task_id == "sync" && update.active => {
+                Some(update.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(updates.len(), 3);
+    assert!((updates[0].fraction - 0.25).abs() < f32::EPSILON);
+    assert_eq!(updates[1].message, "Applying");
+    assert!(!updates[2].cancellable);
+    assert!(
+        updates
+            .iter()
+            .all(|update| update.plugin_id == "sample" && update.generation == generation)
+    );
+    let notification = events
+        .iter()
+        .find_map(|event| match event {
+            PluginUiEvent::Notification(notification) => Some(notification),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(notification.title, "Sync complete");
+    assert_eq!(notification.actions.len(), 1);
+    assert_eq!(notification.actions[0].command, "sample.run");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, PluginUiEvent::Task(update) if update.task_id == "sync" && !update.active))
+    );
+
+    f.install(
+        "permissions=['host.progress','host.notifications']",
+        json!({"op":"notify","group":"plugins","severity":"info","title":"Bad","body":"","actions":[{"title":"Open","command":"other.run"}]}),
+    )
+    .unwrap();
+    f.authorize();
+    assert!(f.invoke().unwrap_err().contains("not registered"));
+}
+
+#[test]
+fn background_tasks_queue_and_cancel_through_the_runtime() {
+    let f = Fixture::new();
+    let report = json!({"op":"reportProgress","task_id":"long","fraction":0.0,"message":"Working","cancellable":true});
+    f.install_wasm("permissions=['host.progress']", script(&[report], true))
+        .unwrap();
+    f.authorize();
+    let host = f.host.clone();
+    let worker = std::thread::spawn(move || {
+        host.invoke_background(Request {
+            kind: "command".into(),
+            command: "sample.run".into(),
+            ..Default::default()
+        })
+    });
+    let started = Instant::now();
+    loop {
+        let events = f.host.drain_ui_events();
+        if events.iter().any(|event| {
+            matches!(event, PluginUiEvent::Task(update) if update.task_id == "long" && update.active)
+        }) {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "background task did not report progress"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(f.host.cancel_task("sample", "long"));
+    let error = worker.join().unwrap().unwrap_err();
+    assert!(error.contains("cancelled"), "{error}");
+    assert!(
+        f.host
+            .drain_ui_events()
+            .iter()
+            .any(|event| matches!(event, PluginUiEvent::Task(update) if update.task_id == "long" && !update.active))
+    );
+}
+
+#[test]
+fn secrets_use_the_installed_vault_and_isolate_plugin_and_workspace() {
+    let f = Fixture::new();
+    f.host
+        .set_secret_vault(Arc::new(MemorySecretVault::new()))
+        .unwrap();
+    f.install(
+        "",
+        json!({"op":"secretsSet","key":"api.token","value":"alpha"}),
+    )
+    .unwrap();
+    assert!(f.invoke().unwrap_err().contains("storage.secrets"));
+    f.install(
+        "permissions=['storage.secrets']",
+        json!({"op":"secretsSet","key":"api.token","value":"alpha"}),
+    )
+    .unwrap();
+    f.authorize();
+    assert_eq!(f.invoke().unwrap(), Value::Null);
+    f.install(
+        "permissions=['storage.secrets']",
+        json!({"op":"secretsGet","key":"api.token"}),
+    )
+    .unwrap();
+    f.authorize();
+    assert_eq!(f.invoke().unwrap(), json!("alpha"));
+
+    let other = tempfile::tempdir().unwrap();
+    f.host.set_workspace(Some(other.path()));
+    f.authorize();
+    assert_eq!(f.invoke().unwrap(), Value::Null);
+    f.install(
+        "permissions=['storage.secrets']",
+        json!({"op":"secretsSet","key":"api.token","value":"beta"}),
+    )
+    .unwrap();
+    f.authorize();
+    f.invoke().unwrap();
+    f.install(
+        "permissions=['storage.secrets']",
+        json!({"op":"secretsGet","key":"api.token"}),
+    )
+    .unwrap();
+    f.authorize();
+    assert_eq!(f.invoke().unwrap(), json!("beta"));
+
+    f.host.set_workspace(Some(f.root.path()));
+    f.install(
+        "permissions=['storage.secrets']",
+        json!({"op":"secretsGet","key":"api.token"}),
+    )
+    .unwrap();
+    f.authorize();
+    assert_eq!(f.invoke().unwrap(), json!("alpha"));
+    f.install(
+        "permissions=['storage.secrets']",
+        json!({"op":"secretsDelete","key":"api.token"}),
+    )
+    .unwrap();
+    f.authorize();
+    assert_eq!(f.invoke().unwrap(), json!(true));
+    f.install(
+        "permissions=['storage.secrets']",
+        json!({"op":"secretsDelete","key":"api.token"}),
+    )
+    .unwrap();
+    f.authorize();
+    assert_eq!(f.invoke().unwrap(), json!(false));
+}
+
+#[test]
+fn https_requests_validate_method_headers_and_scopes_before_any_network() {
+    let f = Fixture::new();
+    let network = "permissions=['network.https']\n[host]\nhosts=['api.example.org']";
+    for (op, expected) in [
+        (
+            json!({"op":"http","method":"POST","url":"https://other.example.org/v1","headers":{},"body":"{}"}),
+            "outside approved",
+        ),
+        (
+            json!({"op":"http","method":"POST","url":"https://api.example.org/v1","headers":{"Host":"evil.test"},"body":"{}"}),
+            "not allowed",
+        ),
+        (
+            json!({"op":"http","method":"GET","url":"https://api.example.org/v1","headers":{},"body":"{}"}),
+            "POST and PUT",
+        ),
+        (
+            json!({"op":"http","method":"PATCH","url":"https://api.example.org/v1","headers":{},"body":"{}"}),
+            "Invalid host call",
+        ),
+    ] {
+        f.install(network, op).unwrap();
+        f.authorize();
+        let error = f.invoke().unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
 }

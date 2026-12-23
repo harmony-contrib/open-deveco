@@ -3,7 +3,7 @@
 use crate::host_api::HostContext;
 
 use std::sync::{
-    Arc, Mutex,
+    Arc, Condvar, Mutex, MutexGuard, TryLockError,
     atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc::{SyncSender, TrySendError, sync_channel},
 };
@@ -28,6 +28,11 @@ const MAX_BYTES: usize = 4 << 20;
 const MEMORY: usize = 64 << 20;
 const FUEL: u64 = 100_000_000;
 const TIMEOUT: Duration = Duration::from_secs(2);
+// Background commands run on a separate cancellable channel. Quick UI calls
+// keep the two-second budget and never wait behind background work.
+const TASK_TIMEOUT: Duration = Duration::from_secs(30);
+const TASK_FUEL: u64 = 5_000_000_000;
+const TASK_CONCURRENCY: usize = 4;
 
 /// One clock per engine. Sleep indefinitely while there are no calls. The
 /// last sender disappearing shuts it down, even if the runtime is dropped
@@ -138,6 +143,7 @@ impl Runtime {
             clock: self.clock.clone(),
             cached: Mutex::new(None),
             cancelled: Arc::new(AtomicBool::new(false)),
+            gate: Gate::default(),
         })
     }
 }
@@ -148,11 +154,105 @@ pub(crate) enum RuntimeFailure {
     Trap,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Quick,
+    Background,
+}
+
+impl Mode {
+    fn timeout(self) -> Duration {
+        match self {
+            Self::Quick => TIMEOUT,
+            Self::Background => TASK_TIMEOUT,
+        }
+    }
+
+    fn fuel(self) -> u64 {
+        match self {
+            Self::Quick => FUEL,
+            Self::Background => TASK_FUEL,
+        }
+    }
+}
+
+/// Per-invocation deadline shared with the epoch callback. A plugin that
+/// reports progress promotes its quick invocation to the background budget.
+#[derive(Clone)]
+struct Deadline(Arc<Mutex<Instant>>);
+
+impl Deadline {
+    fn new(at: Instant) -> Self {
+        Self(Arc::new(Mutex::new(at)))
+    }
+
+    fn get(&self) -> Instant {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set(&self, at: Instant) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = at;
+    }
+}
+
+/// Bounded admission for background executions of one component.
+#[derive(Default)]
+struct Gate {
+    active: Mutex<usize>,
+    ready: Condvar,
+}
+
+struct GatePermit<'a>(&'a Gate);
+
+impl Drop for GatePermit<'_> {
+    fn drop(&mut self) {
+        let mut active = self.0.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        self.0.ready.notify_one();
+    }
+}
+
+impl Gate {
+    fn enter<'a>(
+        &'a self,
+        limit: usize,
+        cancel: &AtomicBool,
+        generation_cancel: &AtomicBool,
+        deadline: Instant,
+    ) -> Result<GatePermit<'a>, String> {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if generation_cancel.load(Ordering::Acquire) {
+                return Err("Plugin cancelled".into());
+            }
+            if cancel.load(Ordering::Acquire) {
+                return Err("Plugin task cancelled".into());
+            }
+            if *active < limit {
+                *active += 1;
+                return Ok(GatePermit(self));
+            }
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or("Plugin task timed out")?;
+            if remaining.is_zero() {
+                return Err("Plugin task timed out".into());
+            }
+            let (guard, _) = self
+                .ready
+                .wait_timeout(active, remaining.min(Duration::from_millis(25)))
+                .unwrap_or_else(|e| e.into_inner());
+            active = guard;
+        }
+    }
+}
+
 pub(crate) struct Compiled {
     pre: InstancePre<State>,
     cached: Mutex<Option<Session>>,
     clock: Clock,
     cancelled: Arc<AtomicBool>,
+    gate: Gate,
 }
 
 impl Compiled {
@@ -173,14 +273,20 @@ impl Compiled {
         self.run(request, None, None, |_| {})
     }
 
-    pub(crate) fn invoke_with_host(
+    pub(crate) fn invoke_with_host_mode(
         &self,
         request: &str,
         host: HostContext,
         notify: impl FnOnce(RuntimeFailure),
+        background: bool,
     ) -> Result<String, String> {
         let generation = host.persistent_generation();
-        self.run(request, Some(host), generation, notify)
+        let mode = if background {
+            Mode::Background
+        } else {
+            Mode::Quick
+        };
+        self.run_mode(request, Some(host), generation, notify, mode)
     }
 
     fn run(
@@ -190,37 +296,114 @@ impl Compiled {
         generation: Option<u64>,
         notify: impl FnOnce(RuntimeFailure),
     ) -> Result<String, String> {
+        self.run_mode(request, host, generation, notify, Mode::Quick)
+    }
+
+    fn lock_cached(
+        &self,
+        cancel: &AtomicBool,
+        deadline: Instant,
+    ) -> Result<MutexGuard<'_, Option<Session>>, String> {
+        loop {
+            if self.cancelled.load(Ordering::Acquire) {
+                return Err("Plugin cancelled".into());
+            }
+            if cancel.load(Ordering::Acquire) {
+                return Err("Plugin task cancelled".into());
+            }
+            match self.cached.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(TryLockError::Poisoned(_)) => return Err("Plugin host interrupted".into()),
+                Err(TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        return Err("Plugin task timed out".into());
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+    }
+
+    fn run_mode(
+        &self,
+        request: &str,
+        host: Option<HostContext>,
+        generation: Option<u64>,
+        notify: impl FnOnce(RuntimeFailure),
+        mode: Mode,
+    ) -> Result<String, String> {
         if request.len() > MAX_BYTES {
             return Err("Plugin request exceeds 4 MiB".into());
         }
-        let mut cache = generation
-            .map(|_| {
-                self.cached
-                    .try_lock()
-                    .map_err(|_| "Persistent plugin is busy")
-            })
-            .transpose()?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut host = host;
+        if let Some(host) = host.as_mut() {
+            host.set_cancel_token(cancel.clone());
+        }
         if self.cancelled.load(Ordering::Acquire) {
             return Err("Plugin cancelled".into());
         }
+        let deadline_at = Instant::now() + mode.timeout();
+        let _permit = if mode == Mode::Background {
+            let limit = if generation.is_some() {
+                1
+            } else {
+                TASK_CONCURRENCY
+            };
+            Some(
+                self.gate
+                    .enter(limit, &cancel, &self.cancelled, deadline_at)?,
+            )
+        } else {
+            None
+        };
+        let mut cache = if generation.is_some() {
+            if mode == Mode::Quick {
+                Some(
+                    self.cached
+                        .try_lock()
+                        .map_err(|_| "Persistent plugin is busy")?,
+                )
+            } else {
+                Some(self.lock_cached(&cancel, deadline_at)?)
+            }
+        } else {
+            None
+        };
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err("Plugin cancelled".into());
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err("Plugin task cancelled".into());
+        }
         let _running = self.clock.start()?;
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = Deadline::new(deadline_at);
         let mut session = cache
             .as_mut()
             .and_then(|slot| slot.take())
             .filter(|s| s.generation == generation)
-            .unwrap_or_else(|| Session::new(self.pre.engine(), generation, deadline));
-        let result = session.execute(self, request, host, deadline);
+            .unwrap_or_else(|| Session::new(self.pre.engine(), generation));
+        let result = session.execute(self, request, host, deadline.clone(), mode, cancel.clone());
+        let final_deadline = deadline.get();
         if self.cancelled.load(Ordering::Acquire) {
             return Err("Plugin cancelled".into());
         }
-        if Instant::now() >= deadline {
-            notify(RuntimeFailure::Timeout);
+        if cancel.load(Ordering::Acquire) {
+            return Err("Plugin task cancelled".into());
+        }
+        let failure = std::cell::Cell::new(Some(notify));
+        let report = |kind| {
+            if let Some(callback) = failure.take() {
+                callback(kind);
+            }
+        };
+        if Instant::now() >= final_deadline {
+            report(RuntimeFailure::Timeout);
             return Err("Plugin timed out".into());
         }
         let body = result.map_err(|e| {
             if e.downcast_ref::<wasmtime::Trap>().is_some() {
-                notify(RuntimeFailure::Trap);
+                report(RuntimeFailure::Trap);
             }
             format!("Plugin execution failed: {e:#}")
         })??;
@@ -236,6 +419,9 @@ impl Compiled {
                 self.cancel();
                 return Err("Plugin cancelled".into());
             }
+            if cancel.load(Ordering::Acquire) {
+                return Err("Plugin task cancelled".into());
+            }
         }
         Ok(body)
     }
@@ -244,7 +430,9 @@ impl Compiled {
 struct State {
     limits: StoreLimits,
     host: Option<HostContext>,
-    deadline: Instant,
+    deadline: Deadline,
+    cancel: Arc<AtomicBool>,
+    background: bool,
 }
 
 fn host_call(
@@ -255,14 +443,37 @@ fn host_call(
         let input = input.to_str(&context)?;
         (HostContext::parse(&input), input.len())
     };
-    let state = context.data_mut();
-    let result = request.and_then(|call| {
-        state
-            .host
-            .as_mut()
-            .ok_or("No active host context")?
-            .call(call, bytes, state.deadline)
-    });
+    let mut promote = false;
+    let result = {
+        let state = context.data_mut();
+        let deadline = state.deadline.get();
+        match request {
+            Err(error) => Err(error),
+            Ok(call) => match state.host.as_mut() {
+                Some(host) => {
+                    let output = host.call(call, bytes, deadline);
+                    promote = host.take_promoted();
+                    output
+                }
+                None => Err("No active host context".into()),
+            },
+        }
+    };
+    if promote {
+        let extended = {
+            let state = context.data_mut();
+            if state.background {
+                false
+            } else {
+                state.background = true;
+                state.deadline.set(Instant::now() + TASK_TIMEOUT);
+                true
+            }
+        };
+        if extended {
+            context.set_fuel(TASK_FUEL)?;
+        }
+    }
     Ok((result,))
 }
 
@@ -273,7 +484,7 @@ struct Session {
 }
 
 impl Session {
-    fn new(engine: &Engine, generation: Option<u64>, deadline: Instant) -> Self {
+    fn new(engine: &Engine, generation: Option<u64>) -> Self {
         let limits = StoreLimitsBuilder::new()
             .memories(1)
             .memory_size(MEMORY)
@@ -287,7 +498,9 @@ impl Session {
             State {
                 limits,
                 host: None,
-                deadline,
+                deadline: Deadline::new(Instant::now()),
+                cancel: Arc::new(AtomicBool::new(false)),
+                background: false,
             },
         );
         store.limiter(|state| &mut state.limits);
@@ -303,15 +516,22 @@ impl Session {
         compiled: &Compiled,
         request: &str,
         host: Option<HostContext>,
-        deadline: Instant,
+        deadline: Deadline,
+        mode: Mode,
+        cancel: Arc<AtomicBool>,
     ) -> wasmtime::Result<Result<String, String>> {
         let store = &mut self.store;
-        store.data_mut().deadline = deadline;
-        store.set_fuel(FUEL)?;
+        store.data_mut().deadline = deadline.clone();
+        store.data_mut().cancel = cancel.clone();
+        store.data_mut().background = mode == Mode::Background;
+        store.set_fuel(mode.fuel())?;
         store.set_epoch_deadline(1);
         let cancelled = compiled.cancelled.clone();
         store.epoch_deadline_callback(move |_| {
-            if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+            if cancelled.load(Ordering::Acquire)
+                || cancel.load(Ordering::Acquire)
+                || Instant::now() >= deadline.get()
+            {
                 Ok(UpdateDeadline::Interrupt)
             } else {
                 Ok(UpdateDeadline::Continue(1))

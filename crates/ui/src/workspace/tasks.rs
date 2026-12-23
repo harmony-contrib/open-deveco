@@ -286,6 +286,69 @@ mod tests {
     }
 
     #[component]
+    fn PluginTaskHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::tasks::plugin_update(open_deveco_core::plugin::host::PluginTaskUpdate {
+            plugin_id: "demo.tools".into(),
+            generation: 1,
+            task_id: "sync".into(),
+            fraction: 0.4,
+            message: "Fetching artifacts".into(),
+            cancellable: true,
+            active: true,
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || {
+                let count = pending()
+                    .iter()
+                    .filter(|task| matches!(&task.id, store::tasks::Id::Plugin(..)))
+                    .count();
+                format!("{count} plugin jobs")
+            }))
+            .child(
+                nsh_base::button()
+                    .test_id("finish-plugin-task")
+                    .on_press(move || {
+                        store::tasks::plugin_update(
+                            open_deveco_core::plugin::host::PluginTaskUpdate {
+                                plugin_id: "demo.tools".into(),
+                                generation: 1,
+                                task_id: "sync".into(),
+                                fraction: 0.0,
+                                message: String::new(),
+                                cancellable: false,
+                                active: false,
+                            },
+                        );
+                    })
+                    .child(text("Finish plugin task")),
+            )
+            .child(view().flex_1())
+            .child(trigger())
+    }
+
+    #[test]
+    fn plugin_progress_reaches_status_bar_and_finishing_removes_it() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PluginTaskHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1040.), px(720.));
+        let mut app = Headless::start(config).expect("plugin task list");
+        app.wait_for("1 plugin jobs")?;
+        app.press("id:tasks.trigger")?;
+        app.wait_for("Fetching artifacts")?;
+        app.wait_for("40%")?;
+        app.press("Cancel Task")?;
+        app.press("Finish plugin task")?;
+        app.wait_for("0 plugin jobs")?;
+        Ok(())
+    }
+
+    #[component]
     fn Background() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(LanguageOption::En);

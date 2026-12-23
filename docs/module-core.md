@@ -183,9 +183,9 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 ### 版本与数据流
 
-- 清单的 `schema_version = 1` 约束 TOML 字段，`api_version` 约束宿主 API 的 SemVer 版本（当前 `1.5.0`），`version` 使用插件自己的 SemVer。新主版本需要保留受支持的旧版解码器或明确拒绝加载。
+- 清单的 `schema_version = 1` 约束 TOML 字段，`api_version` 约束宿主 API 的 SemVer 版本（当前 `1.7.0`），`version` 使用插件自己的 SemVer。新主版本需要保留受支持的旧版解码器或明确拒绝加载。
 - `PluginService::catalog()` 返回 `Arc<Catalog>`。注册表变更会发布新一代快照。UI 与 LSP 从同一份快照取语言、命令、菜单、主题和扩展。停用的插件只保留管理信息。读取、筛选、菜单开合都不进入 Wasm。
-- [host.rs](../crates/core/src/plugin/host.rs) 定义 `HostCall`、`HostOptions`、`Project`、`SyntaxNode`、`HostEvent`。`PluginService::set_project` 只接收当前根目录的工程模型。宿主和 SDK 共用协议，SDK 无需启用 `ide` 特性。
+- [host.rs](../crates/core/src/plugin/host.rs) 定义 `HostCall`、`HostOptions`、`Project`、`SyntaxNode`、`HostEvent`，以及 API 1.7 的 `HttpMethod`、`HttpResponse`、`NotificationAction`、`PluginNotification`、`PluginTaskUpdate` 与 `PluginUiEvent`。`PluginService::set_project` 只接收当前根目录的工程模型。宿主和 SDK 共用协议，SDK 无需启用 `ide` 特性。
 - `Catalog::language_targets` 返回文件所属语言族和具体语言。`providers_for_path` 枚举附加服务，不改变文件的主语言。内置插件用 `PluginInfo.builtin` 标识，禁用后 `Catalog.builtin_languages` 保持为真，以免独立模式的默认服务重新启用。
 - 每次调用携带快照的 `generation`。宿主在任务开始前和返回后检查版本，UI 在应用编辑前还要核对文档、选区与内容。独立调用方传 0 时，宿主使用当前代。
 - [WIT 接口](../crates/plugin-sdk/wit/extension.wit) 定义 `invoke-v1` 函数。SDK 在 JSON 中传递 `Request`、`Response` 及获准的私有存储快照。语言行列从零开始，列按 UTF-16 计算，语义高亮范围按 UTF-8 字节计算。插件无权持有编辑器的句柄。一次命令只能替换触发时选中的文本，宿主负责撤销与焦点。

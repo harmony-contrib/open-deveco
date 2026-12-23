@@ -47,6 +47,27 @@ pub(super) fn run_from_panel(id: &str, values: Values, tab: Option<usize>) {
     invoke(PALETTE, &Target::focused(), id, Some((values, tab)), None);
 }
 
+/// Run a plugin command from a notification action. Revalidate that the
+/// declaring plugin is still enabled and the command is still registered.
+pub(crate) fn run_from_notification(plugin_id: &str, id: &str) {
+    let current = catalog();
+    let available = current
+        .plugins
+        .iter()
+        .any(|plugin| plugin.id == plugin_id && plugin.enabled)
+        && current
+            .commands
+            .iter()
+            .any(|command| command.id == id && command.plugin_id == plugin_id);
+    if !available {
+        return report_error(nsh_core::t!("plugins.unavailable"));
+    }
+    super::app_owner().run(|| {
+        show(None);
+        dispatch(PALETTE, &Target::focused(), id);
+    });
+}
+
 pub(super) fn run_lens(provider: &str, id: &str, line: u32, column: u32, name: &str) {
     let target = Target::focused();
     if !catalog()
@@ -147,7 +168,7 @@ fn invoke(
         request.data["name"] = name.into();
     }
     background_task(
-        move |service| service.invoke(request),
+        move |service| service.invoke_background(request),
         move |result| {
             let same_page = ui_state().with_untracked(|s| s.revision == revision);
             if from_panel {

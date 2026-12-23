@@ -3,6 +3,7 @@
 use super::{Activity, emulator, inspection, requests::Query, sdk, state};
 use crate::i18n::tr;
 use nsh_core::prelude::*;
+use open_deveco_core::plugin::host::PluginTaskUpdate;
 use open_deveco_core::{EmulatorCommand, EmulatorStatus, SdkDownloadStage, TaskContext};
 use std::{
     path::Path,
@@ -35,6 +36,7 @@ pub(crate) enum Id {
     Emulator(String, Option<u32>),
     Image(u64),
     Worker(u64),
+    Plugin(String, String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +111,28 @@ impl Worker {
 struct Registry {
     serial: u64,
     workers: Vec<Worker>,
+    plugin_tasks: Vec<Task>,
+}
+
+/// Upsert or remove a status-bar task reported by a plugin invocation.
+pub(crate) fn plugin_update(update: PluginTaskUpdate) {
+    let id = Id::Plugin(update.plugin_id, update.task_id.clone());
+    registry().update(|r| {
+        r.plugin_tasks.retain(|task| task.id != id);
+        if update.active {
+            r.plugin_tasks.push(Task {
+                id,
+                name: update.task_id.into(),
+                detail: update.message.into(),
+                progress: Some(update.fraction.clamp(0.0, 1.0)),
+                cancellable: update.cancellable,
+            });
+        }
+    });
+}
+
+pub(crate) fn clear_plugin_tasks() {
+    registry().update(|r| r.plugin_tasks.clear());
 }
 
 fn registry() -> Signal<Registry> {
@@ -296,7 +320,10 @@ pub(crate) fn pending() -> Vec<Task> {
             cancellable: false,
         });
     }
-    registry().with(|r| tasks.extend(r.workers.iter().map(Worker::snapshot)));
+    registry().with(|r| {
+        tasks.extend(r.workers.iter().map(Worker::snapshot));
+        tasks.extend(r.plugin_tasks.iter().cloned());
+    });
     tasks
 }
 
@@ -325,6 +352,19 @@ pub(crate) fn cancel(id: Id) {
                         poll();
                     }
                 }
+            }
+        }
+        Id::Plugin(plugin_id, task_id) => {
+            if crate::plugins::cancel_task(&plugin_id, &task_id) {
+                registry().update(|r| {
+                    if let Some(task) = r
+                        .plugin_tasks
+                        .iter_mut()
+                        .find(|task| task.id == Id::Plugin(plugin_id.clone(), task_id.clone()))
+                    {
+                        task.cancellable = false;
+                    }
+                });
             }
         }
         Id::Devices | Id::RegistrySearch => {}

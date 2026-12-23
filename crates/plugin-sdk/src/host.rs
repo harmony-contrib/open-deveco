@@ -12,8 +12,12 @@
 //! }
 //! ```
 use crate::api::host::HostCall;
-pub use crate::api::host::{Context, DirEntry, HostEvent, Project, ProjectModule, SyntaxNode};
+pub use crate::api::host::{
+    Context, DirEntry, HostEvent, HttpMethod, HttpResponse, NotificationAction, Project,
+    ProjectModule, SyntaxNode,
+};
 use serde::{Serialize, de::DeserializeOwned};
+use std::collections::BTreeMap;
 
 fn call<T: DeserializeOwned>(request: HostCall) -> Result<T, String> {
     let json = serde_json::to_string(&request).map_err(|e| e.to_string())?;
@@ -129,6 +133,99 @@ pub fn download(url: &str) -> Result<Vec<u8>, String> {
 /// Fetch a UTF-8 response from an approved HTTPS host (`network.https`).
 pub fn get(url: &str) -> Result<String, String> {
     String::from_utf8(download(url)?).map_err(|_| "Expected a UTF-8 response".into())
+}
+
+/// Send a bounded UTF-8 request to an exact approved HTTPS host (`network.https`).
+/// Only GET, POST, PUT and DELETE are accepted. Custom headers use the host
+/// allowlist (for example `Authorization` and `Content-Type`); redirects,
+/// proxies, compressed responses and non-public addresses are rejected.
+pub fn request(
+    method: HttpMethod,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Result<HttpResponse, String> {
+    let headers = headers
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect::<BTreeMap<_, _>>();
+    call(HostCall::Http {
+        method,
+        url: url.into(),
+        headers,
+        body: body.map(str::to_owned),
+    })
+}
+
+/// Send an HTTPS POST with an optional allowlisted header list.
+pub fn post(url: &str, headers: &[(&str, &str)], body: &str) -> Result<HttpResponse, String> {
+    request(HttpMethod::Post, url, headers, Some(body))
+}
+
+/// Send an HTTPS PUT with an optional allowlisted header list.
+pub fn put(url: &str, headers: &[(&str, &str)], body: &str) -> Result<HttpResponse, String> {
+    request(HttpMethod::Put, url, headers, Some(body))
+}
+
+/// Send an HTTPS DELETE with an optional allowlisted header list.
+pub fn delete(url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, String> {
+    request(HttpMethod::Delete, url, headers, None)
+}
+
+/// Report background task progress and register the task in the IDE status bar
+/// (`host.progress`). Calling this at the start of a command promotes the
+/// invocation from the two-second quick budget to the cancellation-aware
+/// background channel. `fraction` is between 0 and 1.
+pub fn report_progress(
+    task_id: &str,
+    fraction: f32,
+    message: &str,
+    cancellable: bool,
+) -> Result<(), String> {
+    call(HostCall::ReportProgress {
+        task_id: task_id.into(),
+        fraction,
+        message: message.into(),
+        cancellable,
+    })
+}
+
+/// Show a notification in the IDE toast stack and Notifications tool window
+/// (`host.notifications`). Actions must reference commands declared by this
+/// plugin; the IDE revalidates them when pressed.
+pub fn notify(
+    group: &str,
+    severity: &str,
+    title: &str,
+    body: &str,
+    actions: &[NotificationAction],
+) -> Result<(), String> {
+    call(HostCall::Notify {
+        group: group.into(),
+        severity: severity.into(),
+        title: title.into(),
+        body: body.into(),
+        actions: actions.to_vec(),
+    })
+}
+
+/// Read one credential from the OS keyring (`storage.secrets`), isolated to
+/// this plugin ID and the active workspace. Returns `None` when absent.
+pub fn secret_get(key: &str) -> Result<Option<String>, String> {
+    call(HostCall::SecretsGet { key: key.into() })
+}
+
+/// Store or replace one credential in the OS keyring (`storage.secrets`).
+pub fn secret_set(key: &str, value: &str) -> Result<(), String> {
+    call(HostCall::SecretsSet {
+        key: key.into(),
+        value: value.into(),
+    })
+}
+
+/// Delete one credential and report whether it existed (`storage.secrets`).
+pub fn secret_delete(key: &str) -> Result<bool, String> {
+    call(HostCall::SecretsDelete { key: key.into() })
 }
 
 /// Queue a notification with a bounded JSON payload (`host.events`).

@@ -201,7 +201,7 @@ impl PluginHost {
                             command: ext.id.clone(),
                             ..Default::default()
                         };
-                        if let Err(err) = host.dispatch_from(request, Some(&event)) {
+                        if let Err(err) = host.dispatch_from(request, Some(&event), false) {
                             log::warn!("Event delivery to {} failed: {err}", ext.id);
                         }
                     }

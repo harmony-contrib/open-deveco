@@ -1,8 +1,9 @@
 //! Versioned host-call messages shared by a guest SDK and its embedding host.
 //! Authorization, plugin identity and the workspace root always come from the host.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// Additional scopes declared by an extension. Paths use forward slashes and
 /// name directories relative to the current workspace. Hosts are exact DNS names.
@@ -42,6 +43,164 @@ pub struct HostEvent {
     pub data: Value,
 }
 
+/// Groups accepted by `host::notify`. The IDE maps them to notification filters.
+pub const NOTIFICATION_GROUPS: [&str; 8] = [
+    "general",
+    "build",
+    "toolchain",
+    "git",
+    "device",
+    "debug",
+    "learn",
+    "plugins",
+];
+
+/// Notification severities accepted by `host::notify`.
+pub const NOTIFICATION_SEVERITIES: [&str; 4] = ["info", "success", "warning", "error"];
+
+/// A button shown on a plugin notification. The command must be declared by
+/// the notifying plugin and is revalidated when the user presses it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NotificationAction {
+    pub title: String,
+    pub command: String,
+}
+
+impl NotificationAction {
+    pub fn new(title: impl Into<String>, command: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            command: command.into(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for NotificationAction {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Full {
+            #[serde(default)]
+            title: Option<String>,
+            command: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Command(String),
+            Full(Full),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Command(command) => Ok(Self {
+                title: command.clone(),
+                command,
+            }),
+            Raw::Full(Full { title, command }) => Ok(Self {
+                title: title
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or_else(|| command.clone()),
+                command,
+            }),
+        }
+    }
+}
+
+/// Restricted HTTPS request method. No other verb or automatic redirect is allowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HttpMethod {
+    Get,
+    Post,
+    Put,
+    Delete,
+}
+
+impl HttpMethod {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Delete => "DELETE",
+        }
+    }
+}
+
+impl std::fmt::Display for HttpMethod {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for HttpMethod {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_uppercase().as_str() {
+            "GET" => Ok(Self::Get),
+            "POST" => Ok(Self::Post),
+            "PUT" => Ok(Self::Put),
+            "DELETE" => Ok(Self::Delete),
+            _ => Err("Expected one of GET, POST, PUT or DELETE".into()),
+        }
+    }
+}
+
+impl Serialize for HttpMethod {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for HttpMethod {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        value.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// Bounded response returned by `host::request`. Bodies are UTF-8 text; use
+/// `host::download` for binary GET responses.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub headers: BTreeMap<String, String>,
+    pub body: String,
+}
+
+/// A background task progress snapshot delivered to the IDE status bar.
+/// `active` becomes false when the invocation exits or is cancelled.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PluginTaskUpdate {
+    pub plugin_id: String,
+    pub generation: u64,
+    pub task_id: String,
+    pub fraction: f32,
+    pub message: String,
+    pub cancellable: bool,
+    pub active: bool,
+}
+
+/// A notification accepted by the host for presentation in the IDE.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginNotification {
+    pub plugin_id: String,
+    pub generation: u64,
+    pub group: String,
+    pub severity: String,
+    pub title: String,
+    pub body: String,
+    pub actions: Vec<NotificationAction>,
+}
+
+/// Host UI requests drained by the embedding application. The host fills in
+/// plugin identity and generation; callers never supply either field.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PluginUiEvent {
+    Task(PluginTaskUpdate),
+    Notification(PluginNotification),
+}
+
 /// Wire payload of the optional `host-call-v1` import. Successful replies
 /// encode the method's return type as JSON. Errors use the WIT error arm.
 #[derive(Debug, Serialize, Deserialize)]
@@ -49,14 +208,65 @@ pub struct HostEvent {
 pub enum HostCall {
     Context {},
     Project {},
-    SyntaxTree { language: String },
-    DocumentSyntaxTree { language: String, uri: String },
-    Log { message: String },
-    ListDir { path: String },
-    ReadFile { path: String },
-    WriteFile { path: String, text: String },
-    Download { url: String },
-    Emit { topic: String, data: Value },
+    SyntaxTree {
+        language: String,
+    },
+    DocumentSyntaxTree {
+        language: String,
+        uri: String,
+    },
+    Log {
+        message: String,
+    },
+    ListDir {
+        path: String,
+    },
+    ReadFile {
+        path: String,
+    },
+    WriteFile {
+        path: String,
+        text: String,
+    },
+    Download {
+        url: String,
+    },
+    Emit {
+        topic: String,
+        data: Value,
+    },
+    ReportProgress {
+        task_id: String,
+        fraction: f32,
+        message: String,
+        cancellable: bool,
+    },
+    Notify {
+        group: String,
+        severity: String,
+        title: String,
+        body: String,
+        #[serde(default)]
+        actions: Vec<NotificationAction>,
+    },
+    Http {
+        method: HttpMethod,
+        url: String,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+        #[serde(default)]
+        body: Option<String>,
+    },
+    SecretsGet {
+        key: String,
+    },
+    SecretsSet {
+        key: String,
+        value: String,
+    },
+    SecretsDelete {
+        key: String,
+    },
 }
 
 /// A named syntax node in the current document. The root has no parent.

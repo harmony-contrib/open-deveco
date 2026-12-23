@@ -285,7 +285,13 @@ mod tests {
             incoming: false,
             calls: 0,
             traffic: 0,
-            downloaded: false,
+            https_requests: 0,
+            tasks: Arc::default(),
+            secrets: Arc::new(crate::secrets::MemorySecretVault::new()),
+            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            task_ids: Vec::new(),
+            background: false,
+            promoted: false,
         };
         let deadline = Instant::now() + Duration::from_secs(2);
         assert!(
@@ -386,7 +392,13 @@ mod tests {
             incoming: false,
             calls: 0,
             traffic: 0,
-            downloaded: false,
+            https_requests: 0,
+            tasks: Arc::default(),
+            secrets: Arc::new(crate::secrets::MemorySecretVault::new()),
+            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            task_ids: Vec::new(),
+            background: false,
+            promoted: false,
         };
         let deadline = Instant::now() + Duration::from_secs(2);
         for (language, target) in [

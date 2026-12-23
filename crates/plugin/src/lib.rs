@@ -14,9 +14,11 @@ pub use open_deveco_core::plugin::point;
 mod refactor;
 mod registry;
 mod runtime;
+mod secrets;
 mod service;
 mod source;
 mod storage;
+mod tasks;
 pub mod tools;
 mod windows;
 
@@ -32,6 +34,7 @@ pub use package::PluginManifest;
 use package::{Package, ValidateManifest};
 use registry::{Entry, Record, Registry, remove_copy, writer_lock};
 use runtime::Runtime;
+pub use secrets::{MemorySecretVault, SecretVault};
 pub use source::package_digest;
 use source::{Import, Sources};
 
@@ -53,6 +56,8 @@ pub struct PluginHost {
     engine: OnceLock<Result<Runtime, String>>,
     lifecycle: OnceLock<lifecycle::Observer>,
     on_change: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    tasks: Arc<tasks::TaskHub>,
+    secrets: RwLock<Option<Arc<dyn SecretVault>>>,
 }
 
 impl PluginHost {
@@ -140,6 +145,8 @@ impl PluginHost {
             engine: OnceLock::new(),
             lifecycle: OnceLock::new(),
             on_change: OnceLock::new(),
+            tasks: Arc::default(),
+            secrets: RwLock::new(None),
         })
     }
 
@@ -175,6 +182,41 @@ impl PluginHost {
         self.syntax
             .set(reader)
             .map_err(|_| "Syntax reader already registered".into())
+    }
+
+    /// Replace the OS keyring backend used by `storage.secrets`. Headless hosts
+    /// and tests can install an in-memory vault before invoking plugins.
+    pub fn set_secret_vault(&self, vault: Arc<dyn SecretVault>) -> Result<(), String> {
+        let mut slot = self.secrets.write().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Err("Plugin secret vault already set".into());
+        }
+        *slot = Some(vault);
+        Ok(())
+    }
+
+    fn secret_vault(&self) -> Arc<dyn SecretVault> {
+        self.secrets
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(secrets::system)
+    }
+
+    /// Run a command on the cancellable background task channel. Background
+    /// invocations queue per persistent plugin instead of failing busy.
+    pub fn invoke_background(&self, request: Request) -> Result<Response, String> {
+        self.dispatch_from(request, None, true)
+    }
+
+    /// Cancel one active background task by its plugin-scoped task ID.
+    pub fn cancel_task(&self, plugin_id: &str, task_id: &str) -> bool {
+        self.tasks.cancel(plugin_id, task_id)
+    }
+
+    /// Drain progress and notification requests for the UI thread.
+    pub fn drain_ui_events(&self) -> Vec<api::host::PluginUiEvent> {
+        self.tasks.drain()
     }
 
     /// Notify the embedding application to release services belonging to retired plugins.
@@ -226,8 +268,10 @@ impl PluginHost {
             next.rebuild()?;
         }
         let next = Arc::new(next);
+        let generation = next.catalog.generation;
         let previous = std::mem::replace(&mut *active, next.clone());
         drop(active);
+        self.tasks.retire_except(generation);
         let mut changed = previous.index.records != next.index.records
             || previous.index.disabled_builtins != next.index.disabled_builtins;
         let mut cleanup = Ok(());
@@ -384,6 +428,7 @@ impl PluginHost {
         &self,
         mut req: Request,
         event: Option<&api::host::HostEvent>,
+        background: bool,
     ) -> Result<Response, String> {
         let snapshot = self.snapshot();
         let catalog = &snapshot.catalog;
@@ -549,7 +594,7 @@ impl PluginHost {
         let api::storage::Reply {
             response: reply,
             storage,
-        } = self.invoke_component(&snapshot, &id, call)?;
+        } = self.invoke_component(&snapshot, &id, call, background)?;
         if let Some(text) = source {
             annotations::check_reply(manifest, &text, &reply)?;
         }
@@ -663,8 +708,10 @@ impl PluginService for PluginHost {
             }
         }
         let next = Arc::new(next);
+        let generation = next.catalog.generation;
         let previous = std::mem::replace(&mut *current, next.clone());
         drop(current);
+        self.tasks.retire_except(generation);
         if let Some(callback) = self.on_change.get() {
             callback();
         }
@@ -862,6 +909,18 @@ impl PluginService for PluginHost {
     }
 
     fn invoke(&self, request: Request) -> Result<Response, String> {
-        self.dispatch_from(request, None)
+        self.dispatch_from(request, None, false)
+    }
+
+    fn invoke_background(&self, request: Request) -> Result<Response, String> {
+        self.dispatch_from(request, None, true)
+    }
+
+    fn drain_ui_events(&self) -> Vec<api::host::PluginUiEvent> {
+        self.tasks.drain()
+    }
+
+    fn cancel_task(&self, plugin_id: &str, task_id: &str) -> bool {
+        self.tasks.cancel(plugin_id, task_id)
     }
 }
