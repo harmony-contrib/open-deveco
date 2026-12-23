@@ -20,6 +20,7 @@ use nsh_core::{
 use open_deveco_core::{
     AppAnalyzerCategory as Category, AppQualityReport, BuildMode, DeviceState,
     GraphicsFrameCapture, QualityFormat, QualityMode, QualityRule as Rule, QualitySettings,
+    UiInspectorNode,
 };
 use std::{
     path::PathBuf,
@@ -54,6 +55,7 @@ struct State {
     frame: Option<Arc<GraphicsFrameCapture>>,
     step: usize,
     heat: bool,
+    inspector_import: Option<UiInspectorNode>,
 }
 
 fn state() -> Signal<State> {
@@ -100,6 +102,18 @@ pub(crate) fn open() {
 pub(crate) fn graphics() {
     open();
     go(Page::Graphics)
+}
+/// Open AppAnalyzer with UX detection ready for an ArkUI Inspector node.
+pub(crate) fn run_ux_detect_from_inspector(node: UiInspectorNode) {
+    open();
+    state().update(|s| {
+        if !s.settings.categories.contains(&Category::Ux) {
+            s.settings.categories.push(Category::Ux);
+        }
+        s.page = Page::Home;
+        s.error = None;
+        s.inspector_import = Some(node);
+    });
 }
 pub(super) fn graphics_button() -> impl IntoElement {
     secondary_icon_button(Lucide::Layers, tr("quality.graphics"), graphics)
@@ -470,6 +484,44 @@ fn home() -> impl IntoElement {
                 ),
         )
         .child(hint("quality.description"))
+        .child(when(
+            || state().with(|s| s.inspector_import.is_some()),
+            || {
+                let node = state()
+                    .with(|s| s.inspector_import.clone())
+                    .unwrap_or_default();
+                let summary = if node.id.trim().is_empty() {
+                    node.widget_type.clone()
+                } else {
+                    format!("{} #{}", node.widget_type, node.id)
+                };
+                row()
+                    .w_full()
+                    .p_2()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .test_id("quality.inspector-import")
+                    .child(
+                        text(nsh_core::t!(
+                            "quality.inspector_import",
+                            node = summary.as_str()
+                        ))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(|| theme().foreground),
+                    )
+                    .child(icon_button(
+                        Lucide::X,
+                        tr("quality.clear"),
+                        || false,
+                        || state().update(|s| s.inspector_import = None),
+                    ))
+            },
+        ))
         .child(selectors())
         .child(heading("quality.categories"))
         .child(categories)
@@ -713,6 +765,43 @@ mod tests {
         app.press("返回 AppAnalyzer")?;
         app.press("图形分析器")?;
         app.wait_for("捕获单帧")?;
+        Ok(())
+    }
+
+    #[component]
+    fn InspectorImportHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        state().set(State::default());
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                button()
+                    .test_id("run-inspector-ux")
+                    .on_press(|| {
+                        run_ux_detect_from_inspector(UiInspectorNode {
+                            id: "list_1".into(),
+                            widget_type: "List".into(),
+                            ..Default::default()
+                        })
+                    })
+                    .child(text("Run inspector UX")),
+            )
+            .child(body())
+    }
+
+    #[test]
+    fn inspector_node_opens_ux_detect_in_app_analyzer() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(460.), Points(980.)),
+            ..EngineConfig::new(Root::of::<InspectorImportHarness>())
+        })
+        .unwrap();
+        app.wait_for("id:run-inspector-ux")?;
+        app.press("id:run-inspector-ux")?;
+        app.wait_for("ArkUI Inspector node: List #list_1")?;
+        app.wait_for("id:quality.inspector-import")?;
         Ok(())
     }
 }

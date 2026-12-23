@@ -1,5 +1,6 @@
 //! Process selection and per-frame views for the Inspector tool window.
 use super::*;
+use crate::controls::{context_menu_action, with_context_menu};
 use open_deveco_core::{DeviceProcessInfo, StateBindingEntry};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -575,28 +576,60 @@ fn bindings() -> impl IntoElement {
             let entry = e.clone();
             let label = format!("{} {} = {}", e.decorator, e.name, e.value);
             let targets = format!("#{} → {}", e.owner_id, e.component_ids.join(", "));
-            col = col.child(
-                button()
-                    .test_id(&format!("inspector-binding-{i}"))
-                    .w_full()
-                    .flex_col()
-                    .p_2()
-                    .gap_1()
-                    .hover(|s| s.bg(|| theme().accent))
-                    .on_press(move || highlight(&entry))
-                    .child(
-                        text(label)
-                            .w_full()
-                            .text_size(px(12.))
-                            .text_color(|| theme().foreground),
-                    )
-                    .child(
-                        text(targets)
-                            .w_full()
-                            .text_size(px(11.))
-                            .text_color(|| theme().muted_foreground),
-                    ),
-            );
+            let location = binding_location(&entry);
+            let activate_entry = entry.clone();
+            let menu_entry = entry.clone();
+            let mut row = button()
+                .test_id(&format!("inspector-binding-{i}"))
+                .w_full()
+                .flex_col()
+                .p_2()
+                .gap_1()
+                .hover(|s| s.bg(|| theme().accent))
+                .on_press(move || {
+                    highlight(&activate_entry);
+                    if !jump_binding_source(&activate_entry) {
+                        store::set_status_custom(tr("inspector.binding_missing")().to_string());
+                    }
+                })
+                .child(
+                    text(label)
+                        .w_full()
+                        .text_size(px(12.))
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    text(targets)
+                        .w_full()
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                );
+            if let Some(location) = location {
+                row = row.child(
+                    text(format!("{} {location}", tr("inspector.binding_location")()))
+                        .test_id(&format!("inspector-binding-location-{i}"))
+                        .w_full()
+                        .truncate()
+                        .text_size(px(10.5))
+                        .text_color(|| theme().ring),
+                );
+            }
+            col = col.child(with_context_menu(
+                row,
+                [context_menu_action(
+                    Some(Lucide::FileCode),
+                    tr("inspector.jump_declaration"),
+                    None,
+                    || false,
+                    move || {
+                        highlight(&menu_entry);
+                        if !jump_binding_source(&menu_entry) {
+                            store::set_status_custom(tr("inspector.binding_missing")().to_string());
+                        }
+                    },
+                )
+                .into_element()],
+            ));
         }
         col.into_element()
     }))

@@ -73,7 +73,7 @@ impl Column {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Row {
+pub(super) enum Row {
     Class(usize),
     Object(usize, usize),
 }
@@ -284,7 +284,7 @@ fn cell(column: Column, value: String, share: String) -> View {
     body
 }
 
-fn line(row: Row, h: &Heap, s: &Options) -> impl IntoElement {
+fn line(row: Row, h: &Heap, s: &Options) -> AnyElement {
     let compare = s.mode.compares();
     let (id, title, depth, object, expand, metrics) = match row {
         Row::Class(i) => {
@@ -410,7 +410,7 @@ fn line(row: Row, h: &Heap, s: &Options) -> impl IntoElement {
     for value in metrics {
         line = line.child(value);
     }
-    line
+    with_context_menu(line, row_menu(h, row)).into_element()
 }
 
 fn stats(

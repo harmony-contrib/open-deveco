@@ -14,11 +14,15 @@ use nsh_base::{h_resizable, resizable_panel, theme, v_resizable};
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 use nsh_core::{LineHeight, PointerEvents, PressEvent};
-use open_deveco_core::{UiInspectorNode, UiInspectorSnapshot, UiRect, WorkspaceSearchMatch};
+use open_deveco_core::{
+    InspectorSource, StateBindingEntry, UiInspectorNode, UiInspectorSnapshot, UiRect,
+    WorkspaceSearchMatch,
+};
 
 use crate::controls::{
-    badge_pill, button, empty_state_card, icon_button, item_background, lucide_icon,
-    primary_icon_button, secondary_icon_button, text_field, version_badge,
+    badge_pill, button, context_menu_action, empty_state_card, icon_button, item_background,
+    lucide_icon, primary_icon_button, secondary_icon_button, text_field, version_badge,
+    with_context_menu,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
@@ -208,6 +212,330 @@ fn toggle_inspector_collapsed(idx: usize) {
             s.collapsed.insert(idx);
         }
     });
+}
+
+fn subtree_end(nodes: &[UiInspectorNode], idx: usize) -> usize {
+    let Some(depth) = nodes.get(idx).map(|node| node.depth) else {
+        return idx + 1;
+    };
+    let mut end = idx + 1;
+    while end < nodes.len() && nodes[end].depth > depth {
+        end += 1;
+    }
+    end
+}
+
+fn focus_inspector_subtree(idx: usize) {
+    inspector_state().update(|s| {
+        s.filter.clear();
+        let mut ancestor = parent_index(&s.nodes, idx);
+        while let Some(parent) = ancestor {
+            s.collapsed.remove(&parent);
+            ancestor = parent_index(&s.nodes, parent);
+        }
+        s.collapsed.remove(&idx);
+        select_node(s, idx);
+    });
+}
+
+fn expand_inspector_subtree(idx: usize) {
+    inspector_state().update(|s| {
+        let end = subtree_end(&s.nodes, idx);
+        for item in idx..end {
+            s.collapsed.remove(&item);
+        }
+    });
+}
+
+fn collapse_inspector_subtree(idx: usize) {
+    inspector_state().update(|s| {
+        let end = subtree_end(&s.nodes, idx);
+        if end > idx + 1 {
+            s.collapsed.insert(idx);
+        }
+    });
+}
+
+fn copy_node_json(node: &UiInspectorNode) {
+    let json = serde_json::to_string_pretty(node).unwrap_or_default();
+    store::copy_text_to_clipboard("Node JSON", json);
+}
+
+fn copy_node_attributes(node: &UiInspectorNode) {
+    let text = node
+        .attributes
+        .iter()
+        .map(|(key, value)| format!("{key}: {value}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    store::copy_text_to_clipboard("Attributes", text);
+}
+
+fn inspector_node_menu(idx: usize, node: UiInspectorNode) -> Vec<AnyElement> {
+    let profiler_node = node.clone();
+    let memory_node = node.clone();
+    let ux_node = node.clone();
+    let json_node = node.clone();
+    let attr_node = node.clone();
+    let has_children = inspector_state()
+        .with_untracked(|s| s.nodes.len() > idx + 1 && s.nodes[idx + 1].depth > s.nodes[idx].depth);
+    vec![
+        context_menu_action(
+            Some(Lucide::Activity),
+            tr("inspector.show_in_profiler"),
+            None,
+            || false,
+            move || crate::panels::profiler::show_inspector_node(profiler_node.clone()),
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::MemoryStick),
+            tr("inspector.inspect_memory"),
+            None,
+            || false,
+            move || crate::panels::profiler::inspect_inspector_memory(memory_node.clone()),
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::ShieldCheck),
+            tr("inspector.run_ux_detect"),
+            None,
+            || false,
+            move || crate::panels::quality::run_ux_detect_from_inspector(ux_node.clone()),
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::FileCode),
+            tr("panels.inspector_locate_source"),
+            None,
+            || inspector_state().with(|s| s.source_busy),
+            move || {
+                inspector_state().update(|s| {
+                    if idx < s.nodes.len() {
+                        select_node(s, idx);
+                    }
+                });
+                locate_selected_source();
+            },
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::Crosshair),
+            tr("inspector.focus_subtree"),
+            None,
+            || false,
+            move || focus_inspector_subtree(idx),
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::ChevronsUpDown),
+            tr("inspector.expand_subtree"),
+            None,
+            move || !has_children,
+            move || expand_inspector_subtree(idx),
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::ChevronsDownUp),
+            tr("inspector.collapse_subtree"),
+            None,
+            move || !has_children,
+            move || collapse_inspector_subtree(idx),
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::Copy),
+            tr("inspector.copy_node_json"),
+            None,
+            || false,
+            move || copy_node_json(&json_node),
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::ClipboardPaste),
+            tr("inspector.copy_attributes"),
+            None,
+            || false,
+            move || copy_node_attributes(&attr_node),
+        )
+        .into_element(),
+    ]
+}
+
+fn selected_node_menu() -> Vec<AnyElement> {
+    let Some(node) = selected_inspector_node() else {
+        return Vec::new();
+    };
+    let Some(idx) = inspector_state().with_untracked(|s| s.selected_idx) else {
+        return Vec::new();
+    };
+    inspector_node_menu(idx, node)
+}
+
+fn binding_nodes<'a>(
+    snapshot: &'a UiInspectorSnapshot,
+    entry: &StateBindingEntry,
+) -> Vec<&'a UiInspectorNode> {
+    snapshot
+        .nodes
+        .iter()
+        .chain(snapshot.rs_nodes.iter())
+        .filter(|node| {
+            node.component_id.as_deref().is_some_and(|id| {
+                id == entry.owner_id || entry.component_ids.iter().any(|wanted| wanted == id)
+            }) || entry.component_ids.iter().any(|wanted| wanted == &node.id)
+        })
+        .collect()
+}
+
+fn binding_source_hint(entry: &StateBindingEntry) -> Option<InspectorSource> {
+    inspector_state().with(|s| {
+        let snapshot = s.snapshot.as_ref()?;
+        binding_nodes(snapshot, entry)
+            .into_iter()
+            .find_map(|node| node.debug_line.clone())
+    })
+}
+
+struct BindingSource {
+    full_path: std::path::PathBuf,
+    relative: String,
+    line: u32,
+    column: u32,
+}
+
+fn resolve_binding_source(entry: &StateBindingEntry) -> Option<BindingSource> {
+    let project = app_services().project;
+    if let Some(hint) = binding_source_hint(entry)
+        && let Some((relative, path)) = match_source(&hint.file, store::search_files())
+    {
+        let content = project.read_project_file(&path).unwrap_or_default();
+        let (line, column) =
+            declaration_position(&content, entry, &entry.name).unwrap_or((hint.line, hint.column));
+        return Some(BindingSource {
+            full_path: path,
+            relative,
+            line,
+            column,
+        });
+    }
+    let root = store::current_project_root();
+    if entry.name.trim().is_empty() {
+        return None;
+    }
+    let matches = project
+        .search_workspace_text(&root, &entry.name, false, 64)
+        .ok()?;
+    let mut best: Option<(WorkspaceSearchMatch, usize)> = None;
+    for found in matches.into_iter().filter(|m| {
+        let path = m.relative_path.to_ascii_lowercase();
+        path.ends_with(".ets") || path.ends_with(".ts") || path.ends_with(".etsx")
+    }) {
+        let preview = found.preview.to_lowercase();
+        let name = entry.name.to_lowercase();
+        let decorator = entry.decorator.to_lowercase();
+        if !preview.contains(&name) {
+            continue;
+        }
+        let mut score = 50usize;
+        if !decorator.is_empty() && preview.contains(&decorator) {
+            score += 100;
+        } else if preview.contains('@') {
+            score += 20;
+        }
+        if preview.contains(&format!("{name}:"))
+            || preview.contains(&format!("{name} :"))
+            || preview.contains(&format!("{name} ="))
+        {
+            score += 30;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|(_, best_score)| score > *best_score)
+        {
+            best = Some((found, score));
+        }
+    }
+    let (found, _) = best?;
+    let column = if found.column > 0 {
+        found.column
+    } else {
+        found.preview.find(&entry.name).map_or(1, |byte| {
+            found.preview[..byte].encode_utf16().count() as u32 + 1
+        })
+    };
+    Some(BindingSource {
+        full_path: found.full_path,
+        relative: found.relative_path,
+        line: found.line,
+        column,
+    })
+}
+
+pub(super) fn binding_location(entry: &StateBindingEntry) -> Option<String> {
+    resolve_binding_source(entry)
+        .map(|source| format!("{}:{}:{}", source.relative, source.line, source.column))
+}
+
+fn declaration_position(
+    content: &str,
+    entry: &StateBindingEntry,
+    needle: &str,
+) -> Option<(u32, u32)> {
+    let lines: Vec<&str> = content.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(byte) = line.find(needle) else {
+            continue;
+        };
+        let before = line[..byte].chars().next_back();
+        let after = line[byte + needle.len()..].chars().next();
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+            || after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let decorator = entry.decorator.trim();
+        let previous = i
+            .checked_sub(1)
+            .and_then(|p| lines.get(p))
+            .copied()
+            .unwrap_or("");
+        let has_decorator = decorator.is_empty()
+            || line.contains(decorator)
+            || previous.contains(decorator)
+            || [
+                "@State",
+                "@Link",
+                "@Prop",
+                "@Provide",
+                "@Consume",
+                "@ObjectLink",
+                "@Watch",
+            ]
+            .iter()
+            .any(|item| line.contains(item) || previous.contains(item));
+        let looks_declaration = line.contains(':') || line.contains('=') || line.contains('(');
+        if has_decorator && looks_declaration {
+            let column = line[..byte].encode_utf16().count() as u32 + 1;
+            return Some((i as u32 + 1, column));
+        }
+    }
+    None
+}
+
+pub(super) fn jump_binding_source(entry: &StateBindingEntry) -> bool {
+    let Some(source) = resolve_binding_source(entry) else {
+        return false;
+    };
+    store::open_diagnostic_location(source.full_path, source.line, source.column);
+    store::set_status_custom(format!(
+        "{} {}:{}:{}",
+        tr("inspector.jump_declaration")(),
+        source.relative,
+        source.line,
+        source.column
+    ));
+    true
 }
 
 fn parent_index(nodes: &[UiInspectorNode], idx: usize) -> Option<usize> {
@@ -976,8 +1304,7 @@ fn inspector_canvas() -> impl IntoElement {
 
                                     let drawn =
                                         signal((screen_w as f32 * scale, screen_h as f32 * scale));
-                                    canvas = canvas.child(
-                                        view()
+                                    let canvas_hit = view()
                                             .test_id("inspector-canvas")
                                             .on_layout(move |bounds: &Bounds<Points>| {
                                                 drawn.set((bounds.size.width.0, bounds.size.height.0))
@@ -1032,8 +1359,11 @@ fn inspector_canvas() -> impl IntoElement {
                                                     return;
                                                 };
                                                 set_inspector_selected_idx(idx);
-                                            }),
-                                    );
+                                            });
+                                    canvas = canvas.child(with_context_menu(
+                                        canvas_hit,
+                                        selected_node_menu(),
+                                    ));
 
                                     canvas.into_element()
                                 })),
@@ -1109,6 +1439,7 @@ fn inspector_tree_pane() -> impl IntoElement {
                             },
                             move |item, rank| {
                                 let (orig_idx, node) = item.get_untracked();
+                                let menu_node = node.clone();
                                 let indent = px((node.depth.min(10) * 12) as f32 + 6.0);
                                 let selected = move || {
                                     inspector_state().with(|s| {
@@ -1145,87 +1476,106 @@ fn inspector_tree_pane() -> impl IntoElement {
                                     }
                                 });
 
-                                rows.node(
-                                    move || rank.get(),
-                                    node.depth,
-                                    anchor,
-                                    move || {
-                                        (has_children && can_fold_tree())
-                                            .then(|| !inspector_collapsed(orig_idx))
-                                    },
-                                    move || toggle_inspector_collapsed(orig_idx),
-                                )
-                                .test_id(&format!("inspector-node-{orig_idx}"))
-                                .selected(selected)
-                                .on_press(move || {
-                                    anchor.focus();
-                                    set_inspector_selected_idx(orig_idx);
-                                })
-                                .w_full()
-                                .min_w(px(0.0))
-                                .pl(indent)
-                                .pr_2()
-                                .py_1()
-                                .rounded(move || theme().radius)
-                                .bg(move || item_background(selected(), false))
-                                .hover(|s| s.bg(move || item_background(selected(), true)))
-                                .focus_visible(|s| {
-                                    s.outline(px(2.0)).outline_color(move || theme().ring)
-                                })
-                                .flex_col()
-                                .items_start()
-                                .gap_0p5()
-                                .child(
-                                    view()
-                                        .w_full()
-                                        .min_w(px(0.0))
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(when(
-                                            move || has_children && can_fold_tree(),
-                                            move || {
-                                                button()
-                                                    .test_id(&format!(
-                                                        "inspector-toggle-{orig_idx}"
-                                                    ))
-                                                    .accessibility_label(tr(
-                                                        "panels.inspector_toggle",
-                                                    ))
-                                                    .w(px(16.0))
-                                                    .h(px(16.0))
-                                                    .flex_shrink_0()
-                                                    .items_center()
-                                                    .justify_center()
+                                let row = rows
+                                    .node(
+                                        move || rank.get(),
+                                        node.depth,
+                                        anchor,
+                                        move || {
+                                            (has_children && can_fold_tree())
+                                                .then(|| !inspector_collapsed(orig_idx))
+                                        },
+                                        move || toggle_inspector_collapsed(orig_idx),
+                                    )
+                                    .test_id(&format!("inspector-node-{orig_idx}"))
+                                    .selected(selected)
+                                    .on_press(move || {
+                                        anchor.focus();
+                                        set_inspector_selected_idx(orig_idx);
+                                    })
+                                    .w_full()
+                                    .min_w(px(0.0))
+                                    .pl(indent)
+                                    .pr_2()
+                                    .py_1()
+                                    .rounded(move || theme().radius)
+                                    .bg(move || item_background(selected(), false))
+                                    .hover(|s| s.bg(move || item_background(selected(), true)))
+                                    .focus_visible(|s| {
+                                        s.outline(px(2.0)).outline_color(move || theme().ring)
+                                    })
+                                    .flex_col()
+                                    .items_start()
+                                    .gap_0p5()
+                                    .child(
+                                        view()
+                                            .w_full()
+                                            .min_w(px(0.0))
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(when(
+                                                move || has_children && can_fold_tree(),
+                                                move || {
+                                                    button()
+                                                        .test_id(&format!(
+                                                            "inspector-toggle-{orig_idx}"
+                                                        ))
+                                                        .accessibility_label(tr(
+                                                            "panels.inspector_toggle",
+                                                        ))
+                                                        .w(px(16.0))
+                                                        .h(px(16.0))
+                                                        .flex_shrink_0()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .rounded(px(3.0))
+                                                        .hover(|s| s.bg(move || theme().accent))
+                                                        .on_press(move || {
+                                                            toggle_inspector_collapsed(orig_idx)
+                                                        })
+                                                        .child(lucide_icon(
+                                                            move || {
+                                                                if inspector_collapsed(orig_idx) {
+                                                                    Lucide::ChevronRight
+                                                                } else {
+                                                                    Lucide::ChevronDown
+                                                                }
+                                                            },
+                                                            12.0,
+                                                            move || color(theme().muted_foreground),
+                                                        ))
+                                                },
+                                            ))
+                                            .child(
+                                                view()
+                                                    .px_1p5()
+                                                    .py_0p5()
                                                     .rounded(px(3.0))
-                                                    .hover(|s| s.bg(move || theme().accent))
-                                                    .on_press(move || {
-                                                        toggle_inspector_collapsed(orig_idx)
-                                                    })
-                                                    .child(lucide_icon(
-                                                        move || {
-                                                            if inspector_collapsed(orig_idx) {
-                                                                Lucide::ChevronRight
-                                                            } else {
-                                                                Lucide::ChevronDown
-                                                            }
-                                                        },
-                                                        12.0,
-                                                        move || color(theme().muted_foreground),
-                                                    ))
-                                            },
-                                        ))
-                                        .child(
-                                            view()
-                                                .px_1p5()
-                                                .py_0p5()
-                                                .rounded(px(3.0))
-                                                .bg(move || theme().muted)
-                                                .child(
-                                                    text(type_label)
-                                                        .text_size(px(10.5))
+                                                    .bg(move || theme().muted)
+                                                    .child(
+                                                        text(type_label)
+                                                            .text_size(px(10.5))
+                                                            .line_height(LineHeight::Normal)
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(move || {
+                                                                if selected() {
+                                                                    theme()
+                                                                        .sidebar_primary_foreground
+                                                                } else {
+                                                                    theme().foreground
+                                                                }
+                                                            }),
+                                                    ),
+                                            )
+                                            .when(!text_summary.is_empty(), |v| {
+                                                v.child(
+                                                    text(text_summary)
+                                                        .flex_1()
+                                                        .min_w(px(0.0))
+                                                        .truncate()
+                                                        .text_size(px(11.5))
                                                         .line_height(LineHeight::Normal)
-                                                        .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(move || {
                                                             if selected() {
                                                                 theme().sidebar_primary_foreground
@@ -1233,57 +1583,44 @@ fn inspector_tree_pane() -> impl IntoElement {
                                                                 theme().foreground
                                                             }
                                                         }),
-                                                ),
-                                        )
-                                        .when(!text_summary.is_empty(), |v| {
-                                            v.child(
-                                                text(text_summary)
-                                                    .flex_1()
-                                                    .min_w(px(0.0))
-                                                    .truncate()
-                                                    .text_size(px(11.5))
-                                                    .line_height(LineHeight::Normal)
-                                                    .text_color(move || {
-                                                        if selected() {
-                                                            theme().sidebar_primary_foreground
-                                                        } else {
-                                                            theme().foreground
-                                                        }
-                                                    }),
-                                            )
-                                        })
-                                        .when(node.oversized_image(), |v| {
-                                            v.child(badge_pill(tr("inspector.oversized"), || {
-                                                crate::theme::warning()
-                                            }))
-                                        })
-                                        .when_some(node.memory_bytes, |v, b| {
-                                            v.child(badge_pill(format!("{b} B"), || theme().ring))
-                                        })
-                                        .when(clickable, |v| {
-                                            v.child(badge_pill(
-                                                tr("inspector.click"),
-                                                crate::theme::success,
-                                            ))
-                                        }),
-                                )
-                                .when(!bounds.is_empty(), |v| {
-                                    v.child(
-                                        text(bounds)
-                                            .w_full()
-                                            .min_w(px(0.0))
-                                            .truncate()
-                                            .text_size(px(10.0))
-                                            .line_height(LineHeight::Normal)
-                                            .text_color(move || {
-                                                if selected() {
-                                                    theme().sidebar_primary_foreground
-                                                } else {
-                                                    theme().muted_foreground
-                                                }
+                                                )
+                                            })
+                                            .when(node.oversized_image(), |v| {
+                                                v.child(badge_pill(
+                                                    tr("inspector.oversized"),
+                                                    crate::theme::warning,
+                                                ))
+                                            })
+                                            .when_some(node.memory_bytes, |v, b| {
+                                                v.child(badge_pill(format!("{b} B"), || {
+                                                    theme().ring
+                                                }))
+                                            })
+                                            .when(clickable, |v| {
+                                                v.child(badge_pill(
+                                                    tr("inspector.click"),
+                                                    crate::theme::success,
+                                                ))
                                             }),
                                     )
-                                })
+                                    .when(!bounds.is_empty(), |v| {
+                                        v.child(
+                                            text(bounds)
+                                                .w_full()
+                                                .min_w(px(0.0))
+                                                .truncate()
+                                                .text_size(px(10.0))
+                                                .line_height(LineHeight::Normal)
+                                                .text_color(move || {
+                                                    if selected() {
+                                                        theme().sidebar_primary_foreground
+                                                    } else {
+                                                        theme().muted_foreground
+                                                    }
+                                                }),
+                                        )
+                                    });
+                                with_context_menu(row, inspector_node_menu(orig_idx, menu_node))
                             },
                         )),
                 ),
@@ -2138,13 +2475,22 @@ mod tests {
         });
         let mock_project = Arc::new(MockProject {
             queries,
-            matches: vec![WorkspaceSearchMatch {
-                relative_path: "entry/src/main/ets/pages/Index.ets".to_owned(),
-                full_path: src_path.clone(),
-                line: 18,
-                column: 5,
-                preview: "Button('Confirm').id('submit_btn')".to_owned(),
-            }],
+            matches: vec![
+                WorkspaceSearchMatch {
+                    relative_path: "entry/src/main/ets/pages/Index.ets".to_owned(),
+                    full_path: src_path.clone(),
+                    line: 18,
+                    column: 5,
+                    preview: "Button('Confirm').id('submit_btn')".to_owned(),
+                },
+                WorkspaceSearchMatch {
+                    relative_path: "entry/src/main/ets/pages/Index.ets".to_owned(),
+                    full_path: src_path.clone(),
+                    line: 21,
+                    column: 3,
+                    preview: "@State label: string = 'Ready'".to_owned(),
+                },
+            ],
         });
         set_app_services(AppServices {
             ai: None,
@@ -2167,11 +2513,11 @@ mod tests {
             cpp: Arc::new(MockLang(LanguageId::Cpp, "mock-cpp")),
         });
 
-        let mut app = Headless::start(EngineConfig {
-            viewport: Size::new(Points(520.0), Points(920.0)),
-            ..EngineConfig::new(Root::of::<InspectorHarness>())
-        })
-        .expect("headless inspector panel should start");
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<InspectorHarness>());
+        config.viewport = Size::new(Points(520.0), Points(920.0));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).expect("headless inspector panel should start");
 
         app.wait_for("已检测到设备数量: 1")?;
         app.wait_for("抓取布局树")?;
@@ -2193,6 +2539,14 @@ mod tests {
         assert!(app.shows("root_col"));
         app.press("id:inspector-toggle-0")?;
         app.wait_for("\"Hello Harmony\"")?;
+        app.right_click("id:inspector-node-0")?;
+        app.wait_for("折叠子树")?;
+        app.press("折叠子树")?;
+        app.wait_for_gone("id:inspector-node-1", Duration::from_millis(600))?;
+        app.right_click("id:inspector-node-0")?;
+        app.wait_for("展开子树")?;
+        app.press("展开子树")?;
+        app.wait_for("id:inspector-node-1")?;
 
         // Canvas click on the Confirm button area maps to device pixels and selects that node.
         let canvas = app
@@ -2208,6 +2562,26 @@ mod tests {
         app.press_at("id:inspector-canvas", at)?;
         app.wait_for("\"Confirm\"")?;
         app.wait_for("borderRadius")?;
+        app.right_click("id:inspector-canvas")?;
+        app.wait_for("复制节点 JSON")?;
+        app.press_key("escape")?;
+
+        app.right_click("id:inspector-node-2")?;
+        app.wait_for("在 Profiler 中显示节点详情")?;
+        app.wait_for("查看内存详情")?;
+        app.wait_for("在 AppAnalyzer 中运行体验检测")?;
+        app.wait_for("聚焦子树")?;
+        app.press("复制节点 JSON")?;
+        let json = app.screen().clipboard().unwrap_or_default().to_owned();
+        assert!(json.contains("submit_btn"), "clipboard={json}");
+        app.right_click("id:inspector-node-2")?;
+        app.press("复制属性")?;
+        let attrs = app.screen().clipboard().unwrap_or_default().to_owned();
+        assert!(attrs.contains("borderRadius: 12vp"), "clipboard={attrs}");
+        app.right_click("id:inspector-node-2")?;
+        app.press("在 Profiler 中显示节点详情")?;
+        app.right_click("id:inspector-node-2")?;
+        app.press("在 AppAnalyzer 中运行体验检测")?;
 
         // Locate source uses ProjectService search and opens the matching file.
         // The workspace root is controlled through the project service detection.
@@ -2217,7 +2591,12 @@ mod tests {
         app.wait_for("RSCanvas")?;
         app.press("状态绑定")?;
         app.wait_for("@State label = Ready")?;
+        app.wait_for("声明位置 entry/src/main/ets/pages/Index.ets:21:3")?;
+        app.right_click("id:inspector-binding-0")?;
+        app.wait_for("在编辑器中跳转到状态声明")?;
+        app.press_key("escape")?;
         app.press("id:inspector-binding-0")?;
+        app.wait_for("在编辑器中跳转到状态声明 entry/src/main/ets/pages/Index.ets:21:3")?;
         app.wait_for("\"Hello Harmony\"")?;
         app.press("id:inspector-3d")?;
         app.wait_for("拖动旋转")?;
