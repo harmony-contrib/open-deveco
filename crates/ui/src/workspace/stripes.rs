@@ -30,6 +30,7 @@ enum Entry {
     Device,
     Ohpm,
     Survey,
+    Feedback,
 }
 
 impl Entry {
@@ -41,7 +42,12 @@ impl Entry {
             Self::Device => "tabs.device",
             Self::Ohpm => "tabs.ohpm",
             Self::Survey => "maintenance.survey",
+            Self::Feedback => "maintenance.feedback",
         }
+    }
+
+    fn pinnable(self) -> bool {
+        !matches!(self, Self::Feedback | Self::Survey)
     }
 
     fn title(self) -> &'static str {
@@ -58,6 +64,7 @@ impl Entry {
             Self::Device => crate::icons::DEVICE_MANAGER_ICON,
             Self::Ohpm => Lucide::Package,
             Self::Survey => Lucide::MessageCircleQuestionMark,
+            Self::Feedback => Lucide::MessageSquare,
         }
     }
 
@@ -67,6 +74,7 @@ impl Entry {
             Self::Device => store::show_device_window(),
             Self::Ohpm => store::show_ohpm_window(),
             Self::Survey => false,
+            Self::Feedback => crate::maintenance::feedback_open(),
         }
     }
 
@@ -76,6 +84,7 @@ impl Entry {
             Self::Device => store::toggle_device_window(),
             Self::Ohpm => store::toggle_ohpm_window(),
             Self::Survey => crate::maintenance::open_survey(),
+            Self::Feedback => crate::maintenance::open_feedback(),
         }
     }
 
@@ -83,6 +92,7 @@ impl Entry {
         match self {
             Self::Panel(tool) => tool.in_stripe(),
             Self::Survey => true,
+            Self::Feedback => true,
             _ => self.visible() || store::stripe_tool_pinned(self.key()),
         }
     }
@@ -91,6 +101,7 @@ impl Entry {
         match self {
             Self::Panel(tool) => tool.remove(),
             Self::Survey => {}
+            Self::Feedback => {}
             _ => {
                 if self.visible() {
                     self.toggle();
@@ -155,6 +166,9 @@ pub(super) fn tool_options(tool: Tool, label: &'static str) -> impl IntoElement 
 }
 
 fn context_actions(entry: Entry) -> Vec<AnyElement> {
+    if entry == Entry::Feedback {
+        return Vec::new();
+    }
     let mut actions = vec![
         context_menu_action(
             Some(Lucide::PanelLeft),
@@ -255,7 +269,7 @@ fn search(query: &str) -> Vec<Entry> {
         })
         .map(Entry::Panel)
         .chain(Entry::WINDOWS)
-        .chain([Entry::Survey])
+        .chain([Entry::Survey, Entry::Feedback])
         .filter(|entry| entry.matches(&needle))
         .collect::<Vec<_>>();
     entries.sort_by_cached_key(|entry| entry.group());
@@ -290,7 +304,7 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Choose
             row.reveal(Default::default());
         }
     });
-    view()
+    let row_view = view()
         .element_ref(&row)
         .w_full()
         .h(px(28.))
@@ -338,31 +352,33 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Choose
                             .text_color(|| theme().muted_foreground)
                     },
                 )),
+        );
+    if entry.pinnable() {
+        row_view.child(
+            nsh_base::button()
+                .test_id(&format!("stripe.pin.{key}"))
+                .accessibility_label(move || entry.pin_label())
+                .w(px(24.))
+                .h(px(24.))
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(|s| s.bg(|| theme().sidebar_primary))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .tooltip(hint_tooltip(move || entry.pin_label()))
+                .on_press(move || popup.owner.run(|| store::toggle_stripe_pin(key)))
+                .child(lucide_icon(Lucide::Pin, 13.5, move || {
+                    color(if store::stripe_tool_pinned(key) {
+                        theme().ring
+                    } else {
+                        theme().muted_foreground.opacity(0.45)
+                    })
+                })),
         )
-        .when(!matches!(entry, Entry::Survey), |row| {
-            row.child(
-                nsh_base::button()
-                    .test_id(&format!("stripe.pin.{key}"))
-                    .accessibility_label(move || entry.pin_label())
-                    .w(px(24.))
-                    .h(px(24.))
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(|| theme().sidebar_primary))
-                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                    .tooltip(hint_tooltip(move || entry.pin_label()))
-                    .on_press(move || popup.owner.run(|| store::toggle_stripe_pin(key)))
-                    .child(lucide_icon(Lucide::Pin, 13.5, move || {
-                        color(if store::stripe_tool_pinned(key) {
-                            theme().ring
-                        } else {
-                            theme().muted_foreground.opacity(0.45)
-                        })
-                    })),
-            )
-        })
+    } else {
+        row_view
+    }
 }
 
 fn chooser(popup: Chooser) -> View {
@@ -519,6 +535,11 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
         move || entry.toggle(),
     );
     let drop_before = signal(None::<bool>);
+    let trigger = if entry.pinnable() {
+        with_context_menu(button, context_actions(entry)).into_element()
+    } else {
+        button.into_element()
+    };
     let row = view()
         .test_id(&format!("stripe.tool.{}", entry.key()))
         .w_full()
@@ -526,12 +547,8 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
         .flex_shrink_0()
         .relative()
         .items_center()
-        .justify_center();
-    let row = if matches!(entry, Entry::Survey) {
-        row.child(button)
-    } else {
-        row.child(with_context_menu(button, context_actions(entry)))
-    };
+        .justify_center()
+        .child(trigger);
     let row = if let Entry::Panel(tool) = entry {
         row.drag_value(DragValue::new(dock::DockDrag(tool)))
             .drag_preview(
@@ -727,14 +744,12 @@ pub(super) fn stripe(left: bool, focus: [Signal<bool>; 6]) -> impl IntoElement {
         rail.test_id("stripe.right")
             .border_l_1()
             .child(segment(Slot::RightTop, focus))
-            .child(when(
-                || Entry::WINDOWS.into_iter().any(Entry::in_stripe),
-                divider,
-            ))
+            .child(divider())
             .children(
                 Entry::WINDOWS
                     .map(move |entry| when(move || entry.in_stripe(), move || icon(entry, None))),
             )
+            .child(icon(Entry::Feedback, None))
             .child(gap)
             .child(when(
                 || {
@@ -798,6 +813,8 @@ mod tests {
             assert_eq!(git.origin.y.0 - problems.origin.y.0, 40.);
             let previewer = bounds("id:stripe.tool.tabs.previewer")?;
             assert!(previewer.origin.x >= right.origin.x);
+            let feedback = bounds("id:stripe.tool.maintenance.feedback")?;
+            assert!(feedback.origin.x >= right.origin.x);
             let mirror = bounds("id:stripe.tool.device_tools.mirror")?;
             assert!(mirror.origin.x >= left.origin.x);
             assert!(mirror.origin.x + mirror.size.width <= left.origin.x + left.size.width);
@@ -842,6 +859,70 @@ mod tests {
         app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
         assert!(app.screen().layout(icon)?.is_none());
         Ok(())
+    }
+
+    #[component]
+    fn FeedbackHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        view()
+            .size_full()
+            .flex_col()
+            .child(workspace_shell())
+            .child(crate::maintenance::notice_window())
+    }
+
+    fn feedback_workspace() -> Headless {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<FeedbackHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        Headless::start(config).expect("feedback tool window")
+    }
+
+    #[test]
+    fn right_stripe_feedback_entry_opens_preparation_and_escape_returns() -> Result<(), String> {
+        let mut app = feedback_workspace();
+        let icon = "id:stripe.tool.maintenance.feedback";
+        app.wait_for(icon)?;
+        let right = app
+            .screen()
+            .layout("id:stripe.right")?
+            .ok_or_else(|| "missing right stripe".to_owned())?
+            .bounds;
+        let layout = app
+            .screen()
+            .layout(icon)?
+            .ok_or_else(|| "missing feedback icon".to_owned())?;
+        assert!(layout.bounds.origin.x >= right.origin.x);
+        assert!(!layout.clipped);
+        app.press("Feedback")?;
+        app.wait_for("Open Draft on GitHub")?;
+        app.wait_for("text:/No logs, attachments or crash reports are added/")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Open Draft on GitHub", Duration::from_secs(1))?;
+        app.wait_for("id:stripe.right")
+    }
+
+    #[test]
+    fn more_tools_lists_feedback_without_pinning_and_opens_it_from_the_keyboard()
+    -> Result<(), String> {
+        let mut app = feedback_workspace();
+        app.wait_for("id:stripe.more")?;
+        app.press("id:stripe.more")?;
+        app.wait_for("id:stripe.search")?;
+        app.type_text("id:stripe.search", "feedback")?;
+        app.wait_for("id:stripe.open.maintenance.feedback")?;
+        assert!(
+            app.screen()
+                .layout("id:stripe.pin.maintenance.feedback")?
+                .is_none()
+        );
+        app.press_key("enter")?;
+        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        app.wait_for("Open Draft on GitHub")?;
+        app.press("Cancel")?;
+        app.wait_for_gone("Open Draft on GitHub", Duration::from_secs(1))?;
+        app.wait_for("id:stripe.right")
     }
 
     #[test]
