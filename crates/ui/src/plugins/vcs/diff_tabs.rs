@@ -31,6 +31,10 @@ impl Preview {
                 from.chars().take(8).collect::<String>(),
                 to.chars().take(8).collect::<String>()
             ),
+            Operation::CompareWorkingTree { .. } => nsh_core::t!("vcs.compare_with_local"),
+            Operation::CompareBranches { from, to, .. } => {
+                format!("{} ↔ {}", from.name, to.name)
+            }
             _ => nsh_core::t!("vcs.git"),
         };
         match self.path().and_then(|p| p.rsplit('/').next()) {
@@ -209,6 +213,8 @@ fn open(root: PathBuf, operation: Operation, jump: bool, line: Option<u32>) {
             | Operation::CommitDiff { .. }
             | Operation::CompareCommits { .. }
             | Operation::Compare { .. }
+            | Operation::CompareWorkingTree { .. }
+            | Operation::CompareBranches { .. }
     ) || operation.path().is_some_and(|p| !owned_file(&root, p))
     {
         return;

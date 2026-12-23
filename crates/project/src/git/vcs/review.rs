@@ -115,7 +115,7 @@ impl Repository<'_> {
         Ok(())
     }
 
-    fn merge_review(
+    pub(super) fn merge_review(
         &self,
         head: &str,
         branch: &str,

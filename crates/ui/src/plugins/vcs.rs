@@ -476,8 +476,16 @@ fn changes_worktree(operation: &Operation) -> bool {
                 | vcs::Workflow::Push(_)
                 | vcs::Workflow::FetchAll
                 | vcs::Workflow::DeleteRemoteBranch { .. }
+                | vcs::Workflow::CreateBranchFrom {
+                    checkout: false,
+                    ..
+                }
                 | vcs::Workflow::RenameBranch { .. }
                 | vcs::Workflow::ForceDeleteBranch { .. }
+                | vcs::Workflow::UpdateBranch { .. }
+                | vcs::Workflow::FetchRemote { .. }
+                | vcs::Workflow::PushUpTo { .. }
+                | vcs::Workflow::ExportCommit { .. }
         )
     ) {
         return false;
@@ -774,6 +782,11 @@ fn submit_in_project(operation: Operation, intent: Intent) {
                 merge::load(doc);
                 run(side.resolution(path.clone(), doc.clone()));
                 return;
+            }
+            if matches!(operation, Operation::Query(vcs::Query::Details { .. }))
+                && let Ok(Response::Snapshot(vcs::Snapshot::Details { message, .. })) = &result
+            {
+                workflows::seed_reword(message);
             }
             crate::projects::local::<Window>().update(|w| {
                 w.busy = false;

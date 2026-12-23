@@ -305,6 +305,20 @@ pub enum Operation {
         path: String,
         id: Option<String>,
     },
+    /// Compare a revision with the current working tree. Host-only: the
+    /// revision is resolved inside the selected repository.
+    #[serde(skip)]
+    CompareWorkingTree {
+        reference: String,
+    },
+    /// Compare two branches/tags as revisions. A path narrows the diff to one
+    /// file; without a path the whole branch comparison is returned.
+    #[serde(skip)]
+    CompareBranches {
+        from: GitRef,
+        to: GitRef,
+        path: Option<String>,
+    },
     #[serde(skip)]
     Fetch,
     #[serde(skip)]
@@ -339,6 +353,8 @@ impl Operation {
             Self::AbortMerge => "abortMerge",
             Self::CommitDiff { .. } => "commitDiff",
             Self::Compare { .. } => "compare",
+            Self::CompareWorkingTree { .. } => "compareWorkingTree",
+            Self::CompareBranches { .. } => "compareBranches",
             Self::Fetch => "fetch",
             Self::Pull => "pull",
             Self::Push => "push",
@@ -382,6 +398,9 @@ impl Operation {
             | Self::Discard { path }
             | Self::Inspect { path, .. }
             | Self::Compare { path, .. }
+            | Self::CompareBranches {
+                path: Some(path), ..
+            }
             | Self::CommitFile { path, .. }
             | Self::Resolve { path }
             | Self::Conflict { path }
@@ -529,6 +548,8 @@ const LOCAL_READS: &[&str] = &[
     "graph",
     "commitDiff",
     "compare",
+    "compareWorkingTree",
+    "compareBranches",
 ];
 const LOCAL_WRITES: &[&str] = &[
     "stageGroup",

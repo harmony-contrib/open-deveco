@@ -32,7 +32,7 @@ fn read_file(file: &Path, limit: usize) -> CoreResult<String> {
     Ok(text)
 }
 
-fn create_file(file: &Path, data: &str) -> CoreResult<()> {
+pub(super) fn create_file(file: &Path, data: &str) -> CoreResult<()> {
     let mut handle = fs::File::create_new(file).map_err(io)?;
     handle
         .write_all(data.as_bytes())
@@ -531,7 +531,7 @@ impl Repository<'_> {
         Ok(patch)
     }
 
-    fn patch_path(&self, file: &str) -> CoreResult<PathBuf> {
+    pub(super) fn patch_path(&self, file: &str) -> CoreResult<PathBuf> {
         if !file.ends_with(".patch") && !file.ends_with(".diff") {
             return Err(invalid("Select a .patch or .diff file"));
         }

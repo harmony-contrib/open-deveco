@@ -100,6 +100,8 @@
 - [远端](../crates/project/src/git/vcs/remote.rs)按当前分支上游同步，缺省为 `origin` 同名分支。Fetch 更新引用，Pull 核对远端提交和策略后默认仅快进，也可选择合并或变基，[指定分支的推送](../crates/project/src/git/vcs/workflows/branches.rs)允许选择远端与目标分支、新建上游关系。强制推送和删除远端分支必须提供审阅时的跟踪提交作为显式租约，跟踪分支不存在时需要先抓取。「抓取所有远程仓库」同时清理失效的远程跟踪引用。复用 Git 凭据助手和 SSH agent。普通请求超时 15 秒，传输超时 120 秒。同步错误不回显远端 URL。
 
 - [历史操作](../crates/project/src/git/vcs/workflows.rs)复核 HEAD、分支、目标提交和选中的操作。交互式变基使用 Git 自带的序列器和桌面宿主提供的专用编辑入口，只接受已经审阅的提交及操作。暂停时从 Git 工作树元数据重新识别合并、变基、拣选或还原状态。子模块按 Git 记录的提交初始化和递归检出，禁用来自项目配置的本地文件传输。
+- [提交级操作](../crates/project/src/git/vcs/workflows/commits.rs)包括按提交创建分支、撤销最近提交并保留暂存更改、修改当前分支历史中的提交说明、创建 `fixup!`/`squash!` 提交并按 `--autosquash` 合并、丢弃当前分支中的提交（需要干净工作树）、推送至选定提交以及导出提交补丁。重写历史前固定分支、目标提交与工作树快照，非快进推送只发送选中提交。修改非 HEAD 提交时保留原作者信息并重放后续提交。
+- [分支级操作](../crates/project/src/git/vcs/workflows/branches.rs)支持从分支、标签或提交新建分支并可选检出、检出并变基到当前分支（远程分支会先创建跟踪分支）、将远程或本地引用合并到当前分支、仅快进更新其他本地分支、按远端抓取更新远程跟踪引用以及推送至指定提交。分支比较提供缺失提交列表、文件列表与文件差异；工作树比较按修订解析结果对比当前工作树。
 - [本地变更](../crates/project/src/git/vcs/workflows/changes.rs)把搁置内容存放在每个工作树的 Git 元数据目录中。先写入补丁再反向应用，保留未勾选的文件和索引。恢复成功后才移除记录。导出补丁只创建新文件，导入前检查路径、符号链接和补丁适用性。储藏和搁板按补丁段落提供文件清单与单文件差异；`RestoreSelected` 仅应用或移除选定文件，`UnstashBranch` 支持 `git stash branch` 或基于当前提交创建分支后应用搁板，`ClearStashes` 在预览后清空储藏。`Ignore` 将转义后的仓库相对模式追加到根 `.gitignore`，`DeleteUntracked` 与 `Discard` 绑定当前未跟踪/未暂存快照后删除或恢复选中路径。
 - [远端与关联工作树](../crates/project/src/git/vcs/workflows/management.rs)校验名称、传输方式、仓库根路径和工作树状态。含凭据的地址不回显。更新项目使用 Git 的 `--autostash`，恢复若发生冲突，请先处理冲突并核对 Git 储藏列表。
 

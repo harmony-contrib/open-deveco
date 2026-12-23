@@ -792,6 +792,210 @@ fn content(page: Dialog, w: &Window) -> AnyElement {
                 }));
             }
         }
+        Dialog::NewBranch => {
+            form = form
+                .child(
+                    text(move || {
+                        SharedString::from(nsh_core::t!(
+                            "vcs.create_branch_from",
+                            source = fields.with(|s| s.reference.clone())
+                        ))
+                    })
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+                )
+                .child(reference())
+                .child(name("vcs.branch_name"))
+                .child(flag("vcs.checkout_branch"));
+        }
+        Dialog::Reword => {
+            form = form
+                .child(
+                    text(move || {
+                        SharedString::from(nsh_core::t!(
+                            "vcs.reword_commit_ref",
+                            commit =
+                                fields.with(|s| s.reference.chars().take(8).collect::<String>())
+                        ))
+                    })
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    text_field()
+                        .test_id("git.form.vcs.message")
+                        .auto_focus(true)
+                        .label(tr("vcs.message"))
+                        .submit_behavior(SubmitBehavior::Submit)
+                        .on_submit(move |_: &str| approve(Dialog::Reword))
+                        .w_full()
+                        .h(px(112.))
+                        .multiline(true)
+                        .max_length(8192)
+                        .placeholder(tr_string("vcs.message"))
+                        .value(move || fields.with(|s| s.name.clone()))
+                        .on_change(move |v: &str| {
+                            fields.update(|s| {
+                                s.name = v.into();
+                                s.loaded = true;
+                            })
+                        }),
+                );
+        }
+        Dialog::CompareBranches => {
+            if let Some(Snapshot::CompareBranches {
+                from,
+                to,
+                commits,
+                files,
+            }) = data
+            {
+                form = form.child(
+                    text(SharedString::from(nsh_core::t!(
+                        "vcs.compare_branches_title",
+                        from = from.name.clone(),
+                        to = to.name.clone()
+                    )))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(|| theme().foreground),
+                );
+                if commits.is_empty() && files.is_empty() {
+                    form = form.child(empty());
+                }
+                if !commits.is_empty() {
+                    form = form.child(
+                        text(tr("vcs.compare_commits"))
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground),
+                    );
+                    for commit in commits {
+                        form = form.child(
+                            text(SharedString::from(format!(
+                                "{}  {}",
+                                commit.id.chars().take(8).collect::<String>(),
+                                commit.message
+                            )))
+                            .w_full()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(|| theme().foreground),
+                        );
+                    }
+                }
+                if !files.is_empty() {
+                    form = form.child(
+                        text(tr("vcs.compare_files"))
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground),
+                    );
+                    for change in files {
+                        let diff_from = from.clone();
+                        let diff_to = to.clone();
+                        let diff_path = change.path.clone();
+                        form = form.child(link(change.path.clone(), move || {
+                            close();
+                            if let Some(root) = store::git::selected() {
+                                super::super::diff_tabs::history_detail(
+                                    root,
+                                    Operation::CompareBranches {
+                                        from: diff_from.clone(),
+                                        to: diff_to.clone(),
+                                        path: Some(diff_path.clone()),
+                                    },
+                                    false,
+                                );
+                            }
+                        }));
+                    }
+                }
+            } else {
+                form = form.child(empty());
+            }
+        }
+        Dialog::BrowseRevision => {
+            if let Some(Snapshot::BrowseRevision { id, files }) = data {
+                form = form.child(
+                    text(SharedString::from(nsh_core::t!(
+                        "vcs.browse_revision_title",
+                        revision = id.chars().take(8).collect::<String>()
+                    )))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(|| theme().foreground),
+                );
+                if files.is_empty() {
+                    form = form.child(empty());
+                }
+                for file in files {
+                    form = form.child(
+                        text(SharedString::from(file.clone()))
+                            .w_full()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(|| theme().foreground),
+                    );
+                }
+            } else {
+                form = form.child(empty());
+            }
+        }
+        Dialog::ExportCommit => {
+            form = form
+                .child(
+                    text(move || {
+                        SharedString::from(nsh_core::t!(
+                            "vcs.export_commit_title",
+                            commit =
+                                fields.with(|s| s.reference.chars().take(8).collect::<String>())
+                        ))
+                    })
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+                )
+                .child(name("vcs.patch_file"));
+        }
+        Dialog::PushUpTo => {
+            if let Some(Snapshot::PushTarget {
+                target, remotes, ..
+            }) = data
+            {
+                if remotes.is_empty() {
+                    return form
+                        .child(empty())
+                        .child(secondary_button(tr("vcs.manage_remotes"), || {
+                            show(Dialog::Remotes)
+                        }))
+                        .into_element();
+                }
+                let destinations = remotes
+                    .iter()
+                    .map(|remote| {
+                        let name = remote.name.clone();
+                        menu_action(SharedString::from(name.clone()), move || {
+                            fields.update(|f| f.location = name.clone())
+                        })
+                        .into_element()
+                    })
+                    .collect::<Vec<_>>();
+                form = form
+                    .child(
+                        text(SharedString::from(nsh_core::t!(
+                            "vcs.push_up_to_here_title",
+                            commit = target.source.chars().take(8).collect::<String>()
+                        )))
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground),
+                    )
+                    .child(button_row().child(crate::controls::top_menu(
+                        move || SharedString::from(fields.with(|f| f.location.clone())),
+                        destinations,
+                    )))
+                    .child(name("vcs.target_branch"));
+            } else {
+                form = form.child(empty());
+            }
+        }
         Dialog::Messages => {
             if let Some(Snapshot::Messages(items)) = data
                 && !items.is_empty()
@@ -917,6 +1121,10 @@ fn validation(page: Dialog, f: &Fields, changes: &[VcsChange]) -> Option<&'stati
                 || f.location.trim().is_empty()
         }
         Dialog::Rebase | Dialog::Checkout | Dialog::Reset => f.reference.trim().is_empty(),
+        Dialog::NewBranch => f.reference.trim().is_empty() || f.name.trim().is_empty(),
+        Dialog::Reword => f.name.trim().is_empty(),
+        Dialog::ExportCommit => f.name.trim().is_empty(),
+        Dialog::PushUpTo => f.location.is_empty() || f.name.trim().is_empty(),
         Dialog::Tag | Dialog::Apply | Dialog::Export => f.name.trim().is_empty(),
         Dialog::UnstashAs => f.id.is_empty() || f.branch.trim().is_empty(),
         Dialog::Interactive => {
@@ -980,6 +1188,24 @@ fn approve(page: Dialog) {
             set_upstream: f.flag,
             force_with_lease: f.lease,
         }),
+        Dialog::NewBranch => Workflow::CreateBranchFrom {
+            id: f.reference,
+            name: f.name.trim().into(),
+            checkout: f.flag,
+        },
+        Dialog::Reword => Workflow::RewordCommit {
+            id: f.reference,
+            message: f.name,
+        },
+        Dialog::ExportCommit => Workflow::ExportCommit {
+            id: f.reference,
+            file: f.name,
+        },
+        Dialog::PushUpTo => Workflow::PushUpTo {
+            id: f.reference,
+            remote: f.location,
+            branch: f.name.trim().into(),
+        },
         Dialog::RenameBranch => Workflow::RenameBranch {
             name: f.reference,
             new_name: f.name.trim().into(),
@@ -1067,6 +1293,7 @@ pub(crate) fn dialog() -> AnyElement {
     let w = match page {
         Dialog::Remotes
         | Dialog::Push
+        | Dialog::PushUpTo
         | Dialog::Submodules
         | Dialog::PushTag
         | Dialog::Worktrees
@@ -1074,7 +1301,10 @@ pub(crate) fn dialog() -> AnyElement {
         | Dialog::Interactive
         | Dialog::Stash
         | Dialog::Export
-        | Dialog::Shelve => crate::projects::local::<Window>().get(),
+        | Dialog::Shelve
+        | Dialog::Reword
+        | Dialog::CompareBranches
+        | Dialog::BrowseRevision => crate::projects::local::<Window>().get(),
         _ => Window::default(),
     };
     let mut footer = button_row().justify_end().child(secondary_button(
@@ -1098,6 +1328,8 @@ pub(crate) fn dialog() -> AnyElement {
                 | Dialog::Remotes
                 | Dialog::Worktrees
                 | Dialog::Compare
+                | Dialog::CompareBranches
+                | Dialog::BrowseRevision
                 | Dialog::Messages
                 | Dialog::Checks
         ) {
@@ -1214,5 +1446,24 @@ mod tests {
         assert!(validation(Dialog::Interactive, &f, &[]).is_some());
         f.steps[0].action = ReplayAction::Pick;
         assert!(validation(Dialog::Interactive, &f, &[]).is_none());
+        let mut branch = Fields::default();
+        for page in [
+            Dialog::NewBranch,
+            Dialog::Reword,
+            Dialog::ExportCommit,
+            Dialog::PushUpTo,
+        ] {
+            assert!(validation(page, &branch, &[]).is_some(), "{}", page.key());
+        }
+        branch.name = "topic".into();
+        branch.reference = "main".into();
+        branch.location = "origin".into();
+        assert!(validation(Dialog::NewBranch, &branch, &[]).is_none());
+        assert!(validation(Dialog::Reword, &branch, &[]).is_none());
+        assert!(validation(Dialog::ExportCommit, &branch, &[]).is_none());
+        assert!(validation(Dialog::PushUpTo, &branch, &[]).is_none());
+        branch.name.clear();
+        branch.reference.clear();
+        assert!(validation(Dialog::NewBranch, &branch, &[]).is_some());
     }
 }
