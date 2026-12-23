@@ -10,7 +10,7 @@ use open_deveco_core::{
 };
 use regex::Regex;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, LazyLock,
         atomic::{AtomicBool, Ordering},
@@ -479,6 +479,17 @@ pub(crate) fn export() {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Link(String, u32, u32);
+impl Link {
+    pub(crate) fn path(&self) -> &str {
+        &self.0
+    }
+    pub(crate) fn line(&self) -> u32 {
+        self.1
+    }
+    pub(crate) fn column(&self) -> u32 {
+        self.2
+    }
+}
 /// A UTF-8 byte range for highlighting the original spelling, and the
 /// normalized location for navigation. Keep drive letters and source paths
 /// with spaces intact. TS emits (line,column) instead of a colon pair.
@@ -555,13 +566,17 @@ fn location(text: &str) -> Option<Link> {
     location_range(text).map(|(_, link)| link)
 }
 
-pub(crate) fn jump(Link(name, line, column): &Link) {
-    // Never open arbitrary host paths supplied in a device log. Accept
-    // unique workspace suffixes and stop on ambiguous matches.
-    let path = state().with_untracked(|s| {
-        let mut part = Path::new(name);
+/// Never open arbitrary host paths supplied in a runtime log. Accept unique
+/// workspace suffixes and stop on ambiguous matches.
+pub(crate) fn resolve_source(name: &str) -> Option<PathBuf> {
+    let normalized = name.replace('\\', "/");
+    let path = Path::new(&normalized);
+    state().with_untracked(|s| {
+        let mut part = path;
         loop {
-            let mut hits = s.files.iter().filter(|f| f.full_path.ends_with(part));
+            let mut hits = s.files.iter().filter(|f| {
+                Path::new(&f.full_path.to_string_lossy().replace('\\', "/")).ends_with(part)
+            });
             if let Some(hit) = hits.next() {
                 return hits.next().is_none().then(|| hit.full_path.clone());
             }
@@ -572,8 +587,11 @@ pub(crate) fn jump(Link(name, line, column): &Link) {
                 return None;
             }
         }
-    });
-    if let Some(path) = path {
+    })
+}
+
+pub(crate) fn jump(Link(name, line, column): &Link) {
+    if let Some(path) = resolve_source(name) {
         open_diagnostic_location(path, *line, *column);
     } else {
         set_status_custom(format!(

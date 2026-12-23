@@ -1551,6 +1551,8 @@ panels:
   preview_state_vars: "@State Variables"
   preview_empty_hint: "Open an .ets file containing @Component build() to parse and preview the ArkUI tree."
   preview_open_logs: "Open PreviewerLog"
+  preview_stack_up: "Up the Stack Trace"
+  preview_stack_down: "Down the Stack Trace"
   preview_sdk_missing: "HarmonyOS SDK rich_previewer is not configured; showing structural outline instead."
   preview_configure_sdk: "Configure SDK…"
   inspector_capture: "Capture Layout"
