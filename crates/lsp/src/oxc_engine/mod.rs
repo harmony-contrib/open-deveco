@@ -19,6 +19,7 @@ pub(crate) mod lint;
 pub(crate) mod policy;
 mod references;
 pub(crate) mod resources;
+pub(crate) mod rule_docs;
 mod snippets;
 mod symbols;
 mod text;

@@ -105,6 +105,28 @@ struct Broken {
     }
 
     #[test]
+    fn lint_rule_documentation_resolves_canonical_codes_and_aliases() {
+        let lsp = LspManager::new();
+        let docs = lsp.lint_rule_docs().expect("rule documentation");
+        assert!(!docs.is_empty());
+        let doc = lsp
+            .lint_rule_doc("no-var")
+            .expect("lookup by alias")
+            .expect("documented rule");
+        assert_eq!(doc.code, "arkts-no-var");
+        assert_eq!(doc.default_severity, DiagnosticSeverity::Error);
+        assert!(doc.configuration.contains("'arkts-no-var': 'error'"));
+        assert!(doc.examples.iter().any(|e| !e.compliant));
+        assert!(doc.examples.iter().any(|e| e.compliant));
+        let performance = lsp
+            .lint_rule_doc("@performance/prefer-array-literal")
+            .unwrap()
+            .unwrap();
+        assert_eq!(performance.group, "Performance");
+        assert!(lsp.lint_rule_doc("missing-rule").unwrap().is_none());
+    }
+
+    #[test]
     fn json5_validator_catches_syntax_and_module_schema_errors() {
         let lsp = LspManager::new();
         let bad_module = r#"{ "module": { "name": "entry", "type": "unknown_type" } }"#;

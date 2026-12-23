@@ -511,6 +511,17 @@ impl LspService for LspManager {
         let policy = self.lint_policy.load(root)?;
         Ok(policy.rules_info())
     }
+    fn lint_rule_docs(&self) -> CoreResult<Vec<open_deveco_core::LintRuleDocumentation>> {
+        Ok(crate::oxc_engine::rule_docs::rule_docs())
+    }
+    fn lint_rule_doc(
+        &self,
+        code: &str,
+    ) -> CoreResult<Option<open_deveco_core::LintRuleDocumentation>> {
+        Ok(crate::oxc_engine::rule_docs::rule_docs()
+            .into_iter()
+            .find(|doc| doc.matches_code(code)))
+    }
     fn save_lint_rules(
         &self,
         root: &Path,

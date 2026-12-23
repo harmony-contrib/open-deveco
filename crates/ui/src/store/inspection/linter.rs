@@ -3,7 +3,7 @@ mod preflight;
 use super::*;
 use crate::store::{self, git};
 use nsh_core::file_dialog::{FileFilter, OpenDialog};
-use open_deveco_core::LintFormat;
+use open_deveco_core::{LintFormat, LintRuleDocumentation};
 pub(crate) use preflight::{Plan, cancel, setup, start};
 
 #[derive(Default, Clone, PartialEq, Eq)]
@@ -27,6 +27,30 @@ pub(crate) struct Results {
 #[derive(Default)]
 pub(crate) struct Selection(pub Option<Diagnostic>);
 
+/// Rule reference loaded alongside a lint report. Availability is explicit so
+/// the detail pane can show a helpful state when a host has no catalog.
+#[derive(Default, Clone)]
+pub(crate) struct RuleDocs {
+    pub loading: bool,
+    pub loaded: bool,
+    pub error: Option<String>,
+    pub items: Vec<LintRuleDocumentation>,
+}
+
+pub(crate) fn docs() -> Signal<RuleDocs> {
+    crate::projects::local::<RuleDocs>()
+}
+
+pub(crate) fn doc_for(code: &str) -> Option<LintRuleDocumentation> {
+    docs().with(|state| {
+        state
+            .items
+            .iter()
+            .find(|doc| doc.matches_code(code))
+            .cloned()
+    })
+}
+
 pub(crate) fn selection() -> Signal<Selection> {
     crate::projects::local::<Selection>()
 }
@@ -39,6 +63,7 @@ pub(super) fn reset() {
     cancel();
     selection().set(Selection::default());
     results().set(Results::default());
+    docs().set(RuleDocs::default());
 }
 pub(crate) fn visible() -> bool {
     BottomTab::CodeLinter.visible()
@@ -92,6 +117,10 @@ fn inspect(scope: Scope, plan: Plan) {
         busy: true,
         ..Default::default()
     });
+    docs().update(|docs| {
+        docs.loading = true;
+        docs.error = None;
+    });
     Query::CodeLinter.schedule(
         move |_, ticket| {
             let mut rows = Vec::new();
@@ -138,16 +167,31 @@ fn inspect(scope: Scope, plan: Plan) {
                 (&a.file, a.line, a.column, &a.code).cmp(&(&b.file, b.line, b.column, &b.code))
             });
             rows.dedup();
-            Ok(rows)
+            let (docs, docs_error) = match services.lsp.lint_rule_docs() {
+                Ok(docs) => (docs, None),
+                Err(error) => (Vec::new(), Some(error.to_string())),
+            };
+            Ok((rows, docs, docs_error))
         },
         |reply| {
+            docs().update(|docs| {
+                docs.loading = false;
+                docs.loaded = true;
+                match &reply {
+                    Ok((_, items, error)) => {
+                        docs.items = items.clone();
+                        docs.error = error.clone();
+                    }
+                    Err(e) => docs.error = Some(e.clone()),
+                }
+            });
             results().update(|s| {
                 s.busy = false;
                 match reply {
-                    Ok(rows) => s.items = Some(Arc::new(rows)),
+                    Ok((rows, _, _)) => s.items = Some(Arc::new(rows)),
                     Err(e) => s.error = Some(e),
                 }
-            })
+            });
         },
     );
 }

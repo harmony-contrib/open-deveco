@@ -88,6 +88,44 @@ pub struct LintRuleInfo {
     pub default_severity: DiagnosticSeverity,
 }
 
+/// A noncompliant or compliant code sample from the rule reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LintRuleExample {
+    pub compliant: bool,
+    pub code: String,
+}
+
+/// Documentation shown beside a Code Linter finding. Text comes from the
+/// rule catalog so the UI does not embed rule-specific protocol details.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LintRuleDocumentation {
+    pub code: String,
+    pub title: String,
+    pub group: String,
+    pub default_severity: DiagnosticSeverity,
+    pub description: String,
+    /// Concrete remediation guidance or a short rationale.
+    pub guidance: String,
+    /// Snippet for `code-linter.json5` that overrides this rule.
+    pub configuration: String,
+    /// Alternate spellings accepted in diagnostics and configuration.
+    pub aliases: Vec<String>,
+    pub documentation_url: Option<String>,
+    pub examples: Vec<LintRuleExample>,
+    /// True when the analyzer can offer an automatic or quick fix.
+    pub fixable: bool,
+}
+
+impl LintRuleDocumentation {
+    pub fn matches_code(&self, code: &str) -> bool {
+        let canonical = code
+            .strip_prefix("eslint(")
+            .and_then(|id| id.strip_suffix(')'))
+            .unwrap_or(code);
+        self.code == canonical || self.aliases.iter().any(|alias| alias == canonical)
+    }
+}
+
 /// 诊断严重级别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DiagnosticSeverity {

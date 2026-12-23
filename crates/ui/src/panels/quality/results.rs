@@ -1,9 +1,10 @@
 use super::*;
-use crate::{panels::inspector, panels::profiler};
+use crate::controls::progress_bar;
+use crate::panels::{inspector, profiler};
 use nsh_core::{PointerEvents, element::ImageSrc};
 use open_deveco_core::{
-    Diagnostic, DiagnosticSeverity, OverdrawRegion, QualityOutcome, QualityRule, QualitySource,
-    UiInspectorSnapshot, UiRect,
+    Diagnostic, DiagnosticSeverity, OverdrawRegion, QualityCategorySummary, QualityCheck,
+    QualityOutcome, QualityRule, QualitySource, QualityThresholdScale, UiInspectorSnapshot, UiRect,
 };
 
 pub(super) fn rule_key(rule: Rule) -> &'static str {
@@ -48,6 +49,15 @@ fn score(report: &AppQualityReport) -> String {
             .unwrap_or_else(|| "—".into())
     )
 }
+fn outcome_color(value: QualityOutcome) -> AdaptiveColor {
+    match value {
+        QualityOutcome::Pass => crate::theme::success(),
+        QualityOutcome::Warning => crate::theme::warning(),
+        QualityOutcome::Fail => theme().destructive,
+        QualityOutcome::Unavailable => theme().muted_foreground,
+    }
+}
+
 fn outcome(value: QualityOutcome) -> impl IntoElement {
     let key = match value {
         QualityOutcome::Pass => "quality.pass",
@@ -58,12 +68,597 @@ fn outcome(value: QualityOutcome) -> impl IntoElement {
     text(tr(key))
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(move || match value {
-            QualityOutcome::Pass => crate::theme::success(),
-            QualityOutcome::Warning => crate::theme::warning(),
-            QualityOutcome::Fail => theme().destructive,
-            QualityOutcome::Unavailable => theme().muted_foreground,
+        .text_color(move || outcome_color(value))
+}
+
+pub(super) fn category_key(category: Category) -> &'static str {
+    match category {
+        Category::Ux => "quality.ux",
+        Category::Performance => "quality.performance",
+        Category::Stability => "quality.stability",
+        Category::Compliance => "quality.compliance",
+        Category::Compatibility => "quality.compatibility",
+        Category::Security => "quality.security",
+    }
+}
+
+fn category_id(category: Category) -> &'static str {
+    match category {
+        Category::Ux => "ux",
+        Category::Performance => "performance",
+        Category::Stability => "stability",
+        Category::Compliance => "compliance",
+        Category::Compatibility => "compatibility",
+        Category::Security => "security",
+    }
+}
+
+fn format_value(value: Option<f64>) -> String {
+    value.map_or_else(
+        || "—".to_owned(),
+        |v| {
+            if v.fract() == 0. {
+                format!("{v:.0}")
+            } else {
+                format!("{v:.2}")
+            }
+        },
+    )
+}
+
+fn score_ring(score: Option<u8>, value: QualityOutcome) -> impl IntoElement {
+    dynamic(move || {
+        let circumference = 2.0 * std::f32::consts::PI * 42.0;
+        let fraction = score.unwrap_or(0) as f32 / 100.0;
+        let dash = circumference * fraction;
+        let track = color(theme().muted).to_hex();
+        let tint = color(outcome_color(value)).to_hex();
+        let markup = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 104"><circle cx="52" cy="52" r="42" fill="none" stroke="{track}" stroke-width="9"/><circle cx="52" cy="52" r="42" fill="none" stroke="{tint}" stroke-width="9" stroke-linecap="round" stroke-dasharray="{dash:.2} {circumference:.2}" transform="rotate(-90 52 52)"/></svg>"#
+        );
+        view()
+            .relative()
+            .w(px(104.))
+            .h(px(104.))
+            .flex_shrink_0()
+            .test_id("quality.score-ring")
+            .child(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .w_full()
+                    .h_full()
+                    .child(svg(ImageSrc::svg_markup(&markup)).w_full().h_full()),
+            )
+            .child(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .w_full()
+                    .h_full()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        text(score.map_or_else(|| "—".to_owned(), |n| n.to_string()))
+                            .text_size(px(24.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(|| theme().foreground),
+                    )
+                    .child(
+                        text(tr("quality.out_of"))
+                            .text_size(px(10.))
+                            .text_color(|| theme().muted_foreground),
+                    ),
+            )
+    })
+}
+
+fn count_chip(label: String, value: usize, tone: AdaptiveColor) -> impl IntoElement {
+    text(format!("{label} {value}"))
+        .text_size(px(10.5))
+        .text_color(move || tone)
+}
+
+fn category_card(
+    summary: &QualityCategorySummary,
+    baseline: Option<&QualityCategorySummary>,
+) -> impl IntoElement {
+    let category = summary.category;
+    let status = summary.outcome;
+    let score = summary.score;
+    let passed = summary.passed;
+    let warnings = summary.warnings;
+    let failed = summary.failed;
+    let unavailable = summary.unavailable;
+    let old_score = baseline.and_then(|b| b.score);
+    let active = move || state().with(|s| s.category_filter == Some(category));
+    button()
+        .test_id(&format!("quality.category.{}", category_id(category)))
+        .flex_col()
+        .flex_1()
+        .min_w(px(132.))
+        .p_2()
+        .gap_1()
+        .rounded(move || theme().radius)
+        .border_1()
+        .border_color(move || {
+            if active() {
+                theme().ring
+            } else {
+                theme().border
+            }
         })
+        .bg(move || {
+            if active() {
+                theme().sidebar_accent
+            } else {
+                theme().card
+            }
+        })
+        .hover(|s| s.border_color(|| theme().ring.opacity(0.65)))
+        .selected(active)
+        .on_press(move || {
+            state().update(|s| {
+                s.category_filter = if s.category_filter == Some(category) {
+                    None
+                } else {
+                    Some(category)
+                }
+            })
+        })
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .child(
+                    text(tr(category_key(category)))
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(|| theme().foreground),
+                )
+                .child(outcome(status)),
+        )
+        .child(
+            row()
+                .items_end()
+                .gap_1()
+                .child(
+                    text(score.map_or_else(|| "—".to_owned(), |n| n.to_string()))
+                        .text_size(px(19.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().foreground),
+                )
+                .child(when(
+                    move || old_score.is_some() && score.is_some(),
+                    move || {
+                        let delta = score.unwrap_or(0) as i16 - old_score.unwrap_or(0) as i16;
+                        text(format!("{delta:+}"))
+                            .text_size(px(10.5))
+                            .text_color(move || {
+                                if delta >= 0 {
+                                    crate::theme::success()
+                                } else {
+                                    theme().destructive
+                                }
+                            })
+                    },
+                )),
+        )
+        .child(progress_bar(
+            move || score.unwrap_or(0) as f32,
+            move || outcome_color(status),
+        ))
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap_1()
+                .child(count_chip(
+                    tr("quality.pass")().to_string(),
+                    passed,
+                    crate::theme::success(),
+                ))
+                .child(count_chip(
+                    tr("quality.warn")().to_string(),
+                    warnings,
+                    crate::theme::warning(),
+                ))
+                .child(count_chip(
+                    tr("quality.fail")().to_string(),
+                    failed,
+                    theme().destructive,
+                ))
+                .child(when(
+                    move || unavailable > 0,
+                    move || {
+                        count_chip(
+                            tr("quality.na")().to_string(),
+                            unavailable,
+                            theme().muted_foreground,
+                        )
+                    },
+                )),
+        )
+}
+
+fn category_cards(report: &AppQualityReport, baseline: Option<&AppQualityReport>) -> View {
+    let summaries = report.category_summaries();
+    let base = baseline.map(AppQualityReport::category_summaries);
+    let mut cards = row().w_full().flex_wrap().gap_2();
+    for summary in &summaries {
+        let baseline = base
+            .as_ref()
+            .and_then(|items| items.iter().find(|s| s.category == summary.category));
+        cards = cards.child(category_card(summary, baseline));
+    }
+    cards
+}
+
+fn scorecard(report: &AppQualityReport, baseline: Option<&AppQualityReport>) -> View {
+    let status = report.outcome.unwrap_or(QualityOutcome::Unavailable);
+    let mut summary = column()
+        .flex_1()
+        .min_w(px(180.))
+        .gap_1()
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .child(heading("quality.report"))
+                .child(outcome(status))
+                .child(
+                    text(score(report))
+                        .test_id("quality.score")
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().foreground),
+                ),
+        )
+        .child(
+            text(format!(
+                "{} · {} / {}",
+                report.bundle, report.product, report.build_mode
+            ))
+            .truncate()
+            .text_size(px(12.))
+            .text_color(|| theme().muted_foreground),
+        );
+    if let Some(base) = baseline {
+        let delta = report
+            .score
+            .zip(base.score)
+            .map(|(new, old)| new as i16 - old as i16);
+        let mut line = format!(
+            "{} · {} · {} / {} · {}",
+            tr("quality.baseline")(),
+            date(base),
+            base.product,
+            base.build_mode,
+            score(base)
+        );
+        if let Some(delta) = delta {
+            line.push_str(&format!(" ({delta:+})"));
+        }
+        summary = summary.child(
+            text(line)
+                .test_id("quality.baseline-summary")
+                .truncate()
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground),
+        );
+    }
+    column()
+        .w_full()
+        .gap_2()
+        .child(
+            row()
+                .w_full()
+                .gap_3()
+                .items_center()
+                .flex_wrap()
+                .child(score_ring(report.score, status))
+                .child(summary),
+        )
+        .child(category_cards(report, baseline))
+}
+
+fn report_filters() -> impl IntoElement {
+    dynamic(|| {
+        row()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(
+                scope_chip(
+                    tr("quality.all"),
+                    move || state().with(|s| s.category_filter.is_none()),
+                    || state().update(|s| s.category_filter = None),
+                )
+                .test_id("quality.filter.all"),
+            )
+            .child(
+                scope_chip(
+                    tr("quality.failures_only"),
+                    move || state().with(|s| s.failures_only),
+                    || state().update(|s| s.failures_only = !s.failures_only),
+                )
+                .test_id("quality.filter.failures"),
+            )
+    })
+}
+
+fn metric(label: &'static str, value: String, extra: Option<String>) -> View {
+    let mut column = column().gap_0().child(
+        text(tr(label))
+            .text_size(px(10.5))
+            .text_color(|| theme().muted_foreground),
+    );
+    column = column.child(
+        text(value)
+            .text_size(px(12.5))
+            .text_color(|| theme().foreground),
+    );
+    if let Some(extra) = extra {
+        column = column.child(
+            text(extra)
+                .text_size(px(10.5))
+                .text_color(|| theme().muted_foreground),
+        );
+    }
+    column
+}
+
+fn threshold_bar(scale: QualityThresholdScale) -> View {
+    view()
+        .relative()
+        .w_full()
+        .h(px(12.))
+        .rounded_full()
+        .overflow_hidden()
+        .bg(|| theme().muted)
+        .test_id("quality.threshold-bar")
+        .child(
+            view()
+                .absolute()
+                .left(px(0.))
+                .top(px(0.))
+                .h_full()
+                .w(relative(scale.pass))
+                .bg(move || crate::theme::success().opacity(0.45)),
+        )
+        .child(
+            view()
+                .absolute()
+                .left(relative(scale.pass))
+                .top(px(0.))
+                .h_full()
+                .w(relative((scale.warn - scale.pass).max(0.)))
+                .bg(move || crate::theme::warning().opacity(0.45)),
+        )
+        .child(
+            view()
+                .absolute()
+                .left(relative(scale.value.clamp(0., 0.96)))
+                .top(px(0.))
+                .h_full()
+                .w(px(3.))
+                .bg(|| theme().foreground),
+        )
+}
+
+fn check_drawer(
+    report: &AppQualityReport,
+    index: usize,
+    baseline: Option<&AppQualityReport>,
+) -> View {
+    let check: &QualityCheck = &report.checks[index];
+    let rule = check.threshold.rule;
+    let category = check.category;
+    let status = check.outcome;
+    let source = check.source.clone();
+    let finding = report.violations.iter().position(|v| v.rule == rule);
+    let old_value = baseline.and_then(|base| {
+        base.checks
+            .iter()
+            .find(|c| c.category == category && c.threshold.rule == rule)
+            .and_then(|c| c.value)
+    });
+    let delta = check.value.zip(old_value).map(|(new, old)| new - old);
+    let mut body = column()
+        .w_full()
+        .p_2()
+        .gap_2()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .test_id("quality-rule-drawer")
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .child(
+                    text(tr(rule_key(rule)))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    text(tr(category_key(category)))
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(outcome(status))
+                .child(
+                    icon_button(
+                        Lucide::X,
+                        tr("tab_menu.close"),
+                        || false,
+                        || state().update(|s| s.selected_check = None),
+                    )
+                    .test_id("quality-close-check"),
+                ),
+        )
+        .child(
+            text(tr("quality.requirement"))
+                .w_full()
+                .text_size(px(12.))
+                .text_color(|| theme().foreground),
+        )
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap_3()
+                .child(metric(
+                    "quality.measured",
+                    format_value(check.value),
+                    delta.map(|d| format!("{d:+.2}")),
+                ))
+                .child(metric(
+                    "quality.pass_limit",
+                    format_value(Some(check.threshold.pass_max)),
+                    None,
+                ))
+                .child(metric(
+                    "quality.warn_limit",
+                    format_value(Some(check.threshold.warn_max)),
+                    None,
+                )),
+        );
+    if let Some(scale) = check.threshold_scale() {
+        body = body.child(threshold_bar(scale));
+    }
+    let mut actions = row().w_full().flex_wrap().gap_2();
+    if let Some(source) = source {
+        actions = actions.child(
+            secondary_button(tr("quality.source"), move || locate(&source))
+                .test_id("quality-check-source"),
+        );
+    }
+    if let Some(finding) = finding {
+        actions = actions.child(
+            secondary_button(tr("quality.show_finding"), move || {
+                state().update(|s| s.violation = Some(finding))
+            })
+            .test_id("quality-show-finding"),
+        );
+    }
+    if let Some(base) = baseline
+        && let Some(old) = base
+            .checks
+            .iter()
+            .find(|c| c.category == check.category && c.threshold.rule == check.threshold.rule)
+    {
+        body = body.child(
+            text(format!(
+                "{} · {}: {}",
+                tr("quality.baseline")(),
+                tr(rule_key(rule))(),
+                format_value(old.value)
+            ))
+            .text_size(px(11.))
+            .text_color(|| theme().muted_foreground),
+        );
+    }
+    body.child(actions)
+}
+
+fn thumbnail(
+    snapshot: &UiInspectorSnapshot,
+    rect: Option<UiRect>,
+    active: bool,
+    page: usize,
+) -> View {
+    let (w, h) = (snapshot.screen_width.max(1), snapshot.screen_height.max(1));
+    let mut thumb = view()
+        .relative()
+        .w(px(66.))
+        .h(px(48.))
+        .rounded(px(3.))
+        .overflow_hidden()
+        .border_1()
+        .border_color(move || if active { theme().ring } else { theme().border })
+        .bg(|| theme().background);
+    if let Some(png) = snapshot.screenshot_png.as_deref() {
+        let uri = SharedString::from(inspector::screenshot_data_uri(png));
+        thumb = thumb.child(
+            image(ImageSrc::from(uri))
+                .absolute()
+                .inset_0()
+                .w_full()
+                .h_full()
+                .object_fit(ResizeMode::Contain)
+                .pointer_events(PointerEvents::None),
+        );
+    }
+    if let Some(rect) = rect {
+        thumb = thumb.child(
+            view()
+                .absolute()
+                .left(relative(rect.left as f32 / w as f32))
+                .top(relative(rect.top as f32 / h as f32))
+                .w(relative(rect.width() as f32 / w as f32))
+                .h(relative(rect.height() as f32 / h as f32))
+                .bg(move || color(theme().ring).opacity(0.42))
+                .pointer_events(PointerEvents::None),
+        );
+    }
+    thumb.child(
+        text((page + 1).to_string())
+            .absolute()
+            .right(px(2.))
+            .bottom(px(1.))
+            .text_size(px(9.))
+            .text_color(|| theme().muted_foreground),
+    )
+}
+
+fn filmstrip(report: &AppQualityReport, active_page: usize, active_rect: Option<UiRect>) -> View {
+    let mut strip = row()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .pt_1()
+        .test_id("quality.filmstrip");
+    for (page, snapshot) in report.pages.iter().enumerate() {
+        let active = page == active_page;
+        let first = report.violations.iter().position(|v| v.page == page);
+        let rect = report
+            .violations
+            .iter()
+            .find(|v| v.page == page)
+            .map(|v| v.rect);
+        let view_rect = if active { active_rect.or(rect) } else { rect };
+        let button = button()
+            .p(px(0.))
+            .flex_shrink_0()
+            .rounded(px(3.))
+            .hover(|s| s.border_color(|| theme().ring))
+            .disabled(move || first.is_none())
+            .on_press(move || {
+                if let Some(first) = first {
+                    state().update(|s| s.violation = Some(first));
+                }
+            })
+            .test_id(&format!("quality.filmstrip.{page}"))
+            .child(thumbnail(snapshot, view_rect, active, page));
+        strip = strip.child(button);
+    }
+    strip
 }
 
 fn date(report: &AppQualityReport) -> String {
@@ -104,6 +699,7 @@ pub(super) fn history() -> impl IntoElement {
                             s.page = Page::Report;
                             s.selected = index;
                             s.violation = None;
+                            s.selected_check = None;
                         })
                     }))
                     .child(scope_chip(
@@ -267,7 +863,8 @@ fn selected_issue(report: &AppQualityReport, i: usize) -> View {
                     .test_id("quality-close-finding"),
                 ),
         )
-        .child(canvas(snapshot, issue.rect, vec![]));
+        .child(canvas(snapshot, issue.rect, vec![]))
+        .child(filmstrip(report, issue.page, Some(issue.rect)));
     let ai_available = issue.source.is_some();
     let ai_source = issue.source.clone();
     let ai_value = report
@@ -324,27 +921,14 @@ pub(super) fn report() -> impl IntoElement {
         else {
             return view().into_element();
         };
+        let baseline = state()
+            .with(|s| s.baseline.clone())
+            .filter(|r| r.recorded_ms != report.recorded_ms && r.bundle == report.bundle);
+        let selected_check = state().with(|s| s.selected_check);
+        let active_category = state().with(|s| s.category_filter);
+        let failures_only = state().with(|s| s.failures_only);
         let mut body = column()
-            .child(
-                row()
-                    .child(heading("quality.report"))
-                    .child(
-                        text(score(&report))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(18.)),
-                    )
-                    .child(outcome(
-                        report.outcome.unwrap_or(QualityOutcome::Unavailable),
-                    )),
-            )
-            .child(
-                text(format!(
-                    "{} · {} / {}",
-                    report.bundle, report.product, report.build_mode
-                ))
-                .truncate()
-                .text_size(px(12.)),
-            )
+            .child(scorecard(&report, baseline.as_deref()))
             .child(
                 row()
                     .child(text(tr("quality.export")).text_size(px(12.)))
@@ -357,28 +941,26 @@ pub(super) fn report() -> impl IntoElement {
                     .child(secondary_button("HTML", || {
                         export(QualityFormat::Html, "html")
                     })),
-            );
-        let baseline = state()
-            .with(|s| s.baseline.clone())
-            .filter(|r| r.recorded_ms != report.recorded_ms && r.bundle == report.bundle);
-        if let Some(base) = &baseline {
-            body = body.child(
-                text(format!(
-                    "{} · {} · {} / {} · {}",
-                    tr("quality.baseline")(),
-                    date(base),
-                    base.product,
-                    base.build_mode,
-                    score(base)
-                ))
-                .text_size(px(12.)),
-            );
+            )
+            .child(report_filters());
+        if let Some(index) = selected_check
+            && report.checks.get(index).is_some()
+        {
+            body = body.child(check_drawer(&report, index, baseline.as_deref()));
         }
         if let Some(i) = selected {
             body = body.child(selected_issue(&report, i))
         }
         let mut list = column().gap_1();
+        let mut visible = 0usize;
         for (check_index, check) in report.checks.iter().enumerate() {
+            if active_category.is_some_and(|category| check.category != category) {
+                continue;
+            }
+            if failures_only && check.outcome != QualityOutcome::Fail {
+                continue;
+            }
+            visible += 1;
             let rule = check.threshold.rule;
             let finding = report.violations.iter().position(|v| v.rule == rule);
             let source = check
@@ -408,6 +990,7 @@ pub(super) fn report() -> impl IntoElement {
             let ai_available = source.is_some();
             let ai_source = source.clone();
             let ai_value = check.value;
+            let active = move || state().with(|s| s.selected_check == Some(check_index));
             let mut row_view = view()
                 .w_full()
                 .min_w(px(0.))
@@ -416,6 +999,7 @@ pub(super) fn report() -> impl IntoElement {
                 .gap_1()
                 .child(
                     button()
+                        .test_id(&format!("quality.check.{check_index}"))
                         .flex_row()
                         .flex_1()
                         .min_w(px(0.))
@@ -423,14 +1007,16 @@ pub(super) fn report() -> impl IntoElement {
                         .px_1()
                         .gap_2()
                         .items_center()
-                        .disabled(move || !enabled)
+                        .selected(active)
+                        .style_when(active, |s| s.bg(|| theme().sidebar_accent))
                         .hover(move |s| if enabled { s.bg(|| theme().accent) } else { s })
                         .on_press(move || {
-                            if let Some(src) = &source {
-                                locate(src)
-                            } else if finding.is_some() {
-                                state().update(|s| s.violation = finding)
-                            }
+                            state().update(|s| {
+                                s.selected_check = Some(check_index);
+                                if let Some(finding) = finding {
+                                    s.violation = Some(finding);
+                                }
+                            });
                         })
                         .child(
                             text(tr(rule_key(rule)))
@@ -487,6 +1073,9 @@ pub(super) fn report() -> impl IntoElement {
                 );
             }
             list = list.child(row_view);
+        }
+        if visible == 0 && !report.checks.is_empty() {
+            body = body.child(hint("quality.no_matching_checks"));
         }
         body.child(list)
             .child(hint("quality.score_hint"))

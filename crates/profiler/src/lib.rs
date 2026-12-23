@@ -156,6 +156,34 @@ impl ProfilerService for ArkProfilerService {
             .store(false, std::sync::atomic::Ordering::Release);
         result
     }
+    fn analyze_quality_with_progress(
+        &self,
+        request: &open_deveco_core::AppQualityRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &(dyn Fn(open_deveco_core::QualityStage) + Send + Sync),
+    ) -> CoreResult<open_deveco_core::AppQualityReport> {
+        if self
+            .analyzing
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Err(CoreError::InvalidInput("AppAnalyzer already active".into()));
+        }
+        let result = if self.is_capturing() {
+            Err(CoreError::InvalidInput(
+                "A recording is already active".into(),
+            ))
+        } else {
+            quality::analyze_with_progress(
+                self.sources.as_ref().map(|s| s.device.as_ref()),
+                request,
+                cancel,
+                progress,
+            )
+        };
+        self.analyzing
+            .store(false, std::sync::atomic::Ordering::Release);
+        result
+    }
     fn capture_graphics(
         &self,
         id: &str,

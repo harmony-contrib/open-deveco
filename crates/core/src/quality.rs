@@ -3,7 +3,7 @@ use crate::{LaunchConfig, UiInspectorSnapshot, UiRect};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub enum AppAnalyzerCategory {
     Ux,
     Performance,
@@ -11,6 +11,18 @@ pub enum AppAnalyzerCategory {
     Compliance,
     Compatibility,
     Security,
+}
+
+impl AppAnalyzerCategory {
+    /// Stable display order shared by the dashboard and exports.
+    pub const ALL: [Self; 6] = [
+        Self::Ux,
+        Self::Performance,
+        Self::Stability,
+        Self::Compliance,
+        Self::Compatibility,
+        Self::Security,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default)]
@@ -51,12 +63,44 @@ pub enum QualityRule {
     UnprotectedExtensions,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub enum QualityOutcome {
     Pass,
     Warning,
     Fail,
     Unavailable,
+}
+
+/// Ordered stages reported while an AppAnalyzer session runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum QualityStage {
+    /// Validate the target and prepare the device or local package.
+    #[default]
+    InstallCheck,
+    /// Exercise the application or inspect its package contents.
+    ScenarioRun,
+    /// Aggregate evidence into checks and the final score.
+    DataAggregation,
+}
+
+impl QualityStage {
+    pub const ALL: [Self; 3] = [Self::InstallCheck, Self::ScenarioRun, Self::DataAggregation];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::InstallCheck => 0,
+            Self::ScenarioRun => 1,
+            Self::DataAggregation => 2,
+        }
+    }
+
+    pub fn from_index(index: u8) -> Self {
+        match index {
+            0 => Self::InstallCheck,
+            1 => Self::ScenarioRun,
+            _ => Self::DataAggregation,
+        }
+    }
 }
 
 /// Inclusive upper bounds for pass and warning. Crash limits are always zero.
@@ -155,6 +199,110 @@ pub struct QualityCheck {
     pub source: Option<QualitySource>,
 }
 
+/// Fractions in `0.0..=1.0` for a measured value against its pass/warning limits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QualityThresholdScale {
+    pub value: f32,
+    pub pass: f32,
+    pub warn: f32,
+}
+
+impl QualityCheck {
+    /// Scale a reading so the dashboard can draw the measured value beside
+    /// its pass and warning thresholds. Values above the warning limit extend
+    /// the axis to keep both the reading and its thresholds visible.
+    pub fn threshold_scale(&self) -> Option<QualityThresholdScale> {
+        let value = self.value.filter(|v| v.is_finite() && *v >= 0.)?;
+        let max = value
+            .max(self.threshold.pass_max)
+            .max(self.threshold.warn_max)
+            .max(1e-9);
+        let ratio = |v: f64| (v.max(0.) / max).clamp(0., 1.) as f32;
+        Some(QualityThresholdScale {
+            value: ratio(value),
+            pass: ratio(self.threshold.pass_max),
+            warn: ratio(self.threshold.warn_max),
+        })
+    }
+}
+
+/// Per-category scorecard derived from the checked rules.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct QualityCategorySummary {
+    pub category: AppAnalyzerCategory,
+    pub score: Option<u8>,
+    pub outcome: QualityOutcome,
+    pub passed: usize,
+    pub warnings: usize,
+    pub failed: usize,
+    pub unavailable: usize,
+}
+
+impl QualityCategorySummary {
+    pub fn total(&self) -> usize {
+        self.passed + self.warnings + self.failed + self.unavailable
+    }
+
+    /// Share of measured checks that passed, ignoring unavailable checks.
+    pub fn pass_rate(&self) -> Option<f32> {
+        let measured = self.passed + self.warnings + self.failed;
+        (measured > 0).then(|| self.passed as f32 / measured as f32)
+    }
+}
+
+/// A run's category cards. Categories without checks remain visible with an
+/// unavailable outcome so the dashboard always shows the full scorecard.
+pub fn category_summaries(checks: &[QualityCheck]) -> Vec<QualityCategorySummary> {
+    AppAnalyzerCategory::ALL
+        .into_iter()
+        .map(|category| {
+            let mut points = 0u32;
+            let mut measured = 0u32;
+            let mut passed = 0usize;
+            let mut warnings = 0usize;
+            let mut failed = 0usize;
+            let mut unavailable = 0usize;
+            for check in checks.iter().filter(|c| c.category == category) {
+                match check.outcome {
+                    QualityOutcome::Pass => {
+                        points += 100;
+                        measured += 1;
+                        passed += 1;
+                    }
+                    QualityOutcome::Warning => {
+                        points += 50;
+                        measured += 1;
+                        warnings += 1;
+                    }
+                    QualityOutcome::Fail => {
+                        measured += 1;
+                        failed += 1;
+                    }
+                    QualityOutcome::Unavailable => unavailable += 1,
+                }
+            }
+            let outcome = if failed > 0 {
+                QualityOutcome::Fail
+            } else if warnings > 0 {
+                QualityOutcome::Warning
+            } else if passed > 0 {
+                QualityOutcome::Pass
+            } else {
+                QualityOutcome::Unavailable
+            };
+            QualityCategorySummary {
+                category,
+                score: (measured > 0).then(|| (points / measured) as u8),
+                outcome,
+                passed,
+                warnings,
+                failed,
+                unavailable,
+            }
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct AppQualityReport {
     #[serde(default)]
@@ -170,6 +318,14 @@ pub struct AppQualityReport {
     pub violations: Vec<UxViolation>,
     #[serde(skip)]
     pub pages: Vec<UiInspectorSnapshot>,
+}
+
+impl AppQualityReport {
+    /// Six category cards with pass/warning/fail counts and scores using the
+    /// same 100/50/0 point scale as the overall score.
+    pub fn category_summaries(&self) -> Vec<QualityCategorySummary> {
+        category_summaries(&self.checks)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,4 +357,88 @@ pub struct GraphicsFrameCapture {
     /// True when only layout bounds are available, without RenderService data.
     pub layout_only: bool,
     pub steps: Vec<GraphicsStep>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(category: AppAnalyzerCategory, outcome: QualityOutcome, value: f64) -> QualityCheck {
+        QualityCheck {
+            category,
+            threshold: BenchmarkThreshold {
+                rule: QualityRule::ColdStartMs,
+                pass_max: 100.,
+                warn_max: 200.,
+            },
+            value: Some(value),
+            outcome,
+            source: None,
+        }
+    }
+
+    #[test]
+    fn category_summaries_use_weighted_points_and_exclude_unavailable() {
+        let checks = vec![
+            check(AppAnalyzerCategory::Ux, QualityOutcome::Pass, 0.),
+            check(AppAnalyzerCategory::Ux, QualityOutcome::Warning, 1.),
+            check(AppAnalyzerCategory::Ux, QualityOutcome::Unavailable, 0.),
+            check(AppAnalyzerCategory::Performance, QualityOutcome::Fail, 500.),
+            check(
+                AppAnalyzerCategory::Performance,
+                QualityOutcome::Warning,
+                150.,
+            ),
+        ];
+        let summaries = category_summaries(&checks);
+        assert_eq!(summaries.len(), AppAnalyzerCategory::ALL.len());
+        let ux = &summaries[0];
+        assert_eq!(ux.category, AppAnalyzerCategory::Ux);
+        assert_eq!(ux.score, Some(75));
+        assert_eq!(ux.outcome, QualityOutcome::Warning);
+        assert_eq!(
+            (ux.passed, ux.warnings, ux.failed, ux.unavailable),
+            (1, 1, 0, 1)
+        );
+        assert_eq!(ux.total(), 3);
+        assert_eq!(ux.pass_rate(), Some(0.5));
+        let perf = &summaries[1];
+        assert_eq!(perf.score, Some(25));
+        assert_eq!(perf.outcome, QualityOutcome::Fail);
+        assert_eq!(perf.pass_rate(), Some(0.0));
+        let stability = &summaries[2];
+        assert_eq!(stability.score, None);
+        assert_eq!(stability.outcome, QualityOutcome::Unavailable);
+        assert_eq!(stability.pass_rate(), None);
+    }
+
+    #[test]
+    fn threshold_scale_extends_above_warning_and_handles_zero_limits() {
+        let value = check(AppAnalyzerCategory::Performance, QualityOutcome::Fail, 400.);
+        let scale = value.threshold_scale().unwrap();
+        assert_eq!(scale.value, 1.0);
+        assert_eq!(scale.pass, 0.25);
+        assert_eq!(scale.warn, 0.5);
+
+        let mut crash = check(AppAnalyzerCategory::Stability, QualityOutcome::Pass, 0.);
+        crash.threshold.pass_max = 0.;
+        crash.threshold.warn_max = 0.;
+        let scale = crash.threshold_scale().unwrap();
+        assert_eq!((scale.value, scale.pass, scale.warn), (0., 0., 0.));
+
+        let mut missing = check(
+            AppAnalyzerCategory::Stability,
+            QualityOutcome::Unavailable,
+            0.,
+        );
+        missing.value = None;
+        assert!(missing.threshold_scale().is_none());
+    }
+
+    #[test]
+    fn stages_round_trip_by_index() {
+        for stage in QualityStage::ALL {
+            assert_eq!(QualityStage::from_index(stage.index() as u8), stage);
+        }
+    }
 }

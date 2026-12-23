@@ -6,7 +6,25 @@ use crate::{
     store::inspection::linter::{self, Scope, results},
 };
 use nsh_base::{h_resizable, resizable_panel};
-use open_deveco_core::LintFormat;
+use open_deveco_core::{DiagnosticSeverity, LintFormat, LintRuleDocumentation, PluginHighlight};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum GroupBy {
+    #[default]
+    File,
+    Rule,
+    Category,
+}
+
+impl GroupBy {
+    fn key(self) -> &'static str {
+        match self {
+            Self::File => "code_linter.group_file",
+            Self::Rule => "code_linter.group_rule",
+            Self::Category => "code_linter.group_category",
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Default)]
 struct Options {
@@ -16,6 +34,19 @@ struct Options {
     description: String,
     case_sensitive: bool,
     whole_word: bool,
+    group: GroupBy,
+    collapsed_groups: BTreeSet<String>,
+}
+
+fn column() -> View {
+    view().w_full().min_w(px(0.)).flex_col()
+}
+
+fn hint(key: &'static str) -> impl IntoElement {
+    text(tr(key))
+        .w_full()
+        .text_size(px(12.))
+        .text_color(|| theme().muted_foreground)
 }
 
 fn scene(row: &Diagnostic) -> &str {
@@ -167,6 +198,33 @@ fn scene_menu(options: Signal<Options>) -> impl IntoElement {
     })
 }
 
+fn group_menu(options: Signal<Options>) -> impl IntoElement {
+    dynamic(move || {
+        let items = [GroupBy::File, GroupBy::Rule, GroupBy::Category]
+            .into_iter()
+            .map(|group| {
+                menu_action(tr(group.key()), move || {
+                    options.update(|s| {
+                        s.group = group;
+                        s.collapsed_groups.clear();
+                    })
+                })
+                .into_element()
+            })
+            .collect();
+        view().test_id("linter.grouping").child(top_menu(
+            move || {
+                SharedString::from(format!(
+                    "{}: {}",
+                    nsh_core::t!("code_linter.group_by"),
+                    nsh_core::t!(options.with(|s| s.group.key()))
+                ))
+            },
+            items,
+        ))
+    })
+}
+
 fn bind_escape(field: ElementRef, on_escape: impl Fn() + 'static) {
     let focused = signal(false);
     let on_escape = std::rc::Rc::new(on_escape);
@@ -257,6 +315,7 @@ fn filters(
     let extra = signal(false);
     let compact = bar
         .child(scene_menu(options))
+        .child(group_menu(options))
         .child(view().flex_1())
         .child(
             text_field()
@@ -375,6 +434,72 @@ fn toggle(
         )
 }
 
+fn group_header(
+    label: String,
+    count: usize,
+    closed: bool,
+    mode: GroupBy,
+    options: Signal<Options>,
+    rows: crate::controls::rows::Rows,
+    rank: usize,
+) -> View {
+    let toggle = label.clone();
+    let title = if mode == GroupBy::Rule {
+        linter::doc_for(&label)
+            .map(|doc| doc.title)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    row().h(px(27.)).w_full().px_2().child(
+        rows.group(rank, !closed, move || {
+            options.update(|o| {
+                if !o.collapsed_groups.remove(&toggle) {
+                    o.collapsed_groups.insert(toggle.clone());
+                }
+            })
+        })
+        .flex_1()
+        .min_w(px(0.))
+        .h_full()
+        .flex_row()
+        .gap_1p5()
+        .items_center()
+        .test_id("linter.group")
+        .hover(|s| s.bg(|| theme().accent))
+        .child(lucide_icon(
+            if closed {
+                Lucide::ChevronRight
+            } else {
+                Lucide::ChevronDown
+            },
+            13.,
+            || color(theme().muted_foreground),
+        ))
+        .child(
+            text(label)
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(|| theme().foreground),
+        )
+        .child(
+            text(title)
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            text(count.to_string())
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground),
+        ),
+    )
+}
+
 fn findings(
     filter: Signal<Filter>,
     options: Signal<Options>,
@@ -383,15 +508,14 @@ fn findings(
     let r = results().get();
     let opts = options.get();
     let f = filter.get();
-    let mut groups = BTreeMap::new();
-    if let Some(rows) = &r.items {
-        for d in rows.iter().filter(|d| opts.matches(d, &f.rule)) {
-            groups.entry(&d.file).or_insert_with(Vec::new).push(d);
-        }
-    }
     let selection = Selection::new();
     let mut body = selection.area(view().w_full().flex_col().py_1());
-    if groups.is_empty() {
+    let visible: Vec<&Diagnostic> = r
+        .items
+        .as_deref()
+        .map(|items| items.iter().filter(|d| opts.matches(d, &f.rule)).collect())
+        .unwrap_or_default();
+    if visible.is_empty() {
         let empty = r.items.as_ref().is_none_or(|items| items.is_empty());
         if empty && !r.busy && r.error.is_none() {
             return body
@@ -467,25 +591,365 @@ fn findings(
             ));
     }
     let mut rank = 0;
-    for (file, group) in groups {
-        let closed = f.collapsed.contains(file);
-        body = body.child(file_header(
-            file.clone(),
-            group.len(),
-            closed,
-            filter,
-            rows,
-            rank,
-            false,
-        ));
-        rank += 1;
-        if !closed {
-            for d in group {
-                let at = rank;
+    match opts.group {
+        GroupBy::File => {
+            let mut groups: BTreeMap<&PathBuf, Vec<&Diagnostic>> = BTreeMap::new();
+            for d in visible {
+                groups.entry(&d.file).or_default().push(d);
+            }
+            for (file, group) in groups {
+                let closed = f.collapsed.contains(file);
+                body = body.child(file_header(
+                    file.clone(),
+                    group.len(),
+                    closed,
+                    filter,
+                    rows,
+                    rank,
+                    false,
+                ));
                 rank += 1;
-                body = body.child(issue(d, rows.leaf(move || at, 1), true, selection));
+                if !closed {
+                    for d in group {
+                        let at = rank;
+                        rank += 1;
+                        body = body.child(issue(d, rows.leaf(move || at, 1), true, selection));
+                    }
+                }
             }
         }
+        GroupBy::Rule | GroupBy::Category => {
+            let mut groups: BTreeMap<String, Vec<&Diagnostic>> = BTreeMap::new();
+            for d in visible {
+                let key = match opts.group {
+                    GroupBy::Rule => d.code.clone().unwrap_or_else(|| scene(d).to_owned()),
+                    GroupBy::Category => scene(d).to_owned(),
+                    GroupBy::File => unreachable!(),
+                };
+                groups.entry(key).or_default().push(d);
+            }
+            for (key, group) in groups {
+                let closed = opts.collapsed_groups.contains(&key);
+                body = body.child(group_header(
+                    key,
+                    group.len(),
+                    closed,
+                    opts.group,
+                    options,
+                    rows,
+                    rank,
+                ));
+                rank += 1;
+                if !closed {
+                    for d in group {
+                        let at = rank;
+                        rank += 1;
+                        body = body.child(issue(d, rows.leaf(move || at, 1), true, selection));
+                    }
+                }
+            }
+        }
+    }
+    body
+}
+
+fn scope_role(scope: &str) -> &'static str {
+    let head = scope.split('.').next().unwrap_or(scope);
+    match head {
+        "keyword" => "syntax-keyword",
+        "operator" => "syntax-operator",
+        "string" => "syntax-string",
+        "number" | "constant" => "syntax-number",
+        "comment" => "syntax-comment",
+        "attribute" | "property" | "tag" => "syntax-attribute",
+        "type" | "builtin" | "constructor" => "syntax-type",
+        "function" | "method" | "title" => "syntax-title",
+        _ => "editor-foreground",
+    }
+}
+
+type HighlightCache = std::cell::RefCell<
+    std::collections::HashMap<String, Vec<(std::ops::Range<usize>, &'static str)>>,
+>;
+
+thread_local! {
+    static HIGHLIGHTS: HighlightCache = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn highlight_spans(code: &str) -> Vec<(std::ops::Range<usize>, &'static str)> {
+    HIGHLIGHTS.with(|cache| {
+        if let Some(spans) = cache.borrow().get(code) {
+            return spans.clone();
+        }
+        let mut spans: Vec<_> = crate::services::app_services()
+            .syntax
+            .highlight("arkts", code)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|h| {
+                h.range.end <= code.len()
+                    && code.is_char_boundary(h.range.start)
+                    && code.is_char_boundary(h.range.end)
+            })
+            .map(|PluginHighlight { range, scope }| (range, scope_role(&scope)))
+            .collect();
+        spans.sort_by_key(|(range, _)| range.start);
+        cache.borrow_mut().insert(code.to_owned(), spans.clone());
+        spans
+    })
+}
+
+fn code_lines(code: &str) -> Vec<Vec<(String, &'static str)>> {
+    let spans = highlight_spans(code);
+    let mut lines: Vec<Vec<(String, &'static str)>> = vec![Vec::new()];
+    let mut span_index = 0;
+    for (offset, ch) in code.char_indices() {
+        let end = offset + ch.len_utf8();
+        while span_index < spans.len() && spans[span_index].0.end <= offset {
+            span_index += 1;
+        }
+        let role = spans
+            .get(span_index)
+            .filter(|(range, _)| range.start <= offset && end <= range.end)
+            .map_or("editor-foreground", |(_, role)| *role);
+        if ch == '\n' {
+            lines.push(Vec::new());
+            continue;
+        }
+        let line = lines.last_mut().expect("line exists");
+        if let Some((text, last)) = line.last_mut()
+            && *last == role
+        {
+            text.push(ch);
+        } else {
+            line.push((ch.to_string(), role));
+        }
+    }
+    lines
+}
+
+fn code_block(code: &str, test_id: &'static str) -> View {
+    let mut block = view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .p_2()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .test_id(test_id);
+    for line in code_lines(code) {
+        let mut row = view()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .min_h(px(16.));
+        if line.is_empty() {
+            row = row.child(text(" ").font_family("monospace").text_size(px(11.5)));
+        }
+        for (value, role) in line {
+            row = row.child(
+                text(value)
+                    .flex_shrink_0()
+                    .font_family("monospace")
+                    .text_size(px(11.5))
+                    .text_color(move || color(crate::theme::role(role))),
+            );
+        }
+        block = block.child(row);
+    }
+    block
+}
+
+fn severity_label(level: DiagnosticSeverity) -> &'static str {
+    match level {
+        DiagnosticSeverity::Error => "interaction.error",
+        DiagnosticSeverity::Warning => "interaction.warning",
+        DiagnosticSeverity::Information => "interaction.info",
+        DiagnosticSeverity::Hint => "settings.inspection_hint",
+    }
+}
+
+fn open_documentation(url: String) {
+    let result = nsh_core::element::open_url(url.clone());
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            if result.await {
+                store::set_status_custom(nsh_core::t!("code_linter.doc_opened").to_string());
+            } else {
+                store::set_status_custom(format!(
+                    "{} {url}",
+                    nsh_core::t!("code_linter.doc_open_failed")
+                ));
+            }
+        });
+    });
+}
+
+fn rule_documentation(doc: LintRuleDocumentation) -> View {
+    let mut body = column()
+        .p_2()
+        .gap_1()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .test_id("linter.rule-reference");
+    let fixable = doc.fixable;
+    let severity = doc.default_severity;
+    body = body
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap_1()
+                .child(
+                    text(doc.code.clone())
+                        .font_family("monospace")
+                        .text_size(px(11.5))
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    text(tr(severity_label(doc.default_severity)))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || match severity {
+                            DiagnosticSeverity::Error => theme().destructive,
+                            DiagnosticSeverity::Warning => crate::theme::warning(),
+                            DiagnosticSeverity::Information => crate::theme::link(),
+                            DiagnosticSeverity::Hint => theme().muted_foreground,
+                        }),
+                )
+                .child(
+                    text(doc.group.clone())
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(when(
+                    move || fixable,
+                    || {
+                        text(tr("code_linter.auto_fixable"))
+                            .text_size(px(11.))
+                            .text_color(crate::theme::success)
+                    },
+                )),
+        )
+        .child(
+            text(doc.title.clone())
+                .w_full()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().foreground),
+        )
+        .child(
+            text(doc.description.clone())
+                .w_full()
+                .text_size(px(12.))
+                .text_color(|| theme().foreground),
+        )
+        .child(
+            text(tr("code_linter.guidance"))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            text(doc.guidance.clone())
+                .w_full()
+                .text_size(px(12.))
+                .text_color(|| theme().foreground),
+        )
+        .child(
+            text(tr("code_linter.configuration"))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(code_block(&doc.configuration, "linter.configuration"));
+    for example in &doc.examples {
+        let compliant = example.compliant;
+        let key = if compliant {
+            "code_linter.compliant"
+        } else {
+            "code_linter.noncompliant"
+        };
+        let id = if compliant {
+            "linter.example.compliant"
+        } else {
+            "linter.example.noncompliant"
+        };
+        body = body
+            .child(
+                text(tr(key))
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || {
+                        if compliant {
+                            crate::theme::success()
+                        } else {
+                            theme().destructive
+                        }
+                    }),
+            )
+            .child(code_block(&example.code, id));
+    }
+    if let Some(url) = doc.documentation_url.clone() {
+        let target = url.clone();
+        body = body.child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    secondary_button(tr("code_linter.open_docs"), move || {
+                        open_documentation(target.clone())
+                    })
+                    .test_id("linter.open_docs"),
+                )
+                .child(
+                    text(url)
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        );
+    } else {
+        body = body.child(hint("code_linter.docs_unavailable"));
+    }
+    body
+}
+
+fn documentation(d: &Diagnostic) -> View {
+    let code = d.code.clone().unwrap_or_default();
+    let docs = linter::docs().get();
+    let doc = docs
+        .items
+        .iter()
+        .find(|doc| doc.matches_code(&code))
+        .cloned();
+    let mut body = column().w_full().pt_2().gap_1().child(
+        text(tr("code_linter.rule_reference"))
+            .text_size(px(12.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(|| theme().foreground),
+    );
+    if let Some(doc) = doc {
+        body = body.child(rule_documentation(doc));
+    } else if docs.loading {
+        body = body.child(hint("code_linter.docs_loading"));
+    } else if let Some(error) = docs.error.clone() {
+        body = body.child(
+            text(error)
+                .w_full()
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground),
+        );
+    } else {
+        body = body.child(hint("code_linter.docs_unavailable"));
     }
     body
 }
@@ -495,6 +959,7 @@ fn description() -> View {
     let mut body = selection.area(view().w_full().flex_col().p_3().gap_2());
     if let Some(d) = linter::selection().with(|s| s.0.clone()) {
         let localized = crate::i18n::diagnostic_message(&d);
+        let severity = d.severity;
         let message = format!(
             "{}:{}:{}  {}",
             d.file.display(),
@@ -548,7 +1013,8 @@ fn description() -> View {
                 ),
             )
             .child(
-                text(d.code.unwrap_or_default())
+                text(d.code.clone().unwrap_or_default())
+                    .font_family("monospace")
                     .text_size(px(12.5))
                     .text_color(|| theme().foreground),
             )
@@ -559,18 +1025,38 @@ fn description() -> View {
                     .text_color(|| theme().foreground),
             )
             .child(
-                text(format!(
-                    "{}:{}:{}",
-                    d.file
-                        .strip_prefix(untracked(store::current_project_root))
-                        .unwrap_or(&d.file)
-                        .display(),
-                    d.line,
-                    d.column
-                ))
-                .text_size(px(11.5))
-                .text_color(|| theme().muted_foreground),
-            );
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        text(tr(severity_label(severity)))
+                            .text_size(px(11.))
+                            .text_color(move || match severity {
+                                DiagnosticSeverity::Error => theme().destructive,
+                                DiagnosticSeverity::Warning => crate::theme::warning(),
+                                DiagnosticSeverity::Information => crate::theme::link(),
+                                DiagnosticSeverity::Hint => theme().muted_foreground,
+                            }),
+                    )
+                    .child(
+                        text(format!(
+                            "{}:{}:{}",
+                            d.file
+                                .strip_prefix(untracked(store::current_project_root))
+                                .unwrap_or(&d.file)
+                                .display(),
+                            d.line,
+                            d.column
+                        ))
+                        .truncate()
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                    ),
+            )
+            .child(documentation(&d));
+    } else {
+        body = body.child(hint("code_linter.select_hint"));
     }
     body
 }
@@ -1002,6 +1488,119 @@ mod tests {
     }
 
     #[component]
+    fn RuleDocHarness() -> impl IntoElement {
+        use open_deveco_core::LintRuleExample;
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let d = Diagnostic {
+            file: "active.ets".into(),
+            line: 4,
+            column: 5,
+            severity: Severity::Warning,
+            code: Some("@performance/prefer-array-literal".into()),
+            message: "Prefer an empty array literal.".into(),
+            range: None,
+        };
+        results().set(linter::Results {
+            items: Some(std::sync::Arc::new(vec![d])),
+            ..Default::default()
+        });
+        linter::docs().set(linter::RuleDocs {
+            loading: false,
+            loaded: true,
+            error: None,
+            items: vec![LintRuleDocumentation {
+                code: "@performance/prefer-array-literal".into(),
+                title: "Prefer array literal".into(),
+                group: "Performance".into(),
+                default_severity: DiagnosticSeverity::Warning,
+                description: "Allocation through new Array is less clear than a literal.".into(),
+                guidance: "Use an empty array literal.".into(),
+                configuration: "rules: {\n  '@performance/prefer-array-literal': 'warn',\n}".into(),
+                aliases: vec![],
+                documentation_url: Some("https://example.invalid/rule".into()),
+                examples: vec![
+                    LintRuleExample {
+                        compliant: false,
+                        code: "const items = new Array<string>();".into(),
+                    },
+                    LintRuleExample {
+                        compliant: true,
+                        code: "const items: string[] = [];".into(),
+                    },
+                ],
+                fixable: true,
+            }],
+        });
+        panel()
+    }
+
+    #[test]
+    fn selecting_a_finding_shows_rule_reference_examples_and_docs_link() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RuleDocHarness>());
+        config.viewport = nsh_engine::Size::new(px(1200.), px(560.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:inspection.problem")?;
+        app.press("id:inspection.problem")?;
+        app.wait_for("id:linter.rule-reference")?;
+        app.wait_for("Prefer array literal")?;
+        app.wait_for("Allocation through new Array is less clear than a literal.")?;
+        app.wait_for("Fix guidance")?;
+        app.wait_for("Configuration")?;
+        app.wait_for("id:linter.configuration")?;
+        app.wait_for("Noncompliant")?;
+        app.wait_for("Compliant")?;
+        app.wait_for("id:linter.example.noncompliant")?;
+        app.wait_for("id:linter.example.compliant")?;
+        app.wait_for("Auto-fix available")?;
+        app.wait_for("id:linter.open_docs")?;
+        Ok(())
+    }
+
+    #[component]
+    fn MissingDocHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        results().set(linter::Results {
+            items: Some(std::sync::Arc::new(vec![Diagnostic {
+                file: "active.ets".into(),
+                line: 1,
+                column: 1,
+                severity: Severity::Error,
+                code: Some("@security/unknown-rule".into()),
+                message: "Unknown rule finding".into(),
+                range: None,
+            }])),
+            ..Default::default()
+        });
+        linter::docs().set(linter::RuleDocs {
+            loading: false,
+            loaded: true,
+            error: None,
+            items: vec![],
+        });
+        panel()
+    }
+
+    #[test]
+    fn unavailable_rule_docs_show_a_safe_state_without_a_dead_link() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MissingDocHarness>());
+        config.viewport = nsh_engine::Size::new(px(1200.), px(520.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:inspection.problem")?;
+        app.press("id:inspection.problem")?;
+        app.wait_for("Rule documentation is unavailable for this rule.")?;
+        assert_eq!(app.screen().count("id:linter.open_docs")?, 0);
+        Ok(())
+    }
+
+    #[component]
     fn JointFilterHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
@@ -1030,6 +1629,25 @@ mod tests {
             ..Default::default()
         });
         panel()
+    }
+
+    #[test]
+    fn findings_group_by_rule_and_category() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<JointFilterHarness>());
+        config.viewport = nsh_engine::Size::new(px(1200.), px(340.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Defects(3):")?;
+        assert_eq!(app.screen().count("id:inspection.group")?, 3);
+        app.press("Group by: By file")?;
+        app.press("By rule")?;
+        app.wait_for("Group by: By rule")?;
+        assert_eq!(app.screen().count("id:linter.group")?, 2);
+        app.press("Group by: By rule")?;
+        app.press("By category")?;
+        app.wait_for("Group by: By category")?;
+        assert_eq!(app.screen().count("id:linter.group")?, 1);
+        Ok(())
     }
 
     #[test]
