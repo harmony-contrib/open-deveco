@@ -440,6 +440,17 @@ mod tests {
             native.iter().skip(1).map(structure).collect::<Vec<_>>(),
             custom.iter().map(structure).collect::<Vec<_>>()
         );
+        let tools = custom
+            .iter()
+            .find(|item| item.key == Some("menu.tools"))
+            .unwrap();
+        let partner = tools
+            .children
+            .iter()
+            .find(|item| item.label == "Partner SDK")
+            .unwrap();
+        assert!(!partner.disabled);
+        assert!(partner.run.is_some());
         for key in [
             "menu.file",
             "menu.edit",
