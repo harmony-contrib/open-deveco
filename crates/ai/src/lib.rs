@@ -167,6 +167,9 @@ fn messages(request: &AiRequest, settings: &AiSettings) -> CoreResult<Value> {
         Task::Component => {
             "Generate a reusable ArkUI @Component with a build method in one ArkTS fence."
         }
+        Task::UiGeneration => {
+            "Generate runnable ArkUI ArkTS code from the supplied design description or screenshot. Return one complete fenced code block."
+        }
         Task::Tests => "Generate Hypium tests using @ohos/hypium with describe, it and expect.",
         Task::Complete => {
             "Return only the continuation at the cursor. No fences, commentary or repeated prefix."
@@ -186,6 +189,7 @@ fn messages(request: &AiRequest, settings: &AiSettings) -> CoreResult<Value> {
         ("After cursor", &context.suffix),
         ("Diagnostic", &context.diagnostic),
         ("Tool result", &context.tool_result),
+        ("Knowledge", &context.knowledge),
     ] {
         if !value.is_empty() {
             content.push_str(&format!("\n{name}:\n{value}\n"))

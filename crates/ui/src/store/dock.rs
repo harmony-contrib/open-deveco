@@ -47,6 +47,7 @@ pub(crate) fn tools() -> impl Iterator<Item = Tool> {
                 B::Todo,
                 B::Find,
                 B::Inspector,
+                B::UiGeneration,
                 B::Operation,
                 B::Requestor,
                 B::HiLog,
@@ -67,6 +68,7 @@ pub(crate) fn tools() -> impl Iterator<Item = Tool> {
             [
                 R::Notifications,
                 R::Assistant,
+                R::ApplicationAgent,
                 R::QuickStart,
                 R::Kits,
                 R::DeviceFiles,

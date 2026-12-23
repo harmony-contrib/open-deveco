@@ -1,5 +1,28 @@
 use super::*;
 use crate::{controls::FloatingMenuItem, i18n::diagnostic_message, icons::Tone, panels::console};
+use open_deveco_core::Diagnostic;
+
+fn line_diagnostic(m: Model, line: &str) -> Option<Diagnostic> {
+    let summary = m.summary.get();
+    summary.diagnostics.iter().find_map(|diagnostic| {
+        let message = diagnostic_message(diagnostic);
+        let location = tree::location(diagnostic).unwrap_or_default();
+        let file_name = diagnostic
+            .file
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let matches_location = !location.is_empty()
+            && (line.contains(&location)
+                || (!file_name.is_empty()
+                    && diagnostic.line > 0
+                    && line.contains(&format!("{file_name}:{}", diagnostic.line))));
+        (line.contains(&message)
+            || (!diagnostic.message.is_empty() && line.contains(&diagnostic.message))
+            || matches_location)
+            .then(|| diagnostic.clone())
+    })
+}
 
 fn detail(m: Model, lines: Vec<SharedString>) -> Vec<SharedString> {
     let summary = m.summary.get();
@@ -98,8 +121,48 @@ pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
         m.selection.set(Selection::Root);
     };
     let copy = move || controls.copy_visible(shown);
-    let menu = move |_: Option<usize>| {
-        vec![
+    let menu = move |index: Option<usize>| {
+        let mut items = Vec::new();
+        if let Some(index) = index
+            && let Some(line) = shown.with(|v| v.get(index).cloned())
+            && let Some(diagnostic) = line_diagnostic(m, &line)
+        {
+            let code = diagnostic
+                .code
+                .clone()
+                .or_else(|| crate::store::hilog::extract_error_code(&line));
+            let open = diagnostic.clone();
+            let fix = diagnostic.clone();
+            items.push(FloatingMenuItem::action(
+                Some(Lucide::Sparkles),
+                nsh_core::t!("ai.fix_action"),
+                None,
+                diagnostic.file.as_os_str().is_empty(),
+                move || store::ai::fix(fix.clone()),
+            ));
+            if let Some(code) = code {
+                items.push(FloatingMenuItem::action(
+                    Some(Lucide::BookOpen),
+                    nsh_core::t!("hilog.search_error"),
+                    None,
+                    false,
+                    move || crate::store::source::reference::open_query(code.clone()),
+                ));
+            }
+            if !open.file.as_os_str().is_empty() {
+                items.push(FloatingMenuItem::action(
+                    Some(Lucide::FileCode),
+                    nsh_core::t!("context.open"),
+                    None,
+                    false,
+                    move || {
+                        store::open_diagnostic_location(open.file.clone(), open.line, open.column)
+                    },
+                ));
+            }
+            items.push(FloatingMenuItem::divider());
+        }
+        items.extend([
             FloatingMenuItem::divider(),
             FloatingMenuItem::action(
                 Some(Lucide::Eraser),
@@ -115,7 +178,8 @@ pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
                 false,
                 analysis::show,
             ),
-        ]
+        ]);
+        items
     };
     view()
         .test_id("build-console")

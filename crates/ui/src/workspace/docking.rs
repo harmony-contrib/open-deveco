@@ -94,6 +94,7 @@ fn panel(tool: Tool) -> AnyElement {
             B::ScreenMirroring => crate::windows::device::mirror_panel().into_element(),
             B::HiLog => hilog_panel().into_element(),
             B::Inspector => inspector_body().into_element(),
+            B::UiGeneration => crate::panels::ui_generation::panel().into_element(),
             B::Profiler => profiler_panel().into_element(),
             B::Operation => crate::panels::cloud::analyzer().into_element(),
             B::Requestor => crate::panels::cloud::requestor().into_element(),
@@ -111,6 +112,7 @@ fn panel(tool: Tool) -> AnyElement {
             R::DeviceFiles => crate::windows::device::files_panel().into_element(),
             R::Database => crate::panels::sandbox::panel().into_element(),
             R::Assistant => crate::panels::assistant::panel().into_element(),
+            R::ApplicationAgent => crate::panels::application_agent::panel().into_element(),
             R::IncludeHierarchy => crate::panels::cpp::panel().into_element(),
             R::Notifications => crate::notices::timeline().into_element(),
             R::Hvigor => crate::panels::hvigor::panel().into_element(),
@@ -209,7 +211,11 @@ fn main_row(focus: [ElementRef; 6]) -> View {
         dock::size(slot).unwrap_or_else(|| match dock::at(slot) {
             Some(Tool::Right(RightPanelTab::Database)) => 510.,
             Some(Tool::Right(RightPanelTab::Kits | RightPanelTab::QuickStart)) => 464.,
-            Some(Tool::Right(RightPanelTab::Assistant | RightPanelTab::AppAnalyzer)) => 440.,
+            Some(Tool::Right(
+                RightPanelTab::Assistant
+                | RightPanelTab::ApplicationAgent
+                | RightPanelTab::AppAnalyzer,
+            )) => 440.,
             _ => (width.get() * 0.35).clamp(if slot == LeftTop { 252. } else { 268. }, 462.),
         })
     };

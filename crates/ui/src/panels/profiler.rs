@@ -3,7 +3,9 @@ mod analysis;
 
 use super::{error_banner, faultlog};
 use crate::{i18n::tr, icons::Lucide, store};
-pub(crate) use analysis::{inspect_inspector_memory, show_inspector_node};
+pub(crate) use analysis::{
+    inspect_inspector_memory, open_quality_rule, quality_has_profiler, show_inspector_node,
+};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 

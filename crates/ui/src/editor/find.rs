@@ -47,6 +47,8 @@ pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
     let scripts = computed(store::source::available);
     let active = computed(move || EditorTarget::active() == target && target.visible());
     let searching = computed(move || state().with(|s| s.target == Some(target)));
+    let inline_review = computed(move || store::ai::edit::active(target.split()));
+    let inline_question = computed(move || store::ai::question::active(target.split()));
     effect(move || {
         if !focused.get() || !active.get() || crate::workbench::recording() {
             return;
@@ -56,6 +58,35 @@ pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
             over_focused: nsh_core::keymap::OverFocused::Always,
             ..Default::default()
         };
+        if inline_review.get() {
+            nsh_core::element::on_key_with("alt+up", options, move |_| {
+                if !crate::modals::is_open() {
+                    store::ai::edit::step(-1);
+                }
+            });
+            nsh_core::element::on_key_with("alt+down", options, move |_| {
+                if !crate::modals::is_open() {
+                    store::ai::edit::step(1);
+                }
+            });
+            nsh_core::element::on_key_with("mod+enter", options, move |_| {
+                if !crate::modals::is_open() {
+                    store::ai::edit::accept_selected();
+                }
+            });
+            nsh_core::element::on_key_with("escape", options, move |_| {
+                if !crate::modals::is_open() {
+                    store::ai::edit::cancel();
+                }
+            });
+        }
+        if inline_question.get() {
+            nsh_core::element::on_key_with("escape", options, move |_| {
+                if !crate::modals::is_open() {
+                    store::ai::question::cancel();
+                }
+            });
+        }
         if searching.get() {
             nsh_core::element::on_key_with("escape", options, |_| {
                 if !crate::modals::is_open() {
@@ -82,6 +113,11 @@ pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
                 || action.id.starts_with("navigation.")
                 || action.id == "menu.toggle_bottom_panel"
                 || matches!(action.id, "lookup.find" | "lookup.replace" | "source.super"))
+            {
+                continue;
+            }
+            if inline_review.get()
+                && matches!(key.as_str(), "alt+up" | "alt+down" | "mod+enter" | "escape")
             {
                 continue;
             }

@@ -307,6 +307,7 @@ fn view_menu() -> Item {
         BottomTab::CodeLinter,
         BottomTab::CodeScanner,
         BottomTab::References,
+        BottomTab::UiGeneration,
     ] {
         items.push(action(tab.i18n_key(), move || {
             store::select_bottom_stripe_tab(tab)
@@ -325,6 +326,7 @@ fn view_menu() -> Item {
     for tab in [
         RightPanelTab::Notifications,
         RightPanelTab::Assistant,
+        RightPanelTab::ApplicationAgent,
         RightPanelTab::Kits,
         RightPanelTab::Database,
         RightPanelTab::Hvigor,
@@ -689,6 +691,7 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
             [
                 registered_action("editing.complete"),
                 registered_action("editing.inline_ai"),
+                registered_action("ai.inline_question"),
                 registered_action("editing.line_comment"),
                 registered_action("editing.block_comment"),
                 registered_action("editing.move_down"),

@@ -532,9 +532,20 @@ fn description() -> View {
                     ),
             );
         }
+        let ai_target = d.clone();
+        let ai_unavailable = d.file.as_os_str().is_empty();
         body = body
             .on_context_menu(
                 selection.menu("context.copy_message_location", move || message.clone()),
+            )
+            .child(
+                row().child(
+                    secondary_button(tr("ai.fix_action"), move || {
+                        store::ai::fix(ai_target.clone())
+                    })
+                    .test_id("linter.ai_fix")
+                    .disabled(move || ai_unavailable),
+                ),
             )
             .child(
                 text(d.code.unwrap_or_default())
@@ -928,8 +939,10 @@ mod tests {
         let mut app = Headless::start(config).unwrap();
         app.wait_for("缺少翻译 · en_US")?;
         app.type_text("id:linter.search", "缺少翻译")?;
+        assert_eq!(app.screen().count("id:assistant-fix-problem")?, 1);
         app.press("id:inspection.problem")?;
         app.wait_for("id:linter.details")?;
+        app.wait_for("id:linter.ai_fix")?;
         assert!(app.screen().selected("id:inspection.problem")?);
         assert_eq!(app.screen().count("text:缺少翻译 · en_US")?, 2);
         app.press("id:inspection.group")?;

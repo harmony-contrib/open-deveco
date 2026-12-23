@@ -203,6 +203,22 @@ impl Assistant {
         if settings.max_turns > 32 || settings.completion_model.len() > 256 {
             return Err(invalid("Invalid completion model or agent turn limit"));
         }
+        if settings.prompt_templates.len() > 32 {
+            return Err(invalid("Too many prompt templates"));
+        }
+        let mut template_names = std::collections::HashSet::new();
+        for template in &settings.prompt_templates {
+            let name = template.name.trim();
+            if name.is_empty()
+                || name.len() > 80
+                || name.chars().any(char::is_control)
+                || template.prompt.trim().is_empty()
+                || template.prompt.len() > 8000
+                || !template_names.insert(name.to_lowercase())
+            {
+                return Err(invalid("Invalid prompt template"));
+            }
+        }
         settings.mcp_endpoint = settings.mcp_endpoint.trim().to_owned();
         settings.mcp_header = settings.mcp_header.trim().to_owned();
         if settings.enabled || !settings.endpoint.is_empty() {
@@ -257,6 +273,10 @@ impl Assistant {
                 .any(|arg| arg.contains(secret.as_str()))
                 || public_fields.iter().any(|field| {
                     *field == secret || (secret.len() >= 8 && field.contains(secret.as_str()))
+                })
+                || settings.prompt_templates.iter().any(|template| {
+                    template.name.contains(secret.as_str())
+                        || template.prompt.contains(secret.as_str())
                 })
             {
                 return Err(invalid("Credentials cannot appear in public settings"));

@@ -201,6 +201,7 @@ pub enum BottomTab {
     CodeScanner,
     ScreenMirroring,
     Inspector,
+    UiGeneration,
     HiLog,
     Profiler,
     Debug,
@@ -216,7 +217,7 @@ pub enum BottomTab {
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Operation,
         Self::Requestor,
         Self::BuildOutput,
@@ -227,6 +228,7 @@ impl BottomTab {
         Self::CodeScanner,
         Self::ScreenMirroring,
         Self::Inspector,
+        Self::UiGeneration,
         Self::HiLog,
         Self::Profiler,
         Self::Debug,
@@ -262,6 +264,7 @@ impl BottomTab {
             Self::CodeScanner => "codescanner.title",
             Self::ScreenMirroring => "device_tools.mirror",
             Self::Inspector => "tabs.inspector",
+            Self::UiGeneration => "ui_generation.title",
             Self::HiLog => "tabs.hilog",
             Self::Profiler => "tabs.profiler",
             Self::Debug => "tabs.debug",
@@ -288,6 +291,7 @@ pub enum RightPanelTab {
     Kits,
     Notifications,
     Assistant,
+    ApplicationAgent,
     Database,
     Hvigor,
     DeviceFiles,
@@ -308,6 +312,7 @@ impl RightPanelTab {
             Self::Kits => "kit.title",
             Self::Notifications => "interaction.notices",
             Self::Assistant => "ai.title",
+            Self::ApplicationAgent => "application_agent.title",
             Self::Database => "sandbox.title",
             Self::DeviceFiles => "device_tools.files",
             Self::Hierarchy => "source.hierarchy",

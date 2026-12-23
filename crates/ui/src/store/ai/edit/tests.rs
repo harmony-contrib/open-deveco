@@ -2,7 +2,14 @@ use super::*;
 use crate::controls::secondary_button;
 use nsh_base::editor::{EditorPosition, EditorSelection};
 use nsh_testing::Headless;
-use std::time::Duration;
+use open_deveco_core::{
+    AppServices, CoreError, CoreResult,
+    ai::{AiProvider, AiRequest, AiService, AiSettings, McpTool, Task},
+};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 fn editor() -> Rc<EditorApi> {
     EditorTarget::Primary.api().unwrap().1
@@ -44,6 +51,16 @@ fn Harness() -> impl IntoElement {
             api.set_selections(vec![EditorSelection::caret(EditorPosition::new(1, 1))]);
             snapshot.preview("ONE\ntwo\nTHREE", false);
         }))
+        .child(secondary_button("Review multiline", || {
+            let api = editor();
+            api.set_selections(vec![EditorSelection::new(
+                EditorPosition::new(0, 0),
+                EditorPosition::new(2, 5),
+            )]);
+            let snapshot = Snapshot::capture().unwrap();
+            api.set_selections(vec![EditorSelection::caret(EditorPosition::new(1, 1))]);
+            snapshot.preview("ONE\nTWO\nthree", false);
+        }))
         .child(secondary_button("Generate at caret", || {
             let api = editor();
             api.set_selections(vec![EditorSelection::caret(EditorPosition::new(1, 0))]);
@@ -53,6 +70,7 @@ fn Harness() -> impl IntoElement {
                 s.pending = Some(Rc::new(Job {
                     result,
                     cancel: Arc::new(AtomicBool::new(false)),
+                    followup: false,
                 }));
             });
             api.set_selections(vec![EditorSelection::caret(EditorPosition::new(2, 1))]);
@@ -70,6 +88,10 @@ fn Harness() -> impl IntoElement {
             insert("🌟");
         }))
         .child(crate::editor::editor_pane())
+        .child({
+            let _poll = set_interval(Duration::from_millis(10), crate::store::ai::poll);
+            view()
+        })
 }
 
 fn start_editor() -> Result<Headless, String> {
@@ -191,4 +213,122 @@ fn new_file_requires_a_relative_text_path_inside_the_workspace() {
         assert_eq!(destination(root, invalid), None, "{invalid:?}");
     }
     assert_eq!(destination(Path::new(""), "Index.ets"), None);
+}
+
+#[derive(Default)]
+struct MockProvider {
+    requests: Mutex<Vec<(open_deveco_core::ai::Task, String, String)>>,
+}
+
+impl AiProvider for MockProvider {
+    fn stream(
+        &self,
+        request: &AiRequest,
+        _: &AtomicBool,
+        emit: &mut dyn FnMut(&str),
+    ) -> CoreResult<()> {
+        self.requests.lock().unwrap().push((
+            request.task,
+            request.prompt.clone(),
+            request.context.code.clone(),
+        ));
+        if request.prompt.contains("LazyForEach") {
+            emit("```ets\nLazyForEach\nTWO\nthree\n```");
+        } else {
+            emit("```ets\nONE\nTWO\nthree\n```");
+        }
+        Ok(())
+    }
+    fn tools(&self, _: &AtomicBool) -> CoreResult<Vec<McpTool>> {
+        Ok(Vec::new())
+    }
+    fn call_tool(&self, _: &str, _: &str, _: &AtomicBool) -> CoreResult<String> {
+        Err(CoreError::NotImplemented("mock"))
+    }
+}
+
+struct MockService {
+    provider: Arc<MockProvider>,
+    settings: AiSettings,
+}
+
+impl AiService for MockService {
+    fn provider(&self) -> CoreResult<Arc<dyn AiProvider>> {
+        Ok(self.provider.clone())
+    }
+    fn settings(&self) -> AiSettings {
+        self.settings.clone()
+    }
+    fn configure(&self, _: AiSettings, _: String) -> CoreResult<()> {
+        Ok(())
+    }
+}
+
+struct Restore(AppServices);
+impl Drop for Restore {
+    fn drop(&mut self) {
+        crate::services::set_app_services(self.0.clone());
+    }
+}
+
+fn mock_services() -> (Arc<MockProvider>, Restore) {
+    let old = crate::services::default_services();
+    let restore = Restore(old.clone());
+    let provider = Arc::new(MockProvider::default());
+    let service = Arc::new(MockService {
+        provider: provider.clone(),
+        settings: AiSettings {
+            enabled: true,
+            model: "mock".into(),
+            ..Default::default()
+        },
+    });
+    crate::services::set_app_services(AppServices {
+        ai: Some(service),
+        ..old
+    });
+    (provider, restore)
+}
+
+#[test]
+fn further_edit_refines_pending_diff_and_accept_part_applies_one_line() -> Result<(), String> {
+    let (provider, _restore) = mock_services();
+    let mut app = start_editor()?;
+    app.press("Review multiline")?;
+    app.wait_for("id:ai-accept-part-0-0")?;
+    app.type_text("id:ai-further-input", "改用 LazyForEach")?;
+    app.press("id:ai-further-0")?;
+    app.wait_until("further edit request", Duration::from_secs(2), |_| {
+        !provider.requests.lock().unwrap().is_empty()
+    })?;
+    {
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests[0].0, Task::Edit);
+        assert!(requests[0].1.contains("LazyForEach"));
+        assert!(requests[0].2.contains("ONE"));
+        assert!(requests[0].2.contains("TWO"));
+    }
+    app.wait_for("LazyForEach")?;
+    app.press("id:ai-accept-part-0-0")?;
+    app.wait_for("Buffer LazyForEach|two|three")?;
+    app.wait_for("id:ai-reject-0")?;
+    app.press("id:ai-reject-0")?;
+    app.wait_for("Buffer LazyForEach|two|three")
+}
+
+#[test]
+fn hunk_shortcuts_step_accept_selected_and_escape_closes() -> Result<(), String> {
+    let mut app = start_editor()?;
+    app.press("Review changes")?;
+    app.wait_for("id:ai-review-0")?;
+    app.wait_for("id:ai-review-1")?;
+    app.press("Focus editor")?;
+    app.press_key("alt+down")?;
+    app.press_key("mod+enter")?;
+    app.wait_for("Buffer one|two|THREE")?;
+    app.wait_for_gone("id:ai-review-1", Duration::from_secs(1))?;
+    app.press("Focus editor")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:ai-review-0", Duration::from_secs(1))?;
+    app.wait_for("Buffer one|two|THREE")
 }

@@ -249,3 +249,74 @@ fn long_build_preserves_the_first_error_after_two_thousand_lines() {
     batch.stream((0..3500).map(|i| i.to_string()).collect());
     assert_eq!(batch.build.lines[0], "error: first compiler diagnostic");
 }
+
+#[component]
+fn FixMenuHarness() -> impl IntoElement {
+    crate::theme::apply_ide_theme();
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    crate::plugins::initialize();
+    seed_plugin_editor();
+    state().update(|s| {
+        begin(s, Some(Rerun::Sync), true);
+        push_log(s, "Synced packages");
+        s.output.finish(true, false, None);
+        let request = configurations::request(s, open_deveco_core::BuildTask::Rebuild);
+        begin(s, Some(Rerun::Task(Arc::new(request))), true);
+        push_log(s, "ERROR active.ets:1:3 Message 0");
+        let report = BuildReport {
+            task_timings: vec![BuildTaskTiming {
+                task: "CompileArkTS".into(),
+                elapsed_ms: 84,
+                ..Default::default()
+            }],
+            elapsed_ms: 120,
+            diagnostics: vec![Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                file: "active.ets".into(),
+                line: 1,
+                column: 3,
+                message: "Message 0".into(),
+                range: None,
+                code: Some("arkts-1234".into()),
+            }],
+            logs: vec!["ERROR active.ets:1:3 Message 0".into()],
+            ..Default::default()
+        };
+        s.output.finish(false, false, Some(&report));
+        s.analysis.record(&report);
+    });
+    view()
+        .flex_col()
+        .w_full()
+        .h_full()
+        .child(crate::panels::logs_panel())
+        .child(crate::controls::floating_context_menu_layer())
+}
+
+fn start_fix_menu() -> Headless {
+    let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<FixMenuHarness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.viewport = Size::new(px(990.), px(360.));
+    Headless::start(cfg).unwrap()
+}
+
+#[test]
+fn build_issue_context_menu_offers_ai_fix_and_error_code_search() -> Result<(), String> {
+    let mut app = start_fix_menu();
+    app.wait_for("id:build-issue-0")?;
+    app.right_click("id:build-issue-0")?;
+    app.wait_for("AI Fix")?;
+    app.wait_for("Search Error Code")?;
+    Ok(())
+}
+
+#[test]
+fn build_console_error_line_context_menu_offers_ai_fix_and_error_code_search() -> Result<(), String>
+{
+    let mut app = start_fix_menu();
+    app.wait_for("id:build-log-text")?;
+    app.right_click("id:build-output-list >> ERROR active.ets:1:3 Message 0 >> nth=0")?;
+    app.wait_for("AI Fix")?;
+    app.wait_for("Search Error Code")?;
+    Ok(())
+}

@@ -68,6 +68,31 @@ fn reveal_profiler() {
         store::select_bottom_stripe_tab(store::BottomTab::Profiler);
     }
 }
+fn quality_kind(rule: open_deveco_core::QualityRule) -> Option<Kind> {
+    use open_deveco_core::QualityRule as Rule;
+    match rule {
+        Rule::ColdStartMs => Some(Kind::Launch),
+        Rule::JankPercent | Rule::MainThreadMs | Rule::Freeze => Some(Kind::Frame),
+        Rule::MemoryGrowthMiB | Rule::DecodedImageMiB => Some(Kind::Heap),
+        Rule::BackgroundLockMs | Rule::FrequentTimer | Rule::FrequentLocation => Some(Kind::Energy),
+        _ => None,
+    }
+}
+
+pub(crate) fn quality_has_profiler(rule: open_deveco_core::QualityRule) -> bool {
+    quality_kind(rule).is_some()
+}
+
+/// Open AppAnalyzer's matching profiler scene for a performance finding.
+pub(crate) fn open_quality_rule(rule: open_deveco_core::QualityRule) -> bool {
+    let Some(kind) = quality_kind(rule) else {
+        return false;
+    };
+    reveal_profiler();
+    select_kind(kind);
+    true
+}
+
 /// Show an ArkUI Inspector node inside the Profiler tool window.
 pub(crate) fn show_inspector_node(node: UiInspectorNode) {
     reveal_profiler();
@@ -1089,4 +1114,22 @@ fn report() -> impl IntoElement {
         }
         content.into_element()
     })
+}
+
+#[cfg(test)]
+mod quality_tests {
+    use super::*;
+    use open_deveco_core::QualityRule as Rule;
+
+    #[test]
+    fn performance_rules_map_to_matching_profiler_scenes() {
+        assert_eq!(quality_kind(Rule::ColdStartMs), Some(Kind::Launch));
+        assert_eq!(quality_kind(Rule::JankPercent), Some(Kind::Frame));
+        assert_eq!(quality_kind(Rule::MainThreadMs), Some(Kind::Frame));
+        assert_eq!(quality_kind(Rule::MemoryGrowthMiB), Some(Kind::Heap));
+        assert_eq!(quality_kind(Rule::BackgroundLockMs), Some(Kind::Energy));
+        assert_eq!(quality_kind(Rule::Touch), None);
+        assert!(quality_has_profiler(Rule::Freeze));
+        assert!(!quality_has_profiler(Rule::Debuggable));
+    }
 }

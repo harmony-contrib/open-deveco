@@ -1,7 +1,10 @@
 pub(crate) mod agent;
 pub(crate) mod edit;
+mod fix;
 pub(crate) mod history;
+pub(crate) mod knowledge;
 pub(crate) mod mentions;
+pub(crate) mod question;
 pub(crate) use edit::{Part, Snapshot, parts};
 
 use super::*;
@@ -43,6 +46,8 @@ pub(crate) enum Page {
     Model,
     Tools,
     Rules,
+    Prompts,
+    Knowledge,
 }
 
 struct Pending {
@@ -176,6 +181,46 @@ pub(crate) fn new_chat(id: Option<i64>) {
     });
 }
 
+pub(crate) fn fix(diagnostic: Diagnostic) {
+    fix::diagnostic(diagnostic);
+}
+
+pub(crate) fn configured_ready() -> bool {
+    let settings = settings();
+    settings.enabled
+        && app_services()
+            .ai
+            .as_ref()
+            .is_some_and(|service| service.provider().is_ok())
+}
+
+pub(crate) fn run_agent(prompt: &str) -> bool {
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        error(nsh_core::t!("application_agent.empty_prompt"));
+        return false;
+    }
+    if !configured_ready() {
+        error(nsh_core::t!("application_agent.not_configured"));
+        return false;
+    }
+    if busy() {
+        return false;
+    }
+    chat().update(|c| {
+        c.agent = true;
+        c.task = Task::Ask;
+        c.context = Context::None;
+        c.page = Page::Chat;
+        c.prompt = prompt.to_owned();
+        c.diagnostic = None;
+        c.error.clear();
+        c.tool_result.clear();
+    });
+    send();
+    true
+}
+
 pub(crate) fn prepare(task: Task, diagnostic: Option<Diagnostic>) {
     chat().update(|s| {
         s.task = task;
@@ -199,6 +244,7 @@ pub(crate) fn task_key(task: Task) -> &'static str {
         Task::Explain => "ai.explain",
         Task::Tests => "ai.tests",
         Task::Component => "ai.component",
+        Task::UiGeneration => "ai.ui_generation",
         Task::Complete => "ai.inline",
     }
 }
@@ -264,6 +310,7 @@ pub(crate) fn send() {
     if req.prompt.is_empty() {
         return;
     }
+    req.context.knowledge = knowledge::retrieve(&req.prompt);
     let snapshot = Snapshot::capture();
     if context != Context::None {
         let Some(s) = &snapshot else {
@@ -381,8 +428,10 @@ pub(crate) fn send() {
     });
 }
 
-pub(super) fn poll() {
+pub(crate) fn poll() {
     edit::poll();
+    fix::poll();
+    question::poll();
     agent::poll();
 }
 

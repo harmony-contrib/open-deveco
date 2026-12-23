@@ -809,6 +809,16 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
                 store::ai::edit::begin();
             },
         ));
+        items.push(FloatingMenuItem::action(
+            Some(Lucide::MessageCircleQuestionMark),
+            nsh_core::t!("ai.inline_question"),
+            editor_shortcut("ai.inline_question"),
+            store::format::locked((editor == EditorTarget::Split) != store::split_focused()),
+            move || {
+                editor.focused();
+                store::ai::question::begin();
+            },
+        ));
     }
     if source_open() && ctx.has_selection {
         use open_deveco_core::ai::Task;

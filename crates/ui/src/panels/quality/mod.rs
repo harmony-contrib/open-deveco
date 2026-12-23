@@ -791,6 +791,76 @@ mod tests {
             .child(body())
     }
 
+    #[component]
+    fn PerformanceActionsHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        state().set(State::default());
+        state().update(|s| {
+            s.reports.push(Arc::new(AppQualityReport {
+                pages: vec![open_deveco_core::UiInspectorSnapshot {
+                    screen_width: 100,
+                    screen_height: 100,
+                    ..Default::default()
+                }],
+                checks: vec![open_deveco_core::QualityCheck {
+                    category: Category::Performance,
+                    threshold: open_deveco_core::BenchmarkThreshold {
+                        rule: Rule::JankPercent,
+                        pass_max: 5.,
+                        warn_max: 10.,
+                    },
+                    value: Some(18.),
+                    outcome: open_deveco_core::QualityOutcome::Fail,
+                    source: Some(open_deveco_core::QualitySource {
+                        path: "entry/src/main/ets/pages/Index.ets".into(),
+                        line: 12,
+                        column: 3,
+                    }),
+                }],
+                violations: vec![open_deveco_core::UxViolation {
+                    rule: Rule::JankPercent,
+                    component: "List".into(),
+                    page: 0,
+                    node: 0,
+                    rect: Default::default(),
+                    source: Some(open_deveco_core::QualitySource {
+                        path: "entry/src/main/ets/pages/Index.ets".into(),
+                        line: 12,
+                        column: 3,
+                    }),
+                }],
+                ..Default::default()
+            }));
+            s.violation = Some(0);
+            s.page = Page::Report;
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!("profiler-visible {}", store::BottomTab::Profiler.visible())
+            }))
+            .child(body())
+    }
+
+    #[test]
+    fn app_analyzer_performance_findings_offer_ai_fix_and_profiler() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(920.), Points(1100.)),
+            ..EngineConfig::new(Root::of::<PerformanceActionsHarness>())
+        })
+        .unwrap();
+        app.wait_for("id:quality-ai-fix")?;
+        app.wait_for("id:quality-open-profiler")?;
+        app.wait_for("id:quality-check-ai-fix-0")?;
+        app.wait_for("id:quality-check-profiler-0")?;
+        app.press("id:quality-open-profiler")?;
+        app.wait_for("profiler-visible true")?;
+        app.press("id:quality-check-profiler-0")?;
+        Ok(())
+    }
+
     #[test]
     fn inspector_node_opens_ux_detect_in_app_analyzer() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig {
