@@ -270,6 +270,8 @@ hvigor:
   refresh: "刷新 Hvigor 任务"
   expand: "全部展开"
   collapse: "全部折叠"
+  expand_node: "展开"
+  collapse_node: "折叠"
   settings: "构建工具设置"
   run: "运行任务"
   loaded: "已加载 Hvigor 任务"

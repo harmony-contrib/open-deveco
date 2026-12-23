@@ -270,6 +270,8 @@ hvigor:
   refresh: "Обновить задачи Hvigor"
   expand: "Развернуть всё"
   collapse: "Свернуть всё"
+  expand_node: "Развернуть"
+  collapse_node: "Свернуть"
   settings: "Настройки сборки"
   run: "Выполнить задачу"
   loaded: "Задачи Hvigor загружены"
