@@ -6,6 +6,9 @@ pub(super) fn remember(s: &mut State, report: Arc<ProfileReport>) {
     s.kind = report.kind;
     s.report = Some(report.clone());
     s.show_live = false;
+    if let Some(index) = s.compare {
+        s.compare = Some(index.saturating_add(1));
+    }
     s.sessions.insert(0, report);
     let mut bytes = 0usize;
     let mut count = 0;
@@ -33,6 +36,9 @@ fn show(index: usize) {
             s.report = Some(report.clone());
             s.show_live = false;
             s.error = None;
+            if s.compare == Some(index) {
+                s.compare = None;
+            }
         }
     });
 }
@@ -217,6 +223,48 @@ pub(super) fn toolbar() -> impl IntoElement {
                 || px(150.),
                 choices,
             ));
+            let current_index = state().with(|s| {
+                s.report
+                    .as_ref()
+                    .and_then(|current| reports.iter().position(|r| Arc::ptr_eq(r, current)))
+            });
+            let selected = state().with(|s| s.compare);
+            let mut compare_choices = vec![
+                menu_action(tr("profile_view.compare_off"), || set_compare(None)).into_element(),
+            ];
+            for (index, report) in reports.iter().enumerate() {
+                if Some(index) == current_index {
+                    continue;
+                }
+                let label = SCENES
+                    .iter()
+                    .find(|e| Some(e.0) == report.kind)
+                    .map_or("panels.profiler_realtime", |e| e.1);
+                let name = format!(
+                    "#{} · {} · {} ms",
+                    reports.len() - index,
+                    tr(label)(),
+                    report.duration_ms
+                );
+                compare_choices.push(
+                    menu_action(name, move || set_compare(Some(index)))
+                        .disabled(locked)
+                        .into_element(),
+                );
+            }
+            let active = selected.and_then(|i| reports.get(i)).is_some();
+            tools = tools.child(view().test_id("profiler.compare-menu").child(config_menu(
+                Lucide::GitCompareArrows,
+                move || {
+                    if active {
+                        tr("profile_view.comparing")()
+                    } else {
+                        tr("profile_view.compare")()
+                    }
+                },
+                || px(150.),
+                compare_choices,
+            )));
         }
         if let Some(r) = current {
             if !r.artifacts.is_empty()

@@ -70,6 +70,7 @@ pub(crate) mod scaffold;
 mod sdk;
 pub(crate) mod session;
 mod settings;
+pub(crate) mod simulator;
 pub(crate) mod source;
 #[cfg(feature = "terminal")]
 pub(crate) mod terminal;
@@ -204,6 +205,7 @@ pub enum BottomTab {
     UiGeneration,
     HiLog,
     Profiler,
+    SimulatorProfiler,
     Debug,
     Terminal,
     References,
@@ -217,7 +219,7 @@ pub enum BottomTab {
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Operation,
         Self::Requestor,
         Self::BuildOutput,
@@ -231,6 +233,7 @@ impl BottomTab {
         Self::UiGeneration,
         Self::HiLog,
         Self::Profiler,
+        Self::SimulatorProfiler,
         Self::Debug,
         Self::Terminal,
         Self::References,
@@ -267,6 +270,7 @@ impl BottomTab {
             Self::UiGeneration => "ui_generation.title",
             Self::HiLog => "tabs.hilog",
             Self::Profiler => "tabs.profiler",
+            Self::SimulatorProfiler => "tabs.simulator_profiler",
             Self::Debug => "tabs.debug",
             Self::Terminal => "tabs.terminal",
             Self::References => "tabs.references",
@@ -300,6 +304,8 @@ pub enum RightPanelTab {
     IncludeHierarchy,
     ApiReference,
     Previewer,
+    GraphicsProfiler,
+    Simulator,
     AppAnalyzer,
     /// Legacy session and host command. Redirected to the bottom tool window.
     Inspector,
@@ -320,6 +326,8 @@ impl RightPanelTab {
             Self::ApiReference => "source.api",
             Self::Hvigor => "hvigor.title",
             Self::Previewer => "tabs.previewer",
+            Self::GraphicsProfiler => "tabs.graphics_profiler",
+            Self::Simulator => "tabs.simulator",
             Self::Inspector => "tabs.inspector",
             Self::Obfuscation => "release.helper",
             Self::AppAnalyzer => "quality.title",

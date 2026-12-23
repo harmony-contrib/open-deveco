@@ -2,6 +2,7 @@
 //! device. Unmounting a tool cancels its replies and releases its resources.
 mod browser;
 mod screen;
+mod simulator;
 #[cfg(test)]
 mod tests;
 
@@ -483,6 +484,10 @@ pub(super) fn mirror_panel() -> impl IntoElement {
         .child(Screen::status())
         .child(screen::screenshot_modal())
         .child(Screen::confirmation())
+}
+
+pub(super) fn simulator_panel() -> impl IntoElement {
+    simulator::panel()
 }
 
 pub(super) fn screenshot_for(target: String) {

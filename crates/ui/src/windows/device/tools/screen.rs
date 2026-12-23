@@ -88,7 +88,7 @@ impl Mirror {
 pub(super) fn uri(bytes: &[u8]) -> String {
     format!("data:image/png;base64,{}", STANDARD.encode(bytes))
 }
-fn live() -> bool {
+pub(super) fn live() -> bool {
     Screen::state().with(|s| s.page.slot.is_some())
 }
 fn recording() -> bool {
@@ -317,6 +317,12 @@ pub(super) fn tab_strip() -> impl IntoElement {
         },
     )
 }
+pub(super) fn ensure_live() {
+    if !live() && !Screen::unavailable() {
+        start(None);
+    }
+}
+
 pub(super) fn poll() {
     let (active_frame, active_err, bg_frames) = Screen::state().with_untracked(|s| {
         let frame = s
@@ -572,7 +578,7 @@ fn start(path: Option<PathBuf>) {
         },
     );
 }
-fn screenshot() {
+pub(super) fn screenshot() {
     Screen::run(
         |d, id| d.take_screenshot(id),
         |screen| {

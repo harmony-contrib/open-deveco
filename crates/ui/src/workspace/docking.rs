@@ -96,6 +96,7 @@ fn panel(tool: Tool) -> AnyElement {
             B::Inspector => inspector_body().into_element(),
             B::UiGeneration => crate::panels::ui_generation::panel().into_element(),
             B::Profiler => profiler_panel().into_element(),
+            B::SimulatorProfiler => crate::panels::simulator_profiler_panel().into_element(),
             B::Operation => crate::panels::cloud::analyzer().into_element(),
             B::Requestor => crate::panels::cloud::requestor().into_element(),
             B::Debug => debug_panel().into_element(),
@@ -109,6 +110,8 @@ fn panel(tool: Tool) -> AnyElement {
         },
         Tool::Right(t) => match t {
             R::Previewer => previewer_body().into_element(),
+            R::GraphicsProfiler => crate::panels::graphics_profiler_panel().into_element(),
+            R::Simulator => crate::windows::device::simulator_panel().into_element(),
             R::DeviceFiles => crate::windows::device::files_panel().into_element(),
             R::Database => crate::panels::sandbox::panel().into_element(),
             R::Assistant => crate::panels::assistant::panel().into_element(),
@@ -265,6 +268,7 @@ fn main_row(focus: [ElementRef; 6]) -> View {
                 | RightPanelTab::ApplicationAgent
                 | RightPanelTab::AppAnalyzer,
             )) => 440.,
+            Some(Tool::Right(RightPanelTab::GraphicsProfiler | RightPanelTab::Simulator)) => 460.,
             _ => (width.get() * 0.35).clamp(if slot == LeftTop { 252. } else { 268. }, 462.),
         })
     };

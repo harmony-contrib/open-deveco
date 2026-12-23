@@ -15,6 +15,7 @@ pub struct DeveloperToolPreferences {
     pub hvigor: HvigorPreferences,
     pub clangd_index: ClangdIndexMode,
     pub memory: MemorySettings,
+    pub graphics_profiler: GraphicsProfilerPreferences,
     /// Local permission to configure native modules on open and CMake changes.
     pub cmake_sync: std::collections::BTreeSet<PathBuf>,
     pub auto_sync: std::collections::BTreeSet<PathBuf>,
@@ -55,6 +56,39 @@ impl Default for MemorySettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum GraphicsCaptureScope {
+    /// Capture the next presented frame.
+    #[default]
+    NextPresent,
+    /// Capture the requested number of consecutive presented frames.
+    RelatedPresents,
+}
+
+/// Graphics Profiler settings. The built-in collector reads RenderService
+/// frames; the executable path is optional for future external backends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GraphicsProfilerPreferences {
+    pub executable: String,
+    pub capture_count: u8,
+    pub scope: GraphicsCaptureScope,
+    pub ref_all_resources: bool,
+    pub verify_buffer_access: bool,
+}
+
+impl Default for GraphicsProfilerPreferences {
+    fn default() -> Self {
+        Self {
+            executable: String::new(),
+            capture_count: 1,
+            scope: GraphicsCaptureScope::NextPresent,
+            ref_all_resources: false,
+            verify_buffer_access: false,
+        }
+    }
+}
+
 impl MemorySettings {
     /// Every heap size stays within a sane range and starts no higher than its maximum.
     pub fn valid(&self) -> bool {
@@ -66,6 +100,23 @@ impl MemorySettings {
         pairs.into_iter().all(|(min, max)| {
             (16..=65536).contains(&min) && (16..=65536).contains(&max) && min <= max
         })
+    }
+}
+
+impl GraphicsProfilerPreferences {
+    /// Capture count is bounded to the 1..=10 range shown in the tool window.
+    pub fn effective_count(&self) -> usize {
+        usize::from(self.capture_count.clamp(1, 10))
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !(1..=10).contains(&self.capture_count) {
+            return Err("graphics_profiler.bad_count");
+        }
+        if self.executable.chars().any(|c| c.is_control() || c == '\0') {
+            return Err("graphics_profiler.bad_executable");
+        }
+        Ok(())
     }
 }
 
@@ -268,5 +319,35 @@ mod tests {
             tool.program = format!("$ProjectFileDir$/{invalid}");
             assert!(tool.project_program_path().is_none(), "{invalid}");
         }
+    }
+}
+
+#[cfg(test)]
+mod graphics_profiler_tests {
+    use super::*;
+
+    #[test]
+    fn graphics_profiler_settings_default_count_and_validate_range() {
+        let defaults = GraphicsProfilerPreferences::default();
+        assert_eq!(defaults.effective_count(), 1);
+        assert_eq!(defaults.scope, GraphicsCaptureScope::NextPresent);
+        assert!(defaults.validate().is_ok());
+
+        let mut prefs: GraphicsProfilerPreferences =
+            serde_json::from_str(r#"{"capture_count":3,"scope":"RelatedPresents"}"#).unwrap();
+        assert_eq!(prefs.effective_count(), 3);
+        assert_eq!(prefs.scope, GraphicsCaptureScope::RelatedPresents);
+        assert!(!prefs.ref_all_resources);
+        prefs.capture_count = 12;
+        assert_eq!(prefs.effective_count(), 10);
+        assert_eq!(prefs.validate(), Err("graphics_profiler.bad_count"));
+        prefs.capture_count = 2;
+        prefs.executable = "bad\npath".into();
+        assert_eq!(prefs.validate(), Err("graphics_profiler.bad_executable"));
+        let old: DeveloperToolPreferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            old.graphics_profiler,
+            GraphicsProfilerPreferences::default()
+        );
     }
 }

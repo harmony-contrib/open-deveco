@@ -586,7 +586,15 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 ## Profiler 场景与会话
 
-在 Profiler 左栏选择设备、应用与分析场景。场景平铺展示。实时监控可与洞察场景同时采集，支持拖选时间范围、建立会话和导出。快照标记用于选择报告和对比基准，能耗时间轴支持定位异常，网络面板提供 Inspector 和 HiLog 两种来源。各数据源的条件见[性能分析](module-profiler.md)。
+Profiler 首页在报告区显示场景模板库，每张模板卡列出泳道图例、采样参数和是否需要运行中的进程；左栏保留设备、进程、实时监控入口和录制控制。实时监控可与洞察场景同时采集，支持拖选时间范围、建立会话和导出。快照标记用于选择报告和对比基准，能耗时间轴支持定位异常，网络面板提供 Inspector 和 HiLog 两种来源。各数据源的条件见[性能分析](module-profiler.md)。
+
+多泳道时间线共用同步时间状态：移动鼠标可看到跨全部泳道的垂直游标和精准时间戳读数，在标尺上拖动可框选区段并显示区段摘要，滚轮或缩放按钮调整标尺，双击重置；可添加时间标记并在 Trace、CPU、Graphics Profiler 与 Simulator Profiler 之间同步，标记可点击定位或移除。会话菜单可选择另一份采样进行对比，显示时长、采样点、峰值、平均值和慢帧差值，并在时间轴叠加基线柱形。
+
+## Graphics Profiler、Simulator 与 Simulator Profiler
+
+右侧 **Graphics Profiler** 工具窗（`panels/profiler/graphics.rs`）提供设备与包名选择、启动应用、帧捕获与取消、捕获帧列表和 Graphics Profiler 设置入口；设置页位于「工具 → Graphics Profiler」。选中帧后显示可缩放设备画布、绘制边界与过度绘制叠加、同步时间标尺、GPU 计数器条、Render Pass / Draw Call 树以及纹理、着色器、帧缓冲预览检查器。未连接设备、缺少 RenderService 树、缺少截图或计数器未上报时显示明确的不可用提示，不估算硬件计数。解析在 `open-deveco-profiler` 完成，界面只消费 DTO。
+
+右侧 **Simulator** 工具窗（`windows/device/tools/simulator.rs`）复用屏幕镜像帧流并绑定本地模拟器生命周期。顶部可选择正在运行的模拟器或在线设备，启动、停止或重启本地模拟器，打开设备管理器；侧栏提供电源、音量、旋转、截屏、折叠状态菜单和扩展控制入口，按键与折叠操作在本地模拟器上通过 `EmulatorService` 下发，在真机上通过设备输入或外观接口下发。模拟器转为 Running 后自动链接目标并打开该工具窗，底部 **Simulator Profiler**（`panels/profiler/simulator.rs`）跟随同一目标，显示设备规格、实时监控开关和 CPU、内存、ArkTS 堆、帧率、放电功率泳道，使用同一套同步时间标尺、游标和标记。
 
 调用树与自底向上行提供右键菜单，可聚焦火焰图、复制调用栈、按模块过滤或请求 AI 优化。CPU 时间轴柱形、Trace 跨度和 Launch 阶段条提供 `Query CallStack And Jump To Profile`、`Query Trace And Jump To Profile`，以及基于当前框选时间窗的 `Jump To Profile And Select Trace Range` 和「分析所选时间窗」；跳转后调用树按时间窗内 Trace 符号过滤并保留选区。Heap 详情维护 Back/Forward 历史与面包屑，Shortest Paths 使用多分支 BFS 最短强引用路径并支持排除弱引用，类/实例右键可跳转类声明、复制引用路径或在支配树中显示。
 

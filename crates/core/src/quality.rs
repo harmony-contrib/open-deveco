@@ -335,7 +335,8 @@ pub enum QualityFormat {
     Html,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GraphicsStep {
     pub name: String,
     pub depth: usize,
@@ -343,6 +344,11 @@ pub struct GraphicsStep {
     pub duration_ms: Option<f64>,
     pub texture_bytes: Option<u64>,
     pub framebuffer_bytes: Option<u64>,
+    pub start_ms: Option<f64>,
+    pub shader: Option<String>,
+    pub pipeline: Option<String>,
+    pub vertex_count: Option<u32>,
+    pub triangle_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -351,12 +357,121 @@ pub struct OverdrawRegion {
     pub layers: u8,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+/// Graphics Profiler render-pass grouping. Existing AppAnalyzer captures
+/// receive passes from the same parser so both views describe the same frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GraphicsPassKind {
+    Render,
+    Offscreen,
+    Ui,
+    Layout,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GraphicsDrawCall {
+    pub name: String,
+    pub depth: usize,
+    pub rect: Option<UiRect>,
+    pub duration_ms: Option<f64>,
+    pub texture_bytes: Option<u64>,
+    pub framebuffer_bytes: Option<u64>,
+    pub shader: Option<String>,
+    pub pipeline: Option<String>,
+    pub vertex_count: Option<u32>,
+    pub triangle_count: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GraphicsRenderPass {
+    pub name: String,
+    pub kind: Option<GraphicsPassKind>,
+    pub rect: Option<UiRect>,
+    pub start_ms: Option<f64>,
+    pub duration_ms: Option<f64>,
+    pub draw_calls: Vec<GraphicsDrawCall>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GraphicsResourceKind {
+    Texture,
+    Shader,
+    Framebuffer,
+}
+
+impl GraphicsResourceKind {
+    pub const ALL: [Self; 3] = [Self::Texture, Self::Shader, Self::Framebuffer];
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GraphicsResource {
+    pub kind: Option<GraphicsResourceKind>,
+    pub name: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub format: Option<String>,
+    pub bytes: Option<u64>,
+    /// Device-pixel region for a texture or framebuffer preview overlay.
+    pub rect: Option<UiRect>,
+    /// Pipeline stage, attachment or format detail reported by the device.
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GraphicsCounterKind {
+    FrameTime,
+    GpuTime,
+    GpuPower,
+    DrawCalls,
+    Triangles,
+    Vertices,
+    TextureMemory,
+    FramebufferMemory,
+}
+
+impl GraphicsCounterKind {
+    pub const ALL: [Self; 8] = [
+        Self::FrameTime,
+        Self::GpuTime,
+        Self::GpuPower,
+        Self::DrawCalls,
+        Self::Triangles,
+        Self::Vertices,
+        Self::TextureMemory,
+        Self::FramebufferMemory,
+    ];
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GraphicsCounter {
+    pub kind: Option<GraphicsCounterKind>,
+    pub unit: String,
+    pub value: Option<f64>,
+    /// Optional target budget, for example 16.6 ms at 60 Hz.
+    pub budget: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GraphicsFrameCapture {
     pub snapshot: UiInspectorSnapshot,
     /// True when only layout bounds are available, without RenderService data.
     pub layout_only: bool,
     pub steps: Vec<GraphicsStep>,
+    pub frame_index: u32,
+    pub captured_at_ms: u64,
+    pub frame_time_ms: Option<f64>,
+    pub gpu_time_ms: Option<f64>,
+    pub gpu_power_mw: Option<f64>,
+    /// Set only when Verify Buffer Access ran and every parsed rectangle fit.
+    pub buffer_access_ok: Option<bool>,
+    pub render_passes: Vec<GraphicsRenderPass>,
+    pub draw_calls: Vec<GraphicsDrawCall>,
+    pub resources: Vec<GraphicsResource>,
+    pub counters: Vec<GraphicsCounter>,
 }
 
 #[cfg(test)]

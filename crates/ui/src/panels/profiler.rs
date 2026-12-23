@@ -1,5 +1,8 @@
 //! 底部工具窗口，性能采集和故障日志共用当前设备。
 mod analysis;
+pub(crate) mod graphics;
+pub(crate) mod simulator;
+pub(crate) mod time;
 
 use super::{error_banner, faultlog};
 use crate::{i18n::tr, icons::Lucide, store};

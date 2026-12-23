@@ -136,6 +136,9 @@ pub(crate) fn files_panel() -> impl IntoElement {
 pub(crate) fn mirror_panel() -> impl IntoElement {
     tools::mirror_panel()
 }
+pub(crate) fn simulator_panel() -> impl IntoElement {
+    tools::simulator_panel()
+}
 pub(crate) fn clear_tools() {
     retain_hardware(&[]);
     tools::close();

@@ -125,6 +125,7 @@ fn snapshot(inventory: EmulatorInventory) {
         super::set_status_custom(e);
     }
     if refresh {
+        let linked = select.clone();
         super::state().update(|s| {
             s.emulator_revision = s.emulator_revision.wrapping_add(1);
             if let Some(id) = select {
@@ -132,6 +133,9 @@ fn snapshot(inventory: EmulatorInventory) {
             }
         });
         super::discover_devices(app_services().device, false);
+        if let Some(serial) = linked {
+            super::simulator::link_running(serial);
+        }
     }
 }
 

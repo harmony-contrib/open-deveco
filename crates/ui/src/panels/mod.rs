@@ -40,7 +40,9 @@ pub(crate) use faultlog::log_panel as hilog_panel;
 pub use inspector::inspector_body;
 pub use previewer::previewer_body;
 pub use problems::problems_panel;
+pub(crate) use profiler::graphics::panel as graphics_profiler_panel;
 pub(crate) use profiler::profiler_body as profiler_panel;
+pub(crate) use profiler::simulator::panel as simulator_profiler_panel;
 pub use project_tree::left_explorer_panel;
 pub use references::references_panel;
 #[cfg(feature = "terminal")]

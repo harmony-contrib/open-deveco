@@ -180,3 +180,269 @@ pub struct AllocationSite {
     pub bytes: u64,
     pub count: u64,
 }
+
+/// Lanes previewed by a Profiler scenario template card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProfileScenarioLane {
+    pub key: &'static str,
+    pub unit: &'static str,
+}
+
+/// Preset parameter shown in the scenario template gallery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProfileScenarioParameter {
+    pub key: &'static str,
+    pub value: &'static str,
+}
+
+/// Full-canvas Profiler landing template. Titles and descriptions are
+/// localization keys; technical sampling values remain stable tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProfileScenarioTemplate {
+    pub kind: ProfileSampleKind,
+    pub id: &'static str,
+    pub title_key: &'static str,
+    pub description_key: &'static str,
+    pub lanes: &'static [ProfileScenarioLane],
+    pub parameters: &'static [ProfileScenarioParameter],
+    pub requires_process: bool,
+}
+
+const LANE_TIME_MS: ProfileScenarioLane = ProfileScenarioLane {
+    key: "panels.profiler_lane_time",
+    unit: "ms",
+};
+const LANE_THREAD: ProfileScenarioLane = ProfileScenarioLane {
+    key: "panels.profiler_lane_thread",
+    unit: "",
+};
+const LANE_FRAME: ProfileScenarioLane = ProfileScenarioLane {
+    key: "panels.profiler_lane_frame",
+    unit: "ms",
+};
+const LANE_STAGE: ProfileScenarioLane = ProfileScenarioLane {
+    key: "panels.profiler_lane_stage",
+    unit: "ms",
+};
+const LANE_CPU: ProfileScenarioLane = ProfileScenarioLane {
+    key: "profile_view.cpu",
+    unit: "%",
+};
+const LANE_MEMORY: ProfileScenarioLane = ProfileScenarioLane {
+    key: "panels.profiler_memory",
+    unit: "MiB",
+};
+const LANE_ARK: ProfileScenarioLane = ProfileScenarioLane {
+    key: "profile_view.ark",
+    unit: "MiB",
+};
+const LANE_NATIVE: ProfileScenarioLane = ProfileScenarioLane {
+    key: "profile_view.native",
+    unit: "MiB",
+};
+const LANE_FPS: ProfileScenarioLane = ProfileScenarioLane {
+    key: "profile_view.fps",
+    unit: "FPS",
+};
+const LANE_POWER: ProfileScenarioLane = ProfileScenarioLane {
+    key: "profile_view.discharge",
+    unit: "mW",
+};
+const LANE_NETWORK: ProfileScenarioLane = ProfileScenarioLane {
+    key: "panels.profiler_network",
+    unit: "KiB/s",
+};
+const LANE_GPU: ProfileScenarioLane = ProfileScenarioLane {
+    key: "profile_view.gpu",
+    unit: "mW",
+};
+const LANE_ALLOC: ProfileScenarioLane = ProfileScenarioLane {
+    key: "profile_view.lane_allocation",
+    unit: "B",
+};
+const LANE_HEAP_CLASS: ProfileScenarioLane = ProfileScenarioLane {
+    key: "profile_view.lane_heap_class",
+    unit: "B",
+};
+const LANE_REQUEST: ProfileScenarioLane = ProfileScenarioLane {
+    key: "profile_view.lane_request",
+    unit: "ms",
+};
+
+const PARAM_PROCESS: ProfileScenarioParameter = ProfileScenarioParameter {
+    key: "profile_template.process",
+    value: "pid",
+};
+const PARAM_SAMPLING: ProfileScenarioParameter = ProfileScenarioParameter {
+    key: "profile_template.sampling",
+    value: "100 Hz",
+};
+const PARAM_DURATION: ProfileScenarioParameter = ProfileScenarioParameter {
+    key: "profile_template.duration",
+    value: "10 s",
+};
+const PARAM_INTERVAL: ProfileScenarioParameter = ProfileScenarioParameter {
+    key: "profile_template.interval",
+    value: "1 s",
+};
+const PARAM_BUDGET: ProfileScenarioParameter = ProfileScenarioParameter {
+    key: "profile_template.budget",
+    value: "60 / 120 Hz",
+};
+const PARAM_SECONDARY: ProfileScenarioParameter = ProfileScenarioParameter {
+    key: "profile_template.secondary",
+    value: "Trace + CPU",
+};
+const PARAM_SNAPSHOT: ProfileScenarioParameter = ProfileScenarioParameter {
+    key: "profile_template.snapshot",
+    value: "1–10",
+};
+
+/// Scenario templates exposed by the Profiler home gallery. Order matches the
+/// tool window's scene list and keeps every sample kind reachable.
+pub const PROFILE_SCENARIO_TEMPLATES: &[ProfileScenarioTemplate] = &[
+    ProfileScenarioTemplate {
+        kind: ProfileSampleKind::Frame,
+        id: "one-shot-frame",
+        title_key: "panels.profiler_frame",
+        description_key: "panels.profiler_frame_help",
+        lanes: &[LANE_FRAME, LANE_CPU, LANE_FPS],
+        parameters: &[PARAM_PROCESS, PARAM_BUDGET, PARAM_DURATION],
+        requires_process: true,
+    },
+    ProfileScenarioTemplate {
+        kind: ProfileSampleKind::Launch,
+        id: "cold-start",
+        title_key: "panels.profiler_launch",
+        description_key: "panels.profiler_launch_help",
+        lanes: &[LANE_STAGE, LANE_FRAME],
+        parameters: &[PARAM_PROCESS, PARAM_BUDGET],
+        requires_process: false,
+    },
+    ProfileScenarioTemplate {
+        kind: ProfileSampleKind::Heap,
+        id: "snapshot-diff",
+        title_key: "profile_view.snapshot",
+        description_key: "panels.profiler_heap_help",
+        lanes: &[LANE_HEAP_CLASS, LANE_ARK],
+        parameters: &[PARAM_PROCESS, PARAM_SNAPSHOT],
+        requires_process: true,
+    },
+    ProfileScenarioTemplate {
+        kind: ProfileSampleKind::Memory,
+        id: "memory-trend",
+        title_key: "panels.profiler_memory",
+        description_key: "panels.profiler_memory_help",
+        lanes: &[LANE_MEMORY],
+        parameters: &[PARAM_PROCESS, PARAM_INTERVAL],
+        requires_process: true,
+    },
+    ProfileScenarioTemplate {
+        kind: ProfileSampleKind::Allocation,
+        id: "arkts-allocation",
+        title_key: "profile_view.allocation",
+        description_key: "profile_view.allocation_help",
+        lanes: &[LANE_ALLOC, LANE_ARK],
+        parameters: &[PARAM_PROCESS, PARAM_SAMPLING],
+        requires_process: true,
+    },
+    ProfileScenarioTemplate {
+        kind: ProfileSampleKind::NativeAllocation,
+        id: "native-allocation",
+        title_key: "profile_view.native_allocation",
+        description_key: "profile_view.native_hint",
+        lanes: &[LANE_ALLOC, LANE_NATIVE],
+        parameters: &[PARAM_PROCESS, PARAM_DURATION],
+        requires_process: true,
+    },
+    ProfileScenarioTemplate {
+        kind: ProfileSampleKind::Energy,
+        id: "energy-timeline",
+        title_key: "energy_view.title",
+        description_key: "energy_view.help",
+        lanes: &[LANE_POWER, LANE_GPU, LANE_CPU],
+        parameters: &[PARAM_PROCESS, PARAM_INTERVAL],
+        requires_process: true,
+    },
+    ProfileScenarioTemplate {
+        kind: ProfileSampleKind::Network,
+        id: "network-request",
+        title_key: "panels.profiler_network",
+        description_key: "profile_view.network_help",
+        lanes: &[LANE_NETWORK, LANE_REQUEST],
+        parameters: &[PARAM_PROCESS, PARAM_INTERVAL],
+        requires_process: true,
+    },
+    ProfileScenarioTemplate {
+        kind: ProfileSampleKind::Trace,
+        id: "hitrace",
+        title_key: "panels.profiler_trace",
+        description_key: "panels.profiler_trace_help",
+        lanes: &[LANE_THREAD, LANE_TIME_MS],
+        parameters: &[PARAM_PROCESS, PARAM_DURATION],
+        requires_process: true,
+    },
+    ProfileScenarioTemplate {
+        kind: ProfileSampleKind::TraceCpu,
+        id: "trace-cpu",
+        title_key: "profile_view.joint",
+        description_key: "profile_view.joint_help",
+        lanes: &[LANE_THREAD, LANE_CPU, LANE_FRAME],
+        parameters: &[PARAM_PROCESS, PARAM_SECONDARY],
+        requires_process: true,
+    },
+    ProfileScenarioTemplate {
+        kind: ProfileSampleKind::Cpu,
+        id: "arkts-cpu",
+        title_key: "panels.profiler_cpu",
+        description_key: "panels.profiler_cpu_help",
+        lanes: &[LANE_CPU, LANE_FRAME],
+        parameters: &[PARAM_PROCESS, PARAM_SAMPLING],
+        requires_process: true,
+    },
+    ProfileScenarioTemplate {
+        kind: ProfileSampleKind::NativeCpu,
+        id: "native-cpu",
+        title_key: "panels.profiler_native",
+        description_key: "panels.profiler_native_help",
+        lanes: &[LANE_THREAD, LANE_CPU],
+        parameters: &[PARAM_PROCESS, PARAM_SAMPLING],
+        requires_process: true,
+    },
+    ProfileScenarioTemplate {
+        kind: ProfileSampleKind::NativeDwarf,
+        id: "native-dwarf",
+        title_key: "profile_view.dwarf",
+        description_key: "profile_view.dwarf_help",
+        lanes: &[LANE_THREAD, LANE_CPU],
+        parameters: &[PARAM_PROCESS, PARAM_SAMPLING],
+        requires_process: true,
+    },
+];
+
+pub fn profile_scenario(kind: ProfileSampleKind) -> Option<&'static ProfileScenarioTemplate> {
+    PROFILE_SCENARIO_TEMPLATES
+        .iter()
+        .find(|template| template.kind == kind)
+}
+
+#[cfg(test)]
+mod scenario_tests {
+    use super::*;
+
+    #[test]
+    fn every_scenario_template_has_lanes_and_parameters_and_unique_ids() {
+        let mut ids = std::collections::HashSet::new();
+        for template in PROFILE_SCENARIO_TEMPLATES {
+            assert!(ids.insert(template.id), "duplicate {}", template.id);
+            assert!(!template.lanes.is_empty(), "{}", template.id);
+            assert!(!template.parameters.is_empty(), "{}", template.id);
+            assert!(profile_scenario(template.kind).is_some());
+        }
+        assert_eq!(
+            profile_scenario(ProfileSampleKind::Realtime),
+            None,
+            "Realtime Monitor is a shared session, not a template card"
+        );
+    }
+}

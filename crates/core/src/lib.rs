@@ -60,7 +60,10 @@ pub mod model;
 #[cfg(feature = "ide")]
 pub mod ohpm;
 #[cfg(feature = "ide")]
-pub use model::{CustomizationPreferences, DeveloperToolPreferences, EditorOptions};
+pub use model::{
+    CustomizationPreferences, DeveloperToolPreferences, EditorOptions, GraphicsCaptureScope,
+    GraphicsProfilerPreferences,
+};
 #[cfg(feature = "ide")]
 pub mod transfer;
 #[cfg(feature = "ide")]
@@ -83,8 +86,9 @@ pub use health::*;
 #[cfg(feature = "ide")]
 pub use profile::{
     AllocationSite, FlameNode, FrameMetric, HeapClass, HeapDominator, HeapEdges,
-    HeapSnapshotReport, LaunchStage, MonitorSample, ProfileArtifact, ProfilePoint, ProfileRecorder,
-    ProfileTarget, TraceSpan,
+    HeapSnapshotReport, LaunchStage, MonitorSample, PROFILE_SCENARIO_TEMPLATES, ProfileArtifact,
+    ProfilePoint, ProfileRecorder, ProfileScenarioLane, ProfileScenarioParameter,
+    ProfileScenarioTemplate, ProfileTarget, TraceSpan, profile_scenario,
 };
 #[cfg(feature = "ide")]
 mod quality;

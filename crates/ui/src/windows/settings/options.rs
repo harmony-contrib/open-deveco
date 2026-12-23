@@ -61,7 +61,9 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
         FileTypes | FileEncodings | InlayHints | HotReload | Clangd | MemorySettings => {
             super::advanced::labels(page)
         }
-        Debugger | Ohpm | ExternalTools | Hvigor | AutoSync => super::developer_tools::labels(page),
+        Debugger | Ohpm | ExternalTools | GraphicsProfiler | Hvigor | AutoSync => {
+            super::developer_tools::labels(page)
+        }
         Inspections => &[
             "settings.inspections",
             "editor_options.profile",

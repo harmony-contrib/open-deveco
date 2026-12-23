@@ -8,6 +8,7 @@ mod archive;
 pub mod cpuprofile;
 mod energy;
 pub mod faultlog;
+mod graphics;
 mod heap;
 mod monitor;
 mod network;
@@ -194,14 +195,27 @@ impl ProfilerService for ArkProfilerService {
             .sources
             .as_ref()
             .ok_or(CoreError::NotImplemented("device"))?;
-        quality::graphics::capture(sources.device.as_ref(), id, bundle, cancel)
+        graphics::capture(sources.device.as_ref(), id, bundle, cancel)
     }
     fn overdraw(
         &self,
         frame: &open_deveco_core::GraphicsFrameCapture,
         count: usize,
     ) -> Vec<open_deveco_core::OverdrawRegion> {
-        quality::graphics::overdraw(frame, count)
+        graphics::overdraw(frame, count)
+    }
+    fn capture_graphics_profiler(
+        &self,
+        id: &str,
+        bundle: &str,
+        settings: &open_deveco_core::GraphicsProfilerPreferences,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<Vec<open_deveco_core::GraphicsFrameCapture>> {
+        let sources = self
+            .sources
+            .as_ref()
+            .ok_or(CoreError::NotImplemented("device"))?;
+        graphics::capture_frames(sources.device.as_ref(), id, bundle, settings, cancel)
     }
     fn render_quality_report(
         &self,
