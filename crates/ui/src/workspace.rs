@@ -144,6 +144,8 @@ pub fn workspace_shell() -> impl IntoElement {
             move || store::quick_eval().is_some(),
             quick_eval_popup,
         ))
+        .child(crate::modals::scratch::dialog())
+        .child(crate::modals::module_load::dialog())
         .child(floating_context_menu_layer())
 }
 

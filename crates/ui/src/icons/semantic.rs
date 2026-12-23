@@ -3,7 +3,10 @@ use std::path::Path;
 
 use nsh_base::theme;
 use nsh_core::prelude::AdaptiveColor;
-use open_deveco_core::{CompletionKind, DiagnosticSeverity, LanguageId, ProjectTemplateKind};
+use open_deveco_core::{
+    CompletionKind, DiagnosticSeverity, LanguageId, ModuleKind, ProjectDirectoryRole,
+    ProjectTemplateKind,
+};
 
 use super::Lucide;
 use crate::store::{BottomTab, LeftToolTab, RightPanelTab};
@@ -120,6 +123,34 @@ pub(crate) fn dir_icon_for_name(name: &str, collapsed: bool) -> IconSpec {
         "cangjie" => icon(Lucide::FolderCode, Success),
         _ if collapsed => icon(Lucide::Folder, Neutral),
         _ => icon(Lucide::FolderOpen, Neutral),
+    }
+}
+
+/// Semantic module badge: Entry/Feature HAP, HSP, HAR and unloaded modules
+/// each get a distinct glyph and tint.
+pub(crate) fn module_icon(kind: ModuleKind, unloaded: bool) -> IconSpec {
+    use Tone::*;
+    if unloaded {
+        return icon(Lucide::PackageX, Neutral);
+    }
+    match kind {
+        ModuleKind::Entry => icon(Lucide::AppWindow, Accent),
+        ModuleKind::Feature => icon(Lucide::Blocks, Data),
+        ModuleKind::Hsp => icon(Lucide::Layers, Success),
+        ModuleKind::Har => icon(Lucide::LibraryBig, Warning),
+    }
+}
+
+/// Directory-root tinting: blue Source, green Test, resource, generated and
+/// orange-brown Excluded roots.
+pub(crate) fn dir_icon_for_role(role: ProjectDirectoryRole, _collapsed: bool) -> IconSpec {
+    use Tone::*;
+    match role {
+        ProjectDirectoryRole::Source => icon(Lucide::FolderCode, Accent),
+        ProjectDirectoryRole::Test => icon(Lucide::FolderDot, Success),
+        ProjectDirectoryRole::Resources => icon(Lucide::FolderBookmark, Data),
+        ProjectDirectoryRole::Generated => icon(Lucide::FolderCog, Warning),
+        ProjectDirectoryRole::Excluded => icon(Lucide::FolderBox, Warning),
     }
 }
 
@@ -430,5 +461,36 @@ mod tests {
             assert!(!seen.contains(&glyph), "a tool reuses another tool's icon");
             seen.push(glyph);
         }
+    }
+    #[test]
+    fn module_and_directory_roles_are_semantically_distinct() {
+        let modules = [
+            module_icon(ModuleKind::Entry, false),
+            module_icon(ModuleKind::Feature, false),
+            module_icon(ModuleKind::Hsp, false),
+            module_icon(ModuleKind::Har, false),
+            module_icon(ModuleKind::Entry, true),
+        ];
+        for (i, spec) in modules.iter().enumerate() {
+            assert_ne!(spec.glyph, Lucide::Folder);
+            for other in &modules[i + 1..] {
+                assert_ne!(spec, other, "module icons must be distinguishable");
+            }
+        }
+        let roles = [
+            dir_icon_for_role(ProjectDirectoryRole::Source, true),
+            dir_icon_for_role(ProjectDirectoryRole::Test, true),
+            dir_icon_for_role(ProjectDirectoryRole::Resources, true),
+            dir_icon_for_role(ProjectDirectoryRole::Generated, true),
+            dir_icon_for_role(ProjectDirectoryRole::Excluded, true),
+        ];
+        for (i, spec) in roles.iter().enumerate() {
+            assert_ne!(spec.tone, Tone::Neutral);
+            for other in &roles[i + 1..] {
+                assert_ne!(spec, other, "directory roles must be distinguishable");
+            }
+        }
+        assert_eq!(ModuleKind::Feature.badge(), "Feature");
+        assert_eq!(ModuleKind::Hsp.tree_label(), "Shared (HSP)");
     }
 }

@@ -13,10 +13,10 @@ use crate::model::{
     OhpmSearchResult, OutlineSymbol, PreviewInputEvent, PreviewRequest, PreviewSnapshot,
     PreviewState, PreviewUpdate, ProfileReport, ProfileSampleKind, ProjectInfo,
     ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, RunConfigurations,
-    SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SignatureHelp,
-    SignatureVerification, SigningConfig, SigningSettings, SourceBreakpoint, TextPosition,
-    TextRange, ToolchainSettings, UiInspectorNode, UiInspectorSnapshot, WorkspaceEdit,
-    WorkspaceSearchMatch, WorkspaceSymbol,
+    ScratchFile, SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo,
+    SignatureHelp, SignatureVerification, SigningConfig, SigningSettings, SourceBreakpoint,
+    TextPosition, TextRange, ToolchainSettings, UiInspectorNode, UiInspectorSnapshot,
+    WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -693,6 +693,24 @@ pub trait ProjectService: Send + Sync {
     }
     fn save_recent_project(&self, project: &ProjectInfo) -> CoreResult<()>;
     fn list_project_files(&self, workspace_root: &Path) -> CoreResult<Vec<ProjectTreeItem>>;
+    /// Inventory that skips descending into unloaded module roots while keeping
+    /// the module directory rows visible in the tree.
+    fn list_project_files_excluding(
+        &self,
+        workspace_root: &Path,
+        excluded_roots: &[PathBuf],
+    ) -> CoreResult<Vec<ProjectTreeItem>> {
+        Ok(self
+            .list_project_files(workspace_root)?
+            .into_iter()
+            .filter(|item| {
+                let path = workspace_root.join(&item.relative_path);
+                !excluded_roots
+                    .iter()
+                    .any(|root| path.as_path() != root.as_path() && path.starts_with(root))
+            })
+            .collect())
+    }
     /// Direct children, with the same root-relative paths as the full inventory.
     /// An empty directory path selects the workspace root.
     fn list_project_children(
@@ -809,6 +827,27 @@ pub trait ProjectService: Send + Sync {
         Err(crate::CoreError::NotImplemented("resource cleanup"))
     }
     fn extract_outline(&self, file_path: &Path, content: &str) -> CoreResult<Vec<OutlineSymbol>>;
+    /// Extract members for a saved source file without exposing file reads to the UI.
+    fn project_file_outline(&self, path: &Path) -> CoreResult<Vec<OutlineSymbol>> {
+        let content = self.read_project_file(path)?;
+        self.extract_outline(path, &content)
+    }
+    /// Directory holding user scratch files outside any workspace.
+    fn scratch_directory(&self) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented("scratch files"))
+    }
+    fn list_scratch_files(&self) -> CoreResult<Vec<ScratchFile>> {
+        Ok(Vec::new())
+    }
+    fn create_scratch_file(&self, _name: &str) -> CoreResult<ScratchFile> {
+        Err(crate::CoreError::NotImplemented("scratch files"))
+    }
+    fn rename_scratch_file(&self, _path: &Path, _new_name: &str) -> CoreResult<ScratchFile> {
+        Err(crate::CoreError::NotImplemented("scratch files"))
+    }
+    fn delete_scratch_file(&self, _path: &Path) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("scratch files"))
+    }
     fn load_run_configurations(&self, _root: &Path) -> CoreResult<Option<RunConfigurations>> {
         Ok(None)
     }

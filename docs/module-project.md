@@ -21,7 +21,7 @@
 | [../crates/project/src/lib.rs](../crates/project/src/lib.rs) | `ProjectManager` 封装及完整 `ProjectService` 实现与集成日志埋点 |
 | [../crates/project/src/scanner/mod.rs](../crates/project/src/scanner/mod.rs) | `scanner` 子模块声明、公共函数 re-export 与共享 `parse_json5` 解析 helper |
 | [../crates/project/src/scanner/detect.rs](../crates/project/src/scanner/detect.rs) | 工程解析（`detect_project`）、最近项目模板提示（`project_template_hint`）与 `build-profile.json5` / `module.json5` 模块、元数据解析 |
-| [../crates/project/src/scanner/files.rs](../crates/project/src/scanner/files.rs) | 文件树扫描与安全路径 CRUD（`list_project_files`、`read_project_file`、`write_project_file`、`rename_project_file`、`create_project_entry`、`delete_project_entry`） |
+| [../crates/project/src/scanner/files.rs](../crates/project/src/scanner/files.rs) | 文件树扫描与安全路径 CRUD（`list_project_files`、`read_project_file`、`write_project_file`、`rename_project_file`、`create_project_entry`、`delete_project_entry`）；为模块与目录根标注 `module_kind`/`directory_role`/`modified_ms`，并管理工程外的草稿文件（`list_scratch_files`、`create_scratch_file`、`rename_scratch_file`、`delete_scratch_file`） |
 | [../crates/project/src/scanner/resources.rs](../crates/project/src/scanner/resources.rs) | `$r()` 资源索引（`index_resources` / `resolve_resource`） |
 | [../crates/project/src/scanner/outline.rs](../crates/project/src/scanner/outline.rs) | 大纲提取（`extract_outline`） |
 | [../crates/project/src/scanner/templates.rs](../crates/project/src/scanner/templates.rs) | 8 套工程模板脚手架（`create_project` / `create_project_with_progress`）、包名/目录校验与失败目录回滚 |
@@ -67,7 +67,7 @@
 
 ### 项目清单与外部库
 
-[目录扫描](../crates/project/src/scanner/files.rs)保留常规工程目录的完整清单。排除目录和外部库通过单层目录接口按需读取。外部库按实际安装位置聚合 OHPM 包、SDK 声明和 NDK 头文件，解析依赖链接时限制在对应库根之内。
+[目录扫描](../crates/project/src/scanner/files.rs)保留常规工程目录的完整清单，并根据 `build-profile.json5` / `module.json5` 标记 Entry/Feature HAP、HSP、HAR 模块根以及 Source、Test、Resources、Generated、Excluded 目录根，供工程树徽章与着色使用。排除目录和外部库通过单层目录接口按需读取。外部库按实际安装位置聚合 OHPM 包、SDK 声明和 NDK 头文件，解析依赖链接时限制在对应库根之内。草稿文件保存在应用配置目录的 `scratches/` 下，只接受扁平文件名校验，创建不覆盖、重命名不覆盖、删除只处理目录内的普通文件。
 
 [批量文件操作](../crates/project/src/scanner/entries.rs)使用同一工程根下的相对路径。移动和复制先校验整个批次，拒绝重叠源、越界路径和已有目标。复制通过临时目录准备内容，发布过程中目标发生冲突时回退已移动的条目。
 

@@ -11,6 +11,69 @@ pub enum ModuleKind {
     Hsp,
 }
 
+impl ModuleKind {
+    /// Concise badge shown beside a module directory in the project tree.
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Entry => "Entry",
+            Self::Feature => "Feature",
+            Self::Har => "HAR",
+            Self::Hsp => "HSP",
+        }
+    }
+
+    /// Longer type name used by tooltips and module pickers.
+    pub const fn tree_label(self) -> &'static str {
+        match self {
+            Self::Entry => "Entry HAP",
+            Self::Feature => "Feature HAP",
+            Self::Har => "Static (HAR)",
+            Self::Hsp => "Shared (HSP)",
+        }
+    }
+
+    pub const fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Entry => "explorer.module_entry",
+            Self::Feature => "explorer.module_feature",
+            Self::Har => "explorer.module_har",
+            Self::Hsp => "explorer.module_hsp",
+        }
+    }
+}
+
+/// Semantic role of a directory root inside a HarmonyOS project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ProjectDirectoryRole {
+    Source,
+    Test,
+    Resources,
+    Generated,
+    Excluded,
+}
+
+impl ProjectDirectoryRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Test => "test",
+            Self::Resources => "resources",
+            Self::Generated => "generated",
+            Self::Excluded => "excluded",
+        }
+    }
+
+    pub const fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Source => "explorer.role_source",
+            Self::Test => "explorer.role_test",
+            Self::Resources => "explorer.role_resources",
+            Self::Generated => "explorer.role_generated",
+            Self::Excluded => "explorer.role_excluded",
+        }
+    }
+}
+
 /// 工程内单个模块描述。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleInfo {
@@ -390,6 +453,20 @@ pub struct ProjectTreeItem {
     pub depth: usize,
     pub is_dir: bool,
     pub language: Option<LanguageId>,
+    /// Semantic directory root role for tree badges and folder coloring.
+    pub directory_role: Option<ProjectDirectoryRole>,
+    /// Set when this directory is a module root declared by build-profile.json5.
+    pub module_kind: Option<ModuleKind>,
+    /// Best-effort modification time in milliseconds since the Unix epoch.
+    pub modified_ms: Option<u64>,
+}
+
+/// A standalone scratch file stored outside any project workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScratchFile {
+    pub name: String,
+    pub path: PathBuf,
+    pub language: LanguageId,
 }
 
 /// 独立语言工具链模块探测报告（由 `crates/cj`、`crates/rs`、`crates/cpp` 返回）。

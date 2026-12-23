@@ -33,8 +33,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use open_deveco_core::{
     CoreError, CoreResult, GitCommitEntry, LocalHistoryEntry, LogRecordLevel, NewProjectConfig,
     OhpmDepScope, OhpmModuleDeps, OhpmSearchResult, OutlineSymbol, ProjectInfo, ProjectService,
-    ProjectTreeItem, RecentProjectRecord, ResourceEntry, RunConfigurations, SdkDownloadProgress,
-    SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, ToolchainSettings, WorkspaceSearchMatch,
+    ProjectTreeItem, RecentProjectRecord, ResourceEntry, RunConfigurations, ScratchFile,
+    SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, ToolchainSettings,
+    WorkspaceSearchMatch,
 };
 
 use db::{ProjectDb, default_db_path};
@@ -313,6 +314,14 @@ impl ProjectService for ProjectManager {
         })
     }
 
+    fn list_project_files_excluding(
+        &self,
+        workspace_root: &Path,
+        excluded_roots: &[PathBuf],
+    ) -> CoreResult<Vec<ProjectTreeItem>> {
+        scanner::list_project_files_excluding(workspace_root, excluded_roots)
+    }
+
     fn list_project_children(
         &self,
         root: &Path,
@@ -465,6 +474,28 @@ impl ProjectService for ProjectManager {
     }
     fn extract_outline(&self, file_path: &Path, content: &str) -> CoreResult<Vec<OutlineSymbol>> {
         scanner::extract_outline(file_path, content)
+    }
+
+    fn scratch_directory(&self) -> CoreResult<PathBuf> {
+        Ok(open_deveco_core::AppPaths::discover()
+            .config_dir
+            .join("scratches"))
+    }
+
+    fn list_scratch_files(&self) -> CoreResult<Vec<ScratchFile>> {
+        scanner::list_scratch_files(&self.scratch_directory()?)
+    }
+
+    fn create_scratch_file(&self, name: &str) -> CoreResult<ScratchFile> {
+        scanner::create_scratch_file(&self.scratch_directory()?, name)
+    }
+
+    fn rename_scratch_file(&self, path: &Path, new_name: &str) -> CoreResult<ScratchFile> {
+        scanner::rename_scratch_file(&self.scratch_directory()?, path, new_name)
+    }
+
+    fn delete_scratch_file(&self, path: &Path) -> CoreResult<()> {
+        scanner::delete_scratch_file(&self.scratch_directory()?, path)
     }
 
     fn load_run_configurations(&self, root: &Path) -> CoreResult<Option<RunConfigurations>> {

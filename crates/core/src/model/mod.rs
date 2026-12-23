@@ -76,8 +76,9 @@ pub use project::{
     ModuleTargetInfo, ModuleTemplate, NewAbilityConfig, NewInsightIntentConfig, NewKitConfig,
     NewModuleConfig, NewNapiConfig, NewPageConfig, NewProjectConfig, NewStartupTaskConfig,
     NewWorkerConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation, OhpmRegistryPackage,
-    OhpmSearchResult, OutlineSymbol, PageKind, ProductInfo, ProjectInfo, ProjectTemplateKind,
-    ProjectTreeItem, RecentProjectRecord, ResourceEntry, SampleProject, ScaffoldResult,
-    SdkComponentKind, SdkDownloadProgress, SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig,
-    SdkPackageInfo, ToolchainSettings, UnusedResource, WorkspaceSearchMatch,
+    OhpmSearchResult, OutlineSymbol, PageKind, ProductInfo, ProjectDirectoryRole, ProjectInfo,
+    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, SampleProject,
+    ScaffoldResult, ScratchFile, SdkComponentKind, SdkDownloadProgress, SdkDownloadStage,
+    SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, ToolchainSettings, UnusedResource,
+    WorkspaceSearchMatch,
 };
