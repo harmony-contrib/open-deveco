@@ -3897,6 +3897,7 @@ quality:
   device: "選擇裝置"
   product: "產品"
   mode: "建置模式"
+  mode_unsupported: "目前專案未定義建置模式「%{mode}」。請選擇專案已定義的建置模式。"
   categories: "檢查項目"
   ux: "體驗與無障礙"
   performance: "效能"

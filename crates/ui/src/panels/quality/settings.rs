@@ -81,6 +81,7 @@ fn field(index: usize, name: &'static str, limit: Option<&'static str>) -> impl 
 }
 
 pub(super) fn body() -> impl IntoElement {
+    crate::modals::dismiss_on_escape(dismiss);
     let mut content = column().p_2().bg(|| theme().card).rounded(px(6.)).child(
         row()
             .justify_between()

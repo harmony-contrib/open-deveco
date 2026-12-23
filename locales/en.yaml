@@ -3897,6 +3897,7 @@ quality:
   device: "Select device"
   product: "Product"
   mode: "Build Mode"
+  mode_unsupported: "Build mode “%{mode}” is not defined in this project. Choose one of the project build modes."
   categories: "Checks"
   ux: "UX & accessibility"
   performance: "Performance"

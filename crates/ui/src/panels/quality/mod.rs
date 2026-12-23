@@ -156,6 +156,17 @@ fn run(mode: Option<QualityMode>) {
         error(nsh_core::t!("quality.select"));
         return;
     }
+    if !config::mode_supported(&request.build_mode) {
+        error(nsh_core::t!(
+            "quality.mode_unsupported",
+            mode = request.build_mode.as_str()
+        ));
+        return;
+    }
+    if !config::active_variant_valid() {
+        error(nsh_core::t!("quality.target"));
+        return;
+    }
     if request.launch.bundle_name.is_empty()
         || request.module_root.as_os_str().is_empty()
         || (device_required
@@ -400,11 +411,14 @@ fn selectors() -> impl IntoElement {
                 .into_element()
             })
             .collect();
-        let modes = [BuildMode::Debug, BuildMode::Release]
+        let modes = config::project_modes()
             .into_iter()
-            .map(|m| {
-                menu_action(m.as_str().to_owned(), move || config::set_mode(m.clone()))
-                    .into_element()
+            .map(|name| {
+                let label = name.clone();
+                menu_action(name, move || {
+                    config::set_mode(BuildMode::from(label.as_str()))
+                })
+                .into_element()
             })
             .collect();
         column()
@@ -430,7 +444,7 @@ fn selectors() -> impl IntoElement {
             )
             .child(
                 row()
-                    .child(config_menu(
+                    .child(view().test_id("quality.product-menu").child(config_menu(
                         Lucide::Layers,
                         || {
                             format!(
@@ -442,8 +456,8 @@ fn selectors() -> impl IntoElement {
                         },
                         || px(175.),
                         variants,
-                    ))
-                    .child(config_menu(
+                    )))
+                    .child(view().test_id("quality.mode-menu").child(config_menu(
                         Lucide::Settings,
                         || {
                             format!(
@@ -455,8 +469,23 @@ fn selectors() -> impl IntoElement {
                         },
                         || px(178.),
                         modes,
-                    )),
+                    ))),
             )
+            .child(when(
+                || !config::mode_supported(&config::quality_target().build_mode),
+                || {
+                    text(|| {
+                        nsh_core::t!(
+                            "quality.mode_unsupported",
+                            mode = config::quality_target().build_mode.as_str()
+                        )
+                    })
+                    .test_id("quality.mode-unsupported")
+                    .w_full()
+                    .text_size(px(12.))
+                    .text_color(|| theme().destructive)
+                },
+            ))
             .child(
                 text(|| config::quality_target().launch.bundle_name)
                     .truncate()
@@ -720,7 +749,13 @@ pub(crate) fn body() -> impl IntoElement {
     column()
         .child(when(
             || state().with(|s| s.error.is_some()),
-            || super::error_banner(|| state().with(|s| s.error.clone().unwrap_or_default())),
+            || {
+                view()
+                    .test_id("quality.error")
+                    .child(super::error_banner(|| {
+                        state().with(|s| s.error.clone().unwrap_or_default())
+                    }))
+            },
         ))
         .child(
             when(busy, || {
@@ -781,8 +816,160 @@ pub(crate) fn body() -> impl IntoElement {
 mod tests {
     use super::*;
     use crate::i18n::LanguageOption;
+    use crate::services::{app_services, set_app_services};
     use nsh_engine::{EngineConfig, Points, Root, Size};
     use nsh_testing::Headless;
+    use open_deveco_core::{
+        AppServices, CoreResult, LogRecordLevel, ModuleInfo, ModuleKind, ModuleTargetInfo,
+        OutlineSymbol, ProductInfo, ProjectInfo, ProjectService, ProjectTreeItem,
+        RecentProjectRecord, ResourceEntry, RunConfiguration, RunConfigurations, ToolchainSettings,
+    };
+    use std::path::Path;
+
+    static QUALITY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct RestoreServices(AppServices);
+    impl Drop for RestoreServices {
+        fn drop(&mut self) {
+            set_app_services(self.0.clone());
+        }
+    }
+
+    struct QualityProject;
+
+    impl ProjectService for QualityProject {
+        fn name(&self) -> &'static str {
+            "quality-test-project"
+        }
+        fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+            Ok(ProjectInfo {
+                arkui_x: None,
+                name: "Demo".into(),
+                root: root.to_path_buf(),
+                bundle_name: Some("org.demo".into()),
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+        fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+        fn read_project_file(&self, _: &Path) -> CoreResult<String> {
+            Ok(String::new())
+        }
+        fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            Ok(ToolchainSettings::default())
+        }
+        fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            Ok(ToolchainSettings::default())
+        }
+        fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_run_configurations(&self, _: &Path, _: &RunConfigurations) -> CoreResult<()> {
+            Ok(())
+        }
+    }
+
+    fn install_project_services() -> RestoreServices {
+        let old = app_services();
+        set_app_services(AppServices {
+            project: Arc::new(QualityProject),
+            ..old.clone()
+        });
+        RestoreServices(old)
+    }
+
+    fn project_fixture(
+        modes: &[&str],
+        profile: RunConfiguration,
+    ) -> (ProjectInfo, RunConfiguration) {
+        let root = PathBuf::from("demo");
+        let project = ProjectInfo {
+            arkui_x: None,
+            name: "Demo".into(),
+            root: root.clone(),
+            bundle_name: Some("org.demo".into()),
+            modules: vec![ModuleInfo {
+                name: "entry".into(),
+                kind: ModuleKind::Entry,
+                root: root.join("entry"),
+                targets: vec![ModuleTargetInfo {
+                    name: "default".into(),
+                    apply_to_products: Vec::new(),
+                }],
+                abilities: vec!["EntryAbility".into()],
+                device_types: Vec::new(),
+            }],
+            products: ["default", "pro"]
+                .into_iter()
+                .map(|name| ProductInfo {
+                    name: name.into(),
+                    bundle_name: Some(format!("org.demo.{name}")),
+                    ..Default::default()
+                })
+                .collect(),
+            build_modes: modes.iter().map(|mode| (*mode).to_owned()).collect(),
+        };
+        (project, profile)
+    }
+
+    fn entry_profile(product: &str, mode: BuildMode) -> RunConfiguration {
+        RunConfiguration {
+            name: "entry".into(),
+            module_name: "entry".into(),
+            product_name: product.into(),
+            target_name: "default".into(),
+            build_mode: mode,
+            ..Default::default()
+        }
+    }
 
     #[component]
     fn QualityHarness() -> impl IntoElement {
@@ -865,6 +1052,14 @@ mod tests {
         for label in ["体验与无障碍", "性能", "稳定性"] {
             app.press(label)?;
         }
+        app.wait_for("本地包体检")?;
+        app.press("体检设置")?;
+        app.wait_for("冷启动首帧（ms）")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:quality-close-settings",
+            std::time::Duration::from_secs(1),
+        )?;
         app.wait_for("本地包体检")?;
         app.press("体检设置")?;
         app.wait_for("冷启动首帧（ms）")?;
@@ -1204,6 +1399,161 @@ mod tests {
         app.press("id:run-inspector-ux")?;
         app.wait_for("ArkUI Inspector node: List #list_1")?;
         app.wait_for("id:quality.inspector-import")?;
+        Ok(())
+    }
+
+    #[component]
+    fn SelectorHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        state().set(State::default());
+        let (project, profile) = project_fixture(
+            &["debug", "release", "staging"],
+            entry_profile("default", BuildMode::Debug),
+        );
+        config::seed_quality_fixture(project, profile);
+        view()
+            .size_full()
+            .w(px(440.))
+            .flex_col()
+            .child(selectors())
+            .child(
+                text_field()
+                    .auto_focus(true)
+                    .test_id("quality.focus-anchor"),
+            )
+            .child(
+                text(|| {
+                    let request = config::quality_target();
+                    format!(
+                        "request {} -> {} / {} @ {}",
+                        request.product,
+                        request.launch.bundle_name,
+                        request.launch.module_name.unwrap_or_default(),
+                        request.build_mode
+                    )
+                })
+                .test_id("quality.request"),
+            )
+            .child(
+                button()
+                    .test_id("quality.invalid-variant")
+                    .on_press(|| config::switch_variant("missing", "default"))
+                    .child(text("invalid variant")),
+            )
+    }
+
+    #[test]
+    fn custom_modes_and_products_follow_project_selection_and_keyboard() -> Result<(), String> {
+        let _lock = QUALITY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = install_project_services();
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SelectorHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(460.), px(760.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Build Mode · debug")?;
+        app.wait_for("request default -> org.demo.default / entry @ debug")?;
+        app.type_text("id:quality.focus-anchor", "x")?;
+
+        // Shift+Tab reaches the last selector, Build Mode. Return opens the
+        // project mode list and Escape closes it without changing the request.
+        app.press_key("shift+tab")?;
+        app.press_key("return")?;
+        app.wait_for("release")?;
+        app.wait_for("staging")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("staging", std::time::Duration::from_secs(1))?;
+        app.wait_for("request default -> org.demo.default / entry @ debug")?;
+
+        // Focus returns to the trigger; select the custom staging mode.
+        app.press_key("return")?;
+        app.wait_for("staging")?;
+        app.press_key("down")?;
+        app.press_key("down")?;
+        app.press_key("enter")?;
+        app.wait_for("Build Mode · staging")?;
+        app.wait_for("request default -> org.demo.default / entry @ staging")?;
+
+        // Product selection updates the displayed product and the request bundle.
+        app.press("Product · default")?;
+        app.wait_for("pro / default")?;
+        app.press("pro / default")?;
+        app.wait_for("Product · pro")?;
+        app.wait_for("request pro -> org.demo.pro / entry @ staging")?;
+
+        // Unknown product/target pairs are rejected without rewriting the request.
+        app.press("id:quality.invalid-variant")?;
+        app.wait_for("request pro -> org.demo.pro / entry @ staging")?;
+        Ok(())
+    }
+
+    #[component]
+    fn UnknownModeHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        state().set(State {
+            settings: QualitySettings {
+                categories: vec![Category::Compliance],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let (project, profile) = project_fixture(
+            &["staging"],
+            entry_profile("default", BuildMode::Custom("preview".into())),
+        );
+        config::seed_quality_fixture(project, profile);
+        view()
+            .size_full()
+            .w(px(440.))
+            .h_full()
+            .child(scroll().size_full().child(body()))
+    }
+
+    #[test]
+    fn unknown_mode_is_reported_without_rewriting_to_debug() -> Result<(), String> {
+        let _lock = QUALITY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = install_project_services();
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<UnknownModeHarness>());
+        config.viewport = Size::new(px(460.), px(980.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Build Mode · preview")?;
+        app.wait_for("id:quality.mode-unsupported")?;
+        assert!(
+            app.screen().texts().iter().any(
+                |text| text.contains("preview") && text.contains("not defined in this project")
+            )
+        );
+
+        // The menu lists only the project's modes, never the old hardcoded pair.
+        app.press("Build Mode · preview")?;
+        app.wait_for("staging")?;
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.trim() == "debug")
+        );
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.trim() == "release")
+        );
+        app.press_key("escape")?;
+        app.wait_for_gone("staging", std::time::Duration::from_secs(1))?;
+
+        // Starting analysis rejects the unknown mode explicitly; it never
+        // falls back to Debug in the displayed value or the request.
+        app.press("Check package locally")?;
+        app.wait_for("id:quality.error")?;
+        assert!(
+            app.screen().texts().iter().any(
+                |text| text.contains("preview") && text.contains("not defined in this project")
+            )
+        );
+        app.wait_for("Build Mode · preview")?;
         Ok(())
     }
 }

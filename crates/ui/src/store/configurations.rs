@@ -405,6 +405,34 @@ pub(crate) fn mode() -> BuildMode {
     state().with(|s| active(s).build_mode.clone())
 }
 
+/// Active build mode and the modes defined by the project, shared by Hvigor
+/// and AppAnalyzer. A not-yet-scanned project has no mode list; callers keep
+/// validating against `project_modes` once a project is loaded.
+pub(crate) fn modes() -> (String, Vec<String>) {
+    state().with(|s| {
+        (
+            active(s).build_mode.as_str().to_owned(),
+            s.project.build_modes.clone(),
+        )
+    })
+}
+
+pub(crate) fn project_modes() -> Vec<String> {
+    state().with(|s| s.project.build_modes.clone())
+}
+
+/// Whether the project defines `mode`. Before a project model is loaded only
+/// the standard modes remain valid so a fallback workspace can still run.
+pub(crate) fn mode_supported(mode: &str) -> bool {
+    state().with(|s| {
+        if s.project.build_modes.is_empty() {
+            matches!(mode, "debug" | "release")
+        } else {
+            s.project.build_modes.iter().any(|m| m == mode)
+        }
+    })
+}
+
 pub(crate) fn set_mode(mode: BuildMode) {
     quick(|c| c.build_mode = mode);
 }
@@ -446,11 +474,40 @@ pub(crate) fn variants() -> Vec<(String, String)> {
     })
 }
 
+fn variant_available(s: &IdeState, product: &str, target: &str) -> bool {
+    let c = active(s);
+    let Some(module) = s.project.modules.iter().find(|m| m.name == c.module_name) else {
+        return false;
+    };
+    s.project.products.iter().any(|p| p.name == product)
+        && targets_for(module, product).iter().any(|t| t == target)
+}
+
+fn variant_valid(project: &ProjectInfo, c: &RunConfiguration) -> bool {
+    if project.modules.is_empty() {
+        return true;
+    }
+    project.products.iter().any(|p| p.name == c.product_name)
+        && project.modules.iter().any(|m| {
+            m.name == c.module_name && targets_for(m, &c.product_name).contains(&c.target_name)
+        })
+}
+
+/// Validate the active product and target against the project model without
+/// rewriting the selection.
+pub(crate) fn active_variant_valid() -> bool {
+    state().with(|s| variant_valid(&s.project, active(s)))
+}
+
 pub(crate) fn switch_variant(product: &str, target: &str) {
+    if !state().with_untracked(|s| variant_available(s, product, target)) {
+        return;
+    }
+    let project = state().with_untracked(|s| s.project.clone());
     quick(|c| {
         c.product_name = product.to_owned();
         c.target_name = target.to_owned();
-        state().with(|s| retain_deployable(&s.project, c));
+        retain_deployable(&project, c);
     });
 }
 
@@ -938,6 +995,17 @@ pub(super) fn deployment_requests(s: &IdeState) -> Result<Vec<BuildRequest>, Str
 
 pub(crate) fn show_error(error: String) {
     edit(|e, _| e.error = Some(error));
+}
+
+#[cfg(test)]
+pub(crate) fn seed_quality_fixture(project: ProjectInfo, profile: RunConfiguration) {
+    state().update(|s| {
+        s.project = project;
+        s.profiles = RunConfigurations {
+            items: vec![profile],
+            active: 0,
+        };
+    });
 }
 
 #[cfg(test)]
