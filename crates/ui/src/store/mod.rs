@@ -155,6 +155,7 @@ pub struct RecentProject {
 pub enum LeftToolTab {
     Cloud,
     Project,
+    Bookmarks,
     Resource,
     Structure,
     Search,
@@ -163,8 +164,9 @@ pub enum LeftToolTab {
 }
 
 impl LeftToolTab {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Project,
+        Self::Bookmarks,
         Self::Git,
         Self::Structure,
         Self::Resource,
@@ -179,6 +181,7 @@ impl LeftToolTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
             Self::Project => "tabs.project",
+            Self::Bookmarks => "tabs.bookmarks",
             Self::Cloud => "cloud.title",
             Self::Resource => "tabs.resource",
             Self::Structure => "tabs.structure",
@@ -563,6 +566,12 @@ pub(super) struct IdeState {
     show_workspace_symbol_modal: bool,
     workspace_symbol_query: String,
     workspace_symbol_results: Vec<WorkspaceSymbol>,
+    show_recent_locations_modal: bool,
+    recent_locations_query: String,
+    recent_locations_changed_only: bool,
+    recent_locations_selected: usize,
+    show_mnemonic_modal: bool,
+    mnemonic_description: String,
     local_history: Vec<LocalHistorySnapshot>,
     hover_tooltip: Option<HoverTooltip>,
     refactoring: Option<refactor::Dialog>,
@@ -889,6 +898,12 @@ impl Default for IdeState {
             show_workspace_symbol_modal: false,
             workspace_symbol_query: String::new(),
             workspace_symbol_results: Vec::new(),
+            show_recent_locations_modal: false,
+            recent_locations_query: String::new(),
+            recent_locations_changed_only: false,
+            recent_locations_selected: 0,
+            show_mnemonic_modal: false,
+            mnemonic_description: String::new(),
             local_history: Vec::new(),
             hover_tooltip: None,
             plugin_undo: None,
@@ -942,6 +957,8 @@ pub(crate) fn dialog_open() -> bool {
             || s.editing_symbol
             || s.showing_actions
             || s.show_workspace_symbol_modal
+            || s.show_recent_locations_modal
+            || s.show_mnemonic_modal
             || s.local_history_modal.is_some()
             || s.module_load_dialog.is_some()
             || s.scratch_dialog.action.is_some()

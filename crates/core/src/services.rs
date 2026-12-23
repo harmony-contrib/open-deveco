@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::error::CoreResult;
 use crate::model::{
-    BuildArtifact, BuildReport, BuildRequest, BuildTarget, CertificateInfo, CodeAction,
+    Bookmark, BuildArtifact, BuildReport, BuildRequest, BuildTarget, CertificateInfo, CodeAction,
     CompletionItem, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DebugThread,
     DeviceFileEntry, DeviceFilePreview, DeviceInfo, DeviceInput, DeviceScreen, Diagnostic,
     ExceptionBreakpoints, FaultLogSummary, FoldingRange, GitCommitEntry, HiLogEntry, HoverInfo,
@@ -1044,6 +1044,15 @@ pub trait ProjectService: Send + Sync {
         _session: &crate::WorkspaceSession,
     ) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("save_workspace_session"))
+    }
+
+    /// Persistent mnemonic/described bookmarks for a workspace, ordered by location.
+    fn load_bookmarks(&self, _root: &Path) -> CoreResult<Vec<Bookmark>> {
+        Ok(Vec::new())
+    }
+    /// Replace the workspace bookmark collection in one transaction.
+    fn save_bookmarks(&self, _root: &Path, _bookmarks: &[Bookmark]) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("save_bookmarks"))
     }
 
     fn load_ui_locale(&self) -> CoreResult<Option<String>>;

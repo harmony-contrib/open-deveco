@@ -235,6 +235,7 @@ impl LeftToolTab {
     pub(crate) fn icon(self) -> Lucide {
         match self {
             Self::Project => Lucide::FolderTree,
+            Self::Bookmarks => Lucide::Bookmark,
             Self::Cloud => Lucide::Cloud,
             Self::Resource => Lucide::LayoutGrid,
             Self::Structure => Lucide::ListTree,

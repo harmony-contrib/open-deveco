@@ -70,11 +70,14 @@ pub mod transfer;
 pub mod whitescan;
 #[cfg(feature = "ide")]
 pub use model::{
-    ArchivedRelease, ArkOptions, BreadcrumbPosition, BreadcrumbSymbol, ExternalNativeOptions,
-    IdePreferences, ModuleBuildOptions, NativeLibOptions, NotificationPreferences, Obfuscation,
-    ProjectOpening, ProjectStructureSnapshot, PullStrategy, ReleaseArchive, ReleaseModule,
-    ReleasePlan, SampleProject, StructureModule, StructureSymbol, StructureTarget, WelcomeSettings,
+    ArchivedRelease, ArkOptions, Bookmark, BreadcrumbPosition, BreadcrumbSymbol,
+    ExternalNativeOptions, IdePreferences, ModuleBuildOptions, NativeLibOptions,
+    NotificationPreferences, Obfuscation, ProjectOpening, ProjectStructureSnapshot, PullStrategy,
+    ReleaseArchive, ReleaseModule, ReleasePlan, SampleProject, StructureModule, StructureSymbol,
+    StructureTarget, WelcomeSettings,
 };
+#[cfg(feature = "ide")]
+pub use model::{BOOKMARK_MNEMONICS, bookmark_mnemonic};
 #[cfg(feature = "ide")]
 pub use model::{ManifestCatalog, ManifestKind, NewWidgetConfig, WidgetTemplate};
 #[cfg(feature = "ide")]

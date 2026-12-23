@@ -450,6 +450,7 @@ pub fn format_active_file() {
                     }
                 }
             });
+            super::navigation::flush();
         },
     );
 }

@@ -593,6 +593,7 @@ fn apply_disk(root: &Path, plan: &SourcePlan, undo: bool) -> Result<(), String> 
             s.workspace_symbol_results
                 .retain(|item| !item.file.starts_with(from));
         });
+        super::navigation::flush();
     }
     let paths = plan
         .changes

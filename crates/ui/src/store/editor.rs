@@ -504,9 +504,13 @@ pub(super) fn select(index: usize, record: bool) {
             s.editor_cursor_line = 1;
             s.editor_cursor_col = 1;
         }
+        let switched = s.active_file_index != Some(index);
         s.active_file_index = Some(index);
         enforce_tab_limit(s, s.groups.split_focused);
         super::project::reveal_active_ancestors(s);
+        if switched && record {
+            super::navigation::record_current_location(s);
+        }
         if !media {
             let _ = services
                 .lsp
@@ -1525,6 +1529,7 @@ pub fn commit_rename_tab() {
         );
         push_log(s, format!("[fs] {}", s.status_message.resolve()));
     });
+    super::navigation::flush();
     if let Some(points) = points {
         super::debug::update_breakpoints(points, None);
     }
@@ -1585,6 +1590,7 @@ pub(crate) fn update_file_content(idx: usize, next: SharedString) {
             }
         }
     });
+    super::navigation::flush();
     if active_file_index() == Some(idx) {
         refresh_signature_help();
     }
@@ -1943,10 +1949,14 @@ pub fn editor_cursor_pos() -> (u32, u32) {
 }
 
 pub fn set_editor_cursor_pos(line1: u32, col1: u32) {
+    let mut jumped = false;
     state().update(|s| {
-        super::navigation::moved(s, line1);
+        jumped = super::navigation::moved(s, line1);
         s.editor_cursor_line = line1.max(1);
         s.editor_cursor_col = col1.max(1);
+        if jumped {
+            super::navigation::record_current_location(s);
+        }
     });
 }
 

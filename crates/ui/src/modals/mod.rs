@@ -10,6 +10,8 @@ pub(crate) fn is_open() -> bool {
         || crate::store::scratch::dialog_open()
         || crate::store::tree_view::module_load_dialog_open()
         || crate::editor::navigation::is_open()
+        || crate::store::navigation::mnemonic_open()
+        || crate::store::navigation::recent_locations_open()
         || crate::editor::close::is_open()
         || crate::editor::pane::condition_open()
         || folders::is_open()
@@ -61,12 +63,14 @@ pub mod entry;
 pub(crate) mod folders;
 pub mod lsp;
 pub(crate) mod module_load;
+pub(crate) mod navigation;
 mod refactor;
 pub(crate) mod scratch;
 pub use refactor::refactor_dialog;
 
 pub use dialogs::{clone_repo_modal, local_history_modal, new_project_modal};
 pub use lsp::{actions_popup, symbol_field, workspace_symbol_modal};
+pub(crate) use navigation::{mnemonic_modal, recent_locations_modal};
 
 #[cfg(test)]
 pub(crate) mod tests;

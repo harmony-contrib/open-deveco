@@ -1,3 +1,5 @@
+mod bookmark;
+pub use bookmark::*;
 mod manifest;
 pub use manifest::*;
 mod media_convert;

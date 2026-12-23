@@ -1,5 +1,6 @@
 //! SQLite 本地工程记录持久化存储（记录用户打开与导入的项目列表）。
 
+mod bookmarks;
 mod chats;
 mod history;
 
@@ -90,7 +91,19 @@ impl ProjectDb {
                 deletion INTEGER NOT NULL
             );
             CREATE TRIGGER IF NOT EXISTS history_remove_details AFTER DELETE ON local_history
-            BEGIN DELETE FROM history_details WHERE id = OLD.id; END;",
+            BEGIN DELETE FROM history_details WHERE id = OLD.id; END;
+            CREATE TABLE IF NOT EXISTS bookmarks (
+                workspace_root TEXT NOT NULL,
+                path TEXT NOT NULL,
+                line INTEGER NOT NULL,
+                col INTEGER NOT NULL,
+                description TEXT NOT NULL,
+                mnemonic TEXT,
+                list TEXT NOT NULL,
+                PRIMARY KEY(workspace_root, path, line)
+            );
+            CREATE INDEX IF NOT EXISTS idx_bookmarks_workspace
+                ON bookmarks (workspace_root, path, line);",
         )
         .map_err(|err| CoreError::Internal(format!("failed to init sqlite schema: {err}")))?;
         migrate_workspace_keys(&conn).map_err(|err| {

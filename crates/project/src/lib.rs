@@ -748,6 +748,16 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<()> {
         self.db.save_workspace_session(root, session)
     }
+    fn load_bookmarks(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::Bookmark>> {
+        self.db.load_bookmarks(root)
+    }
+    fn save_bookmarks(
+        &self,
+        root: &Path,
+        bookmarks: &[open_deveco_core::Bookmark],
+    ) -> CoreResult<()> {
+        self.db.save_bookmarks(root, bookmarks)
+    }
 
     fn load_ui_locale(&self) -> CoreResult<Option<String>> {
         self.db.load_ui_locale().inspect_err(|err| {
