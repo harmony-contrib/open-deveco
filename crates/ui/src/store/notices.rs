@@ -1,17 +1,101 @@
-//! Transient notifications share a bounded, session-only timeline.
+//! Transient notifications share a bounded timeline. Do Not Disturb keeps
+//! recording events without presenting toast bubbles.
 use nsh_base::{ToastManager, ToastMotion, ToastOptions, ToastTransitionStatus};
 use nsh_core::{
     prelude::*,
     time::{Instant, now},
 };
-use std::{collections::VecDeque, time::Duration};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    time::Duration,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Level {
     Info,
     Success,
     Warning,
     Error,
+}
+
+impl Level {
+    pub const ALL: [Self; 4] = [Self::Error, Self::Warning, Self::Info, Self::Success];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Success => "success",
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Info => "interaction.info",
+            Self::Success => "interaction.success",
+            Self::Warning => "interaction.warning",
+            Self::Error => "interaction.error",
+        }
+    }
+}
+
+/// Source bucket shown in the Notifications panel and used by "Don't show again".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum NotificationGroup {
+    Build,
+    Toolchain,
+    Git,
+    Device,
+    Debug,
+    Learn,
+    General,
+}
+
+impl NotificationGroup {
+    pub const ALL: [Self; 7] = [
+        Self::Build,
+        Self::Toolchain,
+        Self::Git,
+        Self::Device,
+        Self::Debug,
+        Self::Learn,
+        Self::General,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Build => "build",
+            Self::Toolchain => "toolchain",
+            Self::Git => "git",
+            Self::Device => "device",
+            Self::Debug => "debug",
+            Self::Learn => "learn",
+            Self::General => "general",
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Build => "interaction.group_build",
+            Self::Toolchain => "interaction.group_toolchain",
+            Self::Git => "interaction.group_git",
+            Self::Device => "interaction.group_device",
+            Self::Debug => "interaction.group_debug",
+            Self::Learn => "interaction.group_learn",
+            Self::General => "interaction.group_general",
+        }
+    }
+
+    fn for_action(action: Option<Action>) -> Self {
+        match action {
+            Some(Action::Output) => Self::Build,
+            Some(Action::Toolchain | Action::LanguageToolchain | Action::ArkUiX) => Self::Toolchain,
+            Some(Action::Git) => Self::Git,
+            Some(Action::CopyGuideLink) => Self::Learn,
+            None => Self::General,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,12 +112,100 @@ pub(crate) enum Action {
 pub(crate) struct Notice {
     pub id: u64,
     pub level: Level,
+    pub group: NotificationGroup,
     pub message: SharedString,
     pub count: u32,
     pub timestamp: chrono::DateTime<chrono::Local>,
     pub time: SharedString,
     pub full_time: SharedString,
-    pub action: Option<Action>,
+    pub actions: Vec<Action>,
+    pub read: bool,
+}
+
+#[derive(Clone)]
+struct CachedNotificationPrefs(open_deveco_core::NotificationPreferences);
+
+impl Default for CachedNotificationPrefs {
+    fn default() -> Self {
+        Self(
+            crate::services::app_services()
+                .project
+                .load_preferences()
+                .map(|prefs| prefs.notifications)
+                .unwrap_or_default(),
+        )
+    }
+}
+
+fn cached_prefs() -> Signal<CachedNotificationPrefs> {
+    crate::projects::local::<CachedNotificationPrefs>()
+}
+
+/// Keep a per-window copy so notice posting inside state updates never
+/// re-enters the main IdeState signal.
+pub(crate) fn sync_preferences(prefs: &open_deveco_core::NotificationPreferences) {
+    cached_prefs().set(CachedNotificationPrefs(prefs.clone()));
+}
+
+#[derive(Clone, Default)]
+struct ExpandedNotices(BTreeSet<u64>);
+
+pub(crate) fn is_expanded(id: u64) -> bool {
+    crate::projects::local::<ExpandedNotices>().with(|set| set.0.contains(&id))
+}
+
+pub(crate) fn toggle_expanded(id: u64) {
+    crate::projects::local::<ExpandedNotices>().update(|set| {
+        if !set.0.remove(&id) {
+            set.0.insert(id);
+        }
+    });
+}
+
+/// Whether transient toast bubbles are suppressed for this workspace.
+pub(crate) fn dnd() -> bool {
+    cached_prefs().with(|prefs| prefs.0.do_not_disturb)
+}
+
+pub(crate) fn set_dnd(enabled: bool) {
+    if dnd() == enabled {
+        return;
+    }
+    super::quick_preference(|refs| refs.notifications.do_not_disturb = enabled);
+    if enabled {
+        crate::projects::local::<Center>().update(|c| {
+            c.manager.dismiss_all(now());
+            c.paused = false;
+        });
+    }
+}
+
+pub(crate) fn toggle_dnd() {
+    set_dnd(!dnd());
+}
+
+pub(crate) fn muted(group: NotificationGroup) -> bool {
+    cached_prefs().with(|prefs| prefs.0.muted_groups.contains(group.key()))
+}
+
+pub(crate) fn set_muted(group: NotificationGroup, muted: bool) {
+    if self::muted(group) == muted {
+        return;
+    }
+    super::quick_preference(|prefs| {
+        if muted {
+            prefs
+                .notifications
+                .muted_groups
+                .insert(group.key().to_owned());
+        } else {
+            prefs.notifications.muted_groups.remove(group.key());
+        }
+    });
+}
+
+pub(crate) fn toggle_muted(group: NotificationGroup) {
+    set_muted(group, !muted(group));
 }
 
 fn format_times(recorded_at: chrono::DateTime<chrono::Local>) -> (SharedString, SharedString) {
@@ -63,29 +235,48 @@ impl Default for Center {
 }
 
 impl Center {
-    fn add(&mut self, level: Level, message: SharedString, action: Option<Action>, at: Instant) {
-        self.add_at(level, message, action, at, chrono::Local::now());
-    }
-
-    fn add_at(
+    #[cfg(test)]
+    fn add(
         &mut self,
+        group: NotificationGroup,
         level: Level,
         message: SharedString,
-        action: Option<Action>,
+        actions: Vec<Action>,
+        at: Instant,
+    ) {
+        self.add_at(
+            group,
+            level,
+            message,
+            actions,
+            at,
+            chrono::Local::now(),
+            false,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_at(
+        &mut self,
+        group: NotificationGroup,
+        level: Level,
+        message: SharedString,
+        actions: Vec<Action>,
         at: Instant,
         recorded_at: chrono::DateTime<chrono::Local>,
+        silent: bool,
     ) {
-        // Only a live duplicate coalesces. A retry after dismissal is a new event.
-        let duplicate = self
-            .manager
-            .iter()
-            .find(|(_, n, phase)| {
-                *phase != ToastTransitionStatus::Ending
-                    && n.level == level
-                    && n.message == message
-                    && n.action == action
-            })
-            .map(|(_, n, _)| n.clone());
+        let matches = |n: &Notice| n.level == level && n.message == message && n.actions == actions;
+        // Only a live duplicate coalesces. In Do Not Disturb history entries
+        // coalesce while unread; a retry after reading is a new event.
+        let duplicate = if !silent {
+            self.manager
+                .iter()
+                .find(|(_, n, phase)| *phase != ToastTransitionStatus::Ending && matches(n))
+                .map(|(_, n, _)| n.clone())
+        } else {
+            self.history.iter().find(|n| !n.read && matches(n)).cloned()
+        };
         let (time, full_time) = format_times(recorded_at);
         let notice = if let Some(mut n) = duplicate {
             self.history.retain(|old| old.id != n.id);
@@ -93,37 +284,86 @@ impl Center {
             n.timestamp = recorded_at;
             n.time = time;
             n.full_time = full_time;
+            n.read = false;
             n
         } else {
             self.serial += 1;
             Notice {
                 id: self.serial,
                 level,
+                group,
                 message,
                 count: 1,
                 timestamp: recorded_at,
                 time,
                 full_time,
-                action,
+                actions,
+                read: false,
             }
         };
         self.history.push_front(notice.clone());
         self.history.truncate(100);
-        let seconds = if level == Level::Error { 9 } else { 5 };
-        self.manager.push(
-            notice.id,
-            notice,
-            ToastOptions::timeout(Some(Duration::from_secs(seconds))),
-            at,
-        );
+        if !silent {
+            let seconds = if level == Level::Error { 9 } else { 5 };
+            self.manager.push(
+                notice.id,
+                notice,
+                ToastOptions::timeout(Some(Duration::from_secs(seconds))),
+                at,
+            );
+        }
     }
 }
 
-pub(crate) fn post(level: Level, message: impl Into<SharedString>, action: Option<Action>) {
+fn post_actions_group(
+    group: NotificationGroup,
+    level: Level,
+    message: impl Into<SharedString>,
+    actions: Vec<Action>,
+) {
     let message = message.into();
-    if !message.trim().is_empty() {
-        crate::projects::local::<Center>().update(|c| c.add(level, message, action, now()));
+    if message.trim().is_empty() || muted(group) {
+        return;
     }
+    let silent = dnd();
+    crate::projects::local::<Center>().update(|c| {
+        c.add_at(
+            group,
+            level,
+            message,
+            actions,
+            now(),
+            chrono::Local::now(),
+            silent,
+        )
+    });
+}
+
+pub(crate) fn post_in(
+    group: NotificationGroup,
+    level: Level,
+    message: impl Into<SharedString>,
+    action: Option<Action>,
+) {
+    post_actions(group, level, message, action.into_iter().collect());
+}
+
+pub(crate) fn post_actions(
+    group: NotificationGroup,
+    level: Level,
+    message: impl Into<SharedString>,
+    actions: Vec<Action>,
+) {
+    post_actions_group(group, level, message, actions);
+}
+
+pub(crate) fn post(level: Level, message: impl Into<SharedString>, action: Option<Action>) {
+    post_in(
+        NotificationGroup::for_action(action),
+        level,
+        message,
+        action,
+    );
 }
 
 #[cfg(test)]
@@ -133,11 +373,47 @@ pub(crate) fn post_at(
     action: Option<Action>,
     recorded_at: chrono::DateTime<chrono::Local>,
 ) {
+    post_at_in(
+        NotificationGroup::for_action(action),
+        level,
+        message,
+        action,
+        recorded_at,
+    );
+}
+
+#[cfg(test)]
+pub(crate) fn post_at_in(
+    group: NotificationGroup,
+    level: Level,
+    message: impl Into<SharedString>,
+    action: Option<Action>,
+    recorded_at: chrono::DateTime<chrono::Local>,
+) {
+    post_actions_at_in(
+        group,
+        level,
+        message,
+        action.into_iter().collect(),
+        recorded_at,
+    );
+}
+
+#[cfg(test)]
+pub(crate) fn post_actions_at_in(
+    group: NotificationGroup,
+    level: Level,
+    message: impl Into<SharedString>,
+    actions: Vec<Action>,
+    recorded_at: chrono::DateTime<chrono::Local>,
+) {
     let message = message.into();
-    if !message.trim().is_empty() {
-        crate::projects::local::<Center>()
-            .update(|c| c.add_at(level, message, action, now(), recorded_at));
+    if message.trim().is_empty() || muted(group) {
+        return;
     }
+    let silent = dnd();
+    crate::projects::local::<Center>()
+        .update(|c| c.add_at(group, level, message, actions, now(), recorded_at, silent));
 }
 
 pub(crate) fn job(success: bool, cancelled: bool, message: SharedString) {
@@ -148,7 +424,12 @@ pub(crate) fn job(success: bool, cancelled: bool, message: SharedString) {
     } else {
         Level::Error
     };
-    post(level, message, Some(Action::Output));
+    post_in(
+        NotificationGroup::Build,
+        level,
+        message,
+        Some(Action::Output),
+    );
 }
 
 pub(crate) fn picker_error(detail: impl std::fmt::Display) {
@@ -174,6 +455,9 @@ pub(crate) fn start_clock() {
 }
 
 pub(crate) fn live() -> Vec<(Notice, ToastTransitionStatus)> {
+    if dnd() {
+        return Vec::new();
+    }
     crate::projects::local::<Center>().with(|c| {
         c.manager
             .visible(3)
@@ -184,6 +468,9 @@ pub(crate) fn live() -> Vec<(Notice, ToastTransitionStatus)> {
 pub(crate) fn history() -> Vec<Notice> {
     crate::projects::local::<Center>().with(|c| c.history.iter().cloned().collect())
 }
+pub(crate) fn unread_count() -> usize {
+    crate::projects::local::<Center>().with(|c| c.history.iter().filter(|n| !n.read).count())
+}
 pub(crate) fn pause(paused: bool) {
     crate::projects::local::<Center>().update(|c| c.paused = paused);
 }
@@ -191,6 +478,23 @@ pub(crate) fn dismiss(id: u64) {
     crate::projects::local::<Center>().update(|c| {
         c.manager.dismiss(&id, now());
         c.paused = false;
+        if let Some(notice) = c.history.iter_mut().find(|n| n.id == id) {
+            notice.read = true;
+        }
+    });
+}
+pub(crate) fn mark_read(id: u64) {
+    crate::projects::local::<Center>().update(|c| {
+        if let Some(notice) = c.history.iter_mut().find(|n| n.id == id) {
+            notice.read = true;
+        }
+    });
+}
+pub(crate) fn mark_all_read() {
+    crate::projects::local::<Center>().update(|c| {
+        for notice in &mut c.history {
+            notice.read = true;
+        }
     });
 }
 pub(crate) fn clear() {
@@ -210,11 +514,23 @@ mod tests {
         let mut center = Center::default();
         let start = now();
         for _ in 0..2 {
-            center.add(Level::Error, "build".into(), Some(Action::Output), start);
+            center.add(
+                NotificationGroup::Build,
+                Level::Error,
+                "build".into(),
+                vec![Action::Output],
+                start,
+            );
         }
         assert_eq!(center.history.len(), 1);
         assert_eq!(center.history[0].count, 2);
-        center.add(Level::Success, "build".into(), None, start);
+        center.add(
+            NotificationGroup::Build,
+            Level::Success,
+            "build".into(),
+            vec![],
+            start,
+        );
         let m = &mut center.manager;
         m.advance(start + Duration::from_secs(1), false);
         m.advance(start + Duration::from_secs(20), true);
@@ -229,9 +545,10 @@ mod tests {
         assert_eq!(center.history.len(), 2);
         for i in 0..102 {
             center.add(
+                NotificationGroup::General,
                 Level::Info,
                 i.to_string().into(),
-                None,
+                vec![],
                 start + Duration::from_secs(30),
             );
         }
@@ -258,8 +575,24 @@ mod tests {
 
         let mut center = Center::default();
         let start = now();
-        center.add_at(Level::Info, "sync alpha".into(), None, start, day1);
-        center.add_at(Level::Warning, "sync beta".into(), None, start, day2);
+        center.add_at(
+            NotificationGroup::General,
+            Level::Info,
+            "sync alpha".into(),
+            vec![],
+            start,
+            day1,
+            false,
+        );
+        center.add_at(
+            NotificationGroup::General,
+            Level::Warning,
+            "sync beta".into(),
+            vec![],
+            start,
+            day2,
+            false,
+        );
 
         assert_eq!(center.history.len(), 2);
         assert_eq!(center.history[0].time.as_str(), "09:15");
@@ -271,11 +604,49 @@ mod tests {
         assert_ne!(center.history[0].full_time, center.history[1].full_time);
 
         // Coalescing a live duplicate updates its full timestamp to the latest event.
-        center.add_at(Level::Warning, "sync beta".into(), None, start, updated);
+        center.add_at(
+            NotificationGroup::General,
+            Level::Warning,
+            "sync beta".into(),
+            vec![],
+            start,
+            updated,
+            false,
+        );
         assert_eq!(center.history.len(), 2);
         assert_eq!(center.history[0].count, 2);
         assert_eq!(center.history[0].timestamp, updated);
         assert_eq!(center.history[0].time.as_str(), "09:16");
         assert_eq!(center.history[0].full_time.as_str(), "2026-12-21 09:16:05");
+    }
+
+    #[test]
+    fn silent_mode_records_history_without_mounted_toasts() {
+        let mut center = Center::default();
+        let start = now();
+        center.add_at(
+            NotificationGroup::Build,
+            Level::Error,
+            "offline".into(),
+            vec![],
+            start,
+            chrono::Local::now(),
+            true,
+        );
+        assert_eq!(center.history.len(), 1);
+        assert!(center.manager.is_empty());
+        assert!(!center.history[0].read);
+        center.add_at(
+            NotificationGroup::Build,
+            Level::Error,
+            "offline".into(),
+            vec![],
+            start,
+            chrono::Local::now(),
+            true,
+        );
+        assert_eq!(center.history.len(), 1);
+        assert_eq!(center.history[0].count, 2);
+        assert!(center.manager.is_empty());
     }
 }

@@ -273,7 +273,12 @@ fn device_lifecycle(id: String, action: DeviceAction) {
                 }
                 refresh_devices();
             }
-            Err(error) => super::notices::post(super::notices::Level::Error, error, None),
+            Err(error) => super::notices::post_in(
+                super::notices::NotificationGroup::Device,
+                super::notices::Level::Error,
+                error,
+                None,
+            ),
         },
     );
 }

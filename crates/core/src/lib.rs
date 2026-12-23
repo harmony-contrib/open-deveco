@@ -68,9 +68,9 @@ pub mod whitescan;
 #[cfg(feature = "ide")]
 pub use model::{
     ArchivedRelease, ArkOptions, BreadcrumbPosition, BreadcrumbSymbol, ExternalNativeOptions,
-    IdePreferences, ModuleBuildOptions, NativeLibOptions, Obfuscation, ProjectOpening,
-    ProjectStructureSnapshot, PullStrategy, ReleaseArchive, ReleaseModule, ReleasePlan,
-    SampleProject, StructureModule, StructureSymbol, StructureTarget, WelcomeSettings,
+    IdePreferences, ModuleBuildOptions, NativeLibOptions, NotificationPreferences, Obfuscation,
+    ProjectOpening, ProjectStructureSnapshot, PullStrategy, ReleaseArchive, ReleaseModule,
+    ReleasePlan, SampleProject, StructureModule, StructureSymbol, StructureTarget, WelcomeSettings,
 };
 #[cfg(feature = "ide")]
 pub use model::{ManifestCatalog, ManifestKind, NewWidgetConfig, WidgetTemplate};

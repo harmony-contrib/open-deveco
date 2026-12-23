@@ -787,6 +787,7 @@ fn persist_toolchain(close: bool) {
             services.device.configure_toolchain(&draft);
             let root = state().with(|s| s.project.root.clone());
             services.lsp.configure_workspace(&root, &draft);
+            crate::store::notices::sync_preferences(&prefs.notifications);
             state().update(|s| {
                 if let Some(url) = &changes.ohpm_registry {
                     s.ohpm_custom_host = url.trim().to_owned();
@@ -962,6 +963,7 @@ fn sync_windows(reload_sdk: bool) {
                 s.preferences.spell_enabled != prefs.spell_enabled,
             )
         });
+        crate::store::notices::sync_preferences(&prefs.notifications);
         state().update(|s| {
             if s.pref_draft == s.preferences {
                 s.pref_draft = prefs.clone();
@@ -1018,12 +1020,14 @@ fn sync_windows(reload_sdk: bool) {
 pub(crate) fn quick_preference(change: impl Fn(&mut IdePreferences)) {
     let mut next = preferences();
     change(&mut next);
+    let notice_prefs = next.notifications.clone();
     match app_services().project.save_preferences(&next) {
         Ok(()) => {
             state().update(|s| {
                 s.preferences = next;
                 change(&mut s.pref_draft);
             });
+            super::notices::sync_preferences(&notice_prefs);
             sync_settings();
         }
         Err(e) => super::welcome_error(e.to_string()),

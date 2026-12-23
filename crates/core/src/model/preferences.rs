@@ -37,6 +37,16 @@ pub struct WelcomeSettings {
     pub collapsed: std::collections::BTreeSet<String>,
 }
 
+/// Notification center behavior shared across workspaces.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationPreferences {
+    /// Record notifications without showing transient toasts.
+    pub do_not_disturb: bool,
+    /// Source group IDs muted with "Don't show again".
+    pub muted_groups: std::collections::BTreeSet<String>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BreadcrumbPosition {
     #[default]
@@ -110,6 +120,8 @@ pub struct IdePreferences {
     /// Tool window i18n keys pinned to the left/bottom workspace stripe.
     /// `None` uses the concise default DevEco layout; `Some(keys)` stores user overrides.
     pub pinned_stripe_tools: Option<std::collections::BTreeSet<String>>,
+    /// Notification center filtering and suppression settings.
+    pub notifications: NotificationPreferences,
 }
 
 impl Default for IdePreferences {
@@ -146,6 +158,7 @@ impl Default for IdePreferences {
             http_proxy: String::new(),
             agc_cli: String::new(),
             pinned_stripe_tools: None,
+            notifications: NotificationPreferences::default(),
         }
     }
 }
@@ -306,5 +319,17 @@ mod interface_tests {
         let old: IdePreferences = serde_json::from_str(r#"{"font_size":16}"#).unwrap();
         assert_eq!(old.interface, InterfacePreferences::default());
         assert_eq!(old.font_size, 16);
+        assert!(!old.notifications.do_not_disturb);
+        assert!(old.notifications.muted_groups.is_empty());
+    }
+
+    #[test]
+    fn notification_preferences_round_trip_muted_groups() {
+        let mut prefs = IdePreferences::default();
+        prefs.notifications.do_not_disturb = true;
+        prefs.notifications.muted_groups.insert("build".into());
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: IdePreferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.notifications, prefs.notifications);
     }
 }
