@@ -73,6 +73,7 @@
 - 草稿沿用最近一次读取或保存返回的 `revision`。`save_layouts` 成功时返回 `Ok(Some(saved))`，调用方保留包含新修订号的 `saved`。收到 `Ok(None)` 表示其他进程已更新布局，需要重新读取最新方案并提示用户。
 - `load_workspace_session(root)` 和 `save_workspace_session(root, &WorkspaceSession)` 记录有序标签、固定状态、活动文件、从 1 开始的行列、分屏目标及比例，以及工具窗口布局。`WorkspaceSession::dock` 使用稳定的工具标识，记录六个停靠位置、独立窗口模式、固定项、可见工具、逻辑点尺寸和分隔比例。旧会话缺少该字段时，界面按原有的左侧、右侧和底部面板信息恢复。
 - `IdePreferences::pinned_stripe_tools`（`Option<BTreeSet<String>>`，`#[serde(default)]`）记录用户自定义固定的工具条入口键；为 `None` 时沿用左侧和底部工具栏的精简默认固定布局。
+- `IdePreferences::application_agent` 保存独立的 `ApplicationAgentPreferences`，其中 `agreement_accepted` 只记录用户是否明确接受 Application Agent 首次使用合作协议；它与 AI 助手服务配置分离，拒绝、取消或未接受都不会修改助手设置。
 - `ProjectService` 的默认读取方法返回默认键位和空缺的会话，未实现的保存方法返回 `CoreError::NotImplemented`。
 
 ## 工程变体与增量创建

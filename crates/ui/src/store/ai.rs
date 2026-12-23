@@ -207,6 +207,10 @@ pub(crate) fn run_agent(prompt: &str) -> bool {
         error(nsh_core::t!("application_agent.empty_prompt"));
         return false;
     }
+    if !crate::store::application_agent::agreement_accepted() {
+        error(nsh_core::t!("application_agent.agreement_required"));
+        return false;
+    }
     if !configured_ready() {
         error(nsh_core::t!("application_agent.not_configured"));
         return false;

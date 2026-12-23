@@ -133,10 +133,19 @@ impl Default for TreeViewPreferences {
     }
 }
 
+/// First-use Application Agent agreement. Kept apart from AI Assistant
+/// settings so declining or cancelling never changes the configured provider.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApplicationAgentPreferences {
+    pub agreement_accepted: bool,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IdePreferences {
     pub hilog: crate::hilog::HiLogPreferences,
+    pub application_agent: ApplicationAgentPreferences,
     pub editor_options: EditorOptions,
     /// Local project bindings must never be serialized into portable IDE settings.
     #[serde(default)]
@@ -188,6 +197,7 @@ impl Default for IdePreferences {
     fn default() -> Self {
         Self {
             hilog: Default::default(),
+            application_agent: ApplicationAgentPreferences::default(),
             editor_options: Default::default(),
             local_scopes: BTreeMap::new(),
             find_history: BTreeMap::new(),
@@ -383,6 +393,17 @@ mod interface_tests {
         assert_eq!(old.font_size, 16);
         assert!(!old.notifications.do_not_disturb);
         assert!(old.notifications.muted_groups.is_empty());
+    }
+
+    #[test]
+    fn application_agent_agreement_defaults_to_unaccepted_and_round_trips() {
+        let old: IdePreferences = serde_json::from_str(r#"{"font_size":16}"#).unwrap();
+        assert!(!old.application_agent.agreement_accepted);
+        let mut prefs = IdePreferences::default();
+        prefs.application_agent.agreement_accepted = true;
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: IdePreferences = serde_json::from_str(&json).unwrap();
+        assert!(restored.application_agent.agreement_accepted);
     }
 
     #[test]
