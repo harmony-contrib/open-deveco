@@ -233,6 +233,7 @@ actions! {
         "panels.preview_logs", "alt+8", "alt+8", always, || store::select_bottom_stripe_tab(BottomTab::PreviewerLog);
         "testing.title", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Tests);
         "tabs.references", "", "", always, || store::select_bottom_stripe_tab(BottomTab::References);
+        "tabs.notifications", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Notifications);
         "ai.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Assistant);
         "ai.skills", "ctrl+alt+shift+k", "ctrl+alt+shift+k", always, || store::ai::open(store::ai::Page::Skills);
         "application_agent.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::ApplicationAgent);

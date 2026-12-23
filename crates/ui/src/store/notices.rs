@@ -672,6 +672,68 @@ mod tests {
     }
 
     #[test]
+    fn dnd_duplicates_update_full_timestamp_without_mounted_toasts() {
+        use chrono::TimeZone;
+
+        let day1 = chrono::Local
+            .with_ymd_and_hms(2026, 12, 20, 23, 59, 10)
+            .single()
+            .expect("valid local timestamp");
+        let day2 = chrono::Local
+            .with_ymd_and_hms(2026, 12, 21, 0, 0, 42)
+            .single()
+            .expect("valid local timestamp");
+        let updated = chrono::Local
+            .with_ymd_and_hms(2026, 12, 21, 0, 1, 5)
+            .single()
+            .expect("valid local timestamp");
+
+        let mut center = Center::default();
+        let start = now();
+        center.add_at(
+            NotificationGroup::Device,
+            Level::Warning,
+            "device offline".into(),
+            vec![],
+            start,
+            day1,
+            true,
+        );
+        center.add_at(
+            NotificationGroup::Device,
+            Level::Info,
+            "device online".into(),
+            vec![],
+            start,
+            day2,
+            true,
+        );
+        assert_eq!(center.history.len(), 2);
+        assert_eq!(center.history[0].time.as_str(), "00:00");
+        assert_eq!(center.history[1].time.as_str(), "23:59");
+        assert_eq!(center.history[0].full_time.as_str(), "2026-12-21 00:00:42");
+        assert_eq!(center.history[1].full_time.as_str(), "2026-12-20 23:59:10");
+        assert_ne!(center.history[0].timestamp, center.history[1].timestamp);
+
+        center.add_at(
+            NotificationGroup::Device,
+            Level::Warning,
+            "device offline".into(),
+            vec![],
+            start,
+            updated,
+            true,
+        );
+        assert_eq!(center.history.len(), 2);
+        assert!(center.manager.is_empty());
+        assert_eq!(center.history[0].message.as_str(), "device offline");
+        assert_eq!(center.history[0].count, 2);
+        assert_eq!(center.history[0].time.as_str(), "00:01");
+        assert_eq!(center.history[0].full_time.as_str(), "2026-12-21 00:01:05");
+        assert_eq!(center.history[0].timestamp, updated);
+    }
+
+    #[test]
     fn plugin_notifications_map_group_severity_body_and_actions() {
         let (group, level, message, actions) = plugin_notice(PluginNotification {
             plugin_id: "demo.tools".into(),
