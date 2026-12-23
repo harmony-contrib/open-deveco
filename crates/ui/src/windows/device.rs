@@ -9,7 +9,10 @@ use nsh_core::desktop::WindowKind;
 use nsh_core::prelude::*;
 use open_deveco_core::DeviceState;
 
-use crate::controls::{hint_tooltip, item_background, lucide_icon, secondary_icon_button};
+use crate::controls::{
+    context_menu_action, hint_tooltip, item_background, lucide_icon, secondary_icon_button,
+    with_context_menu,
+};
 use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::store;
@@ -23,6 +26,103 @@ pub(crate) fn open_online_manager() {
 pub(crate) fn open_local_manager() {
     tools::select(tools::Tab::Local);
     store::open_device_window();
+}
+pub(crate) fn open_apps_for(id: String) {
+    store::select_device(id);
+    tools::select(tools::Tab::Applications);
+    store::open_device_window();
+}
+pub(crate) fn install_for(id: String) {
+    store::select_device(id);
+    tools::select(tools::Tab::Applications);
+    store::open_device_window();
+    tools::start_install();
+}
+pub(crate) fn screenshot_for(id: String) {
+    tools::screenshot_for(id);
+}
+pub(crate) fn action_icon(action: store::DeviceAction) -> Lucide {
+    use store::DeviceAction;
+    match action {
+        DeviceAction::HiLog => store::BottomTab::HiLog.icon(),
+        DeviceAction::Shell => store::BottomTab::Terminal.icon(),
+        DeviceAction::Files => store::RightPanelTab::DeviceFiles.icon(),
+        DeviceAction::Mirror => store::BottomTab::ScreenMirroring.icon(),
+        DeviceAction::Inspector => store::BottomTab::Inspector.icon(),
+        DeviceAction::Profiler => store::BottomTab::Profiler.icon(),
+        DeviceAction::Apps => Lucide::AppWindow,
+        DeviceAction::Install => Lucide::PackagePlus,
+        DeviceAction::Screenshot => Lucide::Camera,
+        DeviceAction::Reconnect => Lucide::Plug,
+        DeviceAction::Reboot => Lucide::RotateCcw,
+    }
+}
+fn action_enabled(action: store::DeviceAction, ready: bool, online: bool) -> bool {
+    match action {
+        store::DeviceAction::Reconnect => ready,
+        _ => online && ready,
+    }
+}
+pub(crate) fn actions() -> impl Iterator<Item = store::DeviceAction> {
+    store::DeviceAction::ALL
+        .into_iter()
+        .filter(|action| cfg!(feature = "terminal") || *action != store::DeviceAction::Shell)
+}
+pub(crate) fn action_button(
+    action: store::DeviceAction,
+    test_id: String,
+    ready: impl Fn() -> bool + Copy + 'static,
+    online: impl Fn() -> bool + Copy + 'static,
+    target: impl Fn() -> String + 'static,
+) -> AnyElement {
+    crate::controls::icon_button(
+        action_icon(action),
+        tr(action.key()),
+        || false,
+        move || {
+            let id = target();
+            if !id.is_empty() {
+                store::device_action(id, action);
+            }
+        },
+    )
+    .test_id(&test_id)
+    .w(px(22.))
+    .h(px(22.))
+    .disabled(move || !action_enabled(action, ready(), online()))
+    .into_element()
+}
+pub(crate) fn action_menu_item(
+    action: store::DeviceAction,
+    ready: impl Fn() -> bool + Copy + 'static,
+    online: impl Fn() -> bool + Copy + 'static,
+    target: impl Fn() -> String + 'static,
+) -> AnyElement {
+    context_menu_action(
+        Some(action_icon(action)),
+        tr(action.key()),
+        None,
+        move || !action_enabled(action, ready(), online()),
+        move || {
+            let id = target();
+            if !id.is_empty() {
+                store::device_action(id, action);
+            }
+        },
+    )
+    .into_element()
+}
+pub(crate) fn action_menu_items(
+    id: String,
+    ready: impl Fn() -> bool + Copy + 'static,
+    online: impl Fn() -> bool + Copy + 'static,
+) -> Vec<AnyElement> {
+    actions()
+        .map(|action| {
+            let target = id.clone();
+            action_menu_item(action, ready, online, move || target.clone())
+        })
+        .collect()
 }
 pub(crate) fn open_files() {
     store::select_right_stripe_tab(store::RightPanelTab::DeviceFiles);
@@ -181,7 +281,7 @@ const API_WIDTH: f32 = 36.;
 const ABI_WIDTH: f32 = 80.;
 const RESOLUTION_WIDTH: f32 = 92.;
 const STATUS_WIDTH: f32 = 110.;
-const ACTIONS_WIDTH: f32 = 145.;
+const ACTIONS_WIDTH: f32 = 300.;
 
 fn online() -> impl IntoElement {
     view()
@@ -365,21 +465,15 @@ fn online() -> impl IntoElement {
                                         })
                                     }
                                 };
-                            let shortcut = move |icon, key, tab| {
-                                crate::controls::icon_button(
-                                    icon,
-                                    tr(key),
-                                    || false,
-                                    move || store::focus_device_tool(item.get_untracked().id, tab),
-                                )
-                                .test_id(&format!("{key}-{}", item.get_untracked().id))
-                                .disabled(offline)
-                            };
+                            let online = move || item.get().state == DeviceState::Online;
+                            let ready = || true;
+                            let menu_id = id.clone();
+                            let select_id = id.clone();
                             let shortcuts = view()
                                 .flex_row()
                                 .w(px(ACTIONS_WIDTH))
                                 .items_center()
-                                .gap_1()
+                                .gap_0p5()
                                 .child(
                                     crate::controls::icon_button(
                                         Lucide::Info,
@@ -388,21 +482,22 @@ fn online() -> impl IntoElement {
                                         fetch,
                                     )
                                     .test_id(&format!("device_tools.specs-{id}"))
+                                    .w(px(22.))
+                                    .h(px(22.))
                                     .disabled(move || offline() || pending()),
                                 )
-                                .child(shortcut(
-                                    Lucide::MonitorSmartphone,
-                                    "device_tools.mirror",
-                                    Some(store::BottomTab::ScreenMirroring),
-                                ))
-                                .child(shortcut(Lucide::Smartphone, "device_tools.files", None));
-                            #[cfg(feature = "terminal")]
-                            let shortcuts = shortcuts.child(shortcut(
-                                Lucide::Terminal,
-                                "terminal.hdc",
-                                Some(store::BottomTab::Terminal),
-                            ));
-                            view()
+                                .children(actions().map(|action| {
+                                    let target = id.clone();
+                                    action_button(
+                                        action,
+                                        format!("{}-{}", action.test_key(), id),
+                                        ready,
+                                        online,
+                                        move || target.clone(),
+                                    )
+                                }));
+                            let row_view = view()
+                                .test_id(&format!("device.row-{id}"))
                                 .flex_col()
                                 .w_full()
                                 .child(
@@ -420,7 +515,9 @@ fn online() -> impl IntoElement {
                                                 .disabled(move || {
                                                     item.get().state != DeviceState::Online
                                                 })
-                                                .on_press(move || store::select_device(id.clone()))
+                                                .on_press(move || {
+                                                    store::select_device(select_id.clone())
+                                                })
                                                 .flex_1()
                                                 .min_w(px(0.))
                                                 .h(px(52.))
@@ -508,7 +605,8 @@ fn online() -> impl IntoElement {
                                             .text_color(|| theme().destructive)
                                             .px_4()
                                     },
-                                ))
+                                ));
+                            with_context_menu(row_view, action_menu_items(menu_id, ready, online))
                         },
                     )),
             ),

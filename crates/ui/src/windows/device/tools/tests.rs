@@ -16,6 +16,7 @@ struct Devices(
     Mutex<Vec<String>>,
     std::sync::atomic::AtomicUsize,
     Mutex<Vec<String>>,
+    Mutex<Vec<String>>,
 );
 impl DeviceService for Devices {
     fn name(&self) -> &'static str {
@@ -63,7 +64,7 @@ impl DeviceService for Devices {
         })
     }
     fn list_device_files(&self, id: &str, path: &str) -> CoreResult<Vec<DeviceFileEntry>> {
-        assert_eq!(id, "usb-1");
+        self.3.lock().unwrap().push(id.to_owned());
         let (name, path, is_dir) = match path {
             "/" => ("data", "/data", true),
             "/data" => ("hello.txt", "/data/hello.txt", false),
@@ -84,6 +85,14 @@ impl DeviceService for Devices {
     }
     fn connect_remote_device(&self, addr: &str) -> CoreResult<()> {
         self.0.lock().unwrap().push(format!("connect {addr}"));
+        Ok(())
+    }
+    fn reconnect_device(&self, id: &str) -> CoreResult<()> {
+        self.3.lock().unwrap().push(format!("reconnect:{id}"));
+        Ok(())
+    }
+    fn reboot_device(&self, id: &str) -> CoreResult<()> {
+        self.3.lock().unwrap().push(format!("reboot:{id}"));
         Ok(())
     }
     fn preview_device_file(
@@ -497,5 +506,86 @@ fn app_inspector_preview_editor_and_mirror_tabs_work_end_to_end() -> Result<(), 
     app.press("id:device_tools.filter-hilog-org.demo")?;
     app.wait_for("HiLog true Some(\"usb-1\")")?;
     app.wait_for("Package org.demo")?;
+    Ok(())
+}
+
+#[test]
+fn device_rows_expose_l4_actions_bound_to_their_own_target() -> Result<(), String> {
+    let old = app_services();
+    let devices = Arc::new(Devices::default());
+    let _restore = Restore(old.clone());
+    set_app_services(AppServices {
+        device: devices.clone(),
+        ..old
+    });
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    config.viewport = Size::new(px(1300.), px(800.));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("Manager")?;
+    app.press("Manager")?;
+    app.wait_for("device.row-usb-2")?;
+    app.right_click("device.row-usb-2")?;
+    for label in [
+        "Open HiLog",
+        "Open HDC Shell Terminal",
+        "Device File Browser",
+        "Screen Mirroring",
+        "ArkUI Inspector",
+        "Profiler",
+        "App Manager",
+        "Install HAP/HSP…",
+        "Take Screenshot",
+        "Reconnect",
+        "Reboot",
+    ] {
+        app.wait_for(label)?;
+    }
+    app.press("Open HiLog >> nth=1")?;
+    app.wait_for("HiLog true Some(\"usb-2\")")?;
+    app.wait_for_gone("device.row-usb-2", Duration::from_secs(1))?;
+
+    app.press("Manager")?;
+    app.wait_for("device.row-usb-2")?;
+    app.right_click("device.row-usb-2")?;
+    app.press("Device File Browser >> nth=1")?;
+    app.wait_for("Alternate [usb-2]")?;
+    app.wait_for("id:files.item-/data")?;
+    assert!(
+        devices.3.lock().unwrap().iter().any(|v| v == "usb-2"),
+        "file browser must query the chosen serial"
+    );
+    app.wait_for_gone("device.row-usb-2", Duration::from_secs(1))?;
+
+    app.press("Manager")?;
+    app.wait_for("device.row-usb-2")?;
+    app.press("id:device_tools.apps-usb-2")?;
+    app.wait_for("id:device_tools.install-pkg")?;
+    app.wait_for("Alternate [usb-2]")?;
+    app.press("id:emulator.online")?;
+    app.wait_for("device.row-usb-2")?;
+    app.right_click("device.row-usb-2")?;
+    app.wait_for("Reconnect")?;
+    app.press("Reconnect >> nth=1")?;
+    app.wait_until("Reconnect target", Duration::from_secs(3), |_| {
+        devices
+            .3
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|v| v == "reconnect:usb-2")
+    })?;
+    app.right_click("device.row-usb-2")?;
+    app.wait_for("Reboot")?;
+    app.press("Reboot >> nth=1")?;
+    app.wait_until("Reboot target", Duration::from_secs(3), |_| {
+        devices
+            .3
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|v| v == "reboot:usb-2")
+    })?;
     Ok(())
 }

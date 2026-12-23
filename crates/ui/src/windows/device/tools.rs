@@ -485,6 +485,10 @@ pub(super) fn mirror_panel() -> impl IntoElement {
         .child(Screen::confirmation())
 }
 
+pub(super) fn screenshot_for(target: String) {
+    screen::screenshot_for(target);
+}
+
 pub(crate) fn close() {
     Main::state().with_untracked(|s| s.page.provider_task.cancel());
     Main::close();
@@ -711,6 +715,9 @@ fn apps() {
         |d, id| d.list_installed_bundles(id),
         |values| Main::state().update(|s| s.page.apps = values),
     )
+}
+pub(super) fn start_install() {
+    install_package();
 }
 fn install_package() {
     if Main::unavailable() {

@@ -98,3 +98,30 @@ fn rejects_failures_on_either_stream_and_recovers_with_a_legacy_list() {
     assert!(list_devices(&tools).unwrap().is_empty());
     assert_eq!(diagnose().status, HealthStatus::Missing);
 }
+
+#[test]
+fn reconnect_and_reboot_bind_the_requested_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fixture hdc");
+    let log = dir.path().join("calls.log");
+    adapter(
+        &path,
+        &format!(r#"printf '%s\n' "$*" >> "{}"; echo ok"#, log.display()),
+    );
+    let tools = ToolchainSettings {
+        hdc_path: Some(path.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    crate::management::reconnect(&tools, "usb-1").unwrap();
+    crate::management::reconnect(&tools, "127.0.0.1:5555").unwrap();
+    crate::management::reboot(&tools, "usb-1").unwrap();
+    let calls = fs::read_to_string(log).unwrap();
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        [
+            "reconnect usb-1",
+            "tconn 127.0.0.1:5555",
+            "-t usb-1 target boot"
+        ]
+    );
+}

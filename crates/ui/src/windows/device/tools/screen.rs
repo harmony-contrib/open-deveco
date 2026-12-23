@@ -588,6 +588,13 @@ fn screenshot() {
         },
     );
 }
+pub(super) fn screenshot_for(target: String) {
+    if target.is_empty() {
+        return;
+    }
+    switch_tab(target);
+    screenshot();
+}
 fn close_screenshot() {
     Screen::state().update(|s| s.page.screenshot = None);
 }

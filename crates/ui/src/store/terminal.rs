@@ -250,9 +250,12 @@ pub(crate) fn new_session() {
 
 pub(crate) fn open_device() {
     if let Some(device) = super::selected_device_id() {
-        let cwd = current_project_root();
-        crate::projects::local::<Tabs>().update(|s| s.launch(cwd, None, Some(device)));
+        open_device_for(device);
     }
+}
+pub(crate) fn open_device_for(device: String) {
+    let cwd = current_project_root();
+    crate::projects::local::<Tabs>().update(|s| s.launch(cwd, None, Some(device)));
 }
 pub(crate) fn pane_list() -> Vec<Pane> {
     crate::projects::local::<Tabs>().with(|s| {

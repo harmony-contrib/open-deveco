@@ -12,7 +12,7 @@
 
 刷新设备时，详细列表命令和旧版 HDC 的兼容列表命令分别限时 8 秒。若命令超时，刷新就此结束，状态栏和日志显示出错的命令。可重新扫描或继续使用 IP 连接。
 
-设备管理器与连接助手共用[设备列表解析](../crates/device/src/hdc/targets.rs)。详细列表只将明确处于 Connected 或 Online 状态的设备列为在线，未授权和未知状态不能用于部署。旧版单列列表可识别 USB 序列号及 IPv4、IPv6 端点。发现命令报错或输出异常时清除本次无法确认的运行目标并显示错误，可点击刷新重试。
+设备管理器与连接助手共用[设备列表解析](../crates/device/src/hdc/targets.rs)。详细列表只将明确处于 Connected 或 Online 状态的设备列为在线，未授权和未知状态不能用于部署。旧版单列列表可识别 USB 序列号及 IPv4、IPv6 端点。发现命令报错或输出异常时清除本次无法确认的运行目标并显示错误，可点击刷新重试。针对单台设备的重新连接使用 HDC `reconnect` 或 `tconn`，重启通过 `-t <serial> target boot` 绑定目标，均不重启本地 HDC 服务。
 
 「排查设备连接问题」打开[设备连接助手](../crates/ui/src/windows/troubleshoot.rs)。[分步检查](../crates/device/src/hdc/diagnostics.rs)按顺序验证客户端可执行文件和版本、服务状态及 USB 和网络目标。先处理失败步骤再重新扫描。检查本身不重启服务，手动确认重启会中断所有设备会话。诊断输出只在当前窗口展示，不随环境诊断报告导出。
 
@@ -27,7 +27,7 @@
 | [emulator/runtime.rs](../crates/device/src/emulator/runtime.rs) | 子进程、启动日志、HDC 就绪检测和终止回收 |
 | [../crates/device/src/hdc.rs](../crates/device/src/hdc.rs) | `hdc` 路径解析、设备列表解析（`list targets -v`）、安装（`install -r`）、`aa start`（含 `-D` 调试模式）、`pidof` 解析、`fport` 端口转发及通用 `exec_hdc_shell` |
 | [files.rs](../crates/device/src/files.rs) | 解析 `ls -la`、校验远程路径、传输文件、管理目录与生成预览 |
-| [management.rs](../crates/device/src/management.rs) | 无线调试、HDC 重启、已安装应用管理 |
+| [management.rs](../crates/device/src/management.rs) | 无线调试、HDC 重启、单设备重新连接/重启与已安装应用管理 |
 | [screen.rs](../crates/device/src/screen.rs) | 全分辨率截屏、屏幕镜像、GIF 和 MP4 录制、触控与导航键 |
 | [view_debugging.rs](../crates/device/src/view_debugging.rs) | 实时视图调试开关：读写过度绘制与刷新区域提示对应的设备参数 |
 | [../crates/device/src/hilog.rs](../crates/device/src/hilog.rs) | `HiLogStream` 后台子进程采集 `hdc shell hilog` 与 `parse_hilog_line` 结构化解析 |

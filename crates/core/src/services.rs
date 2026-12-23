@@ -2125,6 +2125,14 @@ pub trait DeviceService: Send + Sync {
     fn restart_hdc(&self) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("restart_hdc"))
     }
+    /// Re-enumerate or reconnect one exact target without restarting HDC.
+    fn reconnect_device(&self, _device_id: &str) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("reconnect device"))
+    }
+    /// Reboot one online target selected by the user.
+    fn reboot_device(&self, _device_id: &str) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("reboot device"))
+    }
     fn list_installed_bundles(&self, _device_id: &str) -> CoreResult<Vec<String>> {
         Err(crate::CoreError::NotImplemented("list_installed_bundles"))
     }
