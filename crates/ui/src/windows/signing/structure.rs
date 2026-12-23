@@ -4,9 +4,10 @@ use super::*;
 use crate::controls::button;
 use crate::controls::{config_menu, item_background, labeled_checkbox};
 use nsh_base::{h_resizable, resizable_panel};
+use nsh_core::file_dialog::OpenDialog;
 use open_deveco_core::{
-    ModuleTargetInfo, ProductInfo, ProductSigning, ProjectStructureSnapshot as Snapshot,
-    StructureModule,
+    ModuleBuildOptions, ProductInfo, ProductSigning, ProjectStructureSnapshot as Snapshot,
+    StructureModule, StructureTarget,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,13 +19,14 @@ enum Tab {
     Dependencies,
     Signing,
     Module,
+    ModuleBuildOptions,
     ModuleDependencies,
 }
 use Tab::*;
 
 impl Tab {
     fn modules(self) -> bool {
-        matches!(self, Module | ModuleDependencies)
+        matches!(self, Module | ModuleBuildOptions | ModuleDependencies)
     }
     fn label(self) -> &'static str {
         match self {
@@ -33,6 +35,7 @@ impl Tab {
             Modes => "structure.modes",
             Dependencies | ModuleDependencies => "structure.deps",
             Signing => "signing.configs",
+            ModuleBuildOptions => "structure.build_options",
         }
     }
 }
@@ -138,6 +141,110 @@ impl Editor {
             other.dependencies.retain(|n| *n != m.name);
         }
     }
+    fn rename_mode(&mut self, index: usize, name: String) {
+        let Some(slot) = self.draft.build_modes.get_mut(index) else {
+            return;
+        };
+        let previous = std::mem::replace(slot, name.clone());
+        if previous != name
+            && let Some(options) = self.draft.build_mode_options.remove(&previous)
+        {
+            self.draft.build_mode_options.insert(name, options);
+        }
+    }
+    fn remove_mode(&mut self, index: usize) {
+        if index < self.draft.build_modes.len() {
+            let name = self.draft.build_modes.remove(index);
+            self.draft.build_mode_options.remove(&name);
+        }
+    }
+    fn mode_option(&self, index: usize) -> ModuleBuildOptions {
+        self.draft
+            .build_modes
+            .get(index)
+            .and_then(|name| self.draft.build_mode_options.get(name))
+            .cloned()
+            .unwrap_or_default()
+    }
+    fn set_mode_option(&mut self, index: usize, options: ModuleBuildOptions) {
+        if let Some(name) = self.draft.build_modes.get(index).cloned() {
+            self.draft.build_mode_options.insert(name, options);
+        }
+    }
+}
+
+fn relative_module_source(
+    root: &std::path::Path,
+    picked: &std::path::Path,
+) -> Option<(String, String)> {
+    use std::path::Component;
+    let root = root.canonicalize().ok()?;
+    let picked = picked.canonicalize().ok()?;
+    let rel = picked.strip_prefix(&root).ok()?;
+    if rel.as_os_str().is_empty() {
+        return None;
+    }
+    let name = picked.file_name()?.to_str()?.to_owned();
+    if name.trim().is_empty() {
+        return None;
+    }
+    let mut source = String::from("./");
+    let mut first = true;
+    for part in rel.components() {
+        let Component::Normal(segment) = part else {
+            return None;
+        };
+        if !first {
+            source.push('/');
+        }
+        first = false;
+        source.push_str(segment.to_str()?);
+    }
+    Some((name, source))
+}
+fn import_module() {
+    let root = store::current_project_root();
+    let id = state().with_untracked(|s| s.id);
+    spawn(async move {
+        let dialog = OpenDialog::folders().title(nsh_core::t!("structure.import_module"));
+        match pick_paths(dialog).await {
+            Ok(Some(paths)) => {
+                let Some(path) = paths.into_iter().next() else {
+                    return;
+                };
+                if state().with_untracked(|s| s.id != id) || root != store::current_project_root() {
+                    return;
+                }
+                let Some((name, source)) = relative_module_source(&root, &path) else {
+                    return error(nsh_core::t!("structure.import_outside"));
+                };
+                if state().with_untracked(|s| {
+                    s.structure
+                        .draft
+                        .modules
+                        .iter()
+                        .any(|m| m.source == source || m.name == name)
+                }) {
+                    return error(nsh_core::t!("structure.duplicate_module"));
+                }
+                edit(|s| {
+                    s.tab = Module;
+                    s.module = s.draft.modules.len();
+                    s.draft.modules.push(StructureModule {
+                        name,
+                        source,
+                        ..Default::default()
+                    });
+                });
+            }
+            Ok(None) => {}
+            Err(e) => {
+                if state().with_untracked(|s| s.id == id) {
+                    error(e.to_string())
+                }
+            }
+        }
+    });
 }
 
 impl Session {
@@ -396,6 +503,325 @@ fn section(key: &'static str) -> impl IntoElement {
 }
 fn column() -> View {
     view().w_full().flex_col().gap_3()
+}
+fn text_input_id(
+    id: String,
+    label_key: &'static str,
+    get: impl Fn() -> String + 'static,
+    set: impl Fn(String) + Copy + 'static,
+) -> View {
+    field_frame().w_full().child(
+        inline_input()
+            .flex_1()
+            .h(px(27.))
+            .text_size(px(13.))
+            .test_id(&id)
+            .label(tr(label_key))
+            .disabled(busy)
+            .value(get)
+            .on_change(move |v: &str| set(v.into())),
+    )
+}
+fn list_editor(
+    prefix: String,
+    label_key: &'static str,
+    add_key: &'static str,
+    get: impl Fn() -> Vec<String> + Copy + 'static,
+    set: impl Fn(Vec<String>) + Copy + 'static,
+) -> View {
+    let add_id = format!("{prefix}.add");
+    let mut body = view().w_full().flex_col().gap_1().child(
+        row()
+            .w_full()
+            .child(
+                text(tr(label_key))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(px(12.5))
+                    .text_color(|| theme().foreground),
+            )
+            .child(
+                secondary_button(tr(add_key), move || {
+                    let mut values = get();
+                    values.push(String::new());
+                    set(values);
+                })
+                .test_id(&add_id),
+            ),
+    );
+    body = body.child(each(
+        move || {
+            let prefix = prefix.clone();
+            (0..get().len())
+                .map(|i| (prefix.clone(), i))
+                .collect::<Vec<_>>()
+        },
+        |value| format!("{}.{}", value.0, value.1),
+        move |key, _| {
+            let (prefix, i) = key.get_untracked();
+            let id = format!("{prefix}.{i}");
+            let remove_id = format!("{prefix}.remove.{i}");
+            row()
+                .w_full()
+                .child(view().flex_1().min_w(px(0.)).child(text_input_id(
+                    id,
+                    label_key,
+                    move || get().get(i).cloned().unwrap_or_default(),
+                    move |value| {
+                        let mut values = get();
+                        if let Some(slot) = values.get_mut(i) {
+                            *slot = value;
+                        }
+                        set(values);
+                    },
+                )))
+                .child(
+                    icon_button(
+                        Lucide::X,
+                        tr("structure.remove_value"),
+                        || false,
+                        move || {
+                            let mut values = get();
+                            if i < values.len() {
+                                values.remove(i);
+                            }
+                            set(values);
+                        },
+                    )
+                    .test_id(&remove_id),
+                )
+                .into_element()
+        },
+    ));
+    body
+}
+fn check_row(
+    label_key: &'static str,
+    get: impl Fn() -> bool + Clone + 'static,
+    set: impl Fn(bool) + 'static,
+) -> View {
+    form_row(
+        label_key,
+        180.,
+        labeled_checkbox(move || tr(label_key)(), get, set),
+    )
+}
+fn build_option_form(
+    id: String,
+    get: impl Fn() -> ModuleBuildOptions + Copy + 'static,
+    set: impl Fn(ModuleBuildOptions) + Copy + 'static,
+    debuggable: bool,
+) -> View {
+    let id = id.as_str();
+    let mut form = column();
+    if debuggable {
+        form = form.child(check_row(
+            "structure.debuggable",
+            move || get().debuggable == Some(true),
+            move |value| {
+                let mut options = get();
+                options.debuggable = Some(value);
+                set(options);
+            },
+        ));
+    }
+    form = form
+        .child(section("structure.native_options"))
+        .child(form_row(
+            "structure.native_path",
+            180.,
+            text_input_id(
+                format!("{id}.native.path"),
+                "structure.native_path",
+                move || get().external_native.path.clone(),
+                move |value| {
+                    let mut options = get();
+                    options.external_native.path = value;
+                    set(options);
+                },
+            ),
+        ))
+        .child(list_editor(
+            format!("{id}.abi"),
+            "structure.abi_filters",
+            "structure.add_value",
+            move || get().external_native.abi_filters.clone(),
+            move |value| {
+                let mut options = get();
+                options.external_native.abi_filters = value;
+                set(options);
+            },
+        ))
+        .child(form_row(
+            "structure.cpp_flags",
+            180.,
+            text_input_id(
+                format!("{id}.cpp.flags"),
+                "structure.cpp_flags",
+                move || get().external_native.cpp_flags.clone(),
+                move |value| {
+                    let mut options = get();
+                    options.external_native.cpp_flags = value;
+                    set(options);
+                },
+            ),
+        ))
+        .child(form_row(
+            "structure.arguments",
+            180.,
+            text_input_id(
+                format!("{id}.arguments"),
+                "structure.arguments",
+                move || get().external_native.arguments.clone(),
+                move |value| {
+                    let mut options = get();
+                    options.external_native.arguments = value;
+                    set(options);
+                },
+            ),
+        ))
+        .child(section("structure.res_options"))
+        .child(check_row(
+            "structure.res_compression",
+            move || get().res_compression == Some(true),
+            move |value| {
+                let mut options = get();
+                options.res_compression = Some(value);
+                set(options);
+            },
+        ))
+        .child(section("structure.ark_options"))
+        .child(list_editor(
+            format!("{id}.ark.types"),
+            "structure.ark_types",
+            "structure.add_value",
+            move || get().ark.types.clone(),
+            move |value| {
+                let mut options = get();
+                options.ark.types = value;
+                set(options);
+            },
+        ))
+        .child(check_row(
+            "structure.branch_elimination",
+            move || get().ark.branch_elimination == Some(true),
+            move |value| {
+                let mut options = get();
+                options.ark.branch_elimination = Some(value);
+                set(options);
+            },
+        ))
+        .child(list_editor(
+            format!("{id}.ark.rules"),
+            "structure.rule_files",
+            "structure.add_value",
+            move || get().ark.rule_files.clone(),
+            move |value| {
+                let mut options = get();
+                options.ark.rule_files = value;
+                set(options);
+            },
+        ))
+        .child(list_editor(
+            format!("{id}.ark.consumers"),
+            "structure.consumer_files",
+            "structure.add_value",
+            move || get().ark.consumer_files.clone(),
+            move |value| {
+                let mut options = get();
+                options.ark.consumer_files = value;
+                set(options);
+            },
+        ))
+        .child(list_editor(
+            format!("{id}.runtime.sources"),
+            "structure.runtime_only",
+            "structure.add_value",
+            move || get().ark.runtime_only_sources.clone(),
+            move |value| {
+                let mut options = get();
+                options.ark.runtime_only_sources = value;
+                set(options);
+            },
+        ))
+        .child(list_editor(
+            format!("{id}.runtime.packages"),
+            "structure.runtime_packages",
+            "structure.add_value",
+            move || get().ark.runtime_only_packages.clone(),
+            move |value| {
+                let mut options = get();
+                options.ark.runtime_only_packages = value;
+                set(options);
+            },
+        ))
+        .child(list_editor(
+            format!("{id}.runtime.exclude"),
+            "structure.runtime_exclude",
+            "structure.add_value",
+            move || get().ark.runtime_only_exclude_packages.clone(),
+            move |value| {
+                let mut options = get();
+                options.ark.runtime_only_exclude_packages = value;
+                set(options);
+            },
+        ))
+        .child(section("structure.source_options"))
+        .child(list_editor(
+            format!("{id}.workers"),
+            "structure.workers",
+            "structure.add_value",
+            move || get().workers.clone(),
+            move |value| {
+                let mut options = get();
+                options.workers = value;
+                set(options);
+            },
+        ))
+        .child(section("structure.native_lib_options"))
+        .child(list_editor(
+            format!("{id}.nativelib.abi"),
+            "structure.native_lib_abi",
+            "structure.add_value",
+            move || get().native_lib.abi_filters.clone(),
+            move |value| {
+                let mut options = get();
+                options.native_lib.abi_filters = value;
+                set(options);
+            },
+        ))
+        .child(list_editor(
+            format!("{id}.nativelib.excludes"),
+            "structure.native_lib_excludes",
+            "structure.add_value",
+            move || get().native_lib.excludes.clone(),
+            move |value| {
+                let mut options = get();
+                options.native_lib.excludes = value;
+                set(options);
+            },
+        ))
+        .child(check_row(
+            "structure.strip_symbols",
+            move || get().native_lib.debug_symbol_strip == Some(true),
+            move |value| {
+                let mut options = get();
+                options.native_lib.debug_symbol_strip = Some(value);
+                set(options);
+            },
+        ))
+        .child(list_editor(
+            format!("{id}.nativelib.headers"),
+            "structure.header_paths",
+            "structure.add_value",
+            move || get().native_lib.header_paths.clone(),
+            move |value| {
+                let mut options = get();
+                options.native_lib.header_paths = value;
+                set(options);
+            },
+        ));
+    form
 }
 fn basic() -> View {
     column()
@@ -808,23 +1234,40 @@ fn modes() -> View {
             |i| *i,
             |i, _| {
                 let i = i.get_untracked();
-                row()
+                column()
                     .w_full()
-                    .child(view().flex_1().child(input(
-                        "structure.mode",
-                        move |s| s.draft.build_modes.get(i).cloned().unwrap_or_default(),
-                        move |s, v| s.draft.build_modes[i] = v,
-                    )))
-                    .child(icon_button(
-                        Lucide::Minus,
-                        tr("structure.remove_mode"),
-                        || false,
-                        move || {
-                            edit(|s| {
-                                s.draft.build_modes.remove(i);
-                            })
-                        },
-                    ))
+                    .gap_2()
+                    .child(
+                        row()
+                            .w_full()
+                            .child(view().flex_1().child(input(
+                                "structure.mode",
+                                move |s| s.draft.build_modes.get(i).cloned().unwrap_or_default(),
+                                move |s, v| s.rename_mode(i, v),
+                            )))
+                            .child(icon_button(
+                                Lucide::Minus,
+                                tr("structure.remove_mode"),
+                                || false,
+                                move || {
+                                    edit(|s| s.remove_mode(i));
+                                },
+                            )),
+                    )
+                    .child(
+                        view()
+                            .w_full()
+                            .pl_3()
+                            .border_l_1()
+                            .border_color(|| theme().border)
+                            .child(build_option_form(
+                                format!("structure.mode.{i}"),
+                                move || get(|s| s.mode_option(i)),
+                                move |options| edit(|s| s.set_mode_option(i, options)),
+                                true,
+                            )),
+                    )
+                    .into_element()
             },
         ))
         .child(secondary_button(tr("structure.add_mode"), || {
@@ -847,6 +1290,35 @@ fn detail(label: &'static str, read: fn(&StructureModule) -> &String) -> View {
             })
             .text_size(px(13.)),
         ),
+    )
+}
+fn build_options() -> View {
+    column().child(
+        when(
+            || get(|s| s.module().is_some()),
+            || {
+                build_option_form(
+                    "structure.module".into(),
+                    || {
+                        get(|s| {
+                            s.module()
+                                .map(|m| m.build_option.clone())
+                                .unwrap_or_default()
+                        })
+                    },
+                    |options| {
+                        edit(|s| {
+                            let index = s.module;
+                            if let Some(module) = s.draft.modules.get_mut(index) {
+                                module.build_option = options;
+                            }
+                        })
+                    },
+                    false,
+                )
+            },
+        )
+        .otherwise(|| label("structure.empty")),
     )
 }
 fn module() -> View {
@@ -893,10 +1365,9 @@ fn module() -> View {
                     ))
                     .child(secondary_button(tr("structure.add_target"), || {
                         edit(|s| {
-                            s.draft.modules[s.module].targets.push(ModuleTargetInfo {
-                                name: String::new(),
-                                apply_to_products: Vec::new(),
-                            })
+                            s.draft.modules[s.module]
+                                .targets
+                                .push(StructureTarget::default())
                         })
                     }))
                     .child(
@@ -909,14 +1380,14 @@ fn module() -> View {
         .otherwise(|| label("structure.empty")),
     )
 }
+fn read_target(s: &Editor, m: usize, i: usize) -> Option<StructureTarget> {
+    s.draft
+        .modules
+        .get(m)
+        .and_then(|v| v.targets.get(i))
+        .cloned()
+}
 fn target(m: usize, i: usize) -> View {
-    let read = move |s: &Editor| {
-        s.draft
-            .modules
-            .get(m)
-            .and_then(|v| v.targets.get(i))
-            .cloned()
-    };
     let names = get(|s| {
         s.draft
             .products
@@ -929,7 +1400,7 @@ fn target(m: usize, i: usize) -> View {
             .w_full()
             .child(view().flex_1().child(input(
                 "structure.target",
-                move |s| read(s).map(|v| v.name).unwrap_or_default(),
+                move |s| read_target(s, m, i).map(|v| v.name).unwrap_or_default(),
                 move |s, v| s.draft.modules[m].targets[i].name = v,
             )))
             .child(icon_button(
@@ -948,10 +1419,147 @@ fn target(m: usize, i: usize) -> View {
         let title = n.clone();
         body = body.child(labeled_checkbox(
             move || title.clone().into(),
-            move || get(|s| read(s).is_some_and(|v| v.applies_to(&n))),
+            move || get(|s| read_target(s, m, i).is_some_and(|v| v.applies_to(&n))),
             move |checked| edit(|s| s.set_mapping(m, i, &name, checked)),
         ));
     }
+    let runtime = form_row(
+        "structure.runtime",
+        108.,
+        config_menu(
+            Lucide::Settings,
+            move || {
+                get(|s| {
+                    read_target(s, m, i)
+                        .and_then(|v| v.runtime_os)
+                        .unwrap_or_else(|| nsh_core::t!("project_details.inherit"))
+                        .into()
+                })
+            },
+            || px(192.),
+            [None, Some("HarmonyOS"), Some("OpenHarmony")]
+                .into_iter()
+                .map(|value| {
+                    menu_action(
+                        value
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| nsh_core::t!("project_details.inherit")),
+                        move || {
+                            edit(|s| {
+                                if let Some(target) = s
+                                    .draft
+                                    .modules
+                                    .get_mut(m)
+                                    .and_then(|v| v.targets.get_mut(i))
+                                {
+                                    target.runtime_os = value.map(str::to_owned);
+                                }
+                            })
+                        },
+                    )
+                    .into_element()
+                })
+                .collect(),
+        ),
+    );
+    body = body
+        .child(runtime)
+        .child(list_editor(
+            format!("structure.target.{m}.{i}.pages"),
+            "structure.pages",
+            "structure.add_value",
+            move || {
+                get(|s| {
+                    read_target(s, m, i)
+                        .map(|v| v.source_pages)
+                        .unwrap_or_default()
+                })
+            },
+            move |value| {
+                edit(|s| {
+                    if let Some(target) = s
+                        .draft
+                        .modules
+                        .get_mut(m)
+                        .and_then(|v| v.targets.get_mut(i))
+                    {
+                        target.source_pages = value;
+                    }
+                });
+            },
+        ))
+        .child(list_editor(
+            format!("structure.target.{m}.{i}.abilities"),
+            "structure.abilities",
+            "structure.add_value",
+            move || {
+                get(|s| {
+                    read_target(s, m, i)
+                        .map(|v| v.source_abilities)
+                        .unwrap_or_default()
+                })
+            },
+            move |value| {
+                edit(|s| {
+                    if let Some(target) = s
+                        .draft
+                        .modules
+                        .get_mut(m)
+                        .and_then(|v| v.targets.get_mut(i))
+                    {
+                        target.source_abilities = value;
+                    }
+                });
+            },
+        ))
+        .child(list_editor(
+            format!("structure.target.{m}.{i}.resources"),
+            "structure.resource_dirs",
+            "structure.add_value",
+            move || {
+                get(|s| {
+                    read_target(s, m, i)
+                        .map(|v| v.resource_directories)
+                        .unwrap_or_default()
+                })
+            },
+            move |value| {
+                edit(|s| {
+                    if let Some(target) = s
+                        .draft
+                        .modules
+                        .get_mut(m)
+                        .and_then(|v| v.targets.get_mut(i))
+                    {
+                        target.resource_directories = value;
+                    }
+                });
+            },
+        ))
+        .child(list_editor(
+            format!("structure.target.{m}.{i}.devices"),
+            "structure.device_types",
+            "structure.add_value",
+            move || {
+                get(|s| {
+                    read_target(s, m, i)
+                        .map(|v| v.device_types)
+                        .unwrap_or_default()
+                })
+            },
+            move |value| {
+                edit(|s| {
+                    if let Some(target) = s
+                        .draft
+                        .modules
+                        .get_mut(m)
+                        .and_then(|v| v.targets.get_mut(i))
+                    {
+                        target.device_types = value;
+                    }
+                });
+            },
+        ));
     body
 }
 
@@ -1250,6 +1858,12 @@ fn list() -> View {
                     },
                 ))
                 .child(icon_button(
+                    Lucide::FolderPlus,
+                    tr("structure.import_module"),
+                    || false,
+                    import_module,
+                ))
+                .child(icon_button(
                     Lucide::Minus,
                     tr("structure.remove_module"),
                     || false,
@@ -1328,13 +1942,17 @@ pub(super) fn body() -> AnyElement {
         .min_w(px(0.))
         .flex_col()
         .child(
-            when(|| tab().modules(), || tabs(&[Module, ModuleDependencies]))
-                .otherwise(|| tabs(&[Basic, Dependencies, Signing, Products, Modes])),
+            when(
+                || tab().modules(),
+                || tabs(&[Module, ModuleBuildOptions, ModuleDependencies]),
+            )
+            .otherwise(|| tabs(&[Basic, Dependencies, Signing, Products, Modes])),
         )
         .child(when(|| tab() == Signing, configs::pane));
     for (t, f) in [
         (Basic, basic as fn() -> View),
         (Module, module),
+        (ModuleBuildOptions, build_options),
         (Products, products),
         (Modes, modes),
         (Dependencies, packages),
@@ -1435,9 +2053,10 @@ mod tests {
         e.reset(Snapshot {
             modules: vec![StructureModule {
                 name: "entry".into(),
-                targets: vec![ModuleTargetInfo {
+                targets: vec![StructureTarget {
                     name: "default".into(),
                     apply_to_products: vec![],
+                    ..Default::default()
                 }],
                 ..Default::default()
             }],
@@ -1627,5 +2246,226 @@ mod tests {
         ui.press("id:structure-tab-structure.products")?;
         ui.wait_for("id:structure.signing-binding")?;
         ui.wait_for("created")
+    }
+    #[test]
+    fn mode_options_follow_rename_and_removal() {
+        let mut e = Editor::default();
+        e.reset(Snapshot {
+            build_modes: vec!["debug".into(), "release".into()],
+            build_mode_options: BTreeMap::from([(
+                "release".into(),
+                ModuleBuildOptions {
+                    debuggable: Some(false),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        });
+        e.rename_mode(1, "staging".into());
+        assert_eq!(e.draft.build_modes, ["debug", "staging"]);
+        assert_eq!(e.mode_option(1).debuggable, Some(false));
+        assert!(!e.draft.build_mode_options.contains_key("release"));
+        e.set_mode_option(
+            1,
+            ModuleBuildOptions {
+                debuggable: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!(e.mode_option(1).debuggable, Some(true));
+        e.remove_mode(1);
+        assert_eq!(e.draft.build_modes, ["debug"]);
+        assert!(e.draft.build_mode_options.is_empty());
+    }
+
+    #[test]
+    fn importing_a_module_requires_a_folder_inside_the_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("app");
+        let inside = root.join("libs/widgets");
+        let outside = temp.path().join("other");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        assert_eq!(
+            relative_module_source(&root, &inside),
+            Some(("widgets".into(), "./libs/widgets".into()))
+        );
+        assert_eq!(relative_module_source(&root, &outside), None);
+        assert_eq!(relative_module_source(&root, &root), None);
+    }
+
+    #[component]
+    fn ModuleOptionsFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let mut s = Session {
+            page: Page::Structure,
+            signing_loaded: true,
+            ..Default::default()
+        };
+        s.structure.reset(Snapshot {
+            modules: vec![StructureModule {
+                name: "entry".into(),
+                source: "./entry".into(),
+                targets: vec![StructureTarget {
+                    name: "default".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        s.structure.tab = ModuleBuildOptions;
+        state().set(s);
+        view()
+            .size_full()
+            .flex_col()
+            .child(view().flex_1().min_h(px(0.)).child(body()))
+            .child(text(move || {
+                state().with(|s| {
+                    let module = &s.structure.draft.modules[0];
+                    format!(
+                        "ABI {:?} PATH {} PAGES {:?}",
+                        module.build_option.external_native.abi_filters,
+                        module.build_option.external_native.path,
+                        module.targets[0].source_pages,
+                    )
+                })
+            }))
+    }
+
+    #[test]
+    fn build_options_and_targets_edit_the_module_draft() -> Result<(), String> {
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1100.), px(900.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ModuleOptionsFixture>())
+        })
+        .unwrap();
+        ui.wait_for("Build Options")?;
+        ui.press("id:structure.module.abi.add")?;
+        ui.type_text("id:structure.module.abi.0", "x86_64")?;
+        ui.type_text(
+            "id:structure.module.native.path",
+            "./src/main/cpp/CMakeLists.txt",
+        )?;
+        ui.press("id:structure-tab-structure.basic")?;
+        ui.wait_for("Targets")?;
+        ui.press("id:structure.target.0.0.pages.add")?;
+        ui.type_text("id:structure.target.0.0.pages.0", "pages/Detail")?;
+        ui.wait_for(r#"ABI ["x86_64"] PATH ./src/main/cpp/CMakeLists.txt PAGES ["pages/Detail"]"#)?;
+        Ok(())
+    }
+
+    #[component]
+    fn ModesFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let mut s = Session {
+            page: Page::Structure,
+            signing_loaded: true,
+            ..Default::default()
+        };
+        s.structure.reset(Snapshot::default());
+        s.structure.tab = Modes;
+        state().set(s);
+        view()
+            .size_full()
+            .flex_col()
+            .child(view().flex_1().min_h(px(0.)).child(body()))
+            .child(text(move || {
+                state().with(|s| {
+                    let options = s.structure.mode_option(0);
+                    format!(
+                        "MODES {:?} ABI {:?} DEBUG {:?}",
+                        s.structure.draft.build_modes,
+                        options.external_native.abi_filters,
+                        options.debuggable,
+                    )
+                })
+            }))
+    }
+
+    #[test]
+    fn build_modes_edit_structured_mode_options() -> Result<(), String> {
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1100.), px(900.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ModesFixture>())
+        })
+        .unwrap();
+        ui.wait_for("Add build mode")?;
+        ui.press("Add build mode")?;
+        ui.type_text("id:structure.mode", "staging")?;
+        ui.press("id:structure.mode.0.abi.add")?;
+        ui.type_text("id:structure.mode.0.abi.0", "x86_64")?;
+        ui.press("Debuggable")?;
+        ui.wait_for(r#"MODES ["staging"] ABI ["x86_64"] DEBUG Some(true)"#)?;
+        Ok(())
+    }
+
+    #[component]
+    fn SigningCardFixture() -> impl IntoElement {
+        use open_deveco_core::{CertificateInfo, SigningConfig, SigningSettings};
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let cert_path = std::path::PathBuf::from("/tmp/demo.cer");
+        let mut s = Session {
+            page: Page::Structure,
+            signing_loaded: true,
+            ..Default::default()
+        };
+        s.structure.reset(Snapshot {
+            products: vec![ProductInfo {
+                name: "dev".into(),
+                signing_config: Some("release".into()),
+                ..Default::default()
+            }],
+            signing_configs: vec!["release".into()],
+            ..Default::default()
+        });
+        s.draft = SigningSettings {
+            selected_product: "dev".into(),
+            products: vec![ProductSigning {
+                name: "dev".into(),
+                bundle: "org.example.app".into(),
+                config: Some("release".into()),
+                sign_on_build: true,
+            }],
+            configs: vec![SigningConfig {
+                name: "release".into(),
+                certpath: Some(cert_path.clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        s.original = s.draft.clone();
+        s.certs.insert(
+            cert_path.display().to_string(),
+            CertificateInfo {
+                subject: "CN=Demo".into(),
+                issuer: "CN=Issuer".into(),
+                valid_from: "2026-01-01".into(),
+                valid_until: "2027-12-31".into(),
+                valid_now: true,
+                sha256: "AA:BB:CC".into(),
+            },
+        );
+        s.structure.tab = Signing;
+        state().set(s);
+        body()
+    }
+
+    #[test]
+    fn signing_certificate_cards_show_fingerprint_and_validity() -> Result<(), String> {
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1100.), px(900.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SigningCardFixture>())
+        })
+        .unwrap();
+        ui.wait_for("id:signing.cert-card.release")?;
+        ui.wait_for("id:signing.cert-status.release")?;
+        ui.wait_for("id:signing.cert-fingerprint.release")?;
+        assert!(ui.shows("CN=Demo"));
+        assert!(ui.shows("Valid"));
+        Ok(())
     }
 }

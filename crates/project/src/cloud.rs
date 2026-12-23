@@ -1,6 +1,6 @@
 //! End-cloud project layout. Scaffold templates are generated here without an SDK.
 use crate::ProjectManager;
-use open_deveco_core::{CoreError, CoreResult, cloud::*};
+use open_deveco_core::{ArchivedRelease, CoreError, CoreResult, cloud::*};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -61,6 +61,86 @@ fn entries(folder: &Path) -> CoreResult<Vec<PathBuf>> {
     }
     files.sort();
     Ok(files)
+}
+
+/// Locate unstripped native debug symbols archived beside a release mapping.
+pub(crate) fn release_symbol_dir(directory: &Path) -> Option<PathBuf> {
+    let mut candidates = vec![directory.join("symbols")];
+    if let Some(parent) = directory.parent() {
+        candidates.push(parent.join("symbols"));
+    }
+    candidates.into_iter().find(|path| {
+        path.symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+    })
+}
+
+/// Release mapping sets under `build/releases`, newest first. Each entry binds
+/// the module mapping files and the product-level native symbol directory.
+pub(crate) fn archived_releases(root: &Path) -> CoreResult<Vec<ArchivedRelease>> {
+    use std::time::UNIX_EPOCH;
+    let root = root.canonicalize().map_err(invalid)?;
+    let base = root.join("build/releases");
+    if !base.try_exists().map_err(invalid)? {
+        return Ok(Vec::new());
+    }
+    if base.canonicalize().map_err(invalid)? != base {
+        return Err(invalid("Release paths must not follow links"));
+    }
+    let mut releases = Vec::new();
+    'batches: for batch in entries(&base)?.into_iter().filter(|p| p.is_dir()) {
+        for product in entries(&batch)?.into_iter().filter(|p| p.is_dir()) {
+            for module in entries(&product)?.into_iter().filter(|p| p.is_dir()) {
+                let map = module.join("sourceMaps.map");
+                let cache = module.join("nameCache.json");
+                let source_map = regular(&map).then(|| map.clone());
+                let name_cache = regular(&cache).then(|| cache.clone());
+                if source_map.is_none() && name_cache.is_none() {
+                    continue;
+                }
+                if releases.len() >= 256 {
+                    break 'batches;
+                }
+                let modified = module
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs());
+                releases.push(ArchivedRelease {
+                    batch: batch
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    product: product
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    module: module
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    symbols: release_symbol_dir(&module),
+                    directory: module,
+                    source_map,
+                    name_cache,
+                    modified,
+                });
+            }
+        }
+    }
+    releases.sort_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| b.batch.cmp(&a.batch))
+            .then_with(|| a.product.cmp(&b.product))
+            .then_with(|| a.module.cmp(&b.module))
+    });
+    releases.truncate(256);
+    Ok(releases)
 }
 
 fn layout(root: &Path) -> CoreResult<Inventory> {
@@ -477,5 +557,33 @@ mod tests {
         );
         assert!(project.inventory(&root).is_err());
         assert!(!outside.path().join("cloudfunctions").exists());
+    }
+    #[test]
+    fn archived_releases_bind_mapping_files_and_native_symbols() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let product = root.join("build/releases/batch/default");
+        let module = product.join("entry");
+        fs::create_dir_all(&module).unwrap();
+        fs::write(module.join("sourceMaps.map"), "{}").unwrap();
+        fs::write(module.join("nameCache.json"), "{}").unwrap();
+        let symbols = product.join("symbols/entry");
+        fs::create_dir_all(&symbols).unwrap();
+        fs::write(symbols.join("libentry.so"), "debug").unwrap();
+        fs::create_dir_all(product.join("empty")).unwrap();
+        let releases = archived_releases(&root).unwrap();
+        assert_eq!(releases.len(), 1);
+        let release = &releases[0];
+        assert_eq!(release.batch, "batch");
+        assert_eq!(release.product, "default");
+        assert_eq!(release.module, "entry");
+        let map = module.join("sourceMaps.map");
+        let cache = module.join("nameCache.json");
+        let symbol_dir = product.join("symbols");
+        assert_eq!(release.source_map.as_deref(), Some(map.as_path()));
+        assert_eq!(release.name_cache.as_deref(), Some(cache.as_path()));
+        assert_eq!(release.symbols.as_deref(), Some(symbol_dir.as_path()));
+        assert_eq!(release_symbol_dir(&module), Some(symbol_dir.clone()));
+        assert_eq!(release_symbol_dir(&product), Some(symbol_dir));
     }
 }

@@ -57,9 +57,10 @@ pub use model::{CustomizationPreferences, DeveloperToolPreferences, EditorOption
 pub mod transfer;
 #[cfg(feature = "ide")]
 pub use model::{
-    BreadcrumbPosition, BreadcrumbSymbol, IdePreferences, Obfuscation, ProjectOpening,
+    ArchivedRelease, ArkOptions, BreadcrumbPosition, BreadcrumbSymbol, ExternalNativeOptions,
+    IdePreferences, ModuleBuildOptions, NativeLibOptions, Obfuscation, ProjectOpening,
     ProjectStructureSnapshot, PullStrategy, ReleaseArchive, ReleaseModule, ReleasePlan,
-    SampleProject, StructureModule, StructureSymbol, WelcomeSettings,
+    SampleProject, StructureModule, StructureSymbol, StructureTarget, WelcomeSettings,
 };
 #[cfg(feature = "ide")]
 pub use model::{ManifestCatalog, ManifestKind, NewWidgetConfig, WidgetTemplate};

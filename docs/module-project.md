@@ -80,7 +80,9 @@
 
 `ProjectService` 通过 `load_preferences` 和 `save_preferences` 管理 SQLite 中的 `ide.preferences`。原有工具链、语言、日志和键盘映射继续沿用各自的配置键。每个工程服务按需缓存 Git 可执行文件、代理与拉取策略。保存偏好后，各窗口的下一次 Git 操作会从各自的配置库重新读取这些设置。环境变量只传递给子进程。
 
-[工程结构服务](../crates/project/src/scanner/structure.rs) 读取根目录及各模块的 JSON5 清单，返回带版本摘要的 `ProjectStructureSnapshot`。保存前校验版本、相对路径、签名引用、构建目标和依赖环，通过 [JSON5 编辑器](module-json5-edit.md) 修改对应字段。工程级依赖按 `dependencies`、`devDependencies` 和 `dynamicDependencies` 分组。模块新增关联以 `@module:` 表示，HSP 写入动态依赖，已有文件引用保持原写法。
+[工程结构服务](../crates/project/src/scanner/structure.rs) 读取根目录及各模块的 JSON5 清单，返回带版本摘要的 `ProjectStructureSnapshot`。保存前校验版本、相对路径、签名引用、构建目标和依赖环，通过 [JSON5 编辑器](module-json5-edit.md) 修改对应字段。工程级依赖按 `dependencies`、`devDependencies` 和 `dynamicDependencies` 分组。模块新增关联以 `@module:` 表示，HSP 写入动态依赖，已有文件引用保持原写法。快照同时包含工程构建模式的 `build_mode_options`、模块级 `buildOption` 和目标的 `source`/`resource`/`runtimeOS`/`config.deviceType`；保存时仅更新发生变化的字段，保留未知字段、注释与原有格式。
+
+`ProjectService::archived_releases(root)` 扫描 `build/releases/<批次>/<产品>/<模块>` 中的 `sourceMaps.map` 和 `nameCache.json`，按修改时间倒序返回 `ArchivedRelease`，并关联产品目录下的未裁剪原生符号目录；`release_symbol_dir` 解析该符号目录。
 
 ## Git 工作流
 

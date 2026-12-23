@@ -596,6 +596,145 @@ fn agc() -> View {
         )
 }
 
+fn certificate_key(path: &std::path::Path) -> String {
+    path.display().to_string()
+}
+fn load_selected_certificate() {
+    let Some((id, path)) = state().with(|s| {
+        let path = s.draft.configs.get(s.config)?.certpath.clone()?;
+        let key = certificate_key(&path);
+        if s.certs.contains_key(&key) {
+            return None;
+        }
+        Some((s.id, path))
+    }) else {
+        return;
+    };
+    let key = certificate_key(&path);
+    let service = app_services().build;
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let result = blocking(move || {
+                service
+                    .signing_provider()
+                    .map(|provider| provider.certificate(&path))
+                    .transpose()
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|v| v);
+            if let Ok(Some(cert)) = result
+                && state().with_untracked(|s| s.id == id)
+            {
+                state().update(|s| {
+                    s.certs.insert(key, cert);
+                });
+            }
+        });
+    });
+}
+fn certificate_cards() -> View {
+    let cards = state().with(|s| {
+        s.draft
+            .configs
+            .iter()
+            .filter_map(|config| {
+                let path = config.certpath.as_ref()?;
+                let cert = s.certs.get(&certificate_key(path))?.clone();
+                Some((config.name.clone(), cert))
+            })
+            .collect::<Vec<_>>()
+    });
+    if cards.is_empty() {
+        return view();
+    }
+    let mut list = view().w_full().flex_col().gap_2().pt_2();
+    for (name, cert) in cards {
+        let valid = cert.valid_now;
+        let card_id = format!("signing.cert-card.{name}");
+        let status_id = format!("signing.cert-status.{name}");
+        let fingerprint_id = format!("signing.cert-fingerprint.{name}");
+        let subject = cert.subject.clone();
+        let fingerprint = cert.sha256.replace(':', ":\u{200b}");
+        let until = format!("{}   {}", nsh_core::t!("signing.until"), cert.valid_until);
+        list = list.child(
+            view()
+                .test_id(&card_id)
+                .w_full()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(move || {
+                    if valid {
+                        theme().border
+                    } else {
+                        theme().destructive
+                    }
+                })
+                .bg(|| theme().background)
+                .child(
+                    row()
+                        .w_full()
+                        .gap_1p5()
+                        .child(lucide_icon(Lucide::ShieldCheck, 15., move || {
+                            color(if valid {
+                                crate::theme::success()
+                            } else {
+                                theme().destructive
+                            })
+                        }))
+                        .child(
+                            text(name)
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(12.5))
+                                .text_color(|| theme().foreground),
+                        )
+                        .child(
+                            text(move || {
+                                tr(if valid {
+                                    "signing.cert_valid"
+                                } else {
+                                    "signing.cert_invalid"
+                                })()
+                            })
+                            .test_id(&status_id)
+                            .text_size(px(11.))
+                            .text_color(move || {
+                                if valid {
+                                    crate::theme::success()
+                                } else {
+                                    theme().destructive
+                                }
+                            }),
+                        ),
+                )
+                .child(
+                    text(subject)
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    text(fingerprint)
+                        .test_id(&fingerprint_id)
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(text(until).text_size(px(11.5)).text_color(move || {
+                    if valid {
+                        theme().muted_foreground
+                    } else {
+                        theme().destructive
+                    }
+                })),
+        );
+    }
+    list
+}
 fn bound() -> bool {
     state().with(|s| {
         s.draft
@@ -669,29 +808,43 @@ fn editor() -> View {
 }
 
 pub(super) fn pane() -> View {
+    effect(load_selected_certificate);
     view()
         .flex_1()
         .min_h(px(0.))
         .flex_row()
         .child(list())
-        .child(scroll().flex_1().min_h(px(0.)).min_w(px(0.)).child(
-            view().flex_col().w_full().px_5().py_3().child(
-                when(|| state().with(|s| !s.draft.configs.is_empty()), editor).otherwise(|| {
-                    view()
-                        .flex_col()
-                        .items_center()
-                        .py_5()
-                        .gap_4()
-                        .child(label("signing.empty"))
-                        .child(
-                            row()
-                                .gap_3()
-                                .child(secondary_button(tr("signing.debug"), generate))
-                                .child(secondary_button(tr("signing.wizard"), open_wizard)),
-                        )
-                }),
+        .child(
+            scroll().flex_1().min_h(px(0.)).min_w(px(0.)).child(
+                view()
+                    .flex_col()
+                    .w_full()
+                    .px_5()
+                    .py_3()
+                    .child(
+                        when(|| state().with(|s| !s.draft.configs.is_empty()), editor).otherwise(
+                            || {
+                                view()
+                                    .flex_col()
+                                    .items_center()
+                                    .py_5()
+                                    .gap_4()
+                                    .child(label("signing.empty"))
+                                    .child(
+                                        row()
+                                            .gap_3()
+                                            .child(secondary_button(tr("signing.debug"), generate))
+                                            .child(secondary_button(
+                                                tr("signing.wizard"),
+                                                open_wizard,
+                                            )),
+                                    )
+                            },
+                        ),
+                    )
+                    .child(certificate_cards()),
             ),
-        ))
+        )
 }
 
 #[cfg(test)]
