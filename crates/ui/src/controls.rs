@@ -115,7 +115,8 @@ fn action_button(
     };
     let mut action = button()
         .on_press(on_press)
-        .h(px(28.0))
+        .min_h(px(28.0))
+        .py_1()
         .px_3()
         .flex_shrink_0()
         .flex_row()
@@ -212,10 +213,9 @@ pub(crate) fn inline_input_with_ref(field: ElementRef) -> Input {
         .text_color(move || theme().foreground)
 }
 
-pub(crate) fn field_frame() -> View {
+fn field_frame_shell() -> View {
     view()
         .min_w(px(0.0))
-        .h(px(30.0))
         .px_2()
         .flex_row()
         .items_center()
@@ -228,8 +228,18 @@ pub(crate) fn field_frame() -> View {
         .focus_within(|s| s.border_color(move || theme().ring))
 }
 
-pub(crate) fn select_trigger() -> View {
-    field_frame()
+pub(crate) fn field_frame() -> View {
+    field_frame_shell().h(px(30.0))
+}
+
+/// A field frame whose height follows its text at larger interface font sizes
+/// while keeping `min_height` at the default size.
+pub(crate) fn field_frame_flex(min_height: f32) -> View {
+    field_frame_shell().min_h(px(min_height)).py_1()
+}
+
+fn select_trigger_frame(frame: View) -> View {
+    frame
         .accessible(true)
         .focusable(true)
         .cursor_pointer()
@@ -240,13 +250,24 @@ pub(crate) fn select_trigger() -> View {
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
 }
 
+pub(crate) fn select_trigger() -> View {
+    select_trigger_frame(field_frame())
+}
+
+/// A select trigger that grows with its label instead of clipping large
+/// interface text.
+pub(crate) fn select_trigger_flex(min_height: f32) -> View {
+    select_trigger_frame(field_frame_flex(min_height))
+}
+
 pub(crate) fn text_field() -> Input {
     text_field_with_ref(element_ref())
 }
 
 pub(crate) fn text_field_with_ref(field: ElementRef) -> Input {
     inline_input_with_ref(field)
-        .h(px(30.0))
+        .min_h(px(30.0))
+        .py_1()
         .px_2()
         .rounded(move || theme().radius)
         .bg(move || theme().background)
@@ -509,6 +530,55 @@ pub fn config_menu(
     max_width: impl Fn() -> Points + Copy + 'static,
     items: Vec<AnyElement>,
 ) -> impl IntoElement {
+    config_menu_with_test_id(icon, label, max_width, None, items)
+}
+
+/// A [`config_menu`] whose trigger also carries a stable test id.
+pub(crate) fn config_menu_with_test_id(
+    icon: Lucide,
+    label: impl Fn() -> SharedString + Copy + 'static,
+    max_width: impl Fn() -> Points + Copy + 'static,
+    test_id: Option<&'static str>,
+    items: Vec<AnyElement>,
+) -> impl IntoElement {
+    let mut trigger = view()
+        .accessible(true)
+        .label(label)
+        .focusable(true)
+        .cursor_pointer()
+        .min_h(px(28.0))
+        .py_1()
+        .max_w(max_width)
+        .overflow_hidden()
+        .tooltip(hint_tooltip(label))
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .rounded(move || theme().radius)
+        .hover(|s| s.bg(move || theme().accent))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(lucide_icon(icon, 15.0, move || {
+            color(theme().muted_foreground)
+        }))
+        .child(
+            text(label)
+                .min_w(px(0.))
+                // Reserve both icons (15 + 12), two gaps (6 each)
+                // and the trigger padding (8 on each side).
+                .max_w(move || max_width() - px(55.))
+                .flex_shrink(1.)
+                .truncate()
+                .text_size(px(13.5))
+                .line_height(LineHeight::Normal)
+                .text_color(move || theme().foreground),
+        )
+        .child(lucide_icon(Lucide::ChevronDown, 12.0, move || {
+            color(theme().muted_foreground)
+        }));
+    if let Some(id) = test_id {
+        trigger = trigger.test_id(id);
+    }
     let mut m = menu()
         .offset(px(4.0))
         .popup_style(|s| {
@@ -520,42 +590,7 @@ pub fn config_menu(
                 .border_color(|| theme().border)
                 .shadow_md()
         })
-        .trigger(
-            view()
-                .accessible(true)
-                .label(label)
-                .focusable(true)
-                .cursor_pointer()
-                .h(px(28.0))
-                .max_w(max_width)
-                .overflow_hidden()
-                .tooltip(hint_tooltip(label))
-                .px_2()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .rounded(move || theme().radius)
-                .hover(|s| s.bg(move || theme().accent))
-                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                .child(lucide_icon(icon, 15.0, move || {
-                    color(theme().muted_foreground)
-                }))
-                .child(
-                    text(label)
-                        .min_w(px(0.))
-                        // Reserve both icons (15 + 12), two gaps (6 each)
-                        // and the trigger padding (8 on each side).
-                        .max_w(move || max_width() - px(55.))
-                        .flex_shrink(1.)
-                        .truncate()
-                        .text_size(px(13.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().foreground),
-                )
-                .child(lucide_icon(Lucide::ChevronDown, 12.0, move || {
-                    color(theme().muted_foreground)
-                })),
-        );
+        .trigger(trigger);
     for item in items {
         m = m.child(item);
     }
@@ -660,7 +695,8 @@ pub(crate) fn top_menu_with_state(
                 .disabled_style(|s| s.opacity(0.45))
                 .focusable(true)
                 .cursor_pointer()
-                .h(px(24.0))
+                .min_h(px(24.0))
+                .py_1()
                 .px_2()
                 .items_center()
                 .justify_center()
@@ -712,7 +748,8 @@ pub(crate) fn menu_action_row<E: IntoElement>(
     let has_shortcut = shortcut.clone().map(|s| !s.is_empty());
     menu_item()
         .on_select(on_select)
-        .h(px(26.0))
+        .min_h(px(26.0))
+        .py_1()
         .px_2()
         .flex_row()
         .items_center()

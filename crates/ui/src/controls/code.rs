@@ -1,6 +1,6 @@
 //! Shared read-only code cards and diff previews. Language parsing stays in
 //! NSH's editor workers; callers only provide display text.
-use crate::{i18n::tr, services::app_services};
+use crate::{editor::CodeViewTypography, i18n::tr, services::app_services};
 use nsh_base::{
     DiffLayout, diff_view, editor,
     editor::{EditorDecoration, EditorPosition, EditorRange},
@@ -56,8 +56,7 @@ pub(crate) fn code_block(
                 .language(Some(language_name(language)))
                 .value(Some(code))
                 .font_family(Some(SharedString::from("monospace")))
-                .font_size(px(12.))
-                .line_height(px(18.))
+                .fixed_code_typography(12., 18.)
                 .bg(|| crate::theme::role("editor-background"))
                 .text_color(|| crate::theme::role("editor-foreground")),
         )
@@ -84,6 +83,7 @@ pub(crate) fn diff_preview(
         })
         .soft_wrap(true)
         .inline(nsh_base::DiffInline::Word)
+        .fixed_code_typography(13., 20.)
         .w_full()
         .min_w(px(0.))
         .h(px(height))
@@ -158,8 +158,7 @@ pub(crate) fn snippet(
                 .language(Some(language))
                 .value(Some(code))
                 .font_family(Some(SharedString::from("monospace")))
-                .font_size(px(12.))
-                .line_height(px(18.))
+                .fixed_code_typography(12., 18.)
                 .decorations(move || {
                     let mut decoration = EditorDecoration::default();
                     decoration.range = EditorRange::new(

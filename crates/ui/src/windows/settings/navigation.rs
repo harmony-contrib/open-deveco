@@ -1,5 +1,5 @@
 //! The filter and disclosure state belong to this settings window.
-use crate::controls::{field_frame, icon_button, inline_input, item_background, lucide_icon};
+use crate::controls::{field_frame_flex, icon_button, inline_input, item_background, lucide_icon};
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
 use crate::store::{self, SettingsPage};
@@ -243,7 +243,8 @@ fn item(
     let mut line = view()
         .pl(px(17. * parents(page).count() as f32))
         .w_full()
-        .h(px(29.))
+        .min_h(px(29.))
+        .py_1()
         .items_center()
         .flex_row()
         .bg(move || item_background(selected(), false))
@@ -409,10 +410,9 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
                 .items_center()
                 .gap_1()
                 .child(
-                    field_frame()
+                    field_frame_flex(27.)
                         .flex_1()
                         .min_w(px(0.))
-                        .h(px(27.))
                         .child(lucide_icon(Lucide::Search, 14., || {
                             color(theme().muted_foreground)
                         }))

@@ -1,4 +1,5 @@
 use super::*;
+use crate::editor::CodeViewTypography;
 use open_deveco_core::transfer::TransferChoice;
 
 fn choose(index: usize, choice: TransferChoice) {
@@ -99,8 +100,7 @@ pub(super) fn details() -> impl IntoElement {
                                     .language(Some(SharedString::from("json")))
                                     .line_numbers(true)
                                     .folding(false)
-                                    .font_size(px(12.5))
-                                    .line_height(px(20.))
+                                    .fixed_code_typography(12.5, 20.)
                                     .value(move || Some(value.clone())),
                             )
                             .into_element()

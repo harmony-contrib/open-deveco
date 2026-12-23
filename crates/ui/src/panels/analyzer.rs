@@ -1,4 +1,5 @@
 //! Build History, Overview and Tasks share the Build tool window.
+use crate::editor::CodeViewTypography;
 use crate::{
     controls::{
         button, icon_button, icon_menu_check_action, lucide_icon, popup_menu, scope_chip,
@@ -2118,7 +2119,7 @@ fn tasks(
             .line_numbers(false)
             .read_only(true)
             .value(Some(SharedString::from(lines)))
-            .font_size(px(12.))
+            .fixed_code_typography(12., 20.)
             .into_element()
     }));
     nsh_base::v_resizable()

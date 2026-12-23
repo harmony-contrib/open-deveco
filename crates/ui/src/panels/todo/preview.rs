@@ -2,6 +2,7 @@
 //! lifetime, so a stale reply cannot replace a newer selection or open a tab.
 use super::model::{self, Results};
 use super::*;
+use crate::editor::CodeViewTypography;
 use crate::services::app_services;
 use nsh_base::editor::{Editor, EditorApi, EditorPosition, EditorSelection};
 
@@ -34,7 +35,7 @@ fn source(item: &TodoMatch, text: SharedString) -> AnyElement {
         .line_numbers(true)
         .language(language)
         .value(Some(text))
-        .font_size(px(12.5))
+        .fixed_code_typography(12.5, 20.)
         .into_element()
 }
 

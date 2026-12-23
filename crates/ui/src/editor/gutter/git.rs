@@ -3,6 +3,7 @@
 use super::*;
 use crate::{
     controls::{icon_button, with_context_menu},
+    editor::PaneEditorTypography,
     plugins::vcs::{self, annotate},
 };
 use nsh_core::element::{KeyOptions, on_key_with};
@@ -286,8 +287,7 @@ fn annotation_bands(pane: Pane) -> Vec<AnnotateBand> {
 
 fn original(value: Arc<str>, split: bool) -> impl IntoElement {
     let lines = value.lines().count().clamp(1, 7);
-    let size = move || store::pane_font_size(split);
-    let row = move || size() * store::editor_pref(|p| f32::from(p.line_height_percent)) / 100.;
+    let row = move || store::pane_line_height(split);
     nsh_base::editor()
         .test_id("git-hunk-original")
         .read_only(true)
@@ -296,8 +296,7 @@ fn original(value: Arc<str>, split: bool) -> impl IntoElement {
         .classes(crate::theme::editor_classes())
         .value(Some(store::format::display(value.into())))
         .language(Some(store::pane_language(split)))
-        .font_size(move || px(size()))
-        .line_height(move || px(row()))
+        .pane_typography(split)
         .w_full()
         .h(move || px(row() * lines as f32 + 12.))
 }
@@ -582,7 +581,7 @@ pub(super) fn layer(
                             .min_w(px(0.))
                             .truncate()
                             .px_1()
-                            .text_size(px(11.))
+                            .text_size(move || px(store::code_view_points(11.)))
                             .text_color(|| theme().foreground),
                     );
                 if let Some((root, relative)) = located {

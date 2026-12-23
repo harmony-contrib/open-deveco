@@ -26,6 +26,30 @@ impl InterfaceScale {
 }
 
 pub(crate) const ZOOM_LEVELS: [u16; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
+const BASE_FONT_SIZE: u16 = 14;
+const MIN_FONT_SIZE: u16 = 8;
+const MAX_FONT_SIZE: u16 = 72;
+
+/// The multiplier the interface font-size preference applies to chrome text.
+/// Code views divide this out of their own NSH props (see
+/// `store::pane_editor_font_size` and `store::code_view_points`) so their
+/// typography stays independent of the interface text size.
+pub(crate) fn font_scale_for(font_size: u16) -> f32 {
+    f32::from(font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)) / f32::from(BASE_FONT_SIZE)
+}
+
+/// The global NSH text multiplier for `prefs`. A desktop host applies the
+/// IDE zoom as surface UI scale, while an embedded host folds it into the
+/// global text scale. Code views compensate only [`font_scale_for`], so both
+/// modes keep zoom scaling the whole surface.
+pub(crate) fn global_font_scale(prefs: &InterfacePreferences, surface_scaled: bool) -> f32 {
+    let scale = font_scale_for(prefs.font_size);
+    if surface_scaled {
+        scale
+    } else {
+        scale * f32::from(prefs.zoom_percent.clamp(80, 200)) / 100.
+    }
+}
 
 fn next_zoom(value: u16, direction: i8) -> u16 {
     match direction.cmp(&0) {
@@ -68,11 +92,7 @@ pub(crate) fn attach() -> AnyElement {
             if active.with_untracked(|p| p == &prefs) {
                 return;
             }
-            let mut scale = f32::from(prefs.font_size.clamp(8, 72)) / 14.;
-            // Embedded hosts without native zoom still honor text size.
-            if !scaled {
-                scale *= f32::from(prefs.zoom_percent.clamp(80, 200)) / 100.;
-            }
+            let scale = global_font_scale(&prefs, scaled);
             set_font_scale((scale != 1.).then_some(scale));
             let palette_changed = active.with_untracked(|p| {
                 p.red_green != prefs.red_green || p.font_family != prefs.font_family
@@ -178,6 +198,32 @@ mod tests {
             let action = color("destructive").dark;
             assert!(action.contrast_ratio(color("destructive-foreground").dark) >= 7.);
         }
+    }
+
+    #[test]
+    fn interface_font_scale_stays_apart_from_surface_zoom() {
+        let mut prefs = InterfacePreferences::default();
+        assert_eq!(font_scale_for(prefs.font_size), 1.);
+        assert_eq!(global_font_scale(&prefs, true), 1.);
+        assert_eq!(global_font_scale(&prefs, false), 1.);
+
+        prefs.font_size = 28;
+        assert_eq!(font_scale_for(28), 2.);
+        // A desktop host keeps zoom on the surface scale; the global text
+        // multiplier carries only the interface font size.
+        prefs.zoom_percent = 150;
+        assert_eq!(global_font_scale(&prefs, true), 2.);
+        // An embedded host without surface UI scale folds zoom into the text
+        // multiplier. Code views divide only `font_scale_for`, so their text
+        // still grows with zoom but not with the interface font size.
+        assert_eq!(global_font_scale(&prefs, false), 3.);
+
+        // Default interface size still hands NSH `None` (system text scale).
+        let default = InterfacePreferences::default();
+        assert_eq!(global_font_scale(&default, true), 1.);
+        assert_eq!(global_font_scale(&default, false), 1.);
+        assert_eq!(font_scale_for(0), 8. / 14.);
+        assert_eq!(font_scale_for(u16::MAX), 72. / 14.);
     }
 
     #[test]

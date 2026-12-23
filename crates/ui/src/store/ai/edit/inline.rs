@@ -1,5 +1,6 @@
 //! Native EditorBlock views scroll, wrap and virtualize with the source.
 use super::*;
+use crate::editor::CodeViewTypography;
 use crate::{
     controls::{icon_button, lucide_icon, primary_button, secondary_button, text_field},
     i18n::{tr, tr_string},
@@ -433,7 +434,7 @@ fn review(id: u64, index: usize, conflict: bool, selected: bool) -> AnyElement {
                 .classes(crate::theme::diff_classes())
                 .layout(nsh_base::DiffLayout::Unified)
                 .line_numbers(false)
-                .font_size(px(12.))
+                .fixed_code_typography(12., 20.)
                 .language(Some(store::pane_language(split)))
                 .old_value(Some(old))
                 .new_value(Some(new))

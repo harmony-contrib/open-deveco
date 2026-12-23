@@ -1,7 +1,6 @@
 mod profiles;
 use super::*;
-use crate::controls::{config_menu, menu_action, option_checkbox};
-use crate::modals::dialogs::form_row;
+use crate::controls::{config_menu, config_menu_with_test_id, menu_action, option_checkbox};
 use crate::store::quality_settings as quality;
 use open_deveco_core::{IdePreferences, PullStrategy};
 
@@ -207,7 +206,7 @@ fn field(
             let saved = get(&store::preferences());
             store::edit_pref(|p| set(p, saved));
         },
-        form_row(
+        settings_row(
             key,
             text_field()
                 .w_full()
@@ -246,6 +245,23 @@ fn check(
     )
 }
 
+fn settings_row(key: &'static str, input: impl IntoElement) -> View {
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .items_start()
+        .gap_1()
+        .child(
+            text(tr(key))
+                .w_full()
+                .flex_shrink_0()
+                .text_size(px(13.5))
+                .text_color(|| theme().foreground),
+        )
+        .child(view().w_full().min_w(px(0.)).child(input))
+}
+
 fn number(
     query: Signal<String>,
     key: &'static str,
@@ -262,12 +278,13 @@ fn number(
             let saved = get(&store::preferences());
             store::edit_pref(|p| set(p, saved));
         },
-        form_row(
+        settings_row(
             key,
-            config_menu(
+            config_menu_with_test_id(
                 Lucide::Settings,
                 move || store::draft_pref(get).to_string().into(),
                 || px(145.),
+                Some(key),
                 options
                     .iter()
                     .copied()
@@ -296,7 +313,7 @@ fn navigation_position(query: Signal<String>) -> impl IntoElement {
             let saved = store::preferences().breadcrumbs;
             store::edit_pref(|p| p.breadcrumbs = saved);
         },
-        form_row(
+        settings_row(
             "navigation.bar",
             config_menu(
                 Lucide::Settings,
@@ -414,7 +431,7 @@ fn editor_ecosystem_section(query: Signal<String>) -> View {
         highlight(
             query,
             key,
-            form_row(
+            settings_row(
                 key,
                 text_field()
                     .test_id(key)
@@ -803,7 +820,14 @@ fn font(query: Signal<String>) -> View {
         view().w_full().p_3().flex_col().gap_4()
             .font_family(family)
             .font_feature_settings(crate::editor::pane::font_features(ligatures))
-            .text_size(px(f32::from(size))).line_height(px(f32::from(size)*f32::from(height)/100.))
+            // This sample previews the code editor, not UI chrome: compensate
+            // the interface font-size multiplier while staying reactive to it.
+            .text_size(move || px(store::code_view_points(f32::from(size))))
+            .line_height(move || {
+                px(store::code_view_points(
+                    f32::from(size) * f32::from(height) / 100.,
+                ))
+            })
             .child(text("const message = 'Hello World';\nfunction sum(x: number, y: number) {\n  return x + y;\n}"))
             .child(demo(FontWeight::NORMAL)).child(demo(FontWeight::BOLD))
     };
@@ -935,7 +959,7 @@ fn git(query: Signal<String>) -> View {
                 let saved = store::preferences().pull;
                 store::edit_pref(|p| p.pull = saved);
             },
-            form_row(
+            settings_row(
                 "prefs.pull",
                 config_menu(
                     Lucide::GitBranch,
@@ -1194,7 +1218,7 @@ fn agc_controls(query: Signal<String>) -> impl IntoElement {
         "agc.path",
         store::agc_changed,
         move || set(store::preferences().agc_cli),
-        form_row(
+        settings_row(
             "agc.path",
             view()
                 .flex_row()
@@ -1313,7 +1337,7 @@ fn build_page(query: Signal<String>) -> View {
         .child(highlight(
             query,
             "run_config.jobs",
-            form_row(
+            settings_row(
                 "run_config.jobs",
                 config_menu(
                     Lucide::Cpu,

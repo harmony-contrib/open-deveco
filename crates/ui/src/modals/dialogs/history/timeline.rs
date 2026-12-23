@@ -1,5 +1,6 @@
 use super::*;
 use crate::controls::{icon_menu, icon_menu_check_action, modal_layer, rows::Rows};
+use crate::editor::CodeViewTypography;
 use nsh_core::element::list;
 
 pub(super) fn row() -> View {
@@ -856,6 +857,7 @@ pub(super) fn differences(
                 .inline(move || highlight.get())
                 .line_numbers(move || line_numbers.get())
                 .soft_wrap(move || wrap.get())
+                .fixed_code_typography(13., 20.)
                 .expand_all(move || !collapse.get())
                 .language(Some(SharedString::from(name.to_owned())))
                 .old_value(Some(SharedString::from(old)))

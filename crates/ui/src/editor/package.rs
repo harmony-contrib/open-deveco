@@ -1,4 +1,5 @@
 //! Read-only package editor. No source buffer or language server document is created.
+use super::PaneEditorTypography;
 use crate::{
     controls::{
         button, context_menu_action, lucide_icon, scope_chip, text_field, with_context_menu,
@@ -1714,12 +1715,7 @@ fn browse_panel(
                             .then(|| SharedString::from(p.editor_font.clone()))
                     })
                 })
-                .font_size(move || px(store::pane_font_size(split)))
-                .line_height(move || {
-                    px(store::pane_font_size(split)
-                        * store::editor_pref(|p| f32::from(p.line_height_percent))
-                        / 100.)
-                })
+                .pane_typography(split)
                 .into_element();
         }
         let mut lines = Vec::<String>::new();

@@ -438,7 +438,7 @@ fn sticky(
             .border_color(|| theme().border)
             .shadow_sm();
     }
-    let font = store::editor_pref(|p| height * (100. / f32::from(p.line_height_percent)));
+    let font = store::pane_font_size(split);
     for (line, label) in headers {
         stack = stack.child(
             button()
@@ -459,7 +459,7 @@ fn sticky(
                     text((line + 1).to_string())
                         .w(px(WIDTH) + gutter)
                         .pl_2()
-                        .text_size(font)
+                        .text_size(move || px(store::code_view_points(font)))
                         .text_color(|| theme().muted_foreground),
                 )
                 .child(
@@ -467,7 +467,7 @@ fn sticky(
                         .flex_1()
                         .min_w(px(0.))
                         .truncate()
-                        .text_size(font)
+                        .text_size(move || px(store::code_view_points(font)))
                         .text_color(|| crate::theme::role("editor-foreground")),
                 ),
         );

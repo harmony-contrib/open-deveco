@@ -1,6 +1,7 @@
 //! Git previews are editor-group tabs. Keep the source buffer and its split
 //! partner mounted in the workbench model, independent of the Commit tool.
 use super::*;
+use crate::editor::CodeViewTypography;
 use crate::{
     controls::{hint_tooltip, icon_button, lucide_icon},
     icons::Lucide,
@@ -463,6 +464,7 @@ fn render(split: bool, p: Preview) -> AnyElement {
             } else {
                 DiffLayout::Split
             })
+            .fixed_code_typography(13., 20.)
             .patch(move || Some(value.clone()))
             .on_stats_change(move |_: &nsh_base::DiffStats| {
                 if let Some(line) = target {

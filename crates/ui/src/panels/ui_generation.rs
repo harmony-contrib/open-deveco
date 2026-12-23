@@ -1,5 +1,6 @@
 //! Dockable UI Generation tool window. Uses the configured AI provider only
 //! after explicit user confirmation and never uploads in the background.
+use crate::editor::CodeViewTypography;
 use crate::{
     controls::{button, icon_button, inline_input, primary_button, secondary_button, text_field},
     i18n::{tr, tr_string},
@@ -93,7 +94,7 @@ fn preview_code(value: String) -> impl IntoElement {
         .language(Some("arkts".into()))
         .read_only(true)
         .value(Some(value.into()))
-        .font_size(px(12.5))
+        .fixed_code_typography(12.5, 20.)
 }
 
 fn choose_mockup() {

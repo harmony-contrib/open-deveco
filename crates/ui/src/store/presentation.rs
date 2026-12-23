@@ -10,6 +10,30 @@ fn base_size(prefs: &IdePreferences) -> i16 {
     prefs.font_size.clamp(MIN_SIZE as u16, MAX_SIZE as u16) as i16
 }
 
+fn interface_scale(prefs: &IdePreferences) -> f32 {
+    crate::theme::display::font_scale_for(prefs.interface.font_size)
+}
+
+fn visible_size(prefs: &IdePreferences, view: Presentation) -> f32 {
+    f32::from(view.size(prefs))
+}
+
+fn visible_line_height(prefs: &IdePreferences, view: Presentation) -> f32 {
+    visible_size(prefs, view) * f32::from(prefs.line_height_percent) / 100.
+}
+
+// NSH's global text scale implements the interface font size and reaches
+// every text node, code views included. Divide only that multiplier out of
+// the code view's props: a surface UI scale (desktop zoom) and embedded zoom
+// folded into the remaining text scale still grow the editor.
+fn editor_size(prefs: &IdePreferences, view: Presentation) -> f32 {
+    visible_size(prefs, view) / interface_scale(prefs)
+}
+
+fn editor_line_height(prefs: &IdePreferences, view: Presentation) -> f32 {
+    visible_line_height(prefs, view) / interface_scale(prefs)
+}
+
 impl Presentation {
     fn size(self, prefs: &IdePreferences) -> i16 {
         (base_size(prefs) + self.zoom).clamp(MIN_SIZE, MAX_SIZE)
@@ -60,8 +84,38 @@ impl IdeState {
     }
 }
 
+/// The visible font size of a document pane, in editor points.
 pub(crate) fn pane_font_size(split: bool) -> f32 {
-    state().with(|s| f32::from(s.presentation(split).size(&s.preferences)))
+    state().with(|s| visible_size(&s.preferences, s.presentation(split)))
+}
+
+/// The visible row height of a document pane, in editor points.
+pub(crate) fn pane_line_height(split: bool) -> f32 {
+    state().with(|s| visible_line_height(&s.preferences, s.presentation(split)))
+}
+
+/// The NSH editor font size for a document pane once the interface
+/// font-size multiplier is divided out.
+pub(crate) fn pane_editor_font_size(split: bool) -> f32 {
+    state().with(|s| editor_size(&s.preferences, s.presentation(split)))
+}
+
+/// The NSH editor row height for a document pane once the interface
+/// font-size multiplier is divided out.
+pub(crate) fn pane_editor_line_height(split: bool) -> f32 {
+    state().with(|s| editor_line_height(&s.preferences, s.presentation(split)))
+}
+
+/// Converts a code-view point size to the NSH prop value that keeps the
+/// code view independent of the interface font size. Embedded hosts fold IDE
+/// zoom into the global text scale, so the value still follows that zoom.
+pub(crate) fn code_view_points(points: f32) -> f32 {
+    state().with(|s| points / interface_scale(&s.preferences))
+}
+
+/// The interface font-size multiplier currently applied to chrome text.
+pub(crate) fn interface_font_scale() -> f32 {
+    state().with(|s| interface_scale(&s.preferences))
 }
 
 pub(crate) fn pane_wrap(split: bool) -> bool {
@@ -142,6 +196,40 @@ mod tests {
         assert_eq!(s.presentation(false).wrap, Some(false));
         s.update_presentation(true, Presentation::toggle_wrap);
         assert!(s.groups.presentation.is_empty());
+    }
+
+    #[test]
+    fn interface_font_size_does_not_change_code_view_typography() {
+        let mut prefs = IdePreferences::default();
+        let mut view = Presentation::default();
+        assert_eq!(visible_size(&prefs, view), 14.);
+        assert_eq!(visible_line_height(&prefs, view), 21.);
+        assert_eq!(editor_size(&prefs, view), 14.);
+        assert_eq!(editor_line_height(&prefs, view), 21.);
+
+        prefs.interface.font_size = 28;
+        assert_eq!(visible_size(&prefs, view), 14.);
+        assert_eq!(visible_line_height(&prefs, view), 21.);
+        assert!((editor_size(&prefs, view) - 7.).abs() < 1e-6);
+        assert!((editor_line_height(&prefs, view) - 10.5).abs() < 1e-6);
+
+        // Per-file zoom still changes the visible size; reset returns to the
+        // editor preference rather than the interface font size.
+        view.zoom = 2;
+        assert_eq!(visible_size(&prefs, view), 16.);
+        assert_eq!(visible_line_height(&prefs, view), 24.);
+        assert!((editor_size(&prefs, view) - 8.).abs() < 1e-6);
+        assert!((editor_line_height(&prefs, view) - 12.).abs() < 1e-6);
+        view.zoom = 0;
+        prefs.interface.font_size = 14;
+        assert_eq!(editor_size(&prefs, view), 14.);
+
+        // Editor font and line-height preferences stay independent too.
+        prefs.font_size = 16;
+        prefs.line_height_percent = 125;
+        assert_eq!(visible_size(&prefs, view), 16.);
+        assert_eq!(editor_size(&prefs, view), 16.);
+        assert_eq!(editor_line_height(&prefs, view), 20.);
     }
 
     #[test]

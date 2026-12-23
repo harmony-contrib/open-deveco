@@ -4,12 +4,13 @@ use super::{
     display::{InterfaceScale, ZOOM_LEVELS},
 };
 use crate::{
-    controls::{icon_menu_check_action, lucide_icon, option_checkbox, select_trigger},
+    controls::{icon_menu_check_action, lucide_icon, option_checkbox, select_trigger_flex},
     i18n::tr,
     icons::Lucide,
     store,
 };
 use nsh_base::{SelectEntry, SelectItem, select, theme};
+use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 use open_deveco_core::model::InterfacePreferences;
 
@@ -126,9 +127,14 @@ impl Form {
             })
             .value(move || Some(SharedString::from(family())))
             .trigger(
-                select_trigger()
-                    .h(px(27.))
-                    .child(text(label).truncate().flex_1().text_size(px(13.5)))
+                select_trigger_flex(27.)
+                    .child(
+                        text(label)
+                            .truncate()
+                            .flex_1()
+                            .text_size(px(13.5))
+                            .line_height(LineHeight::Normal),
+                    )
                     .child(lucide_icon(Lucide::ChevronDown, 13., || {
                         color(theme().muted_foreground)
                     })),
