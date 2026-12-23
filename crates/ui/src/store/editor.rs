@@ -1811,6 +1811,11 @@ pub fn active_file_diagnostics() -> Vec<Diagnostic> {
     pane_diagnostics(split_focused())
 }
 
+#[cfg(test)]
+pub(crate) fn seed_active_diagnostics(diagnostics: Vec<Diagnostic>) {
+    state().update(|s| s.diagnostics = diagnostics);
+}
+
 /// 读取并消费待跳转的光标行列位置（0-based）。
 pub(crate) fn has_pending_jump() -> bool {
     state().with(|s| s.pending_jump.is_some())
