@@ -14,6 +14,31 @@ pub struct GitEditorInfo {
     pub annotations: Vec<BlameLine>,
 }
 
+/// Detects lines moved or copied while blaming a file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AnnotateMovement {
+    #[default]
+    None,
+    WithinFile,
+    AcrossFiles,
+}
+
+/// Host-only choices for an editor or revision annotation request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AnnotateOptions {
+    pub ignore_whitespace: bool,
+    pub movement: AnnotateMovement,
+}
+
+/// File content and annotations for one historical commit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AnnotatedRevision {
+    pub path: String,
+    pub revision: String,
+    pub content: String,
+    pub lines: Vec<BlameLine>,
+}
+
 /// Zero-based lines in the current buffer. Deletions mark the gap at `start`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitLineChange {
@@ -348,6 +373,7 @@ impl Operation {
     pub fn path(&self) -> Option<&str> {
         match self {
             Self::Query(Query::Compare { path, .. })
+            | Self::Query(Query::SavedFileDiff { path, .. })
             | Self::Stage { path }
             | Self::Unstage { path }
             | Self::Hunk { path, .. }
@@ -415,6 +441,21 @@ pub struct BlameLine {
     pub author: String,
     pub summary: String,
     pub text: String,
+    /// Author time in Unix seconds. Zero when unknown.
+    #[serde(default)]
+    pub timestamp: i64,
+    /// Committer time in Unix seconds. Zero when unknown.
+    #[serde(default)]
+    pub commit_timestamp: i64,
+    /// The revision in which this line existed before its last change.
+    #[serde(default)]
+    pub previous: Option<String>,
+    /// Path of the file in `previous`, for renamed files.
+    #[serde(default)]
+    pub previous_path: Option<String>,
+    /// Path of the file in the commit that last changed the line.
+    #[serde(default)]
+    pub filename: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

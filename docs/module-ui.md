@@ -325,7 +325,10 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 | 左侧工具条下方的 Git 或 `⌘9` / `Ctrl+9` | 全宽工具窗口。左列按本地、远程、标签划分，按 `/` 逐级折叠。点击叶子筛选历史。右键或悬停打开分支菜单。中列绘制父子连线与合并节点，窄窗口可横向滚动。右列展示所选提交的文件、多行说明、父提交和引用。可在 Log 与 Console 间切换。 |
 | 项目树和编辑器标签的 Git 子菜单 | 单文件提交、暂存、取消暂存、历史、工作区比较、逐行追溯及撤销。 |
 | 中间编辑区 | 单击文件或按 `Mod+D` 在当前分屏打开独立的[差异标签](../crates/ui/src/plugins/vcs/diff_tabs.rs)，支持并排和统一视图。双击或按 `F4` 跳到源码。多块差异默认展示完整补丁，可进入逐块审阅。 |
-| 解决冲突 | 冲突列表可接受当前或传入版本，也可进入独立的[三栏窗口](../crates/ui/src/plugins/vcs/merge.rs)。左右只读，中间是可编辑结果。用 `F7` 和 `Shift+F7` 切换冲突。未解决块会禁用应用，取消时提示丢弃手动编辑。 |
+| 解决冲突 | 冲突列表可接受当前或传入版本，也可进入独立的[三栏窗口](../crates/ui/src/plugins/vcs/merge.rs)。左右只读，中间是可编辑结果。用 `F7` 和 `Shift+F7` 切换冲突。未解决块会禁用应用，取消时提示丢弃手动编辑。保存一个冲突文件并确认后，若仍有剩余冲突会自动回到冲突列表继续处理；冲突归零时提示「All conflicts resolved — Continue Merge / Rebase / Cherry-Pick?」，可直接继续合并、变基或拣选。列表还提供「Apply Non-Conflicting Changes for All Files」批量暂存可自动合并的文件。 |
+| 逐行追溯 | 开启「Annotate with Git Blame」后，编辑器在行号左侧显示按提交时间着色的作者/日期色带，与每一行对齐。悬停显示提交 SHA、作者、日期和完整提交说明；单击在差异标签打开该提交的补丁。右键菜单包含「Show Affected Files」「Show Diff」「Copy Revision Number」「Annotate Previous Revision」「Open in Git Log」以及「View Options」（忽略空白、检测文件内/跨文件移动、显示提交时间戳、相对日期）。选择上一修订后打开独立历史视图并继续递归追溯，可随时返回源码。提交面板的 `Blame` 列表复用相同提示和菜单。 |
+| 提交树右键 | 文件、目录和分组行提供按选区执行的「Show Diff」「Jump to Source」「Rollback…」「Add to .gitignore」「Shelve Changes…」「Stash Selected Files…」「Create Patch…」「Delete Untracked」「Copy Path」；冲突组可打开冲突列表。 |
+| Stash / Shelf 文件树 | Stash 与 Shelf 页签按目录树展开每条记录的变更文件，可逐文件查看 Diff、勾选文件后「Apply Selected Files」或「Unshelve Selected Files」，也可「Unstash As Branch…」创建分支并恢复内容；Stash 页签提供「Clear All Stashes」。 |
 | 无仓库或多仓库 | 底部「版本控制」提供初始化及刷新。打开或追加多个文件夹后共享仓库选择，按最深工作树匹配文件，提交草稿分仓库保存。 |
 | 状态栏分支 | 快速切换、创建分支、同步和当前行作者开关。主编辑器和分屏支持绿色新增、蓝色修改、红色删除标记，右侧滚动条同步显示位置。点击行号槽色条查看原文、复制或操作当前变更块。用 `Ctrl+Alt+Shift+↑/↓` 在变更间跳转。 |
 

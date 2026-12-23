@@ -212,6 +212,105 @@ pub(super) fn load(doc: &MergeDocument) {
 pub(super) fn reset() {
     crate::projects::local::<Session>().set(Default::default());
     crate::projects::local::<List>().set(Default::default());
+    crate::projects::local::<Continuation>().set(Default::default());
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Continuation {
+    pending: bool,
+    open: bool,
+    progress: Option<vcs::Progress>,
+}
+
+pub(super) fn resolution_applied() {
+    crate::projects::local::<Continuation>().update(|continuation| continuation.pending = true);
+}
+
+pub(super) fn take_resolution_pending() -> bool {
+    let signal = crate::projects::local::<Continuation>();
+    let pending = signal.with_untracked(|continuation| continuation.pending);
+    if pending {
+        signal.update(|continuation| continuation.pending = false);
+    }
+    pending
+}
+
+pub(super) fn show_continue_prompt(progress: vcs::Progress) {
+    crate::projects::local::<Continuation>().update(|continuation| {
+        continuation.pending = false;
+        continuation.open = true;
+        continuation.progress = Some(progress);
+    });
+}
+
+pub(super) fn after_status(conflicts: usize) {
+    crate::projects::local::<Session>().set(Default::default());
+    if conflicts > 0 {
+        crate::projects::local::<Continuation>().update(|continuation| {
+            continuation.open = false;
+            continuation.progress = None;
+        });
+        show_conflicts();
+    } else {
+        crate::projects::local::<List>().set(List(false));
+        let progress = store::git::progress().unwrap_or(vcs::Progress::Merging);
+        show_continue_prompt(progress);
+    }
+}
+
+pub(crate) fn prompting() -> bool {
+    crate::projects::local::<Continuation>().with(|continuation| continuation.open)
+}
+
+pub(super) fn close_prompt() {
+    crate::projects::local::<Continuation>().update(|continuation| {
+        continuation.open = false;
+        continuation.progress = None;
+    });
+}
+
+fn continue_label(progress: vcs::Progress) -> &'static str {
+    match progress {
+        vcs::Progress::Merging => "vcs.continue_merge",
+        vcs::Progress::Rebasing => "vcs.continue_rebase",
+        vcs::Progress::CherryPicking => "vcs.continue_cherry_pick",
+        vcs::Progress::Reverting => "vcs.continue_revert",
+    }
+}
+
+pub(crate) fn continue_dialog() -> AnyElement {
+    let continuation = crate::projects::local::<Continuation>().get();
+    let Some(progress) = continuation.progress else {
+        return view().into_element();
+    };
+    crate::modals::dismiss_on_escape(close_prompt);
+    crate::controls::modal_backdrop(
+        tr("merge_view.all_conflicts_resolved_title"),
+        crate::controls::modal_shell(470.)
+            .text_color(|| theme().foreground)
+            .child(
+                text(tr("merge_view.all_conflicts_resolved"))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(|| theme().foreground),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .child(secondary_button(tr("modals.close"), close_prompt))
+                    .child(primary_button(tr(continue_label(progress)), move || {
+                        run(Operation::Workflow(vcs::Workflow::Resume {
+                            progress,
+                            action: vcs::Resume::Continue,
+                        }));
+                        close_prompt();
+                    })),
+            ),
+    )
+    .into_element()
 }
 
 fn cancel() {

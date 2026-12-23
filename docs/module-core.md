@@ -203,14 +203,14 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 内置 Git 与插件共享 [VCS 类型](../crates/core/src/plugin/vcs.rs)。宿主使用 `ProjectService::git_vcs(&self, workspace_root: &Path, request: &Request) -> CoreResult<Response>`。`Operation` 枚举覆盖读取、预览和确认。每个变更都用 `VcsChange` 表示，`staged` 区分索引与工作树，`previous` 保存重命名前路径。`GitRef` 区分本地分支、远程跟踪分支与标签。`GraphRow` 提供提交、父提交 ID、提交时间戳和引用。`Operation::GraphPage` 接收 `LogFilter`，按作者、天数、合并状态和 `LogSearch` 过滤。`AuthorFilter` 区分所有作者、按各仓库邮箱匹配本人和字面文本。`MergeDocument` 包含当前与传入引用名、三方文本、工作文件快照和冲突区间。
 
-[Git 工作流类型](../crates/core/src/plugin/vcs/workflows.rs)仅供宿主使用。`Operation::Query` 读取 `Response::Snapshot` 或差异。`Progress` 区分合并、变基、拣选和还原。`Query::Details` 按提交读取多行正文、真实父节点及包含它的引用，`Query::Console` 仅返回当前仓库的内存记录。`PushTarget` 定义源分支、远端、目标分支、设置上游和强制推送租约。`CommitOptions` 约束修改上次提交、作者、签署和跳过钩子等参数。变更列表的 `Request::Check` 和 `PreparedSources` 将检查输入绑定到私有索引树和列表版本。`Operation::Workflow` 复用预览确认契约，记录远端、储藏、补丁、引用和历史写操作的具体目标。`CommitSource` 保存本次代码检查的文件名和正文。工作流请求、快照和确认凭据均不向扩展序列化。
+[Git 工作流类型](../crates/core/src/plugin/vcs/workflows.rs)仅供宿主使用。`Operation::Query` 读取 `Response::Snapshot` 或差异。`Progress` 区分合并、变基、拣选和还原。`Query::Details` 按提交读取多行正文、真实父节点及包含它的引用，`Query::Console` 仅返回当前仓库的内存记录；`SavedFiles` 与 `SavedFileDiff` 展开每条储藏/搁板记录的文件清单及单文件补丁。`PushTarget` 定义源分支、远端、目标分支、设置上游和强制推送租约。`CommitOptions` 约束修改上次提交、作者、签署和跳过钩子等参数。变更列表的 `Request::Check` 和 `PreparedSources` 将检查输入绑定到私有索引树和列表版本。`Operation::Workflow` 复用预览确认契约，记录远端、储藏、补丁、引用和历史写操作的具体目标；`StashFiles`、`RestoreSelected`、`UnstashBranch`、`ClearStashes`、`Ignore`、`DeleteUntracked`、`Discard` 与 `ResolveNonConflicting` 覆盖选定文件储藏、逐文件恢复、储藏为分支、添加 `.gitignore`、删除未跟踪文件和批量合并非冲突冲突区。`CommitSource` 保存本次代码检查的文件名和正文。工作流请求、快照和确认凭据均不向扩展序列化。
 
 - `ProjectService::watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()>` 监听打开的目录。默认实现只支持单目录。
 - `ProjectService::git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>>` 返回去重的工作树根目录。内置 Git 访问这些根目录，插件授权范围仍限于主工程。
 - `ProjectService::git_init(&self, folder: &Path) -> CoreResult<()>` 在指定目录初始化空仓库。
 - `ProjectService::take_git_changed(&self) -> bool` 消费索引和引用变化。默认返回 `false`。
 - `ProjectService::git_lint_changes(&self, root: &Path) -> CoreResult<Vec<LintChange>>` 返回 Git 工作树中相对 HEAD 的源码快照。`LintChange` 包含仓库相对路径 `relative_path: PathBuf`、已保存的文本 `source: String` 和从零开始、左闭右开的变更范围 `lines: Vec<Range<u32>>`。
-- `ProjectService::git_line_changes(&self, workspace_root: &Path, relative_path: &str, buffer: &str, annotate: bool) -> CoreResult<GitEditorInfo>` 返回相对 HEAD 的零基行区间与可选的逐行作者信息。`BlameLine.line` 遵循 Git 的一基行号。
+- `ProjectService::git_line_changes(&self, workspace_root: &Path, relative_path: &str, buffer: &str, annotate: bool) -> CoreResult<GitEditorInfo>` 返回相对 HEAD 的零基行区间与可选的逐行作者信息。`BlameLine.line` 遵循 Git 的一基行号。`ProjectService::git_editor_info` 在一次比较中附带 `AnnotateOptions`（忽略空白、文件内/跨文件移动检测）；`BlameLine` 同时提供作者与提交时间戳、上一修订 `previous`、重命名路径 `previous_path` 和提交时的 `filename`。`ProjectService::git_annotate_revision` 读取指定历史提交的文件正文与逐行追溯结果 `AnnotatedRevision`，用于编辑器与 `Annotate Previous Revision` 的递归历史视图。
 - 新增的本机操作和结果通过 `#[serde(skip)]` 与 Wasm 隔离。提供方 v1 的允许清单保持不变。Rust 侧穷举 `Operation` 或 `Response` 的调用方需处理新增变体，手工构建 `Preview` 时需补充 `patch: Option<String>`。插件不能传入确认或覆盖待执行补丁。
 
 ## 应用体检和绘制区域

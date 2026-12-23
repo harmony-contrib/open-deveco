@@ -683,7 +683,211 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
         if let Some(id) = node.list() {
             return lists::menu(row, id);
         }
-        return row.into_element();
+        let native = provider.id.is_empty();
+        let root = tree.root.with(|root| root.clone());
+        let selected = tree.changes.with(|changes| node.selection(changes));
+        let paths = selected
+            .iter()
+            .map(|change| change.path.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let untracked = selected
+            .iter()
+            .filter(|change| change.status == ChangeKind::Untracked && !change.staged)
+            .map(|change| change.path.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let discardable = selected
+            .iter()
+            .filter(|change| {
+                !change.staged
+                    && matches!(change.status, ChangeKind::Modified | ChangeKind::Deleted)
+            })
+            .map(|change| change.path.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let directory = node.id.split_once('/').map(|(_, dir)| dir.to_owned());
+        if node.group == CONFLICTS && native {
+            return with_context_menu(
+                row,
+                [context_menu_action(
+                    Some(Lucide::GitMerge),
+                    tr("vcs.conflict_list"),
+                    None,
+                    writing,
+                    crate::plugins::vcs::merge::show_conflicts,
+                )
+                .into_element()],
+            )
+            .into_element();
+        }
+        let mut items = Vec::new();
+        if native {
+            let first = selected.first().cloned();
+            let has_first = first.is_some();
+            let show_first = first.clone();
+            items.push(
+                context_menu_action(
+                    Some(Lucide::GitCompare),
+                    tr("vcs.show_diff"),
+                    None,
+                    move || !has_first || writing(),
+                    move || {
+                        if let Some(change) = &show_first {
+                            preview_change(change);
+                        }
+                    },
+                )
+                .into_element(),
+            );
+            let jump_first = first.clone();
+            let jump_root = root.clone();
+            let can_jump = jump_first
+                .as_ref()
+                .is_some_and(|change| change.status != ChangeKind::Deleted);
+            items.push(
+                context_menu_action(
+                    Some(Lucide::FileCode),
+                    tr("vcs.jump_source"),
+                    Some("F4"),
+                    move || !can_jump || writing(),
+                    move || {
+                        if let Some(change) = &jump_first
+                            && change.status != ChangeKind::Deleted
+                        {
+                            store::open_diagnostic_location(jump_root.join(&change.path), 1, 1);
+                        }
+                    },
+                )
+                .into_element(),
+            );
+            items.push(crate::controls::menu_divider().into_element());
+            let can_rollback = !discardable.is_empty();
+            let rollback_paths = discardable.clone();
+            items.push(
+                context_menu_action(
+                    Some(Lucide::RotateCcw),
+                    tr("vcs.rollback"),
+                    None,
+                    move || !can_rollback || writing(),
+                    move || {
+                        if !writing() && can_rollback {
+                            run(Operation::Workflow(vcs::Workflow::Discard {
+                                paths: rollback_paths.clone(),
+                            }));
+                        }
+                    },
+                )
+                .into_element(),
+            );
+            let ignore_paths = match &directory {
+                Some(dir) => vec![dir.clone()],
+                None => paths.clone(),
+            };
+            let can_ignore = !ignore_paths.is_empty();
+            items.push(
+                context_menu_action(
+                    Some(Lucide::Ban),
+                    tr("vcs.add_to_gitignore"),
+                    None,
+                    move || !can_ignore || writing(),
+                    move || {
+                        if !writing() && can_ignore {
+                            run(Operation::Workflow(vcs::Workflow::Ignore {
+                                paths: ignore_paths.clone(),
+                            }));
+                        }
+                    },
+                )
+                .into_element(),
+            );
+            let can_selection = !paths.is_empty();
+            let shelve_paths = paths.clone();
+            items.push(
+                context_menu_action(
+                    None,
+                    tr("vcs.shelve"),
+                    None,
+                    move || !can_selection || writing(),
+                    move || {
+                        if !writing() && can_selection {
+                            workflows::show_paths(workflows::Dialog::Shelve, shelve_paths.clone());
+                        }
+                    },
+                )
+                .into_element(),
+            );
+            let stash_paths = paths.clone();
+            items.push(
+                context_menu_action(
+                    None,
+                    tr("vcs.stash_selected"),
+                    None,
+                    move || !can_selection || writing(),
+                    move || {
+                        if !writing() && can_selection {
+                            workflows::show_paths(workflows::Dialog::Stash, stash_paths.clone());
+                        }
+                    },
+                )
+                .into_element(),
+            );
+            let patch_paths = paths.clone();
+            items.push(
+                context_menu_action(
+                    None,
+                    tr("vcs.create_patch_file"),
+                    None,
+                    move || !can_selection || writing(),
+                    move || {
+                        if !writing() && can_selection {
+                            workflows::show_paths(workflows::Dialog::Export, patch_paths.clone());
+                        }
+                    },
+                )
+                .into_element(),
+            );
+            let can_delete = !untracked.is_empty();
+            let delete_paths = untracked;
+            items.push(
+                context_menu_action(
+                    Some(Lucide::Trash),
+                    tr("vcs.delete_untracked"),
+                    None,
+                    move || !can_delete || writing(),
+                    move || {
+                        if !writing() && can_delete {
+                            run(Operation::Workflow(vcs::Workflow::DeleteUntracked {
+                                paths: delete_paths.clone(),
+                            }));
+                        }
+                    },
+                )
+                .into_element(),
+            );
+            let copy = match directory {
+                Some(dir) => root.join(dir),
+                None => root,
+            };
+            items.push(
+                context_menu_action(
+                    Some(Lucide::Copy),
+                    tr("vcs.copy_path"),
+                    None,
+                    || false,
+                    move || store::copy_path(&copy, store::CopyPathKind::Absolute),
+                )
+                .into_element(),
+            );
+        }
+        return if items.is_empty() {
+            row.into_element()
+        } else {
+            with_context_menu(row, items).into_element()
+        };
     };
     let kind = c.status;
     let path = c.path.clone();
@@ -715,7 +919,7 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
                 None,
             ))
             .child(
-                text(SharedString::from(node.title))
+                text(SharedString::from(node.title.clone()))
                     .flex_1()
                     .min_w(px(0.))
                     .truncate()
@@ -755,6 +959,137 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
     }
     let native = provider.id.is_empty();
     let mut items = vec![];
+    if native && kind != ChangeKind::Conflicted {
+        let open_node = node.clone();
+        items.push(
+            context_menu_action(
+                Some(Lucide::GitCompare),
+                tr("vcs.show_diff"),
+                None,
+                writing,
+                move || tree.open(&open_node, false),
+            )
+            .into_element(),
+        );
+        let jump_node = node.clone();
+        items.push(
+            context_menu_action(
+                Some(Lucide::FileCode),
+                tr("vcs.jump_source"),
+                Some("F4"),
+                writing,
+                move || tree.open(&jump_node, true),
+            )
+            .into_element(),
+        );
+        items.push(crate::controls::menu_divider().into_element());
+        let can_discard = !c.staged && matches!(kind, ChangeKind::Modified | ChangeKind::Deleted);
+        let rollback_paths = vec![path.clone()];
+        items.push(
+            context_menu_action(
+                Some(Lucide::RotateCcw),
+                tr("vcs.rollback"),
+                None,
+                move || !can_discard || writing(),
+                move || {
+                    if !writing() && can_discard {
+                        run(Operation::Workflow(vcs::Workflow::Discard {
+                            paths: rollback_paths.clone(),
+                        }));
+                    }
+                },
+            )
+            .into_element(),
+        );
+        let can_ignore = kind != ChangeKind::Deleted;
+        let ignore_paths = vec![path.clone()];
+        items.push(
+            context_menu_action(
+                Some(Lucide::Ban),
+                tr("vcs.add_to_gitignore"),
+                None,
+                move || !can_ignore || writing(),
+                move || {
+                    if !writing() && can_ignore {
+                        run(Operation::Workflow(vcs::Workflow::Ignore {
+                            paths: ignore_paths.clone(),
+                        }));
+                    }
+                },
+            )
+            .into_element(),
+        );
+        let shelve_paths = vec![path.clone()];
+        items.push(
+            context_menu_action(None, tr("vcs.shelve"), None, writing, move || {
+                workflows::show_paths(workflows::Dialog::Shelve, shelve_paths.clone());
+            })
+            .into_element(),
+        );
+        let stash_paths = vec![path.clone()];
+        items.push(
+            context_menu_action(None, tr("vcs.stash_selected"), None, writing, move || {
+                workflows::show_paths(workflows::Dialog::Stash, stash_paths.clone());
+            })
+            .into_element(),
+        );
+        let patch_paths = vec![path.clone()];
+        items.push(
+            context_menu_action(
+                None,
+                tr("vcs.create_patch_file"),
+                None,
+                writing,
+                move || {
+                    workflows::show_paths(workflows::Dialog::Export, patch_paths.clone());
+                },
+            )
+            .into_element(),
+        );
+        if kind == ChangeKind::Untracked {
+            let delete_paths = vec![path.clone()];
+            items.push(
+                context_menu_action(
+                    Some(Lucide::Trash),
+                    tr("vcs.delete_untracked"),
+                    None,
+                    writing,
+                    move || {
+                        run(Operation::Workflow(vcs::Workflow::DeleteUntracked {
+                            paths: delete_paths.clone(),
+                        }));
+                    },
+                )
+                .into_element(),
+            );
+        }
+        let copy_path = tree.root.with(|root| root.join(&path));
+        items.push(
+            context_menu_action(
+                Some(Lucide::Copy),
+                tr("vcs.copy_path"),
+                None,
+                || false,
+                move || {
+                    store::copy_path(&copy_path, store::CopyPathKind::Absolute);
+                },
+            )
+            .into_element(),
+        );
+        items.push(crate::controls::menu_divider().into_element());
+    } else if !native && kind != ChangeKind::Conflicted {
+        let open_node = node.clone();
+        items.push(
+            context_menu_action(
+                Some(Lucide::GitCompare),
+                tr("vcs.show_diff"),
+                None,
+                writing,
+                move || tree.open(&open_node, false),
+            )
+            .into_element(),
+        );
+    }
     if native
         && kind != ChangeKind::Conflicted
         && crate::projects::local::<Window>().with_untracked(|w| w.directory.is_none())

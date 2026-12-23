@@ -35,12 +35,18 @@ use crate::{
 // Leave the lightbulb outside the native gutter. Reserve the icon column
 // after the line numbers and fold controls, before the Git change strip.
 pub(crate) const WIDTH: f32 = 18.;
+/// Width of the author/date strip shown before the native line numbers.
+pub(crate) const ANNOTATE_WIDTH: f32 = 136.;
 const ICON_COLUMN: f32 = 16.;
 type Handle = ComponentRef<Editor>;
 
-pub(super) fn styles() -> nsh_base::editor::EditorStyles {
+pub(super) fn styles(annotated: bool) -> nsh_base::editor::EditorStyles {
     let mut styles = nsh_base::editor::EditorStyles::default();
-    let gutter: Style = StyleRefinement::default().pr(px(4. + ICON_COLUMN)).into();
+    let left = if annotated { ANNOTATE_WIDTH } else { 0. };
+    let gutter: Style = StyleRefinement::default()
+        .pl(px(left))
+        .pr(px(4. + ICON_COLUMN))
+        .into();
     styles.gutter = Some(gutter.into());
     styles
 }

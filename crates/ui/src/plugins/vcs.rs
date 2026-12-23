@@ -1,6 +1,7 @@
 //! Shared workbench for native Git, project context actions and plugin providers.
 //! Native index checkboxes apply an exact reviewed selection in one step.
 //! Guest writes and destructive actions still require host confirmation.
+pub(crate) mod annotate;
 mod branches;
 pub(crate) mod diff_tabs;
 use diff_tabs::{edit_change, preview_change};
@@ -150,6 +151,7 @@ pub(crate) fn reset_repository(next: Option<&std::path::Path>) {
     graph::reset();
     lists::reset();
     merge::reset();
+    workflows::reset_saved();
     workflows::close();
 }
 
@@ -747,6 +749,19 @@ fn submit_in_project(operation: Operation, intent: Intent) {
             if let Ok(Response::Snapshot(vcs::Snapshot::PushTarget { target, .. })) = &result {
                 workflows::seed_push(target);
             }
+            let remaining_conflicts = if matches!(operation, Operation::Status) {
+                match &result {
+                    Ok(Response::Status { changes, .. }) => Some(
+                        changes
+                            .iter()
+                            .filter(|change| change.status == ChangeKind::Conflicted)
+                            .count(),
+                    ),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             // Fetch the exact stages before offering a whole-file choice.
             // As with the editor, this only requests a preview.
             if let (
@@ -813,6 +828,11 @@ fn submit_in_project(operation: Operation, intent: Intent) {
                     }
                 }
             });
+            if let Some(remaining) = remaining_conflicts
+                && merge::take_resolution_pending()
+            {
+                merge::after_status(remaining);
+            }
             if applied {
                 store::notices::post(
                     store::notices::Level::Success,
@@ -841,6 +861,13 @@ fn submit_in_project(operation: Operation, intent: Intent) {
                     _ => (),
                 });
                 crate::projects::local::<Window>().update(|w| w.only = None);
+                if matches!(
+                    operation,
+                    Operation::SaveResolution { .. }
+                        | Operation::Workflow(vcs::Workflow::ResolveNonConflicting)
+                ) {
+                    merge::resolution_applied();
+                }
                 if push {
                     if repositories::enabled() {
                         submit(Operation::Push, Intent::SinglePush);
@@ -942,6 +969,13 @@ fn close_detail() {
             },
             Some(Response::Graph { .. }) => Operation::Graph,
             Some(Response::Branches { .. }) => Operation::Branches,
+            Some(Response::Snapshot(vcs::Snapshot::Changes(_))) => {
+                Operation::Query(if w.saved_shelf {
+                    vcs::Query::Shelves
+                } else {
+                    vcs::Query::Stashes
+                })
+            }
             _ => Operation::Status,
         });
         w.error = None;

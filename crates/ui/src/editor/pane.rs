@@ -153,7 +153,21 @@ fn group_editor(split: bool) -> impl IntoElement {
         .child(super::group_tabs::tab_bar(split))
         // The editor instance owns selection, viewport and undo history.
         // A comparison covers the group temporarily without recreating it.
-        .child(source_editor(split).style_when(move || super::covered(split), |s| s.hidden()))
+        .child(source_editor(split).style_when(
+            move || super::covered(split) || super::annotate::active(split),
+            |s| s.hidden(),
+        ))
+        .child(when(
+            move || super::annotate::active(split) && !super::covered(split),
+            move || {
+                view()
+                    .flex_1()
+                    .w_full()
+                    .min_w(px(0.))
+                    .min_h(px(0.))
+                    .child(dynamic(move || super::annotate::revision_view(split)))
+            },
+        ))
         .child(crate::windows::resources::string_tabs::pane(split))
         .child(when(
             move || diff_tabs::visible(split),
@@ -910,7 +924,7 @@ fn code_editor_pane(
                             "workspace-editor"
                         })
                         .classes(crate::theme::editor_classes())
-                        .styles(super::gutter::styles())
+                        .styles(move || super::gutter::styles(store::git::annotated()))
                         .bg(|| crate::theme::role("editor-background"))
                         .text_color(|| crate::theme::role("editor-foreground"))
                         .font_family(|| {

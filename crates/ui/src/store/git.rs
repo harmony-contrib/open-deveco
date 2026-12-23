@@ -380,9 +380,10 @@ fn watch_editor(split: bool) {
         let file = plugin_file(index)?;
         let text = file.content.filter(|text| text.len() <= 1024 * 1024)?;
         let annotate = annotated();
+        let options = crate::plugins::vcs::annotate::prefs().backend();
         let revision = crate::projects::local::<Refresh>().with(|r| r.0);
         let (root, path) = locate(&file.full_path)?;
-        Some((root, path, text, annotate, revision))
+        Some((root, path, text, annotate, options, revision))
     });
     effect(move || {
         let value = doc.get();
@@ -398,14 +399,19 @@ fn watch_editor(split: bool) {
                 })
             };
             publish(GitEditorInfo::default());
-            let Some((root, path, text, annotate, _)) = value else {
+            let Some((root, path, text, annotate, options, _)) = value else {
                 return;
             };
             let project = app_services().project;
             query.schedule(
                 move |_, _| {
                     project
-                        .git_line_changes(&root, &path.replace('\\', "/"), &text, annotate)
+                        .git_editor_info(
+                            &root,
+                            &path.replace('\\', "/"),
+                            &text,
+                            annotate.then_some(&options),
+                        )
                         .map_err(|e| e.to_string())
                 },
                 move |result| match result {
@@ -545,6 +551,22 @@ fn changes_bubble_to_the_repo_root_with_conflicts_first_and_rename_sources_inclu
     assert_eq!(colors[root], ChangeKind::Conflicted);
     assert!(colors.keys().all(|path| path.starts_with(root)));
     assert!(!colors.contains_key(&root.join("../outside")));
+}
+
+#[cfg(test)]
+pub(crate) fn seed_editor_info(split: bool, info: GitEditorInfo) {
+    crate::projects::local::<Overlay>().update(|overlay| {
+        if split {
+            overlay.split = Arc::new(info);
+        } else {
+            overlay.primary = Arc::new(info);
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn seed_annotated(on: bool) {
+    crate::projects::local::<Overlay>().update(|overlay| overlay.annotated = on);
 }
 
 #[cfg(test)]

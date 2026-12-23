@@ -385,18 +385,28 @@ fn replay(commits: &[vcs::Commit]) -> AnyElement {
     .into_element()
 }
 
-fn matches_selection(changes: &[VcsChange], shelf: bool) -> std::collections::BTreeSet<String> {
+pub(super) fn path_list(
+    changes: &[VcsChange],
+    page: Dialog,
+    keep_index: bool,
+) -> std::collections::BTreeSet<String> {
     changes
         .iter()
-        .filter(|c| (!shelf || !c.staged) && c.status != ChangeKind::Conflicted)
-        .map(|c| c.path.clone())
+        .filter(|change| match page {
+            Dialog::Stash => {
+                change.status != ChangeKind::Conflicted && (!keep_index || !change.staged)
+            }
+            Dialog::Shelve => change.status != ChangeKind::Conflicted && !change.staged,
+            _ => change.status != ChangeKind::Conflicted,
+        })
+        .map(|change| change.path.clone())
         .collect()
 }
 
-fn selection(changes: &[VcsChange], shelf: bool) -> View {
+fn selection(changes: &[VcsChange], page: Dialog, keep_index: bool) -> View {
     let fields = crate::projects::local::<Fields>();
     let mut list = view().w_full().flex_col().gap_2();
-    let paths = matches_selection(changes, shelf);
+    let paths = path_list(changes, page, keep_index);
     if paths.is_empty() {
         return list.child(
             text(tr("vcs.clean"))
@@ -717,19 +727,39 @@ fn content(page: Dialog, w: &Window) -> AnyElement {
         Dialog::Tag => form = form.child(name("vcs.tag_name")).child(reference()),
         Dialog::Checkout => form = form.child(reference()),
         Dialog::Stash => {
+            let keep_index = fields.with(|s| s.flag);
             form = form
                 .child(name("vcs.message"))
                 .child(flag("vcs.keep_index"))
+                .child(selection(&w.changes, Dialog::Stash, keep_index))
         }
         Dialog::Shelve => {
-            form = form
-                .child(name("vcs.message"))
-                .child(selection(&w.changes, true))
+            form =
+                form.child(name("vcs.message"))
+                    .child(selection(&w.changes, Dialog::Shelve, false))
         }
         Dialog::Export => {
+            form = form.child(name("vcs.patch_file")).child(selection(
+                &w.changes,
+                Dialog::Export,
+                false,
+            ))
+        }
+        Dialog::UnstashAs => {
+            let saved = fields.get_untracked();
+            let kind = if saved.shelf {
+                nsh_core::t!("vcs.shelf")
+            } else {
+                nsh_core::t!("vcs.stashes")
+            };
+            let id: String = saved.id.chars().take(10).collect();
             form = form
-                .child(name("vcs.patch_file"))
-                .child(selection(&w.changes, false))
+                .child(
+                    text(SharedString::from(format!("{kind} · {id}")))
+                        .text_size(px(12.5))
+                        .text_color(|| theme().foreground),
+                )
+                .child(input("vcs.branch_name", |s| &s.branch, |s, v| s.branch = v));
         }
         Dialog::Apply => {
             let owner = crate::plugins::app_owner();
@@ -888,6 +918,7 @@ fn validation(page: Dialog, f: &Fields, changes: &[VcsChange]) -> Option<&'stati
         }
         Dialog::Rebase | Dialog::Checkout | Dialog::Reset => f.reference.trim().is_empty(),
         Dialog::Tag | Dialog::Apply | Dialog::Export => f.name.trim().is_empty(),
+        Dialog::UnstashAs => f.id.is_empty() || f.branch.trim().is_empty(),
         Dialog::Interactive => {
             if f.steps.is_empty() {
                 return Some("vcs.empty");
@@ -912,11 +943,9 @@ fn validation(page: Dialog, f: &Fields, changes: &[VcsChange]) -> Option<&'stati
         if changes.iter().any(|c| c.status == ChangeKind::Conflicted) {
             return Some("vcs.resolve_first");
         }
-        let eligible = changes.iter().any(|c| match page {
-            Dialog::Stash => !c.staged || !f.flag,
-            Dialog::Shelve => !c.staged && !f.excluded.contains(&c.path),
-            _ => !f.excluded.contains(&c.path),
-        });
+        let eligible = path_list(changes, page, f.flag)
+            .iter()
+            .any(|path| !f.excluded.contains(path));
         if !eligible {
             return Some("vcs.select_changes");
         }
@@ -935,12 +964,12 @@ fn approve(page: Dialog) {
     {
         return;
     }
-    let paths = || {
+    let paths = |page: Dialog, keep_index: bool| {
         crate::projects::local::<Window>().with_untracked(|w| {
-            matches_selection(&w.changes, page == Dialog::Shelve)
+            path_list(&w.changes, page, keep_index)
                 .difference(&f.excluded)
                 .cloned()
-                .collect()
+                .collect::<Vec<String>>()
         })
     };
     execute(match page {
@@ -998,17 +1027,35 @@ fn approve(page: Dialog) {
             },
         },
         Dialog::Checkout => Workflow::Checkout { id: f.reference },
-        Dialog::Stash => Workflow::Stash {
-            message: f.name,
-            keep_index: f.flag,
-        },
+        Dialog::Stash => {
+            let selected = paths(Dialog::Stash, f.flag);
+            let eligible = crate::projects::local::<Window>()
+                .with_untracked(|window| path_list(&window.changes, Dialog::Stash, f.flag));
+            if selected.len() == eligible.len() {
+                Workflow::Stash {
+                    message: f.name,
+                    keep_index: f.flag,
+                }
+            } else {
+                Workflow::StashFiles {
+                    paths: selected,
+                    message: f.name,
+                    keep_index: f.flag,
+                }
+            }
+        }
         Dialog::Shelve => Workflow::Shelve {
-            paths: paths(),
+            paths: paths(Dialog::Shelve, false),
             message: f.name,
         },
         Dialog::Export => Workflow::Export {
-            paths: paths(),
+            paths: paths(Dialog::Export, false),
             file: f.name,
+        },
+        Dialog::UnstashAs => Workflow::UnstashBranch {
+            shelf: f.shelf,
+            id: f.id,
+            branch: f.branch.trim().to_owned(),
         },
         Dialog::Apply => Workflow::Apply(PatchSource::File(f.name)),
         _ => return close(),

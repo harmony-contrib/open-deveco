@@ -660,3 +660,278 @@ fn large_diffs_and_mass_changes_keep_the_last_entry() {
     }
     assert_eq!(Repository(&repo.0).status().unwrap().len(), 4101);
 }
+
+#[test]
+fn annotate_revision_metadata_and_options_track_lines() {
+    let repo = Repo::new("annotate");
+    commit(&repo, "file", "one\ntwo\n");
+    let base = Repository(&repo.0).head().unwrap();
+    std::fs::write(repo.0.join("file"), "one \ntwo\n").unwrap();
+    repo.git(&["commit", "-am", "space"]);
+    let tip = Repository(&repo.0).head().unwrap();
+    let current = editor_info(&repo.0, "file", "one \ntwo\n", true).unwrap();
+    assert_eq!(current.annotations.len(), 2);
+    assert!(current.annotations[0].timestamp > 0);
+    assert!(current.annotations[0].commit_timestamp > 0);
+    assert_eq!(current.annotations[0].filename, "file");
+    assert_eq!(current.annotations[0].commit, tip);
+    assert_eq!(
+        current.annotations[0].previous.as_deref(),
+        Some(base.as_str())
+    );
+    assert_eq!(
+        current.annotations[0].previous_path.as_deref(),
+        Some("file")
+    );
+    let options = AnnotateOptions {
+        ignore_whitespace: true,
+        movement: AnnotateMovement::None,
+    };
+    let ignored = editor_info_with(&repo.0, "file", "one \ntwo\n", Some(&options)).unwrap();
+    assert_eq!(ignored.annotations[0].commit, base);
+    let old = annotate_revision(&repo.0, "file", &base, &AnnotateOptions::default()).unwrap();
+    assert_eq!(old.content, "one\ntwo\n");
+    assert_eq!(old.lines.len(), 2);
+    assert_eq!(old.lines[0].commit, base);
+    assert!(annotate_revision(&repo.0, "file", "not-a-hash", &AnnotateOptions::default()).is_err());
+}
+
+#[test]
+fn saved_selection_views_restore_branch_clear_and_worktree_actions() {
+    let repo = Repo::new("saved-selection");
+    commit(&repo, "a", "base a");
+    commit(&repo, "b", "base b");
+    std::fs::write(repo.0.join("a"), "edit a").unwrap();
+    std::fs::write(repo.0.join("b"), "edit b").unwrap();
+    repo.apply(Operation::Workflow(Workflow::Shelve {
+        message: "shelf".into(),
+        paths: vec!["a".into(), "b".into()],
+    }));
+    let Snapshot::Changes(entries) = snapshot(&repo, Query::Shelves) else {
+        panic!()
+    };
+    let shelf_id = entries[0].id.clone();
+    let Response::CommitFiles { files } = repo.read(Operation::Query(Query::SavedFiles {
+        shelf: true,
+        id: shelf_id.clone(),
+    })) else {
+        panic!()
+    };
+    assert_eq!(
+        files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    let Response::Diff { patch } = repo.read(Operation::Query(Query::SavedFileDiff {
+        shelf: true,
+        id: shelf_id.clone(),
+        path: "a".into(),
+    })) else {
+        panic!()
+    };
+    assert!(patch.contains("+edit a") && !patch.contains("edit b"));
+    repo.apply(Operation::Workflow(Workflow::RestoreSelected {
+        shelf: true,
+        id: shelf_id.clone(),
+        paths: vec!["a".into()],
+        action: Restore::Pop,
+    }));
+    assert_eq!(std::fs::read_to_string(repo.0.join("a")).unwrap(), "edit a");
+    assert_eq!(std::fs::read_to_string(repo.0.join("b")).unwrap(), "base b");
+    let Response::CommitFiles { files } = repo.read(Operation::Query(Query::SavedFiles {
+        shelf: true,
+        id: shelf_id.clone(),
+    })) else {
+        panic!()
+    };
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "b");
+    repo.apply(Operation::Workflow(Workflow::RestoreSelected {
+        shelf: true,
+        id: shelf_id,
+        paths: vec!["b".into()],
+        action: Restore::Drop,
+    }));
+    assert_eq!(snapshot(&repo, Query::Shelves), Snapshot::Changes(vec![]));
+    assert_eq!(std::fs::read_to_string(repo.0.join("b")).unwrap(), "base b");
+    repo.git(&["checkout", "--", "a"]);
+
+    std::fs::write(repo.0.join("b"), "edit b2").unwrap();
+    std::fs::write(repo.0.join("c"), "new c").unwrap();
+    repo.apply(Operation::Workflow(Workflow::StashFiles {
+        paths: vec!["b".into(), "c".into()],
+        message: "selected".into(),
+        keep_index: false,
+    }));
+    assert_eq!(std::fs::read_to_string(repo.0.join("b")).unwrap(), "base b");
+    assert!(!repo.0.join("c").exists());
+    let Snapshot::Changes(stashes) = snapshot(&repo, Query::Stashes) else {
+        panic!()
+    };
+    let stash_id = stashes[0].id.clone();
+    let Response::CommitFiles { files } = repo.read(Operation::Query(Query::SavedFiles {
+        shelf: false,
+        id: stash_id.clone(),
+    })) else {
+        panic!()
+    };
+    assert_eq!(
+        files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        ["b", "c"]
+    );
+    let Response::Diff { patch } = repo.read(Operation::Query(Query::SavedFileDiff {
+        shelf: false,
+        id: stash_id.clone(),
+        path: "c".into(),
+    })) else {
+        panic!()
+    };
+    assert!(patch.contains("+new c"));
+    repo.apply(Operation::Workflow(Workflow::RestoreSelected {
+        shelf: false,
+        id: stash_id,
+        paths: vec!["b".into()],
+        action: Restore::Apply,
+    }));
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("b")).unwrap(),
+        "edit b2"
+    );
+    assert!(!repo.0.join("c").exists());
+    repo.apply(Operation::Workflow(Workflow::ClearStashes));
+    assert_eq!(snapshot(&repo, Query::Stashes), Snapshot::Changes(vec![]));
+
+    repo.git(&["checkout", "--", "b"]);
+    std::fs::write(repo.0.join("a"), "branch edit").unwrap();
+    repo.apply(Operation::Workflow(Workflow::Stash {
+        message: "branch".into(),
+        keep_index: false,
+    }));
+    let Snapshot::Changes(stashes) = snapshot(&repo, Query::Stashes) else {
+        panic!()
+    };
+    repo.apply(Operation::Workflow(Workflow::UnstashBranch {
+        shelf: false,
+        id: stashes[0].id.clone(),
+        branch: "stash-branch".into(),
+    }));
+    assert_eq!(
+        Repository(&repo.0)
+            .git(&["branch", "--show-current"])
+            .unwrap()
+            .trim(),
+        "stash-branch"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("a")).unwrap(),
+        "branch edit"
+    );
+    assert_eq!(snapshot(&repo, Query::Stashes), Snapshot::Changes(vec![]));
+    repo.git(&["reset", "--hard", "HEAD"]);
+    repo.git(&["checkout", "main"]);
+
+    std::fs::write(repo.0.join("b"), "shelf branch").unwrap();
+    repo.apply(Operation::Workflow(Workflow::Shelve {
+        message: "branch".into(),
+        paths: vec!["b".into()],
+    }));
+    let Snapshot::Changes(entries) = snapshot(&repo, Query::Shelves) else {
+        panic!()
+    };
+    repo.apply(Operation::Workflow(Workflow::UnstashBranch {
+        shelf: true,
+        id: entries[0].id.clone(),
+        branch: "shelf-branch".into(),
+    }));
+    assert_eq!(
+        Repository(&repo.0)
+            .git(&["branch", "--show-current"])
+            .unwrap()
+            .trim(),
+        "shelf-branch"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("b")).unwrap(),
+        "shelf branch"
+    );
+    assert_eq!(snapshot(&repo, Query::Shelves), Snapshot::Changes(vec![]));
+    repo.git(&["reset", "--hard", "HEAD"]);
+    repo.git(&["checkout", "main"]);
+
+    std::fs::write(repo.0.join("a"), "discard a").unwrap();
+    std::fs::write(repo.0.join("b"), "keep b").unwrap();
+    repo.apply(Operation::Workflow(Workflow::Discard {
+        paths: vec!["a".into()],
+    }));
+    assert_eq!(std::fs::read_to_string(repo.0.join("a")).unwrap(), "base a");
+    assert_eq!(std::fs::read_to_string(repo.0.join("b")).unwrap(), "keep b");
+    std::fs::write(repo.0.join("log.txt"), "ignored").unwrap();
+    repo.apply(Operation::Workflow(Workflow::Ignore {
+        paths: vec!["log.txt".into()],
+    }));
+    let ignore = std::fs::read_to_string(repo.0.join(".gitignore")).unwrap();
+    assert!(ignore.lines().any(|line| line == "/log.txt"));
+    assert!(
+        !Repository(&repo.0)
+            .status()
+            .unwrap()
+            .iter()
+            .any(|change| change.path == "log.txt")
+    );
+    std::fs::write(repo.0.join("temp.txt"), "temporary").unwrap();
+    repo.apply(Operation::Workflow(Workflow::DeleteUntracked {
+        paths: vec!["temp.txt".into()],
+    }));
+    assert!(!repo.0.join("temp.txt").exists());
+}
+
+#[test]
+fn non_conflicting_resolution_only_stages_fully_mergeable_files() {
+    let repo = Repo::new("auto-merge");
+    std::fs::write(repo.0.join("simple.js"), "const a = f(1,2);\n").unwrap();
+    std::fs::write(repo.0.join("hard.js"), "base\n").unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "base"]);
+    repo.git(&["branch", "incoming"]);
+    std::fs::write(repo.0.join("simple.js"), "const a = f(3,2);\n").unwrap();
+    std::fs::write(repo.0.join("hard.js"), "ours\n").unwrap();
+    repo.git(&["commit", "-am", "ours"]);
+    repo.git(&["checkout", "incoming"]);
+    std::fs::write(repo.0.join("simple.js"), "const a = f(1,4);\n").unwrap();
+    std::fs::write(repo.0.join("hard.js"), "theirs\n").unwrap();
+    repo.git(&["commit", "-am", "theirs"]);
+    repo.git(&["checkout", "main"]);
+    repo.apply(Operation::Merge {
+        name: "incoming".into(),
+    });
+    repo.apply(Operation::Workflow(Workflow::ResolveNonConflicting));
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("simple.js")).unwrap(),
+        "const a = f(3,4);\n"
+    );
+    let changes = Repository(&repo.0).status().unwrap();
+    assert!(
+        changes
+            .iter()
+            .any(|change| change.path == "hard.js" && change.status == ChangeKind::Conflicted)
+    );
+    assert!(
+        changes
+            .iter()
+            .any(|change| change.path == "simple.js" && change.staged)
+    );
+    assert!(
+        !changes
+            .iter()
+            .any(|change| change.path == "simple.js" && change.status == ChangeKind::Conflicted)
+    );
+    assert_eq!(
+        snapshot(&repo, Query::Progress),
+        Snapshot::Progress(Some(Progress::Merging))
+    );
+}

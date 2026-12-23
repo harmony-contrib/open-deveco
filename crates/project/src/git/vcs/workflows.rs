@@ -117,6 +117,16 @@ impl Repository<'_> {
                     patch: self.saved_diff(*shelf, id)?.1,
                 });
             }
+            Query::SavedFiles { shelf, id } => {
+                return Ok(Response::CommitFiles {
+                    files: self.saved_files(*shelf, id)?,
+                });
+            }
+            Query::SavedFileDiff { shelf, id, path } => {
+                return Ok(Response::Diff {
+                    patch: self.saved_file_diff(*shelf, id, path)?,
+                });
+            }
             Query::Sources { only } => Snapshot::Sources(self.sources(only.as_deref())?),
             Query::Messages => Snapshot::Messages(if self.head()?.is_empty() {
                 Vec::new()
@@ -375,6 +385,7 @@ impl Repository<'_> {
             | Workflow::Tag { .. }
             | Workflow::DeleteTag { .. }
             | Workflow::PushTag { .. } => self.review_management(flow, p)?,
+            Workflow::ResolveNonConflicting => self.review_non_conflicting(p)?,
             _ => self.review_changes(flow, p, &changes)?,
         }
         Ok(plan)
@@ -462,6 +473,7 @@ impl Repository<'_> {
             | Workflow::Tag { .. }
             | Workflow::DeleteTag { .. }
             | Workflow::PushTag { .. } => self.apply_management(flow, target),
+            Workflow::ResolveNonConflicting => self.apply_non_conflicting(),
             _ => self.apply_changes(flow, plan),
         }
     }

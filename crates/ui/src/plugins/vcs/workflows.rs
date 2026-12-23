@@ -2,6 +2,7 @@
 //! the change tree. Dialogs are bound to the selected repository.
 mod commit;
 mod dialogs;
+mod saved;
 use super::*;
 use crate::{
     controls::{icon_button, option_checkbox, primary_button, tab_item},
@@ -38,6 +39,7 @@ pub(crate) enum Dialog {
     Stash,
     Shelve,
     Export,
+    UnstashAs,
     Apply,
     Compare,
     Messages,
@@ -65,6 +67,7 @@ impl Dialog {
             Self::Stash => "vcs.stash",
             Self::Shelve => "vcs.shelve",
             Self::Export => "vcs.create_patch",
+            Self::UnstashAs => "vcs.unstash_as_branch",
             Self::Apply => "vcs.apply_patch",
             Self::Compare => "vcs.compare_ref",
             Self::Messages => "vcs.messages",
@@ -103,9 +106,22 @@ pub(super) fn title(flow: &Workflow) -> &'static str {
         Workflow::AddWorktree { .. } => "vcs.new_worktree",
         Workflow::RemoveWorktree { .. } => "vcs.remove_worktree",
         Workflow::Stash { .. } => "vcs.stash",
+        Workflow::StashFiles { .. } => "vcs.stash_selected",
         Workflow::Restore { shelf, action, .. } => restore_title(*shelf, *action),
+        Workflow::RestoreSelected { shelf, action, .. } => match action {
+            Restore::Apply => "vcs.apply_selected",
+            Restore::Pop if *shelf => "vcs.unshelve_selected",
+            Restore::Pop => "vcs.pop",
+            Restore::Drop => "vcs.drop",
+        },
+        Workflow::UnstashBranch { .. } => "vcs.unstash_as_branch",
+        Workflow::ClearStashes => "vcs.clear_stashes",
         Workflow::Shelve { .. } => "vcs.shelve",
         Workflow::Export { .. } => "vcs.create_patch",
+        Workflow::Ignore { .. } => "vcs.add_to_gitignore",
+        Workflow::DeleteUntracked { .. } => "vcs.delete_untracked",
+        Workflow::Discard { .. } => "vcs.rollback",
+        Workflow::ResolveNonConflicting => "merge_view.apply_non_conflicting",
         Workflow::Apply(_) => "vcs.apply_patch",
         Workflow::Reformat { .. } => "vcs.reformat",
     }
@@ -120,6 +136,8 @@ struct Route {
 #[derive(Default, Clone)]
 struct Fields {
     previous: Option<String>,
+    id: String,
+    shelf: bool,
     reference: String,
     name: String,
     location: String,
@@ -169,6 +187,33 @@ pub(crate) fn show(page: Dialog) {
     );
 }
 
+/// Open a selection-backed dialog with exactly the rows chosen in the change
+/// tree. Other eligible rows stay visible but unchecked.
+pub(crate) fn show_paths(page: Dialog, paths: Vec<String>) {
+    let eligible = crate::projects::local::<Window>()
+        .with_untracked(|window| dialogs::path_list(&window.changes, page, false));
+    let wanted = paths
+        .into_iter()
+        .filter(|path| eligible.contains(path))
+        .collect::<std::collections::BTreeSet<_>>();
+    let excluded = eligible.difference(&wanted).cloned().collect();
+    show(page);
+    if matches!(page, Dialog::Stash | Dialog::Shelve | Dialog::Export) {
+        crate::projects::local::<Fields>().update(|fields| {
+            fields.excluded = excluded;
+        });
+    }
+}
+
+pub(super) fn show_unstash_as(shelf: bool, id: String) {
+    crate::projects::local::<Fields>().set(Fields {
+        id,
+        shelf,
+        ..Default::default()
+    });
+    select_page(Dialog::UnstashAs);
+}
+
 pub(super) fn at(page: Dialog, reference: String) {
     let Some(root) = store::git::selected() else {
         return;
@@ -206,6 +251,10 @@ pub(super) fn at(page: Dialog, reference: String) {
             base: fields.reference.clone(),
         }),
         Dialog::Stash | Dialog::Shelve | Dialog::Export => Operation::Status,
+        Dialog::UnstashAs => {
+            crate::projects::local::<Fields>().set(fields);
+            return select_page(Dialog::UnstashAs);
+        }
         _ => {
             crate::projects::local::<Fields>().set(fields);
             return select_page(page);
@@ -346,71 +395,11 @@ fn restore_title(shelf: bool, action: Restore) -> &'static str {
 }
 
 pub(super) fn saved(shelf: bool, items: &[SavedChange]) -> AnyElement {
-    let page = if shelf { Dialog::Shelve } else { Dialog::Stash };
-    let mut list = view()
-        .w_full()
-        .flex_col()
-        .gap_2()
-        .p_2()
-        .child(secondary_button(tr(page.key()), move || show(page)));
-    if items.is_empty() {
-        list = list.child(
-            text(tr("vcs.no_saved"))
-                .text_color(|| theme().muted_foreground)
-                .text_size(px(12.)),
-        );
-    }
-    for item in items {
-        let id = item.id.clone();
-        let mut row = view().w_full().gap_1().flex_row().items_center();
-        for action in [Restore::Apply, Restore::Pop, Restore::Drop] {
-            let id = id.clone();
-            row = row.child(secondary_button(
-                tr(restore_title(shelf, action)),
-                move || {
-                    run(Operation::Workflow(Workflow::Restore {
-                        shelf,
-                        id: id.clone(),
-                        action,
-                    }))
-                },
-            ));
-        }
-        list = list.child(
-            view()
-                .flex_col()
-                .w_full()
-                .gap_1()
-                .py_1()
-                .border_b_1()
-                .border_color(|| theme().border)
-                .child(
-                    nsh_base::button()
-                        .w_full()
-                        .h(px(26.))
-                        .px_1()
-                        .rounded(px(4.))
-                        .hover(|s| s.bg(|| theme().accent))
-                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                        .on_press(move || {
-                            run(Operation::Query(Query::SavedDiff {
-                                shelf,
-                                id: id.clone(),
-                            }))
-                        })
-                        .child(
-                            text(SharedString::from(item.title.clone()))
-                                .w_full()
-                                .text_left()
-                                .truncate()
-                                .text_size(px(13.))
-                                .text_color(|| theme().ring),
-                        ),
-                )
-                .child(row),
-        );
-    }
-    scroll().size_full().child(list).into_element()
+    saved::saved_view(shelf, items)
+}
+
+pub(super) fn reset_saved() {
+    saved::reset();
 }
 
 pub(super) fn seed_push(target: &vcs::PushTarget) {

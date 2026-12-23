@@ -126,6 +126,13 @@ pub fn workspace_shell() -> impl IntoElement {
         .child(when(crate::plugins::vcs::merge::listing, || {
             dynamic(crate::plugins::vcs::merge::conflicts)
         }))
+        .child(when(crate::plugins::vcs::merge::prompting, || {
+            dynamic(crate::plugins::vcs::merge::continue_dialog)
+        }))
+        .child(when(
+            crate::plugins::vcs::annotate::affected_open,
+            crate::plugins::vcs::annotate::affected_dialog,
+        ))
         .child(when(
             move || store::hover_tooltip().is_some(),
             hover_tooltip_popup,

@@ -1624,6 +1624,27 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::plugin::vcs::GitEditorInfo> {
         Ok(Default::default())
     }
+    /// Compare an editor snapshot and, when requested, annotate its lines with
+    /// the exact host options (whitespace, movement detection) in one pass.
+    fn git_editor_info(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        buffer: &str,
+        annotate: Option<&crate::plugin::vcs::AnnotateOptions>,
+    ) -> CoreResult<crate::plugin::vcs::GitEditorInfo> {
+        self.git_line_changes(workspace_root, relative_path, buffer, annotate.is_some())
+    }
+    /// Read a file's content and line annotations at one historical revision.
+    fn git_annotate_revision(
+        &self,
+        _workspace_root: &Path,
+        _relative_path: &str,
+        _revision: &str,
+        _options: &crate::plugin::vcs::AnnotateOptions,
+    ) -> CoreResult<crate::plugin::vcs::AnnotatedRevision> {
+        Err(crate::CoreError::NotImplemented("git annotate revision"))
+    }
     /// Resolve a saved editor change to a precise, repository-generated
     /// Stage/Unstage request. Overlapping index edits are not actionable.
     fn git_editor_hunk(
