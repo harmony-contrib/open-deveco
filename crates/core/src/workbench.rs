@@ -95,6 +95,8 @@ pub struct WorkspaceDock {
     pub left_split: Option<f32>,
     pub right_split: Option<f32>,
     pub bottom_split: Option<f32>,
+    /// Stripe icon order. Keys missing from the list keep their default tool order.
+    pub order: Vec<String>,
 }
 
 /// A reusable snapshot contains tool windows only. Editor state belongs to

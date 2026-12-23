@@ -31,6 +31,22 @@ dock_tool!(LeftToolTab, Left);
 dock_tool!(BottomTab, Bottom);
 dock_tool!(RightPanelTab, Right);
 
+/// Payload carried by a stripe tool button while the user drags it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DockDrag(pub Tool);
+
+pub(crate) fn dragged_tool(value: &DragValue) -> Option<Tool> {
+    value.downcast_ref::<DockDrag>().map(|drag| drag.0)
+}
+
+fn ensure_order(order: &mut Vec<String>) {
+    for tool in tools() {
+        if !order.iter().any(|key| key == tool.key()) {
+            order.push(tool.key().to_owned());
+        }
+    }
+}
+
 pub(crate) fn tools() -> impl Iterator<Item = Tool> {
     use BottomTab as B;
     use RightPanelTab as R;
@@ -200,9 +216,15 @@ impl Tool {
     }
     pub(crate) fn move_to(self, slot: Slot) {
         state().update(|s| {
-            let p = s.dock.saved.tools.entry(self.key().into()).or_default();
-            p.slot = Some(slot);
-            p.mode = Mode::Dock;
+            {
+                let p = s.dock.saved.tools.entry(self.key().into()).or_default();
+                p.slot = Some(slot);
+                p.mode = Mode::Dock;
+            }
+            let order = &mut s.dock.saved.order;
+            ensure_order(order);
+            order.retain(|key| key != self.key());
+            order.push(self.key().to_owned());
             s.open_tool(self);
         });
         set_active_tool(Some(self));
@@ -280,6 +302,10 @@ impl Layout {
     }
     pub(super) fn restore(mut saved: WorkspaceDock) -> Self {
         let ids = std::mem::take(&mut saved.open);
+        let mut seen = std::collections::HashSet::new();
+        saved
+            .order
+            .retain(|key| tools().any(|tool| tool.key() == key) && seen.insert(key.clone()));
         for p in saved.tools.values_mut() {
             let valid = |v: &f32| v.is_finite() && *v > 0.;
             p.width = p.width.filter(valid);
@@ -381,6 +407,67 @@ pub(crate) fn at(slot: Slot) -> Option<Tool> {
             .find(|&t| s.dock.docked(t) == Some(slot) && s.tool_visible(t))
     })
 }
+/// Pinned tools docked at `slot`, in persisted stripe order.
+pub(crate) fn slot_tools(slot: Slot) -> Vec<Tool> {
+    let order = state().with(|s| s.dock.saved.order.clone());
+    let mut items: Vec<(usize, Tool)> = tools()
+        .filter(|tool| tool.slot() == slot && tool.in_stripe())
+        .enumerate()
+        .collect();
+    items.sort_by_key(|(index, tool)| {
+        (
+            order
+                .iter()
+                .position(|key| key == tool.key())
+                .unwrap_or(usize::MAX),
+            *index,
+        )
+    });
+    items.into_iter().map(|(_, tool)| tool).collect()
+}
+
+/// Drop `dragged` onto `target`'s stripe icon, reordering within a slot or
+/// moving it to the target slot.
+pub(crate) fn drop_on_icon(dragged: Tool, target: Tool, before: bool) {
+    if dragged == target {
+        return;
+    }
+    let source_slot = dragged.slot();
+    let target_slot = target.slot();
+    state().update(|s| {
+        let order = &mut s.dock.saved.order;
+        ensure_order(order);
+        order.retain(|key| key != dragged.key());
+        let pos = order
+            .iter()
+            .position(|key| key == target.key())
+            .unwrap_or(order.len());
+        let at = if before {
+            pos
+        } else {
+            (pos + 1).min(order.len())
+        };
+        order.insert(at, dragged.key().to_owned());
+        if source_slot != target_slot {
+            let p = s.dock.saved.tools.entry(dragged.key().into()).or_default();
+            p.slot = Some(target_slot);
+            p.mode = Mode::Dock;
+            s.open_tool(dragged);
+        }
+    });
+    if source_slot != target_slot {
+        set_active_tool(Some(dragged));
+    }
+}
+
+/// Drop `dragged` on an empty part of the stripe segment for `slot`.
+pub(crate) fn drop_on_slot(dragged: Tool, slot: Slot) {
+    if dragged.slot() == slot && dragged.mode() == Mode::Dock {
+        return;
+    }
+    dragged.move_to(slot);
+}
+
 pub(crate) fn pair(slot: Slot) -> (Slot, Slot) {
     match side(slot) {
         Some(CompactPane::Left) => (Slot::LeftTop, Slot::LeftBottom),
@@ -558,4 +645,29 @@ pub fn select_right_stripe_tab(tab: RightPanelTab) {
 }
 pub fn select_bottom_stripe_tab(tab: BottomTab) {
     toggle(Tool::Bottom(tab))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restored_dock_keeps_valid_stripe_order_and_drops_unknown_keys() {
+        let saved = WorkspaceDock {
+            open: vec!["tabs.project".into()],
+            order: vec![
+                "tabs.structure".into(),
+                "removed.tool".into(),
+                "tabs.structure".into(),
+                "vcs.commit_tab".into(),
+            ],
+            ..Default::default()
+        };
+        let layout = Layout::restore(saved);
+        assert_eq!(
+            layout.snapshot().order,
+            vec!["tabs.structure".to_owned(), "vcs.commit_tab".to_owned()]
+        );
+        assert!(layout.is_open(LeftToolTab::Project));
+    }
 }

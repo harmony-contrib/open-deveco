@@ -1,7 +1,7 @@
 //! Help opens the Studio guide in the browser or a Quick Start tool in this project.
 use super::{RightPanelTab, stripes};
 use crate::{
-    controls::{button, icon_button},
+    controls::{button, command_shortcut_label, icon_button},
     i18n::tr,
     icons::Lucide,
     store::{
@@ -82,6 +82,24 @@ fn link(key: &'static str, run: fn()) -> ButtonElement {
         )
 }
 
+fn item_link(test_id: String, key: &'static str, run: impl Fn() + 'static) -> ButtonElement {
+    button()
+        .test_id(&test_id)
+        .max_w(relative(1.))
+        .cursor_pointer()
+        .on_press(run)
+        .rounded(px(4.))
+        .px_1()
+        .py_1()
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .child(
+            text(tr(key))
+                .text_size(px(12.))
+                .text_color(crate::theme::link),
+        )
+}
+
 fn card(title: &'static str) -> View {
     view()
         .min_w(px(0.))
@@ -146,6 +164,143 @@ fn tutorial() -> ButtonElement {
         )
 }
 
+fn project_structure() -> View {
+    let root = computed(store::current_project_root);
+    let modules = computed(store::project_modules);
+    card("learn.project_structure")
+        .w_full()
+        .child(dynamic(move || {
+            let root = root.get();
+            let modules = modules.get();
+            let project = store::project_name();
+            let mut body = view().w_full().flex_col().gap_2();
+            body = body.child(
+                text(move || {
+                    SharedString::from(format!(
+                        "{}: {}",
+                        nsh_core::t!("learn.current_project"),
+                        project
+                    ))
+                })
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground),
+            );
+            if modules.is_empty() {
+                body = body.child(
+                    text(tr("learn.no_project"))
+                        .text_size(px(12.5))
+                        .text_color(|| theme().muted_foreground),
+                );
+            } else {
+                for module in modules {
+                    let name = module.name.clone();
+                    let module_root = module.root.clone();
+                    let config = {
+                        let main = module_root.join("src/main/module.json5");
+                        if main.exists() {
+                            main
+                        } else {
+                            module_root.join("src/main/module.json")
+                        }
+                    };
+                    let build = module_root.join("build-profile.json5");
+                    let config_run = config.clone();
+                    let build_run = build.clone();
+                    body = body.child(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                text(name.clone())
+                                    .flex_1()
+                                    .min_w(px(60.))
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(item_link(
+                                format!("quick-start.module-{name}-config"),
+                                "learn.module_config",
+                                move || store::open_tab_by_path(&config_run),
+                            ))
+                            .child(item_link(
+                                format!("quick-start.module-{name}-build"),
+                                "learn.module_build_profile",
+                                move || store::open_tab_by_path(&build_run),
+                            )),
+                    );
+                }
+            }
+            let build_profile = root.join("build-profile.json5");
+            let oh_package = root.join("oh-package.json5");
+            let app_config = root.join("AppScope/app.json5");
+            body = body.child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(item_link(
+                        "quick-start.project-build-profile".into(),
+                        "learn.project_build_profile",
+                        move || store::open_tab_by_path(&build_profile),
+                    ))
+                    .child(item_link(
+                        "quick-start.project-oh-package".into(),
+                        "learn.oh_package",
+                        move || store::open_tab_by_path(&oh_package),
+                    ))
+                    .child(item_link(
+                        "quick-start.project-app-config".into(),
+                        "learn.app_config",
+                        move || store::open_tab_by_path(&app_config),
+                    )),
+            );
+            body.into_element()
+        }))
+}
+
+fn shortcut_reference() -> View {
+    const ITEMS: [(&str, &str); 7] = [
+        ("workbench.everywhere", "workbench.everywhere"),
+        ("workbench.commands", "workbench.commands"),
+        ("menu.open_project", "menu.open_project"),
+        ("menu.save_file", "menu.save_file"),
+        ("menu.find_in_files", "menu.find_in_files"),
+        ("menu.build_target", "menu.build_target"),
+        ("toolbar.run", "toolbar.run"),
+    ];
+    card("learn.shortcut_quick_reference").w_full().child(
+        view()
+            .w_full()
+            .flex_col()
+            .gap_1()
+            .children(ITEMS.map(|(label, action)| {
+                view()
+                    .test_id(&format!("quick-start.shortcut.{action}"))
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .py_1()
+                    .child(text(tr(label)).text_size(px(12.5)))
+                    .child(
+                        text(move || command_shortcut_label(action))
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground),
+                    )
+            }))
+            .child(item_link(
+                "quick-start.open-keymap".into(),
+                "learn.open_keymap",
+                || store::select_settings_page(store::SettingsPage::Keymap),
+            )),
+    )
+}
+
 fn resources() -> View {
     view()
         .w_full()
@@ -161,7 +316,8 @@ fn resources() -> View {
         .child(tutorial())
         .child(pair(
             card("learn.sample_tutorials")
-                .child(link("learn.sample_code", crate::welcome::samples::open)),
+                .child(link("learn.sample_code", crate::welcome::samples::open))
+                .child(link("learn.api_reference", store::source::reference::open)),
             card("menu.help").child(link("maintenance.issue", crate::maintenance::report)),
         ))
         .child(pair(
@@ -190,6 +346,8 @@ fn resources() -> View {
                     .child(link("kit.partner", store::kit::open_partners)),
             ),
         )
+        .child(project_structure())
+        .child(shortcut_reference())
 }
 
 pub(super) fn panel() -> View {
@@ -347,5 +505,93 @@ mod tests {
         ui.wait_for("id:learn.copy_guide")?;
         assert_eq!(ui.screen().opened_urls(), [GUIDE]);
         ui.wait_for("[0, 1] Some(0) true xunsaved")
+    }
+
+    static RAPID_ROOT: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+    #[component]
+    fn ProjectContextHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let root = RAPID_ROOT.lock().unwrap().clone().expect("project root");
+        let entry = root.join("entry");
+        store::seed_project_context(
+            root,
+            "DemoApp",
+            vec![open_deveco_core::ModuleInfo {
+                name: "entry".into(),
+                kind: open_deveco_core::ModuleKind::Entry,
+                root: entry,
+                targets: vec![],
+                abilities: vec![],
+                device_types: vec![],
+            }],
+        );
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || {
+                    store::active_file_path()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_default()
+                })
+                .test_id("quick-start.active-path"),
+            )
+            .child(
+                text(move || format!("api {}", crate::store::source::reference::window_open()))
+                    .test_id("quick-start.api-state"),
+            )
+            .child(when(store::show_settings_modal, || {
+                text(|| format!("{:?} open", store::settings_page()))
+            }))
+            .child(view().flex_1().min_h(px(0.)).child(panel()))
+            .child(crate::notices::stack())
+    }
+
+    #[test]
+    fn quick_start_opens_project_configs_shortcuts_and_api_reference() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let root = dir.path().to_path_buf();
+        let module_dir = root.join("entry/src/main");
+        std::fs::create_dir_all(&module_dir).map_err(|error| error.to_string())?;
+        for path in [
+            module_dir.join("module.json5"),
+            root.join("entry/build-profile.json5"),
+            root.join("build-profile.json5"),
+            root.join("oh-package.json5"),
+        ] {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            std::fs::write(&path, "{}").map_err(|error| error.to_string())?;
+        }
+        *RAPID_ROOT.lock().unwrap() = Some(root.clone());
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ProjectContextHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(760.), px(1800.));
+        let mut ui = Headless::start(config).unwrap();
+
+        ui.wait_for("Project Structure")?;
+        ui.wait_for("Current project: DemoApp")?;
+        ui.wait_for("id:quick-start.shortcut.workbench.commands")?;
+        ui.wait_for("id:quick-start.learn.api_reference")?;
+
+        ui.press("id:quick-start.module-entry-config")?;
+        ui.wait_for(&module_dir.join("module.json5").display().to_string())?;
+        ui.press("id:quick-start.module-entry-build")?;
+        ui.wait_for(&root.join("entry/build-profile.json5").display().to_string())?;
+        ui.press("id:quick-start.project-oh-package")?;
+        ui.wait_for(&root.join("oh-package.json5").display().to_string())?;
+
+        ui.press("id:quick-start.open-keymap")?;
+        ui.wait_for("Keymap open")?;
+        ui.press("id:quick-start.learn.api_reference")?;
+        ui.wait_for("api true")?;
+        *RAPID_ROOT.lock().unwrap() = None;
+        Ok(())
     }
 }

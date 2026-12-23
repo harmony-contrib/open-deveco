@@ -985,6 +985,19 @@ pub(crate) fn project_modules() -> Vec<open_deveco_core::ModuleInfo> {
     state().with(|s| s.project.modules.clone())
 }
 
+#[cfg(test)]
+pub(crate) fn seed_project_context(
+    root: PathBuf,
+    name: &str,
+    modules: Vec<open_deveco_core::ModuleInfo>,
+) {
+    state().update(|s| {
+        s.project.root = root;
+        s.project.name = name.to_owned();
+        s.project.modules = modules;
+    });
+}
+
 pub fn git_branch() -> Option<String> {
     state().with(|s| s.git_branch.clone())
 }

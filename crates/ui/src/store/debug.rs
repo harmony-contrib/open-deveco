@@ -245,7 +245,8 @@ pub(super) fn deploy(debug: bool) {
         None
     };
     if let Some(key) = error {
-        notices::post(
+        notices::post_in(
+            notices::NotificationGroup::Debug,
             notices::Level::Warning,
             nsh_core::t!(key),
             Some(notices::Action::Toolchain),
@@ -267,7 +268,8 @@ pub(super) fn deploy(debug: bool) {
         match state().with(configurations::deployment_requests) {
             Ok(reqs) => reqs,
             Err(error) => {
-                notices::post(
+                notices::post_in(
+                    notices::NotificationGroup::Debug,
                     notices::Level::Error,
                     error.clone(),
                     debug.then_some(notices::Action::Output),
@@ -289,7 +291,12 @@ pub(super) fn deploy(debug: bool) {
     let targets = run_targets();
     if sessions::conflicts(&targets, &bundle_name) {
         let message = nsh_core::t!("run_tabs.debug_conflict");
-        notices::post(notices::Level::Warning, message.clone(), None);
+        notices::post_in(
+            notices::NotificationGroup::Debug,
+            notices::Level::Warning,
+            message.clone(),
+            None,
+        );
         set_status_custom(message);
         return;
     }

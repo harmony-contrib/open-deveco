@@ -153,6 +153,17 @@ fn slot_content(slot: Slot, focus: ElementRef) -> View {
         ))
 }
 
+fn edge_drop_slot(first: Slot, event: &DragEvent) -> Slot {
+    let (a, b) = dock::pair(first);
+    let horizontal = first == Slot::BottomLeft;
+    let first_half = if horizontal {
+        event.position.x.0 < event.size.width.0 / 2.
+    } else {
+        event.position.y.0 < event.size.height.0 / 2.
+    };
+    if first_half { a } else { b }
+}
+
 fn edge(first: Slot, focus: [ElementRef; 6]) -> View {
     let (a, b) = dock::pair(first);
     let horizontal = first == Slot::BottomLeft;
@@ -162,12 +173,24 @@ fn edge(first: Slot, focus: [ElementRef; 6]) -> View {
         v_resizable()
     };
     let length = signal(0.);
+    let drop_slot = signal(None::<Slot>);
     let both = move || dock::at(a).is_some() && dock::at(b).is_some();
     let min = move || px((length.get() * 0.4_f32).min(if horizontal { 180. } else { 100. }));
     view()
         .size_full()
         .min_h(px(0.))
         .min_w(px(0.))
+        .relative()
+        .can_drop(|value: &DragValue| dock::dragged_tool(value).is_some())
+        .on_drag_over(move |event: &DragEvent| drop_slot.set(Some(edge_drop_slot(first, event))))
+        .on_drag_leave(move |_: &DragEvent| drop_slot.set(None))
+        .on_drop(move |event: &DragEvent| {
+            let slot = edge_drop_slot(first, event);
+            drop_slot.set(None);
+            if let Some(tool) = dock::dragged_tool(&event.value) {
+                tool.move_to(slot);
+            }
+        })
         .on_layout(move |bounds: &Bounds<Points>| {
             length.set(if horizontal {
                 bounds.size.width.0
@@ -198,6 +221,32 @@ fn edge(first: Slot, focus: [ElementRef; 6]) -> View {
                         .child(slot_content(b, focus[b as usize])),
                 ),
         )
+        .child(when(
+            move || drop_slot.get().is_some(),
+            move || {
+                let slot = drop_slot.get().unwrap_or(a);
+                let first_half = slot == a;
+                let preview = view()
+                    .test_id("dock.drop-preview")
+                    .pointer_events(PointerEvents::None)
+                    .absolute();
+                let preview = match (horizontal, first_half) {
+                    (true, true) => preview.top_0().bottom_0().left_0().w(relative(0.5)),
+                    (true, false) => preview.top_0().bottom_0().right_0().w(relative(0.5)),
+                    (false, true) => preview.left_0().right_0().top_0().h(relative(0.5)),
+                    (false, false) => preview.left_0().right_0().bottom_0().h(relative(0.5)),
+                };
+                preview
+                    .bg(|| theme().ring.opacity(0.16))
+                    .border_1()
+                    .border_color(|| theme().ring)
+                    .child(
+                        view()
+                            .test_id(&format!("dock.drop-preview.{slot:?}"))
+                            .size_full(),
+                    )
+            },
+        ))
 }
 
 fn main_row(focus: [ElementRef; 6]) -> View {

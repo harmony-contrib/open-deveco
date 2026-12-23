@@ -1,19 +1,21 @@
 //! Non-modal notifications and the workspace timeline.
 use crate::{
-    controls::{field_frame, hint_tooltip, icon_button, inline_input, lucide_icon, tool_title},
+    controls::{
+        field_frame, hint_tooltip, icon_button, inline_input, lucide_icon, scope_chip, tool_title,
+    },
     i18n::tr,
     icons::Lucide,
     store::{
         self, BottomTab,
-        notices::{self, Action, Level, Notice},
+        notices::{self, Action, Level, Notice, NotificationGroup},
     },
 };
-use nsh_base::{Anchor, button, theme, toast, toast_stack};
+use nsh_base::{Anchor, ButtonElement, button, theme, toast, toast_stack};
 use nsh_core::prelude::*;
+use std::collections::BTreeSet;
 
-fn action(n: &Notice, transient: bool) -> Option<AnyElement> {
-    let id = n.id;
-    let (key, run): (_, fn()) = match n.action? {
+fn action_link(action: Action, id: u64, transient: bool) -> AnyElement {
+    let (key, run): (_, fn()) = match action {
         Action::Output => ("interaction.output", || {
             if store::show_ohpm_window() {
                 store::toggle_ohpm_window();
@@ -33,15 +35,14 @@ fn action(n: &Notice, transient: bool) -> Option<AnyElement> {
         }),
         Action::Git => ("vcs.open", || crate::plugins::vcs::graph::open(None)),
     };
-    Some(
-        link(key, move || {
-            if transient {
-                notices::dismiss(id);
-            }
-            run();
-        })
-        .into_element(),
-    )
+    link(key, move || {
+        notices::mark_read(id);
+        if transient {
+            notices::dismiss(id);
+        }
+        run();
+    })
+    .into_element()
 }
 
 fn link(key: &'static str, run: impl Fn() + 'static) -> impl IntoElement {
@@ -57,6 +58,27 @@ fn link(key: &'static str, run: impl Fn() + 'static) -> impl IntoElement {
         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .child(
             text(tr(key))
+                .text_size(px(12.))
+                .text_color(crate::theme::link),
+        )
+}
+
+fn action_button(
+    test_id: &str,
+    label: impl Fn() -> SharedString + 'static,
+    run: impl Fn() + 'static,
+) -> ButtonElement {
+    button()
+        .test_id(test_id)
+        .cursor_pointer()
+        .h(px(23.))
+        .px_1()
+        .rounded(px(4.))
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .on_press(run)
+        .child(
+            text(label)
                 .text_size(px(12.))
                 .text_color(crate::theme::link),
         )
@@ -110,6 +132,24 @@ fn bind_escape(field: ElementRef, on_escape: impl Fn() + 'static) {
     });
 }
 
+fn message_body(
+    message: SharedString,
+    is_long: bool,
+    expanded: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    dynamic(move || {
+        let text_view = text(message.clone())
+            .text_size(px(12.5))
+            .w_full()
+            .min_w(px(0.));
+        if is_long && !expanded() {
+            text_view.number_of_lines(3).into_element()
+        } else {
+            text_view.into_element()
+        }
+    })
+}
+
 fn item(n: Notice, transient: bool) -> View {
     let (icon, key) = match n.level {
         Level::Success => (Lucide::CircleCheck, "interaction.success"),
@@ -117,6 +157,10 @@ fn item(n: Notice, transient: bool) -> View {
         Level::Error => (Lucide::CircleX, "interaction.error"),
         Level::Info => (Lucide::Info, "interaction.info"),
     };
+    let id = n.id;
+    let expanded = move || notices::is_expanded(id);
+    let is_long = n.message.chars().count() > 120 || n.message.lines().count() > 3;
+    let copy_message = n.message.to_string();
     let row = view()
         .w_full()
         .min_w(px(0.))
@@ -144,6 +188,20 @@ fn item(n: Notice, transient: bool) -> View {
                         .flex_row()
                         .items_center()
                         .gap_1()
+                        .child(when(
+                            move || !transient && !n.read,
+                            || {
+                                view()
+                                    .test_id("notice-unread")
+                                    .accessible(true)
+                                    .label(tr("interaction.unread"))
+                                    .w(px(7.))
+                                    .h(px(7.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(|| theme().ring)
+                            },
+                        ))
                         .child(
                             text(move || {
                                 let label = nsh_core::t!(key);
@@ -160,18 +218,52 @@ fn item(n: Notice, transient: bool) -> View {
                         )
                         .child(time_badge(&n)),
                 )
+                .child(message_body(n.message.clone(), is_long, expanded))
                 .child({
-                    let msg = text(n.message.clone())
-                        .text_size(px(12.5))
+                    let mut actions_row = view()
                         .w_full()
-                        .min_w(px(0.));
-                    if transient {
-                        msg.number_of_lines(3)
-                    } else {
-                        msg
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2();
+                    for action in n.actions.clone() {
+                        actions_row = actions_row.child(action_link(action, id, transient));
                     }
-                })
-                .child(action(&n, transient)),
+                    if is_long {
+                        actions_row = actions_row.child(action_button(
+                            "notice-expand",
+                            move || {
+                                SharedString::from(if expanded() {
+                                    nsh_core::t!("interaction.show_less")
+                                } else {
+                                    nsh_core::t!("interaction.show_more")
+                                })
+                            },
+                            move || {
+                                notices::toggle_expanded(id);
+                            },
+                        ));
+                    }
+                    actions_row = actions_row.child(action_button(
+                        "notice-copy",
+                        tr("interaction.copy"),
+                        move || {
+                            let message = copy_message.clone();
+                            store::copy_text_to_clipboard(
+                                &nsh_core::t!("interaction.copy_notice"),
+                                message,
+                            );
+                        },
+                    ));
+                    if !transient && !n.read {
+                        actions_row = actions_row.child(action_button(
+                            "notice-mark-read",
+                            tr("interaction.mark_read"),
+                            move || notices::mark_read(id),
+                        ));
+                    }
+                    actions_row
+                }),
         );
     if transient {
         row.child(
@@ -188,6 +280,35 @@ fn item(n: Notice, transient: bool) -> View {
     } else {
         row
     }
+}
+
+fn group_heading(group: NotificationGroup) -> View {
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            text(tr(group.label_key()))
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            scope_chip(
+                move || {
+                    SharedString::from(if notices::muted(group) {
+                        nsh_core::t!("interaction.show_again")
+                    } else {
+                        nsh_core::t!("interaction.dont_show_again")
+                    })
+                },
+                move || notices::muted(group),
+                move || notices::toggle_muted(group),
+            )
+            .test_id(&format!("notification-mute-{}", group.key())),
+        )
 }
 
 pub(crate) fn stack() -> impl IntoElement {
@@ -250,17 +371,36 @@ pub(crate) fn stack() -> impl IntoElement {
 
 pub(crate) fn timeline() -> impl IntoElement {
     let query = signal(String::new());
+    let levels = signal(Level::ALL.into_iter().collect::<BTreeSet<_>>());
+    let groups = signal(NotificationGroup::ALL.into_iter().collect::<BTreeSet<_>>());
     let panel_ref = element_ref();
     let filter_ref = element_ref();
     bind_escape(filter_ref, move || {
         query.set(String::new());
         panel_ref.focus();
     });
+    let toggle_level = move |level: Level| {
+        levels.update(|selected| {
+            if !selected.remove(&level) {
+                selected.insert(level);
+            }
+        });
+    };
+    let toggle_group = move |group: NotificationGroup| {
+        groups.update(|selected| {
+            if !selected.remove(&group) {
+                selected.insert(group);
+            }
+        });
+    };
     let rows = computed(move || {
         let needle = query.get().trim().to_lowercase();
+        let selected_levels = levels.get();
+        let selected_groups = groups.get();
         notices::history()
             .into_iter()
             .filter(|n| n.message.to_lowercase().contains(&needle))
+            .filter(|n| selected_levels.contains(&n.level) && selected_groups.contains(&n.group))
             .collect::<Vec<_>>()
     });
     view()
@@ -279,8 +419,23 @@ pub(crate) fn timeline() -> impl IntoElement {
                 .px_3()
                 .flex_row()
                 .items_center()
+                .gap_2()
                 .bg(|| theme().sidebar)
                 .child(tool_title(Lucide::Bell, tr("interaction.notices")).flex_1())
+                .child(when(
+                    move || notices::unread_count() > 0,
+                    || {
+                        text(move || {
+                            nsh_core::t!(
+                                "interaction.unread_count",
+                                count = notices::unread_count()
+                            )
+                        })
+                        .test_id("notification-unread")
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground)
+                    },
+                ))
                 .child(icon_button(
                     Lucide::Minus,
                     tr("explorer.hide_right_panel"),
@@ -311,6 +466,78 @@ pub(crate) fn timeline() -> impl IntoElement {
             view()
                 .w_full()
                 .px_3()
+                .pb_1()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    scope_chip(
+                        tr("interaction.do_not_disturb"),
+                        notices::dnd,
+                        notices::toggle_dnd,
+                    )
+                    .test_id("notification-dnd")
+                    .tooltip(hint_tooltip(tr("interaction.do_not_disturb_hint"))),
+                )
+                .child(link("interaction.mark_all_read", notices::mark_all_read))
+                .child(link("interaction.clear_all", notices::clear)),
+        )
+        .child(
+            view()
+                .w_full()
+                .px_3()
+                .py_1()
+                .flex_col()
+                .gap_1()
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(
+                            text(tr("interaction.severity"))
+                                .text_size(px(11.))
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .children(Level::ALL.map(|level| {
+                            scope_chip(
+                                tr(level.label_key()),
+                                move || levels.get().contains(&level),
+                                move || toggle_level(level),
+                            )
+                            .test_id(&format!("notification-level-{}", level.key()))
+                        })),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(
+                            text(tr("interaction.source"))
+                                .text_size(px(11.))
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .children(NotificationGroup::ALL.map(|group| {
+                            scope_chip(
+                                tr(group.label_key()),
+                                move || groups.get().contains(&group),
+                                move || toggle_group(group),
+                            )
+                            .test_id(&format!("notification-group-{}", group.key()))
+                        })),
+                ),
+        )
+        .child(
+            view()
+                .w_full()
+                .px_3()
+                .py_1()
                 .flex_row()
                 .items_center()
                 .justify_between()
@@ -318,31 +545,55 @@ pub(crate) fn timeline() -> impl IntoElement {
                     text(tr("interaction.timeline"))
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(link("interaction.clear_all", notices::clear)),
+                ),
         )
         .child(
-            scroll().flex_1().w_full().min_h(px(0.)).child(
-                view()
-                    .w_full()
-                    .p_3()
-                    .flex_col()
-                    .gap_2()
-                    .child(when(
-                        move || rows.with(Vec::is_empty),
-                        || text(tr("interaction.empty")).text_size(px(12.)),
-                    ))
-                    .child(each(
-                        move || rows.get(),
-                        |n| (n.id, n.count),
-                        |n, _| {
-                            item(n.get_untracked(), false)
-                                .p_2()
-                                .rounded(px(4.))
-                                .bg(|| theme().ring.opacity(0.08))
-                        },
-                    )),
-            ),
+            scroll()
+                .flex_1()
+                .w_full()
+                .min_h(px(0.))
+                .child(dynamic(move || {
+                    let rows = rows.get();
+                    if rows.is_empty() {
+                        return view()
+                            .w_full()
+                            .p_3()
+                            .child(
+                                text(tr("interaction.empty"))
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().muted_foreground),
+                            )
+                            .into_element();
+                    }
+                    let mut content = view().w_full().p_3().flex_col().gap_3();
+                    for group in NotificationGroup::ALL {
+                        let items = rows
+                            .iter()
+                            .filter(|n| n.group == group)
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        if items.is_empty() {
+                            continue;
+                        }
+                        let mut section = view()
+                            .w_full()
+                            .flex_col()
+                            .gap_2()
+                            .child(group_heading(group));
+                        for n in items {
+                            let id = n.id;
+                            section = section.child(
+                                item(n, false)
+                                    .test_id(&format!("notice-row-{id}"))
+                                    .p_2()
+                                    .rounded(px(4.))
+                                    .bg(|| theme().ring.opacity(0.08)),
+                            );
+                        }
+                        content = content.child(section);
+                    }
+                    content.into_element()
+                })),
         )
 }
 
@@ -357,7 +608,9 @@ mod tests {
     fn TimelineHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        notices::set_dnd(false);
         notices::clear();
+        notices::set_muted(NotificationGroup::Build, false);
         let day1 = chrono::Local
             .with_ymd_and_hms(2026, 12, 20, 9, 15, 10)
             .single()
@@ -393,5 +646,178 @@ mod tests {
         app.wait_for("sync alpha")?;
         assert_eq!(app.screen().input_text("id:notification-filter")?, Some(""));
         Ok(())
+    }
+
+    const LONG_MESSAGE: &str = "build failed again: the linker could not resolve ArkTS symbols, review the module build profile and retry the task after fixing every reported import, resource reference and native library dependency in this workspace";
+
+    #[component]
+    fn ControlHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::store::quick_preference(|prefs| {
+            prefs.notifications = Default::default();
+            prefs.notifications.do_not_disturb = true;
+        });
+        notices::clear();
+        let day1 = chrono::Local
+            .with_ymd_and_hms(2026, 12, 20, 9, 15, 10)
+            .single()
+            .expect("valid local timestamp");
+        let day2 = chrono::Local
+            .with_ymd_and_hms(2026, 12, 21, 9, 15, 42)
+            .single()
+            .expect("valid local timestamp");
+        let day3 = chrono::Local
+            .with_ymd_and_hms(2026, 12, 22, 9, 15, 42)
+            .single()
+            .expect("valid local timestamp");
+        notices::post_at_in(
+            NotificationGroup::Build,
+            Level::Error,
+            LONG_MESSAGE,
+            None,
+            day1,
+        );
+        notices::post_at_in(
+            NotificationGroup::Git,
+            Level::Info,
+            "git sync done",
+            None,
+            day2,
+        );
+        notices::post_actions_at_in(
+            NotificationGroup::Build,
+            Level::Warning,
+            "build warning",
+            vec![Action::Git, Action::CopyGuideLink],
+            day3,
+        );
+        crate::store::quick_preference(|prefs| {
+            prefs.notifications.do_not_disturb = false;
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || {
+                    format!(
+                        "dnd {} build-muted {} unread {} history {}",
+                        notices::dnd(),
+                        notices::muted(NotificationGroup::Build),
+                        notices::unread_count(),
+                        notices::history().len()
+                    )
+                })
+                .test_id("notice-test-state"),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(
+                        button()
+                            .test_id("test-post-build")
+                            .on_press(move || {
+                                notices::post_at_in(
+                                    NotificationGroup::Build,
+                                    Level::Error,
+                                    "muted build event",
+                                    None,
+                                    day1,
+                                )
+                            })
+                            .child(text("Post build")),
+                    )
+                    .child(
+                        button()
+                            .test_id("test-post-git")
+                            .on_press(move || {
+                                notices::post_at_in(
+                                    NotificationGroup::Git,
+                                    Level::Info,
+                                    "git event",
+                                    None,
+                                    day2,
+                                )
+                            })
+                            .child(text("Post git")),
+                    ),
+            )
+            .child(view().flex_1().min_h(px(0.)).child(timeline()))
+            .child(crate::notices::stack())
+    }
+
+    fn start_control_harness() -> Result<Headless, String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ControlHarness>());
+        config.viewport = nsh_engine::Size::new(px(520.), px(760.));
+        Headless::start(config).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn timeline_groups_filters_expands_and_mutes_sources() -> Result<(), String> {
+        let mut app = start_control_harness()?;
+        app.wait_for("dnd false build-muted false unread 3 history 3")?;
+        app.wait_for("build warning")?;
+        app.wait_for("git sync done")?;
+        assert_eq!(app.screen().count("id:notice-expand")?, 1);
+        assert_eq!(app.screen().count("id:vcs.open")?, 1);
+        assert_eq!(app.screen().count("id:learn.copy_guide")?, 1);
+
+        app.press("id:notice-expand")?;
+        app.wait_for("Show less")?;
+        app.press("id:notice-copy >> nth=0")?;
+        assert_eq!(app.screen().clipboard(), Some("build warning"));
+
+        app.press("id:notification-level-error")?;
+        app.wait_for_gone("text:/build failed again/", Duration::from_secs(1))?;
+        app.wait_for("git sync done")?;
+        app.press("id:notification-level-error")?;
+        app.wait_for("text:/build failed again/")?;
+
+        app.press("id:notification-group-git")?;
+        app.wait_for_gone("git sync done", Duration::from_secs(1))?;
+        app.wait_for("build warning")?;
+        app.press("id:notification-group-git")?;
+        app.wait_for("git sync done")?;
+
+        app.press("id:notification-mute-build")?;
+        app.wait_for("dnd false build-muted true unread 3 history 3")?;
+        app.press("id:test-post-build")?;
+        std::thread::sleep(Duration::from_millis(120));
+        app.wait_for("dnd false build-muted true unread 3 history 3")?;
+        assert!(app.screen().layout("id:notice-toast")?.is_none());
+        app.press("id:notification-mute-build")?;
+        app.wait_for("dnd false build-muted false unread 3 history 3")?;
+        app.press("id:test-post-build")?;
+        app.wait_for("dnd false build-muted false unread 4 history 4")?;
+        app.wait_for("muted build event")
+    }
+
+    #[test]
+    fn dnd_records_without_toasts_and_mark_all_read_clears_unread() -> Result<(), String> {
+        let mut app = start_control_harness()?;
+        app.wait_for("dnd false build-muted false unread 3 history 3")?;
+        app.press("id:notification-dnd")?;
+        app.wait_for("dnd true build-muted false unread 3 history 3")?;
+        app.press("id:test-post-git")?;
+        app.wait_for("dnd true build-muted false unread 4 history 4")?;
+        app.wait_for("git event")?;
+        assert!(app.screen().layout("id:notice-toast")?.is_none());
+
+        app.press("id:notification-dnd")?;
+        app.wait_for("dnd false build-muted false unread 4 history 4")?;
+        app.press("id:test-post-git")?;
+        app.wait_for("id:notice-toast")?;
+        app.wait_for("dnd false build-muted false unread 5 history 5")?;
+
+        app.press("id:interaction.mark_all_read")?;
+        app.wait_for("dnd false build-muted false unread 0 history 5")?;
+        assert!(app.screen().layout("id:notification-unread")?.is_none());
+
+        app.press("id:interaction.clear_all")?;
+        app.wait_for("dnd false build-muted false unread 0 history 0")?;
+        app.wait_for("No notifications")
     }
 }

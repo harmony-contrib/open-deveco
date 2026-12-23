@@ -507,31 +507,154 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
         move || entry.visible(),
         move || entry.toggle(),
     );
-    view()
+    let drop_before = signal(None::<bool>);
+    let row = view()
         .test_id(&format!("stripe.tool.{}", entry.key()))
         .w_full()
         .h(px(40.))
         .flex_shrink_0()
+        .relative()
         .items_center()
         .justify_center()
-        .child(with_context_menu(button, context_actions(entry)))
+        .child(with_context_menu(button, context_actions(entry)));
+    let row = if let Entry::Panel(tool) = entry {
+        row.drag_value(DragValue::new(dock::DockDrag(tool)))
+            .drag_preview(
+                view()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(6.))
+                    .bg(|| theme().popover)
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .child(
+                        text(move || tr(entry.title())())
+                            .text_size(px(12.))
+                            .text_color(|| theme().popover_foreground),
+                    ),
+            )
+            .can_drop(|value: &DragValue| dock::dragged_tool(value).is_some())
+            .on_drag_over(move |event: &DragEvent| {
+                let dragging = dock::dragged_tool(&event.value);
+                drop_before.set(
+                    (dragging != Some(tool)).then(|| event.position.y < event.size.height * 0.5),
+                );
+            })
+            .on_drag_leave(move |_: &DragEvent| drop_before.set(None))
+            .on_drop(move |event: &DragEvent| {
+                drop_before.set(None);
+                if let Some(dragged) = dock::dragged_tool(&event.value) {
+                    let before = event.position.y < event.size.height * 0.5;
+                    dock::drop_on_icon(dragged, tool, before);
+                }
+            })
+    } else {
+        row
+    };
+    row.child(when(
+        move || drop_before.get().is_some(),
+        move || {
+            view()
+                .test_id("stripe.drop-line")
+                .pointer_events(PointerEvents::None)
+                .absolute()
+                .left(px(4.))
+                .right(px(4.))
+                .h(px(2.))
+                .rounded(px(1.))
+                .bg(|| theme().ring)
+                .style_when(move || drop_before.get() == Some(true), |s| s.top_0())
+                .style_when(move || drop_before.get() == Some(false), |s| s.bottom_0())
+        },
+    ))
+    .child(when(
+        move || {
+            entry == Entry::Panel(Tool::Right(RightPanelTab::Notifications))
+                && crate::store::notices::unread_count() > 0
+        },
+        move || {
+            view()
+                .test_id("stripe.notifications.unread")
+                .pointer_events(PointerEvents::None)
+                .absolute()
+                .top(px(5.))
+                .right(px(4.))
+                .w(px(7.))
+                .h(px(7.))
+                .rounded_full()
+                .bg(|| theme().destructive)
+        },
+    ))
 }
 
 fn segment(slot: Slot, focus: [Signal<bool>; 6]) -> AnyElement {
-    each(
-        move || {
-            dock::tools()
-                .filter(|tool| tool.slot() == slot && tool.in_stripe())
-                .collect::<Vec<_>>()
-        },
-        |tool| tool.key(),
-        move |item, _| {
-            icon(
-                Entry::Panel(item.get_untracked()),
-                Some(focus[slot as usize]),
-            )
-        },
-    )
+    let over = signal(false);
+    view()
+        .test_id(&format!("stripe.segment.{slot:?}"))
+        .w_full()
+        .min_h(px(0.))
+        .flex_col()
+        .items_center()
+        .relative()
+        .style_when(move || over.get(), |s| s.bg(|| theme().accent))
+        .can_drop(|value: &DragValue| dock::dragged_tool(value).is_some())
+        .on_drag_enter(move |_: &DragEvent| over.set(true))
+        .on_drag_over(move |_: &DragEvent| over.set(true))
+        .on_drag_leave(move |_: &DragEvent| over.set(false))
+        .on_drop(move |event: &DragEvent| {
+            over.set(false);
+            if let Some(dragged) = dock::dragged_tool(&event.value) {
+                dock::drop_on_slot(dragged, slot);
+            }
+        })
+        .child(when(
+            move || over.get(),
+            move || {
+                view()
+                    .test_id(&format!("stripe.drop-preview.{slot:?}"))
+                    .pointer_events(PointerEvents::None)
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(2.))
+                    .bg(|| theme().ring)
+            },
+        ))
+        .child(each(
+            move || dock::slot_tools(slot),
+            |tool| tool.key(),
+            move |item, _| {
+                icon(
+                    Entry::Panel(item.get_untracked()),
+                    Some(focus[slot as usize]),
+                )
+            },
+        ))
+        .into_element()
+}
+
+fn stripe_slot(left: bool, event: &DragEvent) -> Slot {
+    let ratio = if event.size.height.0 > 0. {
+        event.position.y.0 / event.size.height.0
+    } else {
+        0.5
+    };
+    if left {
+        if ratio < 0.5 {
+            Slot::LeftTop
+        } else if ratio < 0.65 {
+            Slot::LeftBottom
+        } else {
+            Slot::BottomLeft
+        }
+    } else if ratio < 0.5 {
+        Slot::RightTop
+    } else if ratio < 0.65 {
+        Slot::RightBottom
+    } else {
+        Slot::BottomRight
+    }
 }
 
 fn divider() -> View {
@@ -544,13 +667,38 @@ fn divider() -> View {
 }
 
 pub(super) fn stripe(left: bool, focus: [Signal<bool>; 6]) -> impl IntoElement {
+    let drop_slot = signal(None::<Slot>);
     let rail = view()
         .w(px(40.))
         .h_full()
+        .relative()
         .flex_col()
         .items_center()
         .bg(|| theme().sidebar)
-        .border_color(|| theme().sidebar_border);
+        .border_color(|| theme().sidebar_border)
+        .can_drop(|value: &DragValue| dock::dragged_tool(value).is_some())
+        .on_drag_over(move |event: &DragEvent| drop_slot.set(Some(stripe_slot(left, event))))
+        .on_drag_leave(move |_: &DragEvent| drop_slot.set(None))
+        .on_drop(move |event: &DragEvent| {
+            drop_slot.set(None);
+            if let Some(dragged) = dock::dragged_tool(&event.value) {
+                dock::drop_on_slot(dragged, stripe_slot(left, event));
+            }
+        })
+        .child(when(
+            move || drop_slot.get().is_some(),
+            move || {
+                view()
+                    .test_id("stripe.rail-preview")
+                    .pointer_events(PointerEvents::None)
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(2.))
+                    .bg(|| theme().ring)
+            },
+        ));
     let gap = view().flex_1().min_h(px(20.));
     if left {
         rail.test_id("stripe.left")
@@ -760,6 +908,102 @@ mod tests {
         app.type_text("id:stripe.search", "todo")?;
         app.press("id:stripe.open.todo.title")?;
         app.wait_for("id:todo.filter")
+    }
+
+    fn drag_icon_to(app: &mut Headless, source: &str, x: f32, y: f32) -> Result<(), String> {
+        let bounds = app
+            .screen()
+            .layout(source)?
+            .ok_or_else(|| format!("missing {source}"))?
+            .bounds;
+        let center_x = bounds.origin.x.0 + bounds.size.width.0 / 2.;
+        let center_y = bounds.origin.y.0 + bounds.size.height.0 / 2.;
+        app.drag(
+            source,
+            nsh_core::geometry::point(px(x - center_x), px(y - center_y)),
+            Default::default(),
+        )
+    }
+
+    #[test]
+    fn dragging_stripe_tools_splits_the_left_edge_and_docks_on_the_bottom() -> Result<(), String> {
+        let mut app = workspace(Os::MacOs);
+        app.wait_for("id:stripe.more")?;
+        app.wait_for("id:dock.LeftTop")?;
+
+        let left = app.screen().layout("id:workspace-left")?.unwrap().bounds;
+        drag_icon_to(
+            &mut app,
+            "id:stripe.tool.tabs.structure",
+            left.origin.x.0 + left.size.width.0 * 0.5,
+            left.origin.y.0 + left.size.height.0 * 0.75,
+        )?;
+        app.wait_for("id:dock.LeftBottom")?;
+        app.wait_for("id:dock.LeftTop")?;
+        let top = app.screen().layout("id:dock.LeftTop")?.unwrap().bounds;
+        let bottom = app.screen().layout("id:dock.LeftBottom")?.unwrap().bounds;
+        assert!(top.size.height.0 > 80. && bottom.size.height.0 > 80.);
+        assert!(top.bottom().0 <= bottom.top().0 + 2.);
+
+        app.press("id:stripe.tool.tabs.terminal >> 终端")?;
+        app.wait_for("id:dock.BottomLeft")?;
+        let dock = app.screen().layout("id:workspace-dock")?.unwrap().bounds;
+        drag_icon_to(
+            &mut app,
+            "id:stripe.tool.tabs.previewer",
+            dock.origin.x.0 + dock.size.width.0 * 0.75,
+            dock.origin.y.0 + dock.size.height.0 * 0.5,
+        )?;
+        app.wait_for("id:dock.BottomRight")?;
+        app.wait_for("刷新预览")?;
+        let left_bottom = app.screen().layout("id:dock.BottomLeft")?.unwrap().bounds;
+        let right_bottom = app.screen().layout("id:dock.BottomRight")?.unwrap().bounds;
+        assert!(left_bottom.size.width.0 > 100. && right_bottom.size.width.0 > 100.);
+        assert!(left_bottom.origin.x.0 + left_bottom.size.width.0 <= right_bottom.origin.x.0 + 2.);
+        Ok(())
+    }
+
+    #[component]
+    fn OrderHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        view()
+            .size_full()
+            .flex_col()
+            .child(workspace_shell())
+            .child(
+                text(move || {
+                    store::dock::slot_tools(Slot::LeftTop)
+                        .into_iter()
+                        .map(|tool| tool.key())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .test_id("dock-order"),
+            )
+    }
+
+    #[test]
+    fn dragging_stripe_icons_reorders_them_and_tracks_dock_order() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<OrderHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("ordered stripes");
+        app.wait_for("tabs.project,tabs.structure,tabs.ohpm_index")?;
+        let project = app
+            .screen()
+            .layout("id:stripe.tool.tabs.project")?
+            .unwrap()
+            .bounds;
+        drag_icon_to(
+            &mut app,
+            "id:stripe.tool.tabs.structure",
+            project.origin.x.0 + project.size.width.0 * 0.5,
+            project.origin.y.0 + project.size.height.0 * 0.25,
+        )?;
+        app.wait_for("tabs.structure,tabs.project,tabs.ohpm_index")?;
+        Ok(())
     }
 
     #[test]

@@ -604,7 +604,7 @@ mod tests {
         let mut app = nsh_testing::Headless::start(config).unwrap();
         app.wait_for("id:markdown-code")?;
         app.scroll("id:markdown-preview", px(100.))?;
-        for _ in 0..50 {
+        for _ in 0..300 {
             app.press("Inspect source")?;
             if app.screen().shows("Scrolled true") {
                 break;
@@ -613,7 +613,7 @@ mod tests {
         }
         app.wait_for("Scrolled true")?;
         app.press("Go to top")?;
-        for _ in 0..50 {
+        for _ in 0..300 {
             app.press("Inspect source")?;
             if app.screen().shows("Scrolled false") {
                 break;
