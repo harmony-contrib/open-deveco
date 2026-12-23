@@ -2,7 +2,8 @@
 use super::console::selection::Selection;
 use crate::{
     controls::{
-        badge_pill, button, icon_button, primary_button, scope_chip, secondary_button, text_field,
+        badge_pill, button, config_menu, icon_button, menu_action, primary_button, scope_chip,
+        secondary_button, text_field,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -15,7 +16,9 @@ use nsh_core::{
     file_dialog::{OpenDialog, SaveDialog},
     prelude::*,
 };
-use open_deveco_core::{CrashStackFrame, FaultLogOptions, FaultLogSummary, SymbolicatedFaultLog};
+use open_deveco_core::{
+    ArchivedRelease, CrashStackFrame, FaultLogOptions, FaultLogSummary, SymbolicatedFaultLog,
+};
 use std::{
     path::PathBuf,
     sync::{
@@ -42,6 +45,9 @@ struct State {
     revision: u64,
     map: Option<PathBuf>,
     symbols: Option<PathBuf>,
+    releases: Vec<ArchivedRelease>,
+    releases_loaded: bool,
+    selected_release: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -316,11 +322,14 @@ fn choose(which: Pick) {
     });
 }
 fn set_override(which: Pick, value: Option<PathBuf>) {
-    state().update(|s| match which {
-        Pick::Cache => s.cache = value,
-        Pick::Map => s.map = value,
-        Pick::Symbols => s.symbols = value,
-        Pick::Log => unreachable!(),
+    state().update(|s| {
+        match which {
+            Pick::Cache => s.cache = value,
+            Pick::Map => s.map = value,
+            Pick::Symbols => s.symbols = value,
+            Pick::Log => unreachable!(),
+        }
+        s.selected_release = None;
     });
     if let Some(input) = state().with_untracked(|s| {
         (!s.active.raw.is_empty())
@@ -328,6 +337,101 @@ fn set_override(which: Pick, value: Option<PathBuf>) {
     }) {
         analyze(input)
     }
+}
+fn bind_release_paths(s: &mut State, directory: &std::path::Path, symbols: Option<PathBuf>) {
+    s.map = Some(directory.join("sourceMaps.map"));
+    s.cache = Some(directory.join("nameCache.json"));
+    s.symbols = symbols;
+    s.error.clear();
+    s.revision = s.revision.wrapping_add(1);
+    if s.paste {
+        s.active = Report::default();
+    }
+}
+fn apply_archive(s: &mut State, release: &ArchivedRelease) -> Option<(String, Arc<str>)> {
+    s.map = release.source_map.clone();
+    s.cache = release.name_cache.clone();
+    s.symbols = release.symbols.clone();
+    s.selected_release = Some(release.directory.clone());
+    s.error.clear();
+    (!s.active.raw.is_empty()).then(|| (s.active.selected.clone(), s.active.raw.clone()))
+}
+fn select_release(index: usize) {
+    let Some(release) = state().with_untracked(|s| s.releases.get(index).cloned()) else {
+        return;
+    };
+    let mut input = None;
+    state().update(|s| {
+        input = apply_archive(s, &release);
+    });
+    if let Some((name, raw)) = input {
+        analyze(Source::Text(name, raw));
+    }
+}
+fn load_releases_effect() {
+    let root = state().with(|s| s.root.clone());
+    let loaded = state().with(|s| s.releases_loaded);
+    if root.as_os_str().is_empty() || root != store::current_project_root() {
+        return;
+    }
+    if loaded {
+        return;
+    }
+    let releases = app_services()
+        .project
+        .archived_releases(&root)
+        .unwrap_or_default();
+    state().update(|s| {
+        if s.root == root {
+            s.releases = releases;
+            s.releases_loaded = true;
+        }
+    });
+}
+fn archived_label() -> SharedString {
+    state().with(|s| {
+        let Some(selected) = &s.selected_release else {
+            return nsh_core::t!("fault.release_none").into();
+        };
+        if let Some(release) = s.releases.iter().find(|r| &r.directory == selected) {
+            return format!("{}/{}/{}", release.batch, release.product, release.module).into();
+        }
+        selected
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+            .into()
+    })
+}
+fn archived_releases_row() -> impl IntoElement {
+    let releases = state().with(|s| s.releases.clone());
+    let mut items = Vec::new();
+    if releases.is_empty() {
+        items.push(
+            menu_action(tr("fault.no_release"), || {})
+                .disabled(|| true)
+                .into_element(),
+        );
+    } else {
+        for (index, release) in releases.into_iter().enumerate() {
+            let label = format!("{}/{}/{}", release.batch, release.product, release.module);
+            items.push(menu_action(label, move || select_release(index)).into_element());
+        }
+    }
+    row()
+        .w_full()
+        .child(
+            text(tr("fault.release"))
+                .w(px(92.))
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(view().flex_1().min_w(px(0.)).child(config_menu(
+            Lucide::Package,
+            archived_label,
+            || px(260.),
+            items,
+        )))
 }
 fn export() {
     let text = state().with_untracked(|s| s.active.raw.clone());
@@ -696,6 +800,7 @@ fn inputs() -> impl IntoElement {
                     .child(records())
             }),
         )
+        .child(archived_releases_row())
         .child(option_row(Pick::Map, "fault.map"))
         .child(option_row(Pick::Symbols, "fault.symbols"))
         .child(option_row(Pick::Cache, "fault.cache"))
@@ -747,6 +852,7 @@ fn details() -> impl IntoElement {
 }
 
 pub(super) fn panes() -> impl IntoElement {
+    effect(load_releases_effect);
     view()
         .flex_row()
         .w_full()
@@ -836,14 +942,21 @@ pub(crate) fn open_file(path: PathBuf) {
 pub(crate) fn use_release(directory: PathBuf) {
     cancel();
     sync_target();
-    switch_tab(true);
+    let root = store::current_project_root();
+    let service = app_services().project;
+    let symbols = service.release_symbol_dir(&root, &directory);
+    let releases = service.archived_releases(&root).unwrap_or_default();
     state().update(|s| {
-        s.map = Some(directory.join("sourceMaps.map"));
-        s.cache = Some(directory.join("nameCache.json"));
-        s.symbols = None;
-        s.error.clear();
-        s.active = Report::default();
-        s.revision = s.revision.wrapping_add(1);
+        bind_release_paths(s, &directory, symbols);
+        if !releases.is_empty() {
+            s.releases = releases;
+            s.releases_loaded = true;
+        }
+        s.selected_release = s
+            .releases
+            .iter()
+            .find(|release| release.directory == directory)
+            .map(|release| release.directory.clone());
     });
     if !store::BottomTab::HiLog.visible() {
         store::select_bottom_stripe_tab(store::BottomTab::HiLog);
@@ -1112,6 +1225,125 @@ mod tests {
         ui.press("Fault Analysis")?;
         ui.press("id:fault.frame.0")?;
         ui.wait_for("active=Some(1)")?;
+        Ok(())
+    }
+    #[test]
+    fn release_binding_keeps_the_current_tab_and_sets_native_symbols() {
+        let directory = PathBuf::from("/tmp/release/default/entry");
+        let symbols = Some(PathBuf::from("/tmp/release/default/symbols"));
+        for paste in [false, true] {
+            let mut s = State {
+                paste,
+                pasted: "pasted stack".into(),
+                active: Report {
+                    raw: "stack".into(),
+                    selected: "record".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            bind_release_paths(&mut s, &directory, symbols.clone());
+            assert_eq!(s.paste, paste);
+            assert_eq!(s.pasted, "pasted stack");
+            assert_eq!(s.map, Some(directory.join("sourceMaps.map")));
+            assert_eq!(s.cache, Some(directory.join("nameCache.json")));
+            assert_eq!(s.symbols, symbols);
+            if paste {
+                assert!(s.active.raw.is_empty());
+            } else {
+                assert_eq!(s.active.raw.as_ref(), "stack");
+                assert_eq!(s.active.selected, "record");
+            }
+        }
+    }
+
+    #[test]
+    fn archived_release_selection_binds_map_cache_and_symbols() {
+        let release = ArchivedRelease {
+            batch: "2026-01".into(),
+            product: "default".into(),
+            module: "entry".into(),
+            directory: PathBuf::from("/tmp/release/2026-01/default/entry"),
+            source_map: Some(PathBuf::from(
+                "/tmp/release/2026-01/default/entry/sourceMaps.map",
+            )),
+            name_cache: Some(PathBuf::from(
+                "/tmp/release/2026-01/default/entry/nameCache.json",
+            )),
+            symbols: Some(PathBuf::from("/tmp/release/2026-01/default/symbols")),
+            modified: 1,
+        };
+        let mut s = State {
+            active: Report {
+                raw: "Thread 1".into(),
+                selected: "crash.txt".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let input = apply_archive(&mut s, &release).unwrap();
+        assert_eq!(input.0, "crash.txt");
+        assert_eq!(input.1.as_ref(), "Thread 1");
+        assert_eq!(s.map, release.source_map);
+        assert_eq!(s.cache, release.name_cache);
+        assert_eq!(s.symbols, release.symbols);
+        assert_eq!(s.selected_release, Some(release.directory.clone()));
+        let empty = State::default();
+        assert!(apply_archive(&mut State::default(), &release).is_none());
+        assert!(empty.map.is_none());
+    }
+
+    #[component]
+    fn ArchivedReleaseHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let root = store::current_project_root();
+        state().set(State {
+            root,
+            paste: true,
+            releases_loaded: true,
+            releases: vec![ArchivedRelease {
+                batch: "batch".into(),
+                product: "default".into(),
+                module: "entry".into(),
+                directory: PathBuf::from("/tmp/archive/entry"),
+                source_map: Some(PathBuf::from("/tmp/archive/entry/sourceMaps.map")),
+                name_cache: Some(PathBuf::from("/tmp/archive/entry/nameCache.json")),
+                symbols: Some(PathBuf::from("/tmp/archive/symbols")),
+                modified: 1,
+            }],
+            ..Default::default()
+        });
+        column()
+            .h_full()
+            .child(tabs(signal(false)))
+            .child(panes())
+            .child(text(move || {
+                state().with(|s| {
+                    format!(
+                        "map={:?} cache={:?} symbols={:?} paste={}",
+                        s.map, s.cache, s.symbols, s.paste
+                    )
+                })
+            }))
+    }
+
+    #[test]
+    fn archived_release_menu_binds_all_mapping_paths() -> Result<(), String> {
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ArchivedReleaseHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(1024.), px(500.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("Choose archived release")?;
+        ui.press("Choose archived release")?;
+        ui.wait_for("batch/default/entry")?;
+        ui.press("batch/default/entry")?;
+        ui.wait_for(
+            r#"map=Some("/tmp/archive/entry/sourceMaps.map") cache=Some("/tmp/archive/entry/nameCache.json") symbols=Some("/tmp/archive/symbols") paste=true"#,
+        )?;
         Ok(())
     }
 }

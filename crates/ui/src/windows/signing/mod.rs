@@ -59,6 +59,7 @@ struct Session {
     adding: bool,
     automatic: bool,
     cert: Option<CertificateInfo>,
+    certs: BTreeMap<String, CertificateInfo>,
     report: Option<SignatureVerification>,
     transfer: Option<package::Transfer>,
     busy: bool,
@@ -227,6 +228,17 @@ pub(crate) fn open_wizard() {
 }
 pub(crate) fn open_upload() {
     open(Page::Upload)
+}
+pub(crate) fn open_upload_with_package(path: PathBuf) {
+    open(Page::Upload);
+    state().update(|s| {
+        s.fields
+            .insert("signing.package", path.display().to_string());
+        s.report = None;
+        s.transfer = None;
+        s.message.clear();
+        s.failed = false;
+    });
 }
 
 fn window(

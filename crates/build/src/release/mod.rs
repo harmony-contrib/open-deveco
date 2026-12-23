@@ -278,6 +278,7 @@ impl BuildRunner {
                 )?);
             }
             let mut mappings = BTreeMap::new();
+            let mut symbols = false;
             for module in &plan.modules {
                 self.release_active()?;
                 let relative = module.directory.strip_prefix(&root).map_err(invalid)?;
@@ -291,9 +292,27 @@ impl BuildRunner {
                 if !files.is_empty() {
                     mappings.insert(module.name.clone(), files);
                 }
+                self.release_active()?;
+                symbols |= staging::symbols(&source, &root, &dir, plan, module)?;
             }
+            let mut packages = Vec::new();
+            for item in fs::read_dir(&dir).map_err(io)? {
+                let path = item.map_err(io)?.path();
+                let extension = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if path.is_file() && matches!(extension.as_str(), "app" | "hap" | "hsp" | "har") {
+                    packages.push(path);
+                }
+            }
+            packages.sort();
+            let directory = destination.join(&plan.product);
             reports.push(ReleaseArchive {
-                directory: destination.join(&plan.product),
+                symbols: symbols.then(|| directory.join("symbols")),
+                packages,
+                directory,
                 product: plan.product.clone(),
                 bundle: identity.bundle,
                 permissions: permissions.into_iter().collect(),

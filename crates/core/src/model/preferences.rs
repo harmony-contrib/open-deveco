@@ -1,6 +1,6 @@
 //! Persistent IDE preferences and editable, revision-checked project metadata.
 mod editor;
-use super::{ModuleTargetInfo, ProductInfo};
+use super::ProductInfo;
 pub use editor::*;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -173,6 +173,79 @@ impl std::fmt::Debug for IdePreferences {
     }
 }
 
+/// Structured `externalNativeOptions` from a module build profile.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExternalNativeOptions {
+    pub path: String,
+    pub abi_filters: Vec<String>,
+    pub cpp_flags: String,
+    /// The schema accepts a string or an array. The draft keeps one line.
+    pub arguments: String,
+}
+
+/// Structured `arkOptions` from a module build profile.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ArkOptions {
+    pub types: Vec<String>,
+    pub runtime_only_sources: Vec<String>,
+    pub runtime_only_packages: Vec<String>,
+    pub runtime_only_exclude_packages: Vec<String>,
+    pub branch_elimination: Option<bool>,
+    /// `arkOptions.obfuscation.ruleOptions.files`.
+    pub rule_files: Vec<String>,
+    /// `arkOptions.obfuscation.consumerFiles`.
+    pub consumer_files: Vec<String>,
+}
+
+/// Structured `nativeLib` options from a module build profile.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NativeLibOptions {
+    pub abi_filters: Vec<String>,
+    pub excludes: Vec<String>,
+    pub debug_symbol_strip: Option<bool>,
+    pub header_paths: Vec<String>,
+}
+
+/// Editable build options shared by a module's `buildOption` and the project
+/// `buildModeSet[].buildOption` entries. Unset optionals are omitted on write.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModuleBuildOptions {
+    pub debuggable: Option<bool>,
+    pub external_native: ExternalNativeOptions,
+    /// `resOptions.compression.media.enable`.
+    pub res_compression: Option<bool>,
+    pub ark: ArkOptions,
+    /// `sourceOption.workers`.
+    pub workers: Vec<String>,
+    pub native_lib: NativeLibOptions,
+}
+
+/// A module target with its project mapping and module-level configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureTarget {
+    pub name: String,
+    /// An empty mapping makes a production target available to every product.
+    pub apply_to_products: Vec<String>,
+    /// `source.pages`.
+    pub source_pages: Vec<String>,
+    /// `source.abilities[].name`.
+    pub source_abilities: Vec<String>,
+    /// `resource.directories`.
+    pub resource_directories: Vec<String>,
+    /// `runtimeOS`.
+    pub runtime_os: Option<String>,
+    /// `config.deviceType`.
+    pub device_types: Vec<String>,
+}
+
+impl StructureTarget {
+    pub fn applies_to(&self, product: &str) -> bool {
+        self.name != "ohosTest"
+            && (self.apply_to_products.is_empty()
+                || self.apply_to_products.iter().any(|p| p == product))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StructureModule {
     pub name: String,
@@ -180,7 +253,9 @@ pub struct StructureModule {
     pub kind: String,
     pub api_type: String,
     pub language: String,
-    pub targets: Vec<ModuleTargetInfo>,
+    pub targets: Vec<StructureTarget>,
+    /// `buildOption` in the module's own `build-profile.json5`.
+    pub build_option: ModuleBuildOptions,
     /// Names of other workspace modules referenced by the module's package manifest.
     pub dependencies: Vec<String>,
     /// Editable third-party dependencies only. Workspace links are modeled separately.
@@ -197,6 +272,8 @@ pub struct ProjectStructureSnapshot {
     pub version_code: Option<String>,
     pub products: Vec<ProductInfo>,
     pub build_modes: Vec<String>,
+    /// Structured `buildOption` for each project build mode that configures one.
+    pub build_mode_options: BTreeMap<String, ModuleBuildOptions>,
     pub modules: Vec<StructureModule>,
     /// Editable string versions in the project manifest, grouped by OHPM scope.
     pub packages: BTreeMap<String, Vec<(String, String)>>,

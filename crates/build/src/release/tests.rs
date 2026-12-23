@@ -231,3 +231,43 @@ fn linked_dependencies_are_copied_privately_and_aliases_cannot_expose_keys() {
     symlink("secret.key", dep.join("alias")).unwrap();
     assert!(staging::project(&BuildRunner::new(), &root, &temp.path().join("other")).is_err());
 }
+
+#[test]
+fn archived_release_symbols_copy_unstripped_native_libraries() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let module_dir = root.join("entry");
+    fs::create_dir_all(&module_dir).unwrap();
+    let staged = temp.path().join("staged");
+    let libs = staged.join("entry/build/store/intermediates/libs/mobile/arm64-v8a");
+    fs::create_dir_all(&libs).unwrap();
+    fs::write(libs.join("libentry.so"), "unstripped").unwrap();
+    let cxx = staged.join("entry/build/store/intermediates/.cxx/mobile/obj/arm64-v8a");
+    fs::create_dir_all(&cxx).unwrap();
+    fs::write(cxx.join("libnative.so.debug"), "symbols").unwrap();
+    let stripped =
+        staged.join("entry/build/store/intermediates/stripped_native_libs/mobile/arm64-v8a");
+    fs::create_dir_all(&stripped).unwrap();
+    fs::write(stripped.join("libstripped.so"), "stripped").unwrap();
+    let dest = temp.path().join("archive/default");
+    fs::create_dir_all(&dest).unwrap();
+    let module = ReleaseModule {
+        name: "entry".into(),
+        kind: ModuleKind::Entry,
+        obfuscated: false,
+        directory: module_dir.clone(),
+        target: "mobile".into(),
+    };
+    let plan = ReleasePlan {
+        product: "store".into(),
+        build_mode: "release".into(),
+        modules: vec![module.clone()],
+    };
+    assert!(staging::symbols(&staged, &root, &dest, &plan, &module).unwrap());
+    assert_eq!(
+        fs::read(dest.join("symbols/entry/libentry.so")).unwrap(),
+        b"unstripped"
+    );
+    assert!(dest.join("symbols/entry/libnative.so.debug").is_file());
+    assert!(!dest.join("symbols/entry/libstripped.so").exists());
+}

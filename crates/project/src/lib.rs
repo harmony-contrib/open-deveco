@@ -626,6 +626,12 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ProjectStructureSnapshot> {
         scanner::structure::save(self, root, draft)
     }
+    fn archived_releases(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::ArchivedRelease>> {
+        cloud::archived_releases(root)
+    }
+    fn release_symbol_dir(&self, _root: &Path, directory: &Path) -> Option<std::path::PathBuf> {
+        cloud::release_symbol_dir(directory)
+    }
     fn preview_presets(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::PreviewPreset>> {
         let key = format!("preview.profiles.{}", root.display());
         self.db

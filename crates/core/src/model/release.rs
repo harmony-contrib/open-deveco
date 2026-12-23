@@ -33,7 +33,8 @@ pub struct ReleasePlan {
     pub modules: Vec<ReleaseModule>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ReleaseArchive {
     pub directory: PathBuf,
     pub product: String,
@@ -42,4 +43,22 @@ pub struct ReleaseArchive {
     pub modules: Vec<String>,
     /// Only mapping files actually emitted by the selected build variant.
     pub mappings: BTreeMap<String, Vec<String>>,
+    /// Signed `.app`, `.hap`, `.hsp` and `.har` files archived for this product.
+    pub packages: Vec<PathBuf>,
+    /// Unstripped native `.so` debug symbols archived for this product.
+    pub symbols: Option<PathBuf>,
+}
+
+/// One archived release mapping set under `build/releases`, ready to bind in FaultLog.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ArchivedRelease {
+    pub batch: String,
+    pub product: String,
+    pub module: String,
+    pub directory: PathBuf,
+    pub source_map: Option<PathBuf>,
+    pub name_cache: Option<PathBuf>,
+    pub symbols: Option<PathBuf>,
+    pub modified: u64,
 }

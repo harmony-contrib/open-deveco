@@ -1,5 +1,5 @@
 use super::{BuildRunner, CoreResult, Path, PathBuf, Value, fs, invalid, io};
-use open_deveco_core::ReleaseModule;
+use open_deveco_core::{ReleaseModule, ReleasePlan};
 
 pub(super) fn archive_root(root: &Path) -> CoreResult<PathBuf> {
     let mut path = root.to_owned();
@@ -187,6 +187,67 @@ pub(super) fn checked(root: &Path, path: &Path) -> CoreResult<PathBuf> {
         return Err(invalid("Unexpected release output path"));
     }
     Ok(actual)
+}
+
+fn copy_symbols(from: &Path, to: &Path, depth: usize, count: &mut usize) -> CoreResult<()> {
+    if depth > 8 || *count >= 256 {
+        return Ok(());
+    }
+    for item in fs::read_dir(from).map_err(io)? {
+        let item = item.map_err(io)?;
+        let kind = item.file_type().map_err(io)?;
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            if matches!(
+                item.file_name().to_str(),
+                Some("stripped_native_libs" | "stripped" | "binxo")
+            ) {
+                continue;
+            }
+            copy_symbols(&item.path(), to, depth + 1, count)?;
+        } else if kind.is_file() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".so") || name.ends_with(".so.debug") {
+                fs::create_dir_all(to).map_err(io)?;
+                fs::copy(item.path(), to.join(&name)).map_err(io)?;
+                *count += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Archive unstripped native `.so` files from the staged build before the
+/// temporary source tree is removed. Stripped packaging outputs are skipped.
+pub(super) fn symbols(
+    staged: &Path,
+    root: &Path,
+    dest: &Path,
+    plan: &ReleasePlan,
+    module: &ReleaseModule,
+) -> CoreResult<bool> {
+    let Ok(relative) = module.directory.strip_prefix(root) else {
+        return Ok(false);
+    };
+    let intermediates = staged
+        .join(relative)
+        .join("build")
+        .join(&plan.product)
+        .join("intermediates");
+    let mut count = 0;
+    let target = dest.join("symbols").join(&module.name);
+    for base in [
+        intermediates.join("libs").join(&module.target),
+        intermediates.join(".cxx").join(&module.target),
+        intermediates.join("cmake").join(&module.target),
+    ] {
+        if base.is_dir() {
+            copy_symbols(&base, &target, 0, &mut count)?;
+        }
+    }
+    Ok(count > 0)
 }
 
 pub(super) fn maps(

@@ -891,6 +891,21 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::ProjectStructureSnapshot> {
         Err(crate::CoreError::NotImplemented("project structure"))
     }
+    /// Archived release mapping sets under `build/releases`, newest first.
+    fn archived_releases(&self, _root: &Path) -> CoreResult<Vec<crate::ArchivedRelease>> {
+        Ok(Vec::new())
+    }
+    /// Unstripped native `.so` debug symbols associated with a release archive.
+    fn release_symbol_dir(&self, _root: &Path, directory: &Path) -> Option<PathBuf> {
+        let mut candidates = vec![directory.join("symbols")];
+        if let Some(parent) = directory.parent() {
+            candidates.push(parent.join("symbols"));
+        }
+        candidates.into_iter().find(|path| {
+            path.symlink_metadata()
+                .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+        })
+    }
     fn preview_presets(&self, _root: &Path) -> CoreResult<Vec<crate::PreviewPreset>> {
         Ok(Vec::new())
     }

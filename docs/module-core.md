@@ -261,7 +261,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 ## 发布服务
 
-工程服务通过 `Obfuscation` 传递模块的混淆编辑快照，通过 `ReleasePlan` 描述一个产品的模块与目标。构建服务的 `release` 接收计划列表和工具链，返回包含归档目录、模块和权限的 `ReleaseArchive` 列表。密钥和口令不进入发布计划或归档结果。
+工程服务通过 `Obfuscation` 传递模块的混淆编辑快照，通过 `ReleasePlan` 描述一个产品的模块与目标。构建服务的 `release` 接收计划列表和工具链，返回包含归档目录、模块、权限、已签名包（`packages`）与原生符号目录（`symbols`）的 `ReleaseArchive` 列表。`ProjectService::archived_releases` 返回带 `sourceMaps.map`、`nameCache.json` 和符号目录的 `ArchivedRelease` 列表，`release_symbol_dir` 解析目录对应的符号位置。`ModuleBuildOptions` 与 `StructureTarget` 描述工程结构中可编辑的模块构建选项、目标和工程构建模式选项。密钥和口令不进入发布计划或归档结果。
 
 ## 可取消的后台任务
 
