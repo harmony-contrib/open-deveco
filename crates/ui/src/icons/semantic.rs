@@ -258,6 +258,7 @@ impl RightPanelTab {
             Self::Hierarchy => Lucide::GitBranch,
             Self::IncludeHierarchy => Lucide::FileCodeCorner,
             Self::ApiReference => Lucide::BookOpen,
+            Self::Documentation => Lucide::FileText,
             Self::Previewer => Lucide::Eye,
             Self::GraphicsProfiler => Lucide::Clapperboard,
             Self::Simulator => Lucide::Gamepad2,

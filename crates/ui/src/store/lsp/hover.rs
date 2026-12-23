@@ -74,7 +74,9 @@ pub(crate) fn request_pane_hover(
     page_x: f32,
     page_y: f32,
 ) {
-    if crate::modals::is_open() {
+    if crate::modals::is_open()
+        || state().with_untracked(|s| s.hover_tooltip.as_ref().is_some_and(|tip| tip.doc_pinned))
+    {
         return;
     }
     cancel_exit(false);
@@ -120,31 +122,31 @@ pub(crate) fn request_pane_hover(
                 return Err("superseded".into());
             }
             let symbol = symbol_word_at(&text, pos.line, pos.column);
-            let mut info = services
+            let mut doc = services
                 .lsp
-                .hover(&file.full_path, &text, pos)
+                .documentation(&file.full_path, &text, pos)
                 .unwrap_or_else(|e| {
-                    log::debug!("Language server hover: {e}");
+                    log::debug!("Language server documentation: {e}");
                     None
                 });
-            if info.is_none()
+            if doc.is_none()
                 && let Some(key) = system_resource(&text, pos)
             {
                 match services.project.resolve_resource(&root, key) {
                     Ok(Some(details)) => {
-                        info = Some(open_deveco_core::HoverInfo {
+                        doc = Some(open_deveco_core::DocumentationInfo {
                             contents: format!("{key} — {details}"),
-                            range: None,
+                            ..Default::default()
                         })
                     }
                     Err(e) => log::debug!("System resource lookup: {e}"),
                     Ok(None) => {}
                 }
             }
-            Ok((debug_var, info, symbol))
+            Ok((debug_var, doc, symbol))
         },
         move |result| {
-            let Ok((debug_var, info, symbol)) = result else {
+            let Ok((debug_var, doc, symbol)) = result else {
                 return;
             };
             if crate::modals::is_open()
@@ -165,10 +167,10 @@ pub(crate) fn request_pane_hover(
                 parts.insert(0, format!("{} = {}", var.name, var.value));
                 active_debug_var = Some((var, revision));
             }
-            if let Some(info) = info {
-                let doc = info.contents.trim();
-                if !doc.is_empty() && !parts.iter().any(|p| p == doc) {
-                    parts.push(doc.to_owned());
+            if let Some(info) = &doc {
+                let body = info.contents.trim();
+                if !body.is_empty() && !parts.iter().any(|p| p == body) {
+                    parts.push(body.to_owned());
                 }
             }
             if parts.is_empty() && active_debug_var.is_none() {
@@ -183,6 +185,11 @@ pub(crate) fn request_pane_hover(
                     debug_var: active_debug_var,
                     has_diagnostics,
                     symbol: symbol.map(Into::into),
+                    doc: doc.filter(|info| !info.is_empty()),
+                    doc_pinned: false,
+                    doc_font: 0,
+                    doc_back: Vec::new(),
+                    doc_forward: Vec::new(),
                     position,
                     split,
                     file: index,
@@ -243,7 +250,7 @@ pub(crate) fn exit_hover_tooltip() {
 pub(crate) fn leave_hover_tooltip() {
     Query::Hover.cancel();
     let exit = crate::projects::local::<RefCell<Exit>>();
-    if state().with_untracked(|s| s.hover_tooltip.is_none())
+    if state().with_untracked(|s| s.hover_tooltip.as_ref().is_none_or(|tip| tip.doc_pinned))
         || exit.with_untracked(|e| {
             let e = e.borrow();
             e.inside || e.timer.is_some()

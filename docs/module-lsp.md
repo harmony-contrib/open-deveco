@@ -362,3 +362,13 @@ Clang-Tidy 通过 `.clang-tidy` 配置启用。语言服务启动 clangd 时附�
 `postfix` 模块提供 `.if`、`.else`、`.for`、`.fori`、`.forof`、`.log`、`.var`、`.let`、`.const`、`.return`、`.await`、`.not`、`.null`、`.nn` 等后缀补全，支持成员链、调用链与下标接收者，并允许用户在自定义偏好中通过 `$EXPR$` 覆盖或追加模板。补全列表在输入 `.` 后同时给出当前接收者的后缀候选。`templates` 模块实现多语境实时模板运行时，支持 `$SELECTION$`、`$END$`、`$CLASS_NAME$`、`$FILE_NAME$`、`$PROJECT_NAME$`、`$$` 转义以及 `${1:默认值}` / `$1` / `$0` 制表位；默认模板覆盖 ArkUI 页面、ArkUI 组件、ArkTS 类、接口、函数、语句、表达式与 TypeScript 八个语境组，自定义实时模板按语言合并到同一目录。`statement` 模块实现 Complete Current Statement，根据未闭合定界符补全括号、花括号与分号，并在控制语句或代码块后换入缩进行。
 
 `source` 模块新增 ArkUI `Wrap With`（`Column` / `Row` / `Stack` / `Flex` / `Scroll` / `If` / `ForEach` / `@Builder`）与 `Remove Wrap`，选择或光标所在的组件树经解析模型确认后包裹或剥离容器。`Generate ArkTSDoc` 为类、组件、接口、方法或属性生成含 `@param` / `@returns` 的文档注释；`Introduce Parameter Object` 将方法参数替换为接口对象并更新方法体内的引用；`Apply Code Linter Code Style` 应用全部 Code Linter 快速修复；`Create Resource` 支持显式选择 `string` / `color` / `float` 类型与限定词目录，写入对应 `element/<kind>.json` 并原位替换为 `$r('app.<kind>.<name>')`。以上动作同时作为编辑器 `Alt+Enter` 意图和重构/生成菜单入口暴露。
+
+## Quick Documentation、Quick Definition 与 Type Info
+
+`LspService` 提供结构化文档扩展接口，同时保持原有 `hover` / `goto_definition` / `signature_help` 兼容：
+
+- `documentation(path, content, pos)` 返回 `DocumentationInfo`（标题、签名、摘要、参数、示例、声明位置、符号链接与 `DocMetadata`）。`crates/lsp/src/source/docs.rs` 统一解析 ArkTSDoc 注释中的 `@since`、`@syscap`、`@permission`、`@atomicservice`、`@form`、`@crossplatform`、`@deprecated`、`@param` 与 `@example`，并把 `{@link ...}` 转为 `symbol:` 内部 Markdown 链接。未提供结构化数据的后端回退到 `hover` 内容并提取其中的元数据标签。
+- `documentation_for_symbol(path, symbol)` 在离线工作区与 SDK 索引中按符号名解析声明，供文档内链接跳转和 Back / Forward 历史使用；支持限定名称与同名父级优先匹配。
+- `quick_definition(path, content, pos)` 返回主声明先于实现的 `QuickDefinition` 源码片段列表（含文件、标识符范围、语言、1-based 起始行与声明种类），供快速定义浮层的多实现选择器与语法高亮只读预览使用。SDK `.d.ets` 声明同样参与索引。
+- `type_info(path, content, pos)` 在本地 AST/语义作用域上推导字面量、标识符、成员、调用、二元/条件/断言与 `await` 表达式类型；导入的 SDK/工作区成员通过索引声明签名中的返回类型回退。
+- `signature_help` 在本地 `(` / `,` 触发之外支持光标位于任意实参位置的手动查询；本地开放文档未命中时使用索引中的声明与重载集合，并解析参数文档。

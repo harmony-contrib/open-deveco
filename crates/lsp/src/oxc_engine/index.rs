@@ -10,7 +10,7 @@ pub(super) mod owners;
 mod paths;
 #[cfg(test)]
 mod regressions;
-mod symbols;
+pub(crate) mod symbols;
 
 use std::collections::HashMap;
 use std::fs;

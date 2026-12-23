@@ -54,6 +54,7 @@ pub fn editor_pane() -> impl IntoElement {
     effect(move || {
         let _ = active.get();
         store::clear_hover_tooltip();
+        store::close_editor_quick_popups();
     });
     view()
         .flex_1()
@@ -853,7 +854,12 @@ fn code_editor_pane(
         if !focused.get() {
             return;
         }
-        for (key, redo) in [("mod+z", false), ("mod+shift+z", true), ("mod+y", true)] {
+        let redo_keys: &[(&str, bool)] = if apple_keys() {
+            &[("mod+z", false), ("mod+shift+z", true)]
+        } else {
+            &[("mod+z", false), ("mod+shift+z", true), ("mod+y", true)]
+        };
+        for (key, redo) in redo_keys.iter().copied() {
             if store::editor_history_available(redo) {
                 nsh_core::element::on_key_with(
                     key,

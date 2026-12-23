@@ -112,6 +112,10 @@ actions! {
         "modals.workspace_symbol_title", "ctrl+alt+shift+n", "mod+shift+o", always, store::open_workspace_symbol_modal;
         "menu.references", "alt+f7", "shift+f12", document, store::find_references_at_cursor;
         "explorer.locate_file", "alt+f1", "", document, store::locate_active_file;
+        "source.quick_doc", "f1", "f1", document, store::open_quick_documentation;
+        "source.quick_def", "alt+space", "alt+space", document, store::open_quick_definition;
+        "source.type_info", "ctrl+shift+p", "ctrl+shift+p", always, store::type_info_shortcut;
+        "source.parameter_info", "mod+p", "mod+p", always, store::parameter_info_shortcut;
     }
     "layouts.title" {
         "layouts.default", "", "", always, store::layouts::reset;
@@ -351,6 +355,12 @@ actions! {
     }
 }
 
+/// Shortcuts that intentionally share a key with a global command and dispatch
+/// by editor context (Parameter Info vs Search Everywhere, Type Info vs palette).
+pub(crate) fn contextual_shortcut(id: &str) -> bool {
+    matches!(id, "source.parameter_info" | "source.type_info")
+}
+
 impl Action {
     fn eclipse_key(&self) -> Option<&'static str> {
         Some(match self.id {
@@ -378,6 +388,11 @@ impl Action {
     }
 
     fn default_key(&self, preset: KeymapPreset, apple: bool) -> &'static str {
+        // Type Info is a DevEco shortcut; other presets keep their own
+        // Ctrl+Shift+P / Cmd+Shift+P command palette binding.
+        if self.id == "source.type_info" && preset != KeymapPreset::DevEco {
+            return "";
+        }
         // DevEco uses F10 on macOS. The VS Code and Visual Studio presets
         // reserve F10 for Step Over, and Option+O produces a printable character.
         if apple && self.id == "cpp.switch" {
@@ -484,6 +499,9 @@ impl Action {
         // Preserve the original workbench accelerators until explicitly overridden.
         if prefs.preset == KeymapPreset::DevEco {
             match self.id {
+                "source.quick_def" if apple => keys.push("mod+y"),
+                "source.quick_doc" => keys.push("ctrl+q"),
+                "source.parameter_info" if apple => keys.push("ctrl+p"),
                 "editor.close_tab" if apple => keys.push("ctrl+f4"),
                 "menu.code_format" if apple => keys.push("ctrl+alt+l"),
                 "tabs.project" if !apple => keys.push("mod+1"),
@@ -833,12 +851,18 @@ mod tests {
                     preset,
                     ..Default::default()
                 };
-                let mut seen = Vec::new();
+                let mut seen: Vec<(Keystroke, &'static str)> = Vec::new();
                 for action in ACTIONS {
                     for key in action.keys(&prefs, apple) {
                         let stroke = Keystroke::parse_with(key, apple).unwrap();
-                        assert!(!seen.contains(&stroke), "{preset:?} {key} {}", action.id);
-                        seen.push(stroke);
+                        if let Some((_, other)) = seen.iter().find(|(s, _)| *s == stroke) {
+                            assert!(
+                                contextual_shortcut(action.id) || contextual_shortcut(other),
+                                "{preset:?} {key} {} duplicates {other}",
+                                action.id
+                            );
+                        }
+                        seen.push((stroke, action.id));
                     }
                 }
             }

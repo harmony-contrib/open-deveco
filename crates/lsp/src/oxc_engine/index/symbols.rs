@@ -12,6 +12,8 @@ pub(crate) struct Definition {
     pub parent: Option<String>,
     pub kind: CompletionKind,
     pub range: TextRange,
+    /// Full declaration extent (including body/decorators) for Quick Definition.
+    pub full: TextRange,
     pub signature: String,
 }
 
@@ -56,6 +58,7 @@ impl<'a> Lines<'a> {
             let mut push = |id: Span, kind| {
                 let name = id.source_text(self.text);
                 let span = statement.span();
+                let full = self.range(span);
                 let head = self.text[span.start as usize..id.end as usize]
                     .rsplit('\n')
                     .next()
@@ -70,6 +73,7 @@ impl<'a> Lines<'a> {
                     name: name.into(),
                     kind,
                     range: self.range(id),
+                    full,
                     parent: parent.map(str::to_string),
                     signature: head.chars().chain(tail.chars()).take(420).collect(),
                 });

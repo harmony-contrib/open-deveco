@@ -65,6 +65,8 @@ pub use model::{
     GraphicsProfilerPreferences,
 };
 #[cfg(feature = "ide")]
+pub use model::{DocLink, DocMetadata, DocumentationInfo, QuickDefinition, TypeInfo};
+#[cfg(feature = "ide")]
 pub mod transfer;
 #[cfg(feature = "ide")]
 pub mod whitescan;

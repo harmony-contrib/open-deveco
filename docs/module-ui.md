@@ -25,6 +25,22 @@
 - 修改过的文件在标签上显示圆点。使用中键或关闭按钮关闭标签，通过标签列表或 `Ctrl+Tab` 切换最近使用的文件，按住 `Shift` 可反向切换。在 macOS 上 `⌘Tab` 保留给系统切换应用。
 - 项目树、布局检查器和搜索、问题、引用结果的[键盘导航](../crates/ui/src/controls/rows.rs)按当前可见顺序移动。焦点在行上时，上下键切换行，`Home` 和 `End` 跳到首尾，左右键收起、展开或移到父子节点，`Enter` 执行当前行的操作。
 
+
+## 快速文档、定义与类型信息
+
+编辑器不依赖鼠标即可查看符号信息，快捷键按 DevEco Studio 26.0 习惯绑定并通过键位映射自定义：
+
+| 命令 | 默认快捷键 | 行为 |
+| :--- | :--- | :--- |
+| Quick Documentation | `F1` / `Ctrl+Q` | 在光标旁显示结构化 ArkTSDoc：签名、`@since` / `@syscap` / `@permission` / `@atomicservice` / `@form` / `@crossplatform` / `@deprecated` 徽章、参数与示例；支持字体缩放、内部符号链接跳转与 Back / Forward 历史、Pin 以及「Open in Documentation Tool Window」。 |
+| Quick Definition | `Alt+Space` / macOS `Cmd+Y` | 显示当前符号声明的语法高亮只读源码片段；存在多个实现时提供实现选择器，并可「Open in Editor」或「Edit Source」跳转到源码。 |
+| Type Info | `Ctrl+Shift+P` | 在光标旁显示表达式与推导类型；没有活动文件时回退到命令面板搜索。编辑器外或无可展示类型时不阻塞原有命令。 |
+| Parameter Info | `Cmd+P` / `Ctrl+P` | 光标位于函数调用实参列表内时手动查询当前参数与签名（包括 SDK 方法与重载）；不在调用内时保留 `mod+p` 打开 Search Everywhere 的行为。 |
+
+鼠标悬浮提示共用同一结构化文档数据，显示元数据徽章与可点击链接，并提供 Pin 固定、Back / Forward、Open Definition 与固定到 Documentation 工具窗口动作。所有浮层在打开时关闭其它临时光标浮层，纳入 `modals::is_open()` 阻止快捷键穿透，`Escape` 优先关闭当前浮层并恢复编辑焦点。
+
+`Documentation` 工具窗口位于右侧工具区，可保存由 Quick Documentation 或悬浮卡片固定的文档内容、链接历史与字体缩放。`LspService::documentation` / `documentation_for_symbol` / `quick_definition` / `type_info` 由后端模块提供，UI 不解析 LSP 协议或源码语法。
+
 ## 1. 文件结构
 
 | 文件 | 职责 |

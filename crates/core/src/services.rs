@@ -6,17 +6,17 @@ use crate::model::{
     Bookmark, BuildArtifact, BuildReport, BuildRequest, BuildTarget, CertificateInfo, CodeAction,
     CompletionItem, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DebugThread,
     DeviceFileEntry, DeviceFilePreview, DeviceInfo, DeviceInput, DeviceScreen, Diagnostic,
-    ExceptionBreakpoints, FaultLogSummary, FoldingRange, GitCommitEntry, HiLogEntry, HoverInfo,
-    InlayHint, KeyRequest, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,
-    LanguageId, LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink,
-    LogRecordLevel, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
+    DocumentationInfo, ExceptionBreakpoints, FaultLogSummary, FoldingRange, GitCommitEntry,
+    HiLogEntry, HoverInfo, InlayHint, KeyRequest, LanguageBuildAction, LanguageBuildReport,
+    LanguageBuildRequest, LanguageId, LanguageToolchainReport, LaunchConfig, LocalHistoryEntry,
+    LocationLink, LogRecordLevel, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
     OhpmSearchResult, OutlineSymbol, PreviewInputEvent, PreviewRequest, PreviewSnapshot,
     PreviewState, PreviewUpdate, ProfileReport, ProfileSampleKind, ProjectInfo,
-    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, RunConfigurations,
-    ScratchFile, SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo,
-    SignatureHelp, SignatureVerification, SigningConfig, SigningSettings, SourceBreakpoint,
-    TextPosition, TextRange, ToolchainSettings, UiInspectorNode, UiInspectorSnapshot,
-    WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
+    ProjectTemplateKind, ProjectTreeItem, QuickDefinition, RecentProjectRecord, ResourceEntry,
+    RunConfigurations, ScratchFile, SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig,
+    SdkPackageInfo, SignatureHelp, SignatureVerification, SigningConfig, SigningSettings,
+    SourceBreakpoint, TextPosition, TextRange, ToolchainSettings, TypeInfo, UiInspectorNode,
+    UiInspectorSnapshot, WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -542,6 +542,106 @@ pub trait LspService: Send + Sync {
         _pos: TextPosition,
     ) -> CoreResult<Option<LocationLink>> {
         Ok(None)
+    }
+    /// Structured ArkTSDoc/hover documentation for Quick Documentation and the
+    /// mouse hover card. Backends without structured docs fall back to `hover`.
+    fn documentation(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Option<DocumentationInfo>> {
+        Ok(self
+            .hover(path, content, pos)?
+            .map(DocumentationInfo::from_hover))
+    }
+    /// Resolve a symbol reference from inside documentation to its own doc.
+    fn documentation_for_symbol(
+        &self,
+        _path: Option<&Path>,
+        symbol: &str,
+    ) -> CoreResult<Option<DocumentationInfo>> {
+        let leaf = symbol
+            .trim()
+            .trim_start_matches("symbol:")
+            .rsplit('.')
+            .next()
+            .unwrap_or_default();
+        if leaf.is_empty() {
+            return Ok(None);
+        }
+        let entries = match self.api_reference(leaf) {
+            Ok(entries) => entries,
+            Err(_) => return Ok(None),
+        };
+        Ok(entries
+            .iter()
+            .find(|entry| entry.site.label.eq_ignore_ascii_case(leaf))
+            .map(DocumentationInfo::from_api))
+    }
+    /// Read-only source previews for Quick Definition (definition first, then
+    /// implementations for the multi-implementation selector).
+    fn quick_definition(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<QuickDefinition>> {
+        let Some(link) = self.goto_definition(path, content, pos)? else {
+            return Ok(Vec::new());
+        };
+        let label = link
+            .file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let language = LanguageId::builtin(&link.file)
+            .map(|language| format!("{language:?}").to_ascii_lowercase())
+            .unwrap_or_else(|| "arkts".into());
+        Ok(vec![QuickDefinition {
+            file: link.file,
+            range: link.range,
+            label,
+            language,
+            source: String::new(),
+            line: link.range.start.line.saturating_add(1),
+            kind: None,
+        }])
+    }
+    /// Inferred type of the expression at the caret.
+    fn type_info(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Option<TypeInfo>> {
+        let Some(info) = self.hover(path, content, pos)? else {
+            return Ok(None);
+        };
+        let type_name = info
+            .contents
+            .lines()
+            .map(str::trim)
+            .find(|line| {
+                !line.is_empty()
+                    && !line.starts_with("```")
+                    && !line.starts_with('@')
+                    && !line.starts_with('#')
+            })
+            .unwrap_or_default()
+            .trim_matches('`')
+            .to_owned();
+        if type_name.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(TypeInfo {
+            expression: String::new(),
+            type_name,
+            signature: None,
+            documentation: Some(info.contents),
+            range: info.range,
+        }))
     }
     fn implementations(
         &self,
