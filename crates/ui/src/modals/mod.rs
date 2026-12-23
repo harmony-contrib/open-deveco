@@ -35,7 +35,9 @@ pub(crate) fn is_open() -> bool {
         || crate::plugins::diagnosis_open()
         || crate::windows::settings::mcp::approval_open()
         || crate::plugins::vcs::merge::listing()
+        || crate::plugins::vcs::merge::prompting()
         || crate::plugins::vcs::merge::active()
+        || crate::plugins::vcs::annotate::affected_open()
         || crate::plugins::vcs::workflows::visible()
 }
 

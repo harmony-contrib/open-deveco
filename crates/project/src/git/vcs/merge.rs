@@ -4,7 +4,7 @@ mod binary;
 mod words;
 
 use super::*;
-use open_deveco_core::plugin::vcs::{ConflictRegion, MergeDocument, MergeResult};
+use open_deveco_core::plugin::vcs::{ConflictRegion, MergeDocument, MergeResult, Preview};
 use std::io::{Read, Write};
 
 fn marker(line: &str, symbol: char) -> bool {
@@ -227,8 +227,13 @@ impl Repository<'_> {
             }
         }
         let result = text_result(source, result);
+        self.write_working_file(path, result)?;
+        self.git(&["add", "--", path])
+    }
+
+    fn write_working_file(&self, path: &str, text: Option<&str>) -> CoreResult<()> {
         let full = self.0.join(path);
-        if let Some(text) = result {
+        if let Some(text) = text {
             let mut tmp = tempfile::NamedTempFile::new_in(
                 full.parent().ok_or_else(|| invalid("Missing parent"))?,
             )
@@ -245,7 +250,94 @@ impl Repository<'_> {
         } else if full.try_exists().map_err(|e| invalid(&e.to_string()))? {
             std::fs::remove_file(full).map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
         }
-        self.git(&["add", "--", path])
+        Ok(())
+    }
+
+    fn simple_resolution(&self, doc: &MergeDocument) -> CoreResult<Option<String>> {
+        let Some(working) = doc.working.as_deref() else {
+            return Ok(None);
+        };
+        if doc.regions.is_empty() {
+            return Ok(None);
+        }
+        let mut text = working.to_owned();
+        for region in doc.regions.iter().rev() {
+            let Some(simple) = region.edits.simple.as_deref() else {
+                return Ok(None);
+            };
+            if region.range.end > text.len() || region.range.start > region.range.end {
+                return Err(invalid("Invalid merge region"));
+            }
+            text.replace_range(region.range.clone(), simple);
+        }
+        if unresolved(&text) {
+            return Ok(None);
+        }
+        Ok(Some(text))
+    }
+
+    pub(super) fn review_non_conflicting(&self, p: &mut Preview) -> CoreResult<()> {
+        let changes = self.status()?;
+        let conflicted = changes
+            .iter()
+            .filter(|change| change.status == ChangeKind::Conflicted)
+            .map(|change| change.path.clone())
+            .collect::<Vec<_>>();
+        if conflicted.is_empty() {
+            return Err(invalid("No unresolved conflicts"));
+        }
+        let mut resolved = Vec::new();
+        let mut skipped = Vec::new();
+        for path in &conflicted {
+            self.check_path(path)?;
+            if self
+                .0
+                .join(path)
+                .try_exists()
+                .map_err(|e| invalid(&e.to_string()))?
+            {
+                p.revision
+                    .push_str(&self.git(&["hash-object", "--no-filters", "--", path])?);
+            }
+            let doc = self.merge_document(path)?;
+            if self.simple_resolution(&doc)?.is_some() {
+                resolved.push(path.clone());
+            } else {
+                skipped.push(path.clone());
+            }
+        }
+        if resolved.is_empty() {
+            return Err(invalid("No conflicts can be resolved automatically"));
+        }
+        p.revision.push_str(&self.worktree_snapshot()?);
+        p.detail = format!(
+            "Apply non-conflicting changes\n{}\nSkipped\n{}",
+            resolved.join("\n"),
+            skipped.join("\n")
+        );
+        Ok(())
+    }
+
+    pub(super) fn apply_non_conflicting(&self) -> CoreResult<String> {
+        let changes = self.status()?;
+        let conflicted = changes
+            .iter()
+            .filter(|change| change.status == ChangeKind::Conflicted)
+            .map(|change| change.path.clone())
+            .collect::<Vec<_>>();
+        let mut applied = 0;
+        for path in conflicted {
+            let doc = self.merge_document(&path)?;
+            if let Some(text) = self.simple_resolution(&doc)? {
+                self.write_working_file(&path, Some(&text))?;
+                self.git(&["add", "--", &path])?;
+                applied += 1;
+            }
+        }
+        if applied == 0 {
+            return Err(invalid("No conflicts can be resolved automatically"));
+        }
+        Ok(String::new())
     }
 }
 

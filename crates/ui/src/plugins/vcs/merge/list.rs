@@ -463,6 +463,19 @@ fn table(
         move || grouped.get(),
         move |v| grouped.set(v),
     ));
+    left = left.child(
+        secondary_button(tr("merge_view.apply_non_conflicting"), move || {
+            if unavailable() {
+                return;
+            }
+            close();
+            store::git::show();
+            run(Operation::Workflow(vcs::Workflow::ResolveNonConflicting));
+        })
+        .test_id("merge-apply-non-conflicting")
+        .w_full()
+        .disabled(unavailable),
+    );
     crate::controls::modal_backdrop(
         tr("merge_view.conflicts"),
         crate::controls::modal_shell(785.)

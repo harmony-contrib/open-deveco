@@ -103,19 +103,42 @@ pub struct PushTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Query {
     Console,
-    Details { id: String },
-    PushTarget { source: Option<String> },
+    Details {
+        id: String,
+    },
+    PushTarget {
+        source: Option<String>,
+    },
     Submodules,
     Progress,
     Remotes,
     Worktrees,
     Stashes,
     Shelves,
-    SavedDiff { shelf: bool, id: String },
-    Compare { path: String, reference: GitRef },
+    SavedDiff {
+        shelf: bool,
+        id: String,
+    },
+    SavedFiles {
+        shelf: bool,
+        id: String,
+    },
+    SavedFileDiff {
+        shelf: bool,
+        id: String,
+        path: String,
+    },
+    Compare {
+        path: String,
+        reference: GitRef,
+    },
     Messages,
-    Sources { only: Option<String> },
-    Replay { base: String },
+    Sources {
+        only: Option<String>,
+    },
+    Replay {
+        base: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -232,11 +255,31 @@ pub enum Workflow {
         message: String,
         keep_index: bool,
     },
+    /// Stash only the selected paths, leaving other worktree edits intact.
+    StashFiles {
+        paths: Vec<String>,
+        message: String,
+        keep_index: bool,
+    },
     Restore {
         shelf: bool,
         id: String,
         action: Restore,
     },
+    /// Apply, unshelve or drop only the selected files of a stash or shelf.
+    RestoreSelected {
+        shelf: bool,
+        id: String,
+        paths: Vec<String>,
+        action: Restore,
+    },
+    /// Check out a stash (or apply a shelf) on top of a new branch.
+    UnstashBranch {
+        shelf: bool,
+        id: String,
+        branch: String,
+    },
+    ClearStashes,
     Shelve {
         paths: Vec<String>,
         message: String,
@@ -245,6 +288,20 @@ pub enum Workflow {
         paths: Vec<String>,
         file: String,
     },
+    /// Add the selected relative paths or directories to the root .gitignore.
+    Ignore {
+        paths: Vec<String>,
+    },
+    /// Delete untracked worktree files after review.
+    DeleteUntracked {
+        paths: Vec<String>,
+    },
+    /// Roll back tracked unstaged edits or deletions for the selected paths.
+    Discard {
+        paths: Vec<String>,
+    },
+    /// Stage every conflicted file whose regions can all be merged simply.
+    ResolveNonConflicting,
     Apply(PatchSource),
     /// Format exactly the checked sources, then request a fresh commit preview.
     Reformat {

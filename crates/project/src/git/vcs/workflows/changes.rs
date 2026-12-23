@@ -10,6 +10,12 @@ use std::{
 
 const MAX_MESSAGE_BYTES: usize = 1024;
 
+struct Section<'a> {
+    path: String,
+    change: VcsChange,
+    text: &'a str,
+}
+
 fn read_file(file: &Path, limit: usize) -> CoreResult<String> {
     if !file.symlink_metadata().map_err(io)?.is_file() {
         return Err(invalid("Select a regular file"));
@@ -129,20 +135,327 @@ impl Repository<'_> {
             .position(|item| item.id == id)
             .ok_or_else(|| invalid("Stash no longer exists"))?;
         let name = format!("stash@{{{index}}}");
-        Ok((
-            name.clone(),
-            self.git(&[
-                "stash",
-                "show",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--patch",
-                "--binary",
-                "--include-untracked",
-                &name,
-            ])?,
-        ))
+        let parent = format!("{name}^1");
+        let mut patch = self.git(&[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--binary",
+            "--no-renames",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            &parent,
+            &name,
+        ])?;
+        let third = format!("{name}^3");
+        if self
+            .run(&["rev-parse", "--verify", "--quiet", &third])?
+            .success()
+        {
+            let names = self.git(&["ls-tree", "-r", "--name-only", "-z", &third])?;
+            let untracked: Vec<&str> = names
+                .split_terminator('\0')
+                .filter(|path| valid_path(path))
+                .collect();
+            let mut start = 0;
+            while start < untracked.len() {
+                let mut batch = Vec::new();
+                let mut bytes = 0;
+                while start < untracked.len() && (batch.is_empty() || bytes < 8192) {
+                    let path = untracked[start];
+                    bytes += path.len() + 3;
+                    batch.push(path);
+                    start += 1;
+                }
+                let mut args = vec![
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--binary",
+                    "--no-renames",
+                    "--src-prefix=a/",
+                    "--dst-prefix=b/",
+                ];
+                args.push(&parent);
+                args.push(&third);
+                args.push("--");
+                args.extend(batch);
+                patch.push_str(&self.git(&args)?);
+            }
+        }
+        Ok((name, patch))
+    }
+
+    fn patch_sections<'a>(&self, patch: &'a str) -> CoreResult<Vec<Section<'a>>> {
+        if patch.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let numstat = self.with_input(&["apply", "--numstat", "-z", "-"], patch)?;
+        let paths = numstat
+            .split_terminator('\0')
+            .filter_map(|entry| {
+                let mut fields = entry.splitn(3, '\t');
+                fields.next()?;
+                fields.next()?;
+                fields
+                    .next()
+                    .map(|path| path.trim_end_matches('\r').to_owned())
+            })
+            .collect::<Vec<_>>();
+        let mut starts = Vec::new();
+        if patch.starts_with("diff --git ") {
+            starts.push(0);
+        }
+        for (at, _) in patch.match_indices("\ndiff --git ") {
+            starts.push(at + 1);
+        }
+        if starts.is_empty() || starts.len() != paths.len() {
+            return Err(invalid("Invalid saved patch"));
+        }
+        let mut sections = Vec::new();
+        for (i, &start) in starts.iter().enumerate() {
+            let end = starts.get(i + 1).copied().unwrap_or(patch.len());
+            let text = &patch[start..end];
+            let path = paths[i].clone();
+            if !valid_path(&path) {
+                return Err(invalid("Unsupported saved patch path"));
+            }
+            let status = if text
+                .lines()
+                .any(|line| line == "new file mode" || line.starts_with("new file mode "))
+            {
+                ChangeKind::Added
+            } else if text
+                .lines()
+                .any(|line| line == "deleted file mode" || line.starts_with("deleted file mode "))
+            {
+                ChangeKind::Deleted
+            } else {
+                ChangeKind::Modified
+            };
+            sections.push(Section {
+                path: path.clone(),
+                change: VcsChange {
+                    path,
+                    status,
+                    staged: false,
+                    previous: None,
+                    message: String::new(),
+                },
+                text,
+            });
+        }
+        Ok(sections)
+    }
+
+    pub(super) fn saved_files(&self, shelf: bool, id: &str) -> CoreResult<Vec<VcsChange>> {
+        let (_, patch) = self.saved_diff(shelf, id)?;
+        Ok(self
+            .patch_sections(&patch)?
+            .into_iter()
+            .map(|section| section.change)
+            .collect())
+    }
+
+    pub(super) fn saved_file_diff(&self, shelf: bool, id: &str, path: &str) -> CoreResult<String> {
+        if !valid_path(path) {
+            return Err(invalid("Invalid VCS file path"));
+        }
+        let (_, patch) = self.saved_diff(shelf, id)?;
+        let mut found = false;
+        let mut selected = String::new();
+        for section in self.patch_sections(&patch)? {
+            if section.path == path {
+                found = true;
+                selected.push_str(section.text);
+            }
+        }
+        if !found {
+            return Err(invalid("File is not part of the saved change"));
+        }
+        Ok(selected)
+    }
+
+    fn selected_saved_patch(
+        &self,
+        shelf: bool,
+        id: &str,
+        paths: &[String],
+    ) -> CoreResult<(String, String, String)> {
+        if paths.is_empty() || paths.len() > MAX_CHANGES {
+            return Err(invalid("Select files to restore"));
+        }
+        let wanted = paths
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        if wanted.len() != paths.len() {
+            return Err(invalid("Duplicate saved file selection"));
+        }
+        for path in &wanted {
+            if !valid_path(path) {
+                return Err(invalid("Invalid VCS file path"));
+            }
+        }
+        let (title, patch) = self.saved_diff(shelf, id)?;
+        let sections = self.patch_sections(&patch)?;
+        let mut found = std::collections::BTreeSet::new();
+        let mut selected = String::new();
+        let mut remaining = String::new();
+        for section in sections {
+            if wanted.contains(&section.path) {
+                found.insert(section.path.clone());
+                selected.push_str(section.text);
+            } else {
+                remaining.push_str(section.text);
+            }
+        }
+        if found.len() != wanted.len() {
+            return Err(invalid("Selected files are not part of the saved change"));
+        }
+        Ok((title, selected, remaining))
+    }
+
+    fn write_shelf(&self, id: &str, title: &str, patch: &str) -> CoreResult<()> {
+        let path = self.shelf_path(id)?;
+        if patch.trim().is_empty() {
+            fs::remove_file(path).map_err(io)?;
+            return Ok(());
+        }
+        let dir = path
+            .parent()
+            .ok_or_else(|| invalid("Missing shelf directory"))?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(io)?;
+        tmp.write_all(format!("{title}\n{patch}").as_bytes())
+            .and_then(|()| tmp.as_file().sync_all())
+            .map_err(io)?;
+        tmp.persist(&path).map_err(|e| io(e.error))?;
+        Ok(())
+    }
+
+    fn requested_paths(&self, paths: &[String]) -> CoreResult<Vec<String>> {
+        if paths.is_empty() || paths.len() > MAX_CHANGES {
+            return Err(invalid("Select files to review"));
+        }
+        let mut unique = std::collections::BTreeSet::new();
+        for path in paths {
+            self.check_path(path)?;
+            if !unique.insert(path.clone()) {
+                return Err(invalid("Duplicate file selection"));
+            }
+        }
+        Ok(unique.into_iter().collect())
+    }
+
+    fn with_path_args(&self, base: &[&str], paths: &[String]) -> CoreResult<String> {
+        let mut output = String::new();
+        let mut args = base.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        args.push("--".into());
+        let mut bytes = 0;
+        let flush = |args: &mut Vec<String>, output: &mut String| -> CoreResult<()> {
+            if args.len() > base.len() + 1 {
+                let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+                output.push_str(&self.git(&refs)?);
+                args.truncate(base.len() + 1);
+            }
+            Ok(())
+        };
+        for path in paths {
+            if !valid_path(path) {
+                return Err(invalid("Invalid VCS file path"));
+            }
+            args.push(path.clone());
+            bytes += path.len() + 3;
+            if bytes >= 8192 {
+                flush(&mut args, &mut output)?;
+                bytes = 0;
+            }
+        }
+        flush(&mut args, &mut output)?;
+        Ok(output)
+    }
+
+    fn pathspec_file(&self, paths: &[String]) -> CoreResult<tempfile::NamedTempFile> {
+        let mut file = tempfile::NamedTempFile::new().map_err(io)?;
+        for path in paths {
+            file.write_all(path.as_bytes()).map_err(io)?;
+            file.write_all(b"\0").map_err(io)?;
+        }
+        file.flush().map_err(io)?;
+        Ok(file)
+    }
+
+    fn ignore_update(&self, paths: &[String]) -> CoreResult<(String, String, Vec<String>)> {
+        if paths.is_empty() || paths.len() > MAX_CHANGES {
+            return Err(invalid("Select files to ignore"));
+        }
+        let mut patterns = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for path in paths {
+            if !valid_path(path) {
+                return Err(invalid("Invalid VCS file path"));
+            }
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let full = self.0.join(path);
+            let dir = match full.symlink_metadata() {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(invalid("Cannot ignore symbolic links"));
+                    }
+                    meta.is_dir()
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+                Err(err) => return Err(io(err)),
+            };
+            let mut pattern = String::from("/");
+            for ch in path.chars() {
+                if matches!(ch, '\\' | '*' | '?' | '[' | ']' | ' ' | '!' | '#') {
+                    pattern.push('\\');
+                }
+                pattern.push(ch);
+            }
+            if dir {
+                pattern.push('/');
+            }
+            patterns.push(pattern);
+        }
+        let file = self.0.join(".gitignore");
+        let existing = match file.symlink_metadata() {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Err(invalid("Invalid .gitignore file"));
+                }
+                if meta.len() > MAX_BYTES as u64 {
+                    return Err(invalid("Select a smaller .gitignore file"));
+                }
+                read_file(&file, MAX_BYTES)?
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(err) => return Err(io(err)),
+        };
+        let lines = existing.lines().collect::<std::collections::BTreeSet<_>>();
+        let mut added = Vec::new();
+        for pattern in patterns {
+            if !lines.contains(pattern.as_str()) {
+                added.push(pattern);
+            }
+        }
+        if added.is_empty() {
+            return Err(invalid("Files are already listed in .gitignore"));
+        }
+        let mut updated = existing.clone();
+        if !updated.is_empty() && !updated.ends_with('\n') {
+            updated.push('\n');
+        }
+        for pattern in &added {
+            updated.push_str(pattern);
+            updated.push('\n');
+        }
+        Ok((existing, updated, added))
     }
 
     fn selected_patch(
@@ -336,6 +649,21 @@ impl Repository<'_> {
                 }
                 patch
             }
+            Workflow::StashFiles {
+                paths,
+                message,
+                keep_index,
+            } => {
+                check_message(message)?;
+                let paths = self.requested_paths(paths)?;
+                let patch = self.selected_patch(changes, &paths, false)?;
+                p.detail.push_str(&format!(
+                    "\ngit stash push --include-untracked{} · {message}\n{}",
+                    if *keep_index { " --keep-index" } else { "" },
+                    paths.join("\n")
+                ));
+                patch
+            }
             Workflow::Restore { shelf, id, action } => {
                 let (name, patch) = self.saved_diff(*shelf, id)?;
                 p.detail.push_str(&format!("\n{action:?} · {name}"));
@@ -344,6 +672,76 @@ impl Repository<'_> {
                 }
                 p.target_revision = Some(name);
                 patch
+            }
+            Workflow::RestoreSelected {
+                shelf,
+                id,
+                paths,
+                action,
+            } => {
+                let paths = self.requested_paths(paths)?;
+                let (name, patch, remaining) = self.selected_saved_patch(*shelf, id, &paths)?;
+                let all = remaining.trim().is_empty();
+                if !*shelf && *action != Restore::Apply && !all {
+                    return Err(invalid("Select all files to pop or drop a stash"));
+                }
+                if (*shelf && *action != Restore::Drop)
+                    || (!*shelf && *action == Restore::Apply && !all)
+                {
+                    self.check_patch(&patch, false)?;
+                }
+                p.detail
+                    .push_str(&format!("\n{action:?} · {name}\n{}", paths.join("\n")));
+                p.target_revision = Some(name);
+                p.revision.push_str(&self.with_input(
+                    &["hash-object", "--stdin"],
+                    &format!("{id}\n{patch}\n{remaining}"),
+                )?);
+                patch
+            }
+            Workflow::UnstashBranch { shelf, id, branch } => {
+                self.verify_branch(branch)?;
+                if self.branches()?.iter().any(|name| name == branch) {
+                    return Err(invalid("Branch already exists"));
+                }
+                if !changes.is_empty() {
+                    return Err(invalid("Commit or stash local changes first"));
+                }
+                let (name, patch) = self.saved_diff(*shelf, id)?;
+                if *shelf {
+                    p.detail
+                        .push_str(&format!("\ngit checkout -b {branch}\nshelf · {id}"));
+                } else {
+                    p.detail
+                        .push_str(&format!("\ngit stash branch {branch} {name}\n{id}"));
+                    p.target_revision = Some(name);
+                }
+                p.revision.push_str(
+                    &self.with_input(&["hash-object", "--stdin"], &format!("{id}\n{patch}"))?,
+                );
+                if *shelf {
+                    self.check_patch(&patch, false)?;
+                }
+                patch
+            }
+            Workflow::ClearStashes => {
+                let stashes = self.stashes()?;
+                if stashes.is_empty() {
+                    return Err(invalid("No stashes to clear"));
+                }
+                p.detail.push_str(&format!(
+                    "\ngit stash clear · {}\n{}",
+                    stashes.len(),
+                    stashes
+                        .iter()
+                        .map(|item| item.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ));
+                for item in &stashes {
+                    p.revision.push_str(&item.id);
+                }
+                String::new()
             }
             Workflow::Shelve { paths, message } => {
                 check_message(message)?;
@@ -358,6 +756,68 @@ impl Repository<'_> {
                 }
                 p.detail.push_str(&format!("\n{file}"));
                 self.selected_patch(changes, paths, false)?
+            }
+            Workflow::Ignore { paths } => {
+                let (existing, _, added) = self.ignore_update(paths)?;
+                p.detail.push_str(&format!(
+                    "\n.gitignore\n{}",
+                    added
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ));
+                p.revision
+                    .push_str(&self.with_input(&["hash-object", "--stdin"], &existing)?);
+                String::new()
+            }
+            Workflow::DeleteUntracked { paths } => {
+                let paths = self.requested_paths(paths)?;
+                for path in &paths {
+                    let change = changes
+                        .iter()
+                        .find(|change| change.path == *path && !change.staged)
+                        .ok_or_else(|| invalid("Selected file is no longer untracked"))?;
+                    if change.status != ChangeKind::Untracked {
+                        return Err(invalid("Only untracked files can be deleted"));
+                    }
+                    let meta = self.0.join(path).symlink_metadata().map_err(io)?;
+                    if meta.file_type().is_symlink() || !meta.is_file() {
+                        return Err(invalid("Select untracked regular files"));
+                    }
+                    p.revision
+                        .push_str(&self.git(&["hash-object", "--no-filters", "--", path])?);
+                }
+                p.detail
+                    .push_str(&format!("\nDelete untracked files\n{}", paths.join("\n")));
+                String::new()
+            }
+            Workflow::Discard { paths } => {
+                let paths = self.requested_paths(paths)?;
+                for path in &paths {
+                    let change = changes
+                        .iter()
+                        .find(|change| change.path == *path && !change.staged)
+                        .ok_or_else(|| invalid("Selected change is no longer available"))?;
+                    if !matches!(change.status, ChangeKind::Modified | ChangeKind::Deleted) {
+                        return Err(invalid("Only tracked worktree edits can be discarded"));
+                    }
+                }
+                p.detail
+                    .push_str(&format!("\nRollback\n{}", paths.join("\n")));
+                p.revision
+                    .push_str(&self.with_path_args(&["ls-files", "--stage", "-z"], &paths)?);
+                self.with_path_args(
+                    &[
+                        "diff",
+                        "--no-color",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "--full-index",
+                        "--no-renames",
+                    ],
+                    &paths,
+                )?
             }
             Workflow::Apply(source) => {
                 let patch = match source {
@@ -412,6 +872,34 @@ impl Repository<'_> {
                 }
                 self.git(&args)
             }
+            Workflow::StashFiles {
+                paths,
+                message,
+                keep_index,
+            } => {
+                let paths = self.requested_paths(paths)?;
+                let file = self.pathspec_file(&paths)?;
+                let file_path = file
+                    .path()
+                    .to_str()
+                    .ok_or_else(|| invalid("Invalid pathspec path"))?;
+                let mut args = vec![
+                    "stash".to_owned(),
+                    "push".to_owned(),
+                    "--include-untracked".to_owned(),
+                ];
+                if *keep_index {
+                    args.push("--keep-index".into());
+                }
+                if !message.is_empty() {
+                    args.push("-m".into());
+                    args.push(message.clone());
+                }
+                args.push(format!("--pathspec-from-file={file_path}"));
+                args.push("--pathspec-file-nul".into());
+                let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+                self.git(&refs)
+            }
             Workflow::Restore {
                 shelf: false,
                 id,
@@ -431,6 +919,71 @@ impl Repository<'_> {
                 };
                 self.run_history(&["stash", op, name])
             }
+            Workflow::RestoreSelected {
+                shelf,
+                id,
+                paths,
+                action,
+            } => {
+                let selected = self.requested_paths(paths)?;
+                let (name, selected_patch, remaining) =
+                    self.selected_saved_patch(*shelf, id, &selected)?;
+                if *shelf {
+                    if *action != Restore::Drop {
+                        self.with_input(&["apply", "--whitespace=nowarn", "-"], &selected_patch)?;
+                    }
+                    if *action != Restore::Apply {
+                        self.write_shelf(id, &name, &remaining)?;
+                    }
+                    Ok(String::new())
+                } else {
+                    let stash = p.target_revision.as_deref().unwrap_or(name.as_str());
+                    if self.git(&["rev-parse", "--verify", stash])?.trim() != id {
+                        return Err(invalid("Stash changed"));
+                    }
+                    if remaining.trim().is_empty() {
+                        let op = match action {
+                            Restore::Apply => "apply",
+                            Restore::Pop => "pop",
+                            Restore::Drop => "drop",
+                        };
+                        if *action == Restore::Pop {
+                            self.run_history(&["stash", "pop", stash])
+                        } else {
+                            self.run_history(&["stash", op, stash])
+                        }
+                    } else if *action == Restore::Apply {
+                        self.with_input(&["apply", "--whitespace=nowarn", "-"], &selected_patch)
+                    } else {
+                        Err(invalid("Select all files to pop or drop a stash"))
+                    }
+                }
+            }
+            Workflow::UnstashBranch { shelf, id, branch } => {
+                if *shelf {
+                    let (_, patch) = self.saved_diff(true, id)?;
+                    self.git(&["checkout", "-b", branch, "--"])?;
+                    if let Err(err) =
+                        self.with_input(&["apply", "--whitespace=nowarn", "-"], &patch)
+                    {
+                        let _ = self.run(&["checkout", "--detach"]);
+                        let _ = self.run(&["branch", "-D", branch]);
+                        return Err(err);
+                    }
+                    fs::remove_file(self.shelf_path(id)?).map_err(io)?;
+                    Ok(String::new())
+                } else {
+                    let name = p
+                        .target_revision
+                        .as_deref()
+                        .ok_or_else(|| invalid("Missing stash"))?;
+                    if self.git(&["rev-parse", "--verify", name])?.trim() != id {
+                        return Err(invalid("Stash changed"));
+                    }
+                    self.run_history(&["stash", "branch", branch, name])
+                }
+            }
+            Workflow::ClearStashes => self.git(&["stash", "clear"]),
             Workflow::Shelve { message, .. } => self.shelve_patch(message, patch),
             Workflow::Restore {
                 shelf: true,
@@ -448,6 +1001,52 @@ impl Repository<'_> {
             Workflow::Export { file, .. } => {
                 create_file(&self.patch_path(file)?, patch)?;
                 Ok(String::new())
+            }
+            Workflow::Ignore { paths } => {
+                let (_, updated, _) = self.ignore_update(paths)?;
+                let path = self.0.join(".gitignore");
+                let mut tmp = tempfile::NamedTempFile::new_in(self.0).map_err(io)?;
+                if let Ok(meta) = path.metadata() {
+                    tmp.as_file()
+                        .set_permissions(meta.permissions())
+                        .map_err(io)?;
+                }
+                tmp.write_all(updated.as_bytes())
+                    .and_then(|()| tmp.as_file().sync_all())
+                    .map_err(io)?;
+                tmp.persist(&path).map_err(|err| io(err.error))?;
+                Ok(String::new())
+            }
+            Workflow::DeleteUntracked { paths } => {
+                let paths = self.requested_paths(paths)?;
+                for path in &paths {
+                    let full = self.0.join(path);
+                    let meta = full.symlink_metadata().map_err(io)?;
+                    if meta.file_type().is_symlink() || !meta.is_file() {
+                        return Err(invalid("Select untracked regular files"));
+                    }
+                }
+                for path in &paths {
+                    fs::remove_file(self.0.join(path)).map_err(io)?;
+                }
+                Ok(String::new())
+            }
+            Workflow::Discard { paths } => {
+                let paths = self.requested_paths(paths)?;
+                let mut input = String::new();
+                for path in &paths {
+                    input.push_str(path);
+                    input.push('\0');
+                }
+                self.with_input(
+                    &[
+                        "restore",
+                        "--worktree",
+                        "--pathspec-from-file=-",
+                        "--pathspec-file-nul",
+                    ],
+                    &input,
+                )
             }
             Workflow::Apply(_) | Workflow::Reformat { only: Some(_), .. } => {
                 self.with_input(&["apply", "--whitespace=nowarn", "-"], patch)

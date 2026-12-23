@@ -1489,6 +1489,30 @@ impl ProjectService for ProjectManager {
         self.with_git(|| git::vcs::editor_info(workspace_root, relative_path, buffer, annotate))
     }
 
+    fn git_editor_info(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        buffer: &str,
+        annotate: Option<&open_deveco_core::plugin::vcs::AnnotateOptions>,
+    ) -> CoreResult<open_deveco_core::plugin::vcs::GitEditorInfo> {
+        self.with_git(|| {
+            git::vcs::editor_info_with(workspace_root, relative_path, buffer, annotate)
+        })
+    }
+
+    fn git_annotate_revision(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        revision: &str,
+        options: &open_deveco_core::plugin::vcs::AnnotateOptions,
+    ) -> CoreResult<open_deveco_core::plugin::vcs::AnnotatedRevision> {
+        self.with_git(|| {
+            git::vcs::annotate_revision(workspace_root, relative_path, revision, options)
+        })
+    }
+
     fn git_editor_hunk(
         &self,
         workspace_root: &Path,

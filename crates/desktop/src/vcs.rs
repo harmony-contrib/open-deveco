@@ -107,6 +107,9 @@ fn validate(operation: &Operation, response: &Response) -> Result<(), String> {
                         && label(&line.author)
                         && line.summary.len() <= 8192
                         && line.text.len() <= 1024 * 1024
+                        && line.previous.as_deref().is_none_or(&label)
+                        && line.previous_path.as_deref().is_none_or(vcs::valid_path)
+                        && (line.filename.is_empty() || vcs::valid_path(&line.filename))
                 })
         }
         (Operation::History { .. }, Response::History { commits }) => {

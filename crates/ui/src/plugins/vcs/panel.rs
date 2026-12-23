@@ -1,7 +1,7 @@
 use super::super::manager::{heading, note};
 use super::*;
 use crate::{
-    controls::{icon_button, lucide_icon, primary_button, tab_item, text_field},
+    controls::{icon_button, lucide_icon, primary_button, tab_item, text_field, with_context_menu},
     i18n::tr_string,
     icons::Lucide,
 };
@@ -150,28 +150,76 @@ pub(super) fn branch_form(creating: Option<Signal<bool>>) -> AnyElement {
         .into_element()
 }
 
-fn body(provider: &Provider, result: &Response, page: usize) -> AnyElement {
+fn body(provider: &Provider, result: &Response, page: usize, path: &str) -> AnyElement {
     let mut content = view().w_full().flex_col().gap_2().min_w(px(0.));
     let start = page * PAGE;
     match result {
         Response::Blame { lines } => {
             for line in lines.iter().skip(start).take(PAGE) {
-                let id = if line.commit.chars().all(|c| c == '0') {
-                    nsh_core::t!("vcs.uncommitted")
+                let id = if annotate::is_uncommitted(&line.commit) {
+                    nsh_core::t!("vcs.uncommitted").to_string()
                 } else {
                     line.commit.chars().take(10).collect::<String>()
                 };
-                content = content.child(
-                    view()
-                        .flex_col()
-                        .w_full()
-                        .gap_1()
-                        .child(note(SharedString::from(format!(
-                            "{}  ·  {id}  ·  {}   {}",
-                            line.line, line.author, line.summary
-                        ))))
-                        .child(code(&line.text)),
-                );
+                let date = annotate::line_date(line);
+                let root = store::git::root();
+                let display_path = if path.is_empty() {
+                    line.filename.clone()
+                } else {
+                    path.to_owned()
+                };
+                let action_path = if line.filename.is_empty() {
+                    display_path.clone()
+                } else {
+                    line.filename.clone()
+                };
+                let press_root = root.clone();
+                let press_path = action_path.clone();
+                let press_commit = line.commit.clone();
+                let tip_root = root.clone();
+                let tip_line = (*line).clone();
+                let previous_root = root.clone();
+                let previous_display = display_path.clone();
+                let previous_path = line.previous_path.clone().unwrap_or(display_path);
+                let previous_line = (*line).clone();
+                let previous = move || {
+                    crate::editor::annotate::open_previous(
+                        store::split_focused(),
+                        previous_root.clone(),
+                        previous_display.clone(),
+                        previous_path.clone(),
+                        &previous_line,
+                    );
+                };
+                let items = annotate::menu_items(root, action_path, (*line).clone(), previous);
+                let header = if date.is_empty() {
+                    format!(
+                        "{}  ·  {id}  ·  {}   {}",
+                        line.line, line.author, line.summary
+                    )
+                } else {
+                    format!(
+                        "{}  ·  {id}  ·  {} · {date}   {}",
+                        line.line, line.author, line.summary
+                    )
+                };
+                let row = view()
+                    .flex_col()
+                    .w_full()
+                    .gap_1()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(|| theme().accent))
+                    .on_press(move |_: &PressEvent| {
+                        annotate::open_diff(
+                            press_root.clone(),
+                            press_path.clone(),
+                            press_commit.clone(),
+                        );
+                    })
+                    .tooltip(annotate::tooltip(tip_root, tip_line))
+                    .child(note(SharedString::from(header)))
+                    .child(code(&line.text));
+                content = content.child(with_context_menu(row, items));
             }
             content = content.child(page_controls(page, lines.len()));
         }
@@ -760,7 +808,12 @@ pub(super) fn render(w: Window, cursor: tree::Cursor, list_mode: bool) -> AnyEle
         match w.sidebar.as_deref() {
             Some(data @ (Response::History { .. } | Response::Branches { .. })) => scroll()
                 .size_full()
-                .child(view().w_full().p_2().child(body(provider, data, w.page)))
+                .child(view().w_full().p_2().child(body(
+                    provider,
+                    data,
+                    w.page,
+                    w.operation.as_ref().and_then(Operation::path).unwrap_or(""),
+                )))
                 .into_element(),
             Some(Response::Snapshot(vcs::Snapshot::Changes(items))) => {
                 workflows::saved(w.saved_shelf, items)
@@ -860,7 +913,12 @@ pub(super) fn detail(w: &Window) -> AnyElement {
         },
         _ => scroll()
             .size_full()
-            .child(view().w_full().p_2().child(body(provider, data, w.page)))
+            .child(
+                view()
+                    .w_full()
+                    .p_2()
+                    .child(body(provider, data, w.page, path)),
+            )
             .into_element(),
     };
     view()

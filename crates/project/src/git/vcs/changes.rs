@@ -1,13 +1,23 @@
 //! Read-only history, editor overlays and exact, repository-generated hunks.
 use super::*;
 use imara_diff::{Algorithm, Diff, InternedInput};
-use open_deveco_core::plugin::vcs::{GitEditorInfo, GitHunk, GitLineChange};
+use open_deveco_core::plugin::vcs::{AnnotateOptions, GitEditorInfo, GitHunk, GitLineChange};
 
 pub(crate) fn editor_info(
     workspace: &Path,
     path: &str,
     buffer: &str,
     annotate: bool,
+) -> CoreResult<GitEditorInfo> {
+    let options = AnnotateOptions::default();
+    editor_info_with(workspace, path, buffer, annotate.then_some(&options))
+}
+
+pub(crate) fn editor_info_with(
+    workspace: &Path,
+    path: &str,
+    buffer: &str,
+    annotate: Option<&AnnotateOptions>,
 ) -> CoreResult<GitEditorInfo> {
     if buffer.len() > MAX_BYTES || buffer.contains('\0') {
         return Err(invalid("Select a text buffer of at most 1 MiB"));
@@ -18,20 +28,11 @@ pub(crate) fn editor_info(
     let head = repo.head()?;
     let (original, tracked) = head_source(&repo, &head, path)?;
     let changes = line_changes(&original, buffer);
-    let annotations = if annotate && tracked && !buffer.is_empty() {
-        let data = repo.with_input(
-            &[
-                "blame",
-                "--line-porcelain",
-                "--no-textconv",
-                "--contents",
-                "-",
-                "--",
-                path,
-            ],
-            buffer,
-        )?;
-        Repository::parse_blame(&data)?
+    let annotations = if let Some(options) = annotate
+        && tracked
+        && !buffer.is_empty()
+    {
+        repo.blame_with(path, None, Some(buffer), options)?
     } else {
         Vec::new()
     };

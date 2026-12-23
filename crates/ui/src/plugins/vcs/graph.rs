@@ -146,6 +146,38 @@ fn open_history(path: Option<String>, scoped: bool) {
     load(false);
 }
 
+/// Open the log scoped to one repository and jump directly to a commit.
+pub(crate) fn open_commit(root: PathBuf, id: String) {
+    store::git::show_log();
+    if store::git::selected().as_ref() != Some(&root) && !store::git::select(root.clone()) {
+        return;
+    }
+    let state = crate::projects::local::<Log>();
+    let old = state.get_untracked();
+    state.set(Log {
+        root: root.clone(),
+        serial: old.serial + 1,
+        request: old.request + 1,
+        excluded: store::git::roots()
+            .repos
+            .into_iter()
+            .filter(|repo| repo != &root)
+            .collect(),
+        filter: vcs::LogFilter {
+            search: vcs::LogSearch {
+                text: id,
+                jump: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    preview::clear::<true>(false);
+    filters::close();
+    load(false);
+}
+
 pub(crate) fn refresh_if_open() {
     if visible() && store::git::selected().is_some() {
         if crate::projects::local::<Log>().with_untracked(|s| s.root != store::git::root()) {

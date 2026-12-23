@@ -1,9 +1,14 @@
 //! Git has a hit strip of its own, next to the code. It never forwards a
 //! press to the editor's line numbers (which toggle breakpoints).
 use super::*;
-use crate::{controls::icon_button, plugins::vcs};
+use crate::{
+    controls::{icon_button, with_context_menu},
+    plugins::vcs::{self, annotate},
+};
 use nsh_core::element::{KeyOptions, on_key_with};
-use open_deveco_core::plugin::vcs::{GitEditorInfo, GitLineChange, HunkAction, Operation};
+use open_deveco_core::plugin::vcs::{
+    BlameLine, GitEditorInfo, GitLineChange, HunkAction, Operation,
+};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -177,6 +182,103 @@ fn visible(pane: Pane) -> Vec<Bar> {
             top,
             height,
             color,
+        });
+    }
+    result
+}
+
+#[derive(Clone, PartialEq)]
+struct AnnotateBand {
+    line: u32,
+    index: usize,
+    top: Points,
+    height: Points,
+    fraction: f32,
+    contribution: String,
+    annotation: BlameLine,
+}
+
+fn timestamps(info: &GitEditorInfo) -> (i64, i64) {
+    let mut min = i64::MAX;
+    let mut max = i64::MIN;
+    for line in &info.annotations {
+        let timestamp = if line.commit_timestamp > 0 {
+            line.commit_timestamp
+        } else {
+            line.timestamp
+        };
+        if timestamp > 0 {
+            min = min.min(timestamp);
+            max = max.max(timestamp);
+        }
+    }
+    if min == i64::MAX { (0, 0) } else { (min, max) }
+}
+
+fn annotation_bands(pane: Pane) -> Vec<AnnotateBand> {
+    if !store::git::annotated() {
+        return vec![];
+    }
+    let _ = annotate::prefs();
+    let Some(view) = pane.viewport.get() else {
+        return vec![];
+    };
+    let Some(doc) = pane.doc.get() else {
+        return vec![];
+    };
+    let Some(api) = pane.handle.api::<EditorApi>() else {
+        return vec![];
+    };
+    let info = pane.info.get();
+    if info.annotations.is_empty() {
+        return vec![];
+    }
+    let (min, max) = timestamps(&info);
+    let last = doc.lines.len().saturating_sub(1) as u32;
+    let start = view.first.min(last);
+    let end = view.last.min(last);
+    let mut result = Vec::new();
+    for line in start..=end {
+        let Some(annotation) = info.annotations.get(line as usize) else {
+            continue;
+        };
+        if annotation.line != line + 1 {
+            continue;
+        }
+        if view
+            .folded
+            .iter()
+            .any(|fold| line > fold.start_line && line <= fold.end_line)
+        {
+            continue;
+        }
+        let Some(bounds) = row(&api, line) else {
+            continue;
+        };
+        let start_pos = EditorPosition::new(line, 0);
+        let end_pos = EditorPosition::new(line, u32::MAX);
+        let bottom = api
+            .range_bounds(EditorRange::new(start_pos, end_pos))
+            .last()
+            .map_or(bounds.bottom(), |bounds| bounds.bounds.bottom());
+        let timestamp = if annotation.commit_timestamp > 0 {
+            annotation.commit_timestamp
+        } else {
+            annotation.timestamp
+        };
+        let fraction = if max > min && timestamp > 0 {
+            (timestamp - min) as f32 / (max - min) as f32
+        } else {
+            0.5
+        };
+        result.push(AnnotateBand {
+            line,
+            index: line as usize,
+            top: bounds.top(),
+            height: (bottom - bounds.top()).max(view.row),
+            fraction,
+            contribution: annotate::contribution(annotation),
+            annotation: annotation.clone(),
         });
     }
     result
@@ -440,10 +542,102 @@ pub(super) fn layer(
         active.set(None);
     });
     let bars = computed(move || visible(pane));
+    let band_list = computed(move || annotation_bands(pane));
     view()
         .absolute()
         .inset_0()
         .pointer_events(PointerEvents::BoxNone)
+        .child(each(
+            move || band_list.get(),
+            |band| {
+                (
+                    band.line,
+                    band.index,
+                    band.annotation.commit.clone(),
+                    band.annotation.previous.clone(),
+                )
+            },
+            move |band, _| {
+                let data = band.get_untracked();
+                let id = if split { "split-git" } else { "git" };
+                let path = pane
+                    .doc
+                    .with_untracked(|doc| doc.as_ref().map(|document| document.path.clone()));
+                let located = path.as_ref().and_then(|path| store::git::locate(path));
+                let mut row_view = view()
+                    .absolute()
+                    .test_id(&format!("{id}-annotate-{}", data.line + 1))
+                    .left(px(WIDTH))
+                    .top(move || band.get().top)
+                    .h(move || band.get().height)
+                    .w(px(ANNOTATE_WIDTH - 3.))
+                    .flex_row()
+                    .items_center()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .bg(move || color(annotate::band_color(band.get().fraction)))
+                    .child(
+                        text(move || SharedString::from(band.get().contribution.clone()))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .px_1()
+                            .text_size(px(11.))
+                            .text_color(|| theme().foreground),
+                    );
+                if let Some((root, relative)) = located {
+                    let display_path = relative.clone();
+                    let action_path = if data.annotation.filename.is_empty() {
+                        relative.clone()
+                    } else {
+                        data.annotation.filename.clone()
+                    };
+                    let root_tip = root.clone();
+                    let tip_line = data.annotation.clone();
+                    row_view = row_view.tooltip(annotate::tooltip(root_tip, tip_line));
+                    let press_root = root.clone();
+                    let press_path = action_path.clone();
+                    let press_commit = data.annotation.commit.clone();
+                    let press_line = data.annotation.clone();
+                    row_view = row_view.on_press(move |_: &PressEvent| {
+                        if !press_line.filename.is_empty() {
+                            annotate::open_diff(
+                                press_root.clone(),
+                                press_line.filename.clone(),
+                                press_line.commit.clone(),
+                            );
+                        } else {
+                            annotate::open_diff(
+                                press_root.clone(),
+                                press_path.clone(),
+                                press_commit.clone(),
+                            );
+                        }
+                    });
+                    let previous_root = root.clone();
+                    let previous_display = display_path.clone();
+                    let previous_rev_path = data
+                        .annotation
+                        .previous_path
+                        .clone()
+                        .filter(|path| !path.is_empty())
+                        .unwrap_or_else(|| relative.clone());
+                    let previous_line = data.annotation.clone();
+                    let previous = move || {
+                        crate::editor::annotate::open_previous(
+                            split,
+                            previous_root.clone(),
+                            previous_display.clone(),
+                            previous_rev_path.clone(),
+                            &previous_line,
+                        );
+                    };
+                    let items = annotate::menu_items(root, action_path, data.annotation, previous);
+                    return with_context_menu(row_view, items).into_element();
+                }
+                row_view.into_element()
+            },
+        ))
         .child(each(
             move || bars.get(),
             |bar| (bar.index, bar.line),

@@ -1,3 +1,4 @@
+mod continuity;
 mod refresh;
 use super::*;
 use crate::{
