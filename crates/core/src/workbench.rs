@@ -7,6 +7,8 @@ pub enum KeymapPreset {
     #[default]
     DevEco,
     VsCode,
+    Eclipse,
+    VisualStudio,
 }
 
 /// Stable command IDs map to portable strokes. An empty stroke unbinds an action.

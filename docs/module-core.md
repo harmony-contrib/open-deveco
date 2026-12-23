@@ -61,7 +61,7 @@
 
 [工作台模型](../crates/core/src/workbench.rs) 与 `ProjectService` 一起从 `open_deveco_core` 导出。
 
-- `load_keymap()` 和 `save_keymap(&KeymapSettings)` 管理全局预设 `DevEco`、`VsCode` 和分预设的命令 ID 映射。缺少覆盖项时使用预设绑定，空字符串表示移除快捷键。
+- `load_keymap()` 和 `save_keymap(&KeymapSettings)` 管理全局预设 `DevEco`、`VsCode`、`Eclipse`、`VisualStudio` 和分预设的命令 ID 映射（支持单键、双键序列与鼠标快捷键字符串）。缺少覆盖项时使用预设绑定，空字符串表示移除快捷键。
 - `load_layouts()` 和 `save_layouts(&LayoutSettings)` 管理应用级命名布局。每个 `NamedLayout` 以稳定 ID 标识，保存显示名称和工具窗口的 `WorkspaceDock` 快照。首次读取返回 `None` 时，界面通过 `LayoutSettings::new` 提供初始布局。
 - `LayoutSettings::validate_name` 检查空名和重名。`add` 在草稿中加入并选中新布局。`deletion_target` 与 `delete` 仅允许删除非当前活动的命名布局（`active != id` 且 `id != 0`），保留其余布局与 `next_id`。`rename` 按稳定 ID 修改名称，保留 ID、工具区快照和当前选择；空名、与其他布局重名或目标不存在时返回 `LayoutRenameError`，与自身同名视为无修改。切换时更新草稿的 `active`，写入成功后再应用。正数 ID 对应命名布局。`active = 0` 表示选择内置默认布局，此时 `active_layout()` 返回 `None`。布局中不包含工程路径、编辑器标签或光标位置。
 - 草稿沿用最近一次读取或保存返回的 `revision`。`save_layouts` 成功时返回 `Ok(Some(saved))`，调用方保留包含新修订号的 `saved`。收到 `Ok(None)` 表示其他进程已更新布局，需要重新读取最新方案并提示用户。

@@ -183,6 +183,7 @@ pub(super) fn prepare_download(entries: Vec<Entry>, destination: PathBuf) {
     let Some((scope, task)) = binding() else {
         return;
     };
+    super::queue_downloads(&entries);
     Files::run(
         move |d, id| {
             d.prepare_device_download(
@@ -210,6 +211,9 @@ pub(super) fn save_download(plan: Arc<dyn DeviceDownload>, choice: DownloadChoic
     Files::run(
         move |_, _| plan.save(choice),
         |report| {
+            super::finish_downloads(
+                (!report.failures.is_empty()).then(|| report.failures.join("\n")),
+            );
             let mut message = format!(
                 "{} {} · {} {} · {} {} · {} {}",
                 nsh_core::t!("device_tools.saved"),
@@ -318,6 +322,16 @@ pub(super) fn upload(targets: Vec<(PathBuf, String, bool)>, dir: String) {
 }
 
 pub(super) fn send(dir: String, items: Vec<Upload>) {
+    let queued = items
+        .iter()
+        .map(|item| {
+            (
+                item.remote.clone(),
+                std::fs::metadata(&item.local).map(|m| m.len()).unwrap_or(0),
+            )
+        })
+        .collect::<Vec<_>>();
+    super::queue_uploads(queued);
     run_debug(
         move |files| {
             let mut count = 0;
@@ -330,6 +344,7 @@ pub(super) fn send(dir: String, items: Vec<Upload>) {
             Ok((count, None))
         },
         move |(count, error)| {
+            super::finish_uploads(error.clone());
             load(dir);
             Files::message(
                 error.unwrap_or_else(|| {

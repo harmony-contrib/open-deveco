@@ -1,0 +1,781 @@
+//! Additional editor and tool pages: file type associations, encoding rules,
+//! inlay hint categories, dedicated Hot Reload / Clangd pages and memory limits.
+use super::*;
+use crate::controls::{
+    button, config_menu, icon_button, lucide_icon, menu_action, option_checkbox,
+};
+use crate::i18n::{tr, tr_string};
+use crate::modals::dialogs::form_row;
+use open_deveco_core::FileEncoding;
+use open_deveco_core::model::developer_tools::HotSwap;
+use open_deveco_core::model::{ClangdIndexMode, FileEncodingRule, FileTypeRule, InlayHintOptions};
+
+pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
+    use SettingsPage::*;
+    match page {
+        FileTypes => &[
+            "settings.file_types",
+            "file_types.extension",
+            "file_types.language",
+            "file_types.add",
+            "file_types.hint",
+        ],
+        FileEncodings => &[
+            "settings.file_encodings",
+            "file_encodings.pattern",
+            "file_encodings.encoding",
+            "file_encodings.add",
+            "file_encodings.hint",
+        ],
+        InlayHints => &[
+            "settings.inlay_hints",
+            "prefs.hints",
+            "inlay_hints.types",
+            "inlay_hints.parameters",
+            "inlay_hints.return_types",
+            "inlay_hints.hint",
+        ],
+        HotReload => &[
+            "settings.hot_reload",
+            "developer.swap",
+            "developer.profile",
+            "developer.on_save",
+            "developer.manual",
+            "hot_reload.hint",
+        ],
+        Clangd => &[
+            "settings.clangd",
+            "clangd.path",
+            "clangd.index_mode",
+            "clangd.project",
+            "clangd.open_files",
+            "clangd.disabled",
+            "clangd.hint",
+        ],
+        MemorySettings => &[
+            "settings.memory_settings",
+            "memory.ide",
+            "memory.hvigor",
+            "memory.daemon",
+            "memory.xms",
+            "memory.xmx",
+            "memory.hint",
+            "developer.invalid_memory",
+        ],
+        _ => &[],
+    }
+}
+
+pub(super) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), String> {
+    if !prefs.developer_tools.memory.valid() {
+        return Err(nsh_core::t!("developer.invalid_memory"));
+    }
+    Ok(())
+}
+
+fn heading(key: &'static str) -> impl IntoElement {
+    text(tr(key))
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(|| theme().foreground)
+}
+
+fn note(key: &'static str) -> impl IntoElement {
+    text(tr(key))
+        .text_size(px(12.))
+        .whitespace_normal()
+        .text_color(|| theme().muted_foreground)
+}
+
+fn language_name(key: &str) -> SharedString {
+    tr(match key {
+        "arkts" => "editor_options.arkts",
+        "typescript" => "editor_options.typescript",
+        "cpp" => "editor_options.cpp",
+        "json5" => "editor_options.json5",
+        "xml" => "editor_options.xml",
+        "css" => "editor_options.css",
+        "rust" => "editor_options.lang_rust",
+        "cangjie" => "editor_options.lang_cangjie",
+        "cmake" => "editor_options.lang_cmake",
+        "idl" => "editor_options.lang_idl",
+        _ => "editor_options.lang_plain",
+    })()
+}
+
+const LANGUAGES: [&str; 9] = [
+    "arkts",
+    "typescript",
+    "cpp",
+    "json5",
+    "xml",
+    "css",
+    "rust",
+    "cangjie",
+    "plaintext",
+];
+
+#[derive(Clone, PartialEq)]
+struct TypeRow {
+    id: u64,
+    rule: FileTypeRule,
+}
+
+#[derive(Clone, PartialEq)]
+struct EncodingRow {
+    id: u64,
+    rule: FileEncodingRule,
+}
+
+fn file_types_page() -> View {
+    let initial: Vec<TypeRow> = store::draft_pref(|p| p.editor_options.file_types.clone())
+        .into_iter()
+        .enumerate()
+        .map(|(index, rule)| TypeRow {
+            id: index as u64,
+            rule,
+        })
+        .collect();
+    let rows = signal(initial);
+    let next_id = signal(store::draft_pref(|p| p.editor_options.file_types.len()) as u64);
+    let push = move || {
+        let id = next_id.get_untracked();
+        next_id.set(id + 1);
+        rows.update(|list| {
+            list.push(TypeRow {
+                id,
+                rule: FileTypeRule::default(),
+            });
+        });
+        let snapshot = rows
+            .get_untracked()
+            .into_iter()
+            .map(|row| row.rule)
+            .collect::<Vec<_>>();
+        store::edit_pref(move |p| p.editor_options.file_types = snapshot);
+    };
+    view()
+        .w_full()
+        .flex_col()
+        .gap_3()
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .child(heading("settings.file_types"))
+                .child(secondary_button(tr("file_types.add"), push).test_id("file_types.add")),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .gap_2()
+                .px_1()
+                .child(
+                    text(tr("file_types.extension"))
+                        .w(px(160.))
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    text(tr("file_types.language"))
+                        .flex_1()
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+        .child(each(
+            move || rows.get(),
+            |row| row.id,
+            move |row, _| {
+                let id = row.get_untracked().id;
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .test_id(&format!("file_types.row-{id}"))
+                    .child(
+                        text_field()
+                            .test_id(&format!("file_types.extension-{id}"))
+                            .w(px(160.))
+                            .placeholder(tr_string("file_types.extension_placeholder"))
+                            .value(move || row.get().rule.extension)
+                            .on_change(move |value: &str| {
+                                let value = value.trim_start_matches('.').to_ascii_lowercase();
+                                rows.update(|list| {
+                                    if let Some(item) = list.iter_mut().find(|item| item.id == id) {
+                                        item.rule.extension = value;
+                                    }
+                                });
+                                let snapshot = rows
+                                    .get_untracked()
+                                    .into_iter()
+                                    .map(|row| row.rule)
+                                    .collect::<Vec<_>>();
+                                store::edit_pref(move |p| p.editor_options.file_types = snapshot);
+                            }),
+                    )
+                    .child(
+                        view()
+                            .flex_1()
+                            .child(config_menu(
+                                Lucide::ChevronDown,
+                                move || language_name(&row.get().rule.language),
+                                || px(220.),
+                                LANGUAGES
+                                    .into_iter()
+                                    .map(|language| {
+                                        menu_action(language_name(language), move || {
+                                            rows.update(|list| {
+                                                if let Some(item) =
+                                                    list.iter_mut().find(|item| item.id == id)
+                                                {
+                                                    item.rule.language = language.into();
+                                                }
+                                            });
+                                            let snapshot = rows
+                                                .get_untracked()
+                                                .into_iter()
+                                                .map(|row| row.rule)
+                                                .collect::<Vec<_>>();
+                                            store::edit_pref(move |p| {
+                                                p.editor_options.file_types = snapshot
+                                            });
+                                        })
+                                        .into_element()
+                                    })
+                                    .collect(),
+                            ))
+                            .test_id(&format!("file_types.language-{id}")),
+                    )
+                    .child(
+                        icon_button(
+                            Lucide::Trash,
+                            tr("modals.delete"),
+                            || false,
+                            move || {
+                                rows.update(|list| {
+                                    list.retain(|item| item.id != id);
+                                });
+                                let snapshot = rows
+                                    .get_untracked()
+                                    .into_iter()
+                                    .map(|row| row.rule)
+                                    .collect::<Vec<_>>();
+                                store::edit_pref(move |p| p.editor_options.file_types = snapshot);
+                            },
+                        )
+                        .test_id(&format!("file_types.remove-{id}")),
+                    )
+            },
+        ))
+        .child(note("file_types.hint"))
+}
+
+fn encoding_name(encoding: FileEncoding) -> SharedString {
+    encoding.label().into()
+}
+
+fn file_encodings_page() -> View {
+    let initial: Vec<EncodingRow> = store::draft_pref(|p| p.editor_options.file_encodings.clone())
+        .into_iter()
+        .enumerate()
+        .map(|(index, rule)| EncodingRow {
+            id: index as u64,
+            rule,
+        })
+        .collect();
+    let rows = signal(initial);
+    let next_id = signal(store::draft_pref(|p| p.editor_options.file_encodings.len()) as u64);
+    let push = move || {
+        let id = next_id.get_untracked();
+        next_id.set(id + 1);
+        rows.update(|list| {
+            list.push(EncodingRow {
+                id,
+                rule: FileEncodingRule::default(),
+            });
+        });
+        let snapshot = rows
+            .get_untracked()
+            .into_iter()
+            .map(|row| row.rule)
+            .collect::<Vec<_>>();
+        store::edit_pref(move |p| p.editor_options.file_encodings = snapshot);
+    };
+    view()
+        .w_full()
+        .flex_col()
+        .gap_3()
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .child(heading("settings.file_encodings"))
+                .child(
+                    secondary_button(tr("file_encodings.add"), push).test_id("file_encodings.add"),
+                ),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .gap_2()
+                .px_1()
+                .child(
+                    text(tr("file_encodings.pattern"))
+                        .flex_1()
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    text(tr("file_encodings.encoding"))
+                        .w(px(160.))
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+        .child(each(
+            move || rows.get(),
+            |row| row.id,
+            move |row, _| {
+                let id = row.get_untracked().id;
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .test_id(&format!("file_encodings.row-{id}"))
+                    .child(
+                        text_field()
+                            .test_id(&format!("file_encodings.pattern-{id}"))
+                            .flex_1()
+                            .placeholder(tr_string("file_encodings.pattern_placeholder"))
+                            .value(move || row.get().rule.pattern)
+                            .on_change(move |value: &str| {
+                                rows.update(|list| {
+                                    if let Some(item) = list.iter_mut().find(|item| item.id == id) {
+                                        item.rule.pattern = value.to_owned();
+                                    }
+                                });
+                                let snapshot = rows
+                                    .get_untracked()
+                                    .into_iter()
+                                    .map(|row| row.rule)
+                                    .collect::<Vec<_>>();
+                                store::edit_pref(move |p| {
+                                    p.editor_options.file_encodings = snapshot
+                                });
+                            }),
+                    )
+                    .child(
+                        view()
+                            .test_id(&format!("file_encodings.encoding-{id}"))
+                            .child(config_menu(
+                                Lucide::ChevronDown,
+                                move || encoding_name(row.get().rule.encoding),
+                                || px(160.),
+                                FileEncoding::ALL
+                                    .into_iter()
+                                    .map(|encoding| {
+                                        menu_action(encoding_name(encoding), move || {
+                                            rows.update(|list| {
+                                                if let Some(item) =
+                                                    list.iter_mut().find(|item| item.id == id)
+                                                {
+                                                    item.rule.encoding = encoding;
+                                                }
+                                            });
+                                            let snapshot = rows
+                                                .get_untracked()
+                                                .into_iter()
+                                                .map(|row| row.rule)
+                                                .collect::<Vec<_>>();
+                                            store::edit_pref(move |p| {
+                                                p.editor_options.file_encodings = snapshot
+                                            });
+                                        })
+                                        .into_element()
+                                    })
+                                    .collect(),
+                            )),
+                    )
+                    .child(
+                        icon_button(
+                            Lucide::Trash,
+                            tr("modals.delete"),
+                            || false,
+                            move || {
+                                rows.update(|list| {
+                                    list.retain(|item| item.id != id);
+                                });
+                                let snapshot = rows
+                                    .get_untracked()
+                                    .into_iter()
+                                    .map(|row| row.rule)
+                                    .collect::<Vec<_>>();
+                                store::edit_pref(move |p| {
+                                    p.editor_options.file_encodings = snapshot
+                                });
+                            },
+                        )
+                        .test_id(&format!("file_encodings.remove-{id}")),
+                    )
+            },
+        ))
+        .child(note("file_encodings.hint"))
+}
+
+const INLAY_LANGUAGES: [(&str, &str); 8] = [
+    ("arkts", "editor_options.arkts"),
+    ("typescript", "editor_options.typescript"),
+    ("cpp", "editor_options.cpp"),
+    ("rust", "editor_options.lang_rust"),
+    ("cangjie", "editor_options.lang_cangjie"),
+    ("json5", "editor_options.json5"),
+    ("css", "editor_options.css"),
+    ("xml", "editor_options.xml"),
+];
+
+fn inlay_options(key: &str) -> InlayHintOptions {
+    store::draft_pref(|p| {
+        p.editor_options
+            .inlay_hint_languages
+            .get(key)
+            .copied()
+            .unwrap_or_default()
+    })
+}
+
+fn update_inlay(key: &'static str, change: impl FnOnce(&mut InlayHintOptions)) {
+    store::edit_pref(|p| {
+        let mut options = p
+            .editor_options
+            .inlay_hint_languages
+            .get(key)
+            .copied()
+            .unwrap_or_default();
+        change(&mut options);
+        p.editor_options
+            .inlay_hint_languages
+            .insert(key.to_owned(), options);
+    });
+}
+
+fn inlay_category(
+    language: &'static str,
+    key: &'static str,
+    field: fn(&mut InlayHintOptions) -> &mut bool,
+) -> impl IntoElement {
+    let id = format!("inlay_hints.{language}.{key}");
+    view().test_id(&id).child(option_checkbox(
+        match key {
+            "types" => "inlay_hints.types",
+            "parameters" => "inlay_hints.parameters",
+            _ => "inlay_hints.return_types",
+        },
+        move || *field(&mut inlay_options(language)),
+        move |value| update_inlay(language, |options| *field(options) = value),
+    ))
+}
+
+fn inlay_hints_page() -> View {
+    let expanded = signal(vec!["arkts"]);
+    let mut tree = view().w_full().flex_col().gap_1();
+    for (language, label) in INLAY_LANGUAGES {
+        let open = move || expanded.with(|list| list.contains(&language));
+        let id = format!("inlay_hints.toggle-{language}");
+        tree = tree.child(
+            view()
+                .w_full()
+                .flex_col()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(|| theme().border)
+                .child(
+                    button()
+                        .test_id(&id)
+                        .w_full()
+                        .h(px(30.))
+                        .px_2()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .on_press(move || {
+                            expanded.update(|list| {
+                                if let Some(index) = list.iter().position(|l| *l == language) {
+                                    list.remove(index);
+                                } else {
+                                    list.push(language);
+                                }
+                            });
+                        })
+                        .child(lucide_icon(
+                            move || {
+                                if open() {
+                                    Lucide::ChevronDown
+                                } else {
+                                    Lucide::ChevronRight
+                                }
+                            },
+                            13.,
+                            || color(theme().muted_foreground),
+                        ))
+                        .child(
+                            text(tr(label))
+                                .text_size(px(13.))
+                                .text_color(|| theme().foreground),
+                        )
+                        .child(
+                            text(move || {
+                                if inlay_options(language).enabled {
+                                    SharedString::default()
+                                } else {
+                                    tr("plugins.disabled")()
+                                }
+                            })
+                            .text_size(px(11.))
+                            .text_color(|| theme().muted_foreground),
+                        ),
+                )
+                .child(when(open, move || {
+                    view()
+                        .w_full()
+                        .flex_col()
+                        .gap_1()
+                        .px_5()
+                        .pb_2()
+                        .child(
+                            view()
+                                .test_id(&format!("inlay_hints.enabled-{language}"))
+                                .child(option_checkbox(
+                                    "inlay_hints.enabled_language",
+                                    move || inlay_options(language).enabled,
+                                    move |value| update_inlay(language, |o| o.enabled = value),
+                                )),
+                        )
+                        .child(inlay_category(language, "types", |o| &mut o.types))
+                        .child(inlay_category(language, "parameters", |o| {
+                            &mut o.parameters
+                        }))
+                        .child(inlay_category(language, "return_types", |o| {
+                            &mut o.return_types
+                        }))
+                })),
+        );
+    }
+    view()
+        .w_full()
+        .flex_col()
+        .gap_3()
+        .child(heading("settings.inlay_hints"))
+        .child(view().test_id("inlay_hints.master").child(option_checkbox(
+            "prefs.hints",
+            || store::draft_pref(|p| p.inlay_hints),
+            |value| store::edit_pref(|p| p.inlay_hints = value),
+        )))
+        .child(tree)
+        .child(note("inlay_hints.hint"))
+}
+
+fn hot_reload_page() -> View {
+    view()
+        .w_full()
+        .flex_col()
+        .gap_3()
+        .child(heading("settings.hot_reload"))
+        .child(
+            view().test_id("hot_reload.swap").child(form_row(
+                "developer.swap",
+                config_menu(
+                    Lucide::Settings,
+                    move || {
+                        let current = store::draft_pref(|p| p.developer_tools.debugger.hot_swap);
+                        tr(match current {
+                            HotSwap::Configuration => "developer.profile",
+                            HotSwap::OnSave => "developer.on_save",
+                            HotSwap::Manual => "developer.manual",
+                        })()
+                    },
+                    || px(260.),
+                    [
+                        (HotSwap::Configuration, "developer.profile"),
+                        (HotSwap::OnSave, "developer.on_save"),
+                        (HotSwap::Manual, "developer.manual"),
+                    ]
+                    .into_iter()
+                    .map(|(value, key)| {
+                        menu_action(tr(key), move || {
+                            store::edit_pref(|p| p.developer_tools.debugger.hot_swap = value)
+                        })
+                        .into_element()
+                    })
+                    .collect(),
+                ),
+            )),
+        )
+        .child(note("hot_reload.hint"))
+}
+
+const CLANGD_MODES: [(ClangdIndexMode, &str); 3] = [
+    (ClangdIndexMode::Project, "clangd.project"),
+    (ClangdIndexMode::OpenFiles, "clangd.open_files"),
+    (ClangdIndexMode::Disabled, "clangd.disabled"),
+];
+
+fn clangd_page() -> View {
+    view()
+        .w_full()
+        .flex_col()
+        .gap_3()
+        .child(heading("settings.clangd"))
+        .child(form_row(
+            "clangd.path",
+            text_field()
+                .test_id("clangd.path")
+                .w_full()
+                .value(store::draft_clangd)
+                .on_change(|value: &str| store::set_draft_clangd(value.to_owned())),
+        ))
+        .child(
+            view().test_id("clangd.index_mode").child(form_row(
+                "clangd.index_mode",
+                config_menu(
+                    Lucide::Settings,
+                    move || {
+                        let current = store::draft_pref(|p| p.developer_tools.clangd_index);
+                        tr(CLANGD_MODES
+                            .iter()
+                            .find(|(mode, _)| *mode == current)
+                            .map(|(_, key)| *key)
+                            .unwrap_or("clangd.project"))()
+                    },
+                    || px(260.),
+                    CLANGD_MODES
+                        .into_iter()
+                        .map(|(mode, key)| {
+                            menu_action(tr(key), move || {
+                                store::edit_pref(|p| p.developer_tools.clangd_index = mode)
+                            })
+                            .into_element()
+                        })
+                        .collect(),
+                ),
+            )),
+        )
+        .child(note("clangd.hint"))
+}
+
+fn memory_field(
+    id: &'static str,
+    label: &'static str,
+    get: fn(&open_deveco_core::IdePreferences) -> u32,
+    set: fn(&mut open_deveco_core::IdePreferences, u32),
+) -> impl IntoElement {
+    form_row(
+        label,
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(
+                text_field()
+                    .test_id(id)
+                    .w(px(120.))
+                    .value(move || store::draft_pref(get).to_string())
+                    .on_change(move |value: &str| {
+                        let parsed = value.trim().parse::<u32>().unwrap_or(0);
+                        store::edit_pref(|p| set(p, parsed));
+                    }),
+            )
+            .child(
+                text("MB")
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+            ),
+    )
+}
+
+fn memory_group(
+    title: &'static str,
+    xms_id: &'static str,
+    xmx_id: &'static str,
+    xms: fn(&open_deveco_core::IdePreferences) -> u32,
+    set_xms: fn(&mut open_deveco_core::IdePreferences, u32),
+    xmx: fn(&open_deveco_core::IdePreferences) -> u32,
+    set_xmx: fn(&mut open_deveco_core::IdePreferences, u32),
+) -> impl IntoElement {
+    view()
+        .w_full()
+        .flex_col()
+        .gap_2()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(|| theme().border)
+        .child(heading(title))
+        .child(memory_field(xms_id, "memory.xms", xms, set_xms))
+        .child(memory_field(xmx_id, "memory.xmx", xmx, set_xmx))
+}
+
+fn memory_settings_page() -> View {
+    view()
+        .w_full()
+        .flex_col()
+        .gap_3()
+        .child(heading("settings.memory_settings"))
+        .child(memory_group(
+            "memory.ide",
+            "memory.ide_xms",
+            "memory.ide_xmx",
+            |p| p.developer_tools.memory.ide_xms_mb,
+            |p, v| p.developer_tools.memory.ide_xms_mb = v,
+            |p| p.developer_tools.memory.ide_xmx_mb,
+            |p, v| p.developer_tools.memory.ide_xmx_mb = v,
+        ))
+        .child(memory_group(
+            "memory.hvigor",
+            "memory.hvigor_xms",
+            "memory.hvigor_xmx",
+            |p| p.developer_tools.memory.hvigor_xms_mb,
+            |p, v| p.developer_tools.memory.hvigor_xms_mb = v,
+            |p| p.developer_tools.memory.hvigor_xmx_mb,
+            |p, v| p.developer_tools.memory.hvigor_xmx_mb = v,
+        ))
+        .child(memory_group(
+            "memory.daemon",
+            "memory.daemon_xms",
+            "memory.daemon_xmx",
+            |p| p.developer_tools.memory.daemon_xms_mb,
+            |p, v| p.developer_tools.memory.daemon_xms_mb = v,
+            |p| p.developer_tools.memory.daemon_xmx_mb,
+            |p, v| p.developer_tools.memory.daemon_xmx_mb = v,
+        ))
+        .child(when(
+            || !store::draft_pref(|p| p.developer_tools.memory.valid()),
+            || {
+                text(tr("developer.invalid_memory"))
+                    .text_size(px(12.))
+                    .text_color(|| theme().destructive)
+            },
+        ))
+        .child(note("memory.hint"))
+}
+
+pub(super) fn page(page: SettingsPage) -> AnyElement {
+    use SettingsPage::*;
+    match page {
+        FileTypes => file_types_page().into_element(),
+        FileEncodings => file_encodings_page().into_element(),
+        InlayHints => inlay_hints_page().into_element(),
+        HotReload => hot_reload_page().into_element(),
+        Clangd => clangd_page().into_element(),
+        MemorySettings => memory_settings_page().into_element(),
+        _ => unreachable!("expected advanced settings page"),
+    }
+}

@@ -6,7 +6,8 @@ mod sandbox_tests;
 mod scoped;
 use super::*;
 use crate::controls::{
-    context_menu_action, context_submenu, hint_tooltip, lucide_icon, rows::Rows, with_context_menu,
+    button, context_menu_action, context_submenu, hint_tooltip, lucide_icon, rows::Rows,
+    with_context_menu,
 };
 use nsh_core::{
     PressEvent,
@@ -109,6 +110,29 @@ fn temp_copy_path(name: &str) -> PathBuf {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TransferDirection {
+    Upload,
+    Download,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum TransferState {
+    Running,
+    Done,
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Transfer {
+    pub id: u64,
+    pub name: String,
+    pub direction: TransferDirection,
+    pub total_bytes: u64,
+    pub done_bytes: u64,
+    pub state: TransferState,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Browser {
     scope: Option<scoped::Scope>,
@@ -127,6 +151,8 @@ pub(super) struct Browser {
     preview_editing: bool,
     preview_draft: String,
     drag_over: bool,
+    transfers: Vec<Transfer>,
+    next_transfer: u64,
 }
 
 fn child(dir: &str, name: &str) -> String {
@@ -233,6 +259,39 @@ impl Browser {
             self.selected.iter().cloned().collect()
         }
     }
+    fn enqueue(
+        &mut self,
+        entries: impl IntoIterator<Item = (String, u64)>,
+        direction: TransferDirection,
+    ) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for (name, total_bytes) in entries {
+            let id = self.next_transfer;
+            self.next_transfer = self.next_transfer.wrapping_add(1);
+            self.transfers.push(Transfer {
+                id,
+                name,
+                direction,
+                total_bytes,
+                done_bytes: 0,
+                state: TransferState::Running,
+            });
+            ids.push(id);
+        }
+        ids
+    }
+    fn finish_direction(&mut self, direction: TransferDirection, error: Option<String>) {
+        for transfer in &mut self.transfers {
+            if transfer.direction == direction && matches!(transfer.state, TransferState::Running) {
+                if let Some(message) = &error {
+                    transfer.state = TransferState::Failed(message.clone());
+                } else {
+                    transfer.done_bytes = transfer.total_bytes;
+                    transfer.state = TransferState::Done;
+                }
+            }
+        }
+    }
     fn target_context(&mut self, entry: Entry) {
         // Preserve the set for batch actions, but use the clicked row as
         // the primary entry for Open, Copy Path and directory operations.
@@ -300,6 +359,35 @@ fn load(dir: String) {
 }
 pub(super) fn mount() {
     scoped::mount()
+}
+
+pub(super) fn queue_uploads(entries: Vec<(String, u64)>) {
+    Files::state().update(|s| {
+        s.page.enqueue(entries, TransferDirection::Upload);
+    });
+}
+
+pub(super) fn finish_uploads(error: Option<String>) {
+    Files::state().update(|s| s.page.finish_direction(TransferDirection::Upload, error));
+}
+
+pub(super) fn queue_downloads(entries: &[Entry]) {
+    let items = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.name.clone(),
+                if entry.is_dir { 0 } else { entry.size },
+            )
+        })
+        .collect::<Vec<_>>();
+    Files::state().update(move |s| {
+        s.page.enqueue(items, TransferDirection::Download);
+    });
+}
+
+pub(super) fn finish_downloads(error: Option<String>) {
+    Files::state().update(|s| s.page.finish_direction(TransferDirection::Download, error));
 }
 pub(super) fn open_bundle(bundle: String) {
     let device = id();
@@ -401,24 +489,46 @@ fn upload_paths(paths: Vec<PathBuf>) {
         scoped::upload(targets, dir);
         return;
     }
+    let entries = targets
+        .iter()
+        .map(|(local, dest, is_dir)| {
+            let size = if *is_dir {
+                0
+            } else {
+                std::fs::metadata(local).map(|m| m.len()).unwrap_or(0)
+            };
+            (dest.clone(), size)
+        })
+        .collect::<Vec<_>>();
+    queue_uploads(entries);
     Files::run(
         move |d, id| {
             let mut uploaded = 0usize;
+            let mut error = None;
             for (local, dest, is_dir) in targets {
-                if is_dir {
-                    d.push_device_directory(id, &local, &dest)?;
+                let result = if is_dir {
+                    d.push_device_directory(id, &local, &dest)
                 } else {
-                    d.push_device_file(id, &local, &dest)?;
+                    d.push_device_file(id, &local, &dest)
+                };
+                if let Err(err) = result {
+                    error = Some(err.to_string());
+                    break;
                 }
                 uploaded += 1;
             }
-            Ok(uploaded)
+            Ok((uploaded, error))
         },
-        move |count| {
-            Files::message(format!(
-                "{} · {count}",
-                nsh_core::t!("device_tools.uploaded")
-            ));
+        move |(count, error)| {
+            finish_uploads(error.clone());
+            if let Some(error) = error {
+                Files::message(error.clone());
+            } else {
+                Files::message(format!(
+                    "{} · {count}",
+                    nsh_core::t!("device_tools.uploaded")
+                ));
+            }
             load(dir);
         },
     );
@@ -674,13 +784,23 @@ fn upload_edited_preview() {
     };
     let local = temp_copy_path(&name);
     let updated = draft.clone();
+    queue_uploads(vec![(remote.clone(), updated.len() as u64)]);
     Files::run(
         move |d, id| {
-            std::fs::write(&local, draft.as_bytes())
-                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))?;
-            d.push_device_file(id, &local, &remote)
+            if let Err(error) = std::fs::write(&local, draft.as_bytes()) {
+                return Ok(Some(error.to_string()));
+            }
+            match d.push_device_file(id, &local, &remote) {
+                Ok(()) => Ok(None),
+                Err(error) => Ok(Some(error.to_string())),
+            }
         },
-        move |_| {
+        move |error| {
+            finish_uploads(error.clone());
+            if let Some(error) = error {
+                Files::message(error);
+                return;
+            }
             Files::state().update(|s| {
                 s.page.preview = Some((name, Preview::Text(updated)));
                 s.page.preview_editing = false;
@@ -700,6 +820,240 @@ fn new_dir() {
 fn sync_dir() {
     load(current());
 }
+const FAVORITE_PATHS: [(&str, &str); 2] = [
+    ("/data/log/faultlog", "faultlog"),
+    ("/data/local/tmp", "tmp"),
+];
+
+fn breadcrumb_segments(path: &str) -> Vec<(String, String)> {
+    let mut prefix = String::new();
+    path.split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| {
+            prefix.push('/');
+            prefix.push_str(segment);
+            (segment.to_owned(), prefix.clone())
+        })
+        .collect()
+}
+
+fn crumb(label: impl IntoReactive<SharedString>, path: String, id: String) -> impl IntoElement {
+    button()
+        .test_id(&id)
+        .h(px(22.))
+        .px_1p5()
+        .rounded(px(3.))
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
+        .on_press(move || root(path.clone()))
+        .child(
+            text(label)
+                .text_size(px(11.5))
+                .text_color(|| theme().foreground),
+        )
+}
+
+fn breadcrumbs() -> impl IntoElement {
+    let current = computed(|| Files::state().with(|s| s.page.current()));
+    let mut row_view = view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_1()
+        .test_id("files.breadcrumbs")
+        .child(crumb(
+            SharedString::from("/"),
+            "/".into(),
+            "files.crumb-root".into(),
+        ));
+    row_view = row_view.child(dynamic(move || {
+        breadcrumb_segments(&current.get())
+            .into_iter()
+            .map(|(label, path)| {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(lucide_icon(Lucide::ChevronRight, 10., || {
+                        color(theme().muted_foreground)
+                    }))
+                    .child(crumb(
+                        SharedString::from(label),
+                        path.clone(),
+                        format!("files.crumb-{path}"),
+                    ))
+                    .into_element()
+            })
+            .collect::<Vec<_>>()
+    }));
+    row_view = row_view.child(view().flex_1()).child(
+        text(tr("device_tools.favorites"))
+            .text_size(px(11.))
+            .text_color(|| theme().muted_foreground),
+    );
+    for (path, slug) in FAVORITE_PATHS {
+        let id = format!("files.favorite-{slug}");
+        row_view = row_view.child(
+            button()
+                .test_id(&id)
+                .h(px(22.))
+                .px_1p5()
+                .rounded(px(3.))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
+                .tooltip(hint_tooltip(SharedString::from(path)))
+                .disabled(Files::unavailable)
+                .on_press(move || root(path.to_owned()))
+                .child(
+                    text(path)
+                        .text_size(px(11.))
+                        .max_w(px(128.))
+                        .truncate()
+                        .text_color(crate::theme::link),
+                ),
+        );
+    }
+    row_view
+}
+
+fn transfer_state_key(state: &TransferState) -> &'static str {
+    match state {
+        TransferState::Running => "device_tools.transfer_running",
+        TransferState::Done => "device_tools.transfer_done",
+        TransferState::Failed(_) => "device_tools.transfer_failed",
+    }
+}
+
+fn transfers_panel() -> impl IntoElement {
+    let clear = || {
+        Files::state().update(|s| {
+            s.page
+                .transfers
+                .retain(|transfer| !matches!(transfer.state, TransferState::Done));
+        });
+    };
+    view()
+        .w_full()
+        .flex_shrink_0()
+        .flex_col()
+        .border_t_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().sidebar)
+        .test_id("files.transfers")
+        .child(
+            row()
+                .w_full()
+                .px_2()
+                .py_1()
+                .justify_between()
+                .child(
+                    text(tr("device_tools.transfers"))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    secondary_button(tr("device_tools.transfers_clear"), clear)
+                        .test_id("files.transfers-clear"),
+                ),
+        )
+        .child(scroll().max_h(px(104.)).w_full().child(dynamic(move || {
+            Files::state()
+                .with(|s| s.page.transfers.clone())
+                .into_iter()
+                .map(|transfer| {
+                    let fraction = match transfer.state {
+                        TransferState::Done => 1.,
+                        TransferState::Running => 0.45,
+                        TransferState::Failed(_) => 0.,
+                    };
+                    let failed = matches!(transfer.state, TransferState::Failed(_));
+                    let done = matches!(transfer.state, TransferState::Done);
+                    let tint = move || {
+                        if failed {
+                            theme().destructive
+                        } else if done {
+                            crate::theme::success()
+                        } else {
+                            theme().ring
+                        }
+                    };
+                    let direction_icon = match transfer.direction {
+                        TransferDirection::Upload => Lucide::Upload,
+                        TransferDirection::Download => Lucide::Download,
+                    };
+                    let title = match &transfer.state {
+                        TransferState::Failed(message) => {
+                            format!("{} · {message}", tr(transfer_state_key(&transfer.state))())
+                        }
+                        state => tr(transfer_state_key(state))().to_string(),
+                    };
+                    let size = if transfer.total_bytes > 0 {
+                        file_size(transfer.total_bytes)
+                    } else {
+                        String::new()
+                    };
+                    row()
+                        .w_full()
+                        .px_2()
+                        .py_0p5()
+                        .gap_2()
+                        .items_center()
+                        .test_id(&format!("files.transfer-{}", transfer.id))
+                        .child(lucide_icon(direction_icon, 12., || {
+                            color(theme().muted_foreground)
+                        }))
+                        .child(
+                            text(transfer.name.clone())
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(|| theme().foreground),
+                        )
+                        .child(
+                            text(size)
+                                .w(px(54.))
+                                .truncate()
+                                .text_size(px(10.5))
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(
+                            view()
+                                .w(px(88.))
+                                .h(px(6.))
+                                .flex_shrink_0()
+                                .rounded(px(3.))
+                                .bg(|| theme().muted)
+                                .child(
+                                    view()
+                                        .h_full()
+                                        .w(relative(fraction))
+                                        .rounded(px(3.))
+                                        .bg(tint)
+                                        .test_id(&format!(
+                                            "files.transfer-progress-{}",
+                                            transfer.id
+                                        )),
+                                ),
+                        )
+                        .child(
+                            text(title)
+                                .w(px(82.))
+                                .truncate()
+                                .text_size(px(10.5))
+                                .text_color(tint),
+                        )
+                        .into_element()
+                })
+                .collect::<Vec<_>>()
+        })))
+}
+
 pub(super) fn toolbar() -> impl IntoElement {
     let mut tools = row().gap_0p5().flex_shrink_0();
     for (icon, key, action) in [
@@ -781,6 +1135,7 @@ pub(super) fn toolbar() -> impl IntoElement {
                         .on_submit(|_: &str| go()),
                 ),
         )
+        .child(breadcrumbs())
         .child(
             row()
                 .w_full()
@@ -1229,15 +1584,17 @@ pub(super) fn body() -> impl IntoElement {
         .flex_shrink_0()
         .flex_col()
         .child(
-            details(
-                text(tr("device_tools.name")).text_size(px(12.)),
-                tr("device_tools.permissions"),
-                tr("device_tools.date"),
-                tr("device_tools.size"),
-            )
-            .h(px(30.))
-            .border_b_1()
-            .border_color(|| theme().border),
+            view().w_full().test_id("files.header").child(
+                details(
+                    text(tr("device_tools.name")).text_size(px(12.)),
+                    tr("device_tools.permissions"),
+                    tr("device_tools.modified"),
+                    tr("device_tools.size"),
+                )
+                .h(px(30.))
+                .border_b_1()
+                .border_color(|| theme().border),
+            ),
         )
         .child(
             scroll().w_full().flex_1().min_h(px(0.)).child(
@@ -1327,6 +1684,10 @@ pub(super) fn body() -> impl IntoElement {
                             .text_color(crate::theme::link),
                     )
             },
+        ))
+        .child(when(
+            || Files::state().with(|s| !s.page.transfers.is_empty()),
+            transfers_panel,
         ))
         .child(when(
             || Files::state().with(|s| s.page.preview.is_some()),
@@ -1526,5 +1887,42 @@ mod tests {
             Some("com.example.app".into())
         );
         assert_eq!(bundle_from_sandbox_path("/data/local/tmp/a.db"), None);
+    }
+    #[test]
+    fn breadcrumb_segments_build_clickable_parent_paths() {
+        assert_eq!(
+            breadcrumb_segments("/data/log/faultlog"),
+            vec![
+                ("data".to_string(), "/data".to_string()),
+                ("log".to_string(), "/data/log".to_string()),
+                ("faultlog".to_string(), "/data/log/faultlog".to_string()),
+            ]
+        );
+        assert!(breadcrumb_segments("/").is_empty());
+    }
+
+    #[test]
+    fn transfer_queue_tracks_running_and_completed_uploads_and_downloads() {
+        let mut browser = Browser::default();
+        let uploads = browser.enqueue(
+            [("/data/local/tmp/a.hap".to_string(), 2048)],
+            TransferDirection::Upload,
+        );
+        let downloads = browser.enqueue(
+            [("/data/log/faultlog/cppcrash".to_string(), 512)],
+            TransferDirection::Download,
+        );
+        assert_eq!(browser.transfers[0].state, TransferState::Running);
+        browser.finish_direction(TransferDirection::Upload, None);
+        assert_eq!(browser.transfers[0].state, TransferState::Done);
+        assert_eq!(browser.transfers[0].done_bytes, 2048);
+        assert_eq!(browser.transfers[1].state, TransferState::Running);
+        browser.finish_direction(TransferDirection::Download, Some("denied".into()));
+        assert_eq!(
+            browser.transfers[1].state,
+            TransferState::Failed("denied".into())
+        );
+        assert_eq!(uploads.len(), 1);
+        assert_eq!(downloads.len(), 1);
     }
 }

@@ -58,6 +58,9 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             super::editor_options::labels(page)
         }
         ColorScheme | LiveTemplates | FileTemplates | Todo => super::customization::labels(page),
+        FileTypes | FileEncodings | InlayHints | HotReload | Clangd | MemorySettings => {
+            super::advanced::labels(page)
+        }
         Debugger | Ohpm | ExternalTools | Hvigor | AutoSync => super::developer_tools::labels(page),
         Inspections => &[
             "settings.inspections",

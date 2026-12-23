@@ -637,7 +637,8 @@ fn assemble_tree(
                 .iter()
                 .any(|prior| root.join(&item.relative_path).starts_with(prior))
         });
-        let (nodes, mut entries, hidden) = build_tree_and_files(root, items);
+        let prefs = super::settings::preferences();
+        let (nodes, mut entries, hidden) = build_tree_and_files(root, items, &prefs);
         // An empty relative path names the single project root. In a
         // multi-root workspace each root keeps its numeric namespace.
         let id = if roots.len() == 1 {
@@ -697,12 +698,12 @@ pub(crate) fn tree_target(id: &str) -> Option<(PathBuf, PathBuf)> {
 pub(super) fn build_tree_and_files(
     root: &Path,
     items: Vec<ProjectTreeItem>,
+    prefs: &open_deveco_core::IdePreferences,
 ) -> (Vec<ProjectTreeNode>, Vec<FileEntry>, Vec<SharedString>) {
     let mut tree_nodes = Vec::with_capacity(items.len());
     let mut files = Vec::new();
     let mut collapsed_dirs = Vec::new();
 
-    let catalog = app_services().plugins.catalog();
     for item in items {
         let node_id: SharedString = item.relative_path.clone().into();
         if item.is_dir {
@@ -721,7 +722,7 @@ pub(super) fn build_tree_and_files(
         } else {
             let file_idx = files.len();
             let full_path = root.join(&item.relative_path);
-            let lang = LanguageId::from_path(&full_path, &catalog);
+            let lang = super::editor::language_for_prefs(&full_path, prefs);
             files.push(FileEntry {
                 full_path,
                 path: item.relative_path.into(),

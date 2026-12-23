@@ -13,9 +13,60 @@ pub struct DeveloperToolPreferences {
     pub ohpm: OhpmPreferences,
     pub external_tools: Vec<ExternalTool>,
     pub hvigor: HvigorPreferences,
+    pub clangd_index: ClangdIndexMode,
+    pub memory: MemorySettings,
     /// Local permission to configure native modules on open and CMake changes.
     pub cmake_sync: std::collections::BTreeSet<PathBuf>,
     pub auto_sync: std::collections::BTreeSet<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClangdIndexMode {
+    /// Index the whole project in the background.
+    #[default]
+    Project,
+    /// Index only files opened in the editor.
+    OpenFiles,
+    /// Do not start a background index.
+    Disabled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemorySettings {
+    pub ide_xms_mb: u32,
+    pub ide_xmx_mb: u32,
+    pub hvigor_xms_mb: u32,
+    pub hvigor_xmx_mb: u32,
+    pub daemon_xms_mb: u32,
+    pub daemon_xmx_mb: u32,
+}
+
+impl Default for MemorySettings {
+    fn default() -> Self {
+        Self {
+            ide_xms_mb: 128,
+            ide_xmx_mb: 2048,
+            hvigor_xms_mb: 128,
+            hvigor_xmx_mb: 1536,
+            daemon_xms_mb: 128,
+            daemon_xmx_mb: 1536,
+        }
+    }
+}
+
+impl MemorySettings {
+    /// Every heap size stays within a sane range and starts no higher than its maximum.
+    pub fn valid(&self) -> bool {
+        let pairs = [
+            (self.ide_xms_mb, self.ide_xmx_mb),
+            (self.hvigor_xms_mb, self.hvigor_xmx_mb),
+            (self.daemon_xms_mb, self.daemon_xmx_mb),
+        ];
+        pairs.into_iter().all(|(min, max)| {
+            (16..=65536).contains(&min) && (16..=65536).contains(&max) && min <= max
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

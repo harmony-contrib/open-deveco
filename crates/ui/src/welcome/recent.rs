@@ -462,11 +462,15 @@ pub(super) fn customize() -> impl IntoElement {
         match crate::workbench::settings().preset {
             KeymapPreset::DevEco => "DevEco".into(),
             KeymapPreset::VsCode => "VS Code".into(),
+            KeymapPreset::Eclipse => "Eclipse".into(),
+            KeymapPreset::VisualStudio => "Visual Studio".into(),
         }
     });
     for (label, preset) in [
         ("DevEco", KeymapPreset::DevEco),
         ("VS Code", KeymapPreset::VsCode),
+        ("Eclipse", KeymapPreset::Eclipse),
+        ("Visual Studio", KeymapPreset::VisualStudio),
     ] {
         keys = keys.child(icon_menu_check_action(
             move || crate::workbench::settings().preset == preset,

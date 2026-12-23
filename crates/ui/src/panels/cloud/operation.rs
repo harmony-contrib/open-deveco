@@ -306,28 +306,63 @@ fn reports() -> View {
             ),
         )
         .child(dynamic(faults));
-    col().flex_1().w_full().child(
-        h_resizable()
-            .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-            .child(
-                resizable_panel()
-                    .size(Some(px(250.)))
-                    .min_size(px(134.))
-                    .child(list),
-            )
-            .child(
-                resizable_panel()
-                    .min_size(px(190.))
-                    .child(col().size_full().child(dynamic(detail))),
+    let dashboard = dynamic(|| {
+        let rows = get(|s| {
+            s.faults
+                .rows()
+                .iter()
+                .filter(|f| s.matches(f))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        let days = get(|s| [1, 7, 30][s.range()]);
+        if rows.is_empty() {
+            return col().into_element();
+        }
+        super::charts::faults_dashboard(&rows, days).into_element()
+    });
+    col()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.))
+        .child(
+            scroll()
+                .w_full()
+                .max_h(px(250.))
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(dashboard),
+        )
+        .child(
+            view().flex_1().min_h(px(0.)).w_full().child(
+                h_resizable()
+                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                    .child(
+                        resizable_panel()
+                            .size(Some(px(250.)))
+                            .min_size(px(134.))
+                            .child(list),
+                    )
+                    .child(
+                        resizable_panel()
+                            .min_size(px(190.))
+                            .child(col().size_full().child(dynamic(detail))),
+                    ),
             ),
-    )
+        )
 }
 fn metrics() -> View {
     let data = get(|s| s.metrics.rows().to_vec());
     if data.is_empty() {
         return get(|s| report_message(&s.metrics, s.app.is_some()));
     }
-    let mut list = col().w_full().p_2().gap_1();
+    let dashboard = dynamic(move || {
+        let rows = get(|s| s.metrics.rows().to_vec());
+        let days = get(|s| [1, 7, 30][s.range()]);
+        super::charts::metrics_dashboard(&rows, days).into_element()
+    });
+    let mut list = col().w_full().p_2().gap_1().test_id("cloud.metric-list");
     for m in data {
         list = list.child(
             row()
@@ -343,6 +378,16 @@ fn metrics() -> View {
     }
     col()
         .flex_1()
+        .min_h(px(0.))
+        .child(
+            scroll()
+                .w_full()
+                .max_h(px(280.))
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(dashboard),
+        )
         .child(scroll().flex_1().min_h(px(0.)).child(list))
 }
 pub(crate) fn analyzer() -> View {

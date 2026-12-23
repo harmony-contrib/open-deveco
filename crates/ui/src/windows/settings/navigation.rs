@@ -7,7 +7,7 @@ use SettingsPage::*;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-const PAGES: [SettingsPage; 37] = [
+const PAGES: [SettingsPage; 43] = [
     Appearance,
     System,
     Updates,
@@ -24,6 +24,9 @@ const PAGES: [SettingsPage; 37] = [
     Font,
     ColorScheme,
     CodeStyle,
+    FileTypes,
+    FileEncodings,
+    InlayHints,
     Inspections,
     LiveTemplates,
     FileTemplates,
@@ -33,12 +36,15 @@ const PAGES: [SettingsPage; 37] = [
     Assistant,
     Git,
     Build,
+    HotReload,
+    MemorySettings,
     Debugger,
     Ohpm,
     Hvigor,
     AutoSync,
     Toolchains,
     Languages,
+    Clangd,
     Tools,
     Terminal,
     ExternalTools,
@@ -77,6 +83,12 @@ fn label(page: SettingsPage) -> &'static str {
 
         Font => "prefs.font",
         CodeStyle => "settings.code_style",
+        FileTypes => "settings.file_types",
+        FileEncodings => "settings.file_encodings",
+        InlayHints => "settings.inlay_hints",
+        HotReload => "settings.hot_reload",
+        Clangd => "settings.clangd",
+        MemorySettings => "settings.memory_settings",
         Inspections => "settings.inspections",
         Plugins => "plugins.title",
         ArkUiX => "cross.title",
@@ -94,10 +106,11 @@ fn parent(page: SettingsPage) -> Option<SettingsPage> {
     match page {
         System | Network | Logging => Some(Appearance),
         Updates => Some(System),
-        Font | CodeStyle | Inspections | ColorScheme | EditorGeneral | LiveTemplates
-        | FileTemplates | Todo => Some(Editor),
+        Font | CodeStyle | FileTypes | FileEncodings | InlayHints | Inspections | ColorScheme
+        | EditorGeneral | LiveTemplates | FileTemplates | Todo => Some(Editor),
         AutoImport | Folding | SmartKeys | EditorTabs => Some(EditorGeneral),
-        Debugger | Ohpm | Hvigor | AutoSync => Some(Build),
+        Debugger | Ohpm | Hvigor | AutoSync | HotReload | MemorySettings => Some(Build),
+        Clangd => Some(Languages),
         Terminal | ExternalTools => Some(Tools),
         Toolchains => Some(Build),
         Exposed => Some(Mcp),
@@ -149,8 +162,22 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         }
         Font => "editor font size line height ligatures 字体 字号 行高 连字 字體 字號 шрифт",
         CodeStyle => {
-            "code style indent tab spaces wrap preview format 代码样式 缩进 空格 预览 格式化 程式碼樣式"
+            "code style indent tab spaces wrap preview format editorconfig braces import sort 代码样式 缩进 空格 预览 格式化 程式碼樣式"
         }
+        FileTypes => {
+            "file types extension associations language syntax 文件类型 扩展名 关联 檔案類型 副檔名 расширения файлов"
+        }
+        FileEncodings => {
+            "file encodings directory path utf-8 gbk bom 文件编码 目录 编码 檔案編碼 кодировка файлов"
+        }
+        InlayHints => {
+            "inlay hints types parameters return language tree 内联提示 类型 参数 內嵌提示 подсказки"
+        }
+        HotReload => {
+            "hot reload swap on save manual apply changes 热重载 热更新 熱重載 горячая перезагрузка"
+        }
+        Clangd => "clangd index mode background open files disabled c/c++ 索引 模式 索引模式",
+        MemorySettings => "memory settings heap xmx xms hvigor daemon ide 内存 堆 記憶體 память",
         Inspections => {
             "inspections linter rules code-linter arkts c++ i18n security performance 代码检查 规则 檢查 規則 проверки"
         }

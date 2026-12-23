@@ -35,7 +35,7 @@ pub(crate) fn watch_inlay_hints(split: bool) {
         // A resource may be renamed or translated on disk after the buffer
         // changed. Re-query the same text when that new index is published.
         let resources = state().with(|s| s.resource_revision);
-        Some((f.full_path, content, resources))
+        Some((f.full_path, f.language, content, resources))
     });
     effect(move || {
         let snapshot = doc.get();
@@ -45,7 +45,7 @@ pub(crate) fn watch_inlay_hints(split: bool) {
                 crate::projects::local::<Hints>().update(|h| h.0[split as usize] = items)
             };
             publish(Vec::new());
-            let Some((path, content, _)) = snapshot else {
+            let Some((path, language, content, _)) = snapshot else {
                 return;
             };
             let lsp = app_services().lsp;
@@ -66,7 +66,12 @@ pub(crate) fn watch_inlay_hints(split: bool) {
                         .map_err(|e| e.to_string())
                 },
                 move |result| match result {
-                    Ok(items) => publish(items),
+                    Ok(items) => publish(
+                        items
+                            .into_iter()
+                            .filter(|item| inlay_hint_visible(language, item.kind.as_deref()))
+                            .collect(),
+                    ),
                     Err(e) => log::debug!("Inlay hints: {e}"),
                 },
             );
@@ -321,10 +326,46 @@ pub(crate) fn formatting_style(path: &Path) -> Option<open_deveco_core::model::L
 
 pub(crate) fn formatting_options(path: &Path) -> EditorConfigOptions {
     let root = current_project_root();
-    if root.as_os_str().is_empty() {
+    if root.as_os_str().is_empty() || !editor_pref(|p| p.editor_options.editorconfig) {
         EditorConfigOptions::default()
     } else {
         app_services().project.editorconfig_for_file(&root, path)
+    }
+}
+
+pub(crate) fn inlay_hint_language_key(language: LanguageId) -> &'static str {
+    match language {
+        LanguageId::ArkTs => "arkts",
+        LanguageId::TypeScript => "typescript",
+        LanguageId::Cpp => "cpp",
+        LanguageId::Rust => "rust",
+        LanguageId::Cangjie => "cangjie",
+        LanguageId::Json5 => "json5",
+        LanguageId::Css => "css",
+        LanguageId::Hml => "xml",
+        _ => "other",
+    }
+}
+
+pub(crate) fn inlay_hint_visible(language: LanguageId, kind: Option<&str>) -> bool {
+    if !editor_pref(|p| p.inlay_hints) {
+        return false;
+    }
+    let key = inlay_hint_language_key(language);
+    let options = editor_pref(|p| {
+        p.editor_options
+            .inlay_hint_languages
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
+    });
+    if !options.enabled {
+        return false;
+    }
+    match kind.unwrap_or("type").to_ascii_lowercase().as_str() {
+        "parameter" | "parameter_name" | "param" => options.parameters,
+        "return" | "return_type" => options.return_types,
+        _ => options.types,
     }
 }
 

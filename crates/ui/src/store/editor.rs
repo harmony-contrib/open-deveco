@@ -152,10 +152,58 @@ fn editor_language(s: &IdeState, file: &FileEntry) -> SharedString {
     crate::highlighter::editor_language_name(&file.full_path, file.language).into()
 }
 
+/// Resolve a configured file-type association by name.
+pub(crate) fn language_from_setting(name: &str) -> Option<LanguageId> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "arkts" => Some(LanguageId::ArkTs),
+        "typescript" | "ts" | "javascript" | "js" => Some(LanguageId::TypeScript),
+        "json5" | "json" => Some(LanguageId::Json5),
+        "cpp" | "c++" | "c_cpp" => Some(LanguageId::Cpp),
+        "rust" => Some(LanguageId::Rust),
+        "cangjie" | "cj" => Some(LanguageId::Cangjie),
+        "css" => Some(LanguageId::Css),
+        "xml" | "hml" => Some(LanguageId::Hml),
+        "cmake" => Some(LanguageId::CMake),
+        "idl" => Some(LanguageId::Idl),
+        "taihe" => Some(LanguageId::Taihe),
+        "plaintext" | "plain" | "text" => Some(LanguageId::PlainText),
+        _ => None,
+    }
+}
+
+fn configured_language(path: &Path, prefs: &super::IdePreferences) -> Option<LanguageId> {
+    let ext = path.extension().and_then(|ext| ext.to_str())?;
+    let name = prefs
+        .editor_options
+        .file_types
+        .iter()
+        .find(|rule| {
+            rule.extension
+                .trim_start_matches('.')
+                .eq_ignore_ascii_case(ext)
+        })
+        .map(|rule| rule.language.clone())?;
+    language_from_setting(&name)
+}
+
+/// Resolve the language when preferences were already borrowed from state.
+pub(crate) fn language_for_prefs(path: &Path, prefs: &super::IdePreferences) -> LanguageId {
+    configured_language(path, prefs)
+        .unwrap_or_else(|| LanguageId::from_path(path, &app_services().plugins.catalog()))
+}
+
+/// File Types associations take precedence over built-in/plugin detection.
+pub(crate) fn language_for_path(path: &Path) -> LanguageId {
+    if let Some(language) = super::editor_pref(|p| configured_language(path, p)) {
+        return language;
+    }
+    LanguageId::from_path(path, &app_services().plugins.catalog())
+}
+
 pub fn plugin_language_id(name: &str) -> String {
     let path = Path::new(name);
     let catalog = app_services().plugins.catalog();
-    match LanguageId::from_path(path, &catalog) {
+    match language_for_path(path) {
         LanguageId::ArkTs => "arkts",
         LanguageId::Hml => "hml",
         LanguageId::Css => "css",
@@ -187,9 +235,10 @@ pub fn refresh_plugin_languages() {
         s.plugin_preview = None;
         s.show_workspace_symbol_modal = false;
         s.workspace_symbol_results.clear();
+        let prefs = s.preferences.clone();
         for file in &mut s.files {
             if matches!(file.language, LanguageId::Plugin | LanguageId::PlainText) {
-                file.language = LanguageId::from_path(&file.full_path, &catalog);
+                file.language = language_for_prefs(&file.full_path, &prefs);
             }
         }
         for node in &mut s.tree_nodes {
@@ -269,8 +318,7 @@ pub fn set_language(language: Option<LanguageId>) {
         if !super::format::is_text(&file.full_path) {
             return;
         }
-        let next = language
-            .unwrap_or_else(|| LanguageId::from_path(&file.full_path, &services.plugins.catalog()));
+        let next = language.unwrap_or_else(|| language_for_prefs(&file.full_path, &s.preferences));
         if file.language != next
             && let Some(body) = &file.content
         {
@@ -1400,7 +1448,7 @@ pub fn commit_rename_tab() {
             .formats
             .get(&file.full_path)
             .and_then(|o| o.language)
-            .unwrap_or_else(|| LanguageId::from_path(&new_full_path, &services.plugins.catalog()));
+            .unwrap_or_else(|| language_for_prefs(&new_full_path, &s.preferences));
         let new_media = open_deveco_core::MediaKind::from_path(&new_full_path).is_some();
 
         super::tree_view::renamed_file(s, &file.full_path, &new_full_path);
@@ -1709,7 +1757,7 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
                 .and_then(|n| n.to_str())
                 .unwrap_or("file")
                 .to_owned();
-            let language = LanguageId::from_path(&file, &services.plugins.catalog());
+            let language = language_for_prefs(&file, &s.preferences);
             super::tree_view::register_extra_file(s, &file);
             let idx = s.files.len();
             s.files.push(FileEntry {

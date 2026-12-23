@@ -1,5 +1,7 @@
 //! CloudDev project explorer and local Cloud Functions Requestor.
+mod charts;
 mod operation;
+mod schema;
 use super::console::selection::Selection;
 use crate::{
     controls::{
@@ -222,6 +224,14 @@ fn resource_key(kind: Kind) -> &'static str {
     }
 }
 fn draft(kind: Kind) {
+    let definition = match kind {
+        Kind::DataEntry => r#"[{"id":1,"name":"Alice"}]"#,
+        Kind::ObjectType => {
+            r#"{"fields":[{"name":"id","type":"number","primaryKey":true,"notNull":true,"encrypted":false,"indexed":true},{"name":"name","type":"string","primaryKey":false,"notNull":false,"encrypted":false,"indexed":false}],"indexes":[],"permissions":[{"role":"owner","read":true,"write":true,"create":true,"delete":true},{"role":"authenticated","read":true,"write":true,"create":false,"delete":false},{"role":"everyone","read":true,"write":false,"create":false,"delete":false}]}"#
+        }
+        Kind::ArkDataUtd => r#"{"description":"","filenameExtensions":[]}"#,
+        _ => "",
+    };
     edit(|s| {
         s.pending = None;
         s.draft = Some(kind);
@@ -237,14 +247,11 @@ fn draft(kind: Kind) {
             })
             .map(|r| r.name.clone())
             .unwrap_or_default();
-        s.definition = match kind {
-            Kind::DataEntry => r#"[{"id":1,"name":"Alice"}]"#,
-            Kind::ObjectType => r#"{"id":"number","name":"string"}"#,
-            Kind::ArkDataUtd => r#"{"description":"","filenameExtensions":[]}"#,
-            _ => "",
-        }
-        .into()
-    })
+        s.definition = definition.into();
+    });
+    if matches!(kind, Kind::DataEntry | Kind::ObjectType | Kind::ArkDataUtd) {
+        schema::open(kind, definition);
+    }
 }
 fn new_menu() -> impl IntoElement {
     let mut menu = popup_menu().trigger(trigger(tr("cloud.new")).test_id("cloud.new"));
@@ -270,7 +277,8 @@ fn form() -> View {
     let kind = get(|s| s.draft.expect("the resource dialog requires a draft"));
     let (title, prompt, width) = match kind {
         Kind::Function => ("cloud.new_function", "cloud.function_name", 424.),
-        Kind::ObjectType => ("cloud.new_object", "cloud.object_name", 360.),
+        Kind::ObjectType => ("cloud.new_object", "cloud.object_name", 700.),
+        Kind::DataEntry | Kind::ArkDataUtd => (resource_key(kind), "cloud.name", 700.),
         _ => (resource_key(kind), "cloud.name", 424.),
     };
     let mut content = crate::controls::modal_shell(width)
@@ -300,16 +308,7 @@ fn form() -> View {
         );
     }
     if matches!(kind, Kind::DataEntry | Kind::ObjectType | Kind::ArkDataUtd) {
-        content = content.child(
-            text_field()
-                .test_id("cloud.json")
-                .multiline(true)
-                .w_full()
-                .h(px(80.))
-                .readonly(cloud::creating)
-                .value(|| get(|s| s.definition.clone()))
-                .on_change(|v: &str| edit(|s| s.definition = v.into())),
-        );
+        content = content.child(schema::designer_view(kind));
     }
     let content = content
         .child(when(

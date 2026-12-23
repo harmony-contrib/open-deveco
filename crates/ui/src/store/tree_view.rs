@@ -827,7 +827,6 @@ fn append(
     let Some(dir) = directory(s, parent) else {
         return Vec::new();
     };
-    let catalog = app_services().plugins.catalog();
     let mut nodes = Vec::new();
     for item in items {
         let id: SharedString = if parent.is_empty() {
@@ -847,7 +846,7 @@ fn append(
         } else {
             let full_path = dir.root.join(&item.relative_path);
             let idx = *by_path.entry(full_path.clone()).or_insert_with(|| {
-                let language = LanguageId::from_path(&full_path, &catalog);
+                let language = super::editor::language_for_prefs(&full_path, &s.preferences);
                 let path = full_path
                     .strip_prefix(&s.project.root)
                     .unwrap_or(&full_path)
@@ -936,7 +935,7 @@ mod tests {
         .map(|name| item(name.trim_end_matches('/'), name.ends_with('/')))
         .collect();
         let (mut nodes, files, _) =
-            super::super::project::build_tree_and_files(&s.project.root, items);
+            super::super::project::build_tree_and_files(&s.project.root, items, &s.preferences);
         for node in &mut nodes {
             node.depth += 1;
             node.parent_id.get_or_insert_with(Default::default);

@@ -64,6 +64,8 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.typescript",
             "editor_options.json5",
             "editor_options.cpp",
+            "editor_options.xml",
+            "editor_options.css",
             "prefs.tab",
             "prefs.spaces",
             "prefs.wrap",
@@ -75,6 +77,10 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.spacing",
             "editor_options.comma",
             "editor_options.brace",
+            "editor_options.import_sort",
+            "editor_options.imports",
+            "editorconfig.enabled",
+            "editorconfig.hint",
             "settings.code_style_preview",
         ],
         _ => &[],
@@ -280,6 +286,8 @@ fn slot(styles: &mut CodeStyles, language: LanguageId) -> &mut Option<LanguageSt
         LanguageId::TypeScript => &mut styles.typescript,
         LanguageId::Json5 => &mut styles.json5,
         LanguageId::Cpp => &mut styles.cpp,
+        LanguageId::Hml => &mut styles.xml,
+        LanguageId::Css => &mut styles.css,
         _ => unreachable!("unsupported language"),
     }
 }
@@ -308,9 +316,11 @@ fn style_page() -> View {
     let mut tabs = view().w_full().flex_row().flex_wrap().gap_1();
     for (id, label) in [
         (ArkTs, "editor_options.arkts"),
+        (TypeScript, "editor_options.typescript"),
         (Cpp, "editor_options.cpp"),
         (Json5, "editor_options.json5"),
-        (TypeScript, "editor_options.typescript"),
+        (Hml, "editor_options.xml"),
+        (Css, "editor_options.css"),
     ] {
         tabs = tabs.child(
             secondary_button(tr(label), move || language.set(id))
@@ -349,11 +359,11 @@ fn style_page() -> View {
             move |n| update(selected(), |s| s.line_width = n),
         ))
         .child(when(
-            move || selected() == Cpp,
+            move || matches!(selected(), Cpp | Css),
             move || toggle!("editor_options.brace", brace_next_line),
         ))
         .child(when(
-            move || selected() != Cpp,
+            move || matches!(selected(), ArkTs | TypeScript | Json5),
             move || {
                 view()
                     .w_full()
@@ -378,6 +388,14 @@ fn style_page() -> View {
                     ))
             },
         ))
+        .child(
+            view()
+                .w_full()
+                .flex_col()
+                .gap_3()
+                .child(heading("editor_options.imports"))
+                .child(toggle!("editor_options.import_sort", import_sort)),
+        )
         .child(secondary_button(tr("editor_options.inherit"), move || {
             store::edit_pref(|p| *slot(&mut p.editor_options.code_style, selected()) = None)
         }));
@@ -401,6 +419,8 @@ fn style_page() -> View {
                             ArkTs => "arkts",
                             TypeScript => "typescript",
                             Json5 => "json5",
+                            Css => "css",
+                            Hml => "hml",
                             _ => "cpp",
                         }
                         .into(),
@@ -408,15 +428,40 @@ fn style_page() -> View {
                 })
                 .value(move || Some(example(selected(), style()).into())),
         );
-    view().w_full().flex_col().gap_3().child(tabs).child(
-        view()
-            .w_full()
-            .flex_row()
-            .flex_wrap()
-            .gap_4()
-            .child(options)
-            .child(preview),
-    )
+    let editorconfig = view()
+        .w_full()
+        .flex_col()
+        .gap_1()
+        .pt_2()
+        .border_t_1()
+        .border_color(|| theme().border)
+        .test_id("editorconfig.section")
+        .child(view().test_id("editorconfig.toggle").child(option_checkbox(
+            "editorconfig.enabled",
+            || store::draft_pref(|p| p.editor_options.editorconfig),
+            |value| store::edit_pref(|p| p.editor_options.editorconfig = value),
+        )))
+        .child(
+            text(tr("editorconfig.hint"))
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground)
+                .whitespace_normal(),
+        );
+    view()
+        .w_full()
+        .flex_col()
+        .gap_3()
+        .child(tabs)
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .gap_4()
+                .child(options)
+                .child(preview),
+        )
+        .child(editorconfig)
 }
 
 // Keep the example local. Changing a draft must never invoke the project's
@@ -435,8 +480,22 @@ fn example(language: LanguageId, s: LanguageStyle) -> String {
     } else {
         ","
     };
-    let value = format!("{{{gap}name: {q}HarmonyOS{q}{gap}}}");
     let width = s.line_width as usize;
+    match language {
+        LanguageId::Css => {
+            let sep = if s.brace_next_line { "\n" } else { " " };
+            return format!(
+                ".card{sep}{{\n{indent}color: {q}HarmonyOS{q}{semi}\n{indent}padding: 8px{semi}\n}}"
+            );
+        }
+        LanguageId::Hml => {
+            return format!(
+                "<resources>\n{indent}<string name={q}app_name{q}>{q}OpenHarmony{q}</string>\n{indent}<color name={q}primary{q}>{q}#1759c1{q}</color>\n</resources>"
+            );
+        }
+        _ => {}
+    }
+    let value = format!("{{{gap}name: {q}HarmonyOS{q}{gap}}}");
     if language == LanguageId::Cpp {
         let sep = if s.brace_next_line { "\n" } else { " " };
         let param = if width < 60 {
@@ -454,11 +513,23 @@ fn example(language: LanguageId, s: LanguageStyle) -> String {
     } else {
         format!("{value}, {second}")
     };
+    let mut imports = Vec::new();
+    if matches!(language, LanguageId::ArkTs | LanguageId::TypeScript) {
+        imports.push(format!("import {{ zeta }} from {q}./zeta{q}{semi}"));
+        imports.push(format!("import {{ alpha }} from {q}./alpha{q}{semi}"));
+        if s.import_sort {
+            imports.sort();
+        }
+        imports.push(String::new());
+    }
+    let prefix = imports.join("\n");
     if language == LanguageId::Json5 {
-        format!("{{\n{indent}devices: [\n{indent}{indent}{row}{comma}\n{indent}]{comma}\n}}")
+        format!(
+            "{prefix}{{\n{indent}devices: [\n{indent}{indent}{row}{comma}\n{indent}]{comma}\n}}"
+        )
     } else {
         format!(
-            "function devices() {{\n{indent}return [\n{indent}{indent}{row}{comma}\n{indent}]{semi}\n}}"
+            "{prefix}function devices() {{\n{indent}return [\n{indent}{indent}{row}{comma}\n{indent}]{semi}\n}}"
         )
     }
 }
@@ -599,5 +670,19 @@ mod tests {
         assert!(ts.contains("\n   return [") && ts.contains("\"HarmonyOS\"") && !ts.contains(';'));
         assert!(example(LanguageId::Cpp, style).contains(")\n{"));
         assert!(!example(LanguageId::Json5, style).contains("],"));
+    }
+
+    #[test]
+    fn xml_css_and_import_sort_change_the_preview() {
+        let style = LanguageStyle {
+            import_sort: true,
+            ..Default::default()
+        };
+        let ts = example(LanguageId::TypeScript, style);
+        assert!(ts.find("./alpha").unwrap() < ts.find("./zeta").unwrap());
+        let xml = example(LanguageId::Hml, style);
+        assert!(xml.contains("<resources>"));
+        let css = example(LanguageId::Css, style);
+        assert!(css.contains(".card {"));
     }
 }
