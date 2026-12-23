@@ -1,6 +1,7 @@
 //! User-configured HTTP adapters. Only explicit requests carry editor context.
 mod credentials;
 mod mcp;
+mod skills;
 mod stream;
 mod transport;
 mod turns;
@@ -9,7 +10,7 @@ use open_deveco_core::{CoreError, CoreResult, ai::*};
 use serde_json::{Value, json};
 use std::{
     io::Read,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         RwLock,
         atomic::{AtomicBool, Ordering},
@@ -93,6 +94,10 @@ impl AiService for Assistant {
             .unwrap_or_else(|e| e.into_inner())
             .settings
             .clone()
+    }
+    fn skills(&self, project_root: Option<&Path>) -> CoreResult<Vec<AssistantSkill>> {
+        let config = self.path.as_deref().and_then(Path::parent);
+        Ok(skills::catalog(project_root, config))
     }
     fn credential_state(&self) -> CredentialState {
         self.session

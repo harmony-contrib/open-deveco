@@ -230,6 +230,7 @@ actions! {
         "testing.title", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Tests);
         "tabs.references", "", "", always, || store::select_bottom_stripe_tab(BottomTab::References);
         "ai.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Assistant);
+        "ai.skills", "ctrl+alt+shift+k", "ctrl+alt+shift+k", always, || store::ai::open(store::ai::Page::Skills);
         "application_agent.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::ApplicationAgent);
         "ui_generation.title", "", "", always, || store::select_bottom_stripe_tab(BottomTab::UiGeneration);
         "hvigor.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Hvigor);
