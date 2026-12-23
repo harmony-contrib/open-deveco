@@ -20,6 +20,7 @@ pub(crate) mod ohpm_index;
 pub mod previewer;
 pub mod problems;
 pub mod profiler;
+pub(crate) mod programming_agent;
 pub mod project_tree;
 pub(crate) mod quality;
 pub mod references;

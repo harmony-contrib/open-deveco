@@ -28,6 +28,7 @@ pub(crate) mod cloud;
 pub(crate) mod configurations;
 pub(crate) mod cpp;
 pub(crate) mod kit;
+pub(crate) mod programming_agent;
 pub(crate) mod run_output;
 pub(crate) use configurations::{
     active_product, active_target, apply_signing, debug_config, duplicate_active, edit_config,
@@ -161,14 +162,16 @@ pub enum LeftToolTab {
     Structure,
     Search,
     Git,
+    ProgrammingAgent,
     OhpmIndex,
 }
 
 impl LeftToolTab {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Project,
         Self::Bookmarks,
         Self::Git,
+        Self::ProgrammingAgent,
         Self::Structure,
         Self::Resource,
         Self::Search,
@@ -176,8 +179,13 @@ impl LeftToolTab {
         Self::OhpmIndex,
     ];
 
-    pub const DEFAULT_PINNED: [Self; 4] =
-        [Self::Project, Self::Git, Self::Structure, Self::OhpmIndex];
+    pub const DEFAULT_PINNED: [Self; 5] = [
+        Self::Project,
+        Self::Git,
+        Self::ProgrammingAgent,
+        Self::Structure,
+        Self::OhpmIndex,
+    ];
 
     pub fn i18n_key(self) -> &'static str {
         match self {
@@ -188,6 +196,7 @@ impl LeftToolTab {
             Self::Structure => "tabs.structure",
             Self::Search => "tabs.search",
             Self::Git => "vcs.commit_tab",
+            Self::ProgrammingAgent => "programming_agent.title",
             Self::OhpmIndex => "tabs.ohpm_index",
         }
     }

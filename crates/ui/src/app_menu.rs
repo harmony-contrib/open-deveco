@@ -319,6 +319,7 @@ fn view_menu() -> Item {
     for tab in [
         LeftToolTab::Bookmarks,
         LeftToolTab::Structure,
+        LeftToolTab::ProgrammingAgent,
         LeftToolTab::Cloud,
         LeftToolTab::Resource,
         LeftToolTab::Search,

@@ -141,11 +141,22 @@ pub struct ApplicationAgentPreferences {
     pub agreement_accepted: bool,
 }
 
+/// First-use Programming Agent agreement and its independent data-analysis
+/// opt-in. Both default to false and stay separate from AI Assistant settings
+/// and from the Application Agent agreement.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProgrammingAgentPreferences {
+    pub agreement_accepted: bool,
+    pub data_analysis_enabled: bool,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IdePreferences {
     pub hilog: crate::hilog::HiLogPreferences,
     pub application_agent: ApplicationAgentPreferences,
+    pub programming_agent: ProgrammingAgentPreferences,
     pub editor_options: EditorOptions,
     /// Local project bindings must never be serialized into portable IDE settings.
     #[serde(default)]
@@ -198,6 +209,7 @@ impl Default for IdePreferences {
         Self {
             hilog: Default::default(),
             application_agent: ApplicationAgentPreferences::default(),
+            programming_agent: ProgrammingAgentPreferences::default(),
             editor_options: Default::default(),
             local_scopes: BTreeMap::new(),
             find_history: BTreeMap::new(),
@@ -404,6 +416,21 @@ mod interface_tests {
         let json = serde_json::to_string(&prefs).unwrap();
         let restored: IdePreferences = serde_json::from_str(&json).unwrap();
         assert!(restored.application_agent.agreement_accepted);
+    }
+
+    #[test]
+    fn programming_agent_agreement_and_data_analysis_default_off_and_round_trip() {
+        let old: IdePreferences = serde_json::from_str(r#"{"font_size":16}"#).unwrap();
+        assert!(!old.programming_agent.agreement_accepted);
+        assert!(!old.programming_agent.data_analysis_enabled);
+        let mut prefs = IdePreferences::default();
+        prefs.programming_agent.agreement_accepted = true;
+        prefs.programming_agent.data_analysis_enabled = true;
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: IdePreferences = serde_json::from_str(&json).unwrap();
+        assert!(restored.programming_agent.agreement_accepted);
+        assert!(restored.programming_agent.data_analysis_enabled);
+        assert!(!restored.application_agent.agreement_accepted);
     }
 
     #[test]

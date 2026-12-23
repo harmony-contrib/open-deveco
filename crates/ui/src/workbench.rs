@@ -222,6 +222,7 @@ actions! {
         "tabs.resource", "", "", always, || store::select_left_stripe_tab(LeftToolTab::Resource);
         "tabs.search", "", "", always, || store::select_left_stripe_tab(LeftToolTab::Search);
         "tabs.ohpm_index", "", "", always, || store::select_left_stripe_tab(LeftToolTab::OhpmIndex);
+        "programming_agent.title", "alt+3", "", always, || store::select_left_stripe_tab(LeftToolTab::ProgrammingAgent);
         "tabs.build", "", "", always, || store::select_bottom_stripe_tab(BottomTab::BuildOutput);
         "tabs.run", "alt+4", "", always, ||store::select_bottom_stripe_tab(BottomTab::Run);
         "tabs.debug", "alt+5", "mod+shift+d", always, || store::select_bottom_stripe_tab(BottomTab::Debug);

@@ -1088,7 +1088,7 @@ mod tests {
         config.environment.os = Os::MacOs;
         config.viewport = Size::new(px(1160.), px(740.));
         let mut app = Headless::start(config).expect("ordered stripes");
-        app.wait_for("tabs.project,tabs.structure,tabs.ohpm_index")?;
+        app.wait_for("tabs.project,programming_agent.title,tabs.structure,tabs.ohpm_index")?;
         let project = app
             .screen()
             .layout("id:stripe.tool.tabs.project")?
@@ -1100,7 +1100,7 @@ mod tests {
             project.origin.x.0 + project.size.width.0 * 0.5,
             project.origin.y.0 + project.size.height.0 * 0.25,
         )?;
-        app.wait_for("tabs.structure,tabs.project,tabs.ohpm_index")?;
+        app.wait_for("tabs.structure,tabs.project,programming_agent.title,tabs.ohpm_index")?;
         Ok(())
     }
 
@@ -1222,6 +1222,104 @@ mod tests {
         app.wait_for("id:application-agent-agreement")?;
         app.press("id:application-agent-accept")?;
         app.wait_for("id:application-agent-state-unavailable")?;
+        Ok(())
+    }
+
+    #[component]
+    fn ProgrammingAgentHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::update_active_content("unsaved".into());
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || match store::dock::active_tool() {
+                    Some(tool) => format!("Active tool {}", tool.key()),
+                    None => "Active tool none".to_owned(),
+                })
+                .test_id("active-tool-state"),
+            )
+            .child(text(|| {
+                format!(
+                    "{:?} {:?} {} {}",
+                    store::open_tabs(),
+                    store::active_file_index(),
+                    store::is_tab_dirty(0),
+                    store::active_content()
+                )
+            }))
+            .child(workspace_shell())
+    }
+
+    #[test]
+    fn programming_agent_left_stripe_entry_is_independent_pinnable_and_keyboard_accessible()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ProgrammingAgentHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("programming agent workspace");
+        app.wait_for("id:stripe.tool.programming_agent.title")?;
+        app.wait_for("id:stripe.tool.ai.title")?;
+        let left = app.screen().layout("id:stripe.left")?.unwrap().bounds;
+        let right = app.screen().layout("id:stripe.right")?.unwrap().bounds;
+        let entry = app
+            .screen()
+            .layout("id:stripe.tool.programming_agent.title")?
+            .unwrap()
+            .bounds;
+        let assistant = app
+            .screen()
+            .layout("id:stripe.tool.ai.title")?
+            .unwrap()
+            .bounds;
+        assert!(entry.origin.x >= left.origin.x);
+        assert!(entry.right() <= left.right());
+        assert!(assistant.origin.x >= right.origin.x);
+        assert!(assistant.right() <= right.right());
+        assert!(entry.origin.x < assistant.origin.x);
+
+        // Keyboard activation marks the left task view active; Escape declines
+        // the first-use agreement and returns focus to the editor.
+        app.wait_for("Active tool none")?;
+        app.press_key("alt+3")?;
+        app.wait_for("id:programming-agent-panel")?;
+        app.wait_for("id:programming-agent-agreement")?;
+        app.wait_for("id:programming-agent-decline")?;
+        app.wait_for("id:programming-agent-accept")?;
+        app.wait_for("Active tool programming_agent.title")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:programming-agent-panel", Duration::from_secs(1))?;
+        app.wait_for("Active tool none")?;
+        app.press_key("x")?;
+        app.wait_for("[0, 1] Some(0) true xunsaved")?;
+
+        // Unpin from the stripe, then pin and reopen from More Tool Windows.
+        app.right_click("Programming Agent")?;
+        app.wait_for("Unpin from Toolbar")?;
+        app.press("Unpin from Toolbar")?;
+        app.wait_for_gone(
+            "id:stripe.tool.programming_agent.title",
+            Duration::from_secs(1),
+        )?;
+        app.press("id:stripe.more")?;
+        app.type_text("id:stripe.search", "Programming Agent")?;
+        app.wait_for("id:stripe.open.programming_agent.title")?;
+        app.press("id:stripe.pin.programming_agent.title")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        app.wait_for("id:stripe.tool.programming_agent.title")?;
+        app.press("id:stripe.more")?;
+        app.type_text("id:stripe.search", "Programming Agent")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        app.wait_for("id:programming-agent-panel")?;
+        app.wait_for("id:programming-agent-agreement")?;
+        app.press("id:programming-agent-accept")?;
+        app.wait_for("id:programming-agent-state-unavailable")?;
         Ok(())
     }
 

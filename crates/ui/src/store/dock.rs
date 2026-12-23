@@ -269,6 +269,9 @@ impl Default for Layout {
 }
 
 impl Layout {
+    pub(super) fn forget_recent(&mut self, key: &str) {
+        self.recent.retain(|tool| tool.key() != key);
+    }
     pub(super) fn clear_temporary(&mut self) {
         self.removed.clear();
         self.recent.clear();
@@ -597,8 +600,14 @@ pub fn active_right_tab() -> RightPanelTab {
 
 fn toggle(t: Tool) {
     let opening = !state().with(|s| s.tool_visible(t));
-    if opening && t == Tool::Right(RightPanelTab::ApplicationAgent) {
-        super::application_agent::reset_declined();
+    if opening {
+        match t {
+            Tool::Right(RightPanelTab::ApplicationAgent) => {
+                super::application_agent::reset_declined()
+            }
+            Tool::Left(LeftToolTab::ProgrammingAgent) => super::programming_agent::reset_declined(),
+            _ => {}
+        }
     }
     state().update(|s| {
         if s.tool_visible(t) {

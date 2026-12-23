@@ -108,6 +108,10 @@ pub fn left_explorer_panel() -> View {
             || store::active_left_tab() == LeftToolTab::Bookmarks,
             super::bookmarks::panel,
         ))
+        .child(when(
+            || store::active_left_tab() == LeftToolTab::ProgrammingAgent,
+            super::programming_agent::left_panel,
+        ))
 }
 
 fn view_key(mode: Mode) -> &'static str {

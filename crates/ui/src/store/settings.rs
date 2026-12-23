@@ -995,6 +995,11 @@ fn sync_windows(reload_sdk: bool) {
                         .application_agent
                         .clone_from(&prefs.application_agent);
                 }
+                if s.pref_draft.programming_agent == s.preferences.programming_agent {
+                    s.pref_draft
+                        .programming_agent
+                        .clone_from(&prefs.programming_agent);
+                }
                 if s.pref_draft.editor_font == s.preferences.editor_font {
                     s.pref_draft.editor_font.clone_from(&prefs.editor_font);
                 }
@@ -1102,13 +1107,21 @@ pub(super) fn inherited_pins(preferences: &IdePreferences) -> std::collections::
 
 pub fn toggle_stripe_pin(key: &str) {
     state().update(|s| {
-        let pins = s
-            .dock
-            .saved
-            .pins
-            .get_or_insert_with(|| inherited_pins(&s.preferences));
-        if !pins.remove(key) {
-            pins.insert(key.to_owned());
+        let removed = {
+            let pins = s
+                .dock
+                .saved
+                .pins
+                .get_or_insert_with(|| inherited_pins(&s.preferences));
+            if pins.remove(key) {
+                true
+            } else {
+                pins.insert(key.to_owned());
+                false
+            }
+        };
+        if removed {
+            s.dock.forget_recent(key);
         }
     });
 }
