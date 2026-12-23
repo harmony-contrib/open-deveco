@@ -5,7 +5,7 @@ mod dialogs;
 mod saved;
 use super::*;
 use crate::{
-    controls::{icon_button, option_checkbox, primary_button, tab_item},
+    controls::{icon_button, option_checkbox, primary_button, tab_list},
     icons::Lucide,
 };
 pub(super) use commit::{CommitIntent, check_sources, committing, review, submit_commit};
@@ -399,12 +399,35 @@ pub(crate) fn saved_list(shelf: bool) {
     );
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct TabsFocus(crate::controls::TabListState);
+
 pub(super) fn tabs(w: &Window) -> AnyElement {
     let showing = matches!(
         w.sidebar.as_deref(),
         Some(Response::Snapshot(Snapshot::Changes(_)))
     );
     let shelf = w.saved_shelf;
+    let focus = crate::projects::local::<TabsFocus>();
+    let tabs = tab_list(
+        move || focus.with(|state| state.0),
+        move |state| focus.set(TabsFocus(state)),
+    )
+    .tab(tr("vcs.changes"), move || !showing, open)
+    .tab(
+        tr("vcs.shelf"),
+        move || showing && shelf,
+        || saved_list(true),
+    )
+    .tab(
+        tr("vcs.stashes"),
+        move || showing && !shelf,
+        || saved_list(false),
+    )
+    .into_element()
+    .test_id("git-tabs")
+    .h_full()
+    .flex_shrink_0();
     view()
         .w_full()
         .h(px(32.))
@@ -412,24 +435,12 @@ pub(super) fn tabs(w: &Window) -> AnyElement {
         .items_center()
         .px_1()
         .child(
-            scroll().horizontal().flex_1().min_w(px(0.)).h_full().child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .h_full()
-                    .flex_shrink_0()
-                    .child(tab_item(tr("vcs.changes"), move || !showing, open))
-                    .child(tab_item(
-                        tr("vcs.shelf"),
-                        move || showing && shelf,
-                        || saved_list(true),
-                    ))
-                    .child(tab_item(
-                        tr("vcs.stashes"),
-                        move || showing && !shelf,
-                        || saved_list(false),
-                    )),
-            ),
+            scroll()
+                .horizontal()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .child(tabs),
         )
         .child(when(move || !showing, lists::toolbar))
         .child(icon_button(

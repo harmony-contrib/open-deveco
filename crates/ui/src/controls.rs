@@ -17,6 +17,7 @@ pub(crate) mod viewport;
 use nsh_core::LineHeight;
 use nsh_core::element::{ImageSrc, Input, IntoChild, IntoProp};
 use nsh_core::prelude::*;
+use std::{cell::RefCell, rc::Rc};
 
 use crate::icons::{APP_ICON_SVG, Lucide};
 
@@ -475,7 +476,54 @@ fn tool_button<M>(
         }))
 }
 
-/// 标签页按钮。
+/// Shared visual and accessibility face of a tab.
+fn tab_face(
+    label: Reactive<SharedString>,
+    selected: Rc<dyn Fn() -> bool>,
+    focusable: impl Fn() -> bool + 'static,
+) -> View {
+    let label_text = label.clone();
+    let background = {
+        let selected = selected.clone();
+        move || item_background((selected)(), false)
+    };
+    let hover_background = {
+        let selected = selected.clone();
+        move || item_background((selected)(), true)
+    };
+    let text_color = {
+        let selected = selected.clone();
+        move || item_color((selected)())
+    };
+    let accessibility_selected = selected;
+    view()
+        .role(AccessibilityRole::Tab)
+        .accessible(true)
+        .label(label)
+        .accessibility_state(move || AccessibilityState {
+            selected: (accessibility_selected)(),
+            ..Default::default()
+        })
+        .focusable(focusable)
+        .h(px(26.0))
+        .px_2p5()
+        .items_center()
+        .justify_center()
+        .rounded(move || theme().radius)
+        .cursor_pointer()
+        .bg(background)
+        .hover(move |s| s.bg(hover_background))
+        .active(|s| s.opacity(0.82))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(
+            text(label_text)
+                .text_size(px(12.5))
+                .line_height(LineHeight::Normal)
+                .text_color(text_color),
+        )
+}
+
+/// 单个标签页按钮。不在 [`TabList`] 中时，它是独立的键盘停靠点。
 pub fn tab_item(
     label: impl IntoReactive<SharedString>,
     selected: impl Fn() -> bool + Copy + 'static,
@@ -500,6 +548,324 @@ pub fn tab_item(
                 .line_height(LineHeight::Normal)
                 .text_color(move || item_color(selected())),
         )
+}
+
+/// The keyboard state of a [`TabList`]: the tab holding focus (when the
+/// list is in the keyboard focus) and a selection this list requested but
+/// whose `selected` prop has not caught up with yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TabListState {
+    pub(crate) focused: Option<usize>,
+    pub(crate) pending: Option<usize>,
+}
+
+struct TabSpec {
+    label: Reactive<SharedString>,
+    selected: Rc<dyn Fn() -> bool>,
+    select: Rc<dyn Fn()>,
+}
+
+struct TabEntry {
+    node: ElementRef,
+    selected: Rc<dyn Fn() -> bool>,
+    select: Rc<dyn Fn()>,
+}
+
+/// Builder of a horizontal tab list that is one stop of the keyboard focus:
+/// Left and Right move between its tabs, Home and End to its ends, and the
+/// focus moves with the selection (WAI-ARIA's automatic activation). The
+/// list owns the `Tablist` role; its tabs keep the single `Tab` role of
+/// [`tab_item`]. Escape cancels a pending selection move and returns the
+/// focus to the selected tab without consuming the key.
+pub(crate) fn tab_list(
+    read: impl Fn() -> TabListState + 'static,
+    write: impl Fn(TabListState) + 'static,
+) -> TabList {
+    TabList {
+        anchor: element_ref(),
+        specs: Vec::new(),
+        read: Rc::new(read),
+        write: Rc::new(write),
+    }
+}
+
+pub(crate) struct TabList {
+    anchor: ElementRef,
+    specs: Vec<TabSpec>,
+    read: Rc<dyn Fn() -> TabListState>,
+    write: Rc<dyn Fn(TabListState)>,
+}
+
+#[derive(Clone, Copy)]
+enum TabStep {
+    Previous,
+    Next,
+    First,
+    Last,
+}
+
+impl TabList {
+    pub(crate) fn tab(
+        mut self,
+        label: impl IntoReactive<SharedString>,
+        selected: impl Fn() -> bool + 'static,
+        on_press: impl Fn() + 'static,
+    ) -> Self {
+        self.specs.push(TabSpec {
+            label: label.into_reactive(),
+            selected: Rc::new(selected),
+            select: Rc::new(on_press),
+        });
+        self
+    }
+
+    pub(crate) fn into_element(self) -> View {
+        let Self {
+            anchor,
+            specs,
+            read,
+            write,
+        } = self;
+        let count = specs.len();
+        let entries = Rc::new(RefCell::new(Vec::with_capacity(count)));
+        let mut list = view()
+            .element_ref(&anchor)
+            .role(AccessibilityRole::Tablist)
+            .accessibility_orientation(Some(nsh_core::geometry::Axis::Horizontal))
+            .flex_row()
+            .items_center();
+        for (index, spec) in specs.into_iter().enumerate() {
+            let node = element_ref();
+            let focusable = {
+                let read = read.clone();
+                let selected = spec.selected.clone();
+                move || match read().focused {
+                    Some(focused) if focused < count => focused == index,
+                    _ => (selected)(),
+                }
+            };
+            let item = tab_face(spec.label, spec.selected.clone(), focusable)
+                .element_ref(&node)
+                .on_focus({
+                    let read = read.clone();
+                    let write = write.clone();
+                    move || {
+                        let state = read();
+                        let pending = state.pending.filter(|&p| p == index);
+                        if state.focused != Some(index) || state.pending != pending {
+                            write(TabListState {
+                                focused: Some(index),
+                                pending,
+                            });
+                        }
+                    }
+                })
+                .on_press({
+                    let read = read.clone();
+                    let write = write.clone();
+                    let select = spec.select.clone();
+                    move |_: &PressEvent| {
+                        let state = read();
+                        if state.focused != Some(index) || state.pending != Some(index) {
+                            batch(|| {
+                                write(TabListState {
+                                    focused: Some(index),
+                                    pending: Some(index),
+                                });
+                            });
+                        }
+                        node.focus();
+                        select();
+                    }
+                });
+            list = list.child(item);
+            entries.borrow_mut().push(TabEntry {
+                node,
+                selected: spec.selected,
+                select: spec.select,
+            });
+        }
+        {
+            let read = read.clone();
+            let write = write.clone();
+            anchor.on_focus_out(move || {
+                let state = read();
+                if state.focused.is_some() || state.pending.is_some() {
+                    write(TabListState::default());
+                }
+            });
+        }
+        let focused = {
+            let read = read.clone();
+            computed(move || read().focused.is_some())
+        };
+        {
+            let entries = entries.clone();
+            let read = read.clone();
+            let write = write.clone();
+            effect(move || {
+                if !focused.get() {
+                    return;
+                }
+                for (key, step) in [
+                    ("left", TabStep::Previous),
+                    ("right", TabStep::Next),
+                    ("home", TabStep::First),
+                    ("end", TabStep::Last),
+                ] {
+                    let entries = entries.clone();
+                    let read = read.clone();
+                    let write = write.clone();
+                    nsh_core::element::on_key_with(
+                        key,
+                        nsh_core::element::KeyOptions {
+                            for_focus: true,
+                            repeat: true,
+                            ..Default::default()
+                        },
+                        move |_| move_tab(&entries, &read, &write, step),
+                    );
+                }
+                let entries = entries.clone();
+                let read = read.clone();
+                let write = write.clone();
+                nsh_core::element::on_key_with(
+                    "escape",
+                    nsh_core::element::KeyOptions {
+                        for_focus: true,
+                        ..Default::default()
+                    },
+                    move |_| cancel_tab(&entries, &read, &write),
+                );
+            });
+        }
+        {
+            let entries = entries.clone();
+            let read = read.clone();
+            let write = write.clone();
+            effect(move || {
+                let state = read();
+                let selected: Vec<bool> = entries
+                    .borrow()
+                    .iter()
+                    .map(|entry| (entry.selected)())
+                    .collect();
+                let first_selected = selected.iter().position(|&selected| selected);
+                match state.pending {
+                    Some(target) if selected.get(target).copied().unwrap_or(false) => {
+                        let next = TabListState {
+                            focused: Some(target),
+                            pending: None,
+                        };
+                        if next != state {
+                            write(next);
+                        }
+                    }
+                    Some(_) => {}
+                    None => {
+                        if let Some(focused) = state.focused
+                            && focused < count
+                            && selected.get(focused) == Some(&false)
+                            && let Some(target) = first_selected
+                            && target != focused
+                        {
+                            let node = entries.borrow()[target].node;
+                            batch(|| {
+                                write(TabListState {
+                                    focused: Some(target),
+                                    pending: None,
+                                });
+                            });
+                            node.focus();
+                        }
+                    }
+                }
+            });
+        }
+        list
+    }
+}
+
+fn move_tab(
+    entries: &Rc<RefCell<Vec<TabEntry>>>,
+    read: &Rc<dyn Fn() -> TabListState>,
+    write: &Rc<dyn Fn(TabListState)>,
+    step: TabStep,
+) {
+    let state = read();
+    let (target, node, select) = {
+        let entries = entries.borrow();
+        let count = entries.len();
+        if count == 0 {
+            return;
+        }
+        let current = state
+            .focused
+            .filter(|&index| index < count)
+            .or(state.pending.filter(|&index| index < count))
+            .or_else(|| entries.iter().position(|entry| (entry.selected)()));
+        let target = match step {
+            TabStep::First => 0,
+            TabStep::Last => count - 1,
+            TabStep::Previous => match current {
+                Some(index) => (index + count - 1) % count,
+                None => count - 1,
+            },
+            TabStep::Next => match current {
+                Some(index) => (index + 1) % count,
+                None => 0,
+            },
+        };
+        if current == Some(target) && state.focused == Some(target) {
+            return;
+        }
+        let entry = &entries[target];
+        (target, entry.node, entry.select.clone())
+    };
+    batch(|| {
+        write(TabListState {
+            focused: Some(target),
+            pending: Some(target),
+        });
+    });
+    node.focus();
+    select();
+}
+
+fn cancel_tab(
+    entries: &Rc<RefCell<Vec<TabEntry>>>,
+    read: &Rc<dyn Fn() -> TabListState>,
+    write: &Rc<dyn Fn(TabListState)>,
+) {
+    let state = read();
+    let (target, node) = {
+        let entries = entries.borrow();
+        let count = entries.len();
+        if count == 0 {
+            return;
+        }
+        let target = entries
+            .iter()
+            .position(|entry| (entry.selected)())
+            .filter(|&index| index < count);
+        let Some(target) = target else {
+            return;
+        };
+        (target, entries[target].node)
+    };
+    if state.pending.is_none() && state.focused == Some(target) {
+        return;
+    }
+    let focused = state.focused.is_some();
+    batch(|| {
+        write(TabListState {
+            focused: focused.then_some(target),
+            pending: None,
+        });
+    });
+    if focused {
+        node.focus();
+    }
 }
 
 /// 顶部运行配置下拉框。
@@ -2091,5 +2457,261 @@ mod tests {
         assert_ne!(sidebar.light, accent.light);
         assert_ne!(selected.light, accent.light);
         assert_ne!(sidebar.dark, accent.dark);
+    }
+
+    #[component]
+    fn KeyboardTabList() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        let selected = signal(1usize);
+        let focus = signal(TabListState::default());
+        let presses = signal(0u32);
+        let after = signal(0u32);
+        let escaped = signal(false);
+        view()
+            .size_full()
+            .flex_col()
+            .gap_1()
+            .child(secondary_button("Before", || {}))
+            .child(
+                tab_list(move || focus.get(), move |state| focus.set(state))
+                    .tab(
+                        "First",
+                        move || selected.get() == 0,
+                        move || {
+                            presses.update(|n| *n += 1);
+                            selected.set(0);
+                        },
+                    )
+                    .tab(
+                        "Second",
+                        move || selected.get() == 1,
+                        move || {
+                            presses.update(|n| *n += 1);
+                            selected.set(1);
+                        },
+                    )
+                    .tab(
+                        "Third",
+                        move || selected.get() == 2,
+                        move || {
+                            presses.update(|n| *n += 1);
+                            selected.set(2);
+                        },
+                    )
+                    .into_element()
+                    .test_id("keyboard-tabs"),
+            )
+            .child(dynamic(move || {
+                vec![text(format!("Tab content {}", selected.get())).into_element()]
+            }))
+            .child(secondary_button("After", move || after.update(|n| *n += 1)))
+            .child(text(move || format!("Tab focus {:?}", focus.get().focused)))
+            .child(text(move || {
+                format!("Tab pending {:?}", focus.get().pending)
+            }))
+            .child(text(move || format!("Tab selected {}", selected.get())))
+            .child(text(move || format!("Tab presses {}", presses.get())))
+            .child(text(move || format!("After pressed {}", after.get())))
+            .child(text(move || format!("Escape seen {}", escaped.get())))
+    }
+
+    #[test]
+    fn keyboard_tab_list_is_one_stop_with_arrows_home_end_and_keeps_focus() -> Result<(), String> {
+        use nsh_core::platform::{Idiom, Os};
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<KeyboardTabList>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = Idiom::Desktop;
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("Tab content 1")?;
+        {
+            let list = app
+                .screen()
+                .accessibility(Some("id:keyboard-tabs"))?
+                .expect("tab list");
+            assert_eq!(list.role, Some(AccessibilityRole::Tablist));
+            let tabs = list
+                .children
+                .iter()
+                .filter(|child| child.role == Some(AccessibilityRole::Tab))
+                .collect::<Vec<_>>();
+            assert_eq!(tabs.len(), 3);
+            assert_eq!(
+                tabs.iter().map(|tab| tab.name.as_str()).collect::<Vec<_>>(),
+                ["First", "Second", "Third"]
+            );
+            assert!(!tabs[0].selected && tabs[1].selected && !tabs[2].selected);
+        }
+        assert_eq!(
+            app.screen().accessibility_orientation("id:keyboard-tabs")?,
+            Some(nsh_core::geometry::Axis::Horizontal)
+        );
+        // Tab reaches the selected tab as the list's only stop.
+        app.press_key("tab")?;
+        app.press_key("tab")?;
+        app.wait_for("Tab focus Some(1)")?;
+        app.wait_for("Tab selected 1")?;
+        app.wait_for("Tab pending None")?;
+        app.press_key("return")?;
+        app.wait_for("Tab presses 1")?;
+        // Right/Left wrap and select; content rebuild keeps the focus.
+        app.press_key("right")?;
+        app.wait_for("Tab content 2")?;
+        app.wait_for("Tab focus Some(2)")?;
+        app.wait_for("Tab selected 2")?;
+        app.wait_for("Tab presses 2")?;
+        app.press_key("right")?;
+        app.wait_for("Tab content 0")?;
+        app.wait_for("Tab focus Some(0)")?;
+        app.wait_for("Tab selected 0")?;
+        app.press_key("left")?;
+        app.wait_for("Tab content 2")?;
+        app.wait_for("Tab focus Some(2)")?;
+        app.wait_for("Tab selected 2")?;
+        // Home and End move to the ends, past rebuilt content.
+        app.press_key("home")?;
+        app.wait_for("Tab content 0")?;
+        app.wait_for("Tab focus Some(0)")?;
+        app.wait_for("Tab selected 0")?;
+        app.press_key("end")?;
+        app.wait_for("Tab content 2")?;
+        app.wait_for("Tab focus Some(2)")?;
+        app.wait_for("Tab selected 2")?;
+        app.press_key("home")?;
+        app.wait_for("Tab content 0")?;
+        app.press_key("left")?;
+        app.wait_for("Tab content 2")?;
+        app.wait_for("Tab focus Some(2)")?;
+        // Tab leaves the whole group in one press and reaches the next control.
+        app.press_key("tab")?;
+        app.wait_for("Tab focus None")?;
+        app.wait_for("Tab pending None")?;
+        app.press_key("return")?;
+        app.wait_for("After pressed 1")?;
+        // Shift+Tab comes back to the selected tab.
+        app.press_key("shift+tab")?;
+        app.wait_for("Tab focus Some(2)")?;
+        app.press_key("home")?;
+        app.wait_for("Tab selected 0")?;
+        Ok(())
+    }
+
+    #[component]
+    fn StandaloneTabs() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        let selected = signal(0usize);
+        let presses = signal(0u32);
+        view()
+            .size_full()
+            .flex_col()
+            .gap_1()
+            .child(tab_item(
+                "Solo One",
+                move || selected.get() == 0,
+                move || {
+                    presses.update(|n| *n += 1);
+                    selected.set(0);
+                },
+            ))
+            .child(tab_item(
+                "Solo Two",
+                move || selected.get() == 1,
+                move || {
+                    presses.update(|n| *n += 1);
+                    selected.set(1);
+                },
+            ))
+            .child(text(move || format!("Solo selected {}", selected.get())))
+            .child(text(move || format!("Solo presses {}", presses.get())))
+    }
+
+    #[test]
+    fn standalone_tab_item_remains_its_own_keyboard_stop() -> Result<(), String> {
+        use nsh_core::platform::{Idiom, Os};
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<StandaloneTabs>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = Idiom::Desktop;
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("Solo selected 0")?;
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("Solo presses 1")?;
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("Solo selected 1")?;
+        app.wait_for("Solo presses 2")?;
+        app.press_key("left")?;
+        app.wait_for("Solo selected 1")?;
+        Ok(())
+    }
+
+    #[component]
+    fn PendingTabList() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        let selected = signal(0usize);
+        let focus = signal(TabListState::default());
+        let presses = signal(0u32);
+        let escaped = signal(false);
+        view()
+            .size_full()
+            .flex_col()
+            .gap_1()
+            .on_key_down(move |event: &nsh_core::KeyEvent| {
+                if event.key.as_ref() == "Escape" {
+                    escaped.set(true);
+                }
+            })
+            .child(secondary_button("Before", || {}))
+            .child(
+                tab_list(move || focus.get(), move |state| focus.set(state))
+                    .tab(
+                        "First",
+                        move || selected.get() == 0,
+                        move || {
+                            presses.update(|n| *n += 1);
+                            selected.set(0);
+                        },
+                    )
+                    .tab(
+                        "Second",
+                        move || selected.get() == 1,
+                        move || {
+                            presses.update(|n| *n += 1);
+                        },
+                    )
+                    .into_element(),
+            )
+            .child(text(move || format!("Tab focus {:?}", focus.get().focused)))
+            .child(text(move || {
+                format!("Tab pending {:?}", focus.get().pending)
+            }))
+            .child(text(move || format!("Tab selected {}", selected.get())))
+            .child(text(move || format!("Tab presses {}", presses.get())))
+            .child(text(move || format!("Escape seen {}", escaped.get())))
+    }
+
+    #[test]
+    fn escape_cancels_a_pending_tab_move_without_swallowing_the_key() -> Result<(), String> {
+        use nsh_core::platform::{Idiom, Os};
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PendingTabList>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = Idiom::Desktop;
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("Tab selected 0")?;
+        app.press("role:tab[First]")?;
+        app.wait_for("Tab focus Some(0)")?;
+        app.wait_for("Tab presses 1")?;
+        app.press_key("right")?;
+        app.wait_for("Tab focus Some(1)")?;
+        app.wait_for("Tab pending Some(1)")?;
+        app.wait_for("Tab selected 0")?;
+        app.wait_for("Tab presses 2")?;
+        app.press_key("escape")?;
+        app.wait_for("Tab focus Some(0)")?;
+        app.wait_for("Tab pending None")?;
+        app.wait_for("Tab selected 0")?;
+        Ok(())
     }
 }

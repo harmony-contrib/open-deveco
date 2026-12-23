@@ -1,7 +1,7 @@
 use super::super::manager::{heading, note};
 use super::*;
 use crate::{
-    controls::{icon_button, lucide_icon, primary_button, tab_item, text_field, with_context_menu},
+    controls::{icon_button, lucide_icon, primary_button, tab_list, text_field, with_context_menu},
     i18n::tr_string,
     icons::Lucide,
 };
@@ -9,6 +9,9 @@ use nsh_base::{DiffLayout, diff_view, theme};
 use nsh_core::LineHeight;
 
 pub(super) const PAGE: usize = 40;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct ProviderTabsFocus(crate::controls::TabListState);
 
 fn action(key: &'static str, operation: Operation) -> AnyElement {
     secondary_button(tr(key), move || run(operation.clone())).into_element()
@@ -728,25 +731,37 @@ pub(super) fn render(w: Window, cursor: tree::Cursor, list_mode: bool) -> AnyEle
         return view().into_element();
     };
     let native = provider.id.is_empty();
-    let mut tabs = view().flex_row().items_center().gap_1().h(px(32.)).px_1();
-    for (key, op) in [
-        ("vcs.changes", Operation::Status),
-        ("vcs.log", Operation::History { path: None }),
-        ("vcs.branches", Operation::Branches),
-    ] {
-        if provider.supports(op.name()) {
-            let active = matches!(
-                (&op, w.sidebar.as_deref()),
-                (Operation::Status, None | Some(Response::Status { .. }))
-                    | (
-                        Operation::Graph | Operation::History { .. },
-                        Some(Response::Graph { .. } | Response::History { .. })
-                    )
-                    | (Operation::Branches, Some(Response::Branches { .. }))
-            );
-            tabs = tabs.child(tab_item(tr(key), move || active, move || run(op.clone())));
+    let tabs = (!native).then(|| {
+        let focus = crate::projects::local::<ProviderTabsFocus>();
+        let mut tabs = tab_list(
+            move || focus.with(|state| state.0),
+            move |state| focus.set(ProviderTabsFocus(state)),
+        );
+        for (key, op) in [
+            ("vcs.changes", Operation::Status),
+            ("vcs.log", Operation::History { path: None }),
+            ("vcs.branches", Operation::Branches),
+        ] {
+            if provider.supports(op.name()) {
+                let active = matches!(
+                    (&op, w.sidebar.as_deref()),
+                    (Operation::Status, None | Some(Response::Status { .. }))
+                        | (
+                            Operation::Graph | Operation::History { .. },
+                            Some(Response::Graph { .. } | Response::History { .. })
+                        )
+                        | (Operation::Branches, Some(Response::Branches { .. }))
+                );
+                let operation = op.clone();
+                tabs = tabs.tab(tr(key), move || active, move || run(operation.clone()));
+            }
         }
-    }
+        tabs.into_element()
+            .test_id("vcs-provider-tabs")
+            .gap_1()
+            .h(px(32.))
+            .px_1()
+    });
     let mut shell = view()
         .flex_1()
         .w_full()
@@ -756,7 +771,7 @@ pub(super) fn render(w: Window, cursor: tree::Cursor, list_mode: bool) -> AnyEle
     if native && repositories::multiple() {
         shell = shell.child(repositories::picker());
     }
-    if !native {
+    if let Some(tabs) = tabs {
         shell = shell.child(tabs);
     } else if w.directory.is_none() && !matches!(w.result.as_deref(), Some(Response::Preview(_))) {
         shell = shell.child(

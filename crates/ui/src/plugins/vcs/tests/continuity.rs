@@ -151,6 +151,9 @@ impl ProjectService for ContinuityProject {
             Operation::Query(Query::Progress) => Ok(Response::Snapshot(Snapshot::Progress(Some(
                 vcs::Progress::Merging,
             )))),
+            Operation::Query(Query::Stashes | Query::Shelves) => {
+                Ok(Response::Snapshot(Snapshot::Changes(Vec::new())))
+            }
             Operation::Query(Query::Details { .. }) => Ok(Response::Snapshot(Snapshot::Details {
                 message: "first change\nfull commit message body".into(),
                 parents: vec![],
@@ -591,6 +594,116 @@ fn SavedHarness() -> impl IntoElement {
             crate::modals::dismiss_on_escape(workflows::close);
             dynamic(workflows::dialog)
         }))
+}
+
+#[component]
+fn NativeTabsHarness() -> impl IntoElement {
+    untracked(|| {
+        crate::projects::test_scope();
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        let root = PathBuf::from("/work/tabs");
+        store::seed_project_root(root.clone());
+        crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+            selected: root.clone(),
+            repos: vec![root.clone()],
+            ready: true,
+            ..Default::default()
+        });
+        let snapshot = Arc::new(Response::Snapshot(Snapshot::Changes(vec![SavedChange {
+            id: "abc".into(),
+            title: "Stash item".into(),
+        }])));
+        crate::projects::local::<Window>().set(Window {
+            root: Some(root),
+            provider: Some(Provider::git()),
+            generation: catalog().generation,
+            operation: Some(Operation::Query(Query::Stashes)),
+            saved_shelf: false,
+            sidebar: Some(snapshot.clone()),
+            result: Some(snapshot),
+            ..Default::default()
+        });
+    });
+    view()
+        .size_full()
+        .flex_col()
+        .child(crate::controls::secondary_button("Before", || {}))
+        .child(view().flex_1().min_h(px(0.)).child(sidebar()))
+        .child(crate::controls::secondary_button("After", || {}))
+}
+
+#[test]
+fn native_git_tabs_are_one_keyboard_stop_across_content_rebuilds() -> Result<(), String> {
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_core::prelude::AccessibilityRole;
+
+    let _services = install_project();
+    reset_scenario(Vec::new(), Vec::new());
+    let mut config =
+        nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<NativeTabsHarness>());
+    config.environment.os = Os::MacOs;
+    config.environment.idiom = Idiom::Desktop;
+    config.viewport = nsh_engine::Size::new(px(980.), px(700.));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("Stash item")?;
+    {
+        let list = app
+            .screen()
+            .accessibility(Some("id:git-tabs"))?
+            .expect("Git tab list");
+        assert_eq!(list.role, Some(AccessibilityRole::Tablist));
+        let tabs = list
+            .children
+            .iter()
+            .filter(|child| child.role == Some(AccessibilityRole::Tab))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            tabs.iter().map(|tab| tab.name.as_str()).collect::<Vec<_>>(),
+            ["Changes", "Shelf", "Stash"]
+        );
+        assert!(!tabs[0].selected && !tabs[1].selected && tabs[2].selected);
+    }
+    assert_eq!(
+        app.screen().accessibility_orientation("id:git-tabs")?,
+        Some(nsh_core::geometry::Axis::Horizontal)
+    );
+    let selected = |app: &mut Headless, name: &str| -> Result<(), String> {
+        let selector = format!("role:tab[{name}]");
+        app.wait_until(
+            &format!("`{name}` selected"),
+            Duration::from_secs(2),
+            |screen| screen.selected(&selector) == Ok(true),
+        )
+    };
+    // Tab reaches the list at the selected Stash tab.
+    app.press_key("tab")?;
+    app.press_key("tab")?;
+    // Right wraps to Changes; the content rebuild keeps the focus for Home/End.
+    app.press_key("right")?;
+    selected(&mut app, "Changes")?;
+    app.wait_for_gone("Stash item", Duration::from_secs(1))?;
+    app.press_key("right")?;
+    selected(&mut app, "Shelf")?;
+    app.press_key("right")?;
+    selected(&mut app, "Stash")?;
+    app.press_key("home")?;
+    selected(&mut app, "Changes")?;
+    app.press_key("end")?;
+    selected(&mut app, "Stash")?;
+    app.press_key("left")?;
+    selected(&mut app, "Shelf")?;
+    // One Tab leaves the tab list for the adjacent toolbar, so arrows stop
+    // changing the tabs; Shift+Tab returns to the selected tab.
+    app.press_key("tab")?;
+    app.press_key("right")?;
+    app.idle(Duration::from_millis(80))?;
+    assert!(app.screen().selected("role:tab[Shelf]")?);
+    app.press_key("shift+tab")?;
+    app.press_key("left")?;
+    selected(&mut app, "Changes")?;
+    Ok(())
 }
 
 #[test]
