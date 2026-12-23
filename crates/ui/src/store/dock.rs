@@ -597,6 +597,9 @@ pub fn active_right_tab() -> RightPanelTab {
 
 fn toggle(t: Tool) {
     let opening = !state().with(|s| s.tool_visible(t));
+    if opening && t == Tool::Right(RightPanelTab::ApplicationAgent) {
+        super::application_agent::reset_declined();
+    }
     state().update(|s| {
         if s.tool_visible(t) {
             s.hide_tool(t)

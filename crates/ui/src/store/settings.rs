@@ -990,6 +990,11 @@ fn sync_windows(reload_sdk: bool) {
                 if s.pref_draft.agc_cli == s.preferences.agc_cli {
                     s.pref_draft.agc_cli.clone_from(&prefs.agc_cli);
                 }
+                if s.pref_draft.application_agent == s.preferences.application_agent {
+                    s.pref_draft
+                        .application_agent
+                        .clone_from(&prefs.application_agent);
+                }
                 if s.pref_draft.editor_font == s.preferences.editor_font {
                     s.pref_draft.editor_font.clone_from(&prefs.editor_font);
                 }
@@ -1044,6 +1049,7 @@ fn right_pins() -> impl Iterator<Item = &'static str> {
     [
         R::Notifications,
         R::Assistant,
+        R::ApplicationAgent,
         R::Kits,
         R::DeviceFiles,
         R::Hvigor,

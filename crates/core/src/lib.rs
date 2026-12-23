@@ -70,8 +70,8 @@ pub mod transfer;
 pub mod whitescan;
 #[cfg(feature = "ide")]
 pub use model::{
-    ArchivedRelease, ArkOptions, Bookmark, BreadcrumbPosition, BreadcrumbSymbol,
-    ExternalNativeOptions, IdePreferences, ModuleBuildOptions, NativeLibOptions,
+    ApplicationAgentPreferences, ArchivedRelease, ArkOptions, Bookmark, BreadcrumbPosition,
+    BreadcrumbSymbol, ExternalNativeOptions, IdePreferences, ModuleBuildOptions, NativeLibOptions,
     NotificationPreferences, Obfuscation, ProjectOpening, ProjectStructureSnapshot, PullStrategy,
     ReleaseArchive, ReleaseModule, ReleasePlan, SampleProject, StructureModule, StructureSymbol,
     StructureTarget, WelcomeSettings,

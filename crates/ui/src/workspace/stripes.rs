@@ -1179,6 +1179,52 @@ mod tests {
         Ok(())
     }
 
+    #[component]
+    fn ApplicationAgentHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        view().size_full().flex_col().child(workspace_shell())
+    }
+
+    #[test]
+    fn application_agent_right_stripe_entry_shows_first_use_agreement_and_returns()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ApplicationAgentHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("application agent workspace");
+        app.wait_for("id:stripe.tool.application_agent.title")?;
+        let rail = app.screen().layout("id:stripe.right")?.unwrap().bounds;
+        let entry = app
+            .screen()
+            .layout("id:stripe.tool.application_agent.title")?
+            .unwrap()
+            .bounds;
+        assert!(entry.origin.x >= rail.origin.x);
+        assert!(entry.right() <= rail.right());
+
+        app.press("Application Agent")?;
+        app.wait_for("id:application-agent-panel")?;
+        app.wait_for("id:application-agent-agreement")?;
+        app.wait_for("id:application-agent-decline")?;
+        app.wait_for("id:application-agent-accept")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:application-agent-panel", Duration::from_secs(1))?;
+
+        app.press("id:stripe.more")?;
+        app.type_text("id:stripe.search", "Application Agent")?;
+        app.wait_for("id:stripe.open.application_agent.title")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        app.wait_for("id:application-agent-panel")?;
+        app.wait_for("id:application-agent-agreement")?;
+        app.press("id:application-agent-accept")?;
+        app.wait_for("id:application-agent-state-unavailable")?;
+        Ok(())
+    }
+
     #[test]
     fn unconfigured_survey_explains_unavailable_from_the_right_stripe() -> Result<(), String> {
         let mut config =
