@@ -61,6 +61,9 @@ struct Tree {
     rows: Rows,
     expansion: Signal<Expansion>,
     selected: Signal<Option<HvigorTask>>,
+    selected_config: Signal<Option<usize>>,
+    config_anchors: Stored<BTreeMap<usize, ElementRef>>,
+    return_focus: Signal<Option<(usize, ElementRef)>>,
 }
 
 impl Tree {
@@ -89,6 +92,7 @@ impl Tree {
         keys(anchor, &["enter", "space"], move |_| toggle());
         anchor.on_focus_in(move || {
             self.selected.set(None);
+            self.selected_config.set(None);
             focused.set(true);
         });
         anchor.on_focus_out(move || focused.set(false));
@@ -165,7 +169,10 @@ fn task_row(tree: Tree, task: HvigorTask, rank: ReadSignal<usize>, level: usize)
     let ctx_run = task.clone();
     let ctx_save = task.clone();
     let ctx_before = task.clone();
-    anchor.on_focus_in(move || selected.set(Some(focus.clone())));
+    anchor.on_focus_in(move || {
+        tree.selected_config.set(None);
+        selected.set(Some(focus.clone()));
+    });
     let active = computed(move || selected.with(|s| s.as_ref() == Some(&key)));
     crate::controls::with_context_menu(
         row()
@@ -200,6 +207,7 @@ fn task_row(tree: Tree, task: HvigorTask, rank: ReadSignal<usize>, level: usize)
                     .justify_center()
                     .on_press(move |event: &PressEvent| {
                         anchor.focus();
+                        tree.selected_config.set(None);
                         selected.set(Some(task.clone()));
                         if event.clicks == 2 {
                             hvigor::run(task.clone())
@@ -252,13 +260,118 @@ fn task_row(tree: Tree, task: HvigorTask, rank: ReadSignal<usize>, level: usize)
     .into_element()
 }
 
+fn config_row(
+    tree: Tree,
+    config: configurations::HvigorConfig,
+    rank: ReadSignal<usize>,
+    level: usize,
+) -> AnyElement {
+    let configurations::HvigorConfig { index, name, task } = config;
+    let label = name.clone();
+    let detail = if task.trim().is_empty() { name } else { task };
+    let anchor = element_ref();
+    tree.rows
+        .bind(move || rank.get(), level, anchor, || None, || {});
+    let anchors = tree.config_anchors;
+    effect(move || {
+        anchors.with(|map| {
+            map.insert(index, anchor);
+        });
+        cleanup(move || {
+            anchors.try_with(|map| {
+                if map.get(&index).is_some_and(|current| *current == anchor) {
+                    map.remove(&index);
+                }
+            });
+        });
+    });
+    let edit = stored(move || {
+        configurations::edit_config(index);
+        tree.return_focus.set(Some((index, anchor)));
+    });
+    keys(anchor, &["enter"], move |_| edit.with(|edit| edit()));
+    anchor.on_focus_in(move || {
+        tree.selected.set(None);
+        tree.selected_config.set(Some(index));
+    });
+    let active = computed(move || {
+        tree.selected_config
+            .with(|selected| *selected == Some(index))
+    });
+    crate::controls::with_context_menu(
+        row()
+            .h(px(23.))
+            .pl(px(52.))
+            .gap_1()
+            .style_when(move || active.get(), |s| s.bg(|| theme().accent))
+            .hover(|s| s.bg(|| theme().accent))
+            .child(
+                view()
+                    .element_ref(&anchor)
+                    .test_id(&format!("hvigor.config:{index}"))
+                    .focusable(true)
+                    .role(AccessibilityRole::TreeItem)
+                    .label(SharedString::from(label.clone()))
+                    .accessibility_state(move || AccessibilityState {
+                        selected: active.get(),
+                        ..Default::default()
+                    })
+                    .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .justify_center()
+                    .on_press(move |event: &PressEvent| {
+                        anchor.focus();
+                        tree.selected.set(None);
+                        tree.selected_config.set(Some(index));
+                        if event.clicks == 2 {
+                            edit.with(|edit| edit());
+                        }
+                    })
+                    .child(
+                        text(label)
+                            .text_size(px(13.))
+                            .truncate()
+                            .text_color(|| theme().foreground),
+                    )
+                    .tooltip(crate::controls::hint_tooltip(SharedString::from(detail))),
+            ),
+        vec![
+            crate::controls::context_menu_action(
+                Some(Lucide::Play),
+                tr("toolbar.run"),
+                None,
+                store::build_busy,
+                move || configurations::run_config(index),
+            )
+            .into_element(),
+            crate::controls::context_menu_action(
+                Some(Lucide::SlidersHorizontal),
+                tr("run_config.edit"),
+                None,
+                || false,
+                move || edit.with(|edit| edit()),
+            )
+            .into_element(),
+        ],
+    )
+    .into_element()
+}
+
 enum Entry {
     Folder(String, String),
     Task(HvigorTask),
-    Profile(usize, String),
+    Config(configurations::HvigorConfig),
+    EmptyConfigs,
 }
 
-fn tree(tree: Tree, project: String, tasks: Vec<HvigorTask>, profiles: Vec<String>) -> View {
+fn tree(
+    tree: Tree,
+    project: String,
+    tasks: Vec<HvigorTask>,
+    mut configs: Vec<configurations::HvigorConfig>,
+) -> View {
     let mut entries = vec![(0, Entry::Folder("/".into(), project))];
     let mut scopes = BTreeMap::<_, BTreeMap<String, Vec<_>>>::new();
     for task in tasks {
@@ -296,12 +409,11 @@ fn tree(tree: Tree, project: String, tasks: Vec<HvigorTask>, profiles: Vec<Strin
                 1,
                 Entry::Folder("/configs".into(), nsh_core::t!("hvigor.configurations")),
             ));
-            entries.extend(
-                profiles
-                    .iter()
-                    .enumerate()
-                    .map(|(i, name)| (2, Entry::Profile(i, name.clone()))),
-            );
+            if configs.is_empty() {
+                entries.push((2, Entry::EmptyConfigs));
+            } else {
+                entries.extend(configs.drain(..).map(|config| (2, Entry::Config(config))));
+            }
         }
     }
     // Reconcile the visible ranks by stable index. A disclosure changes its
@@ -335,25 +447,19 @@ fn tree(tree: Tree, project: String, tasks: Vec<HvigorTask>, profiles: Vec<Strin
                 match entry {
                     Entry::Folder(id, name) => tree.folder(rank, id.clone(), name.clone(), *depth),
                     Entry::Task(task) => task_row(tree, task.clone(), rank, *depth),
-                    Entry::Profile(i, name) => {
-                        let i = *i;
-                        tree.rows
-                            .leaf(move || rank.get(), *depth)
-                            .role(AccessibilityRole::TreeItem)
-                            .accessibility_label(SharedString::from(name.clone()))
-                            .h(px(23.))
-                            .pl(px(52.))
-                            .w_full()
-                            .justify_start()
-                            .hover(|s| s.bg(|| theme().accent))
-                            .on_press(move || configurations::choose(i))
-                            .child(
-                                text(name.clone())
-                                    .text_size(px(13.))
-                                    .text_color(|| theme().foreground),
-                            )
-                            .into_element()
-                    }
+                    Entry::Config(config) => config_row(tree, config.clone(), rank, *depth),
+                    Entry::EmptyConfigs => row()
+                        .test_id("hvigor.configs.empty")
+                        .h(px(23.))
+                        .pl(px(52.))
+                        .w_full()
+                        .justify_start()
+                        .child(
+                            text(tr("hvigor.no_configurations"))
+                                .text_size(px(12.))
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .into_element(),
                 }
             })
         },
@@ -438,11 +544,32 @@ pub(crate) fn panel() -> View {
         exceptions: BTreeSet::from(["/".to_owned()]),
     });
     let selected = signal(None::<HvigorTask>);
+    let selected_config = signal(None::<usize>);
+    let config_anchors = stored(BTreeMap::<usize, ElementRef>::new());
+    let return_focus = signal(None::<(usize, ElementRef)>);
     let navigation = Tree {
         rows: Rows::new(),
         expansion,
         selected,
+        selected_config,
+        config_anchors,
+        return_focus,
     };
+    effect(move || {
+        if configurations::is_open() {
+            return;
+        }
+        let Some((index, fallback)) = return_focus.with_untracked(|pending| *pending) else {
+            return;
+        };
+        return_focus.set(None);
+        crate::projects::after_render(move || {
+            let target = config_anchors
+                .with(|anchors| anchors.get(&index).copied())
+                .unwrap_or(fallback);
+            target.focus();
+        });
+    });
     let command = signal(false);
     let trigger = element_ref();
     let input = signal("hvigor ".to_owned());
@@ -457,7 +584,7 @@ pub(crate) fn panel() -> View {
         }
     };
     let tasks = computed(hvigor::tasks);
-    let profiles = computed(|| configurations::choices().1);
+    let configs = computed(configurations::hvigor_configs);
     let tab = store::RightPanelTab::Hvigor;
     view()
         .test_id("hvigor.panel")
@@ -598,7 +725,7 @@ pub(crate) fn panel() -> View {
                 .w_full()
                 .child(dynamic(move || {
                     let (name, rows) = tasks.get();
-                    tree(navigation, name, rows, profiles.get())
+                    tree(navigation, name, rows, configs.get())
                 })),
         )
 }

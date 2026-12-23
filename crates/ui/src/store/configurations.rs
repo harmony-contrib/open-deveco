@@ -326,13 +326,30 @@ pub(crate) fn summary() -> SharedString {
     })
 }
 
-pub(crate) fn choices() -> (usize, Vec<String>) {
-    state().with(|s| {
-        (
-            s.profiles.active,
-            s.profiles.items.iter().map(|c| c.name.clone()).collect(),
-        )
-    })
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HvigorConfig {
+    pub index: usize,
+    pub name: String,
+    pub task: String,
+}
+
+fn hvigor_configs_of(s: &IdeState) -> Vec<HvigorConfig> {
+    s.profiles
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.kind == open_deveco_core::RunConfigurationKind::HvigorTask)
+        .map(|(index, c)| HvigorConfig {
+            index,
+            name: c.name.clone(),
+            task: c.hvigor_task.clone(),
+        })
+        .collect()
+}
+
+/// Only task configurations saved from Hvigor belong in its task tree.
+pub(crate) fn hvigor_configs() -> Vec<HvigorConfig> {
+    state().with(hvigor_configs_of)
 }
 
 pub(super) fn persist(profiles: RunConfigurations) -> bool {
@@ -386,8 +403,18 @@ pub(crate) fn debug_config(index: usize) {
 }
 
 pub(crate) fn edit_config(index: usize) {
-    open();
-    select(index);
+    state().update(|s| {
+        let selected = if index < s.profiles.items.len() {
+            index
+        } else {
+            s.profiles.active
+        };
+        s.profile_editor = Some(Editor {
+            rows: s.profiles.items.iter().cloned().map(Draft::from).collect(),
+            selected,
+            error: None,
+        });
+    });
 }
 
 pub(crate) fn duplicate_active() {
@@ -964,7 +991,7 @@ mod tests {
                 assert!(error().is_some());
                 run_config(1);
                 debug_config(1);
-                assert_eq!(choices().0, 0);
+                assert_eq!(state().with_untracked(|s| s.profiles.active), 0);
                 assert!(state().with_untracked(|s| s.job.is_none()));
             }))
     }
@@ -1065,6 +1092,41 @@ mod tests {
         assert!(arkdown.binxo && arkdown.black_coverage);
         assert_eq!(arkdown.sanitizer, Some(Sanitizer::Address));
         assert!(s.profiles.items[0].debug_line);
+    }
+
+    #[test]
+    fn hvigor_configs_exclude_ordinary_application_profiles() {
+        let s = IdeState {
+            profiles: RunConfigurations {
+                items: vec![
+                    RunConfiguration {
+                        name: "entry".into(),
+                        ..Default::default()
+                    },
+                    RunConfiguration {
+                        name: "Build Atlas".into(),
+                        kind: open_deveco_core::RunConfigurationKind::HvigorTask,
+                        hvigor_task: "entry:assembleHap".into(),
+                        ..Default::default()
+                    },
+                    RunConfiguration {
+                        name: "second".into(),
+                        ..Default::default()
+                    },
+                ],
+                active: 0,
+            },
+            ..Default::default()
+        };
+        let configs = hvigor_configs_of(&s);
+        assert_eq!(
+            configs,
+            vec![HvigorConfig {
+                index: 1,
+                name: "Build Atlas".into(),
+                task: "entry:assembleHap".into(),
+            }]
+        );
     }
 
     #[test]

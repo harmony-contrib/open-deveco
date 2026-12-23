@@ -283,6 +283,7 @@ hvigor:
   add_before_launch: "Add to Before Launch"
   added_before_launch: "Added to Before Launch"
   build_variants: "Build Variants"
+  no_configurations: "No Hvigor task configurations"
 run_config:
   invalid_port: "Enter a port number between 1 and 65535."
   asan_help: "Detect out-of-bounds access and use after free in native code."

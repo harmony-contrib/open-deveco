@@ -274,6 +274,7 @@ pub(crate) fn command(input: &str) -> bool {
 mod tests {
     use super::*;
     use nsh_testing::Headless;
+    use open_deveco_core::{RunConfiguration, RunConfigurationKind, RunConfigurations};
     use std::time::Duration;
 
     #[component]
@@ -302,6 +303,149 @@ mod tests {
                     .min_h(px(0.))
                     .child(crate::panels::hvigor::panel()),
             )
+    }
+
+    fn seed_configs(s: &mut crate::store::IdeState, with_task: bool) {
+        s.project.root = "demo".into();
+        s.project.name = "Atlas".into();
+        let mut items = vec![
+            RunConfiguration {
+                name: "entry".into(),
+                kind: RunConfigurationKind::App,
+                ..Default::default()
+            },
+            RunConfiguration {
+                name: "second".into(),
+                kind: RunConfigurationKind::App,
+                ..Default::default()
+            },
+        ];
+        if with_task {
+            items.push(RunConfiguration {
+                name: "Build Atlas".into(),
+                kind: RunConfigurationKind::HvigorTask,
+                hvigor_task: "entry:assembleHap".into(),
+                module_name: "entry".into(),
+                target_name: "default".into(),
+                ..Default::default()
+            });
+        }
+        s.profiles = RunConfigurations { items, active: 0 };
+    }
+
+    fn config_harness(with_task: bool) -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        state().update(|s| seed_configs(s, with_task));
+        view()
+            .size_full()
+            .flex_col()
+            .child(view().test_id("active-profile").child(text(move || {
+                format!("active={}", state().with(|s| s.profiles.active))
+            })))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(crate::panels::hvigor::panel()),
+            )
+            .child(crate::windows::configurations::window())
+    }
+
+    #[component]
+    fn EmptyConfigsPanel() -> impl IntoElement {
+        config_harness(false)
+    }
+
+    #[component]
+    fn HvigorConfigsPanel() -> impl IntoElement {
+        config_harness(true)
+    }
+
+    #[test]
+    fn hvigor_configurations_list_only_task_configs_and_show_empty_state() -> Result<(), String> {
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EmptyConfigsPanel>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = nsh_engine::Size::new(px(900.), px(760.));
+        let mut ui = Headless::start(cfg).unwrap();
+        ui.wait_for("id:hvigor.folder:/configs")?;
+        ui.press("id:hvigor.folder:/configs")?;
+        ui.press_key("right")?;
+        ui.wait_for("id:hvigor.configs.empty")?;
+        ui.wait_for("No Hvigor task configurations")?;
+        assert!(!ui.screen().matches("second")?);
+        Ok(())
+    }
+
+    #[test]
+    fn hvigor_task_configs_open_editor_without_changing_active_target() -> Result<(), String> {
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<HvigorConfigsPanel>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = nsh_engine::Size::new(px(900.), px(760.));
+        let mut ui = Headless::start(cfg).unwrap();
+        ui.wait_for("id:hvigor.folder:/configs")?;
+        ui.press("id:hvigor.folder:/configs")?;
+        ui.press_key("right")?;
+        ui.wait_for("id:hvigor.config:2")?;
+        assert!(!ui.screen().matches("second")?);
+
+        // Keyboard entry selects the configuration locally without changing the
+        // toolbar target, and the context menu opens the editor at it.
+        ui.press_key("down")?;
+        ui.wait_for("active=0")?;
+        assert!(ui.screen().selected("id:hvigor.config:2")?);
+        let open_editor = |ui: &mut Headless| -> Result<(), String> {
+            ui.right_click("Build Atlas")?;
+            ui.wait_for("Edit Configurations…")?;
+            ui.press("Edit Configurations…")?;
+            ui.wait_for("id:configuration-name")
+        };
+        open_editor(&mut ui)?;
+        assert_eq!(
+            ui.screen().input_text("id:configuration-name")?,
+            Some("Build Atlas")
+        );
+        assert_eq!(
+            ui.screen().input_text("id:run-config-hvigor-task")?,
+            Some("entry:assembleHap")
+        );
+        ui.clear("id:run-config-hvigor-task")?;
+        ui.type_text("id:run-config-hvigor-task", "assembleApp")?;
+        assert_eq!(
+            ui.screen().input_text("id:run-config-hvigor-task")?,
+            Some("assembleApp")
+        );
+
+        // Escape discards the draft and reopens at the saved task value.
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:configuration-name", Duration::from_secs(1))?;
+        ui.wait_for("active=0")?;
+        open_editor(&mut ui)?;
+        assert_eq!(
+            ui.screen().input_text("id:run-config-hvigor-task")?,
+            Some("entry:assembleHap")
+        );
+
+        // Cancel also closes the editor without changing the active target.
+        ui.press("Cancel")?;
+        ui.wait_for_gone("id:configuration-name", Duration::from_secs(1))?;
+        ui.wait_for("active=0")?;
+        open_editor(&mut ui)?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:configuration-name", Duration::from_secs(1))?;
+
+        // A pointer click also only selects the node locally.
+        ui.press("id:hvigor.config:2")?;
+        ui.wait_for("active=0")?;
+        assert!(ui.screen().selected("id:hvigor.config:2")?);
+        Ok(())
     }
 
     #[test]

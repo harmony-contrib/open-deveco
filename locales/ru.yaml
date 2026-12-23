@@ -283,6 +283,7 @@ hvigor:
   add_before_launch: "Добавить перед запуском"
   added_before_launch: "Добавлено перед запуском"
   build_variants: "Варианты сборки"
+  no_configurations: "Нет конфигураций задач Hvigor"
 run_config:
   invalid_port: "Укажите номер порта от 1 до 65535."
   asan_help: "Поиск выходов за границы памяти и обращений после освобождения в нативном коде."

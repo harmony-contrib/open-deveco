@@ -283,6 +283,7 @@ hvigor:
   add_before_launch: "添加到启动前任务"
   added_before_launch: "已添加到启动前任务"
   build_variants: "构建变体"
+  no_configurations: "暂无 Hvigor 任务配置"
 run_config:
   invalid_port: "请输入 1 到 65535 之间的端口号。"
   asan_help: "检查原生代码中的越界访问和释放后使用。"
