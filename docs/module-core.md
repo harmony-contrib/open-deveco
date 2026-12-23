@@ -36,7 +36,7 @@
 
 ## 环境与依赖诊断
 
-[诊断模型](../crates/core/src/health.rs)区分环境检查的分组、结果和修复入口。`ProjectService::diagnose_environment` 接收工具链、仓库、代理和取消标志，返回 `EnvironmentReport`。`export_diagnostics` 将报告和经过筛选的日志写入 ZIP。`analyze_ohpm` 返回各模块的锁定依赖和版本冲突，`pin_ohpm_version` 根据当前冲突设置根清单版本覆盖。
+[诊断模型](../crates/core/src/health.rs)区分环境检查的分组、结果和修复入口。`ProjectService::diagnose_environment` 接收工具链、仓库、代理和取消标志，返回 `EnvironmentReport`。`export_diagnostics` 将报告和经过筛选的日志写入 ZIP。`analyze_ohpm` 返回各模块的锁定依赖、版本冲突以及按 `name@version` 索引的 `OhpmPackageInfo`（体积、协议、README/Changelog、版本列表与本地 advisory 命中），`pin_ohpm_version` 根据当前冲突设置根清单版本覆盖。`ApiEntry::official_docs_url` 生成官方参考文档链接。
 
 ## 工作区代码检查
 
@@ -48,6 +48,10 @@
 - `fn export_lint(&self, root: &Path, rows: &[Diagnostic], format: LintFormat) -> CoreResult<String>` 生成报告文本。`LintFormat` 支持 `Sarif`、`Checkstyle`、`Junit` 和 `Html`。
 - `fn import_sarif(&self, root: &Path, text: &str) -> CoreResult<Vec<Diagnostic>>` 将报告中的本地位置映射到工程文件。
 - `fn fix_document(&self, path: &Path, content: &str) -> CoreResult<Vec<TextEdit>>` 针对传入文本返回按位置排序、互不重叠的编辑。`TextRange` 行列从 0 开始，列按 UTF-16 计数。调用方通过 `TextEdit::apply_all` 应用到同一快照并管理撤销与保存。
+
+## 迁移计划契约
+
+[migration.rs](../crates/core/src/migration.rs)定义 `MigrationCategory`、`MigrationChange`、`MigrationPlanRequest`、`MigrationPlan`、`MigrationApplyReport` 与 `MigrationReportFormat`。`MigrationChange` 携带完整 `before`/`after` 预览及 `manual` 标记；`manual` 或前后相同的项不可自动应用。`ProjectService::plan_migration` 与 `apply_migration` 默认返回未实现，由工程服务实现计划生成与原子提交；`MigrationPlan::render_report` 生成 Markdown 或 HTML 总结。`ApiMigrationReport.changes` 复用同一变更类型汇总 LSP 生成的代码修复预览。
 
 ## 编辑器查询与保存动作
 

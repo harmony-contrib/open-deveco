@@ -12,6 +12,7 @@ pub(crate) use preferences::{language_choices, log_choices};
 use nsh_base::{
     ButtonElement, context_menu, input, menu, menu_item, menu_separator, submenu, tab, theme,
 };
+pub(crate) mod code;
 pub(crate) mod viewport;
 use nsh_core::LineHeight;
 use nsh_core::element::{ImageSrc, Input, IntoChild, IntoProp};

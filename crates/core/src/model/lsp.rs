@@ -454,6 +454,8 @@ pub struct SysCapDiagnostic {
 pub struct ApiMigrationReport {
     pub files: usize,
     pub findings: Vec<SysCapDiagnostic>,
+    /// Reviewable code changes with before/after file previews.
+    pub changes: Vec<crate::migration::MigrationChange>,
 }
 
 /// A reversible, single-buffer native binding suggestion. Positions use UTF-16.

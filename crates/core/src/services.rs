@@ -1016,6 +1016,21 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("OHPM version override"))
     }
+    /// Build a reviewable migration plan of configuration, dependency and model changes.
+    fn plan_migration(
+        &self,
+        _request: &crate::migration::MigrationPlanRequest,
+    ) -> CoreResult<crate::migration::MigrationPlan> {
+        Err(crate::CoreError::NotImplemented("migration plan"))
+    }
+    /// Apply reviewed changes atomically after verifying every file still matches.
+    fn apply_migration(
+        &self,
+        _root: &Path,
+        _changes: &[crate::migration::MigrationChange],
+    ) -> CoreResult<crate::migration::MigrationApplyReport> {
+        Err(crate::CoreError::NotImplemented("migration apply"))
+    }
     fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()>;
     fn watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()> {
         match folders {

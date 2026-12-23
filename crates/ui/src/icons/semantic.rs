@@ -209,6 +209,7 @@ impl LeftToolTab {
             Self::Structure => Lucide::ListTree,
             Self::Search => Lucide::SearchCode,
             Self::Git => Lucide::GitCommitHorizontal,
+            Self::OhpmIndex => Lucide::PackageSearch,
         }
     }
 }
@@ -252,6 +253,7 @@ impl BottomTab {
             Self::References => Lucide::Link,
             Self::Git => Lucide::GitGraph,
             Self::ApiChange => Lucide::Scan,
+            Self::MigrateAssistant => Lucide::Replace,
             Self::Reports => Lucide::ListChecks,
             Self::Tests => Lucide::FlaskConical,
             Self::Todo => Lucide::SquareCheck,
@@ -396,6 +398,7 @@ mod tests {
                     LeftToolTab::Structure,
                     LeftToolTab::Search,
                     LeftToolTab::Git,
+                    LeftToolTab::OhpmIndex,
                 ]
                 .map(LeftToolTab::icon),
             )

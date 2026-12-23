@@ -182,6 +182,16 @@ fn source_editor(split: bool) -> View {
     let scroll = super::markdown::ScrollSync::new(split, mode);
     let breadcrumbs = super::breadcrumbs::Bar::new(split);
     view()
+        .can_drop(|value: &DragValue| value.downcast_ref::<store::kit::DraggedSnippet>().is_some())
+        .on_drop(|event: &DragEvent| {
+            if let Some(drag) = event
+                .value
+                .downcast_ref::<store::kit::DraggedSnippet>()
+                .cloned()
+            {
+                store::kit::prepare_and_insert(drag.snippet, drag.reason);
+            }
+        })
         .flex_col()
         .flex_1()
         .w_full()

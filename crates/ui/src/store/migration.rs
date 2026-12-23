@@ -1,15 +1,29 @@
 //! The tool window keeps its last scan while hidden. A project switch invalidates every ticket.
 use super::{BottomTab, app_services, configurations, requests::Query, sdk, state};
 use nsh_core::prelude::*;
-use open_deveco_core::{ApiMigrationReport, ApiMigrationRequest, ProjectInfo};
+use open_deveco_core::{
+    ApiMigrationReport, ApiMigrationRequest, ProjectInfo,
+    migration::{
+        MigrationApplyReport, MigrationCategory, MigrationChange, MigrationPlan,
+        MigrationPlanRequest, MigrationReportFormat,
+    },
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum MigrateGroup {
+    #[default]
+    Category,
+    Severity,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Assistant {
     pub visible: bool,
+    pub migrate_visible: bool,
     pub levels: BTreeMap<u32, String>,
     pub from: u32,
     pub to: u32,
@@ -20,6 +34,18 @@ pub(crate) struct Assistant {
     pub busy: bool,
     pub report: Option<Arc<ApiMigrationReport>>,
     pub error: Option<String>,
+    pub migrate_step: u8,
+    pub migrate_categories: BTreeSet<MigrationCategory>,
+    pub migrate_plan: Option<Arc<MigrationPlan>>,
+    pub migrate_selected: BTreeSet<String>,
+    pub migrate_preview: Option<String>,
+    pub migrate_unified: bool,
+    pub migrate_group: MigrateGroup,
+    pub migrate_confirm: bool,
+    pub migrate_applying: bool,
+    pub migrate_applied: BTreeSet<String>,
+    pub migrate_error: Option<String>,
+    pub migrate_note: Option<String>,
 }
 impl Assistant {
     pub fn valid(&self) -> bool {
@@ -48,6 +74,9 @@ impl Assistant {
         self.sync_modules(project);
         if self.memory == 0 {
             self.memory = 3072;
+        }
+        if self.migrate_categories.is_empty() {
+            self.migrate_categories = MigrationCategory::ALL.into_iter().collect();
         }
         for level in [min, target].into_iter().flatten() {
             self.levels
@@ -108,6 +137,20 @@ fn show() {
 pub(crate) fn open() {
     show();
     configure();
+}
+
+fn show_migrate() {
+    state().update(|s| s.open_tool(BottomTab::MigrateAssistant));
+}
+
+pub(crate) fn open_migrate() {
+    show_migrate();
+    configure();
+    assistant().update(|a| a.migrate_visible = true);
+}
+
+pub(crate) fn migrate_visible() -> bool {
+    assistant().with(|a| a.migrate_visible)
 }
 
 // Product and SDK changes do not edit the buffer. Revoke pending
@@ -195,6 +238,10 @@ fn modules_changed() {
                 a.busy = false;
                 a.error = None;
                 a.report = None;
+                a.migrate_plan = None;
+                a.migrate_selected.clear();
+                a.migrate_preview = None;
+                a.migrate_applied.clear();
             });
         }
     });
@@ -326,6 +373,318 @@ pub(crate) fn scan() {
     );
 }
 
+pub(crate) fn migrate_scan() {
+    let settings = assistant().get_untracked();
+    if settings.busy || settings.migrate_applying {
+        return;
+    }
+    let state_project = state().with_untracked(|s| {
+        (
+            s.project.root.clone(),
+            s.project.modules.clone(),
+            configurations::active(s).product_name.clone(),
+        )
+    });
+    let (root, all_modules, product_name) = state_project;
+    let modules: Vec<open_deveco_core::ModuleInfo> = all_modules
+        .into_iter()
+        .filter(|m| !settings.excluded.contains(&m.name))
+        .collect();
+    if !settings.has_version_pair() || modules.is_empty() {
+        return;
+    }
+    let request = MigrationPlanRequest {
+        root: root.clone(),
+        product_name: product_name.clone(),
+        modules: modules.clone(),
+        from_api: settings.from,
+        to_api: settings.to,
+        memory_mb: settings.memory.max(1),
+        categories: settings.migrate_categories.iter().copied().collect(),
+    };
+    let api_request = ApiMigrationRequest {
+        product_name,
+        root,
+        modules,
+        from_api: settings.from,
+        to_api: settings.to,
+        memory_mb: settings.memory.max(1),
+    };
+    let project = app_services().project;
+    let lsp = app_services().lsp;
+    assistant().update(|s| {
+        s.busy = true;
+        s.error = None;
+        s.migrate_error = None;
+        s.migrate_note = None;
+        s.migrate_plan = None;
+        s.migrate_selected.clear();
+        s.migrate_preview = None;
+        s.migrate_applied.clear();
+        s.migrate_confirm = false;
+    });
+    Query::Migrate.schedule(
+        move |_, ticket| {
+            let mut plan = project
+                .plan_migration(&request)
+                .map_err(|e| e.to_string())?;
+            let api = lsp.api_migration(&api_request, ticket.flag());
+            let api_error = match api {
+                Ok(report) => {
+                    plan.changes.extend(report.changes);
+                    None
+                }
+                Err(error) => Some(error.to_string()),
+            };
+            let mut seen = BTreeSet::new();
+            plan.changes.retain(|change| seen.insert(change.id.clone()));
+            plan.changes.sort_by(|a, b| {
+                let rank = |c: MigrationCategory| {
+                    MigrationCategory::ALL
+                        .iter()
+                        .position(|v| *v == c)
+                        .unwrap_or(usize::MAX)
+                };
+                rank(a.category)
+                    .cmp(&rank(b.category))
+                    .then_with(|| a.module.cmp(&b.module))
+                    .then_with(|| a.file.cmp(&b.file))
+            });
+            plan.files = plan
+                .changes
+                .iter()
+                .map(|change| change.file.clone())
+                .collect::<BTreeSet<_>>()
+                .len();
+            Ok((plan, api_error))
+        },
+        |result| {
+            assistant().update(|s| {
+                s.busy = false;
+                match result {
+                    Ok((mut plan, api_error)) => {
+                        if let Some(error) = api_error {
+                            plan.notes.push(format!(
+                                "{}: {error}",
+                                nsh_core::t!("migration.api_scan_skipped")
+                            ));
+                        }
+                        s.migrate_selected = plan
+                            .changes
+                            .iter()
+                            .filter(|change| change.applicable())
+                            .map(|change| change.id.clone())
+                            .collect();
+                        s.migrate_preview = plan
+                            .changes
+                            .iter()
+                            .find(|change| change.applicable())
+                            .or_else(|| plan.changes.first())
+                            .map(|change| change.id.clone());
+                        s.migrate_plan = Some(Arc::new(plan));
+                        s.migrate_step = 1;
+                    }
+                    Err(error) => s.error = Some(error),
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn migrate_set_step(step: u8) {
+    assistant().update(|s| {
+        s.migrate_step = step;
+        s.migrate_confirm = false;
+        s.migrate_error = None;
+    });
+}
+
+pub(crate) fn migrate_toggle_category(category: MigrationCategory) {
+    assistant().update(|s| {
+        if !s.migrate_categories.remove(&category) {
+            s.migrate_categories.insert(category);
+        }
+        s.migrate_plan = None;
+        s.migrate_step = 0;
+    });
+}
+
+pub(crate) fn migrate_set_group(group: MigrateGroup) {
+    assistant().update(|s| s.migrate_group = group);
+}
+
+pub(crate) fn migrate_set_unified(unified: bool) {
+    assistant().update(|s| s.migrate_unified = unified);
+}
+
+pub(crate) fn migrate_toggle_change(id: String) {
+    assistant().update(|s| {
+        if let Some(plan) = &s.migrate_plan {
+            let Some(change) = plan.changes.iter().find(|c| c.id == id) else {
+                return;
+            };
+            if !change.applicable() {
+                return;
+            }
+        }
+        if !s.migrate_selected.remove(&id) {
+            s.migrate_selected.insert(id.clone());
+        }
+        s.migrate_preview = Some(id);
+        s.migrate_error = None;
+    });
+}
+
+pub(crate) fn migrate_preview_change(id: String) {
+    assistant().update(|s| s.migrate_preview = Some(id));
+}
+
+pub(crate) fn migrate_select_all(selected: bool) {
+    assistant().update(|s| {
+        if let Some(plan) = &s.migrate_plan {
+            if selected {
+                s.migrate_selected = plan
+                    .changes
+                    .iter()
+                    .filter(|c| c.applicable())
+                    .map(|c| c.id.clone())
+                    .collect();
+            } else {
+                s.migrate_selected.clear();
+            }
+        }
+    });
+}
+
+pub(crate) fn migrate_request_confirm() {
+    let ready = assistant().with(|s| {
+        !s.busy
+            && !s.migrate_applying
+            && s.migrate_plan.as_ref().is_some_and(|plan| {
+                plan.changes
+                    .iter()
+                    .any(|c| s.migrate_selected.contains(&c.id))
+            })
+    });
+    if ready {
+        assistant().update(|s| {
+            s.migrate_confirm = true;
+            s.migrate_error = None;
+        });
+    }
+}
+
+pub(crate) fn migrate_cancel_confirm() {
+    assistant().update(|s| s.migrate_confirm = false);
+}
+
+pub(crate) fn migrate_apply() {
+    let (plan, selected) = assistant().get_untracked().parts();
+    assist_migrate_apply(plan, selected);
+}
+
+impl Assistant {
+    fn parts(&self) -> (Option<Arc<MigrationPlan>>, BTreeSet<String>) {
+        (self.migrate_plan.clone(), self.migrate_selected.clone())
+    }
+}
+
+fn assist_migrate_apply(plan: Option<Arc<MigrationPlan>>, selected: BTreeSet<String>) {
+    let Some(plan) = plan else {
+        return;
+    };
+    let changes: Vec<MigrationChange> = plan
+        .changes
+        .iter()
+        .filter(|change| selected.contains(&change.id) && change.applicable())
+        .cloned()
+        .collect();
+    if changes.is_empty() {
+        assistant().update(|s| {
+            s.migrate_confirm = false;
+            s.migrate_error = Some(nsh_core::t!("migration.no_selected"));
+        });
+        return;
+    }
+    let root = state().with_untracked(|s| s.project.root.clone());
+    let project = app_services().project;
+    assistant().update(|s| {
+        s.migrate_confirm = false;
+        s.migrate_applying = true;
+        s.migrate_error = None;
+        s.migrate_note = None;
+    });
+    Query::MigrateApply.schedule(
+        move |_, _| {
+            project
+                .apply_migration(&root, &changes)
+                .map_err(|e| e.to_string())
+        },
+        |result| {
+            assistant().update(|s| {
+                s.migrate_applying = false;
+                match result {
+                    Ok(report) => {
+                        apply_report(s, report);
+                    }
+                    Err(error) => s.migrate_error = Some(error),
+                }
+            });
+        },
+    );
+}
+
+fn apply_report(s: &mut Assistant, report: MigrationApplyReport) {
+    s.migrate_applied.extend(report.applied);
+    s.migrate_step = 2;
+    s.migrate_note = Some(nsh_core::t!(
+        "migration.applied_summary",
+        files = report.files.len()
+    ));
+    super::refresh_workspace_tree();
+}
+
+pub(crate) fn migrate_export(format: MigrationReportFormat, ext: &'static str) {
+    let (plan, applied) = assistant().with_untracked(|s| {
+        (
+            s.migrate_plan.clone(),
+            s.migrate_applied.iter().cloned().collect::<Vec<_>>(),
+        )
+    });
+    let Some(plan) = plan else {
+        return;
+    };
+    let root = state().with_untracked(|s| s.project.root.clone());
+    let project = app_services().project;
+    spawn(async move {
+        let dialog = nsh_core::file_dialog::SaveDialog::new()
+            .directory(root.clone())
+            .file_name(format!("migration-summary.{ext}"))
+            .title(nsh_core::t!("migration.export"));
+        match pick_save_path(dialog).await {
+            Ok(Some(path)) => crate::plugins::background_task(
+                move |_| {
+                    let text = plan.render_report(&applied, format);
+                    project
+                        .write_project_file(&path, &text)
+                        .map_err(|e| e.to_string())?;
+                    Ok(path)
+                },
+                |result| match result {
+                    Ok(path) => crate::store::set_status_custom(format!(
+                        "{} · {}",
+                        nsh_core::t!("migration.exported"),
+                        path.display()
+                    )),
+                    Err(error) => crate::store::set_status_custom(error),
+                },
+            ),
+            Ok(None) => {}
+            Err(error) => crate::store::set_status_custom(error),
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,6 +745,7 @@ mod tests {
             );
             Ok(ApiMigrationReport {
                 files: 1,
+                changes: vec![],
                 findings: vec![SysCapDiagnostic {
                     symbol: "capture".into(),
                     module: "entry".into(),

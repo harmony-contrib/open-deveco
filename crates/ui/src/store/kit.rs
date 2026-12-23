@@ -230,10 +230,68 @@ fn target(reason: String) -> Option<KitTarget> {
 pub(crate) fn prepare(snippet: KitSnippet, reason: String) {
     // Setting busy rebuilds the snippet row synchronously. Keep the request
     // and its completion attached to the project that owned that row.
-    crate::plugins::app_owner().run(|| prepare_preview(snippet, reason))
+    crate::plugins::app_owner().run(|| prepare_preview(snippet, reason, false))
 }
 
-fn prepare_preview(snippet: KitSnippet, reason: String) {
+/// Prepare the validated multi-file edit and insert it immediately when safe.
+pub(crate) fn prepare_and_insert(snippet: KitSnippet, reason: String) {
+    crate::plugins::app_owner().run(|| prepare_preview(snippet, reason, true))
+}
+
+#[derive(Clone)]
+pub(crate) struct DraggedSnippet {
+    pub snippet: KitSnippet,
+    pub reason: String,
+}
+
+pub(crate) struct PreviewFile {
+    pub name: String,
+    pub before: String,
+    pub after: String,
+    pub patch: String,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// Full before/after previews for every file in a prepared snippet plan.
+pub(crate) fn preview_files(p: &Preview) -> Vec<PreviewFile> {
+    let project = app_services().project;
+    p.plan
+        .edit
+        .file_edits
+        .iter()
+        .enumerate()
+        .filter_map(|(index, edit)| {
+            let name = edit
+                .file
+                .strip_prefix(&p.target.project.root)
+                .ok()?
+                .to_string_lossy()
+                .into_owned();
+            let before = p.plan.originals.get(&edit.file)?.clone();
+            let after = p.files.get(index)?.1.clone();
+            let patch = project.unified_diff(&name, &before, &name, &after);
+            let added = patch
+                .lines()
+                .filter(|line| line.starts_with('+') && !line.starts_with("+++"))
+                .count();
+            let removed = patch
+                .lines()
+                .filter(|line| line.starts_with('-') && !line.starts_with("---"))
+                .count();
+            Some(PreviewFile {
+                name,
+                before,
+                after,
+                patch,
+                added,
+                removed,
+            })
+        })
+        .collect()
+}
+
+fn prepare_preview(snippet: KitSnippet, reason: String, auto_apply: bool) {
     let Some(target) = target(reason) else {
         state().update(|s| s.kit.notice = Some(nsh_core::t!("kit.arkui")));
         return;
@@ -289,6 +347,7 @@ fn prepare_preview(snippet: KitSnippet, reason: String) {
             }))
         },
         move |result| {
+            let mut apply_now = false;
             state().update(|s| {
                 if s.kit.revision != revision {
                     return;
@@ -296,12 +355,16 @@ fn prepare_preview(snippet: KitSnippet, reason: String) {
                 s.kit.busy = false;
                 match result {
                     Ok(preview) if preview.target.project.root == s.project.root => {
+                        apply_now = auto_apply && preview.plan.issues.is_empty();
                         s.kit.pending = Some(preview)
                     }
                     Ok(_) => s.kit.notice = Some(nsh_core::t!("kit.changed")),
                     Err(e) => s.kit.notice = Some(e),
                 }
             });
+            if apply_now {
+                apply_preview();
+            }
         },
     );
 }

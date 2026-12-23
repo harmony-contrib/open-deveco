@@ -41,6 +41,7 @@ pub(crate) fn tools() -> impl Iterator<Item = Tool> {
             [
                 B::Reports,
                 B::ApiChange,
+                B::MigrateAssistant,
                 B::References,
                 B::Tests,
                 B::Todo,
@@ -164,6 +165,7 @@ impl Tool {
             || match self {
                 Self::Bottom(BottomTab::CodeLinter) => inspection::linter::visible(),
                 Self::Bottom(BottomTab::ApiChange) => migration::visible(),
+                Self::Bottom(BottomTab::MigrateAssistant) => migration::migrate_visible(),
                 Self::Bottom(BottomTab::Reports) => has_report(),
                 _ => false,
             }

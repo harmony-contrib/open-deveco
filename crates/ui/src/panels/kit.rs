@@ -7,7 +7,8 @@ pub(crate) use partners::partners_window;
 
 use crate::{
     controls::{
-        button, icon_button, lucide_icon, primary_button, secondary_button, text_field, tool_title,
+        button, code, icon_button, lucide_icon, primary_button, scope_chip, secondary_button,
+        text_field, tool_title,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -79,17 +80,18 @@ fn reason(item: &KitApplicability) -> String {
     }
 }
 
-fn preview(p: std::sync::Arc<kit::Preview>) -> AnyElement {
+fn preview(p: std::sync::Arc<kit::Preview>, unified: Signal<bool>) -> AnyElement {
     let locked = {
         let p = p.clone();
         computed(move || kit::locked_files(&p))
     };
     let has_issues = !p.plan.issues.is_empty();
-    let mut view = view()
+    let mut panel = view()
         .w_full()
         .flex_col()
         .gap_2()
         .p_2()
+        .test_id("kit-preview")
         .child(title(SharedString::from(p.name.clone())))
         .child(note(move || -> SharedString {
             nsh_core::t!(if has_issues || !locked.with(Vec::is_empty) {
@@ -100,21 +102,21 @@ fn preview(p: std::sync::Arc<kit::Preview>) -> AnyElement {
             .into()
         }));
     if !has_issues {
-        view = view.child(
+        panel = panel.child(
             primary_button(tr("kit.insert"), kit::apply)
                 .test_id("kit-insert")
                 .disabled(move || !locked.with(Vec::is_empty)),
         );
     }
-    view = view.child(secondary_button(tr("kit.back"), kit::dismiss));
+    panel = panel.child(secondary_button(tr("kit.back"), kit::dismiss));
     for issue in &p.plan.issues {
-        view = view.child(
+        panel = panel.child(
             text(SharedString::from(reason(issue)))
                 .text_color(|| theme().destructive)
                 .text_size(px(12.)),
         );
     }
-    view = view.child(dynamic(move || {
+    panel = panel.child(dynamic(move || {
         locked
             .get()
             .into_iter()
@@ -129,12 +131,83 @@ fn preview(p: std::sync::Arc<kit::Preview>) -> AnyElement {
             })
             .collect::<Vec<_>>()
     }));
-    for (name, next) in &p.files {
-        view = view
-            .child(title(SharedString::from(name.clone())))
-            .child(note(SharedString::from(next.clone())));
+    let files = kit::preview_files(&p);
+    if files.is_empty() {
+        for (name, next) in &p.files {
+            panel = panel
+                .child(title(SharedString::from(name.clone())))
+                .child(note(SharedString::from(next.clone())));
+        }
+    } else {
+        panel = panel.child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(
+                    text(tr("kit.diff_layout"))
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground)
+                        .flex_1()
+                        .min_w(px(0.)),
+                )
+                .child(
+                    scope_chip(
+                        tr("compare.split"),
+                        move || !unified.get(),
+                        move || unified.set(false),
+                    )
+                    .test_id("kit-diff-split"),
+                )
+                .child(
+                    scope_chip(
+                        tr("compare.unified"),
+                        move || unified.get(),
+                        move || unified.set(true),
+                    )
+                    .test_id("kit-diff-unified"),
+                ),
+        );
+        for (index, file) in files.into_iter().enumerate() {
+            let mut heading = view().w_full().flex_row().items_center().gap_1p5().child(
+                text(SharedString::from(file.name.clone()))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(|| theme().foreground),
+            );
+            heading = heading.child(
+                text(SharedString::from(format!("+{}", file.added)))
+                    .text_size(px(11.5))
+                    .text_color(crate::theme::success),
+            );
+            heading = heading.child(
+                text(SharedString::from(format!("-{}", file.removed)))
+                    .text_size(px(11.5))
+                    .text_color(|| theme().destructive),
+            );
+            heading = heading.tooltip(crate::controls::hint_tooltip(SharedString::from(
+                file.patch.clone(),
+            )));
+            let height = (file.after.lines().count().clamp(3, 18) as f32 * 19. + 28.).max(120.);
+            panel = panel.child(heading).child(
+                view()
+                    .w_full()
+                    .test_id(&format!("kit-preview-file.{index}"))
+                    .child(code::diff_preview(
+                        "kit-diff",
+                        file.before,
+                        file.after,
+                        unified.get(),
+                        height,
+                    )),
+            );
+        }
     }
-    view.into_element()
+    panel.into_element()
 }
 
 type Purpose = Signal<Option<(KitSnippet, String)>>;
@@ -205,22 +278,71 @@ fn detail(item: &KitSnippet, purpose: Purpose) -> AnyElement {
         );
     }
     let required = !item.permissions.is_empty();
+    let copied = item.code.clone();
+    let drag_snippet = item.clone();
+    let draft_reason = item.clone();
     body.child(
-        view().w_full().flex_row().child(
-            primary_button(tr("kit.preview"), move || {
-                kit::prepare(example.clone(), reason_text.get())
-            })
-            .test_id("kit-preview")
-            .disabled(move || kit::busy() || required && reason_text.with(|s| s.trim().is_empty())),
-        ),
+        view()
+            .w_full()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(
+                primary_button(tr("kit.preview"), move || {
+                    kit::prepare(example.clone(), reason_text.get())
+                })
+                .test_id("kit-preview")
+                .disabled(move || {
+                    kit::busy() || required && reason_text.with(|s| s.trim().is_empty())
+                }),
+            )
+            .child(
+                secondary_button(tr("kit.insert_now"), move || {
+                    kit::prepare_and_insert(draft_reason.clone(), reason_text.get())
+                })
+                .test_id("kit-insert-now")
+                .disabled(move || {
+                    kit::busy() || required && reason_text.with(|s| s.trim().is_empty())
+                }),
+            )
+            .child(
+                secondary_button(tr("context.copy"), move || {
+                    store::copy_text_to_clipboard("Snippet", copied.clone());
+                })
+                .test_id("kit-copy"),
+            ),
     )
-    .child(title(tr("kit.snippet")))
     .child(
         view()
             .w_full()
-            .p_2()
-            .bg(|| theme().muted)
-            .child(text(SharedString::from(item.code.clone())).text_size(px(12.))),
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(
+                text(tr("kit.snippet"))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(|| theme().foreground)
+                    .flex_1(),
+            )
+            .child(note(tr("kit.drag_to_editor"))),
+    )
+    .child(
+        view()
+            .w_full()
+            .drag_value(move || {
+                DragValue::new(store::kit::DraggedSnippet {
+                    snippet: drag_snippet.clone(),
+                    reason: reason_text.get(),
+                })
+            })
+            .child(code::code_block(
+                "kit-snippet-code",
+                item.code.clone(),
+                "arkts",
+                24,
+            )),
     )
     .into_element()
 }
@@ -344,6 +466,7 @@ pub(crate) fn panel() -> impl IntoElement {
     let expanded = signal(BTreeSet::<usize>::new());
     let selected = signal(None::<(usize, Option<usize>)>);
     let purpose = signal(None);
+    let unified = signal(false);
     let reset = move || {
         selected.set(None);
         expanded.set(BTreeSet::new());
@@ -434,7 +557,7 @@ pub(crate) fn panel() -> impl IntoElement {
                 .size_full()
                 .child(dynamic(move || {
                     if let Some(p) = kit::preview() {
-                        return vec![preview(p)];
+                        return vec![preview(p, unified)];
                     }
                     let data = kit::catalog();
                     let choice = selected.get().or_else(|| {

@@ -6,7 +6,7 @@ mod pcid;
 mod scope;
 #[cfg(test)]
 mod tests;
-mod write;
+pub(crate) mod write;
 
 use crate::{ProjectManager, scanner};
 use archive::Files;

@@ -98,6 +98,10 @@ pub fn left_explorer_panel() -> View {
             || store::active_left_tab() == LeftToolTab::Cloud,
             super::cloud::sidebar,
         ))
+        .child(when(
+            || store::active_left_tab() == LeftToolTab::OhpmIndex,
+            super::ohpm_index::body,
+        ))
 }
 
 fn view_key(mode: Mode) -> &'static str {

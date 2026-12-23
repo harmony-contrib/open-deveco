@@ -9,6 +9,7 @@ mod editor_support;
 mod git;
 mod kit;
 mod manifest;
+mod migration;
 
 pub use git::vcs::edit_rebase_sequence;
 mod ohpm;
@@ -789,6 +790,19 @@ impl ProjectService for ProjectManager {
         version: &str,
     ) -> CoreResult<()> {
         ohpm::analysis::pin(root, conflict, version)
+    }
+    fn plan_migration(
+        &self,
+        request: &open_deveco_core::migration::MigrationPlanRequest,
+    ) -> CoreResult<open_deveco_core::migration::MigrationPlan> {
+        migration::plan(self, request)
+    }
+    fn apply_migration(
+        &self,
+        root: &Path,
+        changes: &[open_deveco_core::migration::MigrationChange],
+    ) -> CoreResult<open_deveco_core::migration::MigrationApplyReport> {
+        migration::apply(self, root, changes)
     }
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
         Ok(toolchain::detect_toolchain_settings())

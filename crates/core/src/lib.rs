@@ -48,6 +48,8 @@ pub use faultlog::{CrashStackFrame, FaultLogOptions, SymbolicatedFaultLog};
 #[cfg(feature = "ide")]
 mod health;
 #[cfg(feature = "ide")]
+pub mod migration;
+#[cfg(feature = "ide")]
 pub mod model;
 #[cfg(feature = "ide")]
 pub mod ohpm;
