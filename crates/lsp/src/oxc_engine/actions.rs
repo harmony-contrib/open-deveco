@@ -154,7 +154,7 @@ pub(crate) fn configured_actions(
 ) -> Vec<CodeAction> {
     let mut actions = Vec::new();
     let report = inspect_with_rtl(current_path, language, content, policy, false, rtl);
-    for fix in report.fixes {
+    for fix in &report.fixes {
         let line = fix.edit.range.start.line;
         if (range.start.line..=range.end.line).contains(&line) {
             let title = format!(
@@ -181,8 +181,99 @@ pub(crate) fn configured_actions(
             .filter_map(|row| report.directives.action(current_path, content, row, range)),
     );
     actions.extend(snapshot.actions(current_path, content, range));
+    actions.extend(editor_intentions(current_path, content, language, range));
+    if !report.fixes.is_empty()
+        && let Ok(after) = crate::source::apply_code_style(current_path, content)
+    {
+        actions.push(document_action(
+            "Apply Code Linter Code Style".into(),
+            "source.style",
+            current_path,
+            content,
+            &after,
+        ));
+    }
     let mut seen = std::collections::HashSet::new();
     actions.retain(|action| seen.insert(action.title.clone()));
+    actions
+}
+
+fn document_action(
+    title: String,
+    kind: &'static str,
+    file: &Path,
+    content: &str,
+    after: &str,
+) -> CodeAction {
+    let end = crate::text::position_at(content, content.len());
+    single_file_action(
+        title,
+        kind,
+        file,
+        TextRange {
+            start: TextPosition::default(),
+            end,
+        },
+        after,
+        false,
+    )
+}
+
+fn editor_intentions(
+    current_path: &Path,
+    content: &str,
+    language: LanguageId,
+    range: TextRange,
+) -> Vec<CodeAction> {
+    if !matches!(language, LanguageId::ArkTs | LanguageId::TypeScript) {
+        return Vec::new();
+    }
+    let Ok(bytes) = TextRange::byte_ranges(content, [range]) else {
+        return Vec::new();
+    };
+    let sel = bytes[0].clone();
+    // For a caret only an empty target is meaningful; wrapping selections
+    // still requires a complete ArkUI expression.
+    let target = if sel.is_empty() {
+        sel.start..sel.start
+    } else {
+        sel.clone()
+    };
+    let mut actions = Vec::new();
+    if let Ok(options) = crate::source::wrap_options(current_path, content, target.clone()) {
+        for option in options {
+            if let Ok(after) =
+                crate::source::apply_wrap(current_path, content, target.clone(), &option.key)
+            {
+                actions.push(document_action(
+                    format!("Wrap With {}", option.label),
+                    "refactor.rewrite",
+                    current_path,
+                    content,
+                    &after,
+                ));
+            }
+        }
+        if let Ok(after) = crate::source::remove_wrap(current_path, content, target.clone()) {
+            actions.push(document_action(
+                "Remove Wrap".into(),
+                "refactor.rewrite",
+                current_path,
+                content,
+                &after,
+            ));
+        }
+        return actions;
+    }
+    if let Ok(after) = crate::source::generate_doc(current_path, content, target.start) {
+        actions.push(document_action(
+            "Generate ArkTSDoc".into(),
+            "source.docs",
+            current_path,
+            content,
+            &after,
+        ));
+    }
     actions
 }
 

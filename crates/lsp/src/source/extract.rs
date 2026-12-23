@@ -6,8 +6,10 @@ mod selection;
 mod surround;
 mod transform;
 use super::*;
+use super::{doc, parameter, style, wrap};
 use ArkAction::*;
 use open_deveco_core::ResourceEdit;
+use open_deveco_core::source::ResourceSpec;
 use selection::Target;
 use std::collections::BTreeMap;
 
@@ -506,7 +508,110 @@ fn subtree(
     Ok(next)
 }
 
+fn resource_plan(
+    file: &Path,
+    text: &str,
+    sel: Range<usize>,
+    spec: &ResourceSpec,
+    model: &Model,
+) -> CoreResult<(String, ResourceEdit)> {
+    let string_hit = model
+        .literals
+        .iter()
+        .find(|(span, _)| contains(span, sel.start) && sel.end <= span.end);
+    let number_hit = model
+        .numbers
+        .iter()
+        .find(|(span, _)| contains(span, sel.start) && sel.end <= span.end);
+    let (span, value, inferred) = match (string_hit, number_hit) {
+        (Some((span, value)), _) => {
+            let detected = if value.strip_prefix('#').is_some_and(|hex| {
+                matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+            }) {
+                "color"
+            } else {
+                "string"
+            };
+            (span.start..span.end, value.as_str().to_owned(), detected)
+        }
+        (None, Some((span, value))) => (span.start..span.end, value.as_str().to_owned(), "float"),
+        _ => return Err(invalid("Select a string, color or numeric literal")),
+    };
+    if model.imports.iter().any(|(s, _)| *s == span) {
+        return Err(invalid("Import paths are not resources"));
+    }
+    let kind = if spec.kind.trim().is_empty() {
+        inferred
+    } else {
+        spec.kind.trim()
+    };
+    if !matches!(kind, "string" | "color" | "float") {
+        return Err(invalid("Resource type must be string, color or float"));
+    }
+    if inferred == "float" && kind != "float" {
+        return Err(invalid("Numeric literals must use the float resource type"));
+    }
+    if inferred != "float" && kind == "float" && value.parse::<f64>().is_err() {
+        return Err(invalid("The selected literal is not a number"));
+    }
+    if inferred == "color" && kind != "color" {
+        return Err(invalid("Color literals must use the color resource type"));
+    }
+    let qualifier = if spec.qualifier.trim().is_empty() {
+        "base"
+    } else {
+        spec.qualifier.trim()
+    };
+    if open_deveco_core::ResourceQualifier::from_folder(qualifier).is_none() {
+        return Err(invalid("Invalid resource qualifier directory"));
+    }
+    let main = file
+        .ancestors()
+        .find(|d| d.join("module.json5").is_file())
+        .ok_or_else(|| invalid("No owning module"))?;
+    let directory = main.join("resources");
+    let mut after = text.to_owned();
+    after.replace_range(span, &format!("$r('app.{kind}.{}')", spec.name.trim()));
+    let edit = ResourceEdit {
+        directory,
+        qualifier: qualifier.into(),
+        kind: kind.into(),
+        name: spec.name.trim().into(),
+        expected: None,
+        value,
+    };
+    Ok((after, edit))
+}
+
 impl LspManager {
+    pub(crate) fn extract_resource(
+        &self,
+        file: &Path,
+        text: &str,
+        range: TextRange,
+        spec: &ResourceSpec,
+    ) -> CoreResult<SourcePlan> {
+        let name = spec.name.trim();
+        if !identifier(name) {
+            return Err(invalid("Enter a valid, non-reserved identifier"));
+        }
+        let sel = selected(text, range)?;
+        let model = Model::parse(file, text);
+        let (mut after, edit) = resource_plan(file, text, sel, spec, &model)?;
+        if text.contains("\r\n") {
+            after = after.replace("\r\n", "\n").replace('\n', "\r\n");
+        }
+        Ok(SourcePlan {
+            changes: vec![SourceChange {
+                path: file.into(),
+                before: Some(text.into()),
+                after,
+            }],
+            resource: Some(edit),
+            ..Default::default()
+        })
+    }
+
     pub(crate) fn source_options(
         &self,
         file: &Path,
@@ -519,6 +624,7 @@ impl LspManager {
             Override => inherit::options(self, file, text, sel.start),
             ChangeSignature | MoveSymbol => transform::defaults(file, text, sel, action),
             Surround => surround::options(file, text, sel),
+            WrapWith => wrap::wrap_options(file, text, sel),
             _ => Ok(vec![]),
         }
     }
@@ -535,7 +641,16 @@ impl LspManager {
         let name = name.trim();
         if matches!(
             action,
-            Builder | Component | Variable | Constant | Method | Interface | TypeAlias | Resource
+            Builder
+                | Component
+                | Variable
+                | Constant
+                | Method
+                | Interface
+                | TypeAlias
+                | Resource
+                | CreateResource
+                | IntroduceParameterObject
         ) && !identifier(name)
         {
             return Err(invalid("Enter a valid, non-reserved identifier"));
@@ -549,37 +664,21 @@ impl LspManager {
         let mut after = text.to_owned();
         match action {
             Export => return export(file, text, sel.start, &model),
-            Resource => {
-                let (span, value) = model
-                    .literals
-                    .iter()
-                    .find(|(s, _)| contains(s, sel.start) && sel.end <= s.end)
-                    .ok_or_else(|| invalid("Select a string or color literal"))?;
-                if model.imports.iter().any(|(s, _)| s == span) {
-                    return Err(invalid("Import paths are not resources"));
-                }
-                let main = file
-                    .ancestors()
-                    .find(|d| d.join("module.json5").is_file())
-                    .ok_or_else(|| invalid("No owning module"))?;
-                let kind = if value.strip_prefix('#').is_some_and(|hex| {
-                    matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
-                }) {
-                    "color"
-                } else {
-                    "string"
-                };
-                let directory = main.join("resources");
-                plan.resource = Some(ResourceEdit {
-                    directory,
+            Resource | CreateResource => {
+                let spec = ResourceSpec {
+                    name: name.to_owned(),
+                    kind: String::new(),
                     qualifier: "base".into(),
-                    kind: kind.into(),
-                    name: name.into(),
-                    expected: None,
-                    value: value.clone(),
-                });
-                after.replace_range(span.clone(), &format!("$r('app.{kind}.{name}')"));
+                };
+                let (next, edit) = resource_plan(file, text, sel.clone(), &spec, &model)?;
+                plan.resource = Some(edit);
+                after = next;
             }
+            WrapWith => after = wrap::apply_wrap(file, text, sel, name)?,
+            RemoveWrap => after = wrap::remove_wrap(file, text, sel)?,
+            ArkTsDoc => after = doc::generate(file, text, sel.start)?,
+            IntroduceParameterObject => after = parameter::introduce(file, text, sel.start, name)?,
+            ApplyCodeStyle => after = style::apply(file, text)?,
             Constructor | Override | Getter | Setter | Accessors | Implement | Interface => {
                 after = generate(self, action, file, text, sel.start, &model, name)?
             }

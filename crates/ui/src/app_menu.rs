@@ -745,6 +745,9 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
             "menu.code",
             [
                 registered_action("editing.complete"),
+                registered_action("editing.complete_statement"),
+                registered_action("editing.insert_live_template"),
+                registered_action("editing.surround_live_template"),
                 registered_action("editing.inline_ai"),
                 registered_action("ai.inline_question"),
                 registered_action("editing.line_comment"),
@@ -795,6 +798,7 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
                 registered_action("refactor_tools.surround"),
                 action_if(store::cpp::cmake(), "cpp.insert", store::cpp::insert),
                 action_if(document, "menu.code_format", store::format_active_file),
+                registered_action("menu.reformat_file"),
                 action_if(document, "vision.optimize", store::optimize_imports),
                 action_if(document, "menu.code_lint", store::trigger_lint),
                 action("inspection.inspect", store::inspection::start),

@@ -32,12 +32,14 @@ pub use preferences::*;
 mod project;
 pub use creation::*;
 mod resource;
+mod templates;
 pub use preview::{
     PreviewDevice, PreviewDeviceProfile, PreviewEntryProblem, PreviewFailure, PreviewFailureKind,
     PreviewFrame, PreviewInputEvent, PreviewPreset, PreviewRegion, PreviewReload, PreviewRequest,
     PreviewTarget, PreviewUpdate, PreviewVariant, preview_entry_problem,
 };
 pub use resource::*;
+pub use templates::*;
 
 pub use build::{
     BeforeLaunchStep, BuildArtifact, BuildBackend, BuildMode, BuildReport, BuildRequest,

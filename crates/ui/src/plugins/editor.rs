@@ -371,22 +371,33 @@ pub(crate) fn debug_expression_at(editor: EditorTarget, pos: EditorPosition) -> 
     store::expression_in_source(content.as_str(), pos.line, pos.column)
 }
 
-fn copy_path_floating_submenu(idx: usize) -> FloatingMenuItem {
+fn copy_path_floating_submenu(idx: usize, split: bool) -> FloatingMenuItem {
+    let mut items: Vec<_> = [
+        ("tab_menu.copy_abs", store::CopyPathKind::Absolute),
+        ("tab_menu.copy_rel", store::CopyPathKind::Relative),
+        ("tab_menu.copy_name", store::CopyPathKind::FileName),
+    ]
+    .into_iter()
+    .map(|(key, kind)| {
+        FloatingMenuItem::action(None, nsh_core::t!(key), None, false, move || {
+            store::copy_tab_path(idx, kind)
+        })
+    })
+    .collect();
+    items.insert(
+        1,
+        FloatingMenuItem::action(
+            None,
+            nsh_core::t!("tab_menu.copy_path_line"),
+            None,
+            !store::can_copy_path_line(idx, split),
+            move || store::copy_path_line(idx, split),
+        ),
+    );
     FloatingMenuItem::submenu(
         Some(Lucide::Copy),
         nsh_core::t!("tab_menu.copy_path"),
-        [
-            ("tab_menu.copy_abs", store::CopyPathKind::Absolute),
-            ("tab_menu.copy_rel", store::CopyPathKind::Relative),
-            ("tab_menu.copy_name", store::CopyPathKind::FileName),
-        ]
-        .into_iter()
-        .map(|(key, kind)| {
-            FloatingMenuItem::action(None, nsh_core::t!(key), None, false, move || {
-                store::copy_tab_path(idx, kind)
-            })
-        })
-        .collect(),
+        items,
     )
 }
 
@@ -789,7 +800,7 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
 
     if let Some(idx) = editor.index() {
         push_divider(&mut items);
-        items.push(copy_path_floating_submenu(idx));
+        items.push(copy_path_floating_submenu(idx, editor.split()));
         items.push(open_in_floating_submenu(idx));
         items.push(local_history_floating_submenu(idx));
         if let Some(vcs_menu) = crate::plugins::vcs::file_floating_menu(idx) {

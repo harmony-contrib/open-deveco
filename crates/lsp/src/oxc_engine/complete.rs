@@ -97,6 +97,7 @@ pub fn complete_arkts(
                 sort_text: None,
             });
         }
+        items.extend(crate::postfix::completion_items(content, pos, &[]));
     } else if trigger_char == Some('$') {
         items.push(CompletionItem {
             additional_text_edits: Vec::new(),

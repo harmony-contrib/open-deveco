@@ -59,6 +59,62 @@ pub(crate) fn duplicate() {
     }
 }
 
+/// Complete Current Statement (Cmd+Shift+Enter): close delimiters, add a
+/// semicolon or block and move to an indented line.
+pub(crate) fn complete_statement() {
+    let target = target();
+    if target.locked() {
+        return;
+    }
+    let Some(path) = store::pane_path(target.split()) else {
+        return;
+    };
+    let Some((revision, api)) = target.api() else {
+        return;
+    };
+    let text = store::format::display(store::pane_content(target.split())).to_string();
+    if api.value() != text.as_str() {
+        return;
+    }
+    let Some(selection) = api.selections().last().copied() else {
+        return;
+    };
+    let pos = TextPosition {
+        line: selection.head.line,
+        column: selection.head.column,
+    };
+    let transform = app_services()
+        .lsp
+        .complete_statement(&path, &text, pos)
+        .ok()
+        .flatten();
+    let Some(transform) = transform else {
+        return;
+    };
+    let Some((now, current)) = target.api() else {
+        return;
+    };
+    if now != revision
+        || store::pane_path(target.split()).as_deref() != Some(path.as_path())
+        || current.value() != text.as_str()
+        || current.selections().last() != Some(&selection)
+    {
+        return;
+    }
+    let range = nsh_base::editor::EditorRange::new(
+        EditorPosition::new(transform.range.start.line, transform.range.start.column),
+        EditorPosition::new(transform.range.end.line, transform.range.end.column),
+    );
+    current.edit(vec![EditorEdit::new(range, transform.new_text)]);
+    if let Some(caret) = transform.caret {
+        current.set_selections(vec![EditorSelection::caret(EditorPosition::new(
+            caret.line,
+            caret.column,
+        ))]);
+    }
+    current.focus();
+}
+
 fn diagnostic_position(d: &Diagnostic) -> EditorPosition {
     d.range.map_or_else(
         || EditorPosition::new(d.line.saturating_sub(1), d.column.saturating_sub(1)),

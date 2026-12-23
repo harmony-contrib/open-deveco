@@ -51,6 +51,59 @@ impl LspService for LspManager {
     ) -> CoreResult<SourcePlan> {
         self.extract_source(file, text, range, action, name)
     }
+    fn create_resource(
+        &self,
+        file: &Path,
+        text: &str,
+        range: TextRange,
+        spec: &open_deveco_core::source::ResourceSpec,
+    ) -> CoreResult<SourcePlan> {
+        self.extract_resource(file, text, range, spec)
+    }
+    fn postfix_expansion(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+        custom: &[open_deveco_core::PostfixTemplate],
+    ) -> CoreResult<Option<open_deveco_core::PostfixExpansion>> {
+        if !crate::postfix::applies(path) {
+            return Ok(None);
+        }
+        Ok(crate::postfix::expand(content, pos, custom))
+    }
+    fn live_template_catalog(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+        custom: &[open_deveco_core::model::LiveTemplate],
+    ) -> CoreResult<Vec<open_deveco_core::LiveTemplateItem>> {
+        Ok(crate::templates::live_template_catalog(
+            path, content, pos, custom,
+        ))
+    }
+    fn expand_live_template(
+        &self,
+        template: &str,
+        variables: &open_deveco_core::LiveTemplateVariables,
+    ) -> CoreResult<open_deveco_core::ExpandedTemplate> {
+        Ok(crate::templates::expand_template(template, variables))
+    }
+    fn complete_statement(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Option<open_deveco_core::EditorTransform>> {
+        if !crate::postfix::applies(path) {
+            return Ok(None);
+        }
+        Ok(crate::statement::complete_statement(content, pos))
+    }
+    fn rearrange_entries(&self, path: &Path, content: &str) -> CoreResult<String> {
+        crate::source::rearrange_entries(path, content)
+    }
     fn goto_implementation(
         &self,
         path: &Path,

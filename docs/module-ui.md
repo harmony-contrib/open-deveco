@@ -611,3 +611,11 @@ Profiler 首页在报告区显示场景模板库，每张模板卡列出泳道�
 - 提交面板可新建、重命名和删除变更列表。将列表设为活动列表后，新修改会进入该列表。移动文件或单个文本块后，勾选待提交的列表或从列表菜单搁置，先检查预览再确认。
 - 多仓库分支菜单显示各根分支状态。启用同步并勾选作用范围，检查各仓库的分支、目标和提交内容再确认。联合提交使用各根的暂存区。发生部分失败时根据已完成和未完成的仓库分别处理。
 - 冲突列表展示双方状态。二进制文件可比较元信息，支持的图片可直接预览，按整文件取一侧。文本合并窗口中可逐块接受或忽略改动，也可自动合并互不重叠的编辑。忽略空白和折叠仅影响审阅，确认前检查中栏结果。
+
+## 编辑器后缀补全、实时模板与格式化弹窗
+
+编辑器在脚本文件中按 `Tab` 展开后缀补全（如 `items.forof` 展开为 `for (const item of items) { ... }`），并支持自定义后缀模板。`Cmd+J` 打开 Insert Live Template，`Cmd+Alt+J` 打开 Surround with Live Template；弹窗按当前文件语境界标筛选模板并支持搜索，插入后可通过 `Tab` 在制表位之间跳转，`$SELECTION$`、`$END$`、`$CLASS_NAME$`、`$FILE_NAME$` 由语言服务统一渲染。`Cmd+Shift+Enter` 执行 Complete Current Statement。
+
+编辑器右键菜单与标签页菜单均提供 `Copy Path -> Path with Line Number`。`Cmd+Alt+Shift+L` 打开 Reformat File 弹窗，可选择整个文件、选中文本或仅版本库未提交更改，并勾选优化导入、重排条目与代码清理；实时模板与格式化弹窗的界面文案同步维护在四种语言资源中。
+
+Refactor / Generate 菜单新增 Wrap With、Remove Wrap、Generate ArkTSDoc、Introduce Parameter Object、Apply Code Linter Code Style 与 Create Resource 入口；Create Resource 弹窗可选择资源名称、类型（string / color / float）和目标限定词目录，提交后写入元素 JSON 并原位替换为 `$r('app.*.*')`。

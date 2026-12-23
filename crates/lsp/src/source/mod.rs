@@ -1,10 +1,14 @@
 //! Semantic editor operations. Keep syntax trees local to a request, retaining
 //! only owned symbols, byte ranges, and the source they were parsed from.
+mod doc;
 mod docs;
 mod extract;
 mod graph;
 mod moves;
+mod parameter;
 mod resources;
+mod style;
+mod wrap;
 
 use crate::{LspManager, oxc_engine};
 use open_deveco_core::{
@@ -21,9 +25,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) use doc::generate as generate_doc;
 pub(super) use docs::{ApiIndex, export};
 pub(super) use graph::Target;
 pub(super) use resources::resource_edit;
+pub(crate) use style::apply as apply_code_style;
+pub(crate) use style::rearrange as rearrange_entries;
+pub(crate) use wrap::{apply_wrap, remove_wrap, wrap_options};
 
 fn invalid(msg: impl ToString) -> CoreError {
     CoreError::InvalidInput(msg.to_string())
@@ -73,6 +81,7 @@ struct Model {
     methods: Vec<Method>,
     calls: Vec<(Range<usize>, String)>,
     literals: Vec<(Range<usize>, String)>,
+    numbers: Vec<(Range<usize>, String)>,
     imports: Vec<(Range<usize>, String)>,
     members: Vec<(Range<usize>, String)>,
     writes: Vec<MemberWrite>,
@@ -293,6 +302,9 @@ impl Model {
                     if let Some(value) = x.value.as_str() {
                         out.literals.push((range(span), value.into()));
                     }
+                }
+                AstKind::NumericLiteral(_) => {
+                    out.numbers.push((range(span), text[range(span)].to_owned()));
                 }
                 AstKind::ImportDeclaration(x) => {
                     if let Some(value) = x.source.value.as_str() {

@@ -45,6 +45,67 @@ pub trait LspService: Send + Sync {
     ) -> CoreResult<crate::source::SourcePlan> {
         Err(crate::CoreError::NotImplemented("ArkTS refactoring"))
     }
+    /// Extract a literal into `resources/<qualifier>/element/<kind>.json` and
+    /// replace it with `$r('app.<kind>.<name>')`.
+    fn create_resource(
+        &self,
+        file: &Path,
+        text: &str,
+        range: TextRange,
+        spec: &crate::source::ResourceSpec,
+    ) -> CoreResult<crate::source::SourcePlan> {
+        if spec.kind.is_empty() && spec.qualifier.is_empty() {
+            return self.ark_refactor(
+                file,
+                text,
+                range,
+                crate::source::ArkAction::Resource,
+                &spec.name,
+            );
+        }
+        Err(crate::CoreError::NotImplemented("resource extraction"))
+    }
+    /// Postfix completion for `expr.<abbreviation>` at the caret.
+    fn postfix_expansion(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _pos: TextPosition,
+        _custom: &[crate::PostfixTemplate],
+    ) -> CoreResult<Option<crate::PostfixExpansion>> {
+        Ok(None)
+    }
+    /// Live templates applicable at the caret, including custom templates.
+    fn live_template_catalog(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _pos: TextPosition,
+        _custom: &[crate::model::LiveTemplate],
+    ) -> CoreResult<Vec<crate::LiveTemplateItem>> {
+        Ok(Vec::new())
+    }
+    /// Render a live template with variables and tabstops.
+    fn expand_live_template(
+        &self,
+        _template: &str,
+        _variables: &crate::LiveTemplateVariables,
+    ) -> CoreResult<crate::ExpandedTemplate> {
+        Err(crate::CoreError::NotImplemented("live templates"))
+    }
+    /// Complete the current statement by closing delimiters and indenting.
+    fn complete_statement(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _pos: TextPosition,
+    ) -> CoreResult<Option<crate::EditorTransform>> {
+        Ok(None)
+    }
+    /// Reorder class/interface members for the Reformat File dialog.
+    fn rearrange_entries(&self, _path: &Path, content: &str) -> CoreResult<String> {
+        Ok(content.to_owned())
+    }
     fn goto_implementation(
         &self,
         _path: &Path,

@@ -6,7 +6,7 @@ use super::*;
 use ArkAction::*;
 use open_deveco_core::{
     TextPosition, TextRange,
-    source::{ArkAction, RefactorOption, SourcePlan},
+    source::{ArkAction, RefactorOption, ResourceSpec, SourcePlan},
 };
 use requests::Query;
 use std::{fmt::Write, path::Path, sync::Arc};
@@ -24,8 +24,20 @@ pub(crate) const REFACTOR: &[(ArkAction, &str, &str)] = &[
     (TypeAlias, "source.alias", "NewType"),
     (Builder, "source.builder", "buildContent"),
     (Component, "source.component", "ContentView"),
+    (WrapWith, "source.wrap_with", ""),
+    (RemoveWrap, "source.remove_wrap", ""),
+    (ArkTsDoc, "source.arkts_doc", ""),
+    (
+        IntroduceParameterObject,
+        "source.introduce_parameter",
+        "params",
+    ),
+    (ApplyCodeStyle, "source.code_style", ""),
     (Resource, "source.resource", "label"),
 ];
+
+pub(crate) const RESOURCE_KINDS: [&str; 3] = ["string", "color", "float"];
+pub(crate) const RESOURCE_QUALIFIERS: [&str; 5] = ["base", "dark", "light", "en_US", "zh_CN"];
 pub(crate) const GENERATE: &[(ArkAction, &str, &str)] = &[
     (Constructor, "source.constructor", ""),
     (Getter, "source.getter", ""),
@@ -60,6 +72,8 @@ pub(crate) struct Draft {
     source: SharedString,
     range: TextRange,
     pub action: Option<ArkAction>,
+    pub resource_kind: String,
+    pub resource_qualifier: String,
     pub choices: Vec<RefactorOption>,
     plan: Option<Arc<SourcePlan>>,
 }
@@ -169,6 +183,24 @@ pub(crate) fn start(action: ArkAction) {
 pub(crate) fn override_or_open() {
     start_with(Override, true)
 }
+fn detect_resource_kind(source: &str, range: TextRange) -> String {
+    let Ok(bytes) = TextRange::byte_ranges(source, [range]) else {
+        return "string".into();
+    };
+    let raw = source[bytes[0].clone()]
+        .trim()
+        .trim_matches(['\'', '"', '`']);
+    if raw.strip_prefix('#').is_some_and(|hex| {
+        matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    }) {
+        "color".into()
+    } else if raw.parse::<f64>().is_ok() {
+        "float".into()
+    } else {
+        "string".into()
+    }
+}
+
 fn start_with(action: ArkAction, open_fallback: bool) {
     let Some((path, source)) = active_file_snapshot().filter(|(p, _)| editable_script(p)) else {
         return;
@@ -177,21 +209,40 @@ fn start_with(action: ArkAction, open_fallback: bool) {
         return;
     };
     close();
+    let range = selection();
+    let resource_kind = if action == Resource {
+        detect_resource_kind(&source, range)
+    } else {
+        String::new()
+    };
     draft().set(Draft {
         title,
         parameter: param.into(),
         needs_input: !param.is_empty(),
         path,
         source,
-        range: selection(),
+        range,
         action: Some(action),
+        resource_kind,
+        resource_qualifier: "base".into(),
         ..Default::default()
     });
-    if matches!(action, Override | Surround | ChangeSignature | MoveSymbol) {
+    if matches!(
+        action,
+        Override | Surround | WrapWith | ChangeSignature | MoveSymbol
+    ) {
         load_choices(action, open_fallback);
     } else if param.is_empty() {
         submit();
     }
+}
+
+pub(crate) fn set_resource_kind(kind: &str) {
+    draft().update(|d| d.resource_kind = kind.to_owned());
+}
+
+pub(crate) fn set_resource_qualifier(qualifier: &str) {
+    draft().update(|d| d.resource_qualifier = qualifier.to_owned());
 }
 
 fn load_choices(action: ArkAction, open_fallback: bool) {
@@ -492,9 +543,22 @@ pub(crate) fn submit() {
     Query::Transform.schedule(
         move |_, _| {
             let mut plan = if let Some(action) = d.action {
-                services
-                    .lsp
-                    .ark_refactor(&d.path, &d.source, d.range, action, &d.parameter)
+                if action == Resource {
+                    services.lsp.create_resource(
+                        &d.path,
+                        &d.source,
+                        d.range,
+                        &ResourceSpec {
+                            name: d.parameter.trim().to_owned(),
+                            kind: d.resource_kind.clone(),
+                            qualifier: d.resource_qualifier.clone(),
+                        },
+                    )
+                } else {
+                    services
+                        .lsp
+                        .ark_refactor(&d.path, &d.source, d.range, action, &d.parameter)
+                }
             } else {
                 let mut destination = root.join(d.parameter.trim());
                 if d.to_directory {
@@ -681,6 +745,23 @@ mod tests {
         .expect("Source refactor")
         .wait_for("Protected refactor")
     }
+    #[test]
+    fn resource_kind_detection_covers_string_color_and_float() {
+        let range = |text: &str| TextRange {
+            start: TextPosition::default(),
+            end: TextPosition {
+                line: 0,
+                column: text.encode_utf16().count() as u32,
+            },
+        };
+        assert_eq!(
+            detect_resource_kind("'#FF8800'", range("'#FF8800'")),
+            "color"
+        );
+        assert_eq!(detect_resource_kind("'hello'", range("'hello'")), "string");
+        assert_eq!(detect_resource_kind("12.5", range("12.5")), "float");
+    }
+
     #[test]
     fn source_preview_includes_rename_and_changed_lines_only() {
         let root = Path::new("sample");

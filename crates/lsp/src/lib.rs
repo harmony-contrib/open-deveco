@@ -21,6 +21,7 @@ mod manager;
 mod migration;
 mod oxk;
 mod plugin;
+pub mod postfix;
 mod registry;
 mod reports;
 mod scan_support;
@@ -28,6 +29,8 @@ mod selection;
 mod service;
 mod source;
 mod spell;
+pub mod statement;
+pub mod templates;
 mod text;
 
 pub use manager::LspManager;
