@@ -29,8 +29,8 @@
 ## 2. 分层与统计语义
 
 - [采集会话](../crates/profiler/src/capture.rs) 由桌面宿主通过 `ArkProfilerService::with_sources` 装配。[设备适配](../crates/device/src/acquisition.rs) 管理 HDC 命令、独立临时文件与回收，[调试适配](../crates/dap/src/cdp_bridge.rs) 处理 CDP 请求和快照分块。[NSH 面板](../crates/ui/src/panels/profiler/analysis.rs) 通过服务异步录制、导入、对比和展示报告。
-- [CPU 分析](../crates/profiler/src/cpuprofile.rs) 按 `timeDeltas` 累计样本自身耗时，缺少样本时使用 `hitCount`。后序遍历计算调用点总耗时。同名同模块的递归调用仅由最外层计入函数总耗时。火焰图按总耗时分配宽度，悬浮查看耗时和占比，单击已索引的工程源码跳转。调用树和自底向上视图可展开调用关系并搜索函数。
-- [堆分析](../crates/profiler/src/heap.rs) 读取快照元数据声明的字段布局，忽略弱引用，用直接支配树计算保留大小。同类嵌套对象的保留大小只计一次，不同类之间的保留大小可能重叠。支配树从根对象展开，按保留大小排序。两次快照的增长是排查线索，不能单独证明内存泄漏。
+- [CPU 分析](../crates/profiler/src/cpuprofile.rs) 按 `timeDeltas` 累计样本自身耗时，缺少样本时使用 `hitCount`。后序遍历计算调用点总耗时。同名同模块的递归调用仅由最外层计入函数总耗时。火焰图按总耗时分配宽度，悬浮查看耗时和占比，单击已索引的工程源码跳转。调用树和自底向上视图可展开调用关系并搜索函数，右键可聚焦火焰图、复制调用栈、按模块过滤或请求 AI 优化；时间轴与 Trace 选区可携带时间窗跳转并按 Trace 符号过滤调用树。
+- [堆分析](../crates/profiler/src/heap.rs) 读取快照元数据声明的字段布局，忽略弱引用，用直接支配树计算保留大小。同类嵌套对象的保留大小只计一次，不同类之间的保留大小可能重叠。支配树从根对象展开，按保留大小排序。两次快照的增长是排查线索，不能单独证明内存泄漏。详情检查维护 Back/Forward 与历史面包屑，最短路径视图按强引用入边执行多分支 BFS，类/实例菜单可复制路径或切到支配树。
 - [时间轴](../crates/profiler/src/timeline.rs) 按线程配对同步跨度，按进程、名称及 cookie 配对异步跨度，提取 VSync、RenderFrame 和启动标记。图表可缩放，按 60 / 120 Hz 对超过 16.6 / 8.3 ms 的耗时标红。
 - [FaultLog 摘要](../crates/profiler/src/faultlog.rs) 提取设备崩溃、冻屏日志的类型、时间、进程、异常原因与原文节选。
 

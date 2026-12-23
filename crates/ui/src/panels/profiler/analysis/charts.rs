@@ -17,7 +17,7 @@ use crate::{
 use nsh_base::theme;
 use nsh_core::{PressEvent, WheelEvent, prelude::*};
 use open_deveco_core::{
-    FlameNode, LaunchStage, ProfilePoint, ProfileReport, ProfileSampleKind as Kind,
+    FlameNode, LaunchStage, ProfilePoint, ProfileReport, ProfileSampleKind as Kind, UiInspectorNode,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -41,6 +41,7 @@ struct Options {
     mode: Mode,
     pages: usize,
     brush: Option<(f64, f64)>,
+    range_filter: bool,
     focus_node: Option<usize>,
 }
 
@@ -70,8 +71,194 @@ pub(super) fn clear_chart() {
 pub(super) fn active_window() -> Option<(f64, f64)> {
     options().with(|s| s.brush)
 }
+pub(super) fn focus_inspector_memory(node: &UiInspectorNode) {
+    heap::focus_inspector_memory(node);
+}
 fn clear_brush() {
-    options().update(|s| s.brush = None);
+    options().update(|s| {
+        s.brush = None;
+        s.range_filter = false;
+    });
+}
+fn range_symbols(r: &ProfileReport, window: (f64, f64)) -> Option<HashSet<String>> {
+    let symbols: HashSet<String> = r
+        .spans
+        .iter()
+        .filter(|s| overlaps_window(s.start_ms, s.duration_ms, Some(window)))
+        .map(|s| s.name.clone())
+        .collect();
+    (!symbols.is_empty()).then_some(symbols)
+}
+fn jump_to_profile(window: (f64, f64)) {
+    options().update(|s| {
+        s.brush = Some(window);
+        s.range_filter = true;
+        s.mode = Mode::Tree;
+        s.pages = 0;
+        s.query.clear();
+        s.expanded.clear();
+    });
+    selection().update(|s| {
+        s.selected = Some(format!(
+            "{}: {:.1}–{:.1} ms",
+            nsh_core::t!("panels.profiler_time_window"),
+            window.0,
+            window.1
+        ));
+    });
+}
+fn profile_jump_menu(window: (f64, f64), range: Option<(f64, f64)>) -> Vec<AnyElement> {
+    vec![
+        context_menu_action(
+            None,
+            tr("panels.profiler_call_stack_jump"),
+            None,
+            || false,
+            move || jump_to_profile(window),
+        )
+        .into_element(),
+        context_menu_action(
+            None,
+            tr("panels.profiler_trace_jump"),
+            None,
+            || false,
+            move || jump_to_profile(window),
+        )
+        .into_element(),
+        context_menu_action(
+            None,
+            tr("panels.profiler_trace_range_jump"),
+            None,
+            move || range.is_none(),
+            move || {
+                if let Some(window) = range {
+                    jump_to_profile(window);
+                }
+            },
+        )
+        .into_element(),
+        context_menu_action(
+            None,
+            tr("panels.profiler_analyze_window"),
+            None,
+            move || range.is_none(),
+            move || {
+                if let Some(window) = range {
+                    jump_to_profile(window);
+                }
+            },
+        )
+        .into_element(),
+        context_menu_action(
+            Some(crate::icons::Lucide::Bot),
+            tr("panels.profiler_ask_ai"),
+            None,
+            || false,
+            move || {
+                ask_ai_optimize(format!(
+                    "Profiler time window {:.1}–{:.1} ms",
+                    window.0, window.1
+                ))
+            },
+        )
+        .into_element(),
+    ]
+}
+fn call_stack(r: &ProfileReport, index: usize) -> String {
+    let mut stack = Vec::new();
+    let mut cursor = Some(index);
+    while let Some(i) = cursor {
+        if stack.len() > r.flame_nodes.len() {
+            break;
+        }
+        let Some(node) = r.flame_nodes.get(i) else {
+            break;
+        };
+        let location = match node.line {
+            Some(line) if !node.module_name.is_empty() => format!("{}:{line}", node.module_name),
+            Some(line) => format!(":{line}"),
+            None => node.module_name.clone(),
+        };
+        stack.push(format!("{} ({location})", node.symbol));
+        cursor = node.parent;
+    }
+    stack.join("\n")
+}
+fn ask_ai_optimize(detail: String) {
+    store::select_right_stripe_tab(store::RightPanelTab::Assistant);
+    store::ai::chat().update(|c| {
+        c.task = open_deveco_core::ai::Task::Ask;
+        c.prompt = format!("Optimize this profiler hotspot:\n{detail}");
+    });
+}
+fn flame_node_menu(r: Arc<ProfileReport>, index: usize, label: String) -> Vec<AnyElement> {
+    let Some(node) = r.flame_nodes.get(index) else {
+        return Vec::new();
+    };
+    let module = node.module_name.clone();
+    let focus_label = label.clone();
+    let stack_report = r.clone();
+    let source_report = r.clone();
+    let source_label = label.clone();
+    let module_for_action = module.clone();
+    let module_empty = module.is_empty();
+    let prompt = format!("{} · {}", node.symbol, metrics(node, cost(&r)));
+    vec![
+        context_menu_action(
+            Some(crate::icons::Lucide::Crosshair),
+            tr("panels.profiler_focus_flame"),
+            None,
+            || false,
+            move || {
+                options().update(|s| {
+                    s.mode = Mode::Plot;
+                    s.focus_node = Some(index);
+                    s.pages = 0;
+                });
+                select_node(index, &focus_label);
+            },
+        )
+        .into_element(),
+        context_menu_action(
+            Some(crate::icons::Lucide::Copy),
+            tr("panels.profiler_copy_stack"),
+            None,
+            || false,
+            move || {
+                store::copy_text_to_clipboard("Call Stack", call_stack(&stack_report, index));
+            },
+        )
+        .into_element(),
+        context_menu_action(
+            Some(crate::icons::Lucide::FileCode),
+            tr("panels.profiler_jump_source"),
+            None,
+            || false,
+            move || source(&source_report.flame_nodes[index], &source_label),
+        )
+        .into_element(),
+        context_menu_action(
+            Some(crate::icons::Lucide::Funnel),
+            tr("panels.profiler_filter_module"),
+            None,
+            move || module_empty,
+            move || {
+                options().update(|s| {
+                    s.query = module_for_action.clone();
+                    s.pages = 0;
+                });
+            },
+        )
+        .into_element(),
+        context_menu_action(
+            Some(crate::icons::Lucide::Bot),
+            tr("panels.profiler_ask_ai"),
+            None,
+            || false,
+            move || ask_ai_optimize(prompt.clone()),
+        )
+        .into_element(),
+    ]
 }
 fn window_from_drag(start_x: f32, end_x: f32, width: f32, duration_ms: f64) -> Option<(f64, f64)> {
     if width <= 0. || duration_ms <= 0. || (end_x - start_x).abs() < 4. {
@@ -329,7 +516,7 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
                 return energy::panel(r.clone(), width).into_element();
             }
             let mut out = view().w_full().flex_col().gap_1();
-            let mut rows = Rows::new(&s);
+            let mut rows = Rows::new(&r, &s);
             out = out.child(caption(format!("{} ms", r.duration_ms)));
             if !r.monitor.is_empty() {
                 out = out.child(lanes::monitor(&r, width, s.brush));
@@ -658,20 +845,30 @@ fn flame(
 struct Rows<'a> {
     s: &'a Options,
     query: String,
+    symbols: Option<HashSet<String>>,
     count: usize,
     view: View,
 }
 impl<'a> Rows<'a> {
-    fn new(s: &'a Options) -> Self {
+    fn new(report: &ProfileReport, s: &'a Options) -> Self {
         Self {
             s,
             query: s.query.to_lowercase(),
+            symbols: if s.range_filter {
+                s.brush.and_then(|window| range_symbols(report, window))
+            } else {
+                None
+            },
             count: 0,
             view: view().w_full().flex_col().gap_1(),
         }
     }
     fn matches(&self, name: &str) -> bool {
-        self.query.is_empty() || name.to_lowercase().contains(&self.query)
+        (self.query.is_empty() || name.to_lowercase().contains(&self.query))
+            && self
+                .symbols
+                .as_ref()
+                .is_none_or(|symbols| symbols.contains(name))
     }
     fn more(&self) -> bool {
         self.count > (self.s.pages + 1) * 40
@@ -692,6 +889,7 @@ impl<'a> Rows<'a> {
             self.view
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn row(
         &mut self,
         depth: usize,
@@ -699,6 +897,8 @@ impl<'a> Rows<'a> {
         title: String,
         info: String,
         open: impl Fn() + 'static,
+        menu: Vec<AnyElement>,
+        test_id: &str,
     ) {
         let mut line = view()
             .w_full()
@@ -728,26 +928,30 @@ impl<'a> Rows<'a> {
                     ),
             );
         }
-        self.add(
-            line.child(
-                button()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex_col()
-                    .items_start()
-                    .py_1()
-                    .hover(|s| s.bg(|| theme().accent))
-                    .on_press(open)
-                    .child(
-                        text(title)
-                            .w_full()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(|| theme().foreground),
-                    )
-                    .child(caption(info)),
-            ),
+        let row = line.child(
+            button()
+                .test_id(test_id)
+                .flex_1()
+                .min_w(px(0.))
+                .flex_col()
+                .items_start()
+                .py_1()
+                .hover(|s| s.bg(|| theme().accent))
+                .on_press(open)
+                .child(
+                    text(title)
+                        .w_full()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(|| theme().foreground),
+                )
+                .child(caption(info)),
         );
+        if menu.is_empty() {
+            self.add(row);
+        } else {
+            self.add(with_context_menu(row, menu));
+        }
     }
 }
 
@@ -759,12 +963,15 @@ fn tree(rows: &mut Rows<'_>, r: Arc<ProfileReport>) {
         if rows.matches(&n.symbol) {
             let label = describe(n, total);
             let report = r.clone();
+            let menu = flame_node_menu(r.clone(), i, label.clone());
             rows.row(
                 depth,
                 (rows.query.is_empty() && !n.children.is_empty()).then_some(i),
                 n.symbol.clone(),
                 metrics(n, total),
                 move || source(&report.flame_nodes[i], &label),
+                menu,
+                &format!("profiler-tree-{i}"),
             );
             if rows.more() {
                 break;
@@ -789,6 +996,14 @@ fn callers(rows: &mut Rows<'_>, r: Arc<ProfileReport>) {
         };
         let own = nsh_core::t!("panels.profiler_self");
         let all = nsh_core::t!("panels.profiler_total");
+        let menu = flame_node_menu(
+            r.clone(),
+            r.flame_nodes
+                .iter()
+                .position(|n| n.symbol == h.symbol)
+                .unwrap_or(0),
+            h.symbol.clone(),
+        );
         rows.row(
             0,
             None,
@@ -798,6 +1013,8 @@ fn callers(rows: &mut Rows<'_>, r: Arc<ProfileReport>) {
                 h.self_ms, h.total_ms, h.percent
             ),
             move || toggle(key),
+            menu,
+            &format!("profiler-hotspot-{i}"),
         );
         if rows.more() {
             break;
@@ -820,12 +1037,15 @@ fn callers(rows: &mut Rows<'_>, r: Arc<ProfileReport>) {
                 } else {
                     format!("← {}", n.symbol)
                 };
+                let menu = flame_node_menu(report.clone(), j, label.clone());
                 rows.row(
                     depth,
                     None,
                     title,
                     format!("{:.2} ms", site.self_ms),
                     move || source(&report.flame_nodes[j], &label),
+                    menu,
+                    &format!("profiler-caller-{idx}-{depth}"),
                 );
                 if rows.more() {
                     return;
@@ -1027,14 +1247,17 @@ fn timeline_and_lanes(
                     .border_color(|| theme().primary)
                     .into_element()
             }));
-        bars = brush_interaction(
+        let bars = brush_interaction(
             bars.child(overlay),
             sample_offsets,
             drag,
             width,
             duration_ms,
         );
-        stack = stack.child(bars);
+        stack = stack.child(with_context_menu(
+            bars,
+            profile_jump_menu(window.unwrap_or((0., duration_ms)), window),
+        ));
     }
 
     stack = stack.child(ruler(width, duration_ms));
@@ -1057,51 +1280,55 @@ fn timeline_and_lanes(
             .w(px(width))
             .flex_col()
             .gap_1();
-        for stage in filtered_stages {
+        for (index, stage) in filtered_stages.into_iter().enumerate() {
             let name = stage.name.clone();
             let timing = format!("{:.2} ms  +{:.2} ms", stage.start_ms, stage.duration_ms);
             let label = format!("{name} · {timing}");
             let x = scale * stage.start_ms as f32;
             let w = (scale * stage.duration_ms as f32).max(2.);
             let slow = stage.duration_ms > budget(high);
-            lane_rows = lane_rows.child(
-                view()
-                    .w(px(width))
-                    .flex_col()
-                    .gap_0p5()
-                    .child(
-                        text(format!("{name} · {timing}"))
-                            .text_size(px(11.))
-                            .w_full()
-                            .truncate()
-                            .text_color(|| theme().foreground),
-                    )
-                    .child(
-                        view()
-                            .relative()
-                            .w(px(width))
-                            .h(px(12.))
-                            .bg(|| theme().muted)
-                            .overflow_hidden()
-                            .child(
-                                button()
-                                    .absolute()
-                                    .left(px(x))
-                                    .w(px(w))
-                                    .h(px(12.))
-                                    .bg(move || {
-                                        if slow {
-                                            theme().destructive
-                                        } else {
-                                            theme().ring
-                                        }
-                                    })
-                                    .accessibility_label(SharedString::from(label.clone()))
-                                    .tooltip(hint_tooltip(SharedString::from(label.clone())))
-                                    .on_press(move || select(&label)),
-                            ),
-                    ),
-            );
+            let stage_window = (stage.start_ms, stage.start_ms + stage.duration_ms.max(1.));
+            let stage_row = view()
+                .w(px(width))
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    text(format!("{name} · {timing}"))
+                        .text_size(px(11.))
+                        .w_full()
+                        .truncate()
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    view()
+                        .relative()
+                        .w(px(width))
+                        .h(px(12.))
+                        .bg(|| theme().muted)
+                        .overflow_hidden()
+                        .child(
+                            button()
+                                .test_id(&format!("profile-launch-{index}"))
+                                .absolute()
+                                .left(px(x))
+                                .w(px(w))
+                                .h(px(12.))
+                                .bg(move || {
+                                    if slow {
+                                        theme().destructive
+                                    } else {
+                                        theme().ring
+                                    }
+                                })
+                                .accessibility_label(SharedString::from(label.clone()))
+                                .tooltip(hint_tooltip(SharedString::from(label.clone())))
+                                .on_press(move || select(&label)),
+                        ),
+                );
+            lane_rows = lane_rows.child(with_context_menu(
+                stage_row,
+                profile_jump_menu(stage_window, window),
+            ));
         }
         stack = stack.child(lane_rows);
     }
@@ -1485,5 +1712,226 @@ mod tests {
         assert_eq!(zoomed.len(), 1);
         assert_eq!(zoomed[0].index, 1);
         assert_eq!(zoomed[0].width, 200.);
+    }
+
+    #[component]
+    fn CrossLaneHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let data = Arc::new(ProfileReport {
+            kind: Some(Kind::Cpu),
+            duration_ms: 1000,
+            flame_roots: vec![0],
+            flame_nodes: vec![
+                FlameNode {
+                    symbol: "App".into(),
+                    module_name: "pages/Index.ets".into(),
+                    total_ms: 1000.,
+                    self_ms: 0.,
+                    children: vec![1, 2],
+                    ..Default::default()
+                },
+                FlameNode {
+                    symbol: "renderList".into(),
+                    module_name: "pages/Index.ets".into(),
+                    line: Some(10),
+                    total_ms: 600.,
+                    self_ms: 600.,
+                    parent: Some(0),
+                    ..Default::default()
+                },
+                FlameNode {
+                    symbol: "saveFile".into(),
+                    module_name: "utils/io.ets".into(),
+                    line: Some(20),
+                    total_ms: 400.,
+                    self_ms: 400.,
+                    parent: Some(0),
+                    ..Default::default()
+                },
+            ],
+            timeline: (0..10)
+                .map(|i| ProfilePoint {
+                    time_ms: i as f64 * 100.,
+                    value: if i == 5 { 30. } else { 8. },
+                })
+                .collect(),
+            spans: vec![
+                open_deveco_core::TraceSpan {
+                    name: "renderList".into(),
+                    start_ms: 420.,
+                    duration_ms: 180.,
+                    ..Default::default()
+                },
+                open_deveco_core::TraceSpan {
+                    name: "saveFile".into(),
+                    start_ms: 700.,
+                    duration_ms: 120.,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                button()
+                    .test_id("set-window")
+                    .on_press(|| options().update(|s| s.brush = Some((400., 650.))))
+                    .child(text("Set window")),
+            )
+            .child(report(data, Kind::Cpu))
+    }
+
+    #[test]
+    fn timeline_range_jump_filters_call_tree_and_opens_row_menu() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CrossLaneHarness>());
+        config.viewport = nsh_engine::Size::new(px(900.), px(720.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:profile-timeline-canvas")?;
+        app.press("id:set-window")?;
+        app.right_click("id:profile-timeline-canvas")?;
+        app.wait_for("Jump To Profile And Select Trace Range")?;
+        app.press("Jump To Profile And Select Trace Range")?;
+        app.wait_for("renderList")?;
+        app.wait_for("id:profiler.clear-window")?;
+        assert!(!app.screen().matches("saveFile")?);
+        app.right_click("id:profiler-tree-1")?;
+        app.wait_for("Copy Call Stack")?;
+        app.wait_for("Filter by Module")?;
+        app.wait_for("Ask AI to Optimize")?;
+        app.press("Copy Call Stack")?;
+        let stack = app.screen().clipboard().unwrap_or_default();
+        assert!(stack.contains("renderList"));
+        assert!(stack.contains("App"));
+        app.right_click("id:profiler-tree-1")?;
+        app.wait_for("Focus in Flame Graph")?;
+        app.press("Focus in Flame Graph")?;
+        app.wait_for("id:profiler.reset-zoom")?;
+        app.press("id:profiler.clear-window")?;
+        app.right_click("id:profile-sample-5")?;
+        app.wait_for("Query CallStack And Jump To Profile")?;
+        app.press("Query CallStack And Jump To Profile")?;
+        app.wait_for("id:profiler.clear-window")?;
+        Ok(())
+    }
+
+    #[component]
+    fn HeapBranchHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let heap = open_deveco_core::HeapSnapshotReport {
+            fields: open_deveco_core::HeapEdges {
+                offsets: vec![0, 2, 3, 4],
+                objects: vec![1, 2, 3, 3],
+            }
+            .into(),
+            references: open_deveco_core::HeapEdges {
+                offsets: vec![0, 0, 1, 2, 4],
+                objects: vec![0, 0, 1, 2],
+            }
+            .into(),
+            objects: 4,
+            dominators: vec![
+                open_deveco_core::HeapDominator {
+                    object_id: 1,
+                    class_name: "Root".into(),
+                    children: vec![3],
+                    retained_bytes: 300,
+                    ..Default::default()
+                },
+                open_deveco_core::HeapDominator {
+                    object_id: 2,
+                    class_name: "Left".into(),
+                    retainer: Some(0),
+                    dominator: Some(0),
+                    distance: Some(1),
+                    retained_bytes: 100,
+                    ..Default::default()
+                },
+                open_deveco_core::HeapDominator {
+                    object_id: 4,
+                    class_name: "Right".into(),
+                    retainer: Some(0),
+                    dominator: Some(0),
+                    distance: Some(1),
+                    retained_bytes: 100,
+                    ..Default::default()
+                },
+                open_deveco_core::HeapDominator {
+                    object_id: 7,
+                    class_name: "Target".into(),
+                    retainer: Some(1),
+                    dominator: Some(0),
+                    distance: Some(2),
+                    retained_bytes: 100,
+                    ..Default::default()
+                },
+            ]
+            .into(),
+            classes: vec![
+                open_deveco_core::HeapClass {
+                    name: "Root".into(),
+                    count: 1,
+                    retained_bytes: 300,
+                    ..Default::default()
+                },
+                open_deveco_core::HeapClass {
+                    name: "Target".into(),
+                    count: 1,
+                    retained_bytes: 100,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let data = Arc::new(ProfileReport {
+            kind: Some(Kind::Heap),
+            heap: Some(heap),
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(report(data, Kind::Heap))
+    }
+
+    #[test]
+    fn branch_heap_shortest_paths_and_retainer_navigation() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<HeapBranchHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1400.), px(700.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:heap-class-1")?;
+        app.press("id:heap-class-1")?;
+        app.press("id:heap-object-3")?;
+        app.press("id:heap_view.shortest_paths")?;
+        app.wait_for("id:heap-path-0")?;
+        app.wait_for("Shortest path 2/2")?;
+        app.wait_for("Right @4")?;
+        app.press("id:heap-path-1")?;
+        app.press("id:heap-path-0")?;
+        app.press("id:heap-back")?;
+        app.press("id:heap-back")?;
+        app.wait_for("Target @7")?;
+        app.right_click("id:heap-object-3")?;
+        app.wait_for("Copy Retainer Path")?;
+        app.wait_for("Show in Dominator Tree")?;
+        app.wait_for("Jump to Class Declaration")?;
+        app.press("Copy Retainer Path")?;
+        let path = app.screen().clipboard().unwrap_or_default();
+        assert!(path.contains("Target @7"));
+        assert!(path.contains("Root @1"));
+        app.right_click("id:heap-object-3")?;
+        app.press("Show in Dominator Tree")?;
+        app.wait_for("id:heap-search")?;
+        assert_eq!(app.screen().input_text("id:heap-search")?, Some("@7"));
+        Ok(())
     }
 }

@@ -218,30 +218,33 @@ pub(super) fn threads(
             });
             let label = format!("{} · {:.2} ms{cause}", s.name, s.duration_ms);
             let is_rs = s.render_service;
-            bars = bars.child(
-                button()
-                    .absolute()
-                    .left(px(scale * s.start_ms as f32))
-                    .h(px(20.))
-                    .w(px((s.duration_ms as f32 * scale).max(2.)))
-                    .bg(move || {
-                        if slow {
-                            theme().destructive
-                        } else if is_rs {
-                            crate::theme::success()
-                        } else {
-                            theme().ring
-                        }
-                    })
-                    .tooltip(hint_tooltip(SharedString::from(label.clone())))
-                    .on_press(move || select(&label))
-                    .child(
-                        text(s.name.clone())
-                            .truncate()
-                            .text_size(px(11.))
-                            .text_color(|| theme().primary_foreground),
-                    ),
-            );
+            let span_window = (s.start_ms, s.start_ms + s.duration_ms.max(1.));
+            let bar = button()
+                .absolute()
+                .left(px(scale * s.start_ms as f32))
+                .h(px(20.))
+                .w(px((s.duration_ms as f32 * scale).max(2.)))
+                .bg(move || {
+                    if slow {
+                        theme().destructive
+                    } else if is_rs {
+                        crate::theme::success()
+                    } else {
+                        theme().ring
+                    }
+                })
+                .tooltip(hint_tooltip(SharedString::from(label.clone())))
+                .on_press(move || select(&label))
+                .child(
+                    text(s.name.clone())
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(|| theme().primary_foreground),
+                );
+            bars = bars.child(with_context_menu(
+                bar,
+                profile_jump_menu(span_window, window),
+            ));
         }
         lanes = lanes.child(bars);
     }

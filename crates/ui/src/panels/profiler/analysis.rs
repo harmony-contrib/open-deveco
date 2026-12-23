@@ -23,7 +23,7 @@ use nsh_core::{
 };
 use open_deveco_core::{
     CoreResult, DeviceProcessInfo, ProfileReport, ProfileSampleKind as Kind, ProfileTarget,
-    ProfilerService,
+    ProfilerService, UiInspectorNode,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -42,6 +42,7 @@ struct State {
     history: snapshots::History,
     download: Option<Arc<std::sync::atomic::AtomicBool>>,
     error: Option<SharedString>,
+    inspector_node: Option<UiInspectorNode>,
 }
 
 fn state() -> Signal<State> {
@@ -61,6 +62,93 @@ fn needs_process(kind: Kind) -> bool {
 }
 fn error(message: impl Into<SharedString>) {
     state().update(|s| s.error = Some(message.into()))
+}
+fn reveal_profiler() {
+    if !store::BottomTab::Profiler.visible() {
+        store::select_bottom_stripe_tab(store::BottomTab::Profiler);
+    }
+}
+/// Show an ArkUI Inspector node inside the Profiler tool window.
+pub(crate) fn show_inspector_node(node: UiInspectorNode) {
+    reveal_profiler();
+    state().update(|s| {
+        s.inspector_node = Some(node);
+        s.error = None;
+    });
+}
+/// Open the Heap snapshot view focused on an Inspector node's memory source.
+pub(crate) fn inspect_inspector_memory(node: UiInspectorNode) {
+    reveal_profiler();
+    state().update(|s| {
+        s.kind = Some(Kind::Heap);
+        s.inspector_node = Some(node.clone());
+        s.error = None;
+    });
+    charts::focus_inspector_memory(&node);
+}
+fn inspector_node_detail() -> impl IntoElement {
+    let Some(node) = state().with(|s| s.inspector_node.clone()) else {
+        return view();
+    };
+    let mut summary = format!("{} · #{}", node.widget_type, node.id);
+    if !node.text.trim().is_empty() {
+        summary.push_str(&format!(" · {}", node.text));
+    }
+    let mut facts = format!("{} · depth {}", node.bounds, node.depth);
+    if let Some(bytes) = node.memory_bytes {
+        facts.push_str(&format!(" · {bytes} B"));
+    }
+    if let Some((width, height)) = node.pixel_map {
+        facts.push_str(&format!(" · PixelMap {width}×{height}"));
+    }
+    view()
+        .test_id("profiler.inspector-node")
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .gap_0p5()
+        .p_2()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    text(tr("panels.profiler_inspector_node"))
+                        .flex_1()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().ring),
+                )
+                .child(
+                    crate::controls::icon_button(
+                        Lucide::X,
+                        tr("panels.profiler_clear_inspector_node"),
+                        || false,
+                        || state().update(|s| s.inspector_node = None),
+                    )
+                    .test_id("profiler.clear-inspector-node"),
+                ),
+        )
+        .child(
+            text(summary)
+                .w_full()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(|| theme().foreground),
+        )
+        .child(
+            text(facts)
+                .w_full()
+                .truncate()
+                .text_size(px(11.))
+                .text_color(|| theme().muted_foreground),
+        )
 }
 fn device() -> Option<String> {
     store::selected_online_device()
@@ -856,6 +944,10 @@ fn results(heap: bool) -> impl IntoElement {
         .p_2()
         .gap_2()
         .child(sessions::toolbar())
+        .child(when(
+            || state().with(|s| s.inspector_node.is_some()),
+            inspector_node_detail,
+        ))
         .child(when(
             || profiler_kind() == Kind::Heap || displayed_kind() == Kind::Heap,
             snapshots::markers,

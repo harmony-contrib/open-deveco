@@ -9,16 +9,23 @@ mod tests;
 use super::super::{compare_with, heap_baseline, heap_baselines};
 use crate::{
     controls::{
-        button, icon_button, icon_menu_check_action, item_background, lucide_icon, popup_menu,
-        secondary_button, select_trigger, text_field,
+        button, context_menu_action, icon_button, icon_menu_check_action, item_background,
+        lucide_icon, popup_menu, secondary_button, select_trigger, text_field, with_context_menu,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
+    services::app_services,
+    store,
 };
 use nsh_base::{resizable_panel, resizable_panel_group, theme};
 use nsh_core::{geometry::Axis, prelude::*};
-use open_deveco_core::{HeapDominator, HeapSnapshotReport as Heap, ProfileReport};
-use std::{collections::HashSet, sync::Arc};
+use open_deveco_core::{
+    HeapDominator, HeapSnapshotReport as Heap, ProfileReport, WorkspaceSearchMatch,
+};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::Arc,
+};
 
 const PAGE: usize = 50;
 
@@ -46,6 +53,7 @@ struct Options {
     pages: usize,
     sort: table::Column,
     ascending: bool,
+    include_weak: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -58,11 +66,13 @@ enum Detail {
     Retainers,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Inspector {
     tab: Detail,
     index: Option<usize>,
     pages: usize,
+    history: Vec<usize>,
+    cursor: Option<usize>,
 }
 
 fn options() -> Signal<Options> {
@@ -78,10 +88,75 @@ pub(super) fn reset() {
     inspector().set(Inspector::default());
 }
 
+pub(super) fn focus_inspector_memory(node: &open_deveco_core::UiInspectorNode) {
+    let widget = node.widget_type.trim();
+    let query = if !widget.is_empty() {
+        widget.to_owned()
+    } else if node.pixel_map.is_some() {
+        "PixelMap".to_owned()
+    } else {
+        String::new()
+    };
+    options().update(|s| {
+        s.mode = if node.pixel_map.is_some() || node.memory_bytes.is_some() {
+            Mode::Graph
+        } else {
+            Mode::Statistics
+        };
+        s.query = query;
+        s.pages = 0;
+        s.expanded.clear();
+        s.sort = table::Column::Retained;
+        s.ascending = false;
+    });
+    select(None);
+}
+
 fn select(index: Option<usize>) {
     inspector().update(|s| {
-        s.index = index;
+        if let Some(index) = index {
+            if s.index != Some(index) {
+                let position = s.cursor.map_or(0, |cursor| cursor + 1);
+                s.history.truncate(position);
+                s.history.push(index);
+                s.cursor = Some(s.history.len() - 1);
+            } else if s.cursor.is_none() {
+                s.history = vec![index];
+                s.cursor = Some(0);
+            }
+            s.index = Some(index);
+        } else {
+            s.index = None;
+        }
         s.pages = 0;
+    });
+}
+
+fn history_move(forward: bool) {
+    inspector().update(|s| {
+        let Some(cursor) = s.cursor else {
+            return;
+        };
+        let next = if forward {
+            (cursor + 1).min(s.history.len().saturating_sub(1))
+        } else {
+            cursor.saturating_sub(1)
+        };
+        if next != cursor {
+            s.cursor = Some(next);
+            s.index = s.history.get(next).copied();
+            s.pages = 0;
+        }
+    });
+}
+
+fn history_select(position: usize) {
+    inspector().update(|s| {
+        if position < s.history.len() {
+            s.cursor = Some(position);
+            s.index = s.history.get(position).copied();
+            s.pages = 0;
+        }
     });
 }
 
@@ -387,17 +462,350 @@ fn path(h: &Heap, index: usize, s: Inspector) -> View {
         if i == 0 {
             return body;
         }
-        let parent = if s.tab == Detail::Retainers {
-            n.retainer
-        } else {
-            n.dominator
-        };
-        let Some(next) = parent else {
+        let Some(next) = n.dominator else {
             break;
         };
         cursor = next;
     }
     empty("heap_view.disconnected")
+}
+
+fn shortest_paths(h: &Heap, start: usize, limit: usize) -> Vec<Vec<usize>> {
+    if start >= h.dominators.len() {
+        return Vec::new();
+    }
+    if start == 0 {
+        return vec![vec![0]];
+    }
+    let mut distance = HashMap::new();
+    let mut queue = VecDeque::new();
+    distance.insert(start, 0usize);
+    queue.push_back(start);
+    while let Some(current) = queue.pop_front() {
+        let current_distance = distance[&current];
+        if current == 0 {
+            continue;
+        }
+        for &parent in h.references.get(current) {
+            let parent = parent as usize;
+            if parent >= h.dominators.len() {
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(entry) = distance.entry(parent) {
+                entry.insert(current_distance + 1);
+                queue.push_back(parent);
+            }
+        }
+    }
+    let Some(&root_distance) = distance.get(&0) else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    let mut path = vec![start];
+    fn walk(
+        h: &Heap,
+        current: usize,
+        remaining: usize,
+        distance: &HashMap<usize, usize>,
+        path: &mut Vec<usize>,
+        paths: &mut Vec<Vec<usize>>,
+        limit: usize,
+    ) {
+        if paths.len() >= limit {
+            return;
+        }
+        if current == 0 {
+            paths.push(path.clone());
+            return;
+        }
+        if remaining == 0 {
+            return;
+        }
+        let Some(&current_distance) = distance.get(&current) else {
+            return;
+        };
+        for &parent in h.references.get(current) {
+            let parent = parent as usize;
+            if distance.get(&parent) != Some(&(current_distance + 1)) {
+                continue;
+            }
+            path.push(parent);
+            walk(h, parent, remaining - 1, distance, path, paths, limit);
+            path.pop();
+            if paths.len() >= limit {
+                return;
+            }
+        }
+    }
+    walk(
+        h,
+        start,
+        root_distance,
+        &distance,
+        &mut path,
+        &mut paths,
+        limit,
+    );
+    paths
+}
+
+fn retainer_paths(h: &Heap, index: usize, s: Inspector) -> View {
+    let limit = PAGE * (s.pages + 1);
+    let paths = shortest_paths(h, index, 24);
+    if paths.is_empty() {
+        return empty("heap_view.disconnected");
+    }
+    let mut body = view().w_full().flex_col().px_1();
+    for (path_index, path) in paths.iter().enumerate() {
+        if path_index > 0 && paths.len() > 1 {
+            body = body.child(
+                text(format!(
+                    "{} {}/{}",
+                    tr("heap_view.shortest_path")(),
+                    path_index + 1,
+                    paths.len()
+                ))
+                .px_1()
+                .py_0p5()
+                .text_size(px(11.))
+                .text_color(|| theme().muted_foreground),
+            );
+        }
+        for (step, &i) in path.iter().enumerate() {
+            if step >= limit {
+                return body.child(secondary_button(tr("panels.profiler_more"), || {
+                    inspector().update(|s| s.pages += 1)
+                }));
+            }
+            let Some(n) = h.dominators.get(i) else {
+                continue;
+            };
+            let id = if path_index == 0 {
+                format!("heap-path-{i}")
+            } else {
+                format!("heap-path-{path_index}-{i}")
+            };
+            body = body.child(link(n, i, id, if step == 0 { "●" } else { "↑" }));
+        }
+    }
+    body
+}
+
+fn history_bar(r: Arc<ProfileReport>) -> impl IntoElement {
+    dynamic(move || {
+        let Some(h) = r.heap.as_ref() else {
+            return view().into_element();
+        };
+        let s = inspector().get();
+        let cursor = s.cursor;
+        let back = cursor.is_some_and(|cursor| cursor > 0);
+        let forward = cursor.is_some_and(|cursor| cursor + 1 < s.history.len());
+        let mut bar = view()
+            .w_full()
+            .min_w(px(0.))
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_1()
+            .py_0p5()
+            .flex_shrink_0();
+        bar = bar
+            .child(
+                icon_button(
+                    Lucide::ArrowLeft,
+                    tr("heap_view.back"),
+                    || false,
+                    || history_move(false),
+                )
+                .test_id("heap-back")
+                .disabled(move || !back),
+            )
+            .child(
+                icon_button(
+                    Lucide::ArrowRight,
+                    tr("heap_view.forward"),
+                    || false,
+                    || history_move(true),
+                )
+                .test_id("heap-forward")
+                .disabled(move || !forward),
+            );
+        for (position, &index) in s.history.iter().enumerate() {
+            let Some(entry) = h.dominators.get(index) else {
+                continue;
+            };
+            if position > 0 {
+                bar = bar.child(
+                    text("›")
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                );
+            }
+            let active = cursor == Some(position);
+            bar = bar.child(
+                button()
+                    .test_id(&format!("heap-crumb-{position}"))
+                    .selected(active)
+                    .px_1()
+                    .h(px(22.))
+                    .max_w(px(150.))
+                    .rounded(px(4.))
+                    .hover(|st| st.bg(|| theme().accent))
+                    .bg(move || item_background(active, false))
+                    .on_press(move || history_select(position))
+                    .child(
+                        text(object_label(entry))
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(|| theme().foreground),
+                    ),
+            );
+        }
+        bar.into_element()
+    })
+}
+
+fn jump_class_source(class: &str) -> bool {
+    if class.trim().is_empty() {
+        return false;
+    }
+    let root = store::current_project_root();
+    let project = app_services().project;
+    let Ok(matches) = project.search_workspace_text(&root, class, false, 64) else {
+        return false;
+    };
+    let mut best: Option<(WorkspaceSearchMatch, usize)> = None;
+    for found in matches.into_iter().filter(|m| {
+        let path = m.relative_path.to_ascii_lowercase();
+        path.ends_with(".ets") || path.ends_with(".ts") || path.ends_with(".etsx")
+    }) {
+        let preview = found.preview.to_lowercase();
+        let needle = class.to_lowercase();
+        let mut score = 0usize;
+        if preview.contains(&format!("class {needle}"))
+            || preview.contains(&format!("struct {needle}"))
+            || preview.contains(&format!("interface {needle}"))
+            || preview.contains(&format!("component struct {needle}"))
+        {
+            score += 100;
+        }
+        if preview.contains(&needle) {
+            score += 20;
+        }
+        if best.as_ref().is_none_or(|(_, best)| score > *best) {
+            best = Some((found, score));
+        }
+    }
+    let Some((found, _)) = best else {
+        return false;
+    };
+    let column = found.preview.find(class).map_or(found.column, |byte| {
+        found.preview[..byte].encode_utf16().count() as u32 + 1
+    });
+    store::open_diagnostic_location(found.full_path, found.line, column);
+    true
+}
+
+fn show_in_dominator_tree(index: usize, object_id: u64) {
+    options().update(|s| {
+        s.mode = Mode::Graph;
+        s.query = format!("@{object_id}");
+        s.pages = 0;
+        s.expanded.clear();
+    });
+    select(Some(index));
+}
+
+fn heap_path_text(h: &Heap, index: usize) -> Option<String> {
+    let paths = shortest_paths(h, index, 8);
+    if paths.is_empty() {
+        return None;
+    }
+    Some(
+        paths
+            .iter()
+            .map(|path| {
+                path.iter()
+                    .filter_map(|&i| h.dominators.get(i).map(object_label))
+                    .collect::<Vec<_>>()
+                    .join(" ← ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+fn row_menu(h: &Heap, row: table::Row) -> Vec<AnyElement> {
+    let (class, index) = match row {
+        table::Row::Class(class_index) => {
+            let name = h
+                .classes
+                .get(class_index)
+                .map(|c| c.name.clone())
+                .unwrap_or_default();
+            let first = h
+                .dominators
+                .iter()
+                .position(|node| node.class_name.as_ref() == name);
+            (name, first)
+        }
+        table::Row::Object(index, _) => (
+            h.dominators
+                .get(index)
+                .map(|node| node.class_name.to_string())
+                .unwrap_or_default(),
+            Some(index),
+        ),
+    };
+    let source_class = class.clone();
+    let source_available = !class.trim().is_empty();
+    let path_text = index.and_then(|index| heap_path_text(h, index));
+    let tree_target =
+        index.and_then(|index| h.dominators.get(index).map(|node| (index, node.object_id)));
+    vec![
+        context_menu_action(
+            Some(Lucide::FileCode),
+            tr("heap_view.jump_class_source"),
+            None,
+            move || !source_available,
+            move || {
+                if !jump_class_source(&source_class) {
+                    store::set_status_custom(tr("heap_view.source_missing")().to_string());
+                }
+            },
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::Copy),
+            tr("heap_view.copy_path"),
+            None,
+            {
+                let available = path_text.is_some();
+                move || !available
+            },
+            {
+                let path_text = path_text.clone();
+                move || {
+                    if let Some(text) = &path_text {
+                        store::copy_text_to_clipboard("Retainer Path", text.clone());
+                    }
+                }
+            },
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::GitGraph),
+            tr("heap_view.show_in_dominators"),
+            None,
+            move || tree_target.is_none(),
+            move || {
+                if let Some((index, object_id)) = tree_target {
+                    show_in_dominator_tree(index, object_id);
+                }
+            },
+        )
+        .into_element(),
+    ]
 }
 
 fn details(r: Arc<ProfileReport>) -> View {
@@ -420,16 +828,39 @@ fn details(r: Arc<ProfileReport>) -> View {
             },
         ));
     }
+    let weak_toggle = button()
+        .test_id("heap-weak")
+        .selected(|| options().with(|s| !s.include_weak))
+        .h(px(23.))
+        .px_1p5()
+        .rounded(px(4.))
+        .hover(|st| st.bg(|| theme().accent))
+        .on_press(|| {
+            options().update(|s| s.include_weak = !s.include_weak);
+        })
+        .child(
+            text(tr("heap_view.exclude_weak"))
+                .text_size(px(11.))
+                .text_color(|| theme().foreground),
+        );
     view()
         .size_full()
         .flex_col()
+        .child(history_bar(r.clone()))
         .child(
-            scroll()
-                .horizontal()
-                .w_full()
-                .h(px(27.))
+            view()
+                .flex_row()
+                .items_center()
                 .flex_shrink_0()
-                .child(tabs),
+                .child(
+                    scroll()
+                        .horizontal()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(27.))
+                        .child(tabs),
+                )
+                .child(weak_toggle),
         )
         .child(dynamic(move || {
             let s = inspector().get();
@@ -445,7 +876,8 @@ fn details(r: Arc<ProfileReport>) -> View {
             let content = match s.tab {
                 Detail::Attributes => attributes(&h.dominators[i]),
                 Detail::Fields | Detail::References => edges(h, i, s),
-                Detail::Dominators | Detail::Retainers => path(h, i, s),
+                Detail::Dominators => path(h, i, s),
+                Detail::Retainers => retainer_paths(h, i, s),
             };
             scroll()
                 .w_full()

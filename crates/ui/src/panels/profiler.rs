@@ -3,6 +3,7 @@ mod analysis;
 
 use super::{error_banner, faultlog};
 use crate::{i18n::tr, icons::Lucide, store};
+pub(crate) use analysis::{inspect_inspector_memory, show_inspector_node};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -66,8 +67,10 @@ pub fn profiler_body() -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
+    use crate::controls::button;
     use nsh_engine::{EngineConfig, Points, Size};
     use nsh_testing::Headless;
+    use std::time::Duration;
 
     use super::*;
     use crate::i18n::LanguageOption;
@@ -159,6 +162,64 @@ mod tests {
         let report = app.screen().layout("id:profiler-report")?.unwrap().bounds;
         assert!(report.origin.y > session.origin.y);
         assert_eq!(session.size.width, report.size.width);
+        Ok(())
+    }
+
+    #[component]
+    fn InspectorNodeHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        let node = || open_deveco_core::UiInspectorNode {
+            id: "list_1".into(),
+            widget_type: "List".into(),
+            text: "items".into(),
+            bounds: "[0,0][400,800]".into(),
+            depth: 2,
+            memory_bytes: Some(4096),
+            pixel_map: Some((64, 64)),
+            ..Default::default()
+        };
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                button()
+                    .test_id("show-inspector-node")
+                    .on_press(move || show_inspector_node(node()))
+                    .child(text("Show node")),
+            )
+            .child(
+                button()
+                    .test_id("inspect-inspector-memory")
+                    .on_press(move || inspect_inspector_memory(node()))
+                    .child(text("Inspect memory")),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .w_full()
+                    .min_h(px(0.))
+                    .child(profiler_body()),
+            )
+    }
+
+    #[test]
+    fn inspector_node_detail_opens_and_clears_in_profiler() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(920.0), Points(640.0)),
+            ..EngineConfig::new(nsh_testing::windowed_root::<InspectorNodeHarness>())
+        })
+        .unwrap();
+        app.wait_for("id:show-inspector-node")?;
+        app.press("id:show-inspector-node")?;
+        app.wait_for("Inspector Node Detail")?;
+        app.wait_for("List · #list_1 · items")?;
+        app.wait_for("[0,0][400,800] · depth 2 · 4096 B · PixelMap 64×64")?;
+        app.press("id:profiler.clear-inspector-node")?;
+        app.wait_for_gone("Inspector Node Detail", Duration::from_secs(1))?;
+        app.press("id:inspect-inspector-memory")?;
+        app.wait_for("Inspector Node Detail")?;
+        app.wait_for("[0,0][400,800] · depth 2 · 4096 B · PixelMap 64×64")?;
         Ok(())
     }
 }
