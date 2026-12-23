@@ -419,6 +419,22 @@ mod tests {
                 .iter()
                 .any(|item| item.label == "Learn" && item.run.is_some())
         );
+        let issue = help
+            .children
+            .iter()
+            .find(|item| item.label == tr_string("maintenance.issue")())
+            .unwrap();
+        assert_eq!(issue.label, tr_string("maintenance.issue")());
+        assert!(!issue.disabled && issue.run.is_some());
+        let survey = help
+            .children
+            .iter()
+            .find(|item| item.label == tr_string("maintenance.survey")())
+            .unwrap();
+        assert_eq!(survey.label, tr_string("maintenance.survey")());
+        assert!(survey.disabled && survey.run.is_none());
+        let unavailable = tr_string("maintenance.survey_unavailable")();
+        assert_eq!(survey.detail.as_deref(), Some(unavailable.as_str()));
         let export = help
             .children
             .iter()
@@ -1260,6 +1276,76 @@ mod tests {
                 .expect("menu model")
                 .wait_for("Menus match")?;
         }
+        Ok(())
+    }
+
+    const SURVEY_URL: &str = "https://survey.example.test/help";
+
+    #[component]
+    fn SurveyMenu() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        store::quick_preference(|prefs| {
+            prefs.maintenance.satisfaction_survey_url = Some(SURVEY_URL.into());
+        });
+        let items = menus(false)();
+        let help = items
+            .iter()
+            .find(|item| item.key == Some("menu.help"))
+            .unwrap();
+        let survey = help
+            .children
+            .iter()
+            .find(|item| item.label == "Satisfaction Survey")
+            .unwrap();
+        assert_eq!(survey.label, "Satisfaction Survey");
+        assert!(!survey.disabled && survey.detail.is_none());
+        assert!(survey.run.is_some());
+        assert!(
+            help.children
+                .iter()
+                .any(|item| item.label == "Report a Problem…" && item.run.is_some())
+        );
+        let run_from_menu = || {
+            let items = menus(false)();
+            let help = items
+                .iter()
+                .find(|item| item.key == Some("menu.help"))
+                .expect("Help menu");
+            let survey = help
+                .children
+                .iter()
+                .find(|item| item.label == "Satisfaction Survey")
+                .expect("Survey menu item");
+            (survey.run.as_ref().expect("survey menu action"))();
+        };
+        view()
+            .size_full()
+            .child(text("Survey menu"))
+            .child(
+                crate::controls::secondary_button("Open Help survey", run_from_menu)
+                    .test_id("survey.menu.run"),
+            )
+            .child(crate::maintenance::survey_window())
+    }
+
+    #[test]
+    fn help_survey_menu_confirms_before_opening_the_controlled_url() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SurveyMenu>());
+        config.environment.os = Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("survey menu");
+        app.wait_for("id:survey.menu.run")?;
+        app.press("id:survey.menu.run")?;
+        app.wait_for("id:survey.confirm")?;
+        app.wait_for("text:/survey.example.test/")?;
+        assert!(app.screen().opened_urls().is_empty());
+        app.press("Cancel")?;
+        app.wait_for_gone("id:survey.confirm", std::time::Duration::from_secs(1))?;
+        assert!(app.screen().opened_urls().is_empty());
         Ok(())
     }
 }

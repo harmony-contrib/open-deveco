@@ -316,6 +316,7 @@ actions! {
         "maintenance.export", "", "", always, crate::maintenance::export;
         "maintenance.snapshot", "", "", always, crate::maintenance::show_snapshot;
         "maintenance.issue", "", "", always, crate::maintenance::report;
+        "maintenance.survey", "", "", crate::maintenance::survey_available, crate::maintenance::open_survey;
         "maintenance.plugins", "", "", always, crate::plugins::show_diagnosis;
         "maintenance.memory_settings", "", "", always, crate::maintenance::open_system;
     }
