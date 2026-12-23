@@ -151,6 +151,31 @@ impl DapManager {
                     json!({"threadId":s.active_thread_id.ok_or_else(invalid)?,"targetId":id}),
                 )?;
             }
+            DebugExecutionControl::SetExecutionPointToAddress { address } => {
+                let address = address.trim();
+                let digits = address
+                    .strip_prefix("0x")
+                    .or_else(|| address.strip_prefix("0X"))
+                    .unwrap_or(address);
+                if address.is_empty()
+                    || address.chars().any(char::is_control)
+                    || digits.is_empty()
+                    || !digits.bytes().all(|b| b.is_ascii_hexdigit())
+                    || u64::from_str_radix(digits, 16).is_err()
+                {
+                    return Err(invalid());
+                }
+                let TransportHandle::Dap(c) = &session.transport else {
+                    return Err(invalid());
+                };
+                if session.snapshot.lock().unwrap().revision != s.revision {
+                    return Err(invalid());
+                }
+                c.request(
+                    "setExecutionPoint",
+                    json!({"instructionReference": address}),
+                )?;
+            }
             DebugExecutionControl::RunToCursor { file, line, force } => {
                 session.transport.to_cursor(&s, file, line, force)?
             }

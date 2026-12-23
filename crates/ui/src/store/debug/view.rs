@@ -33,6 +33,42 @@ pub(crate) enum ValueViewMode {
     String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RegisterBase {
+    #[default]
+    Hex,
+    Decimal,
+    Binary,
+}
+
+impl RegisterBase {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Hex => "debugger.format_hex",
+            Self::Decimal => "debugger.format_decimal",
+            Self::Binary => "debugger.format_binary",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum QuickEvalState {
+    Pending,
+    Result(DebugVariable, u64),
+    Error(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct QuickEval {
+    pub expression: String,
+    pub x: f32,
+    pub y: f32,
+    pub state: QuickEvalState,
+    pub session: String,
+    pub revision: u64,
+    generation: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct InspectTarget {
     pub address: String,
@@ -77,6 +113,10 @@ pub(crate) struct ViewState {
     hide_library_frames: bool,
     value_viewer: Option<ValueViewerState>,
     thread_dump: Option<ThreadDumpState>,
+    pub(crate) quick_eval: Option<QuickEval>,
+    quick_eval_generation: u64,
+    interleave_source: bool,
+    register_base: RegisterBase,
 }
 
 pub(crate) fn debug_view() -> ViewState {
@@ -89,6 +129,113 @@ pub(crate) fn inspect_tab() -> InspectTab {
 
 pub(crate) fn inspect_target() -> InspectTarget {
     state().with(|s| s.debug_view.inspect.clone())
+}
+
+pub(crate) fn quick_eval() -> Option<QuickEval> {
+    let value = state().with(|s| s.debug_view.quick_eval.clone())?;
+    let live = read_debug(|s| {
+        s.session_id == value.session
+            && s.revision == value.revision
+            && matches!(s.status, DebugSessionStatus::Paused { .. })
+    })
+    .unwrap_or(false);
+    live.then_some(value)
+}
+
+pub(crate) fn quick_evaluate(expression: String, x: f32, y: f32) {
+    let expression = expression.trim().to_owned();
+    if expression.is_empty() {
+        return;
+    }
+    let Some((session, revision)) = read_debug(|s| {
+        matches!(s.status, DebugSessionStatus::Paused { .. })
+            .then(|| (s.session_id.clone(), s.revision))
+    })
+    .flatten() else {
+        return;
+    };
+    let generation = state().with(|s| s.debug_view.quick_eval_generation.wrapping_add(1));
+    state().update(|s| {
+        s.debug_view.quick_eval_generation = generation;
+        s.debug_view.quick_eval = Some(QuickEval {
+            expression: expression.clone(),
+            x,
+            y,
+            state: QuickEvalState::Pending,
+            session: session.clone(),
+            revision,
+            generation,
+        });
+    });
+    evaluate_variable_async(expression, move |reply| {
+        state().update(|s| {
+            let Some(current) = s.debug_view.quick_eval.as_mut() else {
+                return;
+            };
+            if current.generation != generation {
+                return;
+            }
+            current.state = match reply {
+                Ok((variable, revision)) => QuickEvalState::Result(variable, revision),
+                Err(error) => QuickEvalState::Error(error),
+            };
+        });
+    });
+}
+
+pub(crate) fn close_quick_eval() {
+    state().update(|s| s.debug_view.quick_eval = None);
+}
+
+pub(crate) fn interleave_source() -> bool {
+    state().with(|s| s.debug_view.interleave_source)
+}
+
+pub(crate) fn toggle_interleave_source() {
+    state().update(|s| s.debug_view.interleave_source = !s.debug_view.interleave_source);
+}
+
+pub(crate) fn register_base() -> RegisterBase {
+    state().with(|s| s.debug_view.register_base)
+}
+
+pub(crate) fn set_register_base(base: RegisterBase) {
+    state().update(|s| s.debug_view.register_base = base);
+}
+
+pub(crate) fn format_register_value(value: &str, base: RegisterBase) -> String {
+    let mode = match base {
+        RegisterBase::Hex => ValueViewMode::Hex,
+        RegisterBase::Decimal => ValueViewMode::Decimal,
+        RegisterBase::Binary => ValueViewMode::Binary,
+    };
+    format_value(
+        value,
+        None,
+        VariableDisplayOptions {
+            types: false,
+            ..Default::default()
+        },
+        mode,
+    )
+}
+
+/// Path, line and window of source rows around the selected frame.
+pub(crate) type SourceContext = (PathBuf, u32, Vec<(u32, String)>);
+
+/// Source lines around the selected frame for the disassembly source view.
+pub(crate) fn execution_source_context(radius: u32) -> Option<SourceContext> {
+    let (file, line, _) = selected_frame_location()?;
+    let text = crate::store::source_text_for_path(&file)?;
+    let start = line.saturating_sub(radius).max(1);
+    let end = line.saturating_add(radius);
+    let rows = text
+        .lines()
+        .enumerate()
+        .map(|(index, text)| ((index + 1) as u32, text.to_owned()))
+        .filter(|(number, _)| *number >= start && *number <= end)
+        .collect::<Vec<_>>();
+    (!rows.is_empty()).then_some((file, line, rows))
 }
 
 pub(crate) fn inspect_memory_allowed(revision: Option<u64>) -> bool {

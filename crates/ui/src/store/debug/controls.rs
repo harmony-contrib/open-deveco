@@ -49,6 +49,36 @@ pub(crate) fn jump_to_cursor() {
     run_at(editor_cursor_pos().0.saturating_sub(1), None)
 }
 
+pub(crate) fn set_execution_point_to_address(address: String) {
+    let address = address.trim().to_owned();
+    if address.is_empty() || !can_resume() {
+        return;
+    }
+    let Some(revision) = read_debug(|s| s.revision) else {
+        return;
+    };
+    dispatch(move |api, id| {
+        if api.snapshot(id).is_some_and(|s| s.revision == revision) {
+            api.execution_control(
+                id,
+                DebugExecutionControl::SetExecutionPointToAddress {
+                    address: address.clone(),
+                },
+            )?;
+        }
+        Ok(())
+    });
+}
+
+pub(crate) fn jump_to_execution_point() -> bool {
+    if let Some((file, line, column)) = selected_frame_location() {
+        crate::store::open_diagnostic_location(file, line, column);
+        return true;
+    }
+    set_status_custom(nsh_core::t!("debugger.no_source"));
+    false
+}
+
 pub(crate) fn cursor_floating_menu(line0: u32) -> Vec<FloatingMenuItem> {
     if !can_resume() {
         return vec![];

@@ -1,7 +1,10 @@
 //! Evaluate Expression dialog (Alt+F8). Keeps history and expandable result trees.
 use super::{tool_window, window_title_bar};
 use crate::{
-    controls::{button, icon_button, primary_button, secondary_button, text_field},
+    controls::{
+        button, icon_button, lucide_icon, menu_action, popup_menu, primary_button,
+        secondary_button, select_trigger, text_field,
+    },
     i18n::{tr, tr_string},
     icons::Lucide,
     panels::debug::variable_tree_row,
@@ -22,6 +25,7 @@ pub(crate) struct EvalState {
     pub result: Option<(DebugVariable, u64)>,
     pub error: Option<String>,
     pub pending: bool,
+    pub code_fragment: bool,
     generation: u64,
     draft: String,
 }
@@ -67,6 +71,24 @@ impl EvalState {
             self.history.truncate(MAX_HISTORY);
         }
         self.history_index = None;
+    }
+
+    pub(crate) fn history_suggestions(&self) -> Vec<String> {
+        let query = self.expression.trim().to_ascii_lowercase();
+        if query.is_empty() {
+            return self.history.clone();
+        }
+        let matched: Vec<_> = self
+            .history
+            .iter()
+            .filter(|item| item.to_ascii_lowercase().contains(&query))
+            .cloned()
+            .collect();
+        if matched.is_empty() {
+            self.history.clone()
+        } else {
+            matched
+        }
     }
 
     pub(crate) fn step_history(&mut self, older: bool) {
@@ -136,6 +158,10 @@ pub(crate) fn open() {
         s.invalidate();
         if !seed.is_empty() {
             s.expression = seed;
+        } else if s.expression.trim().is_empty()
+            && let Some(last) = s.history.first()
+        {
+            s.expression = last.clone();
         }
         s.history_index = None;
     });
@@ -152,7 +178,8 @@ pub(crate) fn open_expression(expression: impl Into<String>) {
 }
 
 fn run_evaluate() {
-    let expr = state().with_untracked(|s| s.expression.trim().to_owned());
+    let (expr, code_fragment) =
+        state().with_untracked(|s| (s.expression.trim().to_owned(), s.code_fragment));
     if expr.is_empty() || state().with_untracked(|s| s.pending) {
         return;
     }
@@ -162,9 +189,52 @@ fn run_evaluate() {
         s.pending = true;
     });
     let generation = state().with_untracked(|s| s.generation);
-    store::evaluate_variable_async(expr, move |reply| {
-        state().update(|s| s.finish(generation, reply));
-    });
+    if code_fragment {
+        store::evaluate_code_fragment_async(expr, move |reply| {
+            state().update(|s| s.finish(generation, reply));
+        });
+    } else {
+        store::evaluate_variable_async(expr, move |reply| {
+            state().update(|s| s.finish(generation, reply));
+        });
+    }
+}
+
+fn history_menu(field: ElementRef) -> impl IntoElement {
+    popup_menu()
+        .trigger(
+            select_trigger()
+                .test_id("debugger.eval_history_select")
+                .label(tr("debugger.eval_history_select"))
+                .w(px(30.))
+                .h(px(30.))
+                .justify_center()
+                .child(lucide_icon(Lucide::Clock, 14., || {
+                    color(theme().muted_foreground)
+                })),
+        )
+        .child(dynamic(move || {
+            let items = state().with(EvalState::history_suggestions);
+            if items.is_empty() {
+                vec![
+                    menu_action(tr("debugger.eval_history_empty"), || {})
+                        .disabled(|| true)
+                        .into_element(),
+                ]
+            } else {
+                items
+                    .into_iter()
+                    .map(|expr| {
+                        let pick = expr.clone();
+                        menu_action(expr, move || {
+                            state().update(|s| s.edit(&pick));
+                            crate::projects::after_render(move || field.focus());
+                        })
+                        .into_element()
+                    })
+                    .collect::<Vec<_>>()
+            }
+        }))
 }
 
 pub(crate) fn dialog() -> impl IntoElement {
@@ -247,13 +317,55 @@ pub(crate) fn dialog() -> impl IntoElement {
                                     text_field()
                                         .flex_1()
                                         .min_w(px(0.))
+                                        .style_when(
+                                            move || state().with(|s| s.code_fragment),
+                                            |s| s.h(px(132.)),
+                                        )
+                                        .multiline(move || state().with(|s| s.code_fragment))
+                                        .submit_behavior(move || {
+                                            if state().with(|s| s.code_fragment) {
+                                                nsh_core::SubmitBehavior::Newline
+                                            } else {
+                                                nsh_core::SubmitBehavior::Submit
+                                            }
+                                        })
                                         .auto_focus(true)
                                         .test_id("debugger.eval_dialog_input")
-                                        .placeholder(tr_string("debugger.expression"))
+                                        .placeholder(move || {
+                                            if state().with(|s| s.code_fragment) {
+                                                tr_string("debugger.code_fragment_placeholder")()
+                                            } else {
+                                                tr_string("debugger.expression")()
+                                            }
+                                        })
                                         .value(|| state().with(|s| s.expression.clone()))
                                         .element_ref(&field)
                                         .on_change(|v: &str| state().update(|s| s.edit(v)))
-                                        .on_submit(|_: &str| run_evaluate()),
+                                        .on_submit(|_: &str| {
+                                            if !state().with_untracked(|s| s.code_fragment) {
+                                                run_evaluate();
+                                            }
+                                        }),
+                                )
+                                .child(history_menu(field))
+                                .child(
+                                    secondary_button(
+                                        move || {
+                                            if state().with(|s| s.code_fragment) {
+                                                tr("debugger.expression_mode")()
+                                            } else {
+                                                tr("debugger.code_fragment_mode")()
+                                            }
+                                        },
+                                        move || {
+                                            state().update(|s| {
+                                                s.code_fragment = !s.code_fragment;
+                                                s.history_index = None;
+                                            });
+                                            crate::projects::after_render(move || field.focus());
+                                        },
+                                    )
+                                    .test_id("debugger.eval_code_fragment_mode"),
                                 )
                                 .child(
                                     primary_button(tr("panels.debug_evaluate"), run_evaluate)
@@ -508,5 +620,67 @@ mod tests {
         }
         assert_eq!(s.history.len(), MAX_HISTORY);
         assert_eq!(s.history[0], "expr_39");
+    }
+    #[test]
+    fn history_suggestions_filter_expression_prefix_and_fall_back() {
+        let mut s = EvalState::default();
+        s.push_history("count + 1");
+        s.push_history("item.name");
+        assert_eq!(s.history_suggestions(), vec!["item.name", "count + 1"]);
+        s.expression = "COU".into();
+        assert_eq!(s.history_suggestions(), vec!["count + 1"]);
+        s.expression = "missing".into();
+        assert_eq!(s.history_suggestions().len(), 2);
+    }
+
+    #[component]
+    fn FragmentHost() -> impl IntoElement {
+        use open_deveco_core::DebugSessionStatus;
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        store::simulate(
+            None,
+            Some(DebugSessionStatus::Paused {
+                thread_id: 1,
+                reason: "breakpoint".into(),
+            }),
+        );
+        view()
+            .size_full()
+            .child(crate::controls::primary_button("Open evaluate", || {
+                open_expression("");
+            }))
+            .child(dialog())
+    }
+
+    #[test]
+    fn code_fragment_mode_accepts_three_lines() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FragmentHost>());
+        config.viewport = nsh_engine::Size::new(px(920.), px(640.));
+        let mut ui = nsh_testing::Headless::start(config).unwrap();
+        ui.wait_for("Open evaluate")?;
+        ui.press("Open evaluate")?;
+        ui.wait_for("id:debugger.eval_dialog_input")?;
+        ui.press("id:debugger.eval_code_fragment_mode")?;
+        ui.wait_for("Expression Mode")?;
+        let code = "let a = 1;\nlet b = 2;\na + b";
+        ui.type_text("id:debugger.eval_dialog_input", code)?;
+        assert_eq!(
+            ui.screen().input_text("id:debugger.eval_dialog_input")?,
+            Some(code)
+        );
+        ui.press("id:debugger.eval_code_fragment_mode")?;
+        ui.wait_for("Code Fragment Mode")?;
+        assert_eq!(
+            ui.screen().input_text("id:debugger.eval_dialog_input")?,
+            Some(code)
+        );
+        ui.press_key("escape")?;
+        ui.wait_for_gone(
+            "id:debugger.eval_dialog_input",
+            std::time::Duration::from_secs(1),
+        )
     }
 }

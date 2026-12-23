@@ -626,6 +626,52 @@ pub(super) fn deploy(debug: bool) {
     });
 }
 
+fn normalized_instruction_address(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let digits = raw
+        .strip_prefix("0x")
+        .or_else(|| raw.strip_prefix("0X"))
+        .unwrap_or(raw);
+    let value = u64::from_str_radix(digits, 16)
+        .ok()
+        .filter(|&value| value != 0 && digits.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    Some(format!("0x{value:x}"))
+}
+
+pub(crate) fn instruction_breakpoint_exists(address: &str) -> bool {
+    let Some(address) = normalized_instruction_address(address) else {
+        return false;
+    };
+    all_breakpoints().iter().any(|point| {
+        matches!(&point.target, open_deveco_core::BreakpointTarget::Instruction { address: current }
+            if normalized_instruction_address(current).as_deref() == Some(address.as_str()))
+    })
+}
+
+pub(crate) fn toggle_instruction_breakpoint(address: &str) {
+    let Some(address) = normalized_instruction_address(address) else {
+        return;
+    };
+    let mut points = all_breakpoints();
+    let existing = points.iter().position(|point| {
+        matches!(&point.target, open_deveco_core::BreakpointTarget::Instruction { address: current }
+            if normalized_instruction_address(current).as_deref() == Some(address.as_str()))
+    });
+    if let Some(index) = existing {
+        points.remove(index);
+    } else {
+        points.push(SourceBreakpoint {
+            target: open_deveco_core::BreakpointTarget::Instruction {
+                address: address.clone(),
+            },
+            line: 0,
+            enabled: true,
+            ..Default::default()
+        });
+    }
+    update_breakpoints(points, None);
+}
+
 pub fn toggle_breakpoint_at_line(line0: u32) {
     let Some(point) = line_breakpoint(line0) else {
         return;
@@ -1392,8 +1438,9 @@ pub fn debug_evaluate_expr() {
     dispatch(move |d, id| d.evaluate(id, None, &expr).map(|_| ()))
 }
 
-pub(crate) fn evaluate_variable_async(
+fn evaluate_expression_async(
     expr: String,
+    code_fragment: bool,
     on_done: impl FnOnce(Result<(DebugVariable, u64), String>) + 'static,
 ) {
     let trimmed = expr.trim().to_owned();
@@ -1411,9 +1458,12 @@ pub(crate) fn evaluate_variable_async(
     let id = sid.clone();
     crate::plugins::background_task(
         move |_| {
-            let var = dap
-                .evaluate_variable(&id, frame_id, &trimmed)
-                .map_err(|e| e.to_string())?;
+            let result = if code_fragment {
+                dap.evaluate_code_fragment(&id, frame_id, &trimmed)
+            } else {
+                dap.evaluate_variable(&id, frame_id, &trimmed)
+            };
+            let var = result.map_err(|e| e.to_string())?;
             Ok((var, revision))
         },
         move |result| {
@@ -1425,6 +1475,20 @@ pub(crate) fn evaluate_variable_async(
             }
         },
     );
+}
+
+pub(crate) fn evaluate_variable_async(
+    expr: String,
+    on_done: impl FnOnce(Result<(DebugVariable, u64), String>) + 'static,
+) {
+    evaluate_expression_async(expr, false, on_done);
+}
+
+pub(crate) fn evaluate_code_fragment_async(
+    code: String,
+    on_done: impl FnOnce(Result<(DebugVariable, u64), String>) + 'static,
+) {
+    evaluate_expression_async(code, true, on_done);
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]

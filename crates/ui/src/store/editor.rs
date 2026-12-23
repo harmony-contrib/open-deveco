@@ -1772,6 +1772,20 @@ pub fn open_tab_by_path(full_path: &Path) {
     }
 }
 
+pub(crate) fn source_text_for_path(path: &std::path::Path) -> Option<String> {
+    state().with(|s| {
+        s.files
+            .iter()
+            .find(|file| file.full_path == path)
+            .or_else(|| {
+                s.files
+                    .iter()
+                    .find(|file| file.full_path.ends_with(path) || path.ends_with(&file.full_path))
+            })
+            .and_then(|file| file.content.as_ref().map(ToString::to_string))
+    })
+}
+
 pub(crate) fn active_file_snapshot() -> Option<(PathBuf, SharedString)> {
     state().with(|s| {
         s.active_file_index

@@ -47,16 +47,20 @@ fn close() {
     draft().set(Draft::default());
 }
 
-fn start(point: Option<Point>) {
+fn start(point: Option<Point>, replace: bool) {
     let mut points = store::all_breakpoints();
     let selected = point.map(|p| {
-        points
+        let index = points
             .iter()
             .position(|v| p.same_location(v))
             .unwrap_or_else(|| {
-                points.push(p);
+                points.push(p.clone());
                 points.len() - 1
-            })
+            });
+        if replace {
+            points[index] = p;
+        }
+        index
     });
     let exceptions = store::displayed_exceptions();
     draft().set(Draft {
@@ -70,12 +74,20 @@ fn start(point: Option<Point>) {
         grouped: true,
         ..Default::default()
     });
+    if let Some(index) = selected {
+        draft().update(|s| s.select(index));
+    }
 }
 pub(crate) fn open() {
-    start(None)
+    start(None, false)
 }
-pub(crate) fn edit(bp: Point) {
-    start(Some(bp))
+/// Open the dialog with unsaved inline edits injected for the matching point.
+pub(crate) fn edit_draft(bp: Point) {
+    start(Some(bp), true)
+}
+#[cfg(test)]
+fn edit(bp: Point) {
+    start(Some(bp), false)
 }
 fn invalid() -> bool {
     draft().with(|s| s.child.is_some() || s.first_error().is_some())

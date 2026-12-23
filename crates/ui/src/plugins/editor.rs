@@ -357,6 +357,20 @@ fn sync_cursor(pos: EditorPosition) {
     store::set_editor_cursor_pos(pos.line.saturating_add(1), pos.column.saturating_add(1));
 }
 
+/// The selected single-line expression, or the identifier under the caret.
+pub(crate) fn debug_expression_at(editor: EditorTarget, pos: EditorPosition) -> Option<String> {
+    if let Some((_, api)) = editor.api() {
+        let selected = api.selected_text();
+        let selected = selected.trim();
+        if !selected.is_empty() && !selected.contains('\n') {
+            return Some(selected.to_owned());
+        }
+    }
+    let file = editor.index().and_then(store::plugin_file)?;
+    let content = file.content?;
+    store::expression_in_source(content.as_str(), pos.line, pos.column)
+}
+
 fn copy_path_floating_submenu(idx: usize) -> FloatingMenuItem {
     FloatingMenuItem::submenu(
         Some(Lucide::Copy),
@@ -690,6 +704,40 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
         ));
         items.extend(store::cursor_floating_menu(pos.line));
         if store::can_resume() {
+            let expression = debug_expression_at(editor, pos);
+            let quick_expression = expression.clone();
+            let (menu_x, menu_y) = (at.x.0, at.y.0);
+            items.push(FloatingMenuItem::action(
+                Some(Lucide::ListPlus),
+                nsh_core::t!("debugger.add_to_watches"),
+                None,
+                expression.is_none(),
+                move || {
+                    if let Some(expression) = expression.clone() {
+                        store::add_watch(expression);
+                    }
+                },
+            ));
+            items.push(FloatingMenuItem::action(
+                Some(Lucide::Calculator),
+                nsh_core::t!("debugger.quick_evaluate"),
+                None,
+                quick_expression.is_none(),
+                move || {
+                    if let Some(expression) = quick_expression.clone() {
+                        store::quick_evaluate(expression, menu_x, menu_y);
+                    }
+                },
+            ));
+            items.push(FloatingMenuItem::action(
+                Some(Lucide::ArrowUpRight),
+                nsh_core::t!("debugger.jump_to_execution_point"),
+                None,
+                false,
+                || {
+                    store::jump_to_execution_point();
+                },
+            ));
             items.push(FloatingMenuItem::action(
                 Some(Lucide::Calculator),
                 nsh_core::t!("debugger.evaluate"),

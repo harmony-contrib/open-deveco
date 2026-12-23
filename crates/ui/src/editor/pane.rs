@@ -492,6 +492,30 @@ pub(crate) fn condition_open() -> bool {
     crate::projects::local::<ConditionEditors>().with(|open| open.0 != 0)
 }
 
+fn apply_condition_draft(
+    point: &open_deveco_core::SourceBreakpoint,
+    condition: &str,
+    hits: &str,
+    log: &str,
+    enabled: bool,
+    suspend: bool,
+    temporary: bool,
+) -> open_deveco_core::SourceBreakpoint {
+    let mut updated = point.clone();
+    let condition = condition.trim();
+    let hits = hits.trim();
+    let log = log.trim();
+    updated.enabled = enabled;
+    updated.temporary = temporary;
+    updated.condition = (!condition.is_empty()).then(|| condition.to_owned());
+    updated.hit_condition = (!hits.is_empty()).then(|| hits.to_owned());
+    updated.log_message = (!log.is_empty()).then(|| log.to_owned());
+    if suspend != point.suspends() {
+        updated.suspend = Some(suspend);
+    }
+    updated
+}
+
 fn condition_popover(
     slot: Signal<Option<ConditionDraft>>,
     target: EditorTarget,
@@ -533,6 +557,9 @@ fn condition_popover(
             let cond = signal(draft.point.condition.clone().unwrap_or_default());
             let hits = signal(draft.point.hit_condition.clone().unwrap_or_default());
             let log = signal(draft.point.log_message.clone().unwrap_or_default());
+            let enabled = signal(draft.point.enabled);
+            let suspend = signal(draft.point.suspends());
+            let temporary = signal(draft.point.temporary);
             let point = draft.point.clone();
             let editing = move || expanded.get().is_some();
             crate::modals::dismiss_on_escape(move || {
@@ -544,24 +571,46 @@ fn condition_popover(
             });
             let invalid_hits =
                 computed(move || hits.with(|raw| !open_deveco_core::valid_hit_condition(raw)));
+            let save_point = point.clone();
             let save = move || {
-                if expanded.get_untracked().is_some() {
+                if expanded.get_untracked().is_some() || invalid_hits.get_untracked() {
                     return;
                 }
-                let hit_raw = hits.get_untracked();
-                let hit_trimmed = hit_raw.trim();
-                if invalid_hits.get_untracked() {
-                    return;
-                }
-                let mut updated = point.clone();
-                let c = cond.get_untracked();
-                updated.condition = (!c.trim().is_empty()).then(|| c.trim().to_owned());
-                updated.hit_condition = (!hit_trimmed.is_empty()).then(|| hit_trimmed.to_owned());
-                let l = log.get_untracked();
-                updated.log_message = (!l.trim().is_empty()).then(|| l.trim().to_owned());
+                let updated = apply_condition_draft(
+                    &save_point,
+                    &cond.get_untracked(),
+                    &hits.get_untracked(),
+                    &log.get_untracked(),
+                    enabled.get_untracked(),
+                    suspend.get_untracked(),
+                    temporary.get_untracked(),
+                );
                 store::update_single_breakpoint(updated);
                 close();
             };
+            let more = move || {
+                let updated = apply_condition_draft(
+                    &point,
+                    &cond.get_untracked(),
+                    &hits.get_untracked(),
+                    &log.get_untracked(),
+                    enabled.get_untracked(),
+                    suspend.get_untracked(),
+                    temporary.get_untracked(),
+                );
+                crate::windows::breakpoints::edit_draft(updated);
+                slot.set(None);
+            };
+            let shortcut_more = more.clone();
+            nsh_core::element::on_key_with(
+                "mod+shift+f8",
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    over_focused: nsh_core::keymap::OverFocused::Always,
+                    ..Default::default()
+                },
+                move |_| shortcut_more(),
+            );
             let submit = save.clone();
             let submit_hits = save.clone();
             let submit_log = save.clone();
@@ -571,6 +620,7 @@ fn condition_popover(
                 .file_name()
                 .map(|n| format!("{}:{}", n.to_string_lossy(), draft.point.line))
                 .unwrap_or_else(|| format!(":{}", draft.point.line));
+            let shortcut = crate::controls::command_shortcut_label("debugger.view");
             let panel = view()
                 .test_id("breakpoint-condition-popover")
                 .disabled(editing)
@@ -582,7 +632,7 @@ fn condition_popover(
                         PointerEvents::Auto
                     }
                 })
-                .w(px(300.))
+                .w(px(320.))
                 .p_2p5()
                 .flex_col()
                 .gap_2()
@@ -616,11 +666,48 @@ fn condition_popover(
                                 })),
                         ),
                 )
-                .child(expression::field(cond, expanded, true, submit))
+                .child(
+                    view()
+                        .w_full()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            crate::controls::option_checkbox(
+                                "debugger.enabled",
+                                move || enabled.get(),
+                                move |value| enabled.set(value),
+                            )
+                            .test_id("bp-popover-enabled"),
+                        )
+                        .child(
+                            crate::controls::option_checkbox(
+                                "debugger.suspend_all_none",
+                                move || suspend.get(),
+                                move |value| suspend.set(value),
+                            )
+                            .test_id("bp-popover-suspend"),
+                        )
+                        .child(
+                            crate::controls::option_checkbox(
+                                "debugger.remove_once_hit",
+                                move || temporary.get(),
+                                move |value| temporary.set(value),
+                            )
+                            .test_id("bp-popover-remove-once"),
+                        ),
+                )
+                .child(expression::field(
+                    cond,
+                    expanded,
+                    true,
+                    "debugger.condition",
+                    submit,
+                ))
                 .child(
                     text_field()
                         .w_full()
                         .test_id("bp-popover-hits")
+                        .label(tr("debugger.hits"))
                         .style_when(
                             move || invalid_hits.get(),
                             |s| s.border_color(|| theme().destructive),
@@ -639,12 +726,36 @@ fn condition_popover(
                             .text_color(|| theme().destructive)
                     },
                 ))
-                .child(expression::field(log, expanded, false, submit_log))
+                .child(expression::field(
+                    log,
+                    expanded,
+                    false,
+                    "debugger.evaluate_and_log",
+                    submit_log,
+                ))
                 .child(
                     view()
+                        .w_full()
                         .flex_row()
-                        .justify_end()
+                        .items_center()
                         .gap_1p5()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    secondary_button(tr("debugger.more"), more)
+                                        .test_id("bp-popover-more"),
+                                )
+                                .child(
+                                    text(shortcut)
+                                        .test_id("bp-popover-more-shortcut")
+                                        .text_size(px(11.))
+                                        .text_color(|| theme().muted_foreground),
+                                ),
+                        )
+                        .child(view().flex_1())
                         .child(secondary_button(tr("debugger.cancel"), close))
                         .child(
                             primary_button(tr("debugger.done"), save)
@@ -792,6 +903,18 @@ fn code_editor_pane(
                     let bp = store::active_points()
                         .into_iter()
                         .find(|p| p.line == line + 1);
+                    let pos = ev.page_position;
+                    // Right-clicking an existing gutter breakpoint opens its
+                    // inline editor directly; no intermediate menu is needed.
+                    if let Some(bp) = bp {
+                        cond_popover.set(Some(ConditionDraft {
+                            point: bp,
+                            x: pos.x.0,
+                            y: pos.y.0,
+                        }));
+                        handled_gutter = true;
+                        break;
+                    }
                     if !items.is_empty() {
                         items.push(FloatingMenuItem::divider());
                     }
@@ -802,43 +925,7 @@ fn code_editor_pane(
                         false,
                         move || store::toggle_breakpoint_at_line(line),
                     ));
-                    if let Some(bp) = bp {
-                        let bp_for_cond = bp.clone();
-                        let bp_enabled = bp.enabled;
-                        let pos = ev.page_position;
-                        items.push(FloatingMenuItem::action(
-                            Some(Lucide::Pencil),
-                            nsh_core::t!("debugger.edit_condition"),
-                            None,
-                            false,
-                            move || {
-                                cond_popover.set(Some(ConditionDraft {
-                                    point: bp_for_cond.clone(),
-                                    x: pos.x.0,
-                                    y: pos.y.0,
-                                }));
-                            },
-                        ));
-                        items.push(FloatingMenuItem::action(
-                            Some(if bp_enabled {
-                                Lucide::CircleOff
-                            } else {
-                                Lucide::CircleDot
-                            }),
-                            nsh_core::t!("debugger.toggle"),
-                            None,
-                            false,
-                            move || store::toggle_breakpoint_enabled_at_line(line),
-                        ));
-                        items.push(FloatingMenuItem::action(
-                            Some(Lucide::SlidersHorizontal),
-                            nsh_core::t!("debugger.view"),
-                            None,
-                            false,
-                            move || crate::windows::breakpoints::edit(bp.clone()),
-                        ));
-                    }
-                    show_floating_context_menu(ev.page_position, items);
+                    show_floating_context_menu(pos, items);
                     handled_gutter = true;
                     break;
                 }
@@ -1366,5 +1453,95 @@ mod debug_gutter_tests {
             gutter_breakpoint_action(false, true),
             GutterBpAction::TogglePresence
         );
+    }
+    #[test]
+    fn condition_draft_preserves_explicit_suspend_and_numeric_fields() {
+        let point = open_deveco_core::SourceBreakpoint {
+            enabled: true,
+            ..Default::default()
+        };
+        let updated =
+            apply_condition_draft(&point, " n > 1 ", " 2 ", " x={x} ", false, false, true);
+        assert!(!updated.enabled && updated.temporary);
+        assert_eq!(updated.condition.as_deref(), Some("n > 1"));
+        assert_eq!(updated.hit_condition.as_deref(), Some("2"));
+        assert_eq!(updated.log_message.as_deref(), Some("x={x}"));
+        assert_eq!(updated.suspend, Some(false));
+        let unchanged = apply_condition_draft(&point, "", "", "", true, true, false);
+        assert_eq!(unchanged.suspend, None);
+        assert!(unchanged.condition.is_none() && unchanged.hit_condition.is_none());
+    }
+
+    #[component]
+    fn ConditionMore() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        store::seed_plugin_editor_arkts("let x = 1;");
+        let slot = signal(None::<ConditionDraft>);
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::controls::secondary_button(
+                "Edit condition",
+                move || {
+                    slot.set(Some(ConditionDraft {
+                        point: open_deveco_core::SourceBreakpoint {
+                            file: "main.ets".into(),
+                            line: 1,
+                            ..Default::default()
+                        },
+                        x: 40.,
+                        y: 100.,
+                    }));
+                },
+            ))
+            .child(text(|| {
+                format!(
+                    "Stored {:?}",
+                    store::all_breakpoints().first().map(|p| (
+                        p.enabled,
+                        p.temporary,
+                        p.condition.clone(),
+                        p.suspend
+                    ))
+                )
+            }))
+            .child(when(
+                move || slot.with(Option::is_some),
+                move || condition_popover(slot, EditorTarget::Primary),
+            ))
+            .child(crate::windows::breakpoints::window())
+    }
+
+    #[test]
+    fn inline_breakpoint_more_injects_unsaved_draft_into_dialog() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ConditionMore>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1000.), px(700.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Edit condition")?;
+        app.wait_for("Stored None")?;
+        app.press("Edit condition")?;
+        app.wait_for("id:bp-popover-condition")?;
+        assert!(app.screen().enabled("id:bp-popover-enabled")?);
+        app.press("id:bp-popover-enabled")?;
+        app.press("id:bp-popover-suspend")?;
+        app.press("id:bp-popover-remove-once")?;
+        app.type_text("id:bp-popover-condition", "count > 5")?;
+        app.type_text("id:bp-popover-hits", "2")?;
+        app.type_text("id:bp-popover-log", "x={x}")?;
+        app.press("id:bp-popover-more")?;
+        app.wait_for("id:debugger.condition")?;
+        assert_eq!(
+            app.screen().input_text("id:debugger.condition")?,
+            Some("count > 5")
+        );
+        assert_eq!(app.screen().input_text("id:debugger.hits")?, Some("2"));
+        assert_eq!(app.screen().input_text("id:debugger.log")?, Some("x={x}"));
+        // Opening More must not commit the draft before Done.
+        app.wait_for("Stored None")?;
+        app.press("id:debugger.done")?;
+        app.wait_for(r#"Stored Some((false, true, Some("count > 5"), Some(false)))"#)
     }
 }

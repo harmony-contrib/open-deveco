@@ -822,18 +822,6 @@ fn format_action(
     .into_element()
 }
 
-fn children(parent: i64, revision: u64, depth: usize) -> AnyElement {
-    children_filtered(
-        parent,
-        revision,
-        depth,
-        None,
-        RowKind::Variable,
-        String::new(),
-        None,
-    )
-}
-
 fn children_filtered(
     parent: i64,
     revision: u64,

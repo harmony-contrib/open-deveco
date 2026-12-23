@@ -67,6 +67,7 @@ pub fn workspace_shell() -> impl IntoElement {
             if e.key.as_ref() == "Escape" && !e.is_composing && !crate::modals::is_open() {
                 store::ai::dismiss_inline();
                 store::clear_hover_tooltip();
+                store::close_quick_eval();
             }
             crate::workbench::key(shift, e)
         })
@@ -130,7 +131,113 @@ pub fn workspace_shell() -> impl IntoElement {
             move || store::hover_tooltip().is_some(),
             hover_tooltip_popup,
         ))
+        .child(when(
+            move || store::quick_eval().is_some(),
+            quick_eval_popup,
+        ))
         .child(floating_context_menu_layer())
+}
+
+pub(crate) fn quick_eval_popup() -> impl IntoElement {
+    overlay()
+        .anchor_point(|| {
+            store::quick_eval()
+                .map(|entry| Point::new(px(entry.x), px(entry.y)))
+                .unwrap_or_default()
+        })
+        .placement(Placement::Bottom)
+        .align(Align::Start)
+        .offset(px(10.))
+        .margin(px(5.))
+        .on_press_outside(|_: &Point<Points>| store::close_quick_eval())
+        .on_cancel(store::close_quick_eval)
+        .child(
+            view()
+                .test_id("debugger.quick_evaluate_popup")
+                .w(px(380.))
+                .max_w(relative(1.))
+                .flex_col()
+                .rounded(move || theme().radius)
+                .bg(move || theme().popover)
+                .border_1()
+                .border_color(move || theme().border)
+                .shadow_lg()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .px_2()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(|| theme().border)
+                        .child(
+                            text(|| -> SharedString {
+                                store::quick_eval()
+                                    .map(|entry| SharedString::from(entry.expression))
+                                    .unwrap_or_default()
+                            })
+                            .test_id("debugger.quick_evaluate_expression")
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .font_family("monospace")
+                            .text_size(px(12.)),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::X,
+                                tr("debugger.cancel"),
+                                || false,
+                                store::close_quick_eval,
+                            )
+                            .test_id("debugger.quick_evaluate_close"),
+                        ),
+                )
+                .child(scroll().w_full().max_h(px(240.)).child(
+                    view().w_full().min_h(px(36.)).p_1p5().child(dynamic(|| {
+                        let Some(entry) = store::quick_eval() else {
+                            return view().into_element();
+                        };
+                        match entry.state {
+                            store::QuickEvalState::Pending => {
+                                text(crate::i18n::tr("debugger.evaluating"))
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().muted_foreground)
+                                    .into_element()
+                            }
+                            store::QuickEvalState::Error(error) => text(error)
+                                .test_id("debugger.quick_evaluate_error")
+                                .text_size(px(12.))
+                                .text_color(|| theme().destructive)
+                                .into_element(),
+                            store::QuickEvalState::Result(variable, revision) => {
+                                crate::panels::debug::variable_tree_row(variable, revision, 0)
+                            }
+                        }
+                    })),
+                ))
+                .child(
+                    view()
+                        .flex_row()
+                        .justify_end()
+                        .px_2()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(|| theme().border)
+                        .child(
+                            crate::controls::secondary_button(
+                                tr("debugger.add_to_watches"),
+                                || {
+                                    if let Some(entry) = store::quick_eval() {
+                                        store::add_watch(entry.expression);
+                                    }
+                                },
+                            )
+                            .test_id("debugger.quick_evaluate_add_watch"),
+                        ),
+                ),
+        )
 }
 
 pub(crate) fn hover_tooltip_popup() -> impl IntoElement {
