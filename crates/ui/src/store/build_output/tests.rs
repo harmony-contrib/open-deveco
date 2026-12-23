@@ -320,3 +320,124 @@ fn build_console_error_line_context_menu_offers_ai_fix_and_error_code_search() -
     app.wait_for("Search Error Code")?;
     Ok(())
 }
+
+#[component]
+fn SyncHarness() -> impl IntoElement {
+    crate::theme::apply_ide_theme();
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    seed_plugin_editor();
+    use open_deveco_core::{
+        BuildSyncAction, BuildSyncFailure, BuildSyncLocation, BuildSyncPhase, BuildSyncPhaseKind,
+        BuildSyncRepair, BuildSyncReport, BuildSyncStatus,
+    };
+    state().update(|s| {
+        begin(s, Some(Rerun::Sync), true);
+        let profile = BuildSyncLocation {
+            file: "build-profile.json5".into(),
+            line: 12,
+            column: 4,
+        };
+        let module_profile = BuildSyncLocation {
+            file: "entry/build-profile.json5".into(),
+            line: 3,
+            column: 1,
+        };
+        let report = BuildReport {
+            success: false,
+            elapsed_ms: 120,
+            logs: vec!["ERROR: signingConfig 'debug' is missing profile".into()],
+            diagnostics: vec![Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                file: "entry/src/Main.ets".into(),
+                line: 4,
+                column: 1,
+                message: "signingConfig 'debug' is missing profile".into(),
+                range: None,
+                code: None,
+            }],
+            sync: Some(BuildSyncReport {
+                message: "signingConfig 'debug' is missing profile".into(),
+                phases: vec![
+                    BuildSyncPhase {
+                        id: "ohpm-install".into(),
+                        kind: BuildSyncPhaseKind::OhpmInstall,
+                        status: BuildSyncStatus::Success,
+                        elapsed_ms: 20,
+                        ..Default::default()
+                    },
+                    BuildSyncPhase {
+                        id: "hvigor-init".into(),
+                        kind: BuildSyncPhaseKind::HvigorCheck,
+                        status: BuildSyncStatus::Failed,
+                        elapsed_ms: 100,
+                        detail: "signingConfig 'debug' is missing profile".into(),
+                        failure: Some(BuildSyncFailure::SigningMissing),
+                        location: Some(profile.clone()),
+                        repairs: vec![
+                            BuildSyncAction {
+                                kind: BuildSyncRepair::ConfigureSigning,
+                                module: String::new(),
+                                location: None,
+                            },
+                            BuildSyncAction {
+                                kind: BuildSyncRepair::OpenBuildProfile,
+                                module: String::new(),
+                                location: Some(profile),
+                            },
+                        ],
+                        children: vec![BuildSyncPhase {
+                            id: "module-entry".into(),
+                            kind: BuildSyncPhaseKind::ModuleSync,
+                            module: "entry".into(),
+                            status: BuildSyncStatus::Failed,
+                            elapsed_ms: 80,
+                            detail: "missing signing profile".into(),
+                            failure: Some(BuildSyncFailure::SigningMissing),
+                            location: Some(module_profile.clone()),
+                            repairs: vec![BuildSyncAction {
+                                kind: BuildSyncRepair::OpenModuleBuildProfile,
+                                module: "entry".into(),
+                                location: Some(module_profile),
+                            }],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ],
+            }),
+            ..Default::default()
+        };
+        s.output.finish(false, false, Some(&report));
+    });
+    view()
+        .flex_col()
+        .w_full()
+        .h_full()
+        .child(crate::panels::logs_panel())
+        .child(crate::controls::floating_context_menu_layer())
+}
+
+#[test]
+fn sync_tree_shows_real_phase_status_repairs_and_filters() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<SyncHarness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.viewport = Size::new(px(1080.), px(420.));
+    let mut app = Headless::start(cfg).unwrap();
+    app.wait_for("id:build-sync-toolbar")?;
+    app.wait_for("id:build-sync-0")?;
+    app.wait_for("id:build-sync-1")?;
+    app.wait_for("id:build-sync-2")?;
+    app.wait_for("id:build-sync-module")?;
+    app.wait_for("id:build-sync-repair-configure-signing")?;
+    app.wait_for("id:build-sync-location")?;
+    app.wait_for("id:build-repair-configure-signing")?;
+    app.wait_for("id:build-location")?;
+    app.wait_for("Signing configuration is incomplete")?;
+    app.press("id:build-issues-only")?;
+    app.wait_for_gone("id:build-sync-0", Duration::from_secs(1))?;
+    app.wait_for("id:build-sync-1")?;
+    app.press("id:build-sync-2")?;
+    app.wait_for("id:build-repair-open-module-build-profile")?;
+    app.wait_for("id:build-sync-detail")?;
+    Ok(())
+}

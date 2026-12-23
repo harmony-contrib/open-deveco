@@ -4,7 +4,7 @@ mod tree;
 
 use crate::{
     controls::{button, icon_button, icon_menu, icon_menu_action, lucide_icon, spinner_icon},
-    i18n::tr,
+    i18n::{tr, tr_string},
     icons::Lucide,
     store::{
         self, analysis,
@@ -13,6 +13,10 @@ use crate::{
 };
 use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::prelude::*;
+use open_deveco_core::{
+    BuildSyncAction, BuildSyncFailure, BuildSyncLocation, BuildSyncPhase, BuildSyncPhaseKind,
+    BuildSyncRepair, BuildSyncStatus,
+};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -22,6 +26,7 @@ enum Selection {
     File(usize),
     Issue(usize),
     Task(usize),
+    SyncPhase(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -33,6 +38,204 @@ struct Model {
     expanded: Signal<bool>,
     folded: Signal<std::collections::HashSet<std::path::PathBuf>>,
     warnings: Signal<bool>,
+    issues_only: Signal<bool>,
+    module: Signal<Option<String>>,
+}
+
+pub(super) fn module_of_path_in(root: &std::path::Path, path: &std::path::Path) -> Option<String> {
+    if path.is_absolute() && !path.starts_with(root) {
+        return None;
+    }
+    let relative = if path.is_absolute() {
+        path.strip_prefix(root).ok()?
+    } else {
+        path
+    };
+    let mut components = relative.components();
+    let first = components.next()?;
+    components.next()?;
+    let name = first.as_os_str().to_string_lossy().into_owned();
+    (!name.is_empty() && name != ".").then_some(name)
+}
+
+pub(super) fn module_of_path(path: &std::path::Path) -> Option<String> {
+    module_of_path_in(&store::current_project_root(), path)
+}
+
+fn module_matches(m: Model, module: &str) -> bool {
+    m.module.with(|selected| {
+        selected
+            .as_deref()
+            .is_none_or(|wanted| module.is_empty() || module == wanted)
+    })
+}
+
+fn issues_only(m: Model) -> bool {
+    m.issues_only.get()
+}
+
+pub(super) fn repair_label(kind: BuildSyncRepair) -> SharedString {
+    let key = match kind {
+        BuildSyncRepair::InstallSdk => "build_sync.repair_install_sdk",
+        BuildSyncRepair::ConfigureSigning => "build_sync.repair_configure_signing",
+        BuildSyncRepair::InstallDependencies => "build_sync.repair_install_dependencies",
+        BuildSyncRepair::ConfigureCmake => "build_sync.repair_configure_cmake",
+        BuildSyncRepair::OpenHvigorfile => "build_sync.repair_open_hvigorfile",
+        BuildSyncRepair::OpenBuildProfile => "build_sync.repair_open_build_profile",
+        BuildSyncRepair::OpenOhPackage => "build_sync.repair_open_oh_package",
+        BuildSyncRepair::OpenModuleBuildProfile => "build_sync.repair_open_module_build_profile",
+    };
+    tr_string(key)().into()
+}
+
+pub(super) fn repair_icon(kind: BuildSyncRepair) -> Lucide {
+    match kind {
+        BuildSyncRepair::InstallSdk => Lucide::PackageSearch,
+        BuildSyncRepair::ConfigureSigning => Lucide::Key,
+        BuildSyncRepair::InstallDependencies => Lucide::Package,
+        BuildSyncRepair::ConfigureCmake => Lucide::Wrench,
+        BuildSyncRepair::OpenHvigorfile
+        | BuildSyncRepair::OpenBuildProfile
+        | BuildSyncRepair::OpenOhPackage
+        | BuildSyncRepair::OpenModuleBuildProfile => Lucide::FileCode,
+    }
+}
+
+pub(super) fn run_repair(action: &BuildSyncAction) {
+    match action.kind {
+        BuildSyncRepair::InstallSdk => store::open_sdk_manager(),
+        BuildSyncRepair::ConfigureSigning => crate::windows::signing::open_signing_configs(),
+        BuildSyncRepair::InstallDependencies => store::trigger_sync(),
+        BuildSyncRepair::ConfigureCmake => {
+            if let Some(location) = &action.location {
+                store::open_diagnostic_location(
+                    location.file.clone(),
+                    location.line,
+                    location.column,
+                );
+            } else {
+                store::native::configure_after_create(&store::current_project_root());
+            }
+        }
+        BuildSyncRepair::OpenHvigorfile
+        | BuildSyncRepair::OpenBuildProfile
+        | BuildSyncRepair::OpenOhPackage
+        | BuildSyncRepair::OpenModuleBuildProfile => {
+            let location = action.location.clone().or_else(|| {
+                let root = store::current_project_root();
+                let base = if action.module.is_empty() {
+                    root
+                } else {
+                    root.join(&action.module)
+                };
+                let name = match action.kind {
+                    BuildSyncRepair::OpenHvigorfile => "hvigorfile.ts",
+                    BuildSyncRepair::OpenBuildProfile | BuildSyncRepair::OpenModuleBuildProfile => {
+                        "build-profile.json5"
+                    }
+                    BuildSyncRepair::OpenOhPackage => "oh-package.json5",
+                    _ => return None,
+                };
+                Some(BuildSyncLocation {
+                    file: base.join(name),
+                    line: 1,
+                    column: 0,
+                })
+            });
+            if let Some(location) = location {
+                store::open_diagnostic_location(location.file, location.line, location.column);
+            }
+        }
+    }
+}
+
+pub(super) fn repair_button(action: &BuildSyncAction, prefix: &'static str) -> impl IntoElement {
+    let kind = action.kind;
+    let action = action.clone();
+    button()
+        .test_id(&format!("{prefix}-{}", kind.test_slug()))
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .h(px(22.))
+        .px_1p5()
+        .rounded(px(4.))
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .on_press(move || run_repair(&action))
+        .child(lucide_icon(repair_icon(kind), 12., || color(theme().ring)))
+        .child(
+            text(repair_label(kind))
+                .text_size(px(11.5))
+                .text_color(|| theme().foreground),
+        )
+}
+
+pub(super) fn sync_phase_title(phase: &BuildSyncPhase) -> String {
+    if phase.kind == BuildSyncPhaseKind::Other && phase.id.starts_with("task-") {
+        let prefix = format!("task-{}-", phase.module);
+        if let Some(name) = phase.id.strip_prefix(&prefix) {
+            return name.to_owned();
+        }
+    }
+    let key = match phase.kind {
+        BuildSyncPhaseKind::OhpmInstall => "build_sync.phase_ohpm",
+        BuildSyncPhaseKind::HvigorInit => "build_sync.phase_hvigor_init",
+        BuildSyncPhaseKind::HvigorCheck => "build_sync.phase_hvigor_check",
+        BuildSyncPhaseKind::ModuleSync => "build_sync.phase_module",
+        BuildSyncPhaseKind::CmakeConfigure => "build_sync.phase_cmake",
+        BuildSyncPhaseKind::Other => "build_sync.phase_other",
+    };
+    let base = tr_string(key)();
+    if phase.module.is_empty() {
+        base
+    } else {
+        format!("{base} · {}", phase.module)
+    }
+}
+
+pub(super) fn failure_label(failure: BuildSyncFailure) -> String {
+    let key = match failure {
+        BuildSyncFailure::SdkMissing => "build_sync.failure_sdk_missing",
+        BuildSyncFailure::SigningMissing => "build_sync.failure_signing_missing",
+        BuildSyncFailure::DependenciesMissing => "build_sync.failure_dependencies",
+        BuildSyncFailure::CmakeConfig => "build_sync.failure_cmake",
+        BuildSyncFailure::HvigorConfig => "build_sync.failure_hvigor",
+        BuildSyncFailure::Other => "build_sync.failure_other",
+    };
+    tr_string(key)()
+}
+
+pub(super) fn sync_phase_icon(status: BuildSyncStatus) -> AnyElement {
+    let (icon, tint) = match status {
+        BuildSyncStatus::Success => (Lucide::CircleCheck, crate::icons::Tone::Success.color()),
+        BuildSyncStatus::Warning => (
+            Lucide::TriangleExclamationPoint,
+            crate::icons::Tone::Warning.color(),
+        ),
+        BuildSyncStatus::Failed => (Lucide::CircleX, crate::icons::Tone::Error.color()),
+        BuildSyncStatus::Cancelled => (Lucide::Ban, crate::icons::Tone::Neutral.color()),
+        BuildSyncStatus::Pending => (Lucide::Clock, crate::icons::Tone::Neutral.color()),
+    };
+    lucide_icon(icon, 14., move || color(tint)).into_element()
+}
+
+pub(super) fn open_location(location: &BuildSyncLocation) {
+    store::open_diagnostic_location(location.file.clone(), location.line, location.column);
+}
+
+pub(super) fn location_label(location: &BuildSyncLocation) -> String {
+    let name = location
+        .file
+        .strip_prefix(store::current_project_root())
+        .unwrap_or(&location.file)
+        .display()
+        .to_string();
+    if location.line > 0 {
+        format!("{name}:{}", location.line)
+    } else {
+        name
+    }
 }
 
 fn phase(page: Page, task: &open_deveco_core::BuildTaskTiming) -> String {
@@ -365,6 +568,8 @@ fn content(page: Page, tree: Signal<bool>, warnings: Signal<bool>, wrap: Signal<
         expanded: signal(true),
         folded: signal(Default::default()),
         warnings,
+        issues_only: signal(false),
+        module: signal(None),
     };
     if page == Page::Tools {
         return console::panel(m, wrap);

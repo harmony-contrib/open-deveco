@@ -14,7 +14,10 @@ use nsh_core::{
     file_dialog::{FileFilter, OpenDialog},
     prelude::*,
 };
-use open_deveco_core::{BuildAnalysis, BuildTaskTiming};
+use open_deveco_core::{
+    BuildAnalysis, BuildComparison, BuildInsight, BuildInsightKind, BuildPluginShare,
+    BuildTaskStatus, BuildTaskTiming, GanttWindow,
+};
 use std::{collections::BTreeMap, sync::Arc};
 
 fn row() -> View {
@@ -308,7 +311,7 @@ fn analyzer(model: Model) -> impl IntoElement {
                         .into_element()
                 };
             };
-            detail(report, history).into_element()
+            detail(report, history, all).into_element()
         }));
     view()
         .test_id("build-analysis")
@@ -339,9 +342,14 @@ fn analyzer(model: Model) -> impl IntoElement {
         )
 }
 
-fn choices(options: &'static [&'static str], selected: Signal<usize>) -> impl IntoElement {
+fn choices(
+    options: &'static [&'static str],
+    selected: Signal<usize>,
+    test_id: &'static str,
+) -> impl IntoElement {
     let mut menu = popup_menu().trigger(
         view()
+            .test_id(test_id)
             .accessible(true)
             .focusable(true)
             .flex_row()
@@ -372,7 +380,19 @@ fn choices(options: &'static [&'static str], selected: Signal<usize>) -> impl In
     menu
 }
 
-fn detail(report: Arc<BuildAnalysis>, history: Signal<bool>) -> impl IntoElement {
+const MODES: [&str; 5] = [
+    "analysis.overview",
+    "analysis.tasks",
+    "analysis.insights",
+    "analysis.plugins",
+    "analysis.compare",
+];
+
+fn detail(
+    report: Arc<BuildAnalysis>,
+    history: Signal<bool>,
+    all: Memo<Vec<Arc<BuildAnalysis>>>,
+) -> impl IntoElement {
     let mode = signal(0usize);
     let group = signal(0usize);
     let query = signal(String::new());
@@ -417,7 +437,7 @@ fn detail(report: Arc<BuildAnalysis>, history: Signal<bool>) -> impl IntoElement
                 .text_color(|| theme().muted_foreground),
         )
         .child(status(report.success))
-        .child(choices(&["analysis.overview", "analysis.tasks"], mode))
+        .child(choices(&MODES, mode, "analysis.mode"))
         .child(when(
             move || mode.get() == 1,
             move || {
@@ -432,6 +452,7 @@ fn detail(report: Arc<BuildAnalysis>, history: Signal<bool>) -> impl IntoElement
                     .child(choices(
                         &["analysis.ungrouped", "analysis.module", "analysis.category"],
                         group,
+                        "analysis.group-mode",
                     ))
                     .child(
                         text_field()
@@ -461,6 +482,18 @@ fn detail(report: Arc<BuildAnalysis>, history: Signal<bool>) -> impl IntoElement
         .child(when(
             move || mode.get() == 1,
             move || tasks(data, group, query),
+        ))
+        .child(when(
+            move || mode.get() == 2,
+            move || insights_view(data.get_untracked()),
+        ))
+        .child(when(
+            move || mode.get() == 3,
+            move || plugins_view(data.get_untracked()),
+        ))
+        .child(when(
+            move || mode.get() == 4,
+            move || compare_view(data.get_untracked(), all),
         ))
 }
 
@@ -495,7 +528,30 @@ fn overview(report: Arc<BuildAnalysis>, mode: Signal<usize>) -> impl IntoElement
     for (tool, version) in &report.versions {
         meta = meta.child(label(format!("{tool}    {version}")));
     }
-    let mut body = column().p_3().gap_2().child(
+    let critical_ms = report
+        .critical_path()
+        .into_iter()
+        .map(|index| report.tasks[index].elapsed_ms)
+        .sum::<u64>();
+    let cached = report
+        .tasks
+        .iter()
+        .filter(|task| !task.nested && task.effective_status().is_cached())
+        .count();
+    let metric = |key: &'static str, value: String| {
+        column()
+            .min_w(px(104.))
+            .gap_0p5()
+            .child(label(tr(key)))
+            .child(
+                text(value)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(13.))
+                    .text_color(|| theme().foreground),
+            )
+    };
+    let categories = report.category_breakdown();
+    let mut body = column().p_3().gap_3().child(
         view()
             .w_full()
             .flex_row()
@@ -535,11 +591,51 @@ fn overview(report: Arc<BuildAnalysis>, mode: Signal<usize>) -> impl IntoElement
                             })),
                     ),
             )
+            .child(metric(
+                "analysis.critical_path",
+                format!("{critical_ms} ms"),
+            ))
+            .child(metric(
+                "analysis.cached",
+                format!(
+                    "{cached}/{}",
+                    report.tasks.iter().filter(|t| !t.nested).count()
+                ),
+            ))
             .child(
                 (!report.command.is_empty() || !report.versions.is_empty())
                     .then(|| meta.flex_1().min_w(px(150.))),
             ),
     );
+    body = body.child(
+        column()
+            .gap_2()
+            .child(label(tr("analysis.breakdown")))
+            .child(duration_chart(&categories, 8, "analysis.category")),
+    );
+    let saves = report
+        .insights()
+        .iter()
+        .filter(|insight| insight.kind == BuildInsightKind::CacheMiss)
+        .map(|insight| insight.saved_ms)
+        .sum::<u64>();
+    if saves > 0 {
+        body = body.child(
+            row()
+                .h(px(26.))
+                .px_2()
+                .rounded(px(4.))
+                .bg(|| crate::theme::warning().opacity(0.12))
+                .child(lucide_icon(Lucide::Sparkles, 14., || {
+                    color(crate::theme::warning())
+                }))
+                .child(label(format!(
+                    "{} · {} ms",
+                    tr_string("analysis.cache_saving")(),
+                    saves
+                ))),
+        );
+    }
     let mut totals = BTreeMap::<String, u64>::new();
     for task in report.tasks.iter().filter(|t| !t.nested) {
         let stage = if task.category.is_empty() {
@@ -557,6 +653,723 @@ fn overview(report: Arc<BuildAnalysis>, mode: Signal<usize>) -> impl IntoElement
         body = body.child(bar(name, ms, ms as f64 / total));
     }
     scroll().flex_1().min_h(px(0.)).w_full().child(body)
+}
+
+fn palette_color(index: usize) -> AdaptiveColor {
+    const ROLES: [&str; 6] = [
+        "link-foreground",
+        "icon-success",
+        "icon-warning",
+        "icon-data",
+        "destructive",
+        "icon-code",
+    ];
+    crate::theme::role(ROLES[index % ROLES.len()])
+}
+
+fn display_name(name: &str) -> String {
+    if name.trim().is_empty() {
+        tr_string("analysis.other")()
+    } else {
+        name.to_owned()
+    }
+}
+
+fn donut(items: &[BuildPluginShare], size: f32) -> impl IntoElement {
+    let shares = items
+        .iter()
+        .map(|item| item.share.clamp(0.0, 1.0))
+        .collect::<Vec<f32>>();
+    canvas(move || {
+        let mut painter = Painter::new();
+        let center = size / 2.;
+        let radius = size * 0.36;
+        let thickness = size * 0.18;
+        painter = painter
+            .begin_path()
+            .arc(center, center, radius, 0.0f32, std::f32::consts::TAU)
+            .stroke_color(color(theme().border))
+            .line_width(thickness)
+            .stroke();
+        let mut start = -std::f32::consts::FRAC_PI_2;
+        for (index, share) in shares.iter().enumerate() {
+            if *share <= 0.0 {
+                continue;
+            }
+            let sweep = share * std::f32::consts::TAU;
+            if sweep < 0.002 {
+                continue;
+            }
+            let gap = (sweep * 0.02).min(0.04);
+            painter = painter
+                .begin_path()
+                .arc(center, center, radius, start + gap, start + sweep - gap)
+                .stroke_color(color(palette_color(index)))
+                .line_width(thickness)
+                .stroke();
+            start += sweep;
+        }
+        painter
+    })
+    .test_id("analysis.donut")
+    .w(px(size))
+    .h(px(size))
+    .flex_shrink_0()
+}
+
+fn duration_chart(items: &[BuildPluginShare], limit: usize, prefix: &'static str) -> View {
+    if items.is_empty() {
+        return view().w_full().child(
+            text(tr("analysis.none"))
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground),
+        );
+    }
+    let mut legend_rows = column().flex_1().min_w(px(120.)).gap_1();
+    for (index, item) in items.iter().take(limit).enumerate() {
+        legend_rows = legend_rows.child(
+            view()
+                .test_id(&format!("{prefix}-{index}"))
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    view()
+                        .w(px(10.))
+                        .h(px(10.))
+                        .flex_shrink_0()
+                        .rounded(px(2.))
+                        .bg(move || palette_color(index)),
+                )
+                .child(
+                    text(display_name(&item.name))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    text(format!(
+                        "{} ms · {:.1}%",
+                        item.elapsed_ms,
+                        item.share * 100.
+                    ))
+                    .flex_shrink_0()
+                    .text_size(px(11.5))
+                    .text_color(|| theme().muted_foreground),
+                ),
+        );
+    }
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .child(donut(items, 132.))
+        .child(legend_rows)
+}
+
+#[derive(Clone, Copy)]
+struct TreemapRect {
+    index: usize,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+fn treemap_layout(items: &[BuildPluginShare], width: f32, height: f32) -> Vec<TreemapRect> {
+    fn place(
+        indices: &[usize],
+        items: &[BuildPluginShare],
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        out: &mut Vec<TreemapRect>,
+    ) {
+        if indices.is_empty() {
+            return;
+        }
+        if indices.len() == 1 {
+            out.push(TreemapRect {
+                index: indices[0],
+                x,
+                y,
+                w: w.max(0.),
+                h: h.max(0.),
+            });
+            return;
+        }
+        let weight = |index: usize| items[index].elapsed_ms.max(1) as f32;
+        let total: f32 = indices.iter().map(|&i| weight(i)).sum();
+        let mut acc = 0.0;
+        let mut split = indices.len() / 2;
+        for (position, &index) in indices.iter().enumerate() {
+            acc += weight(index);
+            if acc >= total * 0.5 && position + 1 < indices.len() {
+                split = position + 1;
+                break;
+            }
+        }
+        let split = split.clamp(1, indices.len() - 1);
+        let first_total: f32 = indices[..split].iter().map(|&i| weight(i)).sum();
+        let ratio = (first_total / total.max(1.0)).clamp(0.05, 0.95);
+        if w >= h {
+            let first_w = w * ratio;
+            place(&indices[..split], items, x, y, first_w, h, out);
+            place(
+                &indices[split..],
+                items,
+                x + first_w,
+                y,
+                w - first_w,
+                h,
+                out,
+            );
+        } else {
+            let first_h = h * ratio;
+            place(&indices[..split], items, x, y, w, first_h, out);
+            place(
+                &indices[split..],
+                items,
+                x,
+                y + first_h,
+                w,
+                h - first_h,
+                out,
+            );
+        }
+    }
+    let mut order = (0..items.len()).collect::<Vec<_>>();
+    order.sort_by(|&a, &b| items[b].elapsed_ms.cmp(&items[a].elapsed_ms));
+    let mut out = Vec::new();
+    place(&order, items, 0., 0., width, height, &mut out);
+    out
+}
+
+fn treemap(items: &[BuildPluginShare], height: f32) -> View {
+    let data = items.to_vec();
+    let width = signal(560f32);
+    view()
+        .test_id("analysis.treemap")
+        .w_full()
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let measured = bounds.size.width.0;
+            if measured > 1. && (measured - width.get_untracked()).abs() > 0.5 {
+                width.set(measured);
+            }
+        })
+        .child(
+            canvas(move || {
+                let width = width.get().max(1.);
+                let mut painter = Painter::new()
+                    .fill_color(color(theme().muted))
+                    .fill_rect(0., 0., width, height);
+                for rect in treemap_layout(&data, width, height) {
+                    let color = color(palette_color(rect.index)).opacity(0.82);
+                    painter = painter.fill_color(color).fill_rect(
+                        rect.x + 1.,
+                        rect.y + 1.,
+                        (rect.w - 2.).max(0.),
+                        (rect.h - 2.).max(0.),
+                    );
+                }
+                painter
+            })
+            .w_full()
+            .h(px(height)),
+        )
+}
+
+fn insights_view(report: Arc<BuildAnalysis>) -> impl IntoElement {
+    let insights = report.insights();
+    let mut cards = column().w_full().gap_2();
+    if insights.is_empty() {
+        cards = cards.child(
+            view().p_3().child(
+                text(tr("analysis.no_insights"))
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+            ),
+        );
+    }
+    for (index, insight) in insights.iter().enumerate() {
+        cards = cards.child(insight_card(index, insight));
+    }
+    let warnings = report
+        .logs
+        .iter()
+        .filter(|(kind, _)| kind.eq_ignore_ascii_case("warn") || kind.eq_ignore_ascii_case("error"))
+        .map(|(_, line)| line.clone())
+        .collect::<Vec<_>>();
+    let mut warning_list = column().w_full().gap_1();
+    if warnings.is_empty() {
+        warning_list = warning_list.child(
+            text(tr("analysis.no_warnings"))
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground),
+        );
+    }
+    for (index, line) in warnings.iter().take(30).enumerate() {
+        warning_list = warning_list.child(
+            view()
+                .test_id(&format!("analysis.warning-{index}"))
+                .w_full()
+                .px_2()
+                .py_1()
+                .rounded(px(4.))
+                .bg(|| theme().muted)
+                .child(
+                    text(line.clone())
+                        .w_full()
+                        .truncate()
+                        .text_size(px(11.5))
+                        .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                            line.clone(),
+                        )))
+                        .text_color(|| theme().foreground),
+                ),
+        );
+    }
+    scroll()
+        .test_id("analysis.insights")
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .child(
+            column()
+                .p_3()
+                .gap_3()
+                .child(label(tr("analysis.insights")))
+                .child(cards)
+                .child(label(tr("analysis.warnings")))
+                .child(warning_list),
+        )
+}
+
+fn insight_title(insight: &BuildInsight) -> String {
+    match insight.kind {
+        BuildInsightKind::FailedTask => tr_string("analysis.insight_failed_task")(),
+        BuildInsightKind::CacheMiss => tr_string("analysis.insight_cache_miss")(),
+        BuildInsightKind::AlwaysRun => tr_string("analysis.insight_always_run")(),
+        BuildInsightKind::DaemonMemory => tr_string("analysis.insight_daemon_memory")(),
+        BuildInsightKind::SlowTask => tr_string("analysis.insight_slow_task")(),
+        BuildInsightKind::PluginShare => tr_string("analysis.insight_plugin_share")(),
+        BuildInsightKind::CacheHit => tr_string("analysis.insight_cache_hit")(),
+        BuildInsightKind::Other => tr_string("analysis.insights")(),
+    }
+}
+
+fn insight_detail(insight: &BuildInsight) -> String {
+    let mut parts = Vec::new();
+    match insight.kind {
+        BuildInsightKind::CacheMiss | BuildInsightKind::SlowTask => {
+            if !insight.task.is_empty() {
+                parts.push(insight.task.clone());
+            }
+            parts.push(format!(
+                "{} {} ms",
+                tr_string("analysis.duration")(),
+                insight.elapsed_ms
+            ));
+            if !insight.reason.is_empty() {
+                parts.push(format!(
+                    "{}: {}",
+                    tr_string("analysis.reason")(),
+                    insight.reason
+                ));
+            }
+        }
+        BuildInsightKind::AlwaysRun => {
+            parts.push(insight.task.clone());
+            parts.push(tr_string("analysis.insight_runs_every_build")());
+            parts.push(format!("{} ms", insight.elapsed_ms));
+        }
+        BuildInsightKind::DaemonMemory => {
+            parts.push(format!(
+                "{} / {} MB",
+                insight.memory_mb.unwrap_or(insight.elapsed_ms),
+                insight.memory_limit_mb.unwrap_or_default()
+            ));
+        }
+        BuildInsightKind::PluginShare => {
+            parts.push(display_name(&insight.plugin));
+            let share = if insight.total_ms > 0 {
+                insight.elapsed_ms as f32 * 100. / insight.total_ms as f32
+            } else {
+                0.
+            };
+            parts.push(format!("{:.1}%", share));
+            parts.push(format!("{} ms", insight.elapsed_ms));
+        }
+        BuildInsightKind::CacheHit => {
+            parts.push(format!(
+                "{}: {}",
+                tr_string("analysis.tasks")(),
+                insight.count
+            ));
+            parts.push(format!(
+                "{}: {} ms",
+                tr_string("analysis.insight_saved")(),
+                insight.saved_ms
+            ));
+        }
+        BuildInsightKind::FailedTask => {
+            parts.push(insight.task.clone());
+            parts.push(format!("{} ms", insight.elapsed_ms));
+        }
+        BuildInsightKind::Other => {}
+    }
+    parts.join(" · ")
+}
+
+fn insight_card(index: usize, insight: &BuildInsight) -> impl IntoElement {
+    let tone = match insight.kind {
+        BuildInsightKind::FailedTask => crate::icons::Tone::Error,
+        BuildInsightKind::CacheMiss
+        | BuildInsightKind::AlwaysRun
+        | BuildInsightKind::DaemonMemory
+        | BuildInsightKind::SlowTask => crate::icons::Tone::Warning,
+        BuildInsightKind::PluginShare | BuildInsightKind::CacheHit => crate::icons::Tone::Neutral,
+        BuildInsightKind::Other => crate::icons::Tone::Neutral,
+    };
+    let icon = match insight.kind {
+        BuildInsightKind::FailedTask => Lucide::CircleX,
+        BuildInsightKind::CacheMiss | BuildInsightKind::CacheHit => Lucide::Database,
+        BuildInsightKind::AlwaysRun => Lucide::RefreshCw,
+        BuildInsightKind::DaemonMemory => Lucide::Cpu,
+        BuildInsightKind::SlowTask => Lucide::Clock,
+        BuildInsightKind::PluginShare => Lucide::Blocks,
+        BuildInsightKind::Other => Lucide::Sparkles,
+    };
+    view()
+        .test_id(&format!("analysis.insight-{index}"))
+        .w_full()
+        .flex_row()
+        .items_start()
+        .gap_2()
+        .p_2()
+        .rounded(px(5.))
+        .border_1()
+        .border_color(|| theme().border)
+        .child(lucide_icon(icon, 15., move || color(tone.color())))
+        .child(
+            column()
+                .flex_1()
+                .gap_0p5()
+                .child(
+                    text(insight_title(insight))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    text(insight_detail(insight))
+                        .w_full()
+                        .truncate()
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+}
+
+fn plugins_view(report: Arc<BuildAnalysis>) -> impl IntoElement {
+    let plugins = report.plugin_breakdown();
+    let categories = report.category_breakdown();
+    let mut list = column().w_full().gap_1();
+    for (index, item) in plugins.iter().enumerate() {
+        list = list.child(
+            view()
+                .test_id(&format!("analysis.plugin-{index}"))
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .h(px(24.))
+                .child(
+                    view()
+                        .w(px(10.))
+                        .h(px(10.))
+                        .rounded(px(2.))
+                        .bg(move || palette_color(index)),
+                )
+                .child(
+                    text(display_name(&item.name))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.)),
+                )
+                .child(
+                    text(format!("{} · {:.1}%", item.elapsed_ms, item.share * 100.))
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        );
+    }
+    scroll()
+        .test_id("analysis.plugins")
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .child(
+            column()
+                .p_3()
+                .gap_3()
+                .child(label(tr("analysis.plugins")))
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .child(donut(&plugins, 148.))
+                        .child(
+                            column()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .gap_1()
+                                .child(label(tr("analysis.plugin_time")))
+                                .child(list),
+                        ),
+                )
+                .child(
+                    column()
+                        .gap_1()
+                        .child(label(tr("analysis.plugin_treemap")))
+                        .child(treemap(&plugins, 180.)),
+                )
+                .child(
+                    column()
+                        .gap_1()
+                        .child(label(tr("analysis.category")))
+                        .child(duration_chart(&categories, 8, "analysis.plugin-category")),
+                ),
+        )
+}
+
+fn compare_view(
+    report: Arc<BuildAnalysis>,
+    all: Memo<Vec<Arc<BuildAnalysis>>>,
+) -> impl IntoElement {
+    let baseline = signal(None::<usize>);
+    let picker_report = report.clone();
+    let table_report = report.clone();
+    let picker = dynamic(move || {
+        let items = all.get();
+        if items.len() < 2 {
+            return view()
+                .px_3()
+                .py_2()
+                .child(
+                    text(tr("analysis.compare_need_two"))
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .into_element();
+        }
+        let default_index = items
+            .iter()
+            .position(|item| !Arc::ptr_eq(item, &picker_report))
+            .unwrap_or(0);
+        let selected = baseline
+            .get()
+            .filter(|index| *index < items.len() && !Arc::ptr_eq(&items[*index], &picker_report))
+            .unwrap_or(default_index);
+        let selected_label = {
+            let item = &items[selected];
+            if item.finished.is_empty() {
+                format!("{} ({} ms)", item.name, item.elapsed_ms)
+            } else {
+                format!("{} · {} ms", item.finished, item.elapsed_ms)
+            }
+        };
+        let mut menu = popup_menu().trigger(
+            view()
+                .test_id("analysis.compare-baseline")
+                .accessible(true)
+                .focusable(true)
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .h(px(25.))
+                .border_1()
+                .border_color(|| theme().border)
+                .rounded(px(3.))
+                .hover(|s| {
+                    s.bg(|| theme().accent)
+                        .border_color(|| theme().ring.opacity(0.65))
+                })
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .child(label(selected_label))
+                .child(lucide_icon(Lucide::ChevronDown, 14., || {
+                    color(theme().muted_foreground)
+                })),
+        );
+        for (index, item) in items.iter().enumerate() {
+            if Arc::ptr_eq(item, &picker_report) {
+                continue;
+            }
+            let name = if item.finished.is_empty() {
+                format!("{} ({} ms)", item.name, item.elapsed_ms)
+            } else {
+                format!("{} · {} ms", item.finished, item.elapsed_ms)
+            };
+            menu = menu.child(icon_menu_check_action(
+                move || selected == index,
+                SharedString::from(name),
+                move || baseline.set(Some(index)),
+            ));
+        }
+        row()
+            .flex_wrap()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .child(label(tr("analysis.compare_baseline")))
+            .child(menu)
+            .child(label(tr("analysis.compare_current")))
+            .child(label(picker_report.name.clone()))
+            .into_element()
+    });
+    let table = dynamic(move || {
+        let items = all.get();
+        if items.len() < 2 {
+            return view().into_element();
+        }
+        let default_index = items
+            .iter()
+            .position(|item| !Arc::ptr_eq(item, &table_report))
+            .unwrap_or(0);
+        let selected = baseline
+            .get()
+            .filter(|index| *index < items.len() && !Arc::ptr_eq(&items[*index], &table_report))
+            .unwrap_or(default_index);
+        let comparison = BuildComparison::between(&items[selected], &table_report);
+        let total_delta = comparison.elapsed_delta_ms();
+        let mut rows = column().w_full().gap_0p5();
+        for (index, delta) in comparison.tasks.iter().enumerate() {
+            let old = delta
+                .old_ms
+                .map_or_else(|| "—".to_owned(), |ms| format!("{ms} ms"));
+            let new = delta
+                .new_ms
+                .map_or_else(|| "—".to_owned(), |ms| format!("{ms} ms"));
+            let delta_ms = delta.delta_ms;
+            let sign = if delta_ms > 0 { "+" } else { "" };
+            let delta_label = format!("{sign}{delta_ms} ms");
+            let delta_color = move || {
+                if delta_ms > 0 {
+                    theme().destructive
+                } else if delta_ms < 0 {
+                    crate::theme::success()
+                } else {
+                    theme().muted_foreground
+                }
+            };
+            rows = rows.child(
+                view()
+                    .test_id(&format!("analysis.compare-row-{index}"))
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .h(px(24.))
+                    .child(
+                        text(delta.key())
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(|| theme().foreground),
+                    )
+                    .child(
+                        text(old)
+                            .w(px(76.))
+                            .flex_shrink_0()
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(
+                        text(new)
+                            .w(px(76.))
+                            .flex_shrink_0()
+                            .text_size(px(11.5))
+                            .text_color(|| theme().foreground),
+                    )
+                    .child(
+                        text(delta_label)
+                            .w(px(76.))
+                            .flex_shrink_0()
+                            .text_size(px(11.5))
+                            .text_color(delta_color),
+                    ),
+            );
+        }
+        let total_sign = if total_delta > 0 { "+" } else { "" };
+        column()
+            .w_full()
+            .gap_1()
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .h(px(26.))
+                    .rounded(px(4.))
+                    .bg(|| theme().muted)
+                    .child(label(tr("analysis.compare_total")))
+                    .child(
+                        text(format!(
+                            "{} ms → {} ms ({total_sign}{} ms)",
+                            comparison.old_elapsed_ms, comparison.new_elapsed_ms, total_delta
+                        ))
+                        .text_size(px(12.))
+                        .text_color(|| theme().foreground),
+                    ),
+            )
+            .child(
+                row()
+                    .child(
+                        text(tr("analysis.compare_task"))
+                            .flex_1()
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(
+                        text(tr("analysis.compare_before"))
+                            .w(px(76.))
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(
+                        text(tr("analysis.compare_after"))
+                            .w(px(76.))
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(
+                        text(tr("analysis.compare_delta"))
+                            .w(px(76.))
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground),
+                    ),
+            )
+            .child(rows)
+            .into_element()
+    });
+    scroll()
+        .test_id("analysis.compare")
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .child(column().w_full().child(picker).child(table))
 }
 
 fn bar(name: String, ms: u64, ratio: f64) -> View {
@@ -617,12 +1430,27 @@ fn ranked(report: &BuildAnalysis, query: &str, group: usize) -> Vec<usize> {
     ids
 }
 
+fn state_label(status: BuildTaskStatus) -> String {
+    match status {
+        BuildTaskStatus::Executed => tr_string("analysis.state_executed")(),
+        BuildTaskStatus::UpToDate => tr_string("analysis.state_up_to_date")(),
+        BuildTaskStatus::FromCache => tr_string("analysis.state_from_cache")(),
+        BuildTaskStatus::Failed => tr_string("analysis.state_failed")(),
+        BuildTaskStatus::Skipped => tr_string("analysis.state_skipped")(),
+    }
+}
+
+const GANTT_LABEL_WIDTH: f32 = 115.;
+
 fn tasks(
     data: Signal<Arc<BuildAnalysis>>,
     group: Signal<usize>,
     query: Signal<String>,
 ) -> impl IntoElement {
     let chosen = signal(None::<usize>);
+    let window = signal(GanttWindow::default());
+    let drag = signal(None::<(f32, f32)>);
+    let width = signal(0f32);
     effect(move || {
         let _ = query.get();
         chosen.set(None);
@@ -637,177 +1465,529 @@ fn tasks(
                 .child(dynamic(move || {
                     let report = data.get();
                     let query = query.get().to_lowercase();
-                    let mut rows = column().px_2().gap_1();
-                    let mut threads = BTreeMap::new();
+                    let critical = report.critical_path();
+                    let critical_set = critical
+                        .iter()
+                        .copied()
+                        .collect::<std::collections::HashSet<_>>();
                     let mut span = report.elapsed_ms.max(1);
+                    for task in &report.tasks {
+                        if let Some(start) = task.start_ms {
+                            span = span.max(start.saturating_add(task.elapsed_ms));
+                        }
+                    }
+                    let w = window.get();
+                    let visible = w.visible_ms(span);
+                    let mut rows = column().px_2().gap_1();
+                    let range_text = if w.is_full() {
+                        format!("0 ms – {span} ms")
+                    } else {
+                        format!(
+                            "{} ms – {} ms ({:.0}%)",
+                            visible.0,
+                            visible.1,
+                            w.span() * 100.
+                        )
+                    };
+                    let toolbar = row()
+                        .h(px(28.))
+                        .flex_wrap()
+                        .child(
+                            text(tr("analysis.timeline"))
+                                .text_size(px(12.))
+                                .text_color(|| theme().foreground),
+                        )
+                        .child(view().flex_1())
+                        .child(
+                            text(range_text)
+                                .test_id("analysis.gantt-range")
+                                .flex_shrink_0()
+                                .text_size(px(11.5))
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::ChevronLeft,
+                                tr("analysis.gantt_pan_left"),
+                                || false,
+                                move || {
+                                    window.update(|current| {
+                                        *current = current.panned(-current.span() * 0.25)
+                                    })
+                                },
+                            )
+                            .test_id("analysis.gantt-pan-left")
+                            .disabled(move || window.get().start <= 0.0001),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::ChevronRight,
+                                tr("analysis.gantt_pan_right"),
+                                || false,
+                                move || {
+                                    window.update(|current| {
+                                        *current = current.panned(current.span() * 0.25)
+                                    })
+                                },
+                            )
+                            .test_id("analysis.gantt-pan-right")
+                            .disabled(move || window.get().end >= 0.9999),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::ZoomIn,
+                                tr("analysis.gantt_zoom_in"),
+                                || false,
+                                move || {
+                                    window.update(|current| *current = current.zoomed(0.75, 0.5))
+                                },
+                            )
+                            .test_id("analysis.gantt-zoom-in")
+                            .disabled(move || {
+                                window.get().span() <= GanttWindow::MIN_SPAN + 0.0001
+                            }),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::ZoomOut,
+                                tr("analysis.gantt_zoom_out"),
+                                || false,
+                                move || {
+                                    window.update(|current| *current = current.zoomed(1.25, 0.5))
+                                },
+                            )
+                            .test_id("analysis.gantt-zoom-out")
+                            .disabled(move || window.get().is_full()),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::RotateCcw,
+                                tr("analysis.gantt_reset"),
+                                || false,
+                                move || window.set(GanttWindow::default()),
+                            )
+                            .test_id("analysis.gantt-reset")
+                            .disabled(move || window.get().is_full()),
+                        );
+                    rows = rows.child(toolbar);
+                    let mut threads = BTreeMap::new();
                     for (i, t) in report.tasks.iter().enumerate() {
                         if let Some(start) = t.start_ms
                             && task_name(t).to_lowercase().contains(&query)
+                            && w.overlaps(start, t.elapsed_ms, span)
                         {
                             threads
                                 .entry(t.thread.clone())
                                 .or_insert_with(Vec::new)
                                 .push((i, t, start));
-                            span = span.max(start.saturating_add(t.elapsed_ms));
                         }
                     }
                     if !threads.is_empty() {
                         let mut ruler = view().flex_row().flex_1().justify_between();
                         for i in 0..=4 {
+                            let ms =
+                                visible.0 + (visible.1.saturating_sub(visible.0)) * i as u64 / 4;
                             ruler = ruler.child(
-                                text(format!("{} ms", span.saturating_mul(i) / 4))
+                                text(format!("{ms} ms"))
+                                    .test_id(&format!("analysis.gantt-ruler-{i}"))
                                     .min_w(px(0.))
                                     .truncate()
-                                    .text_size(px(12.))
-                                    .text_color(|| theme().foreground),
+                                    .text_size(px(11.5))
+                                    .text_color(|| theme().muted_foreground),
                             );
                         }
-                        rows = rows.child(
+                        let mut chart_rows = column().w_full().gap_0p5();
+                        chart_rows = chart_rows.child(
                             row()
-                                .h(px(24.))
+                                .h(px(22.))
                                 .child(
-                                    text(tr("analysis.timeline"))
-                                        .w(px(115.))
-                                        .max_w(relative(0.35))
+                                    text(tr("analysis.thread"))
+                                        .w(px(GANTT_LABEL_WIDTH))
+                                        .flex_shrink_0()
                                         .truncate()
-                                        .text_size(px(12.)),
+                                        .text_size(px(11.5))
+                                        .text_color(|| theme().muted_foreground),
                                 )
                                 .child(ruler),
                         );
-                    }
-                    for (thread, items) in threads {
-                        let expanded = signal(false);
-                        let details = items.iter().map(|(i, _, _)| *i).collect::<Vec<_>>();
-                        let mut track = view()
-                            .relative()
-                            .flex_1()
-                            .h(px(24.))
-                            .overflow_hidden()
-                            .bg(|| theme().muted);
-                        for (i, t, start) in items {
-                            let name = task_name(t);
-                            let cached = t.cached;
-                            let hint = format!("{name}   {} ms", t.elapsed_ms);
-                            track = track.child(
-                                button()
-                                    .absolute()
-                                    .left(relative(start as f32 / span as f32))
-                                    .top(px(2.))
-                                    .h(px(20.))
-                                    .rounded(px(3.))
-                                    .w(relative(t.elapsed_ms as f32 / span as f32))
-                                    .min_w(px(2.))
-                                    .overflow_hidden()
-                                    .bg(move || {
-                                        if chosen.get() == Some(i) {
-                                            theme().ring.opacity(0.55)
-                                        } else if cached {
-                                            theme().muted_foreground.opacity(0.28)
-                                        } else {
-                                            theme().ring.opacity(0.24)
-                                        }
-                                    })
-                                    .hover(|s| s.opacity(0.82))
-                                    .on_press(move || {
-                                        chosen.update(|current| {
-                                            *current = (*current != Some(i)).then_some(i)
+                        for (thread, items) in threads {
+                            let expanded = signal(false);
+                            let details = items.iter().map(|(i, _, _)| *i).collect::<Vec<_>>();
+                            let mut track = view()
+                                .relative()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .h(px(26.))
+                                .overflow_hidden()
+                                .bg(|| theme().muted);
+                            for (i, t, start) in items {
+                                let task = task_name(t);
+                                let start_fraction = start as f32 / span as f32;
+                                let end_fraction =
+                                    start.saturating_add(t.elapsed_ms.max(1)) as f32 / span as f32;
+                                let clipped_start = start_fraction.max(w.start);
+                                let clipped_end = end_fraction.min(w.end);
+                                if clipped_end <= clipped_start {
+                                    continue;
+                                }
+                                let left = w.project(clipped_start).clamp(0., 1.);
+                                let width_fraction =
+                                    ((clipped_end - clipped_start) / w.span()).clamp(0.001, 1.);
+                                let cached = t.cached;
+                                let state = state_label(t.effective_status());
+                                let on_critical = critical_set.contains(&i);
+                                let critical_note = if on_critical {
+                                    tr_string("analysis.critical_path")()
+                                } else {
+                                    String::new()
+                                };
+                                let hint = format!(
+                                    "{task}   {} ms   {state}{}",
+                                    t.elapsed_ms,
+                                    if critical_note.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!("   {critical_note}")
+                                    }
+                                );
+                                track = track.child(
+                                    button()
+                                        .test_id(&format!("analysis.gantt-task-{i}"))
+                                        .absolute()
+                                        .left(relative(left))
+                                        .top(px(3.))
+                                        .h(px(20.))
+                                        .rounded(px(3.))
+                                        .w(relative(width_fraction))
+                                        .min_w(px(3.))
+                                        .overflow_hidden()
+                                        .bg(move || {
+                                            if chosen.get() == Some(i) {
+                                                theme().ring.opacity(0.62)
+                                            } else if on_critical {
+                                                crate::theme::warning().opacity(0.72)
+                                            } else if cached {
+                                                theme().muted_foreground.opacity(0.28)
+                                            } else {
+                                                theme().ring.opacity(0.26)
+                                            }
                                         })
-                                    })
-                                    .tooltip(crate::controls::hint_tooltip(SharedString::from(
-                                        hint,
-                                    )))
-                                    .child(
-                                        text(name)
-                                            .text_size(px(11.))
-                                            .truncate()
-                                            .text_color(|| theme().foreground),
-                                    ),
-                            );
-                        }
-                        rows = rows
-                            .child(
-                                row()
-                                    .child(
-                                        button()
-                                            .w(px(115.))
-                                            .max_w(relative(0.35))
-                                            .h(px(24.))
-                                            .px_1()
-                                            .rounded(px(4.))
-                                            .flex_row()
-                                            .gap_1()
-                                            .items_center()
-                                            .hover(|s| s.bg(|| theme().accent))
-                                            .focus_visible(|s| {
-                                                s.outline(px(2.)).outline_color(|| theme().ring)
+                                        .hover(|s| s.opacity(0.84))
+                                        .selected(move || chosen.get() == Some(i))
+                                        .on_press(move || {
+                                            chosen.update(|current| {
+                                                *current = (*current != Some(i)).then_some(i)
                                             })
-                                            .on_press(move || expanded.update(|v| *v = !*v))
-                                            .child(dynamic(move || {
-                                                lucide_icon(
-                                                    if expanded.get() {
-                                                        Lucide::ChevronDown
-                                                    } else {
-                                                        Lucide::ChevronRight
-                                                    },
-                                                    13.,
-                                                    || color(theme().muted_foreground),
-                                                )
-                                                .into_element()
-                                            }))
-                                            .child(
-                                                text(thread).flex_1().text_size(px(12.)).truncate(),
-                                            ),
-                                    )
-                                    .child(track),
-                            )
-                            .child(when(
-                                move || expanded.get(),
-                                move || {
-                                    let report = data.get_untracked();
-                                    let mut list = column().pl_4();
-                                    for &i in &details {
-                                        let t = &report.tasks[i];
-                                        list = list.child(
+                                        })
+                                        .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                                            hint,
+                                        )))
+                                        .child(
+                                            text(task)
+                                                .text_size(px(11.))
+                                                .truncate()
+                                                .text_color(|| theme().foreground),
+                                        ),
+                                );
+                            }
+                            chart_rows = chart_rows
+                                .child(
+                                    row()
+                                        .child(
                                             button()
-                                                .w_full()
-                                                .h(px(22.))
+                                                .w(px(GANTT_LABEL_WIDTH))
+                                                .flex_shrink_0()
+                                                .h(px(26.))
                                                 .px_1()
                                                 .rounded(px(4.))
                                                 .flex_row()
+                                                .gap_1()
                                                 .items_center()
-                                                .gap_2()
+                                                .hover(|s| s.bg(|| theme().accent))
                                                 .focus_visible(|s| {
                                                     s.outline(px(2.)).outline_color(|| theme().ring)
                                                 })
-                                                .on_press(move || {
-                                                    chosen.update(|v| {
-                                                        *v = (*v != Some(i)).then_some(i)
-                                                    })
-                                                })
-                                                .bg(move || {
-                                                    if chosen.get() == Some(i) {
-                                                        theme().ring.opacity(0.17)
-                                                    } else {
-                                                        AdaptiveColor::TRANSPARENT
-                                                    }
-                                                })
-                                                .hover(|s| s.bg(|| theme().accent))
-                                                .child(label(format!(
-                                                    "{} ms",
-                                                    t.start_ms.unwrap_or_default()
-                                                )))
+                                                .on_press(move || expanded.update(|v| *v = !*v))
+                                                .child(dynamic(move || {
+                                                    lucide_icon(
+                                                        if expanded.get() {
+                                                            Lucide::ChevronDown
+                                                        } else {
+                                                            Lucide::ChevronRight
+                                                        },
+                                                        13.,
+                                                        || color(theme().muted_foreground),
+                                                    )
+                                                    .into_element()
+                                                }))
                                                 .child(
-                                                    text(task_name(t))
+                                                    text(thread)
                                                         .flex_1()
-                                                        .truncate()
-                                                        .text_size(px(12.)),
-                                                )
-                                                .child(label(format!("{} ms", t.elapsed_ms))),
-                                        );
+                                                        .min_w(px(0.))
+                                                        .text_size(px(11.5))
+                                                        .truncate(),
+                                                ),
+                                        )
+                                        .child(track),
+                                )
+                                .child(when(
+                                    move || expanded.get(),
+                                    move || {
+                                        let report = data.get_untracked();
+                                        let mut list = column().pl_4();
+                                        for &i in &details {
+                                            let t = &report.tasks[i];
+                                            let name = task_name(t);
+                                            list = list.child(
+                                                button()
+                                                    .w_full()
+                                                    .h(px(22.))
+                                                    .px_1()
+                                                    .rounded(px(4.))
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .focus_visible(|s| {
+                                                        s.outline(px(2.))
+                                                            .outline_color(|| theme().ring)
+                                                    })
+                                                    .on_press(move || {
+                                                        chosen.update(|v| {
+                                                            *v = (*v != Some(i)).then_some(i)
+                                                        })
+                                                    })
+                                                    .bg(move || {
+                                                        if chosen.get() == Some(i) {
+                                                            theme().ring.opacity(0.17)
+                                                        } else {
+                                                            AdaptiveColor::TRANSPARENT
+                                                        }
+                                                    })
+                                                    .hover(|s| s.bg(|| theme().accent))
+                                                    .child(label(format!(
+                                                        "{} ms",
+                                                        t.start_ms.unwrap_or_default()
+                                                    )))
+                                                    .child(
+                                                        text(name)
+                                                            .flex_1()
+                                                            .truncate()
+                                                            .text_size(px(12.)),
+                                                    )
+                                                    .child(label(format!("{} ms", t.elapsed_ms))),
+                                            );
+                                        }
+                                        list
+                                    },
+                                ));
+                        }
+                        let overlay_left = {
+                            let (a, b) = drag.get().unwrap_or((0., 0.));
+                            w.project(a.min(b)).clamp(0., 1.)
+                        };
+                        let overlay_width = {
+                            let (a, b) = drag.get().unwrap_or((0., 0.));
+                            ((a - b).abs() / w.span()).clamp(0.002, 1.)
+                        };
+                        rows = rows.child(
+                            view()
+                                .test_id("analysis.gantt")
+                                .relative()
+                                .w_full()
+                                .on_layout(move |bounds: &Bounds<Points>| {
+                                    let measured = bounds.size.width.0;
+                                    if measured > 1.
+                                        && (measured - width.get_untracked()).abs() > 0.5
+                                    {
+                                        width.set(measured);
                                     }
-                                    list
-                                },
+                                })
+                                .on_mouse_move(move |e: &nsh_core::MouseEvent| {
+                                    if e.pressed_button != Some(nsh_core::MouseButton::Left) {
+                                        return;
+                                    }
+                                    let measured = width.get_untracked();
+                                    let track = (measured - GANTT_LABEL_WIDTH).max(1.);
+                                    let fraction = ((e.position.x.0 - GANTT_LABEL_WIDTH) / track)
+                                        .clamp(0., 1.);
+                                    if let Some((start, _)) = drag.get_untracked() {
+                                        drag.set(Some((start, fraction)));
+                                    } else {
+                                        drag.set(Some((fraction, fraction)));
+                                    }
+                                })
+                                .on_mouse_up(move |e: &nsh_core::MouseEvent| {
+                                    let Some((a, b)) = drag.get_untracked() else {
+                                        return;
+                                    };
+                                    drag.set(None);
+                                    let measured = width.get_untracked();
+                                    let track = (measured - GANTT_LABEL_WIDTH).max(1.);
+                                    if (a - b).abs() * track > 6. {
+                                        window.update(|current| {
+                                            if e.modifiers.shift {
+                                                *current = current.panned((a - b) * current.span());
+                                            } else {
+                                                *current = current.selected(a, b);
+                                            }
+                                        });
+                                    }
+                                })
+                                .on_wheel(move |e: &nsh_core::WheelEvent| {
+                                    let measured = width.get_untracked();
+                                    let track = (measured - GANTT_LABEL_WIDTH).max(1.);
+                                    let delta = e.delta.points(px(32.));
+                                    if e.modifiers.ctrl || e.modifiers.cmd {
+                                        if delta.y.0 == 0. {
+                                            return;
+                                        }
+                                        let anchor = ((e.position.x.0 - GANTT_LABEL_WIDTH) / track)
+                                            .clamp(0., 1.);
+                                        let factor = if delta.y.0 < 0. { 0.8 } else { 1.25 };
+                                        window.update(|current| {
+                                            *current = current.zoomed(factor, anchor)
+                                        });
+                                    } else {
+                                        let dx = if delta.x.0 != 0. {
+                                            delta.x.0
+                                        } else {
+                                            delta.y.0
+                                        };
+                                        if dx != 0. {
+                                            window.update(|current| {
+                                                *current =
+                                                    current.panned(dx / track * current.span())
+                                            });
+                                        }
+                                    }
+                                })
+                                .child(chart_rows)
+                                .child(when(
+                                    move || drag.get().is_some(),
+                                    move || {
+                                        view()
+                                            .absolute()
+                                            .top(px(0.))
+                                            .bottom(px(0.))
+                                            .left(px(GANTT_LABEL_WIDTH))
+                                            .right(px(0.))
+                                            .child(
+                                                view()
+                                                    .absolute()
+                                                    .top(px(0.))
+                                                    .bottom(px(0.))
+                                                    .left(relative(overlay_left))
+                                                    .w(relative(overlay_width))
+                                                    .rounded(px(2.))
+                                                    .bg(|| theme().ring.opacity(0.16))
+                                                    .border_1()
+                                                    .border_color(|| theme().ring)
+                                                    .pointer_events(PointerEvents::BoxNone),
+                                            )
+                                    },
+                                )),
+                        );
+                    }
+                    if let Some(index) = chosen.get()
+                        && let Some(t) = report.tasks.get(index)
+                    {
+                        let (upstream, downstream) = report.task_links(index);
+                        let mut details = column()
+                            .w_full()
+                            .gap_1()
+                            .p_2()
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(|| theme().border)
+                            .test_id("analysis.task-details");
+                        let mut header = row()
+                            .child(
+                                text(task_name(t))
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(|| theme().foreground),
+                            )
+                            .child(
+                                text(format!(
+                                    "{} ms · {}",
+                                    t.elapsed_ms,
+                                    state_label(t.effective_status())
+                                ))
+                                .text_size(px(11.5))
+                                .text_color(|| theme().muted_foreground),
+                            );
+                        if critical_set.contains(&index) {
+                            header = header.child(
+                                text(tr("analysis.critical_path"))
+                                    .test_id("analysis.critical-badge")
+                                    .text_size(px(11.))
+                                    .text_color(crate::theme::warning),
+                            );
+                        }
+                        details = details.child(header);
+                        let mut meta_parts = Vec::new();
+                        if let Some(start) = t.start_ms {
+                            meta_parts.push(format!("{start} ms"));
+                        }
+                        if !t.thread.is_empty() {
+                            meta_parts.push(t.thread.clone());
+                        }
+                        if let Some(plugin) = (!t.plugin.is_empty()).then_some(t.plugin.clone()) {
+                            meta_parts.push(plugin);
+                        } else if !t.category.is_empty() {
+                            meta_parts.push(t.category.clone());
+                        }
+                        if !t.cache_miss_reason.is_empty() {
+                            meta_parts.push(format!(
+                                "{}: {}",
+                                tr_string("analysis.reason")(),
+                                t.cache_miss_reason
                             ));
+                        }
+                        if !meta_parts.is_empty() {
+                            details = details.child(
+                                text(meta_parts.join(" · "))
+                                    .w_full()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(|| theme().muted_foreground),
+                            );
+                        }
+                        for (label_key, ids, prefix) in [
+                            ("analysis.upstream", upstream, "up"),
+                            ("analysis.downstream", downstream, "down"),
+                        ] {
+                            let mut links = row().flex_wrap().items_center().gap_1();
+                            links = links.child(
+                                text(tr(label_key))
+                                    .flex_shrink_0()
+                                    .text_size(px(11.5))
+                                    .text_color(|| theme().muted_foreground),
+                            );
+                            for id in ids {
+                                let name = task_name(&report.tasks[id]);
+                                links = links.child(
+                                    button()
+                                        .test_id(&format!("analysis.dep-{prefix}-{id}"))
+                                        .h(px(22.))
+                                        .px_1p5()
+                                        .rounded(px(4.))
+                                        .bg(|| theme().muted)
+                                        .hover(|s| s.bg(|| theme().accent))
+                                        .on_press(move || chosen.set(Some(id)))
+                                        .child(
+                                            text(name)
+                                                .text_size(px(11.))
+                                                .text_color(crate::theme::link),
+                                        ),
+                                );
+                            }
+                            details = details.child(links);
+                        }
+                        rows = rows.child(details);
                     }
                     let total = report
                         .tasks
@@ -826,6 +2006,13 @@ fn tasks(
                     let mut last = None;
                     for i in ranked(&report, &query, group.get()) {
                         let t = &report.tasks[i];
+                        if !w.is_full()
+                            && t.start_ms
+                                .is_some_and(|start| !w.overlaps(start, t.elapsed_ms, span))
+                        {
+                            continue;
+                        }
+                        let on_critical = critical_set.contains(&i);
                         let key = match group.get() {
                             1 => Some(&t.module),
                             2 => Some(&t.category),
@@ -845,8 +2032,15 @@ fn tasks(
                         if t.cached {
                             name.push_str(&format!("  · {}", nsh_core::t!("analysis.cached")));
                         }
+                        if on_critical {
+                            name.push_str(&format!(
+                                "  · {}",
+                                nsh_core::t!("analysis.critical_path")
+                            ));
+                        }
                         rows = rows.child(
                             button()
+                                .test_id(&format!("analysis.task-{i}"))
                                 .w_full()
                                 .on_press(move || {
                                     chosen.update(|current| {
@@ -856,6 +2050,8 @@ fn tasks(
                                 .bg(move || {
                                     if chosen.get() == Some(i) {
                                         theme().ring.opacity(0.17)
+                                    } else if on_critical {
+                                        crate::theme::warning().opacity(0.08)
                                     } else {
                                         AdaptiveColor::TRANSPARENT
                                     }
@@ -939,6 +2135,7 @@ fn tasks(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn sample() -> BuildAnalysis {
         BuildAnalysis {
@@ -973,11 +2170,136 @@ mod tests {
         assert_eq!(ranked(&r, "compile", 0), vec![1]);
     }
 
+    fn trace_sample() -> BuildAnalysis {
+        BuildAnalysis {
+            name: "assembleHap".into(),
+            finished: "2026-01-02 | 10:20".into(),
+            command: "hvigorw assembleHap --mode module".into(),
+            elapsed_ms: 1000,
+            success: true,
+            daemon_memory_mb: Some(1800),
+            daemon_memory_limit_mb: Some(2048),
+            tasks: vec![
+                BuildTaskTiming {
+                    module: "lib".into(),
+                    task: "PreBuild".into(),
+                    category: "Build".into(),
+                    plugin: "Build".into(),
+                    elapsed_ms: 50,
+                    start_ms: Some(0),
+                    thread: "Main Thread".into(),
+                    state: BuildTaskStatus::UpToDate,
+                    cached: true,
+                    ..Default::default()
+                },
+                BuildTaskTiming {
+                    module: "lib".into(),
+                    task: "CompileArkTS".into(),
+                    category: "Compile".into(),
+                    plugin: "ArkTS".into(),
+                    elapsed_ms: 300,
+                    start_ms: Some(50),
+                    thread: "Main Thread".into(),
+                    state: BuildTaskStatus::Executed,
+                    cache_miss_reason: "source changed".into(),
+                    always_run: true,
+                    ..Default::default()
+                },
+                BuildTaskTiming {
+                    module: "entry".into(),
+                    task: "CompileArkTS".into(),
+                    category: "Compile".into(),
+                    plugin: "ArkTS".into(),
+                    elapsed_ms: 400,
+                    start_ms: Some(350),
+                    thread: "Main Thread".into(),
+                    state: BuildTaskStatus::Executed,
+                    dependencies: vec!["lib:CompileArkTS".into()],
+                    cache_miss_reason: "source changed".into(),
+                    ..Default::default()
+                },
+                BuildTaskTiming {
+                    module: "entry".into(),
+                    task: "PackageHap".into(),
+                    category: "Package".into(),
+                    plugin: "Hvigor".into(),
+                    elapsed_ms: 100,
+                    start_ms: Some(750),
+                    thread: "Main Thread".into(),
+                    state: BuildTaskStatus::FromCache,
+                    cached: true,
+                    dependencies: vec!["entry:CompileArkTS".into()],
+                    ..Default::default()
+                },
+                BuildTaskTiming {
+                    module: "entry".into(),
+                    task: "SignHap".into(),
+                    category: "Sign".into(),
+                    plugin: "Hvigor".into(),
+                    elapsed_ms: 50,
+                    start_ms: Some(850),
+                    thread: "Main Thread".into(),
+                    state: BuildTaskStatus::Executed,
+                    dependencies: vec!["entry:PackageHap".into()],
+                    ..Default::default()
+                },
+            ],
+            logs: vec![
+                ("warn".into(), "slow node detected in entry".into()),
+                ("info".into(), "build finished".into()),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[component]
+    fn TraceHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        detail(Arc::new(trace_sample()), signal(true), computed(Vec::new))
+    }
+
+    #[component]
+    fn CompareHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let old = Arc::new(BuildAnalysis {
+            name: "previous".into(),
+            finished: "2026-01-02 | 10:15".into(),
+            elapsed_ms: 1200,
+            success: true,
+            tasks: vec![
+                BuildTaskTiming {
+                    module: "entry".into(),
+                    task: "CompileArkTS".into(),
+                    elapsed_ms: 900,
+                    start_ms: Some(0),
+                    ..Default::default()
+                },
+                BuildTaskTiming {
+                    module: "entry".into(),
+                    task: "PackageHap".into(),
+                    elapsed_ms: 300,
+                    start_ms: Some(900),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        let new = Arc::new(trace_sample());
+        let all = computed({
+            let old = old.clone();
+            let new = new.clone();
+            move || vec![old.clone(), new.clone()]
+        });
+        detail(new, signal(true), all)
+    }
+
     #[component]
     fn BuildHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
-        detail(Arc::new(sample()), signal(true))
+        detail(Arc::new(sample()), signal(true), computed(Vec::new))
     }
 
     #[component]
@@ -1043,8 +2365,98 @@ mod tests {
         ui.wait_for("Total build duration")?;
         ui.press("Tasks")?;
         ui.wait_for("No Grouping")?;
-        ui.wait_for("CompileArkTS")?;
+        ui.wait_for("id:analysis.task-1")?;
         ui.press("Warn")?;
         Ok(())
+    }
+
+    #[test]
+    fn gantt_zooms_pans_and_navigates_task_dependencies() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TraceHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(1180.), px(720.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("Total build duration")?;
+        ui.press("Tasks")?;
+        ui.wait_for("id:analysis.gantt")?;
+        ui.wait_for("id:analysis.gantt-task-2")?;
+        ui.wait_for("id:analysis.task-0")?;
+        ui.press("id:analysis.gantt-zoom-in")?;
+        ui.wait_for("125 ms – 875 ms (75%)")?;
+        ui.wait_for_gone("id:analysis.task-0", Duration::from_secs(1))?;
+        ui.press("id:analysis.gantt-pan-right")?;
+        ui.wait_for("250 ms – 1000 ms (75%)")?;
+        ui.press("id:analysis.gantt-reset")?;
+        ui.wait_for("0 ms – 1000 ms")?;
+        ui.press("id:analysis.gantt-task-2")?;
+        ui.wait_for("id:analysis.task-details")?;
+        ui.wait_for("id:analysis.dep-up-1")?;
+        ui.wait_for("id:analysis.dep-down-3")?;
+        ui.press("id:analysis.dep-up-1")?;
+        ui.wait_for("id:analysis.dep-down-2")?;
+        ui.wait_for("id:analysis.critical-badge")?;
+        Ok(())
+    }
+
+    #[test]
+    fn insights_and_plugins_views_show_cache_memory_and_shares() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TraceHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(1120.), px(720.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("Total build duration")?;
+        ui.press("id:analysis.mode")?;
+        ui.wait_for("Optimization Insights")?;
+        ui.press("Optimization Insights")?;
+        ui.wait_for("id:analysis.insights")?;
+        ui.wait_for("id:analysis.insight-0")?;
+        ui.wait_for("Cache Miss")?;
+        ui.wait_for("Hvigor Daemon Memory Pressure")?;
+        ui.wait_for("id:analysis.warning-0")?;
+        ui.press("id:analysis.mode")?;
+        ui.wait_for("Plugins")?;
+        ui.press("Plugins")?;
+        ui.wait_for("id:analysis.plugins")?;
+        ui.wait_for("id:analysis.plugin-0")?;
+        ui.wait_for("id:analysis.treemap")?;
+        Ok(())
+    }
+
+    #[test]
+    fn compare_view_shows_deltas_between_history_entries() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CompareHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(1120.), px(720.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("Total build duration")?;
+        ui.press("id:analysis.mode")?;
+        ui.wait_for("Compare Builds")?;
+        ui.press("Compare Builds")?;
+        ui.wait_for("id:analysis.compare")?;
+        ui.wait_for("id:analysis.compare-baseline")?;
+        ui.wait_for("id:analysis.compare-row-0")?;
+        ui.wait_for("1200 ms → 1000 ms (-200 ms)")?;
+        Ok(())
+    }
+
+    #[test]
+    fn treemap_layout_tiles_the_full_area() {
+        let items = vec![
+            BuildPluginShare {
+                name: "ArkTS".into(),
+                elapsed_ms: 700,
+                tasks: 2,
+                share: 0.7,
+            },
+            BuildPluginShare {
+                name: "Hvigor".into(),
+                elapsed_ms: 300,
+                tasks: 2,
+                share: 0.3,
+            },
+        ];
+        let rects = treemap_layout(&items, 400., 200.);
+        assert_eq!(rects.len(), 2);
+        let area: f32 = rects.iter().map(|r| r.w * r.h).sum();
+        assert!((area - 80000.).abs() < 1.);
+        let big = rects.iter().find(|r| r.index == 0).unwrap();
+        assert!((big.w * big.h) > 50000.);
     }
 }

@@ -40,6 +40,7 @@ pub(crate) struct Summary {
     pub elapsed_ms: Option<u64>,
     pub tasks: Vec<BuildTaskTiming>,
     pub diagnostics: Vec<Diagnostic>,
+    pub sync: Option<open_deveco_core::BuildSyncReport>,
 }
 
 #[derive(Clone, Default)]
@@ -135,6 +136,7 @@ impl Outputs {
         if let Some(rep) = report {
             result.elapsed_ms = Some(rep.elapsed_ms);
             result.diagnostics.clone_from(&rep.diagnostics);
+            result.sync = rep.sync.clone();
             result.tasks = rep
                 .task_timings
                 .iter()

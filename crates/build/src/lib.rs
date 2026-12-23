@@ -19,6 +19,7 @@ mod reload;
 mod runner;
 mod service;
 pub mod signing;
+mod sync;
 mod whitescan;
 
 pub use build_runner::BuildRunner;

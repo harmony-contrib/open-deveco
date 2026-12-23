@@ -1,8 +1,8 @@
-use open_deveco_core::{BuildAnalysis, BuildTaskTiming, CoreError, CoreResult};
+use open_deveco_core::{BuildAnalysis, BuildTaskStatus, BuildTaskTiming, CoreError, CoreResult};
 use regex::Regex;
 use serde_json::Value;
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     fs,
     io::{ErrorKind, Read},
     path::Path,
@@ -22,7 +22,7 @@ fn task(name: &str) -> BuildTaskTiming {
 pub(crate) fn task_timings(lines: &[String], module: &str) -> Vec<BuildTaskTiming> {
     static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
     static TASK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(Finished|UP-TO-DATE|FROM-CACHE|CACHED|FAILED)\s+(:[^\s]+?)(?:\.{3})?(?:\s+after\s+(.+))?\s*$").unwrap()
+        Regex::new(r"(?i)\b(Finished|UP-TO-DATE|FROM-CACHE|CACHED|EXECUTED|FAILED|SKIPPED)\s+(:[^\s]+?)(?:\.{3})?(?:\s+after\s+(.+))?\s*$").unwrap()
     });
     static STAGE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^✓ \[\d+/\d+\] (.+) \((\d+(?:\.\d+)?)(ms|s)\)$").unwrap());
@@ -43,12 +43,16 @@ pub(crate) fn task_timings(lines: &[String], module: &str) -> Vec<BuildTaskTimin
             }
             let captures = TASK.captures(&line)?;
             let mut item = task(&captures[2]);
-            item.cached = matches!(
-                captures[1].to_ascii_uppercase().as_str(),
-                "UP-TO-DATE" | "FROM-CACHE" | "CACHED"
-            );
+            item.state = match captures[1].to_ascii_uppercase().as_str() {
+                "UP-TO-DATE" => BuildTaskStatus::UpToDate,
+                "FROM-CACHE" | "CACHED" => BuildTaskStatus::FromCache,
+                "FAILED" => BuildTaskStatus::Failed,
+                "SKIPPED" => BuildTaskStatus::Skipped,
+                _ => BuildTaskStatus::Executed,
+            };
+            item.cached = item.state.is_cached();
             let mut rest = captures.get(3).map(|m| m.as_str()).unwrap_or("").trim();
-            if rest.is_empty() && !item.cached {
+            if rest.is_empty() && !item.cached && item.state != BuildTaskStatus::Failed {
                 return None;
             }
             let mut ms = 0.;
@@ -139,11 +143,27 @@ pub(crate) fn trace(path: &Path) -> CoreResult<BuildAnalysis> {
             if let (Some(name), Some(duration), Some(start)) =
                 (e["name"].as_str(), e["dur"].as_f64(), e["ts"].as_f64())
             {
+                let args = &e["args"];
                 let mut t = task(name);
                 t.elapsed_ms = (duration / 1000.).round() as u64;
-                t.start_ms = Some((start / 1000.) as u64);
-                t.cached = e["args"]["cached"] == true;
+                t.start_ms = Some((start / 1000.).round() as u64);
                 t.category = string(&e["cat"]);
+                if let Some(status) = status_value(args) {
+                    t.state = status;
+                } else if args["cached"] == true {
+                    t.state = BuildTaskStatus::FromCache;
+                }
+                t.cached = t.state.is_cached();
+                t.plugin = text_value(args, &["plugin", "taskGroup", "group"]);
+                if t.plugin.is_empty() {
+                    t.plugin = t.category.clone();
+                }
+                t.dependencies = dependencies_value(args);
+                t.cache_miss_reason = text_value(
+                    args,
+                    &["cacheMissReason", "cacheReason", "missReason", "reason"],
+                );
+                t.always_run = always_run_value(args);
                 t.thread = e["tid"].to_string().trim_matches('"').into();
                 report.tasks.push(t);
             }
@@ -176,16 +196,21 @@ fn string(v: &Value) -> String {
 }
 
 fn hvigor(events: &[Value], report: &mut BuildAnalysis) {
-    let mut cached = HashSet::new();
+    let mut cached = HashMap::new();
     for e in events {
         let a = &e["additional"];
         let head = &e["head"];
         let name = head["name"].as_str().unwrap_or_default();
         if head["type"] == "log" {
-            if (name.starts_with("UP-TO-DATE ") || name.starts_with("FROM-CACHE "))
-                && let Some(id) = a["durationId"].as_str()
-            {
-                cached.insert(id);
+            let status = log_status(name);
+            if let (Some(status), Some(id)) = (status, a["durationId"].as_str()) {
+                cached.insert(id.to_owned(), status);
+            }
+            if let Some((used, limit)) = daemon_memory(name) {
+                report.daemon_memory_mb = Some(used);
+                if limit.is_some() {
+                    report.daemon_memory_limit_mb = limit;
+                }
             }
             if report.logs.len() < 5000 {
                 report
@@ -240,13 +265,143 @@ fn hvigor(events: &[Value], report: &mut BuildAnalysis) {
             continue;
         }
         t.category = string(&a["category"]);
-        t.cached = e["head"]["id"]
+        let mapped = e["head"]["id"]
             .as_str()
-            .is_some_and(|id| cached.contains(id));
+            .and_then(|id| cached.get(id).copied());
+        t.state = mapped
+            .or_else(|| status_value(a))
+            .or_else(|| status_value(&e["body"]))
+            .unwrap_or(BuildTaskStatus::Executed);
+        t.cached = t.state.is_cached();
+        t.plugin = text_value(a, &["plugin", "taskGroup", "group"]);
+        if t.plugin.is_empty() {
+            t.plugin = t.category.clone();
+        }
+        t.dependencies = dependencies_value(a);
+        if t.dependencies.is_empty() {
+            t.dependencies = dependencies_value(&e["body"]);
+        }
+        t.cache_miss_reason = text_value(
+            a,
+            &["cacheMissReason", "cacheReason", "missReason", "reason"],
+        );
+        if t.cache_miss_reason.is_empty() {
+            t.cache_miss_reason = text_value(
+                &e["body"],
+                &["cacheMissReason", "cacheReason", "missReason", "reason"],
+            );
+        }
+        t.always_run = always_run_value(a);
         t.start_ms = Some(start);
         t.elapsed_ms = elapsed_ms;
         report.tasks.push(t);
     }
+}
+
+fn log_status(name: &str) -> Option<BuildTaskStatus> {
+    let upper = name.trim_start().to_ascii_uppercase();
+    if upper.starts_with("UP-TO-DATE ") {
+        Some(BuildTaskStatus::UpToDate)
+    } else if upper.starts_with("FROM-CACHE ") || upper.starts_with("CACHED ") {
+        Some(BuildTaskStatus::FromCache)
+    } else if upper.starts_with("FAILED ") {
+        Some(BuildTaskStatus::Failed)
+    } else if upper.starts_with("EXECUTED ") {
+        Some(BuildTaskStatus::Executed)
+    } else if upper.starts_with("SKIPPED ") {
+        Some(BuildTaskStatus::Skipped)
+    } else {
+        None
+    }
+}
+
+fn status_value(value: &Value) -> Option<BuildTaskStatus> {
+    let raw = value["state"]
+        .as_str()
+        .or_else(|| value["status"].as_str())
+        .or_else(|| value["cacheStatus"].as_str())
+        .or_else(|| value["hvigorStatus"].as_str())?;
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "UP-TO-DATE" | "UP_TO_DATE" | "UPTODATE" => Some(BuildTaskStatus::UpToDate),
+        "FROM-CACHE" | "FROM_CACHE" | "CACHED" | "CACHE" => Some(BuildTaskStatus::FromCache),
+        "FAILED" | "FAIL" | "ERROR" => Some(BuildTaskStatus::Failed),
+        "SKIPPED" | "SKIP" | "NO-SOURCE" => Some(BuildTaskStatus::Skipped),
+        "EXECUTED" | "SUCCESS" | "SUCCEEDED" | "FINISHED" => Some(BuildTaskStatus::Executed),
+        _ => None,
+    }
+}
+
+fn text_value(value: &Value, keys: &[&str]) -> String {
+    keys.iter()
+        .find_map(|key| value[*key].as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+fn dependencies_value(value: &Value) -> Vec<String> {
+    let Some(raw) = ["dependencies", "dependsOn", "deps", "upstream"]
+        .iter()
+        .find_map(|key| value.get(*key).filter(|v| !v.is_null()))
+    else {
+        return Vec::new();
+    };
+    if let Some(text) = raw.as_str() {
+        return text
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
+    raw.as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn always_run_value(value: &Value) -> bool {
+    value["alwaysRun"] == true
+        || value["cacheable"] == false
+        || value["always_run"] == true
+        || value["skipCache"] == true
+}
+
+fn bytes_from(value: f64, unit: &str) -> u64 {
+    let scale = if unit.eq_ignore_ascii_case("gb") {
+        1024.
+    } else {
+        1.
+    };
+    (value * scale).round() as u64
+}
+
+/// Parse Hvigor daemon heap lines such as
+/// `Hvigor daemon memory usage 1536 MB / 2048 MB`.
+pub(crate) fn daemon_memory(line: &str) -> Option<(u64, Option<u64>)> {
+    let lower = line.to_ascii_lowercase();
+    if !lower.contains("daemon") {
+        return None;
+    }
+    if !(lower.contains("memory") || lower.contains("heap")) {
+        return None;
+    }
+    static SIZE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(\d+(?:\.\d+)?)\s*(mb|gb)\b").unwrap());
+    let mut sizes = SIZE.captures_iter(line).filter_map(|c| {
+        let value = c[1].parse::<f64>().ok()?;
+        Some(bytes_from(value, &c[2]))
+    });
+    let used = sizes.next()?;
+    let limit = sizes.next();
+    Some((used, limit))
 }
 
 fn interval(e: &Value) -> Option<(u64, u64)> {
@@ -317,5 +472,66 @@ mod tests {
         assert!(h[0].tasks[0].cached);
         assert!(h[0].tasks[1].nested);
         assert_eq!(h[0].tasks[1].start_ms, Some(1));
+    }
+
+    #[test]
+    fn profile_trace_keeps_cache_state_dependencies_plugins_and_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report-02.json");
+        fs::write(
+            &path,
+            r#"{"events":[
+                {"head":{"name":"entry:assembleHap","type":"duration","id":"A"},"body":{"startTime":1000000,"endTime":9000000,"tid":"Main Thread"},"additional":{"category":"Build","plugin":"Hvigor","dependencies":[]}},
+                {"head":{"name":"entry:CompileArkTS","type":"duration","id":"B"},"body":{"startTime":2000000,"endTime":7000000,"tid":"Main Thread"},"additional":{"category":"ArkTS","plugin":"ArkTS","dependencies":["entry:assembleHap"],"cacheMissReason":"source changed","alwaysRun":true}},
+                {"head":{"name":"UP-TO-DATE :entry:PreBuild","type":"log"},"additional":{"durationId":"C","logType":"info"}},
+                {"head":{"type":"duration","name":"entry:PreBuild","id":"C"},"body":{"startTime":1000000,"endTime":2000000,"tid":"Main Thread"}},
+                {"head":{"name":"FROM-CACHE :entry:PackageHap","type":"log"},"additional":{"durationId":"D","logType":"info"}},
+                {"head":{"type":"duration","name":"entry:PackageHap","id":"D"},"body":{"startTime":8500000,"endTime":8900000,"tid":"Main Thread"}},
+                {"head":{"name":"Hvigor daemon heap usage 1536 MB / 2048 MB","type":"log"},"additional":{"logType":"info"}},
+                {"head":{"type":"mark","name":"assembleHap"},"body":{"startTime":1000000,"endTime":9000000},"additional":{"state":"success","markType":"history"}}
+            ]}"#,
+        )
+        .unwrap();
+        let report = trace(&path).unwrap();
+        assert_eq!(report.daemon_memory_mb, Some(1536));
+        assert_eq!(report.daemon_memory_limit_mb, Some(2048));
+        let arkts = report
+            .tasks
+            .iter()
+            .find(|t| t.task == "CompileArkTS")
+            .unwrap();
+        assert_eq!(arkts.state, BuildTaskStatus::Executed);
+        assert_eq!(arkts.dependencies, vec!["entry:assembleHap".to_owned()]);
+        assert_eq!(arkts.cache_miss_reason, "source changed");
+        assert!(arkts.always_run);
+        assert_eq!(arkts.plugin, "ArkTS");
+        let prebuild = report.tasks.iter().find(|t| t.task == "PreBuild").unwrap();
+        assert_eq!(prebuild.state, BuildTaskStatus::UpToDate);
+        assert!(prebuild.cached);
+        let package = report
+            .tasks
+            .iter()
+            .find(|t| t.task == "PackageHap")
+            .unwrap();
+        assert_eq!(package.state, BuildTaskStatus::FromCache);
+        assert!(package.cached);
+    }
+
+    #[test]
+    fn logs_map_executed_failed_and_skipped_states() {
+        let tasks = task_timings(
+            &[
+                "EXECUTED :entry:CompileArkTS after 2 s".into(),
+                "SKIPPED :entry:Test after 0 ms".into(),
+                "FAILED :entry:SignHap after 10 ms".into(),
+                "FROM-CACHE :entry:PreBuild".into(),
+            ],
+            "entry",
+        );
+        assert_eq!(tasks.len(), 4);
+        assert_eq!(tasks[0].state, BuildTaskStatus::Executed);
+        assert_eq!(tasks[1].state, BuildTaskStatus::Skipped);
+        assert_eq!(tasks[2].state, BuildTaskStatus::Failed);
+        assert_eq!(tasks[3].state, BuildTaskStatus::FromCache);
     }
 }
