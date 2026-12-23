@@ -1009,11 +1009,7 @@ fn right_pins() -> impl Iterator<Item = &'static str> {
     ]
     .into_iter()
     .map(R::i18n_key)
-    .chain([
-        BottomTab::ScreenMirroring.i18n_key(),
-        "tabs.device",
-        "tabs.ohpm",
-    ])
+    .chain([BottomTab::ScreenMirroring.i18n_key()])
 }
 
 pub(super) fn default_stripe_pins() -> impl Iterator<Item = &'static str> {

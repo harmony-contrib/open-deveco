@@ -573,6 +573,15 @@ pub(super) fn stripe(left: bool, focus: [Signal<bool>; 6]) -> impl IntoElement {
                     .map(move |entry| when(move || entry.in_stripe(), move || icon(entry, None))),
             )
             .child(gap)
+            .child(when(
+                || {
+                    dock::tools().any(|tool| {
+                        matches!(tool.slot(), Slot::RightBottom | Slot::BottomRight)
+                            && tool.in_stripe()
+                    })
+                },
+                divider,
+            ))
             .child(segment(Slot::RightBottom, focus))
             .child(segment(Slot::BottomRight, focus))
     }
@@ -622,13 +631,14 @@ mod tests {
             let git = bounds("id:stripe.tool.vcs.git")?;
             assert_eq!(problems.origin.y.0 - terminal.origin.y.0, 40.);
             assert_eq!(git.origin.y.0 - problems.origin.y.0, 40.);
-            for id in ["tabs.previewer", "tabs.device", "tabs.ohpm"] {
-                let tool = bounds(&format!("id:stripe.tool.{id}"))?;
-                assert!(tool.origin.x >= right.origin.x);
-            }
+            let previewer = bounds("id:stripe.tool.tabs.previewer")?;
+            assert!(previewer.origin.x >= right.origin.x);
             let mirror = bounds("id:stripe.tool.device_tools.mirror")?;
             assert!(mirror.origin.x >= left.origin.x);
             assert!(mirror.origin.x + mirror.size.width <= left.origin.x + left.size.width);
+            for id in ["tabs.device", "tabs.ohpm"] {
+                assert!(screen.layout(&format!("id:stripe.tool.{id}"))?.is_none());
+            }
             for id in [
                 "source.hierarchy",
                 "source.include_hierarchy",
@@ -666,6 +676,32 @@ mod tests {
         app.press_key("escape")?;
         app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
         assert!(app.screen().layout(icon)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn independent_windows_are_available_from_more_and_can_be_pinned() -> Result<(), String> {
+        let mut app = workspace(Os::MacOs);
+        app.wait_for("id:stripe.more")?;
+        for key in ["tabs.device", "tabs.ohpm"] {
+            let open = format!("id:stripe.open.{key}");
+            let icon = format!("id:stripe.tool.{key}");
+            let pin = format!("id:stripe.pin.{key}");
+            assert!(app.screen().layout(&icon)?.is_none());
+            app.press("id:stripe.more")?;
+            app.type_text("id:stripe.search", key)?;
+            app.wait_for(&open)?;
+            app.press(&pin)?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+            app.wait_for(&icon)?;
+            app.press("id:stripe.more")?;
+            app.type_text("id:stripe.search", key)?;
+            app.press(&pin)?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+            app.wait_for_gone(&icon, Duration::from_secs(1))?;
+        }
         Ok(())
     }
 
