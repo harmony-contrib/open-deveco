@@ -1,8 +1,8 @@
 //! The toolbar and the dialog share a saved selection. A dialog edits a private
 //! copy so changing rows or pressing Escape never mutates an in-flight request.
 use open_deveco_core::{
-    BuildMode, BuildRequest, BuildTarget, BuildTask, ModuleInfo, ModuleKind, ProjectInfo,
-    RunConfiguration, RunConfigurations,
+    AppAnalyzerCategory, BuildMode, BuildRequest, BuildTarget, BuildTask, CloudTestRequest,
+    ModuleInfo, ModuleKind, ProjectInfo, RunConfiguration, RunConfigurations, ToolchainSettings,
 };
 
 use super::{IdeState, StatusText, app_services, push_log, state};
@@ -133,6 +133,29 @@ pub(crate) fn quality_target() -> open_deveco_core::AppQualityRequest {
 
 pub(crate) fn active_product() -> String {
     state().with(|s| active(s).product_name.clone())
+}
+
+/// Cloud Testing shares the active product, module, target and build mode
+/// with local AppAnalyzer sessions, but always builds an APP package.
+pub(crate) fn cloud_test_request(
+    categories: Vec<AppAnalyzerCategory>,
+    toolchain: ToolchainSettings,
+) -> CloudTestRequest {
+    state().with(|s| {
+        let c = active(s);
+        let module = s.project.modules.iter().find(|m| m.name == c.module_name);
+        CloudTestRequest {
+            project_root: s.project.root.clone(),
+            module_root: module.map(|m| m.root.clone()).unwrap_or_default(),
+            module_name: c.module_name.clone(),
+            product: c.product_name.clone(),
+            target_name: c.target_name.clone(),
+            build_mode: c.build_mode.as_str().to_owned(),
+            bundle_name: active_bundle(s),
+            categories: categories.clone(),
+            toolchain: toolchain.clone(),
+        }
+    })
 }
 
 fn product(s: &IdeState) -> Option<&open_deveco_core::ProductSigning> {

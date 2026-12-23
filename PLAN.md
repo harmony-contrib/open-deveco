@@ -211,6 +211,7 @@
    - [x] [Profiler](docs/module-profiler.md) 支持 ArkVM 动态堆快照、能耗采样与 Inspector 请求分析。
    - [#230](https://github.com/harmony-contrib/open-deveco/issues/230) [Profiler](docs/module-profiler.md) 提供实时监控、多会话导入导出、分配采样、线程泳道及应用体检基线。[数据库检查器](docs/module-device.md) 支持设备事务写入、偏好设置集合和数据导出。
    - [x] [#83](https://github.com/harmony-contrib/open-deveco/issues/83) [AppAnalyzer 与图形分析](docs/module-profiler.md) 支持本地自动和手动体检、分项阈值、报告导出、RenderService 节点分步查看和绘制区域叠加。
+   - [#470](https://github.com/harmony-contrib/open-deveco/issues/470) [AppAnalyzer](docs/module-profiler.md) 增加云测试入口与只读预检确认流程，区分未配置、未登录、权限不足和就绪状态，确认后构建签名 APP 并提交 AGC 任务，支持取消返回焦点和任务状态查看。
    - [#501](https://github.com/harmony-contrib/open-deveco/issues/501) [Profiler 与设备](docs/module-profiler.md) 新增右侧 Graphics Profiler（帧流、Render Pass / Draw Call、GPU 计数器、资源检查器与画布叠加）、停靠式 Simulator 与底部 Simulator Profiler，以及全画布场景模板库、同步游标/时间标尺、时间标记和多会话对比。
    - [x] [#19](https://github.com/harmony-contrib/open-deveco/issues/19) [FaultLog 堆栈分析](docs/module-profiler.md) 支持完整日志、离线导入、ArkTS Source Map 与 Native LLVM 反解、工程帧源码跳转。
 3. **测试与代码质量体系**：

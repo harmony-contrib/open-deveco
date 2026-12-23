@@ -1,4 +1,5 @@
 //! AppAnalyzer shares the workspace's active product, build mode and device.
+mod cloud;
 mod results;
 mod settings;
 
@@ -61,6 +62,7 @@ struct State {
     selected_check: Option<usize>,
     stage: QualityStage,
     progress: Option<Arc<AtomicU8>>,
+    cloud: cloud::CloudUi,
 }
 
 fn state() -> Signal<State> {
@@ -85,6 +87,7 @@ fn cancel() {
 }
 pub(crate) fn reset() {
     cancel();
+    cloud::cancel();
     state().set(State::default())
 }
 fn go(page: Page) {
@@ -658,6 +661,7 @@ fn home() -> impl IntoElement {
                     go(Page::Settings)
                 })),
         )
+        .child(cloud::home())
         .child(graphics_button())
 }
 
@@ -810,6 +814,7 @@ pub(crate) fn body() -> impl IntoElement {
                     ))
             }),
         )
+        .child(when(cloud::dialog_open, cloud::dialog))
 }
 
 #[cfg(test)]
@@ -820,11 +825,15 @@ mod tests {
     use nsh_engine::{EngineConfig, Points, Root, Size};
     use nsh_testing::Headless;
     use open_deveco_core::{
-        AppServices, CoreResult, LogRecordLevel, ModuleInfo, ModuleKind, ModuleTargetInfo,
+        AppServices, CloudTestConfirmation, CloudTestDevice, CloudTestPermissionIssue,
+        CloudTestPreflight, CloudTestRequest, CloudTestState, CloudTestTask, CloudTestTaskStatus,
+        CoreError, CoreResult, LogRecordLevel, ModuleInfo, ModuleKind, ModuleTargetInfo,
         OutlineSymbol, ProductInfo, ProjectInfo, ProjectService, ProjectTreeItem,
-        RecentProjectRecord, ResourceEntry, RunConfiguration, RunConfigurations, ToolchainSettings,
+        RecentProjectRecord, ResourceEntry, RunConfiguration, RunConfigurations, TestEvent,
+        TestRunReport, TestRunRequest, TestService, TestSuite, ToolchainSettings,
     };
     use std::path::Path;
+    use std::sync::atomic::AtomicUsize;
 
     static QUALITY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -1554,6 +1563,318 @@ mod tests {
             )
         );
         app.wait_for("Build Mode · preview")?;
+        Ok(())
+    }
+
+    struct CloudMock {
+        access: std::sync::Mutex<Option<CloudTestState>>,
+        sign_in_access: std::sync::Mutex<Option<CloudTestState>>,
+        task: std::sync::Mutex<Option<CloudTestTask>>,
+        preflight_calls: AtomicUsize,
+        start_calls: AtomicUsize,
+        status_calls: AtomicUsize,
+        sign_in_calls: AtomicUsize,
+    }
+
+    impl CloudMock {
+        fn new(access: Option<CloudTestState>) -> Self {
+            Self {
+                access: std::sync::Mutex::new(access),
+                sign_in_access: std::sync::Mutex::new(None),
+                task: std::sync::Mutex::new(None),
+                preflight_calls: AtomicUsize::new(0),
+                start_calls: AtomicUsize::new(0),
+                status_calls: AtomicUsize::new(0),
+                sign_in_calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn cloud_device() -> CloudTestDevice {
+            CloudTestDevice {
+                id: "cloud-1".into(),
+                name: "Cloud Mate".into(),
+                api: Some(23),
+                device_type: "phone".into(),
+            }
+        }
+
+        fn ready() -> CloudTestState {
+            CloudTestState::Ready {
+                account: "Dev".into(),
+                app: open_deveco_core::cloud::App {
+                    id: "app-1".into(),
+                    name: "Demo".into(),
+                    bundle: "org.demo".into(),
+                },
+                devices: vec![Self::cloud_device()],
+            }
+        }
+    }
+
+    impl TestService for CloudMock {
+        fn name(&self) -> &'static str {
+            "cloud-mock"
+        }
+        fn discover(&self, _: &ProjectInfo) -> CoreResult<Vec<TestSuite>> {
+            Ok(Vec::new())
+        }
+        fn run(
+            &self,
+            _: &TestRunRequest,
+            _: &AtomicBool,
+            _: &mut dyn FnMut(TestEvent),
+        ) -> CoreResult<TestRunReport> {
+            unreachable!()
+        }
+        fn cloud_test_preflight(
+            &self,
+            project: &ProjectInfo,
+            request: &CloudTestRequest,
+            _: &AtomicBool,
+        ) -> CoreResult<CloudTestPreflight> {
+            self.preflight_calls.fetch_add(1, Ordering::SeqCst);
+            let access = self
+                .access
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            CloudTestPreflight::evaluate(project, request, access)
+        }
+        fn cloud_test_sign_in(&self, _: &AtomicBool) -> CoreResult<String> {
+            self.sign_in_calls.fetch_add(1, Ordering::SeqCst);
+            let next = self
+                .sign_in_access
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if next.is_some() {
+                *self.access.lock().unwrap_or_else(|e| e.into_inner()) = next;
+            }
+            Ok("Dev".into())
+        }
+        fn cloud_test_start(
+            &self,
+            project: &ProjectInfo,
+            request: &CloudTestRequest,
+            confirmation: &CloudTestConfirmation,
+            _: &AtomicBool,
+        ) -> CoreResult<CloudTestTask> {
+            self.start_calls.fetch_add(1, Ordering::SeqCst);
+            let access = self
+                .access
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let preflight = CloudTestPreflight::evaluate(project, request, access)?;
+            let CloudTestState::Ready { app, devices, .. } = preflight.state else {
+                return Err(CoreError::InvalidInput("Cloud testing is not ready".into()));
+            };
+            if !confirmation.authorizes(request, &preflight.scope) {
+                return Err(CoreError::InvalidInput(
+                    "Cloud testing confirmation does not match".into(),
+                ));
+            }
+            let task = CloudTestTask {
+                id: "cloud-1".into(),
+                app_id: app.id,
+                app_name: app.name,
+                bundle: preflight.scope.bundle,
+                product: preflight.scope.product,
+                module: preflight.scope.module,
+                build_mode: preflight.scope.build_mode,
+                package: preflight.scope.package.into(),
+                categories: preflight.scope.categories,
+                devices,
+                status: CloudTestTaskStatus::Queued,
+                message: String::new(),
+            };
+            *self.task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task.clone());
+            Ok(task)
+        }
+        fn cloud_test_status(
+            &self,
+            _: &ProjectInfo,
+            task: &CloudTestTask,
+            _: &AtomicBool,
+        ) -> CoreResult<CloudTestTask> {
+            self.status_calls.fetch_add(1, Ordering::SeqCst);
+            let mut next = self
+                .task
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_else(|| task.clone());
+            next.status = CloudTestTaskStatus::Running;
+            next.message = "Cloud task running".into();
+            *self.task.lock().unwrap_or_else(|e| e.into_inner()) = Some(next.clone());
+            Ok(next)
+        }
+    }
+
+    fn install_cloud_services(mock: Arc<CloudMock>) -> RestoreServices {
+        let old = app_services();
+        let tests: Arc<dyn TestService> = mock;
+        set_app_services(AppServices {
+            tests,
+            ..old.clone()
+        });
+        RestoreServices(old)
+    }
+
+    fn cloud_project() -> (ProjectInfo, RunConfiguration) {
+        let (mut project, profile) = project_fixture(
+            &["debug", "release"],
+            entry_profile("default", BuildMode::Debug),
+        );
+        project.modules[0].device_types = vec!["phone".into()];
+        for product in &mut project.products {
+            if product.name == "default" {
+                product.bundle_name = Some("org.demo".into());
+            }
+            product.compatible_sdk_version = Some("6.1.0(23)".into());
+        }
+        (project, profile)
+    }
+
+    #[component]
+    fn CloudHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        let (project, profile) = cloud_project();
+        config::seed_quality_fixture(project, profile);
+        view()
+            .size_full()
+            .w(px(460.))
+            .h_full()
+            .flex_col()
+            .child(
+                text_field()
+                    .auto_focus(true)
+                    .test_id("quality.focus-anchor"),
+            )
+            .child(
+                scroll()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(view().w_full().p_3().flex_col().child(super::cloud::home())),
+            )
+            .child(when(super::cloud::dialog_open, super::cloud::dialog))
+    }
+
+    #[test]
+    fn cloud_test_requires_confirmation_and_cancel_returns_focus() -> Result<(), String> {
+        let _lock = QUALITY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mock = Arc::new(CloudMock::new(Some(CloudMock::ready())));
+        let _restore = install_cloud_services(mock.clone());
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<CloudHarness>());
+        config.viewport = Size::new(px(460.), px(760.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:quality.cloud-open")?;
+        app.press("id:quality.cloud-open")?;
+        app.wait_for("id:quality.cloud-dialog")?;
+        app.wait_for("id:quality.cloud-confirm")?;
+        assert_eq!(mock.start_calls.load(Ordering::SeqCst), 0);
+
+        // Escape cancels the confirmation and returns focus to the opener.
+        app.press_key("escape")?;
+        app.wait_for_gone("id:quality.cloud-dialog", std::time::Duration::from_secs(1))?;
+        app.press_key("return")?;
+        app.wait_for("id:quality.cloud-dialog")?;
+        app.wait_for("id:quality.cloud-confirm")?;
+
+        // The Cancel button also closes without building or uploading.
+        app.press("id:quality.cloud-cancel")?;
+        app.wait_for_gone("id:quality.cloud-dialog", std::time::Duration::from_secs(1))?;
+        app.press_key("return")?;
+        app.wait_for("id:quality.cloud-dialog")?;
+        app.wait_for("id:quality.cloud-confirm")?;
+        assert_eq!(mock.start_calls.load(Ordering::SeqCst), 0);
+
+        // Only explicit confirmation starts the build and cloud task.
+        app.press("id:quality.cloud-confirm")?;
+        app.wait_for("id:quality.cloud-task")?;
+        app.wait_for("cloud-1")?;
+        assert_eq!(mock.start_calls.load(Ordering::SeqCst), 1);
+        app.press("id:quality.cloud-refresh")?;
+        app.wait_for("Running")?;
+        assert_eq!(mock.status_calls.load(Ordering::SeqCst), 1);
+        app.press("id:quality.cloud-close-task")?;
+        app.wait_for_gone("id:quality.cloud-dialog", std::time::Duration::from_secs(1))?;
+        app.wait_for("id:quality.cloud-latest")?;
+        app.press("id:quality.cloud-view-status")?;
+        app.wait_for("id:quality.cloud-task")?;
+        Ok(())
+    }
+
+    #[test]
+    fn cloud_test_unconfigured_guides_setup_without_starting() -> Result<(), String> {
+        let _lock = QUALITY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mock = Arc::new(CloudMock::new(None));
+        let _restore = install_cloud_services(mock.clone());
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<CloudHarness>());
+        config.viewport = Size::new(px(460.), px(760.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:quality.cloud-open")?;
+        app.press("id:quality.cloud-open")?;
+        app.wait_for("Not configured")?;
+        app.wait_for("Configure AGC adapter…")?;
+        app.wait_for("id:quality.cloud-configure")?;
+        assert_eq!(app.screen().count("id:quality.cloud-confirm")?, 0);
+        assert_eq!(mock.start_calls.load(Ordering::SeqCst), 0);
+        app.press("id:quality.cloud-cancel")?;
+        app.wait_for_gone("id:quality.cloud-dialog", std::time::Duration::from_secs(1))?;
+        Ok(())
+    }
+
+    #[test]
+    fn cloud_test_signed_out_signs_in_before_ready_confirmation() -> Result<(), String> {
+        let _lock = QUALITY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mock = Arc::new(CloudMock::new(Some(CloudTestState::SignedOut)));
+        *mock.sign_in_access.lock().unwrap() = Some(CloudMock::ready());
+        let _restore = install_cloud_services(mock.clone());
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<CloudHarness>());
+        config.viewport = Size::new(px(460.), px(760.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:quality.cloud-open")?;
+        app.press("id:quality.cloud-open")?;
+        app.wait_for("Sign in required")?;
+        app.wait_for("id:quality.cloud-sign-in")?;
+        assert_eq!(app.screen().count("id:quality.cloud-confirm")?, 0);
+        app.press("id:quality.cloud-sign-in")?;
+        app.wait_for("Signed in as Dev")?;
+        app.wait_for("id:quality.cloud-confirm")?;
+        assert_eq!(mock.sign_in_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(mock.start_calls.load(Ordering::SeqCst), 0);
+        app.press("id:quality.cloud-cancel")?;
+        app.wait_for_gone("id:quality.cloud-dialog", std::time::Duration::from_secs(1))?;
+        Ok(())
+    }
+
+    #[test]
+    fn cloud_test_permission_denied_explains_and_never_starts() -> Result<(), String> {
+        let _lock = QUALITY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let denied = CloudTestState::PermissionDenied(CloudTestPermissionIssue::AppNotRegistered {
+            bundle: "org.demo".into(),
+        });
+        let mock = Arc::new(CloudMock::new(Some(denied)));
+        let _restore = install_cloud_services(mock.clone());
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<CloudHarness>());
+        config.viewport = Size::new(px(460.), px(760.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:quality.cloud-open")?;
+        app.press("id:quality.cloud-open")?;
+        app.wait_for("Permission required")?;
+        app.wait_for(
+            "No application with bundle org.demo exists in AGC. Create it in AppGallery Connect first.",
+        )?;
+        assert_eq!(app.screen().count("id:quality.cloud-confirm")?, 0);
+        assert_eq!(mock.start_calls.load(Ordering::SeqCst), 0);
+        app.press("id:quality.cloud-refresh-state")?;
+        app.wait_for("Permission required")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:quality.cloud-dialog", std::time::Duration::from_secs(1))?;
         Ok(())
     }
 }

@@ -94,6 +94,10 @@ pub use profile::{
     ProfileScenarioTemplate, ProfileTarget, TraceSpan, profile_scenario,
 };
 #[cfg(feature = "ide")]
+mod cloud_test;
+#[cfg(feature = "ide")]
+pub use cloud_test::*;
+#[cfg(feature = "ide")]
 mod quality;
 #[cfg(feature = "ide")]
 pub use quality::*;

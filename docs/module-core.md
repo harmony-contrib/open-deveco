@@ -317,6 +317,8 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 [cloud](../crates/core/src/cloud.rs) 定义 `CloudProject`、`CloudRuntime`、`CredentialStore`、`CloudProvider`、`ApmProvider` 和 `AppDistributionProvider`。`ProjectService::cloud_project` 与 `BuildService::cloud_runtime` 是可选入口。运行时可以只提供本地执行，返回 `None` 表示没有远程提供者。主机仅传递外部进程报告的本机调试端口和目标标识。界面通过 `DapService::attach_node` 和 `ProfilerService::symbolicate_cloud_fault` 复用调试与反解能力。
 
+[cloud_test](../crates/core/src/cloud_test.rs) 定义 AppAnalyzer 云测试的 `CloudTestRequest`、`CloudTestScope`、`CloudTestPreflight`、`CloudTestState`、`CloudTestTask` 与密封的 `CloudTestConfirmation`。`CloudTestScope::resolve` 从工程模型校验产品、模块、目标和构建模式并归纳检查范围；`CloudTestPreflight::evaluate` 区分未配置、适配器不支持、兼容 SDK 过高、未登录、权限不足和无设备等状态。确认凭证只能由就绪的预检生成，启动前再次校验请求与范围。云测试外部能力由 `CloudTestProvider` 暴露，`CloudRuntime::cloud_test_provider` 为可选入口；测试编排通过 `TestService` 的 `cloud_test_preflight`、`cloud_test_sign_in`、`cloud_test_start` 和 `cloud_test_status` 暴露，未提供的宿主默认报告未配置。
+
 ## Kit 与依赖来源
 
 `kit` 模块中的 `KitCatalog` 描述可用分类、片段和合作伙伴 SDK。`ProjectService::kit_catalog` 读取配置的 SDK，`LspService::kit_metadata` 补充声明约束。`KitTarget` 保留活动产品、目标文件、光标和打开的缓冲区。`ProjectService::kit_plan` 生成适用性原因和资源编辑，`LspService::kit_code` 生成 ArkTS 编辑。两步都只修改 `KitPlan`，调用方负责确认和应用其中的 `WorkspaceEdit`。

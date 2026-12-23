@@ -3596,6 +3596,37 @@ pub trait TestService: Send + Sync {
     ) -> CoreResult<PathBuf> {
         Err(crate::CoreError::NotImplemented("export test report"))
     }
+    /// Read-only Cloud Testing scope and connection preflight. Hosts without
+    /// a cloud test provider report the scope as unconfigured.
+    fn cloud_test_preflight(
+        &self,
+        project: &ProjectInfo,
+        request: &crate::CloudTestRequest,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::CloudTestPreflight> {
+        crate::CloudTestPreflight::evaluate(project, request, None)
+    }
+    fn cloud_test_sign_in(&self, _cancel: &std::sync::atomic::AtomicBool) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("cloud testing"))
+    }
+    /// Build the APP package and submit the confirmed scope for cloud testing.
+    fn cloud_test_start(
+        &self,
+        _project: &ProjectInfo,
+        _request: &crate::CloudTestRequest,
+        _confirmation: &crate::CloudTestConfirmation,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::CloudTestTask> {
+        Err(crate::CoreError::NotImplemented("cloud testing"))
+    }
+    fn cloud_test_status(
+        &self,
+        _project: &ProjectInfo,
+        _task: &crate::CloudTestTask,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::CloudTestTask> {
+        Err(crate::CoreError::NotImplemented("cloud testing"))
+    }
     fn name(&self) -> &'static str;
     fn discover(&self, project: &ProjectInfo) -> CoreResult<Vec<crate::TestSuite>>;
     fn run(
