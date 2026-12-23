@@ -1,9 +1,10 @@
 use std::path::Path;
 
 use open_deveco_core::{
-    CodeAction, CompletionItem, CoreError, CoreResult, Diagnostic, FoldingRange, HoverInfo,
-    InlayHint, LanguageId, LocationLink, LspService, ResourceEntry, SignatureHelp, TextPosition,
-    TextRange, ToolchainSettings, WorkspaceEdit, WorkspaceSymbol,
+    CodeAction, CompletionItem, CoreError, CoreResult, Diagnostic, DocumentationInfo, FoldingRange,
+    HoverInfo, InlayHint, LanguageId, LocationLink, LspService, QuickDefinition, ResourceEntry,
+    SignatureHelp, TextPosition, TextRange, ToolchainSettings, TypeInfo, WorkspaceEdit,
+    WorkspaceSymbol,
 };
 
 use crate::interfaces::language as idl;
@@ -14,6 +15,16 @@ use crate::registry::{Adapter, Method, Source};
 
 use crate::source::Target;
 use open_deveco_core::{LanguageBuildReport, LanguageBuildRequest, source::*};
+
+fn push_quick(out: &mut Vec<QuickDefinition>, item: QuickDefinition) {
+    if !out.iter().any(|existing| {
+        existing.file == item.file
+            && existing.range.start == item.range.start
+            && existing.range.end == item.range.end
+    }) {
+        out.push(item);
+    }
+}
 
 impl LspService for LspManager {
     fn kit_metadata(&self, items: &mut open_deveco_core::kit::KitCatalog) {
@@ -911,6 +922,197 @@ impl LspService for LspManager {
         Ok(result)
     }
 
+    fn documentation(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Option<DocumentationInfo>> {
+        let route = self.dispatch(path, content);
+        if route.script() {
+            let docs = self.open_docs_snapshot();
+            let index = self.offline(&docs, Some((path, content)));
+            if let Some(doc) = oxc_engine::documentation_indexed(
+                path,
+                content,
+                pos,
+                &docs,
+                &self.resource_candidates(path, content, pos),
+                &index,
+            ) {
+                return Ok(Some(doc));
+            }
+        }
+        if let Some(info) = self.hover(path, content, pos)? {
+            return Ok(Some(DocumentationInfo::from_hover(info)));
+        }
+        Ok(None)
+    }
+
+    fn documentation_for_symbol(
+        &self,
+        _path: Option<&Path>,
+        symbol: &str,
+    ) -> CoreResult<Option<DocumentationInfo>> {
+        let target = symbol.trim().trim_start_matches("symbol:").trim();
+        if target.is_empty() {
+            return Ok(None);
+        }
+        let leaf = target.rsplit('.').next().unwrap_or(target);
+        let docs = self.open_docs_snapshot();
+        let index = self.offline(&docs, None);
+        let mut matches = index.symbols(leaf);
+        let desired_parent = target
+            .rsplit_once('.')
+            .map(|(parent, _)| parent.rsplit('.').next().unwrap_or(parent));
+        matches.retain(|item| item.name.eq_ignore_ascii_case(leaf));
+        matches.sort_by_key(|item| {
+            let parent_match = desired_parent.is_some_and(|parent| {
+                item.container
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(parent))
+            });
+            (!parent_match) as u8
+        });
+        let Some(symbol) = matches.into_iter().next() else {
+            return Ok(None);
+        };
+        let text = self.source_text(&symbol.file).or_else(|_| {
+            docs.iter()
+                .find(|(file, _)| file == &symbol.file)
+                .map(|(_, text)| text.clone())
+                .ok_or_else(|| CoreError::InvalidInput("documentation source".into()))
+        })?;
+        let index = self.offline(&docs, Some((&symbol.file, &text)));
+        let pos = symbol.range.start;
+        Ok(oxc_engine::documentation_indexed(
+            &symbol.file,
+            &text,
+            pos,
+            &docs,
+            &[],
+            &index,
+        ))
+    }
+
+    fn quick_definition(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<QuickDefinition>> {
+        let route = self.dispatch(path, content);
+        let docs = self.open_docs_snapshot();
+        let index = self.offline(&docs, Some((path, content)));
+        let mut out: Vec<QuickDefinition> = Vec::new();
+        if route.script() {
+            if let Some(owner) = index
+                .at(path, content, pos)
+                .filter(|owner| index.declaration(owner).is_some())
+                .or_else(|| index.declaration_at(path, pos))
+                && let Some(declaration) = index.declaration(&owner)
+            {
+                let text = self
+                    .source_text(&owner.file)
+                    .unwrap_or_else(|_| content.to_owned());
+                push_quick(
+                    &mut out,
+                    oxc_engine::quick::snippet_from_declaration(&owner.file, &text, declaration),
+                );
+            }
+            if let Ok(sites) = self.navigate(path, content, pos, Target::Implementation) {
+                for site in sites {
+                    let file = site.location.file.clone();
+                    let text = self
+                        .source_text(&file)
+                        .or_else(|_| {
+                            docs.iter()
+                                .find(|(path, _)| path == &file)
+                                .map(|(_, text)| text.clone())
+                                .ok_or_else(|| {
+                                    CoreError::InvalidInput("implementation source".into())
+                                })
+                        })
+                        .unwrap_or_default();
+                    let item = if let Some(owner) =
+                        index.declaration_at(&file, site.location.range.start)
+                        && let Some(declaration) = index.declaration(&owner)
+                    {
+                        oxc_engine::quick::snippet_from_declaration(&file, &text, declaration)
+                    } else {
+                        oxc_engine::quick::snippet_from_location(
+                            &file,
+                            &text,
+                            site.location.range,
+                            site.label,
+                        )
+                    };
+                    push_quick(&mut out, item);
+                }
+            }
+        }
+        if out.is_empty()
+            && let Some(link) = self.goto_definition(path, content, pos)?
+        {
+            let text = if link.file == path {
+                content.to_owned()
+            } else {
+                self.source_text(&link.file).unwrap_or_default()
+            };
+            let label = link
+                .file
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            push_quick(
+                &mut out,
+                oxc_engine::quick::snippet_from_location(&link.file, &text, link.range, label),
+            );
+        }
+        Ok(out)
+    }
+
+    fn type_info(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Option<TypeInfo>> {
+        let route = self.dispatch(path, content);
+        if !route.script() {
+            return Ok(None);
+        }
+        let docs = self.open_docs_snapshot();
+        let index = self.offline(&docs, Some((path, content)));
+        let mut info = oxc_engine::type_info::type_info_indexed(path, content, pos, &docs, &index);
+        if info
+            .as_ref()
+            .is_none_or(|item| item.type_name.trim().is_empty())
+            && let Some(owner) = index
+                .at(path, content, pos)
+                .filter(|owner| index.declaration(owner).is_some())
+                .or_else(|| index.declaration_at(path, pos))
+            && let Some(declaration) = index.declaration(&owner)
+            && let Some(type_name) =
+                oxc_engine::type_info::return_type_from_signature(&declaration.signature)
+        {
+            let expression = info
+                .as_ref()
+                .map(|item| item.expression.clone())
+                .filter(|expression| !expression.is_empty())
+                .unwrap_or_else(|| oxc_engine::type_info::expression_text_at(content, pos));
+            info = Some(TypeInfo {
+                expression,
+                type_name,
+                signature: Some(declaration.signature.clone()),
+                documentation: None,
+                range: info.and_then(|item| item.range),
+            });
+        }
+        Ok(info)
+    }
+
     fn implementations(
         &self,
         path: &Path,
@@ -1196,11 +1398,13 @@ impl LspService for LspManager {
             |d| d.signature_help(pos),
         )?;
         if result.is_none() && route.script() {
-            return Ok(oxc_engine::signature_help_local(
-                path,
-                content,
-                pos,
-                &self.open_docs_snapshot(),
+            let docs = self.open_docs_snapshot();
+            if let Some(help) = oxc_engine::signature_help_local(path, content, pos, &docs) {
+                return Ok(Some(help));
+            }
+            let index = self.offline(&docs, Some((path, content)));
+            return Ok(oxc_engine::signature_help_indexed(
+                path, content, pos, &docs, &index,
             ));
         }
         Ok(result)

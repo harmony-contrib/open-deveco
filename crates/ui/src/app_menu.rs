@@ -731,6 +731,8 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
                     "workbench.definition",
                     crate::workbench::definition,
                 ),
+                registered_action("source.quick_doc"),
+                registered_action("source.quick_def"),
                 action_if(
                     store::lite_companion().is_some(),
                     "workbench.lite_companion",

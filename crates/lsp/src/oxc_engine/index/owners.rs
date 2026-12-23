@@ -57,6 +57,38 @@ impl Snapshot {
             .find(|d| d.name == id.name && d.parent == id.parent)
     }
 
+    /// Resolve a declaration whose identifier range contains `pos` in `file`.
+    pub(crate) fn declaration_at(&self, file: &Path, pos: TextPosition) -> Option<Owner> {
+        let summary = self.file(file)?;
+        let declaration = summary
+            .declarations
+            .iter()
+            .filter(|d| contains(d.range, pos))
+            .min_by_key(|d| {
+                (d.range.end.line - d.range.start.line) * 1024
+                    + d.range.end.column.saturating_sub(d.range.start.column)
+            })?;
+        Some(Owner {
+            file: file.into(),
+            name: declaration.name.clone(),
+            parent: declaration.parent.clone(),
+        })
+    }
+
+    /// All declarations sharing a name under the same parent (overload sets).
+    pub(crate) fn overloads<'a>(
+        &'a self,
+        file: &'a Path,
+        name: &str,
+        parent: Option<&str>,
+    ) -> Vec<&'a Definition> {
+        self.file(file)
+            .into_iter()
+            .flat_map(|summary| summary.declarations.iter())
+            .filter(|d| d.name == name && d.parent.as_deref() == parent)
+            .collect()
+    }
+
     pub(crate) fn owner(&self, file: &Path, exported: &str) -> Option<Owner> {
         self.follow(file, exported, &mut HashSet::new())
     }

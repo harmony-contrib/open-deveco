@@ -311,6 +311,204 @@ pub struct HoverInfo {
     pub range: Option<TextRange>,
 }
 
+/// 结构化 ArkTSDoc 元数据标签，用于悬浮提示与 Quick Documentation 徽章排版。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct DocMetadata {
+    pub since: String,
+    pub syscap: String,
+    pub permission: String,
+    pub atomicservice: bool,
+    pub form: bool,
+    pub crossplatform: bool,
+    /// 为空表示未标记 `@deprecated`；否则保存标签后的原因或版本说明。
+    pub deprecated: String,
+}
+
+impl DocMetadata {
+    pub fn is_empty(&self) -> bool {
+        self.since.is_empty()
+            && self.syscap.is_empty()
+            && self.permission.is_empty()
+            && !self.atomicservice
+            && !self.form
+            && !self.crossplatform
+            && self.deprecated.is_empty()
+    }
+}
+
+/// 文档内部可点击跳转的符号引用。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DocLink {
+    pub label: String,
+    /// 目标符号名或以 `symbol:` 开头的内部文档目标。
+    pub target: String,
+}
+
+/// 结构化文档视图 DTO（Quick Documentation 与 Documentation 工具窗共用）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct DocumentationInfo {
+    /// 供纯文本或回退视图使用的 Markdown 内容。
+    pub contents: String,
+    /// 符号名称。
+    pub title: String,
+    /// 声明签名。
+    pub signature: String,
+    /// 文档摘要（Markdown）。
+    pub summary: String,
+    pub metadata: DocMetadata,
+    pub parameters: Vec<ParameterInfo>,
+    pub example: String,
+    /// 当前文件中的触发范围。
+    pub range: Option<TextRange>,
+    /// 声明位置，供 Open Definition / Edit Source 跳转。
+    pub location: Option<LocationLink>,
+    pub links: Vec<DocLink>,
+}
+
+impl DocumentationInfo {
+    /// 将普通 Hover 内容包装为文档视图，保留未提供结构化元数据的后端兼容性。
+    pub fn from_hover(info: HoverInfo) -> Self {
+        let title = info
+            .contents
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with("```") && !line.starts_with('@'))
+            .unwrap_or_default()
+            .trim_matches('`')
+            .to_string();
+        let mut metadata = DocMetadata::default();
+        for raw in info.contents.lines() {
+            let line = raw.trim().trim_start_matches(['*', '-']).trim();
+            if let Some(value) = line.strip_prefix("@since")
+                && metadata.since.is_empty()
+            {
+                metadata.since = value.trim().to_owned();
+            } else if let Some(value) = line.strip_prefix("@syscap") {
+                metadata.syscap = value.trim().to_owned();
+            } else if let Some(value) = line.strip_prefix("@permission") {
+                metadata.permission = value.trim().to_owned();
+            } else if line.starts_with("@atomicservice") {
+                metadata.atomicservice = true;
+            } else if line.starts_with("@form") {
+                metadata.form = true;
+            } else if line.starts_with("@crossplatform") {
+                metadata.crossplatform = true;
+            } else if let Some(value) = line.strip_prefix("@deprecated") {
+                let value = value.trim();
+                metadata.deprecated = if value.is_empty() {
+                    "deprecated".into()
+                } else {
+                    value.to_owned()
+                };
+            }
+        }
+        let mut links = Vec::new();
+        let mut rest = info.contents.as_str();
+        while let Some(at) = rest.find("](symbol:") {
+            let target_start = at + "](symbol:".len();
+            let Some(end) = rest[target_start..].find(')') else {
+                break;
+            };
+            let target = rest[target_start..target_start + end].to_owned();
+            let label = rest[..at]
+                .rfind('[')
+                .map(|start| rest[start + 1..at].to_owned())
+                .filter(|label| !label.is_empty())
+                .unwrap_or_else(|| target.clone());
+            if !target.is_empty() && !links.iter().any(|link: &DocLink| link.target == target) {
+                links.push(DocLink { label, target });
+            }
+            rest = &rest[target_start + end + 1..];
+        }
+        Self {
+            contents: info.contents,
+            title,
+            metadata,
+            links,
+            range: info.range,
+            ..Default::default()
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.contents.trim().is_empty()
+            && self.signature.trim().is_empty()
+            && self.summary.trim().is_empty()
+            && self.metadata.is_empty()
+    }
+
+    /// Convert an SDK API reference entry into the shared documentation view.
+    pub fn from_api(entry: &crate::source::ApiEntry) -> Self {
+        let parameters = entry
+            .parameters
+            .iter()
+            .map(|(name, detail)| ParameterInfo {
+                label: name.clone(),
+                documentation: (!detail.is_empty()).then(|| detail.clone()),
+            })
+            .collect();
+        let mut contents = String::new();
+        if !entry.signature.is_empty() {
+            contents.push_str(&format!("```arkts\n{}\n```\n", entry.signature));
+        }
+        if !entry.summary.is_empty() {
+            contents.push('\n');
+            contents.push_str(&entry.summary);
+            contents.push('\n');
+        }
+        if !entry.example.is_empty() {
+            contents.push_str(&format!("\n```arkts\n{}\n```\n", entry.example));
+        }
+        Self {
+            contents,
+            title: entry.site.label.clone(),
+            signature: entry.signature.clone(),
+            summary: entry.summary.clone(),
+            metadata: DocMetadata {
+                since: entry.since.clone(),
+                syscap: entry.syscap.clone(),
+                permission: entry.permission.clone(),
+                atomicservice: entry.atomicservice,
+                form: entry.form,
+                crossplatform: entry.crossplatform,
+                deprecated: entry.deprecated.clone(),
+            },
+            parameters,
+            example: entry.example.clone(),
+            range: None,
+            location: Some(entry.site.location.clone()),
+            links: Vec::new(),
+        }
+    }
+}
+
+/// Quick Definition 展示的只读源码预览。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickDefinition {
+    pub file: PathBuf,
+    /// 声明标识符位置（0-based，供 Open in Editor / Edit Source 跳转）。
+    pub range: TextRange,
+    pub label: String,
+    pub language: String,
+    /// 只读源码片段。
+    pub source: String,
+    /// `source` 在原文件中的起始行（1-based）。
+    pub line: u32,
+    pub kind: Option<CompletionKind>,
+}
+
+/// 表达式 Type Info DTO。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TypeInfo {
+    pub expression: String,
+    pub type_name: String,
+    pub signature: Option<String>,
+    pub documentation: Option<String>,
+    pub range: Option<TextRange>,
+}
+
 /// 单处文本替换（LSP `TextEdit` 语义，0-based 行列）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TextEdit {

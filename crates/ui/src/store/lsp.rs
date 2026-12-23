@@ -552,6 +552,8 @@ pub(crate) fn resolve_candidate(
 
 mod hover;
 pub(crate) use hover::*;
+mod quick_info;
+pub(crate) use quick_info::*;
 
 /// Command-hover follows the pointer, including over the other group.
 pub(crate) fn pane_definition(
@@ -887,6 +889,15 @@ pub fn cursor_position() -> (u32, u32) {
 
 /// 光标位于函数调用 `(` / `,` 后时请求签名帮助，否则清除浮层。
 pub fn refresh_signature_help() {
+    request_signature_help(false);
+}
+
+/// 手动触发 Parameter Info：光标位于已有函数调用括号内时也重新查询签名。
+pub(crate) fn show_parameter_info_request() {
+    request_signature_help(true);
+}
+
+fn request_signature_help(force: bool) {
     let Some((full_path, content, line, column)) = state().with(|s| {
         s.active_file_index
             .and_then(|idx| s.files.get(idx))
@@ -902,7 +913,7 @@ pub fn refresh_signature_help() {
         return;
     };
     let ch = char_before_cursor(content.as_str(), line, column);
-    if matches!(ch, Some('(') | Some(',')) || signature_help().is_some() {
+    if force || matches!(ch, Some('(') | Some(',')) || signature_help().is_some() {
         query_document(
             Query::Signature,
             &full_path,

@@ -603,6 +603,35 @@ fn badges(item: &ApiEntry) -> View {
                 )),
         );
     }
+    for (tag, enabled, tint) in [
+        ("@atomicservice", item.atomicservice, theme().ring),
+        ("@form", item.form, theme().ring),
+        ("@crossplatform", item.crossplatform, theme().ring),
+    ] {
+        if !enabled {
+            continue;
+        }
+        row = row.child(
+            view()
+                .test_id(&format!("source.api.badge.{tag}"))
+                .child(badge_pill(SharedString::from(tag), move || tint)),
+        );
+    }
+    if !item.deprecated.trim().is_empty() {
+        let value = item.deprecated.trim();
+        let label = if value == "deprecated" || value == "true" {
+            "@deprecated".to_owned()
+        } else {
+            format!("@deprecated {value}")
+        };
+        row = row.child(
+            view()
+                .test_id("source.api.badge.@deprecated")
+                .child(badge_pill(SharedString::from(label), || {
+                    theme().destructive
+                })),
+        );
+    }
     row
 }
 
@@ -797,6 +826,10 @@ mod tests {
             since: "12".into(),
             permission: "ohos.permission.CAMERA".into(),
             syscap: "SystemCapability.Photo.Camera".into(),
+            atomicservice: false,
+            form: false,
+            crossplatform: false,
+            deprecated: String::new(),
             parameters: vec![("config".into(), "`UIAbility` configuration".into())],
             example: "capture({});".into(),
         }
@@ -941,6 +974,10 @@ mod tests {
             since: "12".into(),
             permission: "ohos.permission.CAMERA".into(),
             syscap: "SystemCapability.Photo.Camera".into(),
+            atomicservice: false,
+            form: false,
+            crossplatform: false,
+            deprecated: String::new(),
             parameters: vec![("options".into(), "`CameraConfig` options".into())],
             example: String::new(),
         };

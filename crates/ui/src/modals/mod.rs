@@ -2,6 +2,7 @@
 
 pub(crate) fn is_open() -> bool {
     crate::projects::asking()
+        || crate::store::quick_popups_open()
         || crate::companion::visible()
         || crate::tips::is_open()
         || crate::welcome::samples::visible()
@@ -61,6 +62,7 @@ pub(crate) fn dismiss_on_escape(close: impl Fn() + 'static) {
 
 pub(crate) mod cpp;
 pub mod dialogs;
+pub(crate) mod documentation;
 pub mod entry;
 pub(crate) mod folders;
 pub mod lsp;

@@ -73,6 +73,7 @@ pub fn workspace_shell() -> impl IntoElement {
                 store::ai::edit::cancel();
                 store::ai::question::cancel();
                 store::clear_hover_tooltip();
+                store::hide_signature();
                 store::close_quick_eval();
             }
             crate::workbench::key(shift, e)
@@ -156,6 +157,18 @@ pub fn workspace_shell() -> impl IntoElement {
         .child(when(
             move || store::hover_tooltip().is_some(),
             hover_tooltip_popup,
+        ))
+        .child(when(
+            store::quick_doc_open,
+            crate::modals::documentation::quick_doc_popup,
+        ))
+        .child(when(
+            store::quick_def_open,
+            crate::modals::documentation::quick_definition_popup,
+        ))
+        .child(when(
+            store::type_info_open,
+            crate::modals::documentation::type_info_popup,
         ))
         .child(when(
             move || store::quick_eval().is_some(),
@@ -273,6 +286,7 @@ pub(crate) fn hover_tooltip_popup() -> impl IntoElement {
 
     fn action(key: &'static str, on_press: fn()) -> impl IntoElement {
         crate::controls::button()
+            .test_id(key)
             .on_press(on_press)
             .h(px(24.))
             .px_1p5()
@@ -292,12 +306,12 @@ pub(crate) fn hover_tooltip_popup() -> impl IntoElement {
         .align(Align::Start)
         .offset(px(10.))
         .margin(px(5.))
-        .on_press_outside(|_: &Point<Points>| store::clear_hover_tooltip())
+        .on_press_outside(|_: &Point<Points>| store::dismiss_hover_tooltip_outside())
         .on_cancel(store::clear_hover_tooltip)
         .child(
             view()
                 .test_id("editor-hover")
-                .w(px(460.))
+                .w(px(480.))
                 .max_w(relative(1.))
                 .flex_col()
                 .rounded(move || theme().radius)
@@ -328,22 +342,55 @@ pub(crate) fn hover_tooltip_popup() -> impl IntoElement {
                     },
                 ))
                 .child(
-                    scroll().w_full().max_h(px(270.)).min_h(px(0.)).child(
-                        view().w_full().p_2p5().child(
-                            nsh_base::text_view()
-                                .component_ref(&body)
-                                .markdown(|| store::hover_tooltip().map(|t| t.text))
-                                .selectable(true)
-                                // Reading language-server docs must not fetch external images.
-                                .render_image(
-                                    |ctx: &nsh_core::element::InContext<
-                                        Image,
-                                        TextViewImageContext,
-                                    >| {
-                                        text(ctx.0.alt.clone())
-                                    },
-                                ),
-                        ),
+                    scroll().w_full().max_h(px(300.)).min_h(px(0.)).child(
+                        view()
+                            .w_full()
+                            .p_2p5()
+                            .flex_col()
+                            .gap_2()
+                            .child(dynamic(|| {
+                                let Some(doc) = store::hover_tooltip().and_then(|tip| tip.doc)
+                                else {
+                                    return view().into_element();
+                                };
+                                let mut column = view().w_full().flex_col().gap_2();
+                                if crate::modals::documentation::has_badges(&doc.metadata) {
+                                    column = column.child(
+                                        crate::modals::documentation::metadata_badges(
+                                            "editor-hover",
+                                            &doc.metadata,
+                                        ),
+                                    );
+                                }
+                                if !doc.links.is_empty() {
+                                    column = column.child(crate::modals::documentation::links_row(
+                                        "editor-hover",
+                                        doc.links.clone(),
+                                        store::hover_doc_link,
+                                    ));
+                                }
+                                column.into_element()
+                            }))
+                            .child(
+                                nsh_base::text_view()
+                                    .component_ref(&body)
+                                    .markdown(|| store::hover_tooltip().map(|t| t.text))
+                                    .selectable(true)
+                                    .on_link_press(
+                                        |event: &nsh_base::text_view::TextViewLinkPressEvent| {
+                                            store::hover_doc_link(event.url.to_string());
+                                        },
+                                    )
+                                    // Reading language-server docs must not fetch external images.
+                                    .render_image(
+                                        |ctx: &nsh_core::element::InContext<
+                                            Image,
+                                            TextViewImageContext,
+                                        >| {
+                                            text(ctx.0.alt.clone())
+                                        },
+                                    ),
+                            ),
                     ),
                 )
                 .child(
@@ -383,6 +430,51 @@ pub(crate) fn hover_tooltip_popup() -> impl IntoElement {
                                 .child(when(
                                     || store::hover_tooltip().is_some_and(|t| t.symbol.is_some()),
                                     || action("source.show_api", store::hover_reference),
+                                ))
+                                .child(when(
+                                    || store::hover_tooltip().is_some_and(|t| t.doc.is_some()),
+                                    || {
+                                        action(
+                                            "documentation.open_definition",
+                                            store::hover_open_source,
+                                        )
+                                    },
+                                ))
+                                .child(when(
+                                    || store::hover_tooltip().is_some_and(|t| t.doc.is_some()),
+                                    || {
+                                        action(
+                                            "documentation.edit_source",
+                                            store::hover_open_source,
+                                        )
+                                    },
+                                ))
+                                .child(when(
+                                    || store::hover_tooltip().is_some_and(|t| t.doc.is_some()),
+                                    || {
+                                        action(
+                                            "documentation.open_in_tool_window",
+                                            store::hover_pin_to_tool_window,
+                                        )
+                                    },
+                                ))
+                                .child(when(
+                                    || {
+                                        store::hover_tooltip()
+                                            .is_some_and(|t| !t.doc_back.is_empty())
+                                    },
+                                    || action("documentation.back", store::hover_doc_back),
+                                ))
+                                .child(when(
+                                    || {
+                                        store::hover_tooltip()
+                                            .is_some_and(|t| !t.doc_forward.is_empty())
+                                    },
+                                    || action("documentation.forward", store::hover_doc_forward),
+                                ))
+                                .child(when(
+                                    || store::hover_tooltip().is_some_and(|t| t.doc.is_some()),
+                                    || action("documentation.pin", store::toggle_hover_doc_pin),
                                 )),
                         )
                         .child(icon_button(

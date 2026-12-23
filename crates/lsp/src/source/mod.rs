@@ -1,7 +1,7 @@
 //! Semantic editor operations. Keep syntax trees local to a request, retaining
 //! only owned symbols, byte ranges, and the source they were parsed from.
 mod doc;
-mod docs;
+pub(crate) mod docs;
 mod extract;
 mod graph;
 mod moves;
@@ -372,7 +372,7 @@ impl Model {
 }
 
 impl LspManager {
-    fn source_text(&self, path: &Path) -> CoreResult<String> {
+    pub(crate) fn source_text(&self, path: &Path) -> CoreResult<String> {
         if let Some(doc) = self
             .docs
             .read()

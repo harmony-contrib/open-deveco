@@ -958,6 +958,10 @@ mod tests {
                 since: String::new(),
                 permission: String::new(),
                 syscap: String::new(),
+                atomicservice: false,
+                form: false,
+                crossplatform: false,
+                deprecated: String::new(),
                 parameters: Vec::new(),
                 example: String::new(),
             })

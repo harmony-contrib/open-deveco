@@ -435,7 +435,7 @@ fn find_signatures(
     vec![]
 }
 
-fn callee_before(chars: &[char], open_idx: usize) -> Option<String> {
+fn callee_before(chars: &[char], open_idx: usize) -> Option<(String, usize)> {
     let mut end = open_idx;
     while end > 0 && chars[end - 1].is_whitespace() {
         end -= 1;
@@ -448,11 +448,11 @@ fn callee_before(chars: &[char], open_idx: usize) -> Option<String> {
         return None;
     }
     let name: String = chars[start..end].iter().collect();
-    Some(name)
+    Some((name, start))
 }
 
-fn active_call(content: &str, pos: TextPosition) -> Option<(String, u32)> {
-    let mut stack: Vec<(String, u32)> = Vec::new();
+fn active_call(content: &str, pos: TextPosition) -> Option<(String, u32, TextPosition)> {
+    let mut stack: Vec<(String, u32, TextPosition)> = Vec::new();
     for (line_idx, line) in content.lines().enumerate() {
         if line_idx > pos.line as usize {
             break;
@@ -496,8 +496,17 @@ fn active_call(content: &str, pos: TextPosition) -> Option<(String, u32)> {
             }
             match ch {
                 '(' => {
-                    let name = callee_before(&chars, i).unwrap_or_default();
-                    stack.push((name, 0));
+                    let (name, start) =
+                        callee_before(&chars, i).unwrap_or_else(|| (String::new(), 0));
+                    let column = chars[..start].iter().map(|c| c.len_utf16() as u32).sum();
+                    stack.push((
+                        name,
+                        0,
+                        TextPosition {
+                            line: line_idx as u32,
+                            column,
+                        },
+                    ));
                 }
                 ')' => {
                     stack.pop();
@@ -522,11 +531,132 @@ pub fn signature_help_local(
     pos: TextPosition,
     open_docs: &[(PathBuf, String)],
 ) -> Option<SignatureHelp> {
-    let (callee, active_parameter) = active_call(content, pos)?;
+    let (callee, active_parameter, _) = active_call(content, pos)?;
     if callee.is_empty() {
         return None;
     }
     let signatures = find_signatures(&callee, current_path, content, open_docs);
+    (!signatures.is_empty()).then_some(SignatureHelp {
+        signatures,
+        active_signature: 0,
+        active_parameter,
+    })
+}
+
+fn signature_from_declaration(
+    callee: &str,
+    signature: &str,
+    file: &Path,
+    line: u32,
+    docs: &crate::source::docs::DocComment,
+) -> Option<SignatureInfo> {
+    let trimmed = signature.trim().trim_end_matches([';', '{']).trim();
+    let open = trimmed.find(&format!("{callee}("))? + callee.len();
+    let chars: Vec<char> = trimmed.chars().collect();
+    let open_char = trimmed[..open].chars().count();
+    let mut depth = 0i32;
+    let mut close_char = None;
+    for (i, ch) in chars.iter().enumerate().skip(open_char) {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close_char = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close_char = close_char?;
+    let params_raw: String = chars[open_char + 1..close_char].iter().collect();
+    let params = split_params(&params_raw);
+    let file_name = file.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    Some(SignatureInfo {
+        label: trimmed.to_owned(),
+        documentation: if docs.summary.is_empty() {
+            Some(format!("Declared in {file_name}:{line}"))
+        } else {
+            Some(docs.summary.clone())
+        },
+        parameters: params
+            .iter()
+            .map(|param| {
+                let name = param
+                    .trim_start()
+                    .split([':', '?', ' '])
+                    .next()
+                    .unwrap_or_default();
+                ParameterInfo {
+                    label: param.clone(),
+                    documentation: docs
+                        .parameters
+                        .iter()
+                        .find(|(key, _)| key.as_str() == name)
+                        .map(|(_, detail)| detail.clone()),
+                }
+            })
+            .collect(),
+    })
+}
+
+/// Parameter Info for declarations resolved through the workspace/SDK index
+/// (including SDK methods and overload sets).
+pub(crate) fn signature_help_indexed(
+    current_path: &Path,
+    content: &str,
+    pos: TextPosition,
+    open_docs: &[(PathBuf, String)],
+    index: &Snapshot,
+) -> Option<SignatureHelp> {
+    let (callee, active_parameter, call_pos) = active_call(content, pos)?;
+    if callee.is_empty() {
+        return None;
+    }
+    let owner = index
+        .at(current_path, content, call_pos)
+        .filter(|owner| index.declaration(owner).is_some())
+        .or_else(|| index.declaration_at(current_path, call_pos))
+        .or_else(|| {
+            let symbol = index
+                .symbols(&callee)
+                .into_iter()
+                .find(|symbol| symbol.name.eq_ignore_ascii_case(&callee))?;
+            index.declaration_at(&symbol.file, symbol.range.start)
+        })?;
+    let first = index.declaration(&owner)?;
+    let text = if owner.file == current_path {
+        content.to_owned()
+    } else if let Some((_, text)) = open_docs.iter().find(|(file, _)| file == &owner.file) {
+        text.clone()
+    } else {
+        super::index::read(&owner.file).unwrap_or_default()
+    };
+    let mut overloads = index.overloads(&owner.file, &first.name, first.parent.as_deref());
+    if overloads.is_empty() {
+        overloads.push(first);
+    }
+    let mut signatures = Vec::new();
+    for declaration in overloads {
+        let docs = TextRange::byte_ranges(&text, [declaration.full])
+            .ok()
+            .and_then(|bytes| crate::source::docs::doc_comment_before(&text, bytes[0].start))
+            .map(crate::source::docs::parse_doc_comment)
+            .unwrap_or_default();
+        if let Some(signature) = signature_from_declaration(
+            &declaration.name,
+            &declaration.signature,
+            &owner.file,
+            declaration.range.start.line + 1,
+            &docs,
+        ) && !signatures
+            .iter()
+            .any(|existing: &SignatureInfo| existing.label == signature.label)
+        {
+            signatures.push(signature);
+        }
+    }
     (!signatures.is_empty()).then_some(SignatureHelp {
         signatures,
         active_signature: 0,

@@ -53,24 +53,30 @@ fn auxiliary_tools() -> View {
             )
             .otherwise(|| {
                 when(
-                    || store::active_right_tab() == RightPanelTab::ApiReference,
-                    crate::panels::source::api,
+                    || store::active_right_tab() == RightPanelTab::Documentation,
+                    crate::modals::documentation::tool_panel,
                 )
                 .otherwise(|| {
-                    scroll().flex_1().w_full().min_h(px(0.0)).child(
-                        view()
-                            .w_full()
-                            .p_3()
-                            .flex_col()
-                            .child(when(
-                                || store::active_right_tab() == RightPanelTab::AppAnalyzer,
-                                crate::panels::quality::body,
-                            ))
-                            .child(when(
-                                || store::active_right_tab() == RightPanelTab::Hierarchy,
-                                crate::panels::source::hierarchy,
-                            )),
+                    when(
+                        || store::active_right_tab() == RightPanelTab::ApiReference,
+                        crate::panels::source::api,
                     )
+                    .otherwise(|| {
+                        scroll().flex_1().w_full().min_h(px(0.0)).child(
+                            view()
+                                .w_full()
+                                .p_3()
+                                .flex_col()
+                                .child(when(
+                                    || store::active_right_tab() == RightPanelTab::AppAnalyzer,
+                                    crate::panels::quality::body,
+                                ))
+                                .child(when(
+                                    || store::active_right_tab() == RightPanelTab::Hierarchy,
+                                    crate::panels::source::hierarchy,
+                                )),
+                        )
+                    })
                 })
             }),
         )
@@ -123,7 +129,7 @@ fn panel(tool: Tool) -> AnyElement {
             R::QuickStart => quick_start::panel().into_element(),
             R::Kits => crate::panels::kit::panel().into_element(),
             R::Inspector => inspector_body().into_element(),
-            R::Obfuscation | R::AppAnalyzer | R::Hierarchy | R::ApiReference => {
+            R::Obfuscation | R::AppAnalyzer | R::Hierarchy | R::ApiReference | R::Documentation => {
                 auxiliary_tools().into_element()
             }
         },
@@ -270,6 +276,7 @@ fn main_row(focus: [ElementRef; 6]) -> View {
                 | RightPanelTab::AppAnalyzer,
             )) => 440.,
             Some(Tool::Right(RightPanelTab::GraphicsProfiler | RightPanelTab::Simulator)) => 460.,
+            Some(Tool::Right(RightPanelTab::Documentation)) => 430.,
             _ => (width.get() * 0.35).clamp(if slot == LeftTop { 252. } else { 268. }, 462.),
         })
     };

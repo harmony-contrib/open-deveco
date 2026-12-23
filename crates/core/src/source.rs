@@ -133,6 +133,11 @@ pub struct ApiEntry {
     pub since: String,
     pub permission: String,
     pub syscap: String,
+    pub atomicservice: bool,
+    pub form: bool,
+    pub crossplatform: bool,
+    /// Empty unless the declaration is marked `@deprecated`.
+    pub deprecated: String,
     pub parameters: Vec<(String, String)>,
     pub example: String,
 }

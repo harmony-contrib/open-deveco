@@ -281,7 +281,12 @@ fn change(action: &Action, key: Option<String>) -> Result<KeymapSettings, String
             parse_shortcut(key, apple_keys()).map_err(|_| nsh_core::t!("workbench.invalid"))?;
         let conflict = existing
             .iter()
-            .find(|(other, _, other_shortcut)| other.id != action.id && *other_shortcut == shortcut)
+            .find(|(other, _, other_shortcut)| {
+                other.id != action.id
+                    && *other_shortcut == shortcut
+                    && !super::contextual_shortcut(action.id)
+                    && !super::contextual_shortcut(other.id)
+            })
             .map(|(other, _, _)| nsh_core::t!(other.id))
             .or_else(|| {
                 let stroke = shortcut.single()?;

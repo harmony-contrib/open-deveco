@@ -99,6 +99,7 @@ pub(crate) fn tools() -> impl Iterator<Item = Tool> {
                 R::Hierarchy,
                 R::IncludeHierarchy,
                 R::ApiReference,
+                R::Documentation,
             ]
             .into_iter()
             .map(Tool::Right),
