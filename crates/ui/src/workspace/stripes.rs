@@ -622,15 +622,13 @@ mod tests {
             let git = bounds("id:stripe.tool.vcs.git")?;
             assert_eq!(problems.origin.y.0 - terminal.origin.y.0, 40.);
             assert_eq!(git.origin.y.0 - problems.origin.y.0, 40.);
-            for id in [
-                "device_tools.mirror",
-                "tabs.previewer",
-                "tabs.device",
-                "tabs.ohpm",
-            ] {
+            for id in ["tabs.previewer", "tabs.device", "tabs.ohpm"] {
                 let tool = bounds(&format!("id:stripe.tool.{id}"))?;
                 assert!(tool.origin.x >= right.origin.x);
             }
+            let mirror = bounds("id:stripe.tool.device_tools.mirror")?;
+            assert!(mirror.origin.x >= left.origin.x);
+            assert!(mirror.origin.x + mirror.size.width <= left.origin.x + left.size.width);
             for id in [
                 "source.hierarchy",
                 "source.include_hierarchy",

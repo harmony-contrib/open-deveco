@@ -164,7 +164,7 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
         .unwrap_or(BottomTab::BuildOutput);
     let layout = saved.dock.clone().unwrap_or_else(|| {
         // Upgrade single-slot layouts by ID. Inspector moved from the right
-        // to the bottom and Screen Mirroring now defaults to the right.
+        // to the bottom and Screen Mirroring now defaults to the left bottom rail.
         let mut layout = open_deveco_core::WorkspaceDock::default();
         let inspector = saved.right.visible && saved.right.tab == BottomTab::Inspector.i18n_key();
         if inspector && !saved.bottom.visible {
@@ -396,7 +396,7 @@ mod tests {
         let preview = Tool::Right(RightPanelTab::Previewer);
         let assistant = Tool::Right(RightPanelTab::Assistant);
         let mirror = Tool::Bottom(BottomTab::ScreenMirroring);
-        assert_eq!(mirror.slot(), Slot::RightTop);
+        assert_eq!(mirror.slot(), Slot::LeftBottom);
         let legacy = WorkspaceSession {
             bottom: WorkspacePanel {
                 tab: mirror.key().into(),
@@ -411,7 +411,7 @@ mod tests {
             ..Default::default()
         };
         state().update(|s| restore_layout(s, Some(&legacy)));
-        assert_eq!(dock::at(Slot::RightTop), Some(mirror));
+        assert_eq!(dock::at(Slot::LeftBottom), Some(mirror));
         assert_eq!(dock::size(Slot::LeftTop), Some(290.));
         assert_eq!(dock::size(Slot::RightTop), None);
         debug.toggle();
