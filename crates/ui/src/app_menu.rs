@@ -1253,6 +1253,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     registered_action("source.api"),
                     action("device_tools.files", crate::windows::device::open_files),
                     action("device_tools.mirror", crate::windows::device::open_mirror),
+                    action("kit.partner", store::kit::open_partners),
                     action("menu.open_ohpm", store::open_ohpm_window),
                 ]);
                 tools.push(view_debugging_menu());
