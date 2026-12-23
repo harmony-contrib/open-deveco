@@ -1,7 +1,6 @@
 use super::*;
 use crate::{
     controls::primary_button,
-    i18n::tr_string,
     windows::{tool_window, window_title_bar},
 };
 use nsh_core::desktop::WindowKind;
@@ -14,6 +13,7 @@ pub(super) enum Notice {
     Crash(PathBuf),
     Memory(u64),
     Report,
+    Feedback,
     Message(&'static str, String),
 }
 impl Notice {
@@ -23,6 +23,7 @@ impl Notice {
             Self::Crash(_) => "maintenance.crash",
             Self::Memory(_) => "maintenance.pressure",
             Self::Report => "maintenance.issue",
+            Self::Feedback => "maintenance.feedback",
             Self::Message(key, _) => key,
         }
     }
@@ -40,7 +41,7 @@ impl Notice {
                 path.display()
             ),
             Self::Memory(used) => format!("{used} MB\n\n{}", nsh_core::t!("maintenance.advice")),
-            Self::Report => format!(
+            Self::Report | Self::Feedback => format!(
                 "{}\n\nOpen-DevEco {} · {} {}",
                 nsh_core::t!("maintenance.draft"),
                 env!("CARGO_PKG_VERSION"),
@@ -77,6 +78,18 @@ pub(crate) fn report() {
     show(Notice::Report)
 }
 
+/// Open the prepared feedback page directly, ahead of any queued notices.
+pub(crate) fn open_feedback() {
+    queue().update(|q| {
+        q.0.retain(|notice| !matches!(notice, Notice::Report | Notice::Feedback));
+        q.0.push_front(Notice::Feedback);
+    });
+}
+
+pub(crate) fn feedback_open() -> bool {
+    matches!(current(), Some(Notice::Feedback))
+}
+
 fn issue_url() -> String {
     format!(
         "https://github.com/harmony-contrib/open-deveco/issues/new?title=%5BIDE%5D%20&body=Open-DevEco%20{}%20%7C%20{}%20{}%0A%0A%23%23%20Steps%20to%20reproduce%0A%0A%23%23%20Expected%20result%0A%0A%23%23%20Actual%20result%0A",
@@ -87,15 +100,34 @@ fn issue_url() -> String {
 }
 
 fn content() -> View {
-    crate::modals::dismiss_on_escape(close);
+    nsh_core::element::on_key_with(
+        "escape",
+        nsh_core::element::KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            over_focused: nsh_core::keymap::OverFocused::Always,
+            ..Default::default()
+        },
+        move |_| close(),
+    );
+    let root = element_ref();
+    effect(move || {
+        let _ = current();
+        let root = root;
+        nsh_core::element::after_render(move || root.focus());
+    });
     view()
         .size_full()
         .flex_col()
+        .focusable(true)
+        .element_ref(&root)
         .bg(|| theme().sidebar)
         .text_color(|| theme().foreground)
         .child(window_title_bar(
             Lucide::Settings,
-            tr("maintenance.tools"),
+            || match current() {
+                Some(Notice::Feedback) => tr("maintenance.feedback")(),
+                _ => tr("maintenance.tools")(),
+            },
             None,
         ))
         .child(
@@ -168,7 +200,7 @@ fn content() -> View {
                             },
                         ))
                         .child(when(
-                            || matches!(current(), Some(Notice::Report)),
+                            || matches!(current(), Some(Notice::Report | Notice::Feedback)),
                             || {
                                 primary_button(tr("maintenance.github"), || {
                                     drop(nsh_core::element::open_url(issue_url()));
@@ -176,7 +208,16 @@ fn content() -> View {
                                 })
                             },
                         ))
-                        .child(secondary_button(tr("prefs.ok"), close).min_w(px(72.))),
+                        .child(
+                            secondary_button(
+                                || match current() {
+                                    Some(Notice::Feedback) => tr("maintenance.cancel")(),
+                                    _ => tr("prefs.ok")(),
+                                },
+                                close,
+                            )
+                            .min_w(px(72.)),
+                        ),
                 ),
         )
 }
@@ -190,7 +231,10 @@ pub(crate) fn notice_window() -> impl IntoElement {
         "ide-maintenance",
         WindowKind::Dialog,
         (560., 320.),
-        tr_string("maintenance.tools"),
+        || match current() {
+            Some(Notice::Feedback) => nsh_core::t!("maintenance.feedback"),
+            _ => nsh_core::t!("maintenance.tools"),
+        },
         || current().is_some(),
         |open| {
             if !open {
@@ -214,6 +258,11 @@ mod tests {
         );
         assert!(url.contains(env!("CARGO_PKG_VERSION")));
         assert!(!url.contains("panic.txt") && !url.contains("file:") && !url.contains("token"));
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let cwd = cwd.to_string_lossy();
+        if !cwd.is_empty() {
+            assert!(!url.contains(cwd.as_ref()));
+        }
     }
 
     use nsh_engine::{EngineConfig, Size};
@@ -249,6 +298,54 @@ mod tests {
         ui.press("Report a Problem…")?;
         ui.wait_for("Open Draft on GitHub")?;
         ui.press("OK")?;
+        ui.wait_for_gone("Open Draft on GitHub", Duration::from_secs(1))
+    }
+
+    #[component]
+    fn FeedbackHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        show(Notice::Release(AppUpdateInfo {
+            version: "1.2.3".into(),
+            notes: "Improved project import".into(),
+            url: "https://example.invalid/release".into(),
+        }));
+        view()
+            .size_full()
+            .child(secondary_button("Open feedback", open_feedback))
+            .child(notice_window())
+    }
+
+    #[test]
+    fn feedback_opens_directly_ahead_of_queued_notices_and_cancels_back() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<FeedbackHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(1060.), px(720.));
+        let mut ui = Headless::start(config).unwrap();
+        ui.wait_for("Ignore This Version")?;
+        ui.press("Open feedback")?;
+        ui.wait_for("Feedback")?;
+        ui.wait_for("Open Draft on GitHub")?;
+        ui.wait_for("text:/No logs, attachments or crash reports are added/")?;
+        ui.press("Cancel")?;
+        ui.wait_for_gone("Open Draft on GitHub", Duration::from_secs(1))?;
+        ui.wait_for("Ignore This Version")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("Ignore This Version", Duration::from_secs(1))
+    }
+
+    #[test]
+    fn escape_closes_the_feedback_preparation_without_submitting() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<FeedbackHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(1060.), px(720.));
+        let mut ui = Headless::start(config).unwrap();
+        ui.wait_for("Ignore This Version")?;
+        ui.press("Ignore This Version")?;
+        ui.wait_for_gone("Ignore This Version", Duration::from_secs(1))?;
+        ui.press("Open feedback")?;
+        ui.wait_for("Open Draft on GitHub")?;
+        ui.press_key("escape")?;
         ui.wait_for_gone("Open Draft on GitHub", Duration::from_secs(1))
     }
 

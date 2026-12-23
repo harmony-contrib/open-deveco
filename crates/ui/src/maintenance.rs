@@ -7,7 +7,7 @@ mod snapshot;
 mod survey;
 pub(crate) use about::{about_window, show_about};
 use notices::{Notice, show};
-pub(super) use notices::{notice_window, report};
+pub(super) use notices::{feedback_open, notice_window, open_feedback, report};
 pub(crate) use snapshot::{show_snapshot, snapshot_window};
 pub(crate) use survey::{
     available as survey_available, open as open_survey, window as survey_window,
