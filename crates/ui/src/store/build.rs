@@ -84,6 +84,10 @@ fn try_trigger_sync() -> bool {
     if build_busy() {
         return false;
     }
+    if super::module_is_unloaded(&req.module_name) {
+        set_status_custom(nsh_core::t!("status.module_unloaded"));
+        return false;
+    }
 
     match services.project.needs_ohpm_migration(&req.workspace_root) {
         Ok(true) => {
@@ -170,6 +174,12 @@ pub(super) fn start_request(req: std::sync::Arc<BuildRequest>) {
         || req.workspace_root != current_project_root()
         || crate::companion::needs_node()
     {
+        return;
+    }
+    if super::module_is_unloaded(&req.module_name) {
+        state().update(|s| {
+            s.status_message = StatusText::Key("status.module_unloaded");
+        });
         return;
     }
     let services = app_services();
@@ -1169,7 +1179,14 @@ fn apply(automatic: bool, restart: bool) {
 }
 
 pub(crate) fn release_modules() -> Vec<ModuleInfo> {
-    state().with(|s| s.project.modules.clone())
+    state().with(|s| {
+        s.project
+            .modules
+            .iter()
+            .filter(|module| !super::tree_view::module_unloaded(s, &module.name))
+            .cloned()
+            .collect()
+    })
 }
 
 // A release may contain several products with distinct API levels and

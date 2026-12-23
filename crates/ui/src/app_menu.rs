@@ -144,6 +144,7 @@ fn file(workspace: bool, document: bool, native: bool) -> Item {
                 store::begin_new_entry(dir.clone(), is_dir)
             }));
         }
+        new.push(action("explorer.new_scratch", store::scratch::open_create));
     }
     let mut items = vec![
         menu("menu.new", new),

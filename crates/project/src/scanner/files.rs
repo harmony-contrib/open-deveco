@@ -5,8 +5,8 @@ use std::{
 };
 
 use open_deveco_core::{
-    CoreError, CoreResult, ExternalLibraryRoot, LanguageId, ProjectTreeItem, ToolchainSettings,
-    path::expand_user_input_path,
+    CoreError, CoreResult, ExternalLibraryRoot, LanguageId, ModuleKind, ProjectDirectoryRole,
+    ProjectTreeItem, ScratchFile, ToolchainSettings, path::expand_user_input_path,
 };
 
 use super::{
@@ -96,19 +96,135 @@ impl View<'_> {
     }
 }
 
+fn module_roots(root: &Path) -> Vec<(String, ModuleKind)> {
+    super::detect::parse_modules(root)
+        .into_iter()
+        .filter_map(|module| {
+            let rel = module.root.strip_prefix(root).ok()?;
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            let rel = rel.trim_matches('/').to_owned();
+            (!rel.is_empty()).then_some((rel, module.kind))
+        })
+        .collect()
+}
+
+/// Classify a directory relative to the workspace root using the module
+/// layout from build-profile.json5.
+fn classify_directory(
+    relative: &str,
+    modules: &[(String, ModuleKind)],
+) -> (Option<ProjectDirectoryRole>, Option<ModuleKind>) {
+    if relative.is_empty() {
+        return (None, None);
+    }
+    let normalized = relative.replace('\\', "/");
+    if let Some((_, kind)) = modules
+        .iter()
+        .find(|(module_rel, _)| normalized == module_rel.as_str())
+    {
+        return (None, Some(*kind));
+    }
+    let inside = modules
+        .iter()
+        .filter_map(|(module_rel, _)| {
+            normalized
+                .strip_prefix(module_rel.as_str())
+                .and_then(|rest| rest.strip_prefix('/'))
+        })
+        .find(|_| true)
+        .unwrap_or(normalized.as_str());
+    let parts: Vec<_> = inside.split('/').collect();
+    let last = parts.last().copied().unwrap_or_default();
+    let role = if matches!(
+        inside,
+        "src/main/resources"
+            | "src/ohosTest/resources"
+            | "src/test/resources"
+            | "resources"
+            | "rawfile"
+            | "resfile"
+            | "AppScope/resources"
+    ) || matches!(
+        last.to_ascii_lowercase().as_str(),
+        "resources" | "rawfile" | "resfile"
+    ) {
+        Some(ProjectDirectoryRole::Resources)
+    } else if matches!(
+        inside,
+        "src/main/ets"
+            | "src/main/js"
+            | "src/main/cpp"
+            | "src/main/cangjie"
+            | "src/main/rust"
+            | "ets"
+            | "js"
+            | "cpp"
+            | "cangjie"
+            | "rust"
+    ) {
+        Some(ProjectDirectoryRole::Source)
+    } else if matches!(
+        inside,
+        "src/ohosTest" | "src/test" | "src/mock" | "ohosTest" | "test" | "mock"
+    ) {
+        Some(ProjectDirectoryRole::Test)
+    } else if matches!(
+        last.to_ascii_lowercase().as_str(),
+        "generated"
+            | "build"
+            | "target"
+            | "oh_modules"
+            | "node_modules"
+            | ".preview"
+            | ".test"
+            | ".cxx"
+    ) {
+        Some(ProjectDirectoryRole::Generated)
+    } else if matches!(last, ".hvigor" | ".idea" | ".git") {
+        Some(ProjectDirectoryRole::Excluded)
+    } else {
+        None
+    };
+    (role, None)
+}
+
+fn modified_ms(meta: &fs::Metadata) -> Option<u64> {
+    meta.modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
+}
+
 /// Depth-first and directory-first, without an entry or recursion limit.
 /// Open just one directory handle at a time, even on deeply nested projects.
 pub fn list_project_files(workspace_root: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+    list_project_files_excluding(workspace_root, &[])
+}
+
+/// Inventory that keeps unloaded module roots as rows but never descends into
+/// their source trees, avoiding background indexing cost.
+pub fn list_project_files_excluding(
+    workspace_root: &Path,
+    excluded_roots: &[PathBuf],
+) -> CoreResult<Vec<ProjectTreeItem>> {
     let root = entries::directory(workspace_root)?;
-    let mut pending = children(&root, "", View::Project)?;
+    let excluded: Vec<PathBuf> = excluded_roots
+        .iter()
+        .filter_map(|path| path.canonicalize().ok().or_else(|| Some(path.clone())))
+        .collect();
+    let modules = module_roots(&root);
+    let mut pending = children(&root, "", View::Project, &modules)?;
     pending.reverse();
     let mut items = Vec::new();
     while let Some(item) = pending.pop() {
         if item.is_dir {
             let dir = root.join(&item.relative_path);
-            match children(&dir, &item.relative_path, View::Project) {
-                Ok(rows) => pending.extend(rows.into_iter().rev()),
-                Err(e) => log::warn!("Cannot enumerate {}: {e}", dir.display()),
+            if !excluded.iter().any(|blocked| blocked == &dir) {
+                match children(&dir, &item.relative_path, View::Project, &modules) {
+                    Ok(rows) => pending.extend(rows.into_iter().rev()),
+                    Err(e) => log::warn!("Cannot enumerate {}: {e}", dir.display()),
+                }
             }
         }
         items.push(item);
@@ -128,17 +244,23 @@ pub(crate) fn project_children(
     } else {
         View::Project
     };
-    let mut folder = root;
+    let mut folder = root.clone();
     for part in relative.split('/').filter(|part| !part.is_empty()) {
         folder.push(part);
         if view.skip(part, true) || !folder.symlink_metadata().map_err(io)?.is_dir() {
             return Err(invalid("Expected a visible project directory"));
         }
     }
-    children(&folder, &relative, view)
+    let modules = module_roots(&root);
+    children(&folder, &relative, view, &modules)
 }
 
-fn children(dir: &Path, parent: &str, view: View) -> CoreResult<Vec<ProjectTreeItem>> {
+fn children(
+    dir: &Path,
+    parent: &str,
+    view: View,
+    modules: &[(String, ModuleKind)],
+) -> CoreResult<Vec<ProjectTreeItem>> {
     let mut rows = Vec::new();
     let depth = if parent.is_empty() {
         0
@@ -181,12 +303,20 @@ fn children(dir: &Path, parent: &str, view: View) -> CoreResult<Vec<ProjectTreeI
         if (!is_dir && !kind.is_file()) || view.skip(&name, is_dir) {
             continue;
         }
-        rows.push(ProjectTreeItem {
-            relative_path: if parent.is_empty() {
-                name.clone()
+        let relative_path = if parent.is_empty() {
+            name.clone()
+        } else {
+            format!("{parent}/{name}")
+        };
+        let (directory_role, module_kind) =
+            if is_dir && matches!(view, View::Project | View::IncludeExcluded) {
+                classify_directory(&relative_path, modules)
             } else {
-                format!("{parent}/{name}")
-            },
+                (None, None)
+            };
+        let modified = entry.metadata().ok().as_ref().and_then(modified_ms);
+        rows.push(ProjectTreeItem {
+            relative_path,
             name,
             parent_relative_path: (!parent.is_empty()).then(|| parent.to_owned()),
             depth,
@@ -196,6 +326,9 @@ fn children(dir: &Path, parent: &str, view: View) -> CoreResult<Vec<ProjectTreeI
             } else {
                 LanguageId::builtin(&path)
             },
+            directory_role,
+            module_kind,
+            modified_ms: modified,
         });
     }
     rows.sort_by_cached_key(|r| (!r.is_dir, r.name.to_lowercase()));
@@ -230,7 +363,103 @@ pub(crate) fn library_children(root: &Path, dir: &Path) -> CoreResult<Vec<Projec
             root: &root,
             visited: &visited,
         },
+        &[],
     )
+}
+
+fn scratch_name(name: &str) -> CoreResult<String> {
+    let name = name.trim();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.len() > 255
+        || name.contains(['/', '\\', '\0', '\n', '\r'])
+        || name.chars().any(char::is_control)
+    {
+        return Err(invalid("Enter a valid scratch file name"));
+    }
+    Ok(name.to_owned())
+}
+
+fn scratch_language(path: &Path) -> LanguageId {
+    LanguageId::builtin(path).unwrap_or(LanguageId::PlainText)
+}
+
+fn scratch_file(root: &Path, path: &Path) -> CoreResult<ScratchFile> {
+    let root = entries::directory(root)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| invalid("Scratch file has no valid name"))?
+        .to_owned();
+    scratch_name(&name)?;
+    let meta = path.symlink_metadata().map_err(io)?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(invalid("Scratch path must be a regular file"));
+    }
+    let parent = path.parent().and_then(|parent| parent.canonicalize().ok());
+    if parent.as_deref() != Some(root.as_path()) {
+        return Err(invalid("Scratch file is outside the scratch directory"));
+    }
+    Ok(ScratchFile {
+        name,
+        path: path.to_owned(),
+        language: scratch_language(path),
+    })
+}
+
+/// List user scratch files in a stable, case-insensitive order.
+pub fn list_scratch_files(dir: &Path) -> CoreResult<Vec<ScratchFile>> {
+    fs::create_dir_all(dir).map_err(io)?;
+    let root = entries::directory(dir)?;
+    let mut files = Vec::new();
+    for entry in fs::read_dir(&root).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        let path = entry.path();
+        if let Ok(file) = scratch_file(&root, &path) {
+            files.push(file);
+        }
+    }
+    files.sort_by_cached_key(|file| file.name.to_lowercase());
+    Ok(files)
+}
+
+pub fn create_scratch_file(dir: &Path, name: &str) -> CoreResult<ScratchFile> {
+    let name = scratch_name(name)?;
+    fs::create_dir_all(dir).map_err(io)?;
+    let root = entries::directory(dir)?;
+    let path = root.join(&name);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    options.open(&path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::AlreadyExists {
+            invalid("A scratch file with that name already exists")
+        } else {
+            CoreError::ProcessFailed(format!("failed to create scratch file: {err}"))
+        }
+    })?;
+    scratch_file(&root, &path)
+}
+
+pub fn rename_scratch_file(dir: &Path, old: &Path, new_name: &str) -> CoreResult<ScratchFile> {
+    let root = entries::directory(dir)?;
+    let old = scratch_file(&root, old)?;
+    let new_name = scratch_name(new_name)?;
+    let next = root.join(&new_name);
+    if next == old.path {
+        return Ok(old);
+    }
+    if next.symlink_metadata().is_ok() {
+        return Err(invalid("A scratch file with that name already exists"));
+    }
+    fs::rename(&old.path, &next).map_err(io)?;
+    scratch_file(&root, &next)
+}
+
+pub fn delete_scratch_file(dir: &Path, path: &Path) -> CoreResult<()> {
+    let root = entries::directory(dir)?;
+    let file = scratch_file(&root, path)?;
+    fs::remove_file(file.path).map_err(io)
 }
 
 /// Bind an external node only to the selected component, never to the
@@ -470,5 +699,116 @@ mod tests {
         assert!(library_children(&root, Path::new("pkg/back")).is_err());
         assert!(library_children(&root, Path::new("outside")).is_err());
         assert!(project_children(&root, Path::new("pkg"), true).is_err());
+    }
+    #[test]
+    fn inventory_classifies_modules_and_semantic_source_roots() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        let profile = r#"{ modules: [
+            { name: 'entry', srcPath: './feature_pay' },
+            { name: 'common_har', srcPath: './common_har' },
+            { name: 'shared_hsp', srcPath: './shared_hsp' }
+        ] }"#;
+        fs::write(root.join("build-profile.json5"), profile).unwrap();
+        for (module, kind) in [
+            ("feature_pay", "entry"),
+            ("common_har", "har"),
+            ("shared_hsp", "hsp"),
+        ] {
+            let main = root.join(module).join("src/main");
+            fs::create_dir_all(main.join("ets")).unwrap();
+            fs::create_dir_all(main.join("resources/base")).unwrap();
+            fs::create_dir_all(root.join(module).join("src/ohosTest/ets")).unwrap();
+            fs::write(
+                main.join("module.json5"),
+                format!("{{ module: {{ type: '{kind}', deviceTypes: ['phone'] }} }}"),
+            )
+            .unwrap();
+        }
+        fs::create_dir_all(root.join("generated")).unwrap();
+        fs::create_dir_all(root.join("build/outputs")).unwrap();
+        fs::create_dir_all(root.join(".hvigor/cache")).unwrap();
+        let inventory = list_project_files(root).unwrap();
+        let find = |relative: &str| {
+            inventory
+                .iter()
+                .find(|item| item.relative_path == relative)
+                .unwrap_or_else(|| panic!("missing {relative}"))
+        };
+        assert_eq!(find("feature_pay").module_kind, Some(ModuleKind::Entry));
+        assert_eq!(find("common_har").module_kind, Some(ModuleKind::Har));
+        assert_eq!(find("shared_hsp").module_kind, Some(ModuleKind::Hsp));
+        assert_eq!(
+            find("feature_pay/src/main/ets").directory_role,
+            Some(ProjectDirectoryRole::Source)
+        );
+        assert_eq!(
+            find("common_har/src/main/resources").directory_role,
+            Some(ProjectDirectoryRole::Resources)
+        );
+        assert_eq!(
+            find("shared_hsp/src/ohosTest").directory_role,
+            Some(ProjectDirectoryRole::Test)
+        );
+        assert_eq!(find("shared_hsp/src/ohosTest/ets").directory_role, None);
+        assert_eq!(
+            find("generated").directory_role,
+            Some(ProjectDirectoryRole::Generated)
+        );
+        assert!(inventory.iter().all(|item| {
+            item.relative_path != "build" && !item.relative_path.starts_with("build/")
+        }));
+        let expanded = project_children(root, Path::new(""), true).unwrap();
+        let role = |relative: &str| {
+            expanded
+                .iter()
+                .find(|item| item.relative_path == relative)
+                .unwrap()
+                .directory_role
+        };
+        assert_eq!(role("build"), Some(ProjectDirectoryRole::Generated));
+        assert_eq!(role(".hvigor"), Some(ProjectDirectoryRole::Excluded));
+        let trimmed = list_project_files_excluding(root, &[root.join("feature_pay")]).unwrap();
+        assert!(
+            trimmed
+                .iter()
+                .any(|item| item.relative_path == "feature_pay")
+        );
+        assert!(
+            trimmed
+                .iter()
+                .all(|item| !item.relative_path.starts_with("feature_pay/src"))
+        );
+        assert!(
+            trimmed
+                .iter()
+                .any(|item| item.relative_path == "common_har/src/main/ets")
+        );
+    }
+
+    #[test]
+    fn scratch_files_stay_inside_directory_and_do_not_overwrite() {
+        let workspace = tempfile::tempdir().unwrap();
+        let dir = workspace.path().join("scratches");
+        let created = create_scratch_file(&dir, "notes.ets").unwrap();
+        assert_eq!(created.name, "notes.ets");
+        assert_eq!(created.language, LanguageId::ArkTs);
+        assert!(create_scratch_file(&dir, "notes.ets").is_err());
+        assert!(create_scratch_file(&dir, "../escape.ets").is_err());
+        assert!(create_scratch_file(&dir, "bad/name.ets").is_err());
+        assert!(create_scratch_file(&dir, "  ").is_err());
+        let renamed = rename_scratch_file(&dir, &created.path, "draft.ts").unwrap();
+        assert_eq!(renamed.name, "draft.ts");
+        assert!(!created.path.exists());
+        create_scratch_file(&dir, "other.ets").unwrap();
+        assert!(rename_scratch_file(&dir, &renamed.path, "other.ets").is_err());
+        assert!(delete_scratch_file(&dir, workspace.path().join("outside.txt").as_path()).is_err());
+        let files = list_scratch_files(&dir).unwrap();
+        assert_eq!(
+            files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["draft.ts", "other.ets"]
+        );
+        delete_scratch_file(&dir, &renamed.path).unwrap();
+        assert_eq!(list_scratch_files(&dir).unwrap().len(), 1);
     }
 }

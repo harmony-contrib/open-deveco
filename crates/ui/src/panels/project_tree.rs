@@ -18,7 +18,7 @@ use crate::controls::{
     lucide_icon, menu_divider, show_floating_context_menu, with_context_menu,
 };
 use crate::i18n::tr;
-use crate::icons::Lucide;
+use crate::icons::{Lucide, dir_icon_for_role, module_icon, outline_icon};
 use crate::store::{self, CopyPathKind, LeftToolTab, SplitDirection};
 
 use super::resource_index::resource_index_body;
@@ -260,6 +260,28 @@ fn tree_actions(
             store::collapse_all_dirs,
         ),
     ];
+    let sort_options = open_deveco_core::TreeSortMode::ALL.map(|mode| {
+        icon_menu_check_action(
+            move || tree_view::sort_mode() == mode,
+            tr(mode.i18n_key()),
+            move || tree_view::set_sort_mode(mode),
+        )
+    });
+    let nesting_rules = [
+        (tree_view::NestRule::LockFiles, "explorer.nest_lock_files"),
+        (
+            tree_view::NestRule::Declarations,
+            "explorer.nest_declarations",
+        ),
+        (tree_view::NestRule::Headers, "explorer.nest_headers"),
+    ]
+    .map(|(rule, key)| {
+        icon_menu_check_action(
+            move || tree_view::nesting_rule(rule),
+            tr(key),
+            move || tree_view::toggle_nesting_rule(rule),
+        )
+    });
     let options = crate::controls::icon_menu(Lucide::EllipsisVertical, "explorer.options", 26.)
         .child(icon_menu_check_action(
             tree_view::follow,
@@ -275,6 +297,42 @@ fn tree_actions(
             tree_view::show_excluded,
             tr("explorer.excluded"),
             tree_view::toggle_excluded,
+        ))
+        .child(icon_menu_check_action(
+            tree_view::show_members,
+            tr("explorer.show_members"),
+            tree_view::toggle_show_members,
+        ))
+        .child(icon_menu_check_action(
+            tree_view::file_nesting,
+            tr("explorer.file_nesting"),
+            tree_view::toggle_file_nesting,
+        ))
+        .children(nesting_rules)
+        .child(icon_menu_check_action(
+            tree_view::single_click_open,
+            tr("explorer.single_click_open"),
+            tree_view::toggle_single_click_open,
+        ))
+        .child(icon_menu_check_action(
+            tree_view::folders_always_on_top,
+            tr("explorer.folders_on_top"),
+            tree_view::toggle_folders_always_on_top,
+        ))
+        .children(sort_options)
+        .child(context_menu_action(
+            Some(Lucide::Layers),
+            tr("explorer.load_unload_modules"),
+            None,
+            || false,
+            tree_view::open_module_load_dialog,
+        ))
+        .child(context_menu_action(
+            Some(Lucide::FilePlus),
+            tr("explorer.new_scratch"),
+            None,
+            || false,
+            store::scratch::open_create,
         ))
         .child(menu_divider())
         .children(folds.map(|(icon, key, action)| {
@@ -444,6 +502,20 @@ fn tree_empty_context_menu() -> Vec<FloatingMenuItem> {
             None,
             false,
             || store::begin_new_entry(String::new(), true),
+        ),
+        FloatingMenuItem::action(
+            Some(Lucide::FilePlus),
+            nsh_core::t!("explorer.new_scratch"),
+            None,
+            false,
+            store::scratch::open_create,
+        ),
+        FloatingMenuItem::action(
+            Some(Lucide::Layers),
+            nsh_core::t!("explorer.load_unload_modules"),
+            None,
+            false,
+            tree_view::open_module_load_dialog,
         ),
         FloatingMenuItem::divider(),
         FloatingMenuItem::action(
@@ -673,6 +745,62 @@ fn compare_submenu(path: &std::path::Path, is_dir: bool) -> AnyElement {
     context_submenu(Some(Lucide::GitCompare), tr("compare.title"), items).into_element()
 }
 
+fn scratch_group_menu() -> Vec<AnyElement> {
+    vec![
+        crate::controls::command_menu_action(
+            Some(Lucide::FilePlus),
+            "explorer.new_scratch",
+            store::scratch::open_create,
+        )
+        .into_element(),
+    ]
+}
+
+fn scratch_file_menu(name: String, path: std::path::PathBuf) -> Vec<AnyElement> {
+    let open = name.clone();
+    let rename_name = name.clone();
+    let rename_path = path.clone();
+    let delete_name = name;
+    let delete_path = path.clone();
+    let copy_path = path;
+    vec![
+        context_menu_action(
+            Some(Lucide::FileCode),
+            tr("context.open"),
+            None,
+            || false,
+            move || store::scratch::open(&open),
+        )
+        .into_element(),
+        menu_divider().into_element(),
+        context_menu_action(
+            Some(Lucide::Pencil),
+            tr("explorer.rename_scratch"),
+            None,
+            || false,
+            move || store::scratch::open_rename(&rename_name, rename_path.clone()),
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::Trash),
+            tr("explorer.delete_scratch"),
+            None,
+            || false,
+            move || store::scratch::open_delete(&delete_name, delete_path.clone()),
+        )
+        .into_element(),
+        menu_divider().into_element(),
+        context_menu_action(
+            Some(Lucide::Copy),
+            tr("tab_menu.copy_abs"),
+            None,
+            || false,
+            move || store::copy_path(&copy_path, CopyPathKind::Absolute),
+        )
+        .into_element(),
+    ]
+}
+
 fn menu_items(snapshot: Node) -> Vec<AnyElement> {
     let file_idx = snapshot.file_index;
     let is_dir = snapshot.is_dir;
@@ -701,6 +829,21 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
             .into_element(),
         );
         menu_items.push(menu_divider().into_element());
+    }
+    if let Some(line) = snapshot.member_line {
+        if let Some(idx) = file_idx {
+            menu_items.push(
+                context_menu_action(
+                    Some(Lucide::FileCode),
+                    tr("context.open"),
+                    None,
+                    || false,
+                    move || store::open_tree_member(idx, line),
+                )
+                .into_element(),
+            );
+        }
+        return menu_items;
     }
     if let Some(idx) = file_idx {
         menu_items.extend([
@@ -748,6 +891,18 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
     } else {
         path.parent().unwrap_or(&path).to_owned()
     };
+    if snapshot.root_path.is_some() || store::is_module_root(&snapshot.id) {
+        menu_items.push(
+            context_menu_action(
+                Some(Lucide::Layers),
+                tr("explorer.load_unload_modules"),
+                None,
+                || false,
+                tree_view::open_module_load_dialog,
+            )
+            .into_element(),
+        );
+    }
     menu_items.extend([
         tree_copy_path_submenu(&path),
         tree_open_in_submenu(&path, file_idx),
@@ -1216,7 +1371,7 @@ impl Tree {
     fn navigate(self, node: &Node, key: &str) {
         let shift = key.starts_with("shift+");
         let key = key.trim_start_matches("shift+");
-        if node.is_dir
+        if (node.is_dir || node.expandable)
             && matches!(
                 (key, store::is_dir_collapsed(&node.id)),
                 ("left", false) | ("right", true)
@@ -1314,6 +1469,23 @@ impl Tree {
                         match key {
                             "up" | "down" | "shift+up" | "shift+down" | "left" | "right"
                             | "home" | "end" => self.navigate(&node, key),
+                            _ if node.member_line.is_some() => (),
+                            _ if id.starts_with("/scratches/") => {
+                                let name = id.strip_prefix("/scratches/").unwrap_or_default();
+                                if let Some(file) = store::scratch::list_entry(name) {
+                                    match key {
+                                        "f2" => store::scratch::open_rename(
+                                            &file.name,
+                                            file.path.clone(),
+                                        ),
+                                        "delete" | "backspace" => store::scratch::open_delete(
+                                            &file.name,
+                                            file.path.clone(),
+                                        ),
+                                        _ => (),
+                                    }
+                                }
+                            }
                             _ if tree_view::external(id) => (),
                             "mod+v" => tree_ops::paste(&parent(&node)),
                             _ if node.root_path.is_some() => (),
@@ -1363,6 +1535,18 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
     let icon_name = name.clone();
     let expanded = is_dir.then(|| computed(move || !store::is_dir_collapsed(&id_for_folder)));
     let file_icon = crate::plugins::file_icon(move || icon_name.clone(), lang, expanded);
+    let module_kind = snapshot.module_kind;
+    let module_unloaded = snapshot.module_unloaded;
+    let directory_role = snapshot.directory_role;
+    let member_line = snapshot.member_line;
+    let member_kind = snapshot.member_kind.clone();
+    let expandable = snapshot.expandable;
+    let semantic_icon = module_kind
+        .map(|kind| module_icon(kind, module_unloaded))
+        .or_else(|| directory_role.map(|role| dir_icon_for_role(role, true)))
+        .or_else(|| member_kind.as_deref().map(outline_icon));
+    let scratch_name = snapshot.id.strip_prefix("/scratches/").map(str::to_owned);
+    let scratch_file = scratch_name.as_deref().and_then(store::scratch::list_entry);
 
     let root_path = snapshot.root_path.clone();
     let folder_header = root_path.is_some();
@@ -1398,13 +1582,28 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
                 row_focus.focus();
                 return;
             }
-            if is_dir {
+            if let Some(name) = scratch_name.as_deref() {
+                row_focus.focus();
+                store::scratch::open(name);
+            } else if is_dir {
                 row_focus.focus();
                 store::toggle_dir(node_id.clone());
+            } else if let Some(line) = member_line {
+                if let Some(idx) = file_idx {
+                    row_focus.focus();
+                    store::open_tree_member(idx, line);
+                }
             } else if let Some(idx) = file_idx {
                 if event.clicks == 1 {
                     row_focus.focus();
-                    store::preview_file(idx);
+                    if expandable {
+                        store::toggle_dir(node_id.clone());
+                    }
+                    if tree_view::single_click_open() {
+                        open_in_editor(idx);
+                    } else {
+                        store::preview_file(idx);
+                    }
                 } else {
                     open_in_editor(idx);
                 }
@@ -1426,7 +1625,7 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(
             when(
-                move || is_dir,
+                move || is_dir || expandable,
                 move || {
                     let id_rot = id_for_chevron.clone();
                     view()
@@ -1450,6 +1649,8 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
         )
         .child(if folder_header {
             lucide_icon(Lucide::FolderRoot, 15., || color(theme().ring)).into_element()
+        } else if let Some(spec) = semantic_icon {
+            lucide_icon(spec.glyph, 15., move || color(spec.tone.color())).into_element()
         } else {
             file_icon.into_element()
         })
@@ -1495,6 +1696,53 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
                     }
                 }),
         );
+    let row_btn = if let Some(kind) = module_kind {
+        let label = tr(kind.i18n_key());
+        let mut badge = view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .flex_shrink_0()
+            .test_id("tree-node-badge")
+            .child(
+                text(tr("explorer.module_badge"))
+                    .text_size(px(10.))
+                    .line_height(LineHeight::Normal)
+                    .text_color(|| theme().muted_foreground),
+            )
+            .child(
+                text(label)
+                    .text_size(px(10.))
+                    .line_height(LineHeight::Normal)
+                    .text_color(move || {
+                        if module_unloaded {
+                            theme().muted_foreground
+                        } else {
+                            module_icon(kind, false).tone.color()
+                        }
+                    }),
+            );
+        if module_unloaded {
+            badge = badge.child(
+                text(tr("explorer.unloaded_badge"))
+                    .text_size(px(10.))
+                    .line_height(LineHeight::Normal)
+                    .text_color(|| theme().muted_foreground),
+            );
+        }
+        row_btn.child(badge)
+    } else if let Some(role) = directory_role {
+        row_btn.child(
+            text(tr(role.i18n_key()))
+                .flex_shrink_0()
+                .text_size(px(10.))
+                .line_height(LineHeight::Normal)
+                .text_color(|| theme().muted_foreground)
+                .test_id("tree-node-role"),
+        )
+    } else {
+        row_btn
+    };
     let row_btn = if let Some(path) = root_path {
         row_btn.child(
             text(path.clone())
@@ -1524,7 +1772,15 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
         }
     };
     let menu_node = snapshot.clone();
-    let menu = if virtual_group {
+    let menu = if snapshot.id == "/scratches" {
+        with_context_menu(row_btn, scratch_group_menu()).into_element()
+    } else if let Some(file) = scratch_file {
+        with_context_menu(
+            row_btn,
+            scratch_file_menu(file.name.clone(), file.path.clone()),
+        )
+        .into_element()
+    } else if virtual_group {
         // Consume the context click here so it cannot open the tree's blank
         // area menu and accidentally operate on the workspace root.
         row_btn

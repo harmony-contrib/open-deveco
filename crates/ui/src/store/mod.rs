@@ -1,6 +1,6 @@
 //! NSH 响应式应用状态仓库（按领域拆分子模块）。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
@@ -10,7 +10,7 @@ use open_deveco_core::{
     BuildReport, CodeAction, DebugSessionSnapshot, DeviceInfo, DeviceState, Diagnostic,
     DiagnosticSeverity, FoldingRange, HiLogEntry, HiLogLevel, IdePreferences, LanguageId,
     LocationLink, LogRecordLevel, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult,
-    OutlineSymbol, ProjectInfo, RecentProjectRecord, ResourceEntry, RunConfigurations,
+    OutlineSymbol, ProjectInfo, RecentProjectRecord, ResourceEntry, RunConfigurations, ScratchFile,
     SdkDownloadProgress, SdkInstalledVersion, SdkPackageInfo, SignatureHelp, SourceBreakpoint,
     ToolchainSettings, WorkspaceSymbol,
 };
@@ -67,6 +67,7 @@ mod project;
 pub(crate) mod quality_settings;
 mod requests;
 pub(crate) mod scaffold;
+pub(crate) mod scratch;
 mod sdk;
 pub(crate) mod session;
 mod settings;
@@ -349,6 +350,15 @@ pub struct ProjectTreeNode {
     pub is_dir: bool,
     pub file_index: Option<usize>,
     pub language: Option<LanguageId>,
+    pub directory_role: Option<open_deveco_core::ProjectDirectoryRole>,
+    pub module_kind: Option<open_deveco_core::ModuleKind>,
+    pub module_unloaded: bool,
+    pub modified_ms: Option<u64>,
+    /// Source line for a Show Members symbol row.
+    pub member_line: Option<u32>,
+    pub member_kind: Option<SharedString>,
+    /// Row owns expandable children even when it is a file (nesting/members).
+    pub expandable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -435,6 +445,10 @@ pub(super) struct IdeState {
     project: ProjectInfo,
     tree_nodes: Vec<ProjectTreeNode>,
     tree_view: tree_view::ViewState,
+    scratches: Vec<ScratchFile>,
+    scratch_dialog: scratch::ScratchDialog,
+    member_outlines: HashMap<usize, Vec<OutlineSymbol>>,
+    module_load_dialog: Option<tree_view::ModuleLoadDraft>,
     collapsed_dirs: HashSet<SharedString>,
     files: Vec<FileEntry>,
     open_tabs: Vec<usize>,
@@ -757,6 +771,10 @@ impl Default for IdeState {
             project,
             tree_nodes: Vec::new(),
             tree_view: Default::default(),
+            scratches: Vec::new(),
+            scratch_dialog: Default::default(),
+            member_outlines: HashMap::new(),
+            module_load_dialog: None,
             collapsed_dirs: HashSet::new(),
             files: Vec::new(),
             open_tabs: Vec::new(),
@@ -921,6 +939,8 @@ pub(crate) fn dialog_open() -> bool {
             || s.showing_actions
             || s.show_workspace_symbol_modal
             || s.local_history_modal.is_some()
+            || s.module_load_dialog.is_some()
+            || s.scratch_dialog.action.is_some()
             || s.refactoring.is_some()
     }) || tree_ops::active_edit().is_some()
         || source::visible()

@@ -77,6 +77,62 @@ impl Default for InterfacePreferences {
     }
 }
 
+/// How sibling rows in the project tree are ordered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TreeSortMode {
+    #[default]
+    Name,
+    Type,
+    ModifiedTime,
+}
+
+impl TreeSortMode {
+    pub const ALL: [Self; 3] = [Self::Name, Self::Type, Self::ModifiedTime];
+
+    pub const fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Name => "explorer.sort_name",
+            Self::Type => "explorer.sort_type",
+            Self::ModifiedTime => "explorer.sort_modified",
+        }
+    }
+}
+
+/// Persistent project-tree display options shared across workspaces.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TreeViewPreferences {
+    pub show_members: bool,
+    pub file_nesting: bool,
+    pub nest_lock_files: bool,
+    pub nest_declaration_files: bool,
+    pub nest_headers: bool,
+    pub single_click_open: bool,
+    pub always_select_opened: bool,
+    pub folders_always_on_top: bool,
+    pub sort_mode: TreeSortMode,
+    pub compact: bool,
+    pub show_excluded: bool,
+}
+
+impl Default for TreeViewPreferences {
+    fn default() -> Self {
+        Self {
+            show_members: false,
+            file_nesting: false,
+            nest_lock_files: true,
+            nest_declaration_files: true,
+            nest_headers: true,
+            single_click_open: false,
+            always_select_opened: true,
+            folders_always_on_top: true,
+            sort_mode: TreeSortMode::Name,
+            compact: false,
+            show_excluded: false,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IdePreferences {
@@ -122,6 +178,10 @@ pub struct IdePreferences {
     pub pinned_stripe_tools: Option<std::collections::BTreeSet<String>>,
     /// Notification center filtering and suppression settings.
     pub notifications: NotificationPreferences,
+    /// Project tree options (Show Members, File Nesting, sorting and click behavior).
+    pub tree_view: TreeViewPreferences,
+    /// Module names unloaded per workspace root to skip indexing and builds.
+    pub unloaded_modules: BTreeMap<PathBuf, std::collections::BTreeSet<String>>,
 }
 
 impl Default for IdePreferences {
@@ -159,6 +219,8 @@ impl Default for IdePreferences {
             agc_cli: String::new(),
             pinned_stripe_tools: None,
             notifications: NotificationPreferences::default(),
+            tree_view: TreeViewPreferences::default(),
+            unloaded_modules: BTreeMap::new(),
         }
     }
 }

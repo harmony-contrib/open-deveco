@@ -541,6 +541,13 @@ mod tests {
                     root_path: None,
                     file_index: None,
                     language: None,
+                    directory_role: None,
+                    module_kind: None,
+                    module_unloaded: false,
+                    modified_ms: None,
+                    member_line: None,
+                    member_kind: None,
+                    expandable: true,
                 });
             }
             tree_view::changed(s);
@@ -576,7 +583,7 @@ mod tests {
         config.viewport = Size::new(px(440.), px(360.));
         let mut ui = Headless::start(config).unwrap();
         let first = "id:project-node:entry/src/Index.ets";
-        let last = "id:project-node:module3099";
+        let last = "id:project-node:README.md";
         ui.wait_for(first)?;
         ui.wait_for_gone(last, Duration::from_secs(1))?;
         ui.press(first)?;
@@ -589,7 +596,7 @@ mod tests {
         assert!((px(40.)..px(360.)).contains(&y), "End at {y:?}");
         ui.wait_for_gone("id:project-node:module1500", Duration::from_secs(1))?;
         ui.press_key("up")?;
-        assert!(ui.screen().selected("id:project-node:module3098")?);
+        assert!(ui.screen().selected("id:project-node:tools")?);
         ui.press_key("home")?;
         let root = "id:project-node:";
         ui.wait_for(root)?;

@@ -2,14 +2,24 @@
 //! are listed one level at a time, without adding the SDK to the workspace scan.
 use super::{FileEntry, IdeState, ProjectTreeNode as Node, StatusText, app_services, state};
 use nsh_core::prelude::*;
-use open_deveco_core::{ExternalLibraryRoot, LanguageId, ProjectTreeItem};
+use open_deveco_core::{
+    ExternalLibraryRoot, IdePreferences, LanguageId, ModuleInfo, ModuleKind, ProjectDirectoryRole,
+    ProjectInfo, ProjectTreeItem, TreeSortMode, TreeViewPreferences,
+};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
 const LIBRARIES: &str = "/libraries";
-const CONFIG: &str = "/configuration";
+const MODULE_LIBRARIES: &str = "/oh_modules/";
+const HVIGOR_SCRIPTS: &str = "/hvigor-scripts";
+const SCRATCHES: &str = "/scratches";
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ModuleLoadDraft {
+    pub(crate) loaded: std::collections::BTreeMap<String, bool>,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -60,6 +70,23 @@ pub(crate) fn set_mode(mode: Mode) {
     load_expanded();
 }
 
+fn save_prefs(prefs: &IdePreferences) {
+    if let Err(error) = app_services().project.save_preferences(prefs) {
+        log::warn!("Failed to save tree view preferences: {error}");
+    }
+}
+
+fn edit_prefs(f: impl FnOnce(&mut TreeViewPreferences)) -> IdePreferences {
+    state().update(|s| {
+        f(&mut s.preferences.tree_view);
+        s.pref_draft.tree_view = s.preferences.tree_view.clone();
+        changed(s);
+    });
+    let prefs = state().with_untracked(|s| s.preferences.clone());
+    save_prefs(&prefs);
+    prefs
+}
+
 pub(crate) fn compact() -> bool {
     state().with(|s| s.tree_view.compact)
 }
@@ -67,8 +94,12 @@ pub(crate) fn compact() -> bool {
 pub(crate) fn toggle_compact() {
     state().update(|s| {
         s.tree_view.compact = !s.tree_view.compact;
+        s.preferences.tree_view.compact = s.tree_view.compact;
+        s.pref_draft.tree_view.compact = s.tree_view.compact;
         changed(s);
     });
+    let prefs = state().with(|s| s.preferences.clone());
+    save_prefs(&prefs);
     load_expanded();
 }
 
@@ -79,8 +110,12 @@ pub(crate) fn show_excluded() -> bool {
 pub(crate) fn toggle_excluded() {
     state().update(|s| {
         s.tree_view.excluded = !s.tree_view.excluded;
+        s.preferences.tree_view.show_excluded = s.tree_view.excluded;
+        s.pref_draft.tree_view.show_excluded = s.tree_view.excluded;
         changed(s);
     });
+    let prefs = state().with(|s| s.preferences.clone());
+    save_prefs(&prefs);
     load_expanded();
 }
 
@@ -91,8 +126,178 @@ pub(crate) fn follow() -> bool {
 pub(crate) fn toggle_follow() {
     state().update(|s| {
         s.tree_view.detached = !s.tree_view.detached;
+        s.preferences.tree_view.always_select_opened = !s.tree_view.detached;
+        s.pref_draft.tree_view.always_select_opened = !s.tree_view.detached;
         super::project::reveal_active_ancestors(s);
     });
+    let prefs = state().with(|s| s.preferences.clone());
+    save_prefs(&prefs);
+}
+
+pub(crate) fn show_members() -> bool {
+    state().with(|s| s.preferences.tree_view.show_members)
+}
+
+pub(crate) fn toggle_show_members() {
+    edit_prefs(|p| p.show_members = !p.show_members);
+    if show_members() {
+        super::project::request_tree_members();
+    }
+}
+
+pub(crate) fn file_nesting() -> bool {
+    state().with(|s| s.preferences.tree_view.file_nesting)
+}
+
+pub(crate) fn toggle_file_nesting() {
+    edit_prefs(|p| p.file_nesting = !p.file_nesting);
+}
+
+pub(crate) fn nesting_rule(rule: NestRule) -> bool {
+    state().with(|s| match rule {
+        NestRule::LockFiles => s.preferences.tree_view.nest_lock_files,
+        NestRule::Declarations => s.preferences.tree_view.nest_declaration_files,
+        NestRule::Headers => s.preferences.tree_view.nest_headers,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NestRule {
+    LockFiles,
+    Declarations,
+    Headers,
+}
+
+pub(crate) fn toggle_nesting_rule(rule: NestRule) {
+    edit_prefs(|p| match rule {
+        NestRule::LockFiles => p.nest_lock_files = !p.nest_lock_files,
+        NestRule::Declarations => p.nest_declaration_files = !p.nest_declaration_files,
+        NestRule::Headers => p.nest_headers = !p.nest_headers,
+    });
+}
+
+pub(crate) fn single_click_open() -> bool {
+    state().with(|s| s.preferences.tree_view.single_click_open)
+}
+
+pub(crate) fn toggle_single_click_open() {
+    edit_prefs(|p| p.single_click_open = !p.single_click_open);
+}
+
+pub(crate) fn folders_always_on_top() -> bool {
+    state().with(|s| s.preferences.tree_view.folders_always_on_top)
+}
+
+pub(crate) fn toggle_folders_always_on_top() {
+    edit_prefs(|p| p.folders_always_on_top = !p.folders_always_on_top);
+}
+
+pub(crate) fn sort_mode() -> TreeSortMode {
+    state().with(|s| s.preferences.tree_view.sort_mode)
+}
+
+pub(crate) fn set_sort_mode(mode: TreeSortMode) {
+    edit_prefs(|p| p.sort_mode = mode);
+}
+
+pub(crate) fn refresh_revision() {
+    state().update(changed);
+}
+
+pub(crate) fn apply_saved_preferences(s: &mut IdeState) {
+    let prefs = s.preferences.tree_view.clone();
+    s.tree_view.compact = prefs.compact;
+    s.tree_view.excluded = prefs.show_excluded;
+    s.tree_view.detached = !prefs.always_select_opened;
+}
+
+pub(crate) fn module_unloaded(s: &IdeState, name: &str) -> bool {
+    s.preferences
+        .unloaded_modules
+        .get(&s.project.root)
+        .is_some_and(|names| names.contains(name))
+}
+
+pub(crate) fn unloaded_roots_for(project: &ProjectInfo, prefs: &IdePreferences) -> Vec<PathBuf> {
+    let Some(names) = prefs.unloaded_modules.get(&project.root) else {
+        return Vec::new();
+    };
+    project
+        .modules
+        .iter()
+        .filter(|module| names.contains(&module.name))
+        .map(|module| module.root.clone())
+        .collect()
+}
+
+pub(crate) fn module_load_dialog_open() -> bool {
+    state().with(|s| s.module_load_dialog.is_some())
+}
+
+pub(crate) fn open_module_load_dialog() {
+    state().update(|s| {
+        let loaded = s
+            .project
+            .modules
+            .iter()
+            .map(|module| (!module_unloaded(s, &module.name), module.name.clone()))
+            .map(|(loaded, name)| (name, loaded))
+            .collect();
+        s.module_load_dialog = Some(ModuleLoadDraft { loaded });
+    });
+}
+
+pub(crate) fn close_module_load_dialog() {
+    state().update(|s| s.module_load_dialog = None);
+}
+
+pub(crate) fn module_load_draft_loaded(name: &str) -> bool {
+    state().with(|s| {
+        s.module_load_dialog
+            .as_ref()
+            .and_then(|draft| draft.loaded.get(name).copied())
+            .unwrap_or(true)
+    })
+}
+
+pub(crate) fn set_module_load_draft(name: &str, loaded: bool) {
+    state().update(|s| {
+        if let Some(draft) = s.module_load_dialog.as_mut() {
+            draft.loaded.insert(name.to_owned(), loaded);
+        }
+    });
+}
+
+pub(crate) fn apply_module_load_dialog() {
+    let Some((root, loaded)) = state().with_untracked(|s| {
+        s.module_load_dialog
+            .as_ref()
+            .map(|draft| (s.project.root.clone(), draft.loaded.clone()))
+    }) else {
+        return;
+    };
+    let unloaded: std::collections::BTreeSet<String> = loaded
+        .into_iter()
+        .filter(|(_, loaded)| !loaded)
+        .map(|(name, _)| name)
+        .collect();
+    state().update(|s| {
+        if unloaded.is_empty() {
+            s.preferences.unloaded_modules.remove(&root);
+        } else {
+            s.preferences
+                .unloaded_modules
+                .insert(root.clone(), unloaded);
+        }
+        s.pref_draft.unloaded_modules = s.preferences.unloaded_modules.clone();
+        s.module_load_dialog = None;
+        s.member_outlines.clear();
+        s.status_message = StatusText::Key("status.modules_updated");
+        changed(s);
+    });
+    let prefs = state().with_untracked(|s| s.preferences.clone());
+    save_prefs(&prefs);
+    super::project::refresh_workspace_tree_inner("[modules] load state changed");
 }
 
 pub(super) fn changed(s: &mut IdeState) {
@@ -149,7 +354,16 @@ pub(crate) fn external(id: &str) -> bool {
             .any(|part| part.eq_ignore_ascii_case("oh_modules"))
 }
 
+fn lazy(id: &str) -> bool {
+    id.starts_with(LIBRARIES) || id.starts_with(MODULE_LIBRARIES)
+}
+
 fn library<'a>(s: &'a IdeState, id: &'a str) -> Option<(&'a Path, &'a str)> {
+    if let Some(tail) = id.strip_prefix(MODULE_LIBRARIES) {
+        let name = format!("{tail}/oh_modules");
+        let item = s.tree_view.libraries.iter().find(|lib| lib.name == name)?;
+        return Some((&item.root, ""));
+    }
     let tail = id.strip_prefix(LIBRARIES)?.strip_prefix('/')?;
     let (slot, relative) = tail.split_once('/').unwrap_or((tail, ""));
     let item = s.tree_view.libraries.get(slot.parse::<usize>().ok()?)?;
@@ -157,6 +371,17 @@ fn library<'a>(s: &'a IdeState, id: &'a str) -> Option<(&'a Path, &'a str)> {
 }
 
 pub(crate) fn path(id: &str) -> Option<PathBuf> {
+    if let Some((base, _)) = id.split_once("#member:") {
+        return path(base);
+    }
+    if let Some(name) = id.strip_prefix("/scratches/") {
+        return state().with(|s| {
+            s.scratches
+                .iter()
+                .find(|file| file.name == name)
+                .map(|file| file.path.clone())
+        });
+    }
     if id.starts_with('/') {
         return state().with(|s| library(s, id).map(|(root, rel)| root.join(rel)));
     }
@@ -164,6 +389,9 @@ pub(crate) fn path(id: &str) -> Option<PathBuf> {
 }
 
 pub(super) fn readonly(s: &IdeState, path: &Path) -> bool {
+    if super::scratch::is_scratch(s, path) {
+        return false;
+    }
     path.iter()
         .any(|name| name.eq_ignore_ascii_case("oh_modules"))
         || [
@@ -189,7 +417,8 @@ pub(super) fn register_extra_file(s: &mut IdeState, path: &Path) {
     } else {
         !s.folders.iter().any(|root| path.starts_with(root))
     };
-    let locked = external || readonly(s, path);
+    let scratch = super::scratch::is_scratch(s, path);
+    let locked = (external && !scratch) || readonly(s, path);
     s.tree_view.extra_files.insert(path.to_owned(), locked);
 }
 
@@ -215,7 +444,7 @@ fn filtered(s: &IdeState) -> bool {
 pub(super) fn collapsed(s: &IdeState, id: &SharedString) -> bool {
     if filtered(s) {
         s.tree_view.filtered_folds.contains(id)
-    } else if id.starts_with(LIBRARIES) {
+    } else if lazy(id) {
         !s.tree_view.expanded_extra.contains(id)
     } else {
         s.collapsed_dirs.contains(id)
@@ -227,7 +456,7 @@ pub(super) fn toggle(id: SharedString) {
     state().update(|s| {
         let folds = if filtered(s) {
             &mut s.tree_view.filtered_folds
-        } else if id.starts_with(LIBRARIES) {
+        } else if lazy(&id) {
             &mut s.tree_view.expanded_extra
         } else {
             &mut s.collapsed_dirs
@@ -254,8 +483,7 @@ pub(super) fn fold_all(collapse: bool) {
             s.tree_view.filtered_folds = dirs.into_iter().flatten().collect();
         } else if let Some(ids) = dirs {
             s.tree_view.expanded_extra.clear();
-            s.collapsed_dirs
-                .extend(ids.filter(|id| !id.starts_with(LIBRARIES)));
+            s.collapsed_dirs.extend(ids.filter(|id| !lazy(id)));
         } else {
             // Do not recursively enumerate SDK headers on Expand All.
             s.collapsed_dirs.clear();
@@ -292,7 +520,7 @@ pub(super) fn reveal(s: &mut IdeState, index: usize, manual: bool) {
             while let Some(parent) = rows[pos].parent_id.as_ref() {
                 if filtered(s) {
                     dirty |= s.tree_view.filtered_folds.remove(parent);
-                } else if parent.starts_with(LIBRARIES) {
+                } else if lazy(parent) {
                     dirty |= s.tree_view.expanded_extra.insert(parent.clone());
                 } else {
                     dirty |= s.collapsed_dirs.remove(parent);
@@ -332,7 +560,7 @@ pub(super) fn reveal(s: &mut IdeState, index: usize, manual: bool) {
             let id = SharedString::from(parent.to_owned());
             dirty |= s.collapsed_dirs.remove(&id);
             dirty |= s.tree_view.filtered_folds.remove(&id);
-            if parent.starts_with(LIBRARIES) {
+            if lazy(parent) {
                 dirty |= s.tree_view.expanded_extra.insert(id);
             }
             current = parent;
@@ -349,31 +577,32 @@ pub(super) fn reveal(s: &mut IdeState, index: usize, manual: bool) {
 // changing the scanner order used by search, breadcrumbs and code navigation.
 type Children = HashMap<SharedString, Vec<Node>>;
 
-fn group(id: impl Into<SharedString>, name: impl Into<SharedString>) -> Node {
+fn empty_node(id: impl Into<SharedString>, name: impl Into<SharedString>) -> Node {
     Node {
         root_path: None,
         id: id.into(),
         name: name.into(),
         parent_id: None,
         depth: 0,
-        is_dir: true,
+        is_dir: false,
         file_index: None,
         language: None,
+        directory_role: None,
+        module_kind: None,
+        module_unloaded: false,
+        modified_ms: None,
+        member_line: None,
+        member_kind: None,
+        expandable: false,
     }
 }
 
-fn configuration(
-    id: SharedString,
-    mut entries: Vec<Node>,
-    children: &mut Children,
-) -> Option<Node> {
-    if entries.is_empty() {
-        return None;
+fn group(id: impl Into<SharedString>, name: impl Into<SharedString>) -> Node {
+    Node {
+        is_dir: true,
+        expandable: true,
+        ..empty_node(id, name)
     }
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
-    let folder = group(id, nsh_core::t!("explorer.configuration"));
-    children.insert(folder.id.clone(), entries);
-    Some(folder)
 }
 
 fn settings(node: &Node) -> bool {
@@ -390,51 +619,270 @@ fn settings(node: &Node) -> bool {
         )
 }
 
-fn module_children(module: &Node, children: &mut Children) -> Vec<Node> {
-    let mut entries = children.remove(&module.id).unwrap_or_default();
-    entries.retain(settings);
+fn scoped_script(mut node: Node, scope: &str) -> Node {
+    node.name = format!("{} ({scope})", node.name).into();
+    node.directory_role = None;
+    node.module_kind = None;
+    node
+}
+
+fn file_type_key(node: &Node) -> String {
+    if node.is_dir {
+        return String::new();
+    }
+    let name = node.name.to_lowercase();
+    name.rsplit_once('.')
+        .map(|(_, ext)| ext.to_owned())
+        .unwrap_or_default()
+}
+
+fn sort_rows(s: &IdeState, rows: &mut [Node]) {
+    let prefs = &s.preferences.tree_view;
+    rows.sort_by(|a, b| {
+        if prefs.folders_always_on_top && a.is_dir != b.is_dir {
+            return b.is_dir.cmp(&a.is_dir);
+        }
+        match prefs.sort_mode {
+            TreeSortMode::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            TreeSortMode::Type => file_type_key(a)
+                .cmp(&file_type_key(b))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            TreeSortMode::ModifiedTime => b
+                .modified_ms
+                .unwrap_or(0)
+                .cmp(&a.modified_ms.unwrap_or(0))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+        }
+    });
+}
+
+fn nesting_parent(name: &str, prefs: &TreeViewPreferences) -> Option<String> {
+    if prefs.nest_lock_files && name == "oh-package-lock.json5" {
+        return Some("oh-package.json5".into());
+    }
+    if prefs.nest_declaration_files {
+        if let Some(stem) = name.strip_suffix(".d.ets") {
+            return Some(format!("{stem}.ets"));
+        }
+        if let Some(stem) = name.strip_suffix(".d.ts") {
+            return Some(format!("{stem}.ts"));
+        }
+    }
+    if prefs.nest_headers {
+        for ext in [".h", ".hh", ".hpp", ".hxx"] {
+            if let Some(stem) = name.strip_suffix(ext) {
+                return Some(format!("{stem}.cpp"));
+            }
+        }
+    }
+    None
+}
+
+/// Reparent nested companion files (lock files, declaration files and C++
+/// headers) under their primary file so they collapse with it in the tree.
+fn nest_files(s: &IdeState, children: &mut Children) {
+    let prefs = &s.preferences.tree_view;
+    if !prefs.file_nesting {
+        return;
+    }
+    let mut moved: Vec<(SharedString, Node)> = Vec::new();
+    for rows in children.values() {
+        let names: HashMap<String, SharedString> = rows
+            .iter()
+            .filter(|node| !node.is_dir && node.file_index.is_some())
+            .map(|node| (node.name.to_string(), node.id.clone()))
+            .collect();
+        for row in rows {
+            if row.is_dir || row.file_index.is_none() {
+                continue;
+            }
+            let Some(parent_name) = nesting_parent(&row.name, prefs) else {
+                continue;
+            };
+            let Some(parent_id) = names.get(&parent_name) else {
+                continue;
+            };
+            if parent_id != &row.id {
+                moved.push((parent_id.clone(), row.clone()));
+            }
+        }
+    }
+    if moved.is_empty() {
+        return;
+    }
+    let moving: HashSet<SharedString> = moved.iter().map(|(_, node)| node.id.clone()).collect();
+    for rows in children.values_mut() {
+        rows.retain(|row| !moving.contains(&row.id));
+    }
+    for (parent, mut child) in moved {
+        child.parent_id = Some(parent.clone());
+        children.entry(parent).or_default().push(child);
+    }
+}
+
+fn add_members(s: &IdeState, children: &mut Children) {
+    if !s.preferences.tree_view.show_members {
+        return;
+    }
+    let mut additions = Vec::new();
+    for node in s.tree_nodes.iter().filter(|node| !node.is_dir) {
+        let Some(index) = node.file_index else {
+            continue;
+        };
+        let Some(symbols) = s.member_outlines.get(&index) else {
+            continue;
+        };
+        if symbols.is_empty() {
+            continue;
+        }
+        let rows = symbols
+            .iter()
+            .enumerate()
+            .map(|(position, symbol)| Node {
+                root_path: None,
+                id: format!("{}#member:{position}:{}", node.id, symbol.line).into(),
+                name: symbol.name.clone().into(),
+                parent_id: Some(node.id.clone()),
+                depth: node.depth + 1,
+                is_dir: false,
+                file_index: Some(index),
+                language: node.language,
+                directory_role: None,
+                module_kind: None,
+                module_unloaded: false,
+                modified_ms: None,
+                member_line: Some(symbol.line),
+                member_kind: Some(symbol.kind.clone().into()),
+                expandable: false,
+            })
+            .collect::<Vec<_>>();
+        additions.push((node.id.clone(), rows));
+    }
+    for (parent, rows) in additions {
+        children.entry(parent).or_default().extend(rows);
+    }
+}
+
+fn source_dir(
+    by_id: &HashMap<SharedString, Node>,
+    id: &SharedString,
+    name: &str,
+    role: ProjectDirectoryRole,
+) -> Option<Node> {
+    let mut node = by_id.get(id)?.clone();
+    if !node.is_dir {
+        return None;
+    }
+    node.name = name.to_owned().into();
+    node.directory_role = Some(role);
+    node.module_kind = None;
+    Some(node)
+}
+
+fn set_role_recursive(children: &mut Children, id: &SharedString, role: ProjectDirectoryRole) {
+    let nested: Vec<(SharedString, ProjectDirectoryRole)> = match children.get_mut(id) {
+        Some(rows) => {
+            let mut nested = Vec::new();
+            for row in rows {
+                if row.is_dir {
+                    let role = if row.name == "resources" {
+                        ProjectDirectoryRole::Resources
+                    } else {
+                        role
+                    };
+                    row.directory_role = Some(role);
+                    nested.push((row.id.clone(), role));
+                }
+            }
+            nested
+        }
+        None => Vec::new(),
+    };
+    for (child, role) in nested {
+        set_role_recursive(children, &child, role);
+    }
+}
+
+fn module_children(
+    s: &IdeState,
+    module: &ModuleInfo,
+    module_id: &SharedString,
+    by_id: &HashMap<SharedString, Node>,
+    children: &mut Children,
+) -> Vec<Node> {
     let mut dirs = Vec::new();
-    let mut tests = Vec::new();
-    for target in ["main", "ohosTest", "test"] {
-        let source = SharedString::from(format!("{}/src/{target}", module.id));
-        for mut row in children.remove(&source).unwrap_or_default() {
-            if settings(&row) {
-                if target != "main" {
-                    row.name = format!("{} ({target})", row.name).into();
-                }
-                entries.push(row);
-            } else if row.is_dir {
-                if target == "main" {
-                    dirs.push(row);
-                } else {
-                    tests.push((target, row));
-                }
-            }
+    let _ = children.remove(module_id);
+    // Main source set: separate ets/js/cpp/cangjie/rust/resources roots.
+    for (name, role) in [
+        ("ets", ProjectDirectoryRole::Source),
+        ("js", ProjectDirectoryRole::Source),
+        ("cpp", ProjectDirectoryRole::Source),
+        ("cangjie", ProjectDirectoryRole::Source),
+        ("rust", ProjectDirectoryRole::Source),
+        ("resources", ProjectDirectoryRole::Resources),
+    ] {
+        let id: SharedString = format!("{module_id}/src/main/{name}").into();
+        if let Some(node) = source_dir(by_id, &id, name, role) {
+            dirs.push(node);
         }
     }
-    for (target, mut row) in tests {
-        if let Some(main) = dirs.iter().find(|d| d.name == row.name) {
-            let mut nested = children.remove(&row.id).unwrap_or_default();
-            for entry in &mut nested {
-                entry.name = format!("{} ({target})", entry.name).into();
+    // Test source sets stay independent from the main source set.
+    for (set, display, role) in [
+        ("ohosTest", "ohosTest", ProjectDirectoryRole::Test),
+        ("test", "test", ProjectDirectoryRole::Test),
+        ("mock", "mock", ProjectDirectoryRole::Test),
+    ] {
+        let id: SharedString = format!("{module_id}/src/{set}").into();
+        if let Some(node) = source_dir(by_id, &id, display, role) {
+            if let Some(rows) = children.get_mut(&node.id) {
+                let mut kept = Vec::new();
+                for mut row in rows.drain(..) {
+                    if !row.is_dir && settings(&row) {
+                        continue;
+                    }
+                    if row.is_dir {
+                        row.directory_role = Some(if row.name == "resources" {
+                            ProjectDirectoryRole::Resources
+                        } else {
+                            role
+                        });
+                    }
+                    kept.push(row);
+                }
+                *rows = kept;
             }
-            children.entry(main.id.clone()).or_default().extend(nested);
-        } else {
-            row.name = format!("{} ({target})", row.name).into();
-            dirs.push(row);
+            set_role_recursive(children, &node.id, role);
+            dirs.push(node);
         }
     }
-    dirs.extend(configuration(
-        format!("{CONFIG}/{}", module.id).into(),
-        entries,
-        children,
-    ));
+    // Module-level oh_modules group backed by the lazy library provider.
+    let module_rel = module
+        .root
+        .strip_prefix(&s.project.root)
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let library_name = format!("{module_rel}/oh_modules");
+    if s.tree_view
+        .libraries
+        .iter()
+        .any(|library| library.name == library_name)
+    {
+        let alias = format!("{MODULE_LIBRARIES}{module_rel}");
+        let mut node = group(alias, "oh_modules");
+        node.directory_role = Some(ProjectDirectoryRole::Generated);
+        dirs.push(node);
+    }
     dirs.sort_by_key(|row| match row.name.as_str() {
         "ets" | "js" => 0,
         "cpp" => 1,
-        _ if row.id.starts_with(CONFIG) => 2,
-        "resources" => 3,
-        _ => 4,
+        "cangjie" => 2,
+        "rust" => 3,
+        "resources" => 4,
+        "ohosTest" => 5,
+        "test" => 6,
+        "mock" => 7,
+        "oh_modules" => 8,
+        _ => 9,
     });
     dirs
 }
@@ -443,7 +891,7 @@ fn ohos(s: &IdeState, roots: &mut Vec<Node>, children: &mut Children) {
     if s.project.modules.is_empty() || roots.is_empty() {
         return;
     }
-    let root = &roots[0].id;
+    let root = roots[0].id.clone();
     let scoped = |relative: &str| -> SharedString {
         if root.is_empty() {
             relative.to_owned().into()
@@ -451,44 +899,104 @@ fn ohos(s: &IdeState, roots: &mut Vec<Node>, children: &mut Children) {
             format!("{root}/{relative}").into()
         }
     };
-    let modules: HashMap<_, _> = s
-        .project
-        .modules
-        .iter()
-        .filter_map(|m| {
-            let rel = m.root.strip_prefix(&s.project.root).ok()?;
-            Some((
-                scoped(&rel.to_string_lossy().replace('\\', "/")),
-                m.name.as_str(),
-            ))
-        })
-        .collect();
-    let mut result = Vec::new();
-    let top = children.get(root).cloned().unwrap_or_default();
-    result.extend(
-        top.iter()
-            .filter(|n| n.name.as_str() == "AppScope")
-            .cloned(),
-    );
-    for mut row in s
+    let top = children.get(&root).cloned().unwrap_or_default();
+    let by_id: HashMap<SharedString, Node> = s
         .tree_nodes
         .iter()
-        .filter(|n| n.is_dir && modules.contains_key(&n.id))
-        .cloned()
+        .map(|node| (node.id.clone(), node.clone()))
+        .collect();
+    let mut result = Vec::new();
+    result.extend(top.iter().filter(|n| n.name == "AppScope").cloned());
+    if let Some(cloud) = top
+        .iter()
+        .find(|n| n.name.eq_ignore_ascii_case("CloudProgram"))
     {
-        row.name = modules[&row.id].to_owned().into();
-        let groups = module_children(&row, children);
-        children.insert(row.id.clone(), groups);
+        let cloud = cloud.clone();
+        if let Some(rows) = children.get_mut(&cloud.id) {
+            for row in rows.iter_mut() {
+                if row.is_dir && row.name.eq_ignore_ascii_case("arkdata") {
+                    row.name = "ArkData".into();
+                }
+            }
+        }
+        result.push(cloud);
+    }
+    let mut scripts: Vec<Node> = top
+        .iter()
+        .filter(|node| settings(node))
+        .cloned()
+        .map(|node| scoped_script(node, "Project"))
+        .collect();
+    if let Some(hvigor) = children.get(&scoped("hvigor")) {
+        scripts.extend(
+            hvigor
+                .iter()
+                .filter(|node| settings(node))
+                .cloned()
+                .map(|node| scoped_script(node, "Project")),
+        );
+    }
+    for module in &s.project.modules {
+        let rel = module
+            .root
+            .strip_prefix(&s.project.root)
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        let id = scoped(&rel);
+        let Some(mut row) = s
+            .tree_nodes
+            .iter()
+            .find(|node| node.is_dir && node.id == id)
+            .cloned()
+        else {
+            continue;
+        };
+        row.name = module.name.clone().into();
+        row.module_kind = Some(module.kind);
+        row.module_unloaded = module_unloaded(s, &module.name);
+        row.directory_role = None;
+        row.expandable = true;
+        let scope = format!("Module: {}", module.name);
+        for file in [
+            "build-profile.json5",
+            "hvigorfile.ts",
+            "hvigorfile.js",
+            "oh-package.json5",
+        ] {
+            let script_id: SharedString = format!("{id}/{file}").into();
+            if let Some(node) = by_id.get(&script_id).filter(|node| !node.is_dir) {
+                scripts.push(scoped_script(node.clone(), &scope));
+            }
+        }
+        for (set, suffix) in [("main", "main"), ("ohosTest", "ohosTest")] {
+            for file in ["module.json5", "config.json"] {
+                let manifest_id: SharedString = format!("{id}/src/{set}/{file}").into();
+                if let Some(node) = by_id.get(&manifest_id).filter(|node| !node.is_dir) {
+                    let mut node = node.clone();
+                    node.name = format!("{} ({scope}, {suffix})", node.name).into();
+                    scripts.push(node);
+                }
+            }
+        }
+        if !row.module_unloaded {
+            let groups = module_children(s, module, &id, &by_id, children);
+            children.insert(id.clone(), groups);
+        } else {
+            children.insert(id.clone(), Vec::new());
+        }
         result.push(row);
     }
     if result.is_empty() {
         return;
     }
-    let mut entries: Vec<_> = top.into_iter().filter(settings).collect();
-    if let Some(hvigor) = children.get(&scoped("hvigor")) {
-        entries.extend(hvigor.iter().filter(|n| settings(n)).cloned());
+    if !scripts.is_empty() {
+        scripts.sort_by_cached_key(|node| node.name.to_lowercase());
+        children.insert(HVIGOR_SCRIPTS.into(), scripts);
+        result.push(group(
+            HVIGOR_SCRIPTS,
+            nsh_core::t!("explorer.hvigor_scripts"),
+        ));
     }
-    result.extend(configuration(CONFIG.into(), entries, children));
     roots.splice(..1, result);
 }
 
@@ -497,8 +1005,38 @@ pub(super) fn project(s: &IdeState, all: bool) -> Vec<Node> {
     let mut children = Children::new();
     let mut roots = Vec::new();
     let physical = !all && !view.compact && matches!(view.mode, Mode::Project | Mode::ProjectFiles);
+    let modules: HashMap<SharedString, (ModuleKind, bool)> = s
+        .project
+        .modules
+        .iter()
+        .filter_map(|module| {
+            let rel = module.root.strip_prefix(&s.project.root).ok()?;
+            let id: SharedString = rel.to_string_lossy().replace('\\', "/").into();
+            Some((id, (module.kind, module_unloaded(s, &module.name))))
+        })
+        .collect();
+    let unloaded_modules: Vec<SharedString> = modules
+        .iter()
+        .filter(|(_, (_, unloaded))| *unloaded)
+        .map(|(id, _)| id.clone())
+        .collect();
     let mut hidden_below = None;
-    for node in &s.tree_nodes {
+    for source in &s.tree_nodes {
+        let mut node = source.clone();
+        if node.module_kind.is_none()
+            && let Some((kind, unloaded)) = modules.get(&node.id)
+        {
+            node.module_kind = Some(*kind);
+            node.module_unloaded = *unloaded;
+        }
+        if unloaded_modules.iter().any(|root| {
+            node.id
+                .strip_prefix(root.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        }) {
+            continue;
+        }
+        let node = &node;
         if physical {
             if hidden_below.is_some_and(|depth| node.depth > depth) {
                 continue;
@@ -515,17 +1053,26 @@ pub(super) fn project(s: &IdeState, all: bool) -> Vec<Node> {
         }
     }
     for (parent, extra) in &view.extra {
-        if extra.is_empty() || !(view.excluded || parent.starts_with(LIBRARIES) || filtered(s)) {
+        if extra.is_empty() || !(view.excluded || lazy(parent) || filtered(s)) {
             continue;
         }
         let rows = children.entry(parent.clone()).or_default();
         rows.extend(extra.iter().cloned());
         rows.sort_by_cached_key(|n| (!n.is_dir, n.name.to_lowercase()));
     }
+    if view.mode != Mode::Ohos {
+        for rows in children.values_mut() {
+            sort_rows(s, rows);
+        }
+        sort_rows(s, &mut roots);
+        nest_files(s, &mut children);
+    }
+    add_members(s, &mut children);
     if view.mode == Mode::Ohos {
         ohos(s, &mut roots, &mut children);
+        nest_files(s, &mut children);
     }
-    if !view.libraries.is_empty() && !matches!(view.mode, Mode::ProjectFiles | Mode::Ohos) {
+    if !view.libraries.is_empty() && view.mode != Mode::ProjectFiles {
         roots.push(group(
             LIBRARIES,
             nsh_core::t!("explorer.external_libraries").to_string(),
@@ -537,6 +1084,22 @@ pub(super) fn project(s: &IdeState, all: bool) -> Vec<Node> {
             .map(|(i, lib)| group(format!("{LIBRARIES}/{i}"), lib.name.clone()))
             .collect();
         children.insert(LIBRARIES.into(), libs);
+    }
+    if view.mode == Mode::Ohos {
+        let mut scratches: Vec<Node> = s
+            .scratches
+            .iter()
+            .map(|file| Node {
+                language: Some(file.language),
+                ..empty_node(format!("{SCRATCHES}/{}", file.name), file.name.clone())
+            })
+            .collect();
+        scratches.sort_by_cached_key(|node| node.name.to_lowercase());
+        children.insert(SCRATCHES.into(), scratches);
+        roots.push(group(
+            SCRATCHES,
+            nsh_core::t!("explorer.scratches_consoles"),
+        ));
     }
     if filtered(s) {
         let problems = (view.mode == Mode::Problems).then(|| diagnostic_paths(s, false));
@@ -587,6 +1150,11 @@ pub(super) fn project(s: &IdeState, all: bool) -> Vec<Node> {
             rows.retain(|n| keep.contains(n.id.as_str()));
         }
     }
+    let parents_with_children: HashSet<SharedString> = children
+        .iter()
+        .filter(|(_, rows)| !rows.is_empty())
+        .map(|(id, _)| id.clone())
+        .collect();
     let mut output = Vec::new();
     let mut pending: Vec<_> = roots
         .into_iter()
@@ -605,6 +1173,7 @@ pub(super) fn project(s: &IdeState, all: bool) -> Vec<Node> {
         }
         row.depth = depth;
         row.parent_id = parent;
+        row.expandable = row.is_dir || parents_with_children.contains(&row.id);
         if all || !collapsed(s, &row.id) {
             pending.extend(
                 nested
@@ -881,7 +1450,9 @@ fn append(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use open_deveco_core::{Diagnostic, DiagnosticSeverity, ModuleInfo, ModuleKind};
+    use open_deveco_core::{
+        Diagnostic, DiagnosticSeverity, ModuleInfo, OutlineSymbol, ScratchFile,
+    };
 
     fn item(relative: &str, is_dir: bool) -> ProjectTreeItem {
         ProjectTreeItem {
@@ -891,6 +1462,9 @@ mod tests {
             depth: relative.matches('/').count(),
             is_dir,
             language: None,
+            directory_role: None,
+            module_kind: None,
+            modified_ms: None,
         }
     }
 
@@ -962,32 +1536,64 @@ mod tests {
         });
         s.tree_view.mode = Mode::Ohos;
         let rows = project(&s, false);
-        assert_eq!(labels(&rows, None), ["AppScope", "entry", "configuration"]);
         assert_eq!(
-            labels(&rows, Some("entries/sample")),
-            ["ets", "cpp", "configuration", "resources"]
-        );
-        assert_eq!(
-            labels(&rows, Some("/configuration/entries/sample")),
+            labels(&rows, None),
             [
-                "build-profile.json5",
-                "module.json5",
-                "module.json5 (ohosTest)"
+                "AppScope",
+                "entry",
+                "Hvigor Scripts",
+                "External Libraries",
+                "Scratches and Consoles"
             ]
         );
         assert_eq!(
-            labels(&rows, Some(CONFIG)),
-            ["hvigor-config.json5", "oh-package.json5"]
+            labels(&rows, Some("entries/sample")),
+            ["ets", "cpp", "resources", "ohosTest"]
+        );
+        let module = rows
+            .iter()
+            .find(|n| n.id == "entries/sample")
+            .expect("module node");
+        assert_eq!(module.module_kind, Some(ModuleKind::Entry));
+        assert!(!module.module_unloaded);
+        assert_eq!(
+            labels(&rows, Some("/hvigor-scripts")),
+            [
+                "build-profile.json5 (Module: entry)",
+                "hvigor-config.json5 (Project)",
+                "module.json5 (Module: entry, main)",
+                "module.json5 (Module: entry, ohosTest)",
+                "oh-package.json5 (Project)"
+            ]
         );
         assert_eq!(
             labels(&rows, Some("entries/sample/src/main/ets")),
-            ["pages", "test (ohosTest)"]
+            ["pages"]
         );
+        assert_eq!(labels(&rows, Some("entries/sample/src/ohosTest")), ["ets"]);
+        let ets = rows
+            .iter()
+            .find(|n| n.id == "entries/sample/src/main/ets")
+            .unwrap();
+        assert_eq!(ets.directory_role, Some(ProjectDirectoryRole::Source));
+        let resources = rows
+            .iter()
+            .find(|n| n.id == "entries/sample/src/main/resources")
+            .unwrap();
+        assert_eq!(
+            resources.directory_role,
+            Some(ProjectDirectoryRole::Resources)
+        );
+        let test_set = rows
+            .iter()
+            .find(|n| n.id == "entries/sample/src/ohosTest")
+            .unwrap();
+        assert_eq!(test_set.directory_role, Some(ProjectDirectoryRole::Test));
         let test = rows.iter().find(|n| n.name == "Foo.ets").unwrap();
         let index = test.file_index.unwrap();
         assert_eq!(s.files[index].path, test.id);
         s.collapsed_dirs
-            .insert("entries/sample/src/main/ets".into());
+            .insert("entries/sample/src/ohosTest".into());
         s.active_file_index = Some(index);
         s.tree_view.detached = true;
         reveal_active(&mut s);
@@ -997,7 +1603,12 @@ mod tests {
         view()
             .flex_col()
             .child(text(move || {
-                labels(&project(&s, false), Some("entries/sample")).join(" / ")
+                let rows = project(&s, false);
+                format!(
+                    "{} | {}",
+                    labels(&rows, None).join(" / "),
+                    labels(&rows, Some("entries/sample")).join(" / ")
+                )
             }))
             .child(
                 nsh_base::button()
@@ -1010,9 +1621,13 @@ mod tests {
     fn ohos_groups_manifest_and_tests_without_changing_file_ids() -> Result<(), String> {
         let cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LogicalGroups>());
         let mut app = nsh_testing::Headless::start(cfg).unwrap();
-        app.wait_for("ets / cpp / configuration / resources")?;
+        app.wait_for(
+            "AppScope / entry / Hvigor Scripts / External Libraries / Scratches and Consoles | ets / cpp / resources / ohosTest",
+        )?;
         app.press("中文")?;
-        app.wait_for("ets / cpp / 配置 / resources")
+        app.wait_for(
+            "AppScope / entry / Hvigor 脚本 / 外部库 / 草稿与控制台 | ets / cpp / resources / ohosTest",
+        )
     }
 
     #[test]
@@ -1134,7 +1749,7 @@ mod tests {
     -> Result<(), String> {
         let mut app = start_explorer();
         let timeout = std::time::Duration::from_secs(1);
-        let group = "id:project-node:/configuration/entries/sample";
+        let group = "id:project-node:/hvigor-scripts";
         let file = "id:project-node:entries/sample/src/main/module.json5";
         let directory = Path::new("/Project").join("entries/sample/src/main");
         app.wait_for(group)?;
@@ -1168,7 +1783,7 @@ mod tests {
         app.wait_for_gone("id:tree-edit", timeout)?;
 
         // Pasting into the same directory must start Duplicate without a
-        // disk operation, even though the row appears under configuration.
+        // disk operation, even though the row appears under Hvigor Scripts.
         app.right_click(file)?;
         app.press("text:Copy")?;
         app.wait_for_gone("text:Copy", timeout)?;
@@ -1316,5 +1931,283 @@ mod tests {
         nsh_testing::Headless::start(config)
             .unwrap()
             .wait_for("Tree ready")
+    }
+    fn nested_sample() -> IdeState {
+        let mut s = IdeState::default();
+        s.project.root = "/Project".into();
+        let items = [
+            "oh-package.json5",
+            "oh-package-lock.json5",
+            "src/",
+            "src/Bar.ets",
+            "src/Bar.d.ets",
+            "src/Banner.ets",
+            "src/foo.cpp",
+            "src/foo.h",
+        ]
+        .into_iter()
+        .map(|name| item(name.trim_end_matches('/'), name.ends_with('/')))
+        .collect();
+        let (mut nodes, files, _) =
+            super::super::project::build_tree_and_files(&s.project.root, items, &s.preferences);
+        for node in &mut nodes {
+            node.depth += 1;
+            node.parent_id.get_or_insert_with(Default::default);
+        }
+        nodes.insert(0, group("", "Project"));
+        s.files = files;
+        s.tree_nodes = nodes;
+        s
+    }
+
+    #[test]
+    fn nested_files_follow_configurable_rules_and_members_expand_under_sources() {
+        let mut s = nested_sample();
+        s.preferences.tree_view.file_nesting = true;
+        let rows = project(&s, false);
+        assert_eq!(
+            labels(&rows, Some("oh-package.json5")),
+            ["oh-package-lock.json5"]
+        );
+        let bar = rows.iter().find(|n| n.name == "Bar.ets").unwrap();
+        assert_eq!(labels(&rows, Some(bar.id.as_str())), ["Bar.d.ets"]);
+        let cpp = rows.iter().find(|n| n.name == "foo.cpp").unwrap();
+        assert_eq!(labels(&rows, Some(cpp.id.as_str())), ["foo.h"]);
+        assert!(bar.expandable);
+
+        s.preferences.tree_view.nest_declaration_files = false;
+        let rows = project(&s, false);
+        assert!(labels(&rows, Some("src")).iter().any(|n| n == "Bar.d.ets"));
+        assert!(labels(&rows, Some("src/Bar.ets")).is_empty());
+
+        s.preferences.tree_view.show_members = true;
+        let bar_index = s
+            .files
+            .iter()
+            .position(|file| file.display_name == "Bar.ets")
+            .unwrap();
+        s.member_outlines.insert(
+            bar_index,
+            vec![OutlineSymbol {
+                name: "Index".into(),
+                kind: "@Component struct".into(),
+                line: 3,
+                depth: 0,
+            }],
+        );
+        let rows = project(&s, false);
+        let member = rows.iter().find(|n| n.name == "Index").unwrap();
+        assert_eq!(member.member_line, Some(3));
+        assert_eq!(member.parent_id.as_deref(), Some("src/Bar.ets"));
+        assert_eq!(member.file_index, Some(bar_index));
+        assert_eq!(member.member_kind.as_deref(), Some("@Component struct"));
+    }
+
+    #[test]
+    fn tree_sorting_respects_mode_and_folder_pinning() {
+        let mut s = nested_sample();
+        let node = |name: &str, is_dir: bool, modified: Option<u64>| {
+            let id = name.to_owned();
+            Node {
+                name: id.clone().into(),
+                is_dir,
+                modified_ms: modified,
+                ..empty_node(id.clone(), id)
+            }
+        };
+        let mut rows = vec![
+            node("Z.ets", false, Some(300)),
+            node("a.cpp", false, Some(100)),
+            node("folder", true, None),
+        ];
+        s.preferences.tree_view.folders_always_on_top = true;
+        sort_rows(&s, &mut rows);
+        assert_eq!(
+            rows.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+            ["folder", "a.cpp", "Z.ets"]
+        );
+        s.preferences.tree_view.sort_mode = TreeSortMode::Type;
+        sort_rows(&s, &mut rows);
+        assert_eq!(
+            rows.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+            ["folder", "a.cpp", "Z.ets"]
+        );
+        s.preferences.tree_view.sort_mode = TreeSortMode::ModifiedTime;
+        sort_rows(&s, &mut rows);
+        assert_eq!(
+            rows.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+            ["folder", "Z.ets", "a.cpp"]
+        );
+        s.preferences.tree_view.folders_always_on_top = false;
+        sort_rows(&s, &mut rows);
+        assert_eq!(
+            rows.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+            ["Z.ets", "a.cpp", "folder"]
+        );
+    }
+
+    #[component]
+    fn UnloadedProjectionHarness() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        let mut s = sample();
+        s.tree_view.mode = Mode::Ohos;
+        s.preferences.unloaded_modules.insert(
+            s.project.root.clone(),
+            std::iter::once("entry".to_owned()).collect(),
+        );
+        s.scratches.push(ScratchFile {
+            name: "notes.ets".into(),
+            path: PathBuf::from("/Scratches/notes.ets"),
+            language: LanguageId::ArkTs,
+        });
+        let rows = project(&s, false);
+        let module = rows.iter().find(|n| n.id == "entries/sample").unwrap();
+        assert!(module.module_unloaded);
+        assert_eq!(module.module_kind, Some(ModuleKind::Entry));
+        assert!(labels(&rows, Some("entries/sample")).is_empty());
+        let scratch = rows
+            .iter()
+            .find(|n| n.id == "/scratches/notes.ets")
+            .unwrap();
+        assert_eq!(scratch.language, Some(LanguageId::ArkTs));
+        assert!(!readonly(&s, Path::new("/Scratches/notes.ets")));
+        s.tree_view.mode = Mode::Project;
+        let rows = project(&s, false);
+        let physical = rows.iter().find(|n| n.id == "entries/sample").unwrap();
+        assert_eq!(physical.module_kind, Some(ModuleKind::Entry));
+        assert!(physical.module_unloaded);
+        text("projection ok")
+    }
+
+    #[test]
+    fn unloaded_modules_and_scratches_are_projected_without_children() -> Result<(), String> {
+        let cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            UnloadedProjectionHarness,
+        >());
+        nsh_testing::Headless::start(cfg)
+            .unwrap()
+            .wait_for("projection ok")
+    }
+
+    #[component]
+    fn TreeOptionsHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        let mut s = sample();
+        s.screen = crate::store::AppScreen::Workspace;
+        s.tree_view.mode = Mode::Ohos;
+        s.tree_view.libraries.push(ExternalLibraryRoot {
+            name: "SDK".into(),
+            root: "/Sdk".into(),
+        });
+        s.scratches = vec![ScratchFile {
+            name: "notes.ets".into(),
+            path: PathBuf::from("/Scratches/notes.ets"),
+            language: LanguageId::ArkTs,
+        }];
+        state().set(s);
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::controls::text_field().test_id("before-tree"))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(crate::panels::project_tree::left_explorer_panel()),
+            )
+            .child(crate::controls::floating_context_menu_layer())
+            .child(crate::modals::scratch::dialog())
+            .child(crate::modals::module_load::dialog())
+    }
+
+    fn start_tree_options() -> nsh_testing::Headless {
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TreeOptionsHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = nsh_engine::Size::new(px(900.), px(900.));
+        nsh_testing::Headless::start(cfg).unwrap()
+    }
+
+    #[test]
+    fn scratch_node_menus_open_safe_dialogs_and_tree_options_toggle() -> Result<(), String> {
+        let mut app = start_tree_options();
+        let timeout = std::time::Duration::from_secs(1);
+        app.wait_for("Scratches and Consoles")?;
+        let scratch = "id:project-node:/scratches/notes.ets";
+        app.wait_for(scratch)?;
+        app.right_click(scratch)?;
+        app.wait_for("Delete Scratch File...")?;
+        app.press("Delete Scratch File...")?;
+        app.wait_for("id:scratch-dialog")?;
+        app.press("Cancel")?;
+        app.wait_for_gone("id:scratch-dialog", timeout)?;
+
+        app.press("label:Project View Options")?;
+        app.wait_for("Show Members")?;
+        app.press("File Nesting")?;
+        app.wait_for_gone("File Nesting", timeout)?;
+        app.press("label:Project View Options")?;
+        app.wait_for("New Scratch File...")?;
+        app.press("New Scratch File...")?;
+        app.wait_for("id:scratch-name-input")?;
+        app.clear("id:scratch-name-input")?;
+        app.type_text("id:scratch-name-input", "../bad")?;
+        app.press("OK")?;
+        app.wait_for("Names cannot contain path separators")?;
+        app.press("Cancel")?;
+        app.wait_for_gone("id:scratch-dialog", timeout)?;
+
+        app.press("label:Project View Options")?;
+        app.wait_for("Load / Unload Modules...")?;
+        app.press("Load / Unload Modules...")?;
+        app.wait_for("id:module-load-dialog")?;
+        app.press("id:module-load-entry")?;
+        app.press("Cancel")?;
+        app.wait_for_gone("id:module-load-dialog", timeout)
+    }
+
+    #[component]
+    fn UnloadedModuleHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        let mut s = sample();
+        s.screen = crate::store::AppScreen::Workspace;
+        s.tree_view.mode = Mode::Ohos;
+        s.preferences.unloaded_modules.insert(
+            s.project.root.clone(),
+            std::iter::once("entry".to_owned()).collect(),
+        );
+        state().set(s);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(crate::panels::project_tree::left_explorer_panel()),
+            )
+            .child(crate::controls::floating_context_menu_layer())
+    }
+
+    #[test]
+    fn unloaded_module_shows_gray_badge_without_source_set_children() -> Result<(), String> {
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<UnloadedModuleHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = nsh_engine::Size::new(px(900.), px(800.));
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+        app.wait_for("id:project-node:entries/sample")?;
+        app.wait_for("[unloaded]")?;
+        app.wait_for_gone(
+            "id:project-node:entries/sample/src/main/ets",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("Hvigor Scripts")
     }
 }

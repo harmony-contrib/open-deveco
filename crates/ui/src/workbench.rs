@@ -118,6 +118,7 @@ actions! {
     "menu.file" {
         "menu.new_project", "", "", always, store::open_new_project_modal;
         "menu.open_project", "mod+o", "mod+o", always, store::open_project_dialog;
+        "explorer.new_scratch", "mod+shift+n", "mod+shift+n", || store::current_screen() == store::AppScreen::Workspace, store::scratch::open_create;
         "menu.save_file", "mod+s", "mod+s", || document() || crate::editor::compare::can_save(), crate::editor::compare::save_active_or_source;
         "editor.reopen_tab", "mod+shift+t", "mod+shift+t", store::can_reopen_tab, store::reopen_tab;
         "editor.close_tab", "ctrl+f4", "mod+w", || store::active_file_index().is_some() || crate::editor::covered_active(), store::close_active_tab;

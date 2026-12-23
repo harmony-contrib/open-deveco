@@ -377,7 +377,10 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
     };
 
     let mut folders = vec![project.root.clone()];
-    let scanned = extend_roots(&mut folders, rest.to_vec()).and_then(|_| scan_folders(&folders));
+    let saved_prefs = state().with(|s| s.preferences.clone());
+    let unloaded = tree_view::unloaded_roots_for(&project, &saved_prefs);
+    let scanned = extend_roots(&mut folders, rest.to_vec())
+        .and_then(|_| scan_folders_excluding(&folders, &unloaded, &saved_prefs));
 
     let (tree_nodes, mut files, collapsed_dirs) = match scanned {
         Ok(tree) => tree,
@@ -530,6 +533,8 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         s.tree_nodes = tree_nodes;
         s.collapsed_dirs = collapsed_dirs;
         tree_view::invalidate(s, true);
+        tree_view::apply_saved_preferences(s);
+        s.member_outlines.clear();
         s.native_projects = native::index(&files);
         s.files = files;
         s.open_tabs = open_tabs;
@@ -609,6 +614,8 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         }
     });
     tree_view::refresh_libraries();
+    super::scratch::refresh();
+    request_tree_members();
     native::prepare(false);
     native::queue_configure(None);
     super::lsp::update_plugin_inventory();
@@ -621,12 +628,43 @@ type FolderTree = (Vec<ProjectTreeNode>, Vec<FileEntry>, HashSet<SharedString>);
 /// Tree IDs are namespaced independently of disk paths. Identical folder
 /// names and files in sibling repositories must not alias one another.
 fn scan_folders(roots: &[PathBuf]) -> CoreResult<FolderTree> {
-    let project = app_services().project;
-    assemble_tree(roots, |root| project.list_project_files(root))
+    let (unloaded, prefs) = state().with_untracked(|s| {
+        (
+            tree_view::unloaded_roots_for(&s.project, &s.preferences),
+            s.preferences.clone(),
+        )
+    });
+    scan_folders_excluding(roots, &unloaded, &prefs)
 }
 
+fn scan_folders_excluding(
+    roots: &[PathBuf],
+    unloaded: &[PathBuf],
+    prefs: &open_deveco_core::IdePreferences,
+) -> CoreResult<FolderTree> {
+    let project = app_services().project;
+    assemble_tree_filtered(roots, unloaded, prefs, |root| {
+        project.list_project_files_excluding(root, unloaded)
+    })
+}
+
+#[cfg(test)]
 fn assemble_tree(
     roots: &[PathBuf],
+    list: impl Fn(&Path) -> CoreResult<Vec<ProjectTreeItem>>,
+) -> CoreResult<FolderTree> {
+    assemble_tree_filtered(
+        roots,
+        &[],
+        &open_deveco_core::IdePreferences::default(),
+        list,
+    )
+}
+
+fn assemble_tree_filtered(
+    roots: &[PathBuf],
+    unloaded: &[PathBuf],
+    prefs: &open_deveco_core::IdePreferences,
     list: impl Fn(&Path) -> CoreResult<Vec<ProjectTreeItem>>,
 ) -> CoreResult<FolderTree> {
     let mut tree = Vec::new();
@@ -635,12 +673,15 @@ fn assemble_tree(
     for (slot, root) in roots.iter().enumerate() {
         let mut items = list(root)?;
         items.retain(|item| {
-            !roots[..slot]
+            let path = root.join(&item.relative_path);
+            !unloaded
                 .iter()
-                .any(|prior| root.join(&item.relative_path).starts_with(prior))
+                .any(|unloaded| path.as_path() != unloaded.as_path() && path.starts_with(unloaded))
+                && !roots[..slot]
+                    .iter()
+                    .any(|prior| root.join(&item.relative_path).starts_with(prior))
         });
-        let prefs = super::settings::preferences();
-        let (nodes, mut entries, hidden) = build_tree_and_files(root, items, &prefs);
+        let (nodes, mut entries, hidden) = build_tree_and_files(root, items, prefs);
         // An empty relative path names the single project root. In a
         // multi-root workspace each root keeps its numeric namespace.
         let id = if roots.len() == 1 {
@@ -669,12 +710,24 @@ fn assemble_tree(
             is_dir: true,
             file_index: None,
             language: None,
+            directory_role: None,
+            module_kind: None,
+            module_unloaded: false,
+            modified_ms: None,
+            member_line: None,
+            member_kind: None,
+            expandable: true,
         });
         for mut node in nodes {
+            let module_unloaded = node.module_kind.is_some()
+                && unloaded
+                    .iter()
+                    .any(|unloaded| root.join(node.id.as_str()) == *unloaded);
             node.id = scoped(node.id);
             node.parent_id = Some(node.parent_id.map_or_else(|| id.clone(), scoped));
             node.depth += 1;
             node.file_index = node.file_index.map(|i| i + files.len());
+            node.module_unloaded = module_unloaded;
             tree.push(node);
         }
         if slot != 0 {
@@ -720,6 +773,13 @@ pub(super) fn build_tree_and_files(
                 is_dir: true,
                 file_index: None,
                 language: None,
+                directory_role: item.directory_role,
+                module_kind: item.module_kind,
+                module_unloaded: false,
+                modified_ms: item.modified_ms,
+                member_line: None,
+                member_kind: None,
+                expandable: true,
             });
         } else {
             let file_idx = files.len();
@@ -743,6 +803,13 @@ pub(super) fn build_tree_and_files(
                 is_dir: false,
                 file_index: Some(file_idx),
                 language: (lang != LanguageId::PlainText).then_some(lang),
+                directory_role: item.directory_role,
+                module_kind: item.module_kind,
+                module_unloaded: false,
+                modified_ms: item.modified_ms,
+                member_line: None,
+                member_kind: None,
+                expandable: false,
             });
         }
     }
@@ -931,9 +998,32 @@ pub(crate) fn search_modules() -> Vec<(String, PathBuf)> {
         s.project
             .modules
             .iter()
+            .filter(|m| !tree_view::module_unloaded(s, &m.name))
             .map(|m| (m.name.clone(), m.root.clone()))
             .collect()
     })
+}
+
+pub(crate) fn is_module_root(id: &str) -> bool {
+    state().with(|s| {
+        s.project.modules.iter().any(|module| {
+            module
+                .root
+                .strip_prefix(&s.project.root)
+                .is_ok_and(|rel| rel.to_string_lossy().replace('\\', "/") == id)
+        })
+    })
+}
+
+pub(crate) fn module_is_unloaded(name: &str) -> bool {
+    state().with(|s| tree_view::module_unloaded(s, name))
+}
+
+pub fn open_tree_member(index: usize, line: u32) {
+    let path = state().with(|s| s.files.get(index).map(|file| file.full_path.clone()));
+    if let Some(path) = path {
+        super::editor::open_diagnostic_location(path, line, 1);
+    }
 }
 pub(crate) fn search_candidates() -> Vec<PathBuf> {
     state().with(|s| s.files.iter().map(|f| f.full_path.clone()).collect())
@@ -1629,6 +1719,7 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         }
         s.tree_nodes = tree_nodes;
         tree_view::invalidate(s, false);
+        s.member_outlines.clear();
         s.native_projects = native::index(&new_files);
         let remap = |i: usize| {
             let p = &old_by_path.get(i)?.full_path;
@@ -1676,8 +1767,67 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         push_log(s, log_owned);
     });
     tree_view::refresh_libraries();
+    request_tree_members();
     native::prepare(false);
     super::lsp::update_plugin_inventory();
+}
+
+/// Load member outlines for Show Members without blocking the tree projection.
+pub(crate) fn request_tree_members() {
+    if !tree_view::show_members() {
+        return;
+    }
+    let missing: Vec<(usize, PathBuf)> = state().with(|s| {
+        let tree_files: HashSet<usize> = s
+            .tree_nodes
+            .iter()
+            .filter_map(|node| node.file_index)
+            .collect();
+        s.files
+            .iter()
+            .enumerate()
+            .filter(|(index, file)| {
+                tree_files.contains(index)
+                    && !s.member_outlines.contains_key(index)
+                    && !analysis::is_package(&file.full_path)
+            })
+            .take(4000)
+            .map(|(index, file)| (index, file.full_path.clone()))
+            .collect()
+    });
+    if missing.is_empty() {
+        return;
+    }
+    let service = app_services().project;
+    let root = state().with_untracked(|s| s.project.root.clone());
+    crate::plugins::background_task(
+        move |_| {
+            Ok(missing
+                .into_iter()
+                .map(|(index, path)| {
+                    (
+                        index,
+                        service.project_file_outline(&path).unwrap_or_default(),
+                    )
+                })
+                .collect::<Vec<_>>())
+        },
+        move |result| {
+            if state().with_untracked(|s| s.project.root != root) {
+                return;
+            }
+            if let Ok(rows) = result {
+                state().update(|s| {
+                    for (index, symbols) in rows {
+                        if index < s.files.len() {
+                            s.member_outlines.insert(index, symbols);
+                        }
+                    }
+                    tree_view::changed(s);
+                });
+            }
+        },
+    );
 }
 
 fn restore_active_tabs(
@@ -1930,6 +2080,9 @@ pub(crate) fn seed_sample_workspace_tree() {
             depth: path.matches('/').count(),
             is_dir,
             language: None,
+            directory_role: None,
+            module_kind: None,
+            modified_ms: None,
         })
         .collect())
     })
@@ -2103,6 +2256,50 @@ mod tests {
     }
 
     #[test]
+    fn unloaded_module_root_stays_visible_while_its_files_leave_the_index() {
+        let root = PathBuf::from("/demo");
+        let items = [
+            ("entry", true),
+            ("entry/src", true),
+            ("entry/src/Index.ets", false),
+            ("shared", true),
+            ("shared/src", true),
+            ("shared/src/Lib.ets", false),
+        ]
+        .into_iter()
+        .map(|(path, is_dir)| ProjectTreeItem {
+            relative_path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
+            parent_relative_path: path.rsplit_once('/').map(|(parent, _)| parent.to_owned()),
+            depth: path.matches('/').count(),
+            is_dir,
+            language: None,
+            directory_role: None,
+            module_kind: (!path.contains('/')).then_some(ModuleKind::Entry),
+            modified_ms: None,
+        })
+        .collect::<Vec<_>>();
+        let (tree, files, _) = assemble_tree_filtered(
+            std::slice::from_ref(&root),
+            &[root.join("entry")],
+            &open_deveco_core::IdePreferences::default(),
+            |_| Ok(items.clone()),
+        )
+        .unwrap();
+        assert!(
+            tree.iter()
+                .any(|node| node.id == "entry" && node.module_unloaded)
+        );
+        assert!(!tree.iter().any(|node| node.id == "entry/src"));
+        assert!(tree.iter().any(|node| node.id == "shared/src/Lib.ets"));
+        assert!(
+            files
+                .iter()
+                .all(|file| file.path.as_str() == "shared/src/Lib.ets")
+        );
+    }
+
+    #[test]
     fn structure_file_includes_stage_and_fa_module_descriptors() {
         assert!(structure_file(Path::new("studio/src/main/module.json5")));
         assert!(structure_file(Path::new("legacy/src/main/config.json")));
@@ -2131,6 +2328,9 @@ mod tests {
                 depth: path.matches('/').count(),
                 is_dir,
                 language: None,
+                directory_role: None,
+                module_kind: None,
+                modified_ms: None,
             })
             .collect())
         })

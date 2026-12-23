@@ -265,6 +265,13 @@ mod tests {
             is_dir,
             file_index,
             language: None,
+            directory_role: None,
+            module_kind: None,
+            module_unloaded: false,
+            modified_ms: None,
+            member_line: None,
+            member_kind: None,
+            expandable: true,
         }
     }
 
