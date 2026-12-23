@@ -541,6 +541,15 @@ mod tests {
         assert!(
             matches!(&report.signatures[0].1,open_deveco_core::PackageSignature::Verified{version:3,certificates,..} if !certificates.is_empty())
         );
+        let open_deveco_core::PackageSignature::Verified { profile, .. } = &report.signatures[0].1
+        else {
+            panic!("signed package should expose its profile");
+        };
+        let profile = profile.as_ref().expect("embedded profile should parse");
+        assert_eq!(profile.bundle_name, "com.example.hapsign");
+        assert_eq!(profile.profile_type, "debug");
+        assert_eq!(profile.version_name, "1.0.0");
+        assert!(profile.certificate.is_some());
 
         let _ = fs::remove_dir_all(&root);
     }
