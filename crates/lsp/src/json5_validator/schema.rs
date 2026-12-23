@@ -397,7 +397,7 @@ fn module_schema() -> &'static Value {
                                 "name": {"type": "string", "description": "Extension ability name."},
                                 "uri": {"type":"string", "description":"DataShare provider URI."},
                                 "srcEntry": {"type": "string", "description": "Relative path to the extension entry source file."},
-                                "type": {"type": "string", "description": "Extension ability type, e.g. form, service, dataShare.", "enum": ["form", "workScheduler", "inputMethod", "service", "accessibility", "dataShare", "fileShare", "staticSubscriber", "wallpaper", "backup", "window", "thumbnail", "preview", "push", "driver", "ads", "autoFill", "embeddedUI", "sys/commonUI", "remoteNotification"]},
+                                "type": {"type": "string", "description": "Extension ability type, e.g. form, service, dataShare.", "enum": ["form", "workScheduler", "inputMethod", "service", "accessibility", "dataShare", "fileShare", "staticSubscriber", "wallpaper", "backup", "window", "thumbnail", "preview", "push", "driver", "ads", "autoFill", "embeddedUI", "sys/commonUI", "remoteNotification", "agent", "agentUI"]},
                                 "description": {"type": "string", "description": "Extension description resource."},
                                 "label": {"type": "string", "description": "Extension label resource."},
                                 "icon": {"type": "string", "description": "Extension icon resource."},

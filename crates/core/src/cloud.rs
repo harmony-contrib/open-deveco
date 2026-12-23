@@ -39,6 +39,12 @@ pub struct Scaffold {
 pub trait CloudProject: Send + Sync {
     fn inventory(&self, root: &Path) -> CoreResult<Inventory>;
     fn create(&self, root: &Path, request: &Scaffold) -> CoreResult<Vec<PathBuf>>;
+    /// Regenerate server and client models for every existing Object Type.
+    /// `module` is the client entry module whose `src/main/ets/cloud` folder
+    /// receives the generated ArkTS models.
+    fn generate_models(&self, _root: &Path, _module: &str) -> CoreResult<Vec<PathBuf>> {
+        Err(crate::CoreError::NotImplemented("cloud models"))
+    }
 }
 
 #[derive(Debug, Clone)]

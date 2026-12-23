@@ -963,6 +963,14 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ScaffoldResult> {
         scaffold::add_module(root, config)
     }
+    fn add_module_with_progress(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewModuleConfig,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_module_with_task(root, config, Some(task))
+    }
     fn add_page(
         &self,
         root: &Path,
@@ -970,12 +978,58 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ScaffoldResult> {
         scaffold::add_page(root, config)
     }
+    fn add_page_with_progress(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewPageConfig,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_page_with_task(root, config, Some(task))
+    }
     fn add_widget(
         &self,
         root: &Path,
         config: &open_deveco_core::NewWidgetConfig,
     ) -> CoreResult<open_deveco_core::ScaffoldResult> {
         scaffold::add_widget(root, config)
+    }
+    fn add_widget_with_progress(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewWidgetConfig,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_widget_with_task(root, config, Some(task))
+    }
+    fn add_kit(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewKitConfig,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_kit(root, config)
+    }
+    fn add_kit_with_progress(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewKitConfig,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_kit_with_task(root, config, Some(task))
+    }
+    fn add_napi(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewNapiConfig,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_napi(root, config)
+    }
+    fn add_napi_with_progress(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewNapiConfig,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_napi_with_task(root, config, Some(task))
     }
     fn read_manifest(
         &self,
@@ -1027,13 +1081,37 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ScaffoldResult> {
         scaffold::add_ability(root, config)
     }
+    fn add_ability_with_progress(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewAbilityConfig,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_ability_with_task(root, config, Some(task))
+    }
     fn create_project_with_entry(
         &self,
         config: &NewProjectConfig,
         source: &str,
     ) -> CoreResult<ProjectInfo> {
         let info = scanner::with_entry(config, Some(source))?;
-        self.db.upsert_project(&info)?;
+        if let Err(error) = self.db.upsert_project(&info) {
+            let _ = std::fs::remove_dir_all(&info.root);
+            return Err(error);
+        }
+        Ok(info)
+    }
+    fn create_project_with_entry_with_progress(
+        &self,
+        config: &NewProjectConfig,
+        source: &str,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<ProjectInfo> {
+        let info = scanner::with_entry_progress(config, Some(source), task)?;
+        if let Err(error) = self.db.upsert_project(&info) {
+            let _ = std::fs::remove_dir_all(&info.root);
+            return Err(error);
+        }
         Ok(info)
     }
 
@@ -1080,12 +1158,38 @@ impl ProjectService for ProjectManager {
         let info = scanner::create_project(config).inspect_err(|err| {
             log::error!("Failed to create project '{}': {err}", config.project_name);
         })?;
-        self.db.upsert_project(&info).inspect_err(|err| {
+        if let Err(err) = self.db.upsert_project(&info) {
             log::error!(
                 "Failed to persist newly created project '{}' to SQLite: {err}",
                 info.name
             );
+            let _ = std::fs::remove_dir_all(&info.root);
+            return Err(err);
+        }
+        Ok(info)
+    }
+    fn create_project_with_progress(
+        &self,
+        config: &NewProjectConfig,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<ProjectInfo> {
+        log::info!(
+            "Creating project '{}' ({:?}) under {}",
+            config.project_name,
+            config.template,
+            config.parent_dir.display()
+        );
+        let info = scanner::create_project_with_progress(config, task).inspect_err(|err| {
+            log::error!("Failed to create project '{}': {err}", config.project_name);
         })?;
+        if let Err(err) = self.db.upsert_project(&info) {
+            log::error!(
+                "Failed to persist newly created project '{}' to SQLite: {err}",
+                info.name
+            );
+            let _ = std::fs::remove_dir_all(&info.root);
+            return Err(err);
+        }
         Ok(info)
     }
 

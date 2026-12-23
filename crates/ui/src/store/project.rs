@@ -8,7 +8,8 @@ use crate::services::app_services;
 use super::*;
 mod templates;
 pub(crate) use templates::{
-    arkts_templates, begin_template, create_arkts, template_extension, valid_extension,
+    arkts_templates, begin_template, create_arkts, file_templates, template_extension,
+    valid_extension,
 };
 
 pub fn current_screen() -> AppScreen {
@@ -525,6 +526,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         s.pending_jump = None;
         super::ai::reset();
         s.project = project;
+        s.sync_follow_up_cpp = None;
         s.tree_nodes = tree_nodes;
         s.collapsed_dirs = collapsed_dirs;
         tree_view::invalidate(s, true);

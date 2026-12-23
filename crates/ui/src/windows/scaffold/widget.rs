@@ -41,13 +41,30 @@ fn hint(t: Template) -> &'static str {
 }
 impl Draft {
     pub(super) fn init_widget(&mut self, description: String) {
-        let dynamic = self.kind == Kind::DynamicWidget;
+        let dynamic = matches!(
+            self.kind,
+            Kind::DynamicWidget | Kind::StandaloneDynamicWidget
+        );
+        let standalone = self.kind.is_standalone_widget();
         self.name = "widget".into();
         self.ability_name = super::ability_name(&format!("{}Form", self.module));
         self.widget = NewWidgetConfig {
             description,
             display_name: self.name.clone(),
             dynamic,
+            standalone,
+            host_module: self.project.as_ref().and_then(|p| {
+                p.modules
+                    .iter()
+                    .find(|m| {
+                        matches!(
+                            m.kind,
+                            open_deveco_core::ModuleKind::Entry
+                                | open_deveco_core::ModuleKind::Feature
+                        )
+                    })
+                    .map(|m| m.name.clone())
+            }),
             ..Default::default()
         };
         self.select_widget(if dynamic {
@@ -103,6 +120,16 @@ impl Draft {
         }
         if self.module.is_empty() {
             return Some("scaffold.no_module");
+        }
+        if self.kind.is_standalone_widget()
+            && self
+                .project
+                .iter()
+                .flat_map(|p| &p.modules)
+                .find(|m| m.name == self.module)
+                .is_some_and(|m| m.kind != open_deveco_core::ModuleKind::Hsp)
+        {
+            return Some("scaffold.standalone_module");
         }
         if self.name.len() > 127
             || [&self.name, &self.ability_name].iter().any(|s| {

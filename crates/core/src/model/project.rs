@@ -125,6 +125,16 @@ pub enum PageKind {
     Page,
     Navigation,
     Component,
+    /// A navigable page exported from a Shared Library (HSP) module.
+    Shared,
+    /// A reusable component package in a Static Library (HAR) module.
+    Package,
+    /// A page pre-configured with the Map Kit template.
+    Map,
+    /// A page pre-configured with the Payment Kit template.
+    Payment,
+    /// A page pre-configured with the IAP Kit template.
+    Iap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,10 +156,12 @@ pub enum ExtensionAbilityTemplateKind {
     DataShare,
     Driver,
     RemoteNotification,
+    Agent,
+    AgentUi,
 }
 
 impl ExtensionAbilityTemplateKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::EmbeddedUi,
         Self::Ui,
         Self::Backup,
@@ -158,7 +170,12 @@ impl ExtensionAbilityTemplateKind {
         Self::DataShare,
         Self::Driver,
         Self::RemoteNotification,
+        Self::Agent,
+        Self::AgentUi,
     ];
+
+    /// Extensions that DevEco 26.0 allows inside a HAR or HSP module.
+    pub const HAR_HSP: [Self; 2] = [Self::EmbeddedUi, Self::WorkScheduler];
 
     pub fn class_name(self) -> &'static str {
         match self {
@@ -170,8 +187,56 @@ impl ExtensionAbilityTemplateKind {
             Self::DataShare => "DataShareExtensionAbility",
             Self::Driver => "DriverExtensionAbility",
             Self::RemoteNotification => "RemoteNotificationExtensionAbility",
+            Self::Agent => "AgentExtensionAbility",
+            Self::AgentUi => "AgentUIExtensionAbility",
         }
     }
+
+    pub fn allowed_in(self, kind: ModuleKind) -> bool {
+        match kind {
+            ModuleKind::Har | ModuleKind::Hsp => Self::HAR_HSP.contains(&self),
+            ModuleKind::Entry | ModuleKind::Feature => true,
+        }
+    }
+
+    pub fn for_module(kind: ModuleKind) -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|extension| extension.allowed_in(kind))
+            .collect()
+    }
+}
+
+/// Kit class templates available from `New -> Kit`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum KitTemplateKind {
+    #[default]
+    AvSession,
+}
+
+impl KitTemplateKind {
+    pub const ALL: [Self; 1] = [Self::AvSession];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::AvSession => "avsession",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewKitConfig {
+    pub module: String,
+    pub name: String,
+    pub template: KitTemplateKind,
+    /// Relative to the module's `src/main/ets` directory.
+    pub directory: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewNapiConfig {
+    pub module: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

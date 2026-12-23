@@ -95,7 +95,8 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 | [../crates/core/src/error.rs](../crates/core/src/error.rs) | 统一错误枚举 `CoreError`（`NotImplemented` / `InvalidInput` / `ProcessFailed` / `Internal`）与 `CoreResult<T>` |
 | [../crates/core/src/model/mod.rs](../crates/core/src/model/mod.rs) | 声明领域子模块并统一重导出全部跨模块数据 DTO |
 | [../crates/core/src/model/lsp.rs](../crates/core/src/model/lsp.rs) | LSP 领域 DTO（`LanguageId`、诊断、补全、位置范围、跳转、悬浮，以及 `WorkspaceEdit` / `TextEdit` / `FileEdit` / `CodeAction` / `SignatureHelp` / `InlayHint` / `FoldingRange` / `WorkspaceSymbol`） |
-| [../crates/core/src/model/project.rs](../crates/core/src/model/project.rs) | 工程与工具链领域 DTO（模块、工程信息、模板配置、全文检索、本地历史、Git 提交、资源索引、大纲、工具链设置、语言工具链报告、OHPM 分作用域依赖与仓库） |
+| [../crates/core/src/model/project.rs](../crates/core/src/model/project.rs) | 工程与工具链领域 DTO（模块、工程信息、模板配置、页面/扩展/Kit/NAPI 配置、全文检索、本地历史、Git 提交、资源索引、大纲、工具链设置、语言工具链报告、OHPM 分作用域依赖与仓库） |
+| [../crates/core/src/model/resource.rs](../crates/core/src/model/resource.rs) | 资源目录限定词模型（`ResourceQualifier` 及各枚举）与目录名生成/解析 |
 | [../crates/core/src/model/build.rs](../crates/core/src/model/build.rs) | 构建与签名领域 DTO（`BuildTarget`、`BuildArtifact`、`SigningConfig`、`BuildRequest`、`BuildReport`） |
 | [签名模型](../crates/core/src/model/signing.rs) | `SigningSettings` 与 `ProductSigning` 保存配置和产品映射，`KeyRequest`、`CertificateInfo` 和 `SignatureVerification` 描述密钥请求、证书和验签结果。可选 `SigningProvider` 暴露本地工具，`RemoteSigner` 由宿主注入。 |
 | [../crates/core/src/model/device.rs](../crates/core/src/model/device.rs) | 设备与诊断领域 DTO（`HiLogLevel`、`HiLogEntry`、`LaunchConfig`、`DeviceState`、`DeviceInfo`、`UiRect`、`UiInspectorNode`、`UiInspectorSnapshot`、`hit_test_ui_nodes`、`FaultLogSummary`） |
@@ -141,7 +142,9 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 ### 2.2 Phase 6 新增核心 DTO（`model/`）
 
 - **OHPM 依赖作用域**：`OhpmDepScope`（`Dependencies` / `DevDependencies` / `DynamicDependencies`），`OhpmModuleDeps` 同步扩展 `dev_dependencies` 与 `dynamic_dependencies`。
-- **工程模板与新建**：`ProjectTemplateKind`（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop`）、`NewProjectConfig`。
+- **工程模板与新建**：`ProjectTemplateKind`（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop`）、`NewProjectConfig`；`NewKitConfig` / `KitTemplateKind::AvSession`、`NewNapiConfig`、`ExtensionAbilityTemplateKind` 的 Agent/AgentUI 模板，以及 `PageKind` 的 Shared/Package/Map/Payment/IAP 类型。
+- **资源限定词**：[资源模型](../crates/core/src/model/resource.rs) 的 `ResourceQualifier`、`ResourceOrientation`、`ResourceDevice`、`ResourceColorMode` 与 `ResourceDensity` 共同生成并校验 `mcc/mnc-language_script_region-orientation-device-mode-density` 顺序的目录名，项目扫描与 UI 向导共用同一实现。
+- **可取消创建**：`ProjectService` 的 `*_with_progress` 方法、`create_project_with_progress` 与 `create_project_with_entry_with_progress` 接收 `TaskContext`，默认实现在运行前检查取消；`ProjectManager` 在脚手架写入阶段持续检查取消并回滚未完成目录。
 - [检索和资源模型](../crates/core/src/model/search.rs) 中的 `WorkspaceSearchOptions` 描述查询条件，`WorkspaceReplaceRequest` 指定单项或全部替换，`WorkspaceReplacePreview` 按文件汇总待确认改动，`WorkspaceReplaceReport` 返回变更路径与替换次数。`ResourceCatalog`、`ResourceEdit` 和 `ResourceThumbnail` 分别描述目录与引用、按原值校验的写入和解码后的图像。
 - **全文检索与版本控制**：`WorkspaceSearchMatch`、`LocalHistoryEntry`、`GitCommitEntry`。
 - `DeviceService::watch_ui_inspector` 在工作线程接收选项和快照回调。选项返回 `None` 时结束会话。静态抓取、实时检查与 `load_ui_snapshot`、`save_ui_snapshot` 共用同一快照模型。

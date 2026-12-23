@@ -224,33 +224,10 @@ fn resource_key(kind: Kind) -> &'static str {
     }
 }
 fn draft(kind: Kind) {
-    let definition = match kind {
-        Kind::DataEntry => r#"[{"id":1,"name":"Alice"}]"#,
-        Kind::ObjectType => {
-            r#"{"fields":[{"name":"id","type":"number","primaryKey":true,"notNull":true,"encrypted":false,"indexed":true},{"name":"name","type":"string","primaryKey":false,"notNull":false,"encrypted":false,"indexed":false}],"indexes":[],"permissions":[{"role":"owner","read":true,"write":true,"create":true,"delete":true},{"role":"authenticated","read":true,"write":true,"create":false,"delete":false},{"role":"everyone","read":true,"write":false,"create":false,"delete":false}]}"#
-        }
-        Kind::ArkDataUtd => r#"{"description":"","filenameExtensions":[]}"#,
-        _ => "",
-    };
-    edit(|s| {
-        s.pending = None;
-        s.draft = Some(kind);
-        s.draft_error.clear();
-        s.name = s
-            .selected
-            .as_ref()
-            .filter(|r| {
-                matches!(
-                    (kind, r.kind),
-                    (Kind::InvokeInterface, Kind::Function) | (Kind::DataEntry, Kind::ObjectType)
-                )
-            })
-            .map(|r| r.name.clone())
-            .unwrap_or_default();
-        s.definition = definition.into();
-    });
+    cloud::begin_draft(kind);
+    let definition = get(|s| s.definition.clone());
     if matches!(kind, Kind::DataEntry | Kind::ObjectType | Kind::ArkDataUtd) {
-        schema::open(kind, definition);
+        schema::open(kind, &definition);
     }
 }
 fn new_menu() -> impl IntoElement {

@@ -3,7 +3,7 @@ use super::*;
 use crate::controls::{config_menu, menu_action, primary_button};
 use open_deveco_core::{
     ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions, ProjectSdkVersion,
-    ProjectTemplateMeta,
+    ProjectTemplateMeta, TaskContext,
 };
 use std::path::Path;
 use std::sync::{
@@ -113,6 +113,7 @@ struct Draft {
     bundle_linked: bool,
     original: Option<(String, Vec<ProjectDevice>)>,
     cancel: Arc<AtomicBool>,
+    task: TaskContext,
     creating: bool,
 }
 
@@ -183,6 +184,7 @@ impl Default for Draft {
             bundle_linked: true,
             original: None,
             cancel: Arc::default(),
+            task: TaskContext::default(),
             creating: false,
         }
     }
@@ -420,9 +422,31 @@ fn set_location(raw: &str) {
 
 fn cancel_wizard() {
     if !store::show_settings_modal() {
-        draft().with_untracked(|s| s.cancel.store(true, Ordering::Release));
+        draft().with_untracked(|s| {
+            s.cancel.store(true, Ordering::Release);
+            s.task.cancel();
+        });
         store::close_new_project_modal();
     }
+}
+
+fn first_generated_file(project: &open_deveco_core::ProjectInfo) -> Option<PathBuf> {
+    let service = app_services().project;
+    for module in &project.modules {
+        for relative in [
+            "src/main/ets/entryability/EntryAbility.ets",
+            "src/main/ets/pages/Index.ets",
+            "src/main/ets/pages/index/index.hml",
+            "Index.ets",
+            "src/main/ets/components/Hello.ets",
+        ] {
+            let path = module.root.join(relative);
+            if service.read_project_file(&path).is_ok() {
+                return Some(path);
+            }
+        }
+    }
+    None
 }
 
 fn submit() {
@@ -439,7 +463,7 @@ fn submit() {
         return cross::create(d);
     }
     let services = app_services();
-    let result = if let Some(owner) = d.selected.source.strip_prefix(PLUGIN_SOURCE) {
+    let plugin_index = if let Some(owner) = d.selected.source.strip_prefix(PLUGIN_SOURCE) {
         // Recheck availability after settings changes or plugin revocation.
         let template = services
             .plugins
@@ -452,19 +476,60 @@ fn submit() {
             draft().update(|s| s.error = Some(nsh_core::t!("modals.template_unavailable")));
             return;
         };
-        services
-            .project
-            .create_project_with_entry(&d.config, &template.index)
+        Some(template.index)
     } else {
-        services.project.create_project(&d.config)
+        None
     };
-    match result {
-        Ok(info) => {
-            store::close_new_project_modal();
-            store::import_and_open_project(info.root);
+    let native_cpp = d.config.template == ProjectTemplateKind::NativeCpp;
+    let config = d.config.clone();
+    let cancel = d.cancel.clone();
+    let task = d.task.clone();
+    let state = draft();
+    state.update(|s| {
+        s.creating = true;
+        s.error = None;
+    });
+    spawn(async move {
+        let worker = task.clone();
+        let result = blocking(move || {
+            if let Some(source) = plugin_index {
+                services
+                    .project
+                    .create_project_with_entry_with_progress(&config, &source, &worker)
+            } else {
+                services
+                    .project
+                    .create_project_with_progress(&config, &worker)
+            }
+        })
+        .await;
+        if cancel.load(Ordering::Acquire) {
+            return;
         }
-        Err(e) => draft().update(|s| s.error = Some(e.to_string())),
-    }
+        match result {
+            Ok(Ok(info)) => {
+                let root = info.root.clone();
+                store::close_new_project_modal();
+                store::import_and_open_project(root.clone());
+                if store::current_screen() == store::AppScreen::Workspace
+                    && store::current_project_root() == root
+                {
+                    if let Some(file) = first_generated_file(&info) {
+                        store::open_diagnostic_location(file, 1, 1);
+                    }
+                    store::scaffold::sync_after_create(&root, native_cpp);
+                }
+            }
+            Ok(Err(error)) => state.update(|s| {
+                s.creating = false;
+                s.error = Some(error.to_string());
+            }),
+            Err(error) => state.update(|s| {
+                s.creating = false;
+                s.error = Some(error.to_string());
+            }),
+        }
+    });
 }
 
 fn content() -> impl IntoElement {
@@ -472,7 +537,11 @@ fn content() -> impl IntoElement {
     let state = draft();
     let initial = Draft::initialize();
     let cancel = initial.cancel.clone();
-    cleanup(move || cancel.store(true, Ordering::Release));
+    let task = initial.task.clone();
+    cleanup(move || {
+        cancel.store(true, Ordering::Release);
+        task.cancel();
+    });
     state.set(initial);
     let settings_were_open = std::cell::Cell::new(false);
     effect(move || {

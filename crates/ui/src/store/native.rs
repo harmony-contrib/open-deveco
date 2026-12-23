@@ -27,6 +27,15 @@ impl NativeProject {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn test_cpp_project(root: PathBuf) -> NativeProject {
+    NativeProject {
+        language: LanguageId::Cpp,
+        label: "CMakeLists.txt".into(),
+        root,
+    }
+}
+
 fn action_label(language: LanguageId, action: LanguageBuildAction) -> &'static str {
     match action {
         LanguageBuildAction::Build => "menu.native_build",
@@ -333,6 +342,27 @@ fn configure_roots(
         })
         .cloned()
         .collect()
+}
+
+/// Configure native C++ projects produced by the creation wizard even when the
+/// opt-in workspace preference has not been granted yet. The user initiated
+/// the creation, so the generated CMake trees can be configured immediately.
+pub(crate) fn configure_after_create(root: &Path) {
+    let projects = state().with_untracked(|s| {
+        if s.screen != AppScreen::Workspace || s.project.root != root {
+            return Vec::new();
+        }
+        configure_roots(&s.project.root, &s.native_projects, None)
+    });
+    for project in projects {
+        if s_activity_idle() {
+            refresh(&project);
+        }
+    }
+}
+
+fn s_activity_idle() -> bool {
+    state().with_untracked(|s| s.activity().is_none())
 }
 
 pub(super) fn queue_configure(changed: Option<&[PathBuf]>) {

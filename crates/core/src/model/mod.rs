@@ -27,10 +27,12 @@ mod preview;
 pub use preferences::*;
 mod project;
 pub use creation::*;
+mod resource;
 pub use preview::{
     PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewPreset,
     PreviewRegion, PreviewReload, PreviewRequest, PreviewTarget, PreviewUpdate, PreviewVariant,
 };
+pub use resource::*;
 
 pub use build::{
     BeforeLaunchStep, BuildArtifact, BuildBackend, BuildMode, BuildReport, BuildRequest,
@@ -67,13 +69,13 @@ pub use lsp::{
 };
 pub use project::{
     AbilityKind, ArkUiXInfo, ExtensionAbilityTemplateKind, ExternalLibraryRoot, GitCommitEntry,
-    InsightIntentMode, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,
-    LanguageToolchainReport, LocalHistoryEntry, ModuleInfo, ModuleKind, ModuleTargetInfo,
-    ModuleTemplate, NewAbilityConfig, NewInsightIntentConfig, NewModuleConfig, NewPageConfig,
-    NewProjectConfig, NewStartupTaskConfig, NewWorkerConfig, OhpmDepScope, OhpmModuleDeps,
-    OhpmOperation, OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol, PageKind, ProductInfo,
-    ProjectInfo, ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
-    SampleProject, ScaffoldResult, SdkComponentKind, SdkDownloadProgress, SdkDownloadStage,
-    SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, ToolchainSettings, UnusedResource,
-    WorkspaceSearchMatch,
+    InsightIntentMode, KitTemplateKind, LanguageBuildAction, LanguageBuildReport,
+    LanguageBuildRequest, LanguageToolchainReport, LocalHistoryEntry, ModuleInfo, ModuleKind,
+    ModuleTargetInfo, ModuleTemplate, NewAbilityConfig, NewInsightIntentConfig, NewKitConfig,
+    NewModuleConfig, NewNapiConfig, NewPageConfig, NewProjectConfig, NewStartupTaskConfig,
+    NewWorkerConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation, OhpmRegistryPackage,
+    OhpmSearchResult, OutlineSymbol, PageKind, ProductInfo, ProjectInfo, ProjectTemplateKind,
+    ProjectTreeItem, RecentProjectRecord, ResourceEntry, SampleProject, ScaffoldResult,
+    SdkComponentKind, SdkDownloadProgress, SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig,
+    SdkPackageInfo, ToolchainSettings, UnusedResource, WorkspaceSearchMatch,
 };

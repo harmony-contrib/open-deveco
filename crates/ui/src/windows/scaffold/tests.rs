@@ -457,3 +457,151 @@ fn native_configuration_survives_previous_and_task_pool_choices_are_keyboard_dis
     app.press_key("escape")?;
     app.wait_for_gone("id:scaffold.task_name", Duration::from_secs(1))
 }
+
+fn project_with_libraries() -> ProjectInfo {
+    let mut p = project();
+    for (name, kind) in [("book", ModuleKind::Har), ("shared", ModuleKind::Hsp)] {
+        p.modules.push(ModuleInfo {
+            name: name.into(),
+            kind,
+            root: PathBuf::from(format!("/project/{name}")),
+            targets: vec![],
+            abilities: vec![],
+            device_types: vec![],
+        });
+    }
+    p
+}
+
+#[test]
+fn library_contexts_unblock_ability_extension_shared_page_and_package_requests() {
+    use open_deveco_core::{ExtensionAbilityTemplateKind as Extension, KitTemplateKind};
+    let p = project_with_libraries();
+    let har = p.root.join("book");
+    let hsp = p.root.join("shared");
+
+    assert!(Kind::Ability.can_use(ModuleKind::Har));
+    assert!(Kind::Ability.can_use(ModuleKind::Hsp));
+    assert!(Kind::Extension.can_use(ModuleKind::Har));
+    assert!(!Kind::Form.can_use(ModuleKind::Har));
+
+    let extension = Draft::start(Kind::Extension, p.clone(), &har, "entry", true);
+    assert_eq!(extension.module, "book");
+    let Request::Ability(config) = extension.request() else {
+        panic!("expected extension request")
+    };
+    assert_eq!(config.module, "book");
+    assert_eq!(config.kind, AbilityKind::Extension(Extension::EmbeddedUi));
+
+    let mut work_scheduler = Draft::start(Kind::Extension, p.clone(), &har, "entry", true);
+    work_scheduler.select_extension(Extension::WorkScheduler);
+    assert!(matches!(
+        work_scheduler.request(),
+        Request::Ability(c)
+            if c.kind == AbilityKind::Extension(Extension::WorkScheduler) && c.module == "book"
+    ));
+
+    let ability = Draft::start(Kind::Ability, p.clone(), &har, "entry", true);
+    assert_eq!(ability.module, "book");
+    assert!(matches!(
+        ability.request(),
+        Request::Ability(c) if c.kind == AbilityKind::Ui && c.module == "book"
+    ));
+
+    let shared = Draft::start(Kind::SharedPage, p.clone(), &hsp, "entry", true);
+    assert_eq!(shared.module, "shared");
+    shared_check(&shared);
+    let package = Draft::start(Kind::PagePackage, p.clone(), &har, "entry", true);
+    assert!(matches!(
+        package.request(),
+        Request::Page(c) if c.kind == PageKind::Package && c.module == "book"
+    ));
+    let map = Draft::start(
+        Kind::MapPage,
+        p.clone(),
+        &p.root.join("entry"),
+        "entry",
+        true,
+    );
+    assert!(matches!(
+        map.request(),
+        Request::Page(c) if c.kind == PageKind::Map && c.module == "entry"
+    ));
+
+    let napi = Draft::start(Kind::Napi, p.clone(), &p.root.join("entry"), "entry", true);
+    assert!(matches!(
+        napi.request(),
+        Request::Napi(c) if c.module == "entry" && c.name == "entry"
+    ));
+    let kit = Draft::start(
+        Kind::AvSession,
+        p.clone(),
+        &p.root.join("entry"),
+        "entry",
+        true,
+    );
+    assert!(matches!(
+        kit.request(),
+        Request::Kit(c)
+            if c.module == "entry"
+                && c.name == "AvSessionKit"
+                && c.template == KitTemplateKind::AvSession
+    ));
+}
+
+fn shared_check(d: &Draft) {
+    assert!(matches!(
+        d.request(),
+        Request::Page(c) if c.kind == PageKind::Shared && c.module == "shared"
+    ));
+}
+
+#[component]
+fn StandaloneWidgetFixture() -> impl IntoElement {
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    let p = project_with_libraries();
+    let mut d = Draft::start(
+        Kind::StandaloneDynamicWidget,
+        p,
+        Path::new("/project/shared"),
+        "entry",
+        true,
+    );
+    assert_eq!(d.module, "shared");
+    d.step = Step::Source;
+    let Request::Widget(config) = d.request() else {
+        panic!("expected widget request")
+    };
+    assert!(config.standalone);
+    assert!(config.dynamic);
+    assert_eq!(config.module, "shared");
+    assert_eq!(config.host_module.as_deref(), Some("entry"));
+    text("standalone widget ok")
+}
+
+#[test]
+fn standalone_widget_drafts_use_shared_library_and_host_module() -> Result<(), String> {
+    let config = EngineConfig::new(nsh_testing::windowed_root::<StandaloneWidgetFixture>());
+    Headless::start(config)
+        .unwrap()
+        .wait_for("standalone widget ok")
+}
+
+#[test]
+fn module_templates_that_need_cmake_sync_are_identified() {
+    assert!(crate::store::scaffold::module_needs_cmake(
+        ModuleTemplate::NativeCpp
+    ));
+    assert!(crate::store::scaffold::module_needs_cmake(
+        ModuleTemplate::NativeEntry(17)
+    ));
+    assert!(crate::store::scaffold::module_needs_cmake(
+        ModuleTemplate::NativeHsp(14)
+    ));
+    assert!(!crate::store::scaffold::module_needs_cmake(
+        ModuleTemplate::EmptyAbility
+    ));
+    assert!(!crate::store::scaffold::module_needs_cmake(
+        ModuleTemplate::StaticLibrary
+    ));
+}

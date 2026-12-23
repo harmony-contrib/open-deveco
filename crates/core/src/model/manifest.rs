@@ -25,6 +25,11 @@ pub struct NewWidgetConfig {
     pub template: WidgetTemplate,
     pub dimensions: Vec<String>,
     pub default_dimension: String,
+    /// Standalone widgets live in a shared library HSP module and are
+    /// referenced by a host module through `formWidgetModule`.
+    pub standalone: bool,
+    /// Host entry/feature module for a standalone widget library.
+    pub host_module: Option<String>,
 }
 
 impl NewWidgetConfig {

@@ -122,6 +122,17 @@ impl Default for FileTemplates {
                 ("TypeScript File", "ts", ""),
                 ("C++ Source File", "cpp", ""),
                 ("JSON5 File", "json5", "{\n}\n"),
+                ("JavaScript File", "js", ""),
+                (
+                    "HML File",
+                    "hml",
+                    "<div class=\"container\">\n  <text>{{message}}</text>\n</div>\n",
+                ),
+                (
+                    "CSS File",
+                    "css",
+                    ".container {\n  width: 100%;\n  height: 100%;\n}\n",
+                ),
             ]
             .into_iter()
             .map(|(name, extension, text)| FileTemplate {

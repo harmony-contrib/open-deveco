@@ -4,20 +4,64 @@ use std::path::{Component, Path};
 
 use open_deveco_core::{
     CoreError, CoreResult, NewProjectConfig, ProjectInfo, ProjectInputError, ProjectModel,
-    ProjectTemplateKind,
+    ProjectTemplateKind, TaskContext,
 };
 use serde_json::json;
 
 use super::detect::detect_project;
 use crate::scaffold::hvigor;
 
-pub fn create_project(config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
-    with_entry(config, None)
+struct Cleanup {
+    path: std::path::PathBuf,
+    armed: bool,
 }
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if self.armed
+            && let Err(error) = fs::remove_dir_all(&self.path)
+        {
+            log::error!(
+                "Failed to remove incomplete project directory {}: {error}",
+                self.path.display()
+            );
+        }
+    }
+}
+
+pub fn create_project(config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
+    with_entry_progress(config, None, &TaskContext::default())
+}
+
+pub fn create_project_with_progress(
+    config: &NewProjectConfig,
+    task: &TaskContext,
+) -> CoreResult<ProjectInfo> {
+    with_entry_progress(config, None, task)
+}
+
 pub(crate) fn with_entry(
     config: &NewProjectConfig,
     source: Option<&str>,
 ) -> CoreResult<ProjectInfo> {
+    with_entry_progress(config, source, &TaskContext::default())
+}
+
+pub(crate) fn with_entry_progress(
+    config: &NewProjectConfig,
+    source: Option<&str>,
+    task: &TaskContext,
+) -> CoreResult<ProjectInfo> {
+    with_entry_inner(config, source, task, |_| Ok(()))
+}
+
+fn with_entry_inner(
+    config: &NewProjectConfig,
+    source: Option<&str>,
+    task: &TaskContext,
+    after_create: impl FnOnce(&Path) -> CoreResult<()>,
+) -> CoreResult<ProjectInfo> {
+    task.check()?;
     if source.is_some_and(|s| {
         s.trim().is_empty()
             || s.len() > 128 * 1024
@@ -28,6 +72,7 @@ pub(crate) fn with_entry(
     }
     validate(config)
         .map_err(|field| CoreError::InvalidInput(format!("Invalid project setting: {field:?}")))?;
+    task.check()?;
     let root = config.parent_dir.join(
         config
             .options
@@ -40,8 +85,16 @@ pub(crate) fn with_entry(
         .map_err(|err| {
             CoreError::ProcessFailed(format!("Could not create {}: {err}", root.display()))
         })?;
-    scaffold_template_files(&root, config, source)?;
-    detect_project(&root)
+    let mut cleanup = Cleanup {
+        path: root.clone(),
+        armed: true,
+    };
+    scaffold_template_files(&root, config, source, task)?;
+    task.check()?;
+    after_create(&root)?;
+    let project = detect_project(&root)?;
+    cleanup.armed = false;
+    Ok(project)
 }
 
 fn version(text: &str) -> bool {
@@ -197,7 +250,13 @@ pub(crate) fn sanitize_crate_name(name: &str) -> String {
     }
 }
 
-fn write_template_file(root: &Path, rel: &str, content: &str) -> CoreResult<()> {
+fn write_template_file(
+    task: &TaskContext,
+    root: &Path,
+    rel: &str,
+    content: &str,
+) -> CoreResult<()> {
+    task.check()?;
     let full = root.join(rel);
     if let Some(parent) = full.parent() {
         fs::create_dir_all(parent).map_err(|err| {
@@ -214,14 +273,20 @@ fn write_template_file(root: &Path, rel: &str, content: &str) -> CoreResult<()> 
         })
 }
 
-fn write_json(root: &Path, path: &str, value: serde_json::Value) -> CoreResult<()> {
-    write_template_file(root, path, &format!("{value:#}\n"))
+fn write_json(
+    task: &TaskContext,
+    root: &Path,
+    path: &str,
+    value: serde_json::Value,
+) -> CoreResult<()> {
+    write_template_file(task, root, path, &format!("{value:#}\n"))
 }
 
 fn scaffold_template_files(
     root: &Path,
     config: &NewProjectConfig,
     source: Option<&str>,
+    task: &TaskContext,
 ) -> CoreResult<()> {
     let opts = &config.options;
     let project_name = &config.project_name;
@@ -244,14 +309,15 @@ fn scaffold_template_files(
     let fa = opts.model == ProjectModel::Fa;
     let cpp = template == ProjectTemplateKind::NativeCpp;
     for (path, content) in hvigor::root_files(&opts.model_version) {
-        write_template_file(root, path, &content)?;
+        write_template_file(task, root, path, &content)?;
     }
-    write_template_file(module, ".gitignore", hvigor::MODULE_IGNORE)?;
-    write_template_file(module, "hvigorfile.ts", &hvigor::script("hapTasks"))?;
+    write_template_file(task, module, ".gitignore", hvigor::MODULE_IGNORE)?;
+    write_template_file(task, module, "hvigorfile.ts", &hvigor::script("hapTasks"))?;
     if let Some(node) = &opts.node_version {
-        write_template_file(root, ".nvmrc", &format!("{node}\n"))?;
+        write_template_file(task, root, ".nvmrc", &format!("{node}\n"))?;
     }
     write_json(
+        task,
         root,
         "oh-package.json5",
         json!({
@@ -285,6 +351,7 @@ fn scaffold_template_files(
         product["compileSdkVersion"] = sdk(&opts.compile_sdk);
     }
     write_json(
+        task,
         root,
         "build-profile.json5",
         json!({
@@ -298,13 +365,15 @@ fn scaffold_template_files(
     if atomic {
         app["bundleType"] = json!("atomicService");
     }
-    write_json(root, "AppScope/app.json5", json!({"app":app}))?;
+    write_json(task, root, "AppScope/app.json5", json!({"app":app}))?;
     write_template_file(
+        task,
         root,
         "AppScope/resources/base/media/app_icon.svg",
         include_str!("../../../../assets/app-icon.svg"),
     )?;
     write_json(
+        task,
         root,
         "AppScope/resources/base/element/string.json",
         json!({"string":[{"name":"app_name","value":project_name}]}),
@@ -317,11 +386,13 @@ fn scaffold_template_files(
         deps[format!("lib{name}.so")] = json!(format!("file:./src/main/cpp/types/lib{name}"));
     }
     write_json(
+        task,
         module,
         "build-profile.json5",
         hvigor::profile(if fa { "faMode" } else { "stageMode" }, "default", build),
     )?;
     write_json(
+        task,
         module,
         "oh-package.json5",
         json!({"name":name,"version":"1.0.0","description":"Entry module","main":"","dependencies":deps}),
@@ -335,6 +406,7 @@ fn scaffold_template_files(
             "apiVersion": {"compatible": api(&opts.compatible_sdk), "target": api(&opts.compile_sdk)}
         });
         write_json(
+            task,
             module,
             "src/main/config.json",
             json!({
@@ -348,6 +420,7 @@ fn scaffold_template_files(
             }),
         )?;
         write_json(
+            task,
             module,
             "src/ohosTest/config.json",
             json!({
@@ -358,17 +431,25 @@ fn scaffold_template_files(
             }),
         )?;
         write_template_file(
+            task,
             module,
             "src/ohosTest/js/test/List.test.js",
             "export default function testsuite() {\n}\n",
         )?;
-        write_template_file(module, "src/main/js/default/app.js", "export default {};\n")?;
         write_template_file(
+            task,
+            module,
+            "src/main/js/default/app.js",
+            "export default {};\n",
+        )?;
+        write_template_file(
+            task,
             module,
             "src/main/js/default/pages/index/index.hml",
             "<div><text>{{message}}</text></div>\n",
         )?;
         return write_template_file(
+            task,
             module,
             "src/main/js/default/pages/index/index.js",
             &format!(
@@ -379,27 +460,31 @@ fn scaffold_template_files(
     }
 
     for (path, content) in hvigor::stage_tests(name, &devices) {
-        write_template_file(module, path, &content)?;
+        write_template_file(task, module, path, &content)?;
     }
     write_template_file(
+        task,
         module,
         "src/main/resources/base/element/string.json",
         "{\n  \"string\": [\n    {\n      \"name\": \"module_desc\",\n      \"value\": \"entry module\"\n    },\n    {\n      \"name\": \"EntryAbility_desc\",\n      \"value\": \"Main ability\"\n    },\n    {\n      \"name\": \"EntryAbility_label\",\n      \"value\": \"Main\"\n    }\n  ]\n}\n",
     )?;
 
     write_template_file(
+        task,
         module,
         "src/main/resources/base/element/color.json",
         "{\n  \"color\": [\n    {\n      \"name\": \"start_window_background\",\n      \"value\": \"#FFFFFF\"\n    }\n  ]\n}\n",
     )?;
 
     write_template_file(
+        task,
         module,
         "src/main/resources/base/profile/main_pages.json",
         "{\n  \"src\": [\n    \"pages/Index\"\n  ]\n}\n",
     )?;
 
     write_template_file(
+        task,
         module,
         "src/main/ets/entryability/EntryAbility.ets",
         &crate::scaffold::ui_ability("EntryAbility", "pages/Index"),
@@ -419,6 +504,7 @@ fn scaffold_template_files(
             "metadata":[{"name":"ohos.extension.form","resource":"$profile:form_config"}]}]);
     }
     write_json(
+        task,
         module,
         "src/main/module.json5",
         json!({"module":descriptor}),
@@ -427,11 +513,13 @@ fn scaffold_template_files(
     match template {
         ProjectTemplateKind::WebAbility => {
             write_template_file(
+                task,
                 module,
                 "src/main/resources/rawfile/index.html",
                 "<!doctype html><meta charset=\"UTF-8\"><title>ArkWeb</title><h1>Hello World</h1>\n",
             )?;
             write_template_file(
+                task,
                 module,
                 "src/main/ets/pages/Index.ets",
                 "import { webview } from '@kit.ArkWeb';\n\n@Entry\n@Component\nstruct Index {\n  private controller: webview.WebviewController = new webview.WebviewController();\n\n  build() {\n    Web({ src: $rawfile('index.html'), controller: this.controller })\n  }\n}\n",
@@ -439,34 +527,37 @@ fn scaffold_template_files(
         }
         ProjectTemplateKind::CloudProgram | ProjectTemplateKind::EmptyAbility => {
             if template == ProjectTemplateKind::CloudProgram {
+                task.check()?;
                 crate::cloud::starter(root, name)?;
+                task.check()?;
             }
             if let Some(entry) = source {
-                return write_template_file(module, "src/main/ets/pages/Index.ets", entry);
+                return write_template_file(task, module, "src/main/ets/pages/Index.ets", entry);
             }
-            write_template_file(
+            write_template_file(task,
                 module,
                 "src/main/ets/pages/Index.ets",
                 &"@Entry\n@Component\nstruct Index {\n  @State message: string = 'Hello HarmonyOS';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n".replace("'Hello HarmonyOS'",&json!(greeting).to_string()),
             )?;
         }
         ProjectTemplateKind::AtomicService | ProjectTemplateKind::ServiceWidget => {
-            write_template_file(
+            write_template_file(task,
                 module,
                 "src/main/resources/base/profile/form_config.json",
                 &"{\n  \"forms\": [\n    {\n      \"name\": \"widget\",\n      \"description\": \"Atomic service card\",\n      \"src\": \"./ets/widget/pages/WidgetCard.ets\",\n      \"uiSyntax\": \"arkts\",\n      \"window\": {\n        \"designWidth\": 720,\n        \"autoDesignWidth\": true\n      },\n      \"colorMode\": \"auto\",\n      \"isDefault\": true,\n      \"updateEnabled\": false,\n      \"scheduledUpdateTime\": \"10:30\",\n      \"updateDuration\": 1,\n      \"defaultDimension\": \"2*2\",\n      \"supportDimensions\": [\"2*2\"]\n    }\n  ]\n}\n".replace("Atomic Service",if widget {"Service Widget"}else{"Atomic Service"}).replace("Atomic service card",if widget {"Service widget"}else{"Atomic service card"}),
             )?;
             write_template_file(
+                task,
                 module,
                 "src/main/ets/entryformability/EntryFormAbility.ets",
                 "import { formBindingData, FormExtensionAbility, formInfo } from '@kit.FormKit';\nimport { Want } from '@kit.AbilityKit';\n\nexport default class EntryFormAbility extends FormExtensionAbility {\n  onAddForm(_want: Want): formBindingData.FormBindingData {\n    return formBindingData.createFormBindingData({});\n  }\n\n  onUpdateForm(_formId: string): void {}\n\n  onRemoveForm(_formId: string): void {}\n\n  onAcquireFormState(_want: Want): formInfo.FormState {\n    return formInfo.FormState.READY;\n  }\n}\n",
             )?;
-            write_template_file(
+            write_template_file(task,
                 module,
                 "src/main/ets/widget/pages/WidgetCard.ets",
                 &"@Entry\n@Component\nstruct WidgetCard {\n  @State title: string = 'Atomic Service Card';\n\n  build() {\n    Column({ space: 8 }) {\n      Text(this.title)\n        .fontSize(16)\n        .fontWeight(FontWeight.Medium)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n".replace("Atomic Service",if widget {"Service Widget"}else{"Atomic Service"}).replace("Atomic service card",if widget {"Service widget"}else{"Atomic service card"}),
             )?;
-            write_template_file(
+            write_template_file(task,
                 module,
                 "src/main/ets/pages/Index.ets",
                 &"@Entry\n@Component\nstruct Index {\n  @State message: string = 'Atomic Service Ready';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(22)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n".replace("Atomic Service",if widget {"Service Widget"}else{"Atomic Service"}).replace("Atomic service card",if widget {"Service widget"}else{"Atomic service card"}),
@@ -474,15 +565,21 @@ fn scaffold_template_files(
         }
         ProjectTemplateKind::NativeCpp => {
             for (path, text) in native_sources(name, opts.cpp_std) {
-                write_template_file(module, &path, &text)?;
+                write_template_file(task, module, &path, &text)?;
             }
-            write_template_file(module, "src/main/ets/pages/Index.ets", &native_page(name))?;
+            write_template_file(
+                task,
+                module,
+                "src/main/ets/pages/Index.ets",
+                &native_page(name),
+            )?;
         }
         ProjectTemplateKind::RustNative => {
             for (path, text) in rust_sources(project_name) {
-                write_template_file(root, path, &text)?;
+                write_template_file(task, root, path, &text)?;
             }
             write_template_file(
+                task,
                 module,
                 "src/main/ets/pages/Index.ets",
                 "// Build native/ with `ohpm-rs build` to generate the OpenHarmony .so library\n@Entry\n@Component\nstruct Index {\n  @State message: string = 'Rust OHOS Native';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n",
@@ -490,9 +587,10 @@ fn scaffold_template_files(
         }
         ProjectTemplateKind::CangjieInterop => {
             for (path, text) in cangjie_sources(name, &opts.cangjie_version) {
-                write_template_file(module, path, &text)?;
+                write_template_file(task, module, path, &text)?;
             }
             write_template_file(
+                task,
                 module,
                 "src/main/ets/pages/Index.ets",
                 "@Entry\n@Component\nstruct Index {\n  @State message: string = 'Cangjie @Interop Ready';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n",
@@ -828,6 +926,38 @@ mod tests {
         let config: serde_json::Value =
             serde_json::from_slice(&fs::read(tests.join("config.json")).unwrap()).unwrap();
         assert_eq!(config["module"]["distro"]["moduleName"], "legacy_test");
+    }
+
+    #[test]
+    fn failed_project_creation_rolls_back_the_directory_and_retry_succeeds() {
+        let parent = tempfile::tempdir().unwrap();
+        let config = NewProjectConfig {
+            project_name: "Rollback".into(),
+            parent_dir: parent.path().to_owned(),
+            bundle_name: "org.example.rollback".into(),
+            template: ProjectTemplateKind::EmptyAbility,
+            options: ProjectOptions::default(),
+        };
+        let root = parent.path().join("Rollback");
+        let task = TaskContext::default();
+        let error = with_entry_inner(&config, None, &task, |root| {
+            assert!(root.join("hvigorfile.ts").is_file());
+            Err(CoreError::ProcessFailed("simulated write failure".into()))
+        });
+        assert!(error.is_err());
+        assert!(
+            !root.exists(),
+            "incomplete project directory must be removed"
+        );
+        let created = create_project_with_progress(&config, &task).unwrap();
+        assert!(created.root.join("hvigorfile.ts").is_file());
+        task.cancel();
+        let cancelled = NewProjectConfig {
+            project_name: "Cancelled".into(),
+            ..config.clone()
+        };
+        assert!(create_project_with_progress(&cancelled, &task).is_err());
+        assert!(!parent.path().join("Cancelled").exists());
     }
 
     #[test]

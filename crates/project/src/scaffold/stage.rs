@@ -39,16 +39,81 @@ pub(super) fn extension(
     kind: Extension,
     name: &str,
     entry: &mut Value,
+    route: &str,
+    har: bool,
 ) -> CoreResult<String> {
     let class = kind.class_name();
-    if class == name || matches!(name, "Want" | "UIExtensionContentSession" | "workScheduler") {
+    if class == name
+        || matches!(
+            name,
+            "Want" | "UIExtensionContentSession" | "workScheduler" | "LocalStorage" | "common"
+        )
+    {
         return Err(invalid("Class conflicts with a template import"));
     }
     let (tag, imports, methods) = match kind {
-        Extension::EmbeddedUi | Extension::Ui => (
-            if kind == Extension::Ui { "sys/commonUI" } else { "embeddedUI" },
+        Extension::EmbeddedUi | Extension::Ui => {
+            let body = if kind == Extension::Ui {
+                "onSessionCreate(want: Want, session: UIExtensionContentSession): void {\n  }\n\n  onSessionDestroy(session: UIExtensionContentSession): void {\n  }"
+                    .to_owned()
+            } else if har || module_kind_har(module) {
+                format!(
+                    "onSessionCreate(want: Want, session: UIExtensionContentSession): void {{\n    const storage: LocalStorage = new LocalStorage();\n    storage.setOrCreate('session', session);\n    try {{\n      session.loadContentByName('{name}Page', storage);\n    }} catch (error) {{\n      console.error(JSON.stringify(error));\n    }}\n  }}\n\n  onSessionDestroy(session: UIExtensionContentSession): void {{\n    session.terminateSelf().catch(() => {{\n    }});\n  }}"
+                )
+            } else {
+                format!(
+                    "onSessionCreate(want: Want, session: UIExtensionContentSession): void {{\n    const storage: LocalStorage = new LocalStorage();\n    storage.setOrCreate('session', session);\n    try {{\n      session.loadContent('{route}', storage);\n    }} catch (error) {{\n      console.error(JSON.stringify(error));\n    }}\n  }}\n\n  onSessionDestroy(session: UIExtensionContentSession): void {{\n    session.terminateSelf().catch(() => {{\n    }});\n  }}"
+                )
+            };
+            (
+                if kind == Extension::Ui { "sys/commonUI" } else { "embeddedUI" },
+                format!("import {{ {class}, UIExtensionContentSession, Want }} from '@kit.AbilityKit';"),
+                body,
+            )
+        }
+        Extension::Agent => {
+            let profile = agent_profile(module);
+            entry["metadata"] = json!([{
+                "name": "ohos.extension.agent",
+                "resource": format!("$profile:{profile}")
+            }]);
+            plan.json(
+                module.join(format!("src/main/resources/base/profile/{profile}.json")),
+                json!({
+                    "$comment": "Agent-to-Agent communication protocol",
+                    "agentCards": [{
+                        "agentId": name,
+                        "name": name,
+                        "description": "Provides an intelligent assistant.",
+                        "version": "1.0.0",
+                        "defaultInputModes": ["text/plain"],
+                        "defaultOutputModes": ["text/plain"],
+                        "skills": [{
+                            "id": format!("{}_skill", name.to_ascii_lowercase()),
+                            "name": name,
+                            "description": "Answer user requests.",
+                            "tags": ["agent"],
+                            "examples": ["Hello"]
+                        }],
+                        "category": "15000005",
+                        "iconUrl": "www.example.com"
+                    }]
+                }),
+            )?;
+            (
+                "agent",
+                "import { AgentExtensionAbility, Want, common } from '@kit.AbilityKit';"
+                    .to_owned(),
+                "onCreate(want: Want): void {\n  }\n\n  onConnect(want: Want, proxy: common.AgentHostProxy): void {\n  }\n\n  onData(proxy: common.AgentHostProxy, data: string): void {\n  }\n\n  onDisconnect(want: Want, proxy: common.AgentHostProxy): void {\n  }\n\n  onDestroy(): void {\n  }"
+                    .to_owned(),
+            )
+        }
+        Extension::AgentUi => (
+            "agentUI",
             format!("import {{ {class}, UIExtensionContentSession, Want }} from '@kit.AbilityKit';"),
-            "onSessionCreate(want: Want, session: UIExtensionContentSession): void {\n  }\n\n  onSessionDestroy(session: UIExtensionContentSession): void {\n  }"
+            format!(
+                "onCreate(): void {{\n  }}\n\n  onForeground(): void {{\n  }}\n\n  onBackground(): void {{\n  }}\n\n  onDestroy(): void {{\n  }}\n\n  onSessionCreate(want: Want, session: UIExtensionContentSession): void {{\n    const storage: LocalStorage = new LocalStorage();\n    storage.setOrCreate('session', session);\n    try {{\n      session.loadContent('{route}', storage);\n    }} catch (error) {{\n      console.error(JSON.stringify(error));\n    }}\n  }}\n\n  onSessionDestroy(session: UIExtensionContentSession): void {{\n  }}"
+            ),
         ),
         Extension::Backup => {
             entry["metadata"] = json!([{
@@ -61,35 +126,67 @@ pub(super) fn extension(
                 }
                 Ok(())
             })?;
-            ("backup","import { BackupExtensionAbility, BundleVersion } from '@kit.CoreFileKit';".into(),
-            "onBackup(): void {\n  }\n\n  onRestore(version: BundleVersion): void {\n  }")
+            (
+                "backup",
+                "import { BackupExtensionAbility, BundleVersion } from '@kit.CoreFileKit';".into(),
+                "onBackup(): void {\n  }\n\n  onRestore(version: BundleVersion): void {\n  }".into(),
+            )
         }
         Extension::WorkScheduler => (
             "workScheduler",
             "import { WorkSchedulerExtensionAbility, workScheduler } from '@kit.BackgroundTasksKit';".into(),
-            "onWorkStart(work: workScheduler.WorkInfo): void {\n  }\n\n  onWorkStop(work: workScheduler.WorkInfo): void {\n  }"),
+            "onWorkStart(work: workScheduler.WorkInfo): void {\n  }\n\n  onWorkStop(work: workScheduler.WorkInfo): void {\n  }".into(),
+        ),
         Extension::Driver => (
             "driver",
             "import { DriverExtensionAbility } from '@kit.DriverDevelopmentKit';\nimport { Want } from '@kit.AbilityKit';".into(),
-            "onInit(want: Want): void {\n  }\n\n  onRelease(): void {\n  }"),
+            "onInit(want: Want): void {\n  }\n\n  onRelease(): void {\n  }".into(),
+        ),
         Extension::Service => (
             "service",
             "import ServiceExtensionAbility from '@ohos.app.ability.ServiceExtensionAbility';\nimport { Want } from '@kit.AbilityKit';".into(),
-            "onCreate(want: Want): void {\n  }\n\n  onDestroy(): void {\n  }"),
+            "onCreate(want: Want): void {\n  }\n\n  onDestroy(): void {\n  }".into(),
+        ),
         Extension::DataShare => {
             entry["uri"] = json!(format!("datashare://{name}"));
-            ("dataShare","import DataShareExtensionAbility from '@ohos.application.DataShareExtensionAbility';".into(),
-            "onDestroy(): void {\n  }")
+            (
+                "dataShare",
+                "import DataShareExtensionAbility from '@ohos.application.DataShareExtensionAbility';".into(),
+                "onDestroy(): void {\n  }".into(),
+            )
         }
         Extension::RemoteNotification => (
             "remoteNotification",
             "import { RemoteNotificationExtensionAbility } from '@kit.PushKit';".into(),
-            "onDestroy(): void {\n  }"),
+            "onDestroy(): void {\n  }".into(),
+        ),
     };
     entry["type"] = json!(tag);
     Ok(format!(
         "{imports}\n\nexport default class {name} extends {class} {{\n  {methods}\n}}\n"
     ))
+}
+
+fn module_kind_har(module: &Path) -> bool {
+    let manifest = module.join("src/main/module.json5");
+    let Ok(text) = std::fs::read_to_string(&manifest) else {
+        return false;
+    };
+    let Ok(doc) = json5::from_str::<Value>(&text) else {
+        return false;
+    };
+    doc["module"]["type"] == "har"
+}
+
+fn agent_profile(module: &Path) -> String {
+    let base = module.join("src/main/resources/base/profile");
+    if !base.join("agent_config.json").exists() {
+        return "agent_config".into();
+    }
+    (1..=64)
+        .map(|index| format!("agent_config{index}"))
+        .find(|name| !base.join(format!("{name}.json")).exists())
+        .unwrap_or_else(|| "agent_config".into())
 }
 
 pub(crate) fn add_worker(root: &Path, config: &NewWorkerConfig) -> CoreResult<ScaffoldResult> {

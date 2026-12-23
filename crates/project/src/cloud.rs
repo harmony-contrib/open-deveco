@@ -414,12 +414,97 @@ fn plan(root: &Path, req: &Scaffold) -> CoreResult<Vec<(PathBuf, String)>> {
     })
 }
 
+fn client_directory(root: &Path, module: &str) -> CoreResult<PathBuf> {
+    let project = crate::scanner::detect_project(root)?;
+    let module = project
+        .modules
+        .iter()
+        .find(|m| m.name == module)
+        .ok_or_else(|| invalid("Select an entry module"))?;
+    let relative = module.root.strip_prefix(&project.root).map_err(invalid)?;
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(invalid("Invalid client module"));
+    }
+    let directory = root.join(relative);
+    if directory.canonicalize().map_err(invalid)? != directory {
+        return Err(invalid("Invalid client module"));
+    }
+    Ok(directory.join("src/main/ets/cloud"))
+}
+
+fn write_model(path: &Path, content: &str) -> CoreResult<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("Missing model directory"))?;
+    if !parent.try_exists().map_err(invalid)? {
+        std::fs::create_dir_all(parent).map_err(invalid)?;
+    }
+    if parent.canonicalize().map_err(invalid)? != parent {
+        return Err(invalid("Model path must not follow links"));
+    }
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(invalid)?;
+    file.write_all(content.as_bytes()).map_err(invalid)?;
+    file.persist(path).map_err(|e| invalid(e.error))?;
+    Ok(())
+}
+
+fn generate_models(root: &Path, module: &str) -> CoreResult<Vec<PathBuf>> {
+    let root = root.canonicalize().map_err(invalid)?;
+    let cloud = root.join("CloudProgram");
+    let object_dir = cloud.join("clouddb/objecttypes");
+    if !object_dir.try_exists().map_err(invalid)? {
+        return Err(invalid("No Cloud DB object types found"));
+    }
+    if cloud.join("clouddb").canonicalize().map_err(invalid)? != cloud.join("clouddb") {
+        return Err(invalid("Cloud DB path must not follow links"));
+    }
+    let client = client_directory(&root, module)?;
+    let mut outputs = Vec::new();
+    let mut pending = Vec::new();
+    for path in entries(&object_dir)? {
+        if !regular(&path) || path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let name = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .filter(|name| identifier(name))
+            .ok_or_else(|| invalid("Invalid object type name"))?;
+        if path.metadata().map_err(invalid)?.len() > 65536 {
+            return Err(invalid("Object type definition is too large"));
+        }
+        let doc: Value =
+            serde_json::from_slice(&std::fs::read(&path).map_err(invalid)?).map_err(invalid)?;
+        let columns = columns(&doc)?;
+        let model = model(name, &columns)?;
+        let server = cloud.join("clouddb/models").join(format!("{name}.ts"));
+        let client_file = client.join(format!("{name}.ets"));
+        pending.push((server, model.clone()));
+        pending.push((client_file, model));
+    }
+    if pending.is_empty() {
+        return Err(invalid("No Cloud DB object types found"));
+    }
+    for (path, content) in pending {
+        write_model(&path, &content)?;
+        outputs.push(path);
+    }
+    Ok(outputs)
+}
+
 impl CloudProject for ProjectManager {
     fn inventory(&self, root: &Path) -> CoreResult<Inventory> {
         layout(root)
     }
     fn create(&self, root: &Path, request: &Scaffold) -> CoreResult<Vec<PathBuf>> {
         create(root, request)
+    }
+    fn generate_models(&self, root: &Path, module: &str) -> CoreResult<Vec<PathBuf>> {
+        generate_models(root, module)
     }
 }
 
@@ -621,6 +706,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rows[0]["title"], "Cloud");
+    }
+
+    #[test]
+    fn regenerates_client_and_server_models_from_existing_object_types() {
+        let (_temp, project, root) = workspace();
+        project
+            .create(
+                &root,
+                &scaffold(
+                    Kind::ObjectType,
+                    "Book",
+                    r#"{"id":"number","title":"string"}"#,
+                ),
+            )
+            .unwrap();
+        fs::write(root.join("CloudProgram/clouddb/models/Book.ts"), "stale").unwrap();
+        fs::write(root.join("entry/src/main/ets/cloud/Book.ets"), "stale").unwrap();
+        let files = project.generate_models(&root, "entry").unwrap();
+        assert_eq!(files.len(), 2);
+        let server = fs::read_to_string(root.join("CloudProgram/clouddb/models/Book.ts")).unwrap();
+        let client = fs::read_to_string(root.join("entry/src/main/ets/cloud/Book.ets")).unwrap();
+        assert_eq!(server, client);
+        assert!(server.contains("export class Book"));
+        assert!(server.contains("title: string"));
+        assert!(project.generate_models(&root, "missing").is_err());
     }
 
     #[cfg(unix)]

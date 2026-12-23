@@ -24,7 +24,7 @@
 | [../crates/project/src/scanner/files.rs](../crates/project/src/scanner/files.rs) | 文件树扫描与安全路径 CRUD（`list_project_files`、`read_project_file`、`write_project_file`、`rename_project_file`、`create_project_entry`、`delete_project_entry`） |
 | [../crates/project/src/scanner/resources.rs](../crates/project/src/scanner/resources.rs) | `$r()` 资源索引（`index_resources` / `resolve_resource`） |
 | [../crates/project/src/scanner/outline.rs](../crates/project/src/scanner/outline.rs) | 大纲提取（`extract_outline`） |
-| [../crates/project/src/scanner/templates.rs](../crates/project/src/scanner/templates.rs) | 8 套工程模板脚手架（`create_project`）与包名/目录校验 |
+| [../crates/project/src/scanner/templates.rs](../crates/project/src/scanner/templates.rs) | 8 套工程模板脚手架（`create_project` / `create_project_with_progress`）、包名/目录校验与失败目录回滚 |
 | [../crates/project/src/scanner/search.rs](../crates/project/src/scanner/search.rs) | 工作区检索与替换预览 |
 | [changes.rs](../crates/project/src/scanner/changes.rs) | 检查写入目标、暂存内容和保存本地历史 |
 | [resource_edit.rs](../crates/project/src/scanner/resource_edit.rs) | 资源目录、引用、JSON5 编辑、多限定符对照表与删除、媒体预览（栅格/SVG）及分层图标生成 |
@@ -45,7 +45,7 @@
 - **路径与命令安全边界**：
   - `create_project_entry`、`delete_project_entry`、`local_history` 及 `git.rs` 均会严格校验相对路径与符号链接，禁止逃逸 `workspace_root`。
   - `git.rs` 禁用交互式终端提示（`GIT_TERMINAL_PROMPT=0`）、强制添加 `--` 分隔符，校验克隆 URL 协议白名单（拒绝 `ext::` / `fd::` / `-` 开头参数注入）与 commit ref，并施加超时限制（普通命令 15s，`git clone` 120s）。
-- **多模板脚手架（`create_project`）**：内置 8 套模板（`EmptyAbility`、`AtomicService` 元服务卡片、`NativeCpp` C++ NAPI、`RustNative` `napi-ohos`、`CangjieInterop` 仓颉 `@Interop[ArkTS]`、`WebAbility`、`ServiceWidget` 和 `CloudProgram`），自动校验工程名与反向域名 `bundleName` 并在创建后写入最近项目历史。
+- **多模板脚手架（`create_project`）**：内置 8 套模板（`EmptyAbility`、`AtomicService` 元服务卡片、`NativeCpp` C++ NAPI、`RustNative` `napi-ohos`、`CangjieInterop` 仓颉 `@Interop[ArkTS]`、`WebAbility`、`ServiceWidget` 和 `CloudProgram`），自动校验工程名与反向域名 `bundleName` 并在创建后写入最近项目历史。`create_project_with_progress` 接受 `TaskContext` 检查取消；根目录创建后由 RAII 守卫保护，任意写入或校验失败都会删除不完整的工程目录，避免残留空目录阻塞重试。
 - `search_workspace` 在磁盘上按相对路径排序检索。默认应用嵌套的 `.gitignore` 规则，跳过构建与依赖目录、符号链接、非 UTF-8、含 NUL 和大于 2 MiB 的文件。文件名模式（如 `*.ets`）匹配任意层级，含斜线的模式从根目录匹配，排除规则优先。行号与 UTF-16 列号从 1 开始。文件开头的 UTF-8 BOM 不计入列号，CR、LF、CRLF 都表示一次换行。替换沿用原文的字节区间，保留文件开头的 BOM 和未匹配的换行符。
 - 搜索结果以短摘要展示。右键“复制当前行”时，`workspace_search_line` 优先核对尚未保存的编辑器内容，否则重新读取对应文件。保留原行缩进、制表符和尾随空白，排除换行与文件开头的 BOM。若原位置已无对应匹配，则提示重新搜索并保留剪贴板内容。
 - `preview_presets` 和 `save_preview_presets` 按工程根目录读写[预览器](module-preview.md)的自定义设备配置，存储在本机设置数据库。
@@ -126,11 +126,12 @@
 - 模块写入根 `build-profile.json5` 的 `modules`，记录 `srcPath`、目标及所选产品。根 `oh-package.json5` 通过 OHPM 的 `@module:名称` 引用模块。HAR、HSP 和原生 HAR 写入 `dependencies`，应用和卡片模块只写入 `overrides`，避免将 HAP 安装为库。
 - 新工程和新增模块共用 [Hvigor 脚手架](../crates/project/src/scaffold/hvigor.rs)。根 `hvigorfile.ts` 注册 `appTasks`，`hvigor/hvigor-config.json5` 声明模型版本。应用与卡片模块使用 `hapTasks`，静态库与原生库使用 `harTasks`，动态共享库使用 `hspTasks`。新增模块时只补齐缺失的工程级文件，保留原有脚本、配置与 `.gitignore`。默认 Stage 模板保留最低兼容版本，由本机 SDK 提供编译版本。选择其他编译版本时将其写入产品配置。`ohosTest` 仅供设备测试使用，不参与普通构建和发布目标选择。
 - 模块的 `build-profile.json5` 在业务目标之外声明 `ohosTest`。Stage 测试入口是 `src/ohosTest/ets/test/List.test.ets`，FA 空白工程的测试入口是 `src/ohosTest/js/test/List.test.js`。工程通过外部工具链执行 Hvigor。
-- 页面在 `module.pages` 指向的配置中注册不带扩展名的相对路由，默认使用 `main_pages.json`。组件导出 ArkUI 结构体。UIAbility 生成独立的启动页，卡片扩展生成卡片源文件和对应的 `forms` 配置。两类 Ability 分别写入 `abilities` 和 `extensionAbilities`。
+- 页面在 `module.pages` 指向的配置中注册不带扩展名的相对路由，默认使用 `main_pages.json`。页面模板覆盖 Empty Page、Navigation、Shared Page（HSP）、Page Package（HAR）、Map、Payment 与 IAP；Page Package 生成导出的 ArkUI 组件而不注册路由，Shared Page 使用 HSP 的 `main_pages` 配置。组件导出 ArkUI 结构体。UIAbility 生成独立的启动页，卡片扩展生成卡片源文件和对应的 `forms` 配置。两类 Ability 分别写入 `abilities` 和 `extensionAbilities`。HAR/HSP 模块支持 UIAbility、EmbeddedUIExtensionAbility 与 WorkSchedulerExtensionAbility；Agent 与 AgentUI 扩展不进入 HAR/HSP 菜单。
 - [Stage 向导](../crates/project/src/scaffold/stage.rs)在所选模块的 `src/main/ets/workers/` 下创建 Worker，并将源码相对路径追加至该模块 `build-profile.json5` 的 `buildOption.sourceOption.workers`。名称以英文字母开头，限定为 1 至 31 个英文字母、数字或下划线。
 - 启动任务写入 `ets/startup/`，按 `module.appStartup` 查找配置。首次创建时补充 `$profile:startup_config` 和 `AppStartupConfig.ets`，后续保留现有配置入口并追加任务。
 - 每个意图在 `ets/insightintent/<名称>/` 内生成独立的 `IntentExecutorImpl.ets`。模块的 `ohos.insightIntent` 元数据默认指向 `$profile:insight_intent`。执行模式决定绑定已有的前台或后台 UIAbility、UIExtensionAbility 或 ServiceExtensionAbility。输入和输出参数为 JSON 对象数组。
-- 扩展模板支持 EmbeddedUI、UI、Backup、WorkScheduler、Service、DataShare、Driver 和 RemoteNotification。备份扩展通过 `ohos.extension.backup` 关联 `$profile:backup_config`。Service 与 DataShare 需要系统 SDK 和系统应用权限，其他扩展也需遵循目标设备、API 版本和对应 Kit 的权限要求。
+- 扩展模板支持 EmbeddedUI、UI、Backup、WorkScheduler、Service、DataShare、Driver、RemoteNotification、Agent 与 AgentUI。Agent 扩展写入 `type: "agent"` 和 `ohos.extension.agent` 元数据，并在 `resources/base/profile/agent_config.json`（重名时递增编号）生成 Agent Card；AgentUI 注册页面路由并加载 `agentUI` 会话内容。备份扩展通过 `ohos.extension.backup` 关联 `$profile:backup_config`。Service 与 DataShare 需要系统 SDK 和系统应用权限，其他扩展也需遵循目标设备、API 版本和对应 Kit 的权限要求。
+- Kit 与 NAPI 创建器分别生成 `NewKitConfig` 的 AVSession 类（`KitTemplateKind::AvSession`）和 `NewNapiConfig` 的 C++ 库文件：`.d.ts` 声明、`oh-package.json5`、`CMakeLists.txt` 目标、模块 `build-profile.json5` 的 `externalNativeOptions` 与 `oh-package.json5` 依赖一并通过写入计划提交。
 - [写入计划](../crates/project/src/scaffold/plan.rs)先检查路径、重复注册、文件冲突和配置格式，再按文件发布。新文件禁止覆盖，已有配置在替换前比对原文。失败时尝试恢复已写文件，只清理本次创建且仍为空的目录。多文件提交期间若进程崩溃，磁盘可能保留部分新文件。
 
 执行 `cargo test -p open-deveco-project scaffold` 覆盖六种模板、路由和 Ability 注册、非法目录、配置冲突与回滚。
@@ -146,7 +147,7 @@
 
 ## 服务卡片与 Stage 清单
 
-[服务卡片创建器](../crates/project/src/scaffold/widget.rs)接受 Entry 或 Feature 模块，生成 ArkTS 页面或动态卡片的 HML、CSS 与数据文件。创建器复用同名的表单扩展，通过 `ohos.extension.form` 元数据定位配置文件。新扩展默认使用 `$profile:form_config`。当该配置已属于其他扩展时，新建独立配置。默认规格必须包含在所选规格中。同一配置只在尚无默认卡片时把新卡片设为默认。
+[服务卡片创建器](../crates/project/src/scaffold/widget.rs)接受 Entry 或 Feature 模块，生成 ArkTS 页面或动态卡片的 HML、CSS 与数据文件。创建器复用同名的表单扩展，通过 `ohos.extension.form` 元数据定位配置文件。新扩展默认使用 `$profile:form_config`。当该配置已属于其他扩展时，新建独立配置。默认规格必须包含在所选规格中。同一配置只在尚无默认卡片时把新卡片设为默认。独立卡片（`standalone`）从 HSP 共享库模块生成，模块清单写入 `formExtensionModule` 指向宿主模块，宿主模块清单写入 `formWidgetModule` 指向卡片库。
 
 [清单服务](../crates/project/src/manifest.rs)以编辑器提供的文本为准。它解析 JSON5 清单或严格 JSON 配置，检查名称、规格、路由字段和系统能力冲突，调用增量编辑器后重新解析并核对结果。权限名称、授权模式和设备能力来自 SDK 中的 `PermissionDefinitions.json`、`sysCapSchema.json` 和 `ets/api/device-define`。用途说明资源读取模块的 `resources/base/element/string.json`。缺少 SDK 时仍可手动编辑字段。
 
@@ -262,7 +263,7 @@
 | `CloudProgram/arkdata/utd` | 以 JSON 对象描述的 ArkData UTD 定义 |
 | `<module>/src/main/ets/cloud` | 当前模块的 ArkTS 类型与函数调用接口 |
 
-端侧接口接受调用方提供的异步调用函数。实际部署、目标应用和认证由[外部适配器](module-build.md#agc-云服务适配器)管理。项目中不写入登录令牌。
+端侧接口接受调用方提供的异步调用函数。`CloudProject::generate_models` 从现有 `clouddb/objecttypes` 重新生成服务端与客户端模型，覆盖旧模型文件前检查路径不跟随符号链接。`New` 菜单与 `CloudProgram` 目录右键菜单可部署程序或资源、同步数据库架构、生成模型以及部署 ArkData。实际部署、目标应用和认证由[外部适配器](module-build.md#agc-云服务适配器)管理。项目中不写入登录令牌。
 
 ## Kit 目录与插入条件
 

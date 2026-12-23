@@ -7,12 +7,13 @@ mod widget;
 use stage::extension;
 pub(super) use stage::{add_insight_intent, add_startup_task, add_worker};
 pub(crate) use templates::ui_ability;
-pub(crate) use widget::add_widget;
+pub(crate) use widget::{add_widget, add_widget_with_task};
 
 use crate::scanner;
 use open_deveco_core::{
-    AbilityKind, CoreError, CoreResult, ModuleKind, ModuleTemplate, NewAbilityConfig,
-    NewModuleConfig, NewPageConfig, PageKind, ScaffoldResult,
+    AbilityKind, CoreError, CoreResult, ExtensionAbilityTemplateKind as Extension, KitTemplateKind,
+    ModuleKind, ModuleTemplate, NewAbilityConfig, NewKitConfig, NewModuleConfig, NewNapiConfig,
+    NewPageConfig, PageKind, ScaffoldResult, TaskContext,
 };
 use plan::Plan;
 use serde_json::{Value, json};
@@ -158,64 +159,113 @@ pub(super) fn create_resource_file(root: &Path, path: &Path, content: &str) -> C
 }
 
 pub(super) fn add_page(root: &Path, c: &NewPageConfig) -> CoreResult<ScaffoldResult> {
+    add_page_with_task(root, c, None)
+}
+
+pub(super) fn add_page_with_task(
+    root: &Path,
+    c: &NewPageConfig,
+    task: Option<&TaskContext>,
+) -> CoreResult<ScaffoldResult> {
     let project = scanner::detect_project(root)?;
     let m = project
         .modules
         .iter()
         .find(|m| m.name == c.module)
         .ok_or_else(|| invalid("Unknown module"))?;
+    match c.kind {
+        PageKind::Shared if m.kind != ModuleKind::Hsp => {
+            return Err(invalid(
+                "Shared pages require a shared library (HSP) module",
+            ));
+        }
+        PageKind::Package if m.kind != ModuleKind::Har => {
+            return Err(invalid(
+                "Page packages require a static library (HAR) module",
+            ));
+        }
+        PageKind::Page
+        | PageKind::Navigation
+        | PageKind::Map
+        | PageKind::Payment
+        | PageKind::Iap
+            if m.kind == ModuleKind::Har =>
+        {
+            return Err(invalid("Use a Page Package in a static library module"));
+        }
+        _ => {}
+    }
     let mut plan = Plan::new(&project.root);
     let (file, route) = source(&m.root, &c.directory, &c.name)?;
-    if c.kind == PageKind::Navigation && matches!(c.name.as_str(), "Builder" | "Object" | "Text") {
+    if matches!(
+        c.kind,
+        PageKind::Navigation | PageKind::Map | PageKind::Payment | PageKind::Iap
+    ) && matches!(c.name.as_str(), "Builder" | "Object" | "Text")
+    {
         return Err(invalid(
             "Navigation component conflicts with an ArkUI template symbol",
         ));
     }
     plan.create(file.clone(), templates::page(&c.name, c.kind))?;
-    if c.kind == PageKind::Navigation {
-        if !m.supports_navigation(&project.products) {
-            return Err(invalid("Navigation routes require API 12 or later"));
-        }
-        let mut profile = Value::Null;
-        plan.edit(m.root.join("src/main/module.json5"), None, |doc| {
-            profile = manifest(doc)?
-                .entry("routerMap")
-                .or_insert_with(|| json!("$profile:router_map"))
-                .clone();
-            Ok(())
-        })?;
-        let path = stage::profile_path(&m.root, &profile)?;
-        let src = format!("src/main/ets/{route}.ets");
-        plan.edit(path, Some(json!({})), |doc| {
-            let routes = list(doc, "routerMap")?;
-            if routes.iter().any(|row| {
-                row["pageSourceFile"]
-                    .as_str()
-                    .is_some_and(|s| s.trim_start_matches("./") == src)
-            }) {
-                return Err(invalid("Duplicate Navigation source"));
+    match c.kind {
+        PageKind::Navigation => {
+            if !m.supports_navigation(&project.products) {
+                return Err(invalid("Navigation routes require API 12 or later"));
             }
-            routes.push(json!({
-                "name": c.name,
-                "pageSourceFile": src,
-                "buildFunction": format!("{}Builder", c.name)
-            }));
-            crate::manifest::validate(open_deveco_core::ManifestKind::Router, doc)
-        })?;
-    } else if c.kind == PageKind::Page {
-        let mut profile = String::new();
-        plan.edit(m.root.join("src/main/module.json5"), None, |doc| {
-            profile = manifest(doc)?
-                .entry("pages")
-                .or_insert_with(|| json!("$profile:main_pages"))
-                .as_str()
-                .ok_or_else(|| invalid("Expected module.pages resource"))?
-                .to_owned();
-            Ok(())
-        })?;
-        register_page(&mut plan, &m.root, &route, &profile)?;
+            let mut profile = Value::Null;
+            plan.edit(m.root.join("src/main/module.json5"), None, |doc| {
+                profile = manifest(doc)?
+                    .entry("routerMap")
+                    .or_insert_with(|| json!("$profile:router_map"))
+                    .clone();
+                Ok(())
+            })?;
+            let path = stage::profile_path(&m.root, &profile)?;
+            let src = format!("src/main/ets/{route}.ets");
+            plan.edit(path, Some(json!({})), |doc| {
+                let routes = list(doc, "routerMap")?;
+                if routes.iter().any(|row| {
+                    row["pageSourceFile"]
+                        .as_str()
+                        .is_some_and(|s| s.trim_start_matches("./") == src)
+                }) {
+                    return Err(invalid("Duplicate Navigation source"));
+                }
+                routes.push(json!({
+                    "name": c.name,
+                    "pageSourceFile": src,
+                    "buildFunction": format!("{}Builder", c.name)
+                }));
+                crate::manifest::validate(open_deveco_core::ManifestKind::Router, doc)
+            })?;
+        }
+        PageKind::Page | PageKind::Shared | PageKind::Map | PageKind::Payment | PageKind::Iap => {
+            let mut profile = String::new();
+            plan.edit(m.root.join("src/main/module.json5"), None, |doc| {
+                profile = manifest(doc)?
+                    .entry("pages")
+                    .or_insert_with(|| json!("$profile:main_pages"))
+                    .as_str()
+                    .ok_or_else(|| invalid("Expected module.pages resource"))?
+                    .to_owned();
+                Ok(())
+            })?;
+            register_page(&mut plan, &m.root, &route, &profile)?;
+        }
+        PageKind::Package | PageKind::Component => {}
     }
-    plan.commit(file)
+    commit_plan(plan, file, task)
+}
+
+fn commit_plan(
+    plan: Plan,
+    file: PathBuf,
+    task: Option<&TaskContext>,
+) -> CoreResult<ScaffoldResult> {
+    match task {
+        Some(task) => plan.commit_with_task(file, task),
+        None => plan.commit(file),
+    }
 }
 
 fn ability(
@@ -223,6 +273,7 @@ fn ability(
     module: &Path,
     c: &NewAbilityConfig,
     route: &str,
+    module_kind: ModuleKind,
 ) -> CoreResult<(PathBuf, Value)> {
     let name = &c.name;
     let (file, path) = source(module, &c.directory, name)?;
@@ -242,10 +293,23 @@ fn ability(
                 module.join(format!("src/main/resources/base/element/{asset}.json")),
                 json!({"color":[{"name":asset,"value":"#FFFFFF"}]}),
             )?;
-            plan.create(file.clone(), ui_ability(name, route))?;
+            let source = if module_kind == ModuleKind::Har {
+                templates::ui_ability_har(name)
+            } else {
+                ui_ability(name, route)
+            };
+            plan.create(file.clone(), source)?;
         }
         AbilityKind::Extension(kind) => {
-            let body = extension(plan, module, kind, name, &mut entry)?;
+            let body = extension(
+                plan,
+                module,
+                kind,
+                name,
+                &mut entry,
+                route,
+                module_kind == ModuleKind::Har,
+            )?;
             plan.create(file.clone(), body)?;
         }
         AbilityKind::Form => {
@@ -274,19 +338,56 @@ fn ability(
 }
 
 pub(super) fn add_ability(root: &Path, c: &NewAbilityConfig) -> CoreResult<ScaffoldResult> {
+    add_ability_with_task(root, c, None)
+}
+
+pub(super) fn add_ability_with_task(
+    root: &Path,
+    c: &NewAbilityConfig,
+    task: Option<&TaskContext>,
+) -> CoreResult<ScaffoldResult> {
     let project = scanner::detect_project(root)?;
     let m = project
         .modules
         .iter()
         .find(|m| m.name == c.module)
         .ok_or_else(|| invalid("Unknown module"))?;
-    if !matches!(m.kind, ModuleKind::Entry | ModuleKind::Feature) {
-        return Err(invalid("Abilities require an entry or feature module"));
+    let allowed = match (m.kind, c.kind) {
+        (ModuleKind::Entry | ModuleKind::Feature, _) => true,
+        (ModuleKind::Har | ModuleKind::Hsp, AbilityKind::Ui) => true,
+        (ModuleKind::Har | ModuleKind::Hsp, AbilityKind::Extension(kind)) => {
+            Extension::HAR_HSP.contains(&kind)
+        }
+        _ => false,
+    };
+    if !allowed {
+        return Err(invalid(
+            "Abilities in a library must be UIAbility, EmbeddedUIExtensionAbility or WorkSchedulerExtensionAbility",
+        ));
     }
+    let dir = relative(&c.directory)?;
+    let lower_dir = if dir.is_empty() {
+        c.name.to_ascii_lowercase()
+    } else {
+        dir.clone()
+    };
+    let page_extension = matches!(
+        c.kind,
+        AbilityKind::Extension(Extension::AgentUi | Extension::EmbeddedUi)
+    );
+    let route = match c.kind {
+        AbilityKind::Ui if m.kind != ModuleKind::Har => format!("pages/{}Page", c.name),
+        AbilityKind::Extension(Extension::AgentUi | Extension::EmbeddedUi) => {
+            format!("{lower_dir}/pages/{}Page", c.name)
+        }
+        _ => String::new(),
+    };
     let mut plan = Plan::new(&project.root);
-    let route = format!("pages/{}Page", c.name);
-    let (file, entry) = ability(&mut plan, &m.root, c, &route)?;
+    let (file, entry) = ability(&mut plan, &m.root, c, &route, m.kind)?;
     let mut profile = None;
+    let register_profile = !route.is_empty()
+        && !(m.kind == ModuleKind::Har
+            && matches!(c.kind, AbilityKind::Extension(Extension::EmbeddedUi)));
     plan.edit(m.root.join("src/main/module.json5"), None, |doc| {
         let fields = manifest(doc)?;
         for key in ["abilities", "extensionAbilities"] {
@@ -316,32 +417,56 @@ pub(super) fn add_ability(root: &Path, c: &NewAbilityConfig) -> CoreResult<Scaff
                 return Ok(());
             }
             AbilityKind::Ui => {
-                profile = Some(
-                    fields
-                        .entry("pages")
-                        .or_insert_with(|| json!("$profile:main_pages"))
-                        .as_str()
-                        .ok_or_else(|| invalid("Expected module.pages resource"))?
-                        .to_owned(),
-                );
+                if register_profile {
+                    profile = Some(
+                        fields
+                            .entry("pages")
+                            .or_insert_with(|| json!("$profile:main_pages"))
+                            .as_str()
+                            .ok_or_else(|| invalid("Expected module.pages resource"))?
+                            .to_owned(),
+                    );
+                }
                 "abilities"
             }
-            AbilityKind::Form | AbilityKind::Extension(_) => "extensionAbilities",
+            AbilityKind::Form | AbilityKind::Extension(_) => {
+                if register_profile {
+                    profile = Some(
+                        fields
+                            .entry("pages")
+                            .or_insert_with(|| json!("$profile:main_pages"))
+                            .as_str()
+                            .ok_or_else(|| invalid("Expected module.pages resource"))?
+                            .to_owned(),
+                    );
+                }
+                "extensionAbilities"
+            }
         };
         list(&mut doc["module"], key)?.push(entry);
         Ok(())
     })?;
-    if let Some(profile) = profile {
+    if page_extension || !route.is_empty() {
         plan.create(
             m.root.join(format!("src/main/ets/{route}.ets")),
             templates::page(&format!("{}Page", c.name), PageKind::Page),
         )?;
+    }
+    if let Some(profile) = profile {
         register_page(&mut plan, &m.root, &route, &profile)?;
     }
-    plan.commit(file)
+    commit_plan(plan, file, task)
 }
 
 pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<ScaffoldResult> {
+    add_module_with_task(root, c, None)
+}
+
+pub(super) fn add_module_with_task(
+    root: &Path,
+    c: &NewModuleConfig,
+    task: Option<&TaskContext>,
+) -> CoreResult<ScaffoldResult> {
     use ModuleTemplate::*;
     let project = scanner::detect_project(root)?;
     let name = &c.name;
@@ -553,7 +678,13 @@ pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<Scaffol
             },
             exported: c.exported,
         };
-        let (file, mut entry) = ability(&mut plan, &module, &config, "pages/Index")?;
+        let module_kind = match (library, kind) {
+            (true, "shared") => ModuleKind::Hsp,
+            (true, _) => ModuleKind::Har,
+            (false, "feature") => ModuleKind::Feature,
+            _ => ModuleKind::Entry,
+        };
+        let (file, mut entry) = ability(&mut plan, &module, &config, "pages/Index", module_kind)?;
         if form {
             manifest["extensionAbilities"] = json!([entry]);
         } else {
@@ -565,7 +696,7 @@ pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<Scaffol
                     kind: AbilityKind::Form,
                     exported: false,
                 };
-                let (_, entry) = ability(&mut plan, &module, &form, "")?;
+                let (_, entry) = ability(&mut plan, &module, &form, "", module_kind)?;
                 manifest["extensionAbilities"] = json!([entry]);
             }
             if kind == "entry" && c.exported {
@@ -586,13 +717,181 @@ pub(super) fn add_module(root: &Path, c: &NewModuleConfig) -> CoreResult<Scaffol
         }
         file
     };
+    if kind == "shared" {
+        manifest["pages"] = json!("$profile:main_pages");
+        plan.json(
+            module.join("src/main/resources/base/profile/main_pages.json"),
+            json!({"src": []}),
+        )?;
+    }
     plan.json(
         module.join("src/main/module.json5"),
         json!({"module":manifest}),
     )?;
     plan.json(module.join("oh-package.json5"), pkg)?;
     plan.json(module.join("build-profile.json5"), profile)?;
-    plan.commit(file)
+    commit_plan(plan, file, task)
+}
+
+pub(super) fn add_kit(root: &Path, config: &NewKitConfig) -> CoreResult<ScaffoldResult> {
+    add_kit_with_task(root, config, None)
+}
+
+pub(super) fn add_kit_with_task(
+    root: &Path,
+    config: &NewKitConfig,
+    task: Option<&TaskContext>,
+) -> CoreResult<ScaffoldResult> {
+    identifier(&config.name)?;
+    let project = scanner::detect_project(root)?;
+    let module = project
+        .modules
+        .iter()
+        .find(|m| m.name == config.module)
+        .ok_or_else(|| invalid("Unknown module"))?;
+    let mut plan = Plan::new(&project.root);
+    let dir = relative(&config.directory)?;
+    let route = if dir.is_empty() {
+        config.name.clone()
+    } else {
+        format!("{dir}/{}", config.name)
+    };
+    let file = module.root.join(format!("src/main/ets/{route}.ets"));
+    plan.ensure_new(&file)?;
+    let source = match config.template {
+        KitTemplateKind::AvSession => templates::av_session(&config.name),
+    };
+    plan.create(file.clone(), source)?;
+    commit_plan(plan, file, task)
+}
+
+pub(super) fn add_napi(root: &Path, config: &NewNapiConfig) -> CoreResult<ScaffoldResult> {
+    add_napi_with_task(root, config, None)
+}
+
+pub(super) fn add_napi_with_task(
+    root: &Path,
+    config: &NewNapiConfig,
+    task: Option<&TaskContext>,
+) -> CoreResult<ScaffoldResult> {
+    identifier(&config.name)?;
+    let project = scanner::detect_project(root)?;
+    let module = project
+        .modules
+        .iter()
+        .find(|m| m.name == config.module)
+        .ok_or_else(|| invalid("Unknown module"))?;
+    let main = module.root.join("src/main");
+    let cpp = main.join("cpp");
+    let cmake = cpp.join("CMakeLists.txt");
+    let mut plan = Plan::new(&project.root);
+    let source_name = if cmake.try_exists().map_err(|e| invalid(e.to_string()))? {
+        format!("{}_napi.cpp", config.name)
+    } else {
+        "napi_init.cpp".into()
+    };
+    let source = cpp.join(&source_name);
+    plan.ensure_new(&source)?;
+    let lib = format!("lib{}.so", config.name);
+    if cmake.try_exists().map_err(|e| invalid(e.to_string()))? {
+        let before = scanner::read_project_file(&cmake)?;
+        if before.contains(&format!("add_library({} ", config.name))
+            || before.contains(&format!("add_library({}\n", config.name))
+        {
+            return Err(invalid("NAPI library already exists"));
+        }
+        let before_bytes = before.into_bytes();
+        let mut after =
+            String::from_utf8(before_bytes.clone()).map_err(|_| invalid("Invalid CMake file"))?;
+        if !after.ends_with('\n') {
+            after.push('\n');
+        }
+        after.push_str(&format!(
+            "\nadd_library({0} SHARED {1})\ntarget_link_libraries({0} PUBLIC libace_napi.z.so)\n",
+            config.name, source_name
+        ));
+        plan.stage(cmake.clone(), Some(before_bytes), after.into_bytes(), false)?;
+    } else {
+        plan.create(
+            cmake.clone(),
+            format!(
+                "cmake_minimum_required(VERSION 3.16)\nproject({project_name})\n\nset(NATIVERENDER_ROOT_PATH ${{CMAKE_CURRENT_SOURCE_DIR}})\ninclude_directories(${{NATIVERENDER_ROOT_PATH}})\n\nadd_library({name} SHARED {source_name})\ntarget_link_libraries({name} PUBLIC libace_napi.z.so)\n",
+                project_name = module.name.as_str(),
+                name = config.name,
+                source_name = source_name
+            ),
+        )?;
+    }
+    plan.create(
+        source.clone(),
+        format!(
+            "#include \"napi/native_api.h\"\n\nstatic napi_value Add(napi_env env, napi_callback_info info) {{\n    size_t argc = 2;\n    napi_value args[2] = {{nullptr}};\n    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);\n\n    double value0 = 0.0;\n    double value1 = 0.0;\n    napi_get_value_double(env, args[0], &value0);\n    napi_get_value_double(env, args[1], &value1);\n\n    napi_value sum = nullptr;\n    napi_create_double(env, value0 + value1, &sum);\n    return sum;\n}}\n\nEXTERN_C_START\nstatic napi_value Init(napi_env env, napi_value exports) {{\n    napi_property_descriptor desc[] = {{\n        {{\"add\", nullptr, Add, nullptr, nullptr, nullptr, napi_default, nullptr}}\n    }};\n    napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);\n    return exports;\n}}\nEXTERN_C_END\n\nstatic napi_module {name}Module = {{}};\n\nextern \"C\" __attribute__((constructor)) void Register{title}Module(void) {{\n    {name}Module.nm_version = 1;\n    {name}Module.nm_register_func = Init;\n    {name}Module.nm_modname = \"{name}\";\n    napi_module_register(&{name}Module);\n}}\n",
+            name = config.name,
+            title = config
+                .name
+                .chars()
+                .take(1)
+                .collect::<String>()
+                .to_ascii_uppercase()
+                + &config.name[config.name.len().min(1)..]
+        ),
+    )?;
+    let types = cpp.join("types").join(format!("lib{}", config.name));
+    plan.json(
+        types.join("oh-package.json5"),
+        json!({
+            "name": lib,
+            "types": "./index.d.ts",
+            "version": "1.0.0",
+            "description": "Native C++ NAPI declarations"
+        }),
+    )?;
+    plan.create(
+        types.join("index.d.ts"),
+        "export const add: (a: number, b: number) => number;\n",
+    )?;
+    plan.edit(
+        module.root.join("build-profile.json5"),
+        Some(json!({"apiType": "stageMode"})),
+        |doc| {
+            let build = doc
+                .as_object_mut()
+                .ok_or_else(|| invalid("Expected build profile object"))?
+                .entry("buildOption")
+                .or_insert_with(|| json!({}));
+            let build = build
+                .as_object_mut()
+                .ok_or_else(|| invalid("Expected buildOption object"))?;
+            build.entry("externalNativeOptions").or_insert_with(|| {
+                json!({
+                    "path": "./src/main/cpp/CMakeLists.txt",
+                    "arguments": "",
+                    "cppFlags": "",
+                    "abiFilters": ["arm64-v8a", "x86_64"]
+                })
+            });
+            Ok(())
+        },
+    )?;
+    plan.edit(
+        module.root.join("oh-package.json5"),
+        Some(json!({"name": module.name.clone(), "version": "1.0.0"})),
+        |pkg| {
+            let deps = pkg
+                .as_object_mut()
+                .ok_or_else(|| invalid("Expected package object"))?
+                .entry("dependencies")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| invalid("Expected dependencies object"))?;
+            deps.insert(
+                lib.clone(),
+                json!(format!("file:./src/main/cpp/types/lib{}", config.name)),
+            );
+            Ok(())
+        },
+    )?;
+    commit_plan(plan, source, task)
 }
 
 #[cfg(test)]
