@@ -36,7 +36,7 @@
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、新建/打开/克隆工程入口、最近项目搜索与移除、语言与日志等级卡片） |
 | [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | 三栏工作区（单行菜单与运行工具栏、Git 分支、左右工具条、多区域停靠布局、底部路径和状态信息） |
 | [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`ohpm_index`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`、`kit`、`source`、`migration`、`ui_generation`、`application_agent`、`assistant`） |
-| [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰）与标签右键菜单（`tab_menu.rs`） |
+| [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰）、标签右键菜单（`tab_menu.rs`）与多标签 [Compare Files / Compare Directories 对比工作台](../crates/ui/src/editor/compare.rs) |
 | [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 工作区交互（`entry.rs` 管理工程树行内编辑与删除确认，`lsp.rs` 管理光标旁的重命名、代码动作、签名帮助与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
 | [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
 | [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、统一样式 Tooltip、下拉菜单、右键上下文菜单、工作区浮层菜单宿主 `floating_context_menu_layer`，以及 `controls/code.rs` 只读语法高亮代码卡片与 Split/Unified Diff 预览） |
@@ -202,6 +202,12 @@
 打开 PNG、JPEG、WebP、GIF 或 SVG 时，[媒体预览](../crates/ui/src/editor/media.rs)会在棋盘格背景上显示图像。工具栏显示文件类型、原始尺寸和文件大小。右键单击标签，选择向右或向下拆分，可并排查看两张图像。两个预览区可分别选择适应窗口、100% 或 200% 缩放。在多根工作区中，预览按当前窗口内图像所属的工程目录加载。
 
 [恢复工程会话](../crates/ui/src/store/session.rs)时会重新打开媒体标签并恢复分屏位置。媒体预览不接受文本编辑，也不会将图像作为源码交给语言服务。不同工程窗口各自保留缩放设置、资源对照表中的编辑内容和分层图标向导的选项。
+
+### 对比文件与目录
+
+[对比工作台](../crates/ui/src/editor/compare.rs)以普通编辑器标签打开，与源码标签共存并共享分屏，不再使用阻塞式弹窗。文件对比的左右两侧使用原生编辑器，可编辑文件侧支持撤销与未保存标记；`>>` / `<<` 按差异块从一侧应用到另一侧，并即时同步到已打开的缓冲区，`Cmd/Ctrl+S` 保存到磁盘。工具栏提供上一处/下一处差异（`Shift+F7` / `F7`）、忽略空白字符、按行/按词高亮、交换两侧、折叠未变更片段、自动换行、显示空白字符与并排/统一布局。对比标签可拖动到另一编辑组，工程树与文件菜单提供「与文件对比」「与剪贴板对比」和「选为对比基准」。
+
+「比较目录」在工程树多选两个目录、右键菜单或编辑菜单的对比子菜单打开。目录对比服务递归比较两侧文件并返回仅在左侧、仅在右侧、内容不同和内容相同的状态与计数；工作台顶部显示可筛选的递归文件树及同步箭头，底部联动同一可编辑差异编辑器。同步箭头将单侧文件复制到另一侧，保存后刷新目录状态与差异内容；二进制或不可编辑文件只显示提示，不覆盖磁盘。目录对比与文本差异模型位于 `open-deveco-core` 的纯 Rust 模块，文件读写通过 `ProjectService` 完成。
 
 ### 查找、替换与资源管理
 

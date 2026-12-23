@@ -245,6 +245,34 @@ pub(super) fn tab_context_menu_items(idx: usize, split: bool) -> Vec<AnyElement>
             [
                 context_menu_action(
                     None,
+                    tr("compare.select"),
+                    None,
+                    move || cannot_compare(idx),
+                    move || {
+                        if let Some(path) =
+                            store::tab_file_path(idx).filter(|_| !cannot_compare(idx))
+                        {
+                            super::compare::select_for_compare(path);
+                        }
+                    },
+                )
+                .into_element(),
+                context_menu_action(
+                    None,
+                    tr("compare.with_selected"),
+                    None,
+                    move || cannot_compare(idx) || !super::compare::has_selected(),
+                    move || {
+                        if let Some(path) =
+                            store::tab_file_path(idx).filter(|_| !cannot_compare(idx))
+                        {
+                            super::compare::compare_with_selected(path);
+                        }
+                    },
+                )
+                .into_element(),
+                context_menu_action(
+                    None,
                     tr("compare.with_file"),
                     None,
                     move || cannot_compare(idx),

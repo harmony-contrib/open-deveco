@@ -85,6 +85,25 @@ pub(crate) fn selected_node(rows: &[ProjectTreeNode]) -> Option<&ProjectTreeNode
         rows.iter().find(|node| &node.id == id)
     })
 }
+
+/// Resolve the selected tree entries to filesystem paths and directory flags,
+/// in selection order. Used by multi-selection compare actions.
+pub(crate) fn selected_paths() -> Vec<(PathBuf, bool)> {
+    model().with_untracked(|selection| {
+        selection
+            .chosen
+            .iter()
+            .filter_map(|id| {
+                let is_dir = state().with_untracked(|s| {
+                    s.tree_nodes
+                        .iter()
+                        .any(|node| &node.id == id && node.is_dir)
+                });
+                Some((tree_view::path(id)?, is_dir))
+            })
+            .collect()
+    })
+}
 pub(crate) fn select(id: &SharedString, range: bool, toggle: bool) {
     let order = range.then(visible_tree_nodes);
     model().update(|s| {

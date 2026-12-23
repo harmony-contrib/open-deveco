@@ -102,6 +102,7 @@ pub(super) fn open(split: bool, directory: PathBuf) {
 fn activate(split: bool, page: Session) {
     store::focus_group(split);
     diff_tabs::source(split);
+    crate::editor::compare::source(split);
     tabs().update(|t| t.0[split as usize].active = Some(page.owner));
 }
 
@@ -122,7 +123,7 @@ pub(crate) fn has_tabs(split: bool) -> bool {
 }
 
 fn selected(split: bool) -> Option<Session> {
-    if !has_tabs(split) || diff_tabs::visible(split) {
+    if !has_tabs(split) || diff_tabs::visible(split) || crate::editor::compare::visible(split) {
         return None;
     }
     let active = tabs().with(|t| {

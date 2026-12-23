@@ -186,7 +186,11 @@ fn file(workspace: bool, document: bool, native: bool) -> Item {
             ),
             action("signing.structure", crate::windows::signing::open_structure),
             Item::separator(),
-            action_if(document, "menu.save_file", store::save_active_file),
+            action_if(
+                document || crate::editor::compare::can_save(),
+                "menu.save_file",
+                crate::editor::compare::save_active_or_source,
+            ),
             action_if(
                 document || (workspace && crate::editor::covered_active()),
                 "editor.close_tab",
@@ -250,6 +254,19 @@ fn edit(workspace: bool) -> Item {
                         store::navigation::has_marks(),
                         "navigation.next",
                         store::navigation::next_bookmark,
+                    ),
+                ],
+            ),
+            menu(
+                "compare.title",
+                [
+                    action(
+                        "compare.files",
+                        crate::editor::compare::compare_two_files_dialog,
+                    ),
+                    action(
+                        "compare.directories",
+                        crate::editor::compare::compare_directories_dialog,
                     ),
                 ],
             ),

@@ -63,6 +63,8 @@ fn Files() -> impl IntoElement {
     body.child(secondary_button("Compare", || {
         compare::compare_paths("left.ets".into(), "right.ets".into());
     }))
+    .child(secondary_button("Close compare", store::close_active_tab))
+    .child(text(|| format!("Compare open {}", compare::open_count())))
     .child(crate::panels::project_tree::left_explorer_panel())
     .child(compare::compare_modal())
 }
@@ -71,12 +73,8 @@ fn Files() -> impl IntoElement {
 fn all_tree_edits_and_comparisons_release_commands_after_escape() -> Result<(), String> {
     let mut app =
         Headless::start(EngineConfig::new(nsh_testing::windowed_root::<Files>())).unwrap();
-    for trigger in ["Rename entry", "Move entry", "Copy entry", "Compare"] {
-        let target = if trigger == "Compare" {
-            "role:dialog[left.ets ↔ right.ets]"
-        } else {
-            "id:tree-edit"
-        };
+    for trigger in ["Rename entry", "Move entry", "Copy entry"] {
+        let target = "id:tree-edit";
         app.wait_for(trigger)?;
         app.press(trigger)?;
         app.wait_for(target)?;
@@ -85,6 +83,14 @@ fn all_tree_edits_and_comparisons_release_commands_after_escape() -> Result<(), 
         app.wait_for_gone(target, Duration::from_secs(1))?;
         app.wait_for("Guard false hits 0")?;
     }
+    // Comparisons are editor tabs, not modal dialogs: commands stay usable.
+    app.wait_for("Compare open 0")?;
+    app.wait_for("Compare")?;
+    app.press("Compare")?;
+    app.wait_for("Compare open 1")?;
+    app.wait_for("Guard false hits 0")?;
+    app.press("Close compare")?;
+    app.wait_for("Compare open 0")?;
     // Keep validation errors inside the input, then accept the original
     // name so the test never needs to mutate a file on disk.
     app.press("Rename entry")?;

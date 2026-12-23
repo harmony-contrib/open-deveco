@@ -94,6 +94,9 @@ pub(crate) fn has_tabs(split: bool) -> bool {
 }
 
 pub(crate) fn visible(split: bool) -> bool {
+    if crate::editor::compare::visible(split) {
+        return false;
+    }
     review(split)
         || tabs().with(|t| {
             let g = &t.groups[split as usize];
@@ -107,6 +110,7 @@ pub(crate) fn visible(split: bool) -> bool {
 fn activate(split: bool, active: bool) {
     if active {
         crate::windows::resources::string_tabs::source(split);
+        crate::editor::compare::source(split);
     }
     let serial = (!split).then(|| crate::projects::local::<Window>().with_untracked(|w| w.serial));
     tabs().update(|t| {

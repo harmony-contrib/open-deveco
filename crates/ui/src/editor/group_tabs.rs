@@ -29,6 +29,10 @@ impl Tab {
     }
 
     fn drop_at(self, event: &DragEvent) {
+        if let Some(id) = super::compare::dragging(&event.value) {
+            super::compare::drop_on_group(id, self.split);
+            return;
+        }
         let Some(&source) = event.value.downcast_ref::<Tab>() else {
             return;
         };
@@ -51,7 +55,7 @@ impl Tab {
 }
 
 fn accepts(value: &DragValue) -> bool {
-    value.downcast_ref::<Tab>().is_some()
+    value.downcast_ref::<Tab>().is_some() || super::compare::dragging(value).is_some()
 }
 
 fn tab_item(tab: Tab, max_title: Memo<f32>) -> impl IntoElement {
@@ -259,6 +263,10 @@ fn split_button(icon: Lucide, key: &'static str, direction: SplitDirection) -> i
         .on_drag_leave(move |_: &DragEvent| over.set(false))
         .on_drop(move |e: &DragEvent| {
             over.set(false);
+            if let Some(id) = super::compare::dragging(&e.value) {
+                super::compare::drop_on_split(id, direction);
+                return;
+            }
             let Some(source) = e.value.downcast_ref::<Tab>() else {
                 return;
             };
@@ -277,7 +285,9 @@ fn split_button(icon: Lucide, key: &'static str, direction: SplitDirection) -> i
             key,
             move || over.get() || store::split_mode() == Some(direction),
             move || {
-                if let Some(index) = store::pane_file_index(false) {
+                if super::compare::visible(false) || super::compare::focused() {
+                    super::compare::split_active(direction);
+                } else if let Some(index) = store::pane_file_index(false) {
                     store::focus_group(false);
                     store::split_tab(index, direction);
                 }
@@ -323,7 +333,8 @@ pub(super) fn tab_bar(split: bool) -> impl IntoElement {
                 },
             ))
             .child(plugins::vcs::diff_tabs::strip(split))
-            .child(crate::windows::resources::string_tabs::strip(split));
+            .child(crate::windows::resources::string_tabs::strip(split))
+            .child(super::compare::strip(split));
         let strip = if multiline {
             scroll()
         } else {
@@ -360,7 +371,9 @@ pub(super) fn tab_bar(split: bool) -> impl IntoElement {
         .border_color(|| theme().border)
         .can_drop(accepts)
         .on_drop(move |e: &DragEvent| {
-            if let Some(source) = e.value.downcast_ref::<Tab>() {
+            if let Some(id) = super::compare::dragging(&e.value) {
+                super::compare::drop_on_group(id, split);
+            } else if let Some(source) = e.value.downcast_ref::<Tab>() {
                 store::move_tab(source.index, source.split, split, None);
             }
         })
@@ -391,7 +404,7 @@ pub(super) fn tab_bar(split: bool) -> impl IntoElement {
             },
         ))
         .child(when(
-            move || store::pane_file_index(split).is_some(),
+            move || store::pane_file_index(split).is_some() || super::compare::has_tabs(split),
             move || {
                 let tools = view().px_1p5().flex_row().items_center().gap_1();
                 if split {

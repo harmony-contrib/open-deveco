@@ -32,6 +32,8 @@
 
 ## 构建分析
 
+[文本与目录差异模型](../crates/core/src/diff.rs)提供纯 Rust 行级 Myers 比较、零基差异块、双向块合入、行内 UTF-16 高亮区间及递归目录状态/计数与同步契约，供可编辑对比编辑器在本地实时计算，不依赖外部进程。目录对比与同步的磁盘实现位于 `open-deveco-project` 的编辑支持模块。
+
 [分析模型](../crates/core/src/analysis.rs)通过 `BuildService` 向工作台提供只读报告。`build_history` 与 `analyze_trace` 返回含时序、缓存状态和日志的构建记录。`analyze_package` 返回文件树、图像预览、模块摘要、分类字节数、签名状态与 `.p7b` Profile 摘要。`compare_packages` 对两个报告按归档路径计算 `PackageComparison` 差异，默认组合各宿主的 `analyze_package`；`extract_package_entry` 将单个条目写入目标路径。`BuildReport::append_timings` 按执行顺序偏移各阶段的时间轴，未记录时间戳的任务保留空值。
 
 ## 环境与依赖诊断
@@ -126,7 +128,7 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 - `tests: Arc<dyn TestService>` 提供 [Hypium 测试生成、发现、运行事件、报告导出与覆盖率](module-test.md)。
 - `lsp: Arc<dyn LspService>` — 文档同步、格式化、Lint、补全、Hover、定义跳转、查找引用（`references`）、符号重命名（`rename` → `WorkspaceEdit`）、Code Actions、签名帮助、Inlay Hints、折叠范围、工作区符号与 `$r()` 资源索引注入（`update_resource_index`）
 - `ProjectService::project_template_hint(&self, root: &Path) -> Option<ProjectTemplateKind>` 为欢迎页提供最近项目的模板提示。默认返回 `None`，实现方可选择支持。
-- `project: Arc<dyn ProjectService>` — 工程解析、多模板脚手架创建（`create_project`）、文件 CRUD、`$r()` 索引、大纲、工作区检索与替换（`search_workspace`、`preview_workspace_replace`、`replace_workspace_text`）、资源编辑与缩略图（`resource_catalog`、`upsert_resource`、`resource_thumbnail`）、OHPM 模块与分作用域依赖读写（`update_ohpm_dependency_scoped`）及私服地址持久化、SQLite 历史/设置/本地历史快照（`save_local_history` / `list_local_history`）、Git 操作（`git_branch` / `git_clone` / `git_file_history` / `git_diff_file` / `git_show_file_at_commit` / `git_rollback_file`）与磁盘监听
+- `project: Arc<dyn ProjectService>` — 工程解析、多模板脚手架创建（`create_project`）、文件 CRUD、`$r()` 索引、大纲、工作区检索与替换（`search_workspace`、`preview_workspace_replace`、`replace_workspace_text`）、资源编辑与缩略图（`resource_catalog`、`upsert_resource`、`resource_thumbnail`）、OHPM 模块与分作用域依赖读写（`update_ohpm_dependency_scoped`）及私服地址持久化、SQLite 历史/设置/本地历史快照（`save_local_history` / `list_local_history`）、Git 操作（`git_branch` / `git_clone` / `git_file_history` / `git_diff_file` / `git_show_file_at_commit` / `git_rollback_file`）、目录对比与同步（`compare_directories` / `sync_comparison_entry` / `write_compare_file`）及磁盘监听
 - `build: Arc<dyn BuildService>` — `run_sync` / `run_build` / `run_sync_for` / `run_ohpm_rs` / `run_restool` / `drain_output` / `cancel_active` / `signing_provider`
 - `device: Arc<dyn DeviceService>` — `emulators` / `configure_toolchain` / `list_devices` / `install_package` / `launch_ability` / `port_forward` / `resolve_pid` / `start_hilog` / `drain_hilog` / `stop_hilog` / `dump_ui_layout` / `pull_fault_logs`
 - `dap: Arc<dyn DapService>` — DAP/CDP 调试会话管理、断点与单步求值（Phase 5）
