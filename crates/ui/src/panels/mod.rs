@@ -4,6 +4,7 @@ mod analyzer;
 pub(crate) mod assistant;
 pub mod build_logs;
 pub(crate) mod cloud;
+pub(crate) mod codescanner;
 pub(crate) mod console;
 pub(crate) mod cpp;
 pub mod debug;

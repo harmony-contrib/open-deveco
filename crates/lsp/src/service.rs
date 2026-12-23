@@ -529,6 +529,34 @@ impl LspService for LspManager {
     fn import_sarif(&self, root: &Path, text: &str) -> CoreResult<Vec<Diagnostic>> {
         crate::reports::import(root, text)
     }
+    fn code_scanner_status(&self) -> open_deveco_core::CodeScannerAvailability {
+        crate::codescanner::status(self)
+    }
+    fn scan_code(
+        &self,
+        request: &open_deveco_core::CodeScanRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::CodeScannerReport> {
+        crate::codescanner::scan(self, request, cancel)
+    }
+    fn export_code_scan(
+        &self,
+        root: &Path,
+        report: &open_deveco_core::CodeScannerReport,
+        format: open_deveco_core::CodeScannerFormat,
+    ) -> CoreResult<String> {
+        crate::codescanner::render_report(root, report, format)
+    }
+    fn whitescan_available(&self) -> bool {
+        true
+    }
+    fn scan_whitescan(
+        &self,
+        request: &open_deveco_core::WhiteScanRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::WhiteScanReport> {
+        crate::whitescan::scan(self, request, cancel)
+    }
 
     fn fix_document(
         &self,

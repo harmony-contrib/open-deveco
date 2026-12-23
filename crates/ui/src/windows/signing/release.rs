@@ -328,6 +328,9 @@ fn choices() -> View {
                 .child(link("release.helper", || {
                     rules::open_mode(state().with_untracked(|s| s.release.mode.clone()))
                 }))
+                .child(link("whitescan.title", || {
+                    super::open_whitescan(state().with_untracked(|s| s.release.mode.clone()))
+                }))
                 .child(link("signing.wizard", || {
                     crate::plugins::app_owner().run(|| {
                         close();

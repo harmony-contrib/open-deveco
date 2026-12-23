@@ -2,8 +2,15 @@
 mod configs;
 mod release;
 mod rules;
+mod whitescan;
 pub(crate) use release::{open_release, release_window};
 pub(crate) use rules::{open_rules, rules_panel};
+pub(crate) fn open_whitescan(mode: String) {
+    crate::plugins::app_owner().run(move || {
+        rules::open_mode(mode);
+        whitescan::start();
+    })
+}
 mod keys;
 mod package;
 mod structure;

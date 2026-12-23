@@ -242,6 +242,7 @@ impl BottomTab {
             Self::Run => Lucide::Play,
             Self::Problems => Lucide::CircleExclamationPoint,
             Self::CodeLinter => Lucide::CodeXml,
+            Self::CodeScanner => Lucide::ScanSearch,
             Self::ScreenMirroring => Lucide::MonitorSmartphone,
             Self::HiLog => Lucide::ScrollText,
             Self::Inspector => Lucide::ScanEye,

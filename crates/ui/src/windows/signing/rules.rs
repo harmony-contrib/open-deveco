@@ -127,6 +127,28 @@ fn reset() {
     editor().update(|s| s.draft = s.saved.clone());
     select(name, index)
 }
+pub(super) fn reload_after_write(root: &std::path::Path, mode: &str) {
+    if root != store::current_project_root() || dirty() {
+        return;
+    }
+    let (module, index) = editor().with_untracked(|s| (s.saved.module.clone(), s.saved.selected));
+    if module.is_empty() {
+        return;
+    }
+    let root = store::current_project_root();
+    if let Ok(draft) = app_services()
+        .project
+        .obfuscation_for_mode(&root, &module, index, mode)
+    {
+        editor().update(|s| {
+            s.root = root;
+            s.saved = draft.clone();
+            s.draft = draft;
+            s.message.clear();
+            s.failed = false;
+        });
+    }
+}
 fn selected_file(draft: &Obfuscation) -> Option<&str> {
     draft
         .files
@@ -481,7 +503,18 @@ pub(crate) fn rules_panel() -> impl IntoElement {
                 }
             },
         ))
-        .child(label("release.scenarios"))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .child(label("release.scenarios"))
+                .child(view().flex_1())
+                .child(
+                    secondary_button(tr("whitescan.scan"), super::whitescan::open)
+                        .disabled(no_module)
+                        .test_id("release.whitescan"),
+                ),
+        )
         .child(scenarios())
         .child(values(
             "release.rules",
@@ -568,11 +601,13 @@ pub(crate) fn rules_panel() -> impl IntoElement {
                         || editor().with(|s| selected_file(&s.draft).is_none())
                 })),
         )
+        .child(when(super::whitescan::is_open, super::whitescan::modal))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[component]
     fn EmptyRules() -> impl IntoElement {
@@ -783,6 +818,176 @@ mod tests {
         assert_eq!(selected_file(&draft), Some("api.txt"));
         draft.selected = usize::MAX;
         assert!(selected_file(&draft).is_none());
+    }
+
+    struct MockWhiteScanLsp;
+
+    impl open_deveco_core::LspService for MockWhiteScanLsp {
+        fn name(&self) -> &'static str {
+            "mock-whitescan"
+        }
+        fn open_document(
+            &self,
+            _: &std::path::Path,
+            _: open_deveco_core::LanguageId,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn format_document(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<String> {
+            Err(open_deveco_core::CoreError::UnsupportedFormatting(
+                open_deveco_core::LanguageId::PlainText,
+            ))
+        }
+        fn lint_document(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::Diagnostic>> {
+            Ok(Vec::new())
+        }
+        fn whitescan_available(&self) -> bool {
+            true
+        }
+        fn scan_whitescan(
+            &self,
+            _: &open_deveco_core::WhiteScanRequest,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::WhiteScanReport> {
+            use open_deveco_core::{
+                WhiteScanCategory, WhiteScanDirective, WhiteScanEntry, WhiteScanReport,
+            };
+            let entry = |category, directive, value: &str| WhiteScanEntry {
+                category,
+                directive,
+                value: value.into(),
+                module: "library".into(),
+                file: Some(std::path::PathBuf::from("/tmp/library/Index.ets")),
+                line: 2,
+                reason: "test entry".into(),
+                sample: "const value = 'x'".into(),
+            };
+            Ok(WhiteScanReport {
+                root: std::path::PathBuf::new(),
+                engine: "mock".into(),
+                duration_ms: 4,
+                scanned_files: 1,
+                entries: vec![
+                    entry(
+                        WhiteScanCategory::StringAccess,
+                        WhiteScanDirective::KeepPropertyName,
+                        "userId",
+                    ),
+                    entry(
+                        WhiteScanCategory::JsonModel,
+                        WhiteScanDirective::KeepPropertyName,
+                        "nickName",
+                    ),
+                ],
+                manual: Vec::new(),
+                modules: Vec::new(),
+                warnings: Vec::new(),
+            })
+        }
+    }
+
+    type RecordedWhitescan =
+        Arc<std::sync::Mutex<Vec<(String, String, Vec<open_deveco_core::WhiteScanEntry>)>>>;
+
+    struct MockWhiteScanBuild(RecordedWhitescan);
+
+    impl open_deveco_core::BuildService for MockWhiteScanBuild {
+        fn name(&self) -> &'static str {
+            "mock-whitescan-build"
+        }
+        fn sync_project(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn build(
+            &self,
+            _: &std::path::Path,
+            _: open_deveco_core::BuildTarget,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::BuildArtifact> {
+            Err(open_deveco_core::CoreError::NotImplemented("build"))
+        }
+        fn apply_whitescan_rules(
+            &self,
+            _: &std::path::Path,
+            module: &str,
+            mode: &str,
+            entries: &[open_deveco_core::WhiteScanEntry],
+        ) -> open_deveco_core::CoreResult<std::path::PathBuf> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((module.into(), mode.into(), entries.to_vec()));
+            Ok(std::path::PathBuf::from(
+                "/tmp/library/obfuscation-rules.txt",
+            ))
+        }
+    }
+
+    #[component]
+    fn WhiteScanHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_project_root(PathBuf::from("/tmp/open-deveco-whitescan"));
+        let draft = Obfuscation {
+            module: "library".into(),
+            build_mode: "release".into(),
+            files: vec!["obfuscation-rules.txt".into()],
+            revision: "rev".into(),
+            ..Default::default()
+        };
+        editor().set(Rules {
+            root: store::current_project_root(),
+            saved: draft.clone(),
+            draft,
+            ..Default::default()
+        });
+        view().size_full().flex_col().child(rules_panel())
+    }
+
+    #[test]
+    fn whitescan_scans_previews_and_merges_selected_entries() -> Result<(), String> {
+        struct Restore(open_deveco_core::AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::services::set_app_services(self.0.clone());
+            }
+        }
+        let _restore = Restore(crate::services::app_services());
+        let applied = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut services = crate::services::test_services();
+        services.lsp = Arc::new(MockWhiteScanLsp);
+        services.build = Arc::new(MockWhiteScanBuild(applied.clone()));
+        crate::services::set_app_services(services);
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<WhiteScanHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(760.), px(900.));
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+        app.wait_for("id:release.whitescan")?;
+        app.press("id:release.whitescan")?;
+        app.wait_for("id:whitescan.dialog")?;
+        app.wait_for("id:whitescan.entry.0")?;
+        app.wait_for("id:whitescan.entry.1")?;
+        app.press("id:whitescan.merge")?;
+        app.wait_for("id:whitescan.message")?;
+        let applied = applied.lock().unwrap();
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].0, "library");
+        assert_eq!(applied[0].1, "release");
+        assert_eq!(applied[0].2.len(), 2);
+        drop(applied);
+        app.press("id:whitescan.close")?;
+        app.wait_for_gone("id:whitescan.dialog", std::time::Duration::from_secs(1))
     }
 
     #[test]

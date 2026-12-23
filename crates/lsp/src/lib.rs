@@ -4,9 +4,11 @@
 //! - 第一层（Rust 原生毫秒级响应）：`oxc_parser` / `oxc_formatter` ArkTS/TS 解析、Lint 与格式化 + `json5` 配置校验；
 //! - 第二层（完整语义 Sidecar）：标准 JSON-RPC 2.0 Stdio 客户端托管 `arkts-lsp (OXC + tsrs)`、`clangd`、`rust-analyzer` 与 `LSPServer`。
 
+pub mod codescanner;
 pub mod json5_validator;
 pub mod jsonrpc;
 pub mod oxc_engine;
+pub mod whitescan;
 
 mod cpp;
 mod dispatch;
@@ -21,6 +23,7 @@ mod oxk;
 mod plugin;
 mod registry;
 mod reports;
+mod scan_support;
 mod selection;
 mod service;
 mod source;

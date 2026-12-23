@@ -399,6 +399,49 @@ pub trait LspService: Send + Sync {
     fn import_sarif(&self, _root: &Path, _text: &str) -> CoreResult<Vec<Diagnostic>> {
         Err(crate::CoreError::NotImplemented("read SARIF"))
     }
+    /// Built-in CodeScanner rules and optional SDK-bundled tool detection.
+    fn code_scanner_status(&self) -> crate::codescanner::CodeScannerAvailability {
+        Default::default()
+    }
+    /// Run the security and compliance scanner over the configured targets.
+    fn scan_code(
+        &self,
+        _request: &crate::codescanner::CodeScanRequest,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::codescanner::CodeScannerReport> {
+        Err(crate::CoreError::NotImplemented("CodeScanner"))
+    }
+    /// Render a portable report with project-relative locations only.
+    fn export_code_scan(
+        &self,
+        _root: &Path,
+        _report: &crate::codescanner::CodeScannerReport,
+        _format: crate::codescanner::CodeScannerFormat,
+    ) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented(
+            "CodeScanner report export",
+        ))
+    }
+    fn whitescan_available(&self) -> bool {
+        false
+    }
+    /// Static ArkGuard trusted-list analysis for the selected project modules.
+    fn scan_whitescan(
+        &self,
+        _request: &crate::whitescan::WhiteScanRequest,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::whitescan::WhiteScanReport> {
+        Err(crate::CoreError::NotImplemented("WhiteScan"))
+    }
+    /// Merge selected WhiteScan entries into an ArkGuard rule file without
+    /// touching existing comments or unrelated directives.
+    fn merge_whitescan_rules(
+        &self,
+        existing: &str,
+        entries: &[crate::whitescan::WhiteScanEntry],
+    ) -> String {
+        crate::whitescan::merge_whitescan_rules(existing, entries)
+    }
     /// Non-overlapping fixes against exactly this buffer, in UTF-16 source order.
     fn fix_document(&self, _path: &Path, _content: &str) -> CoreResult<Vec<crate::TextEdit>> {
         Err(crate::CoreError::NotImplemented("document fixes"))
@@ -1930,6 +1973,18 @@ pub trait BuildService: Send + Sync {
         _plans: &[crate::ReleasePlan],
     ) -> CoreResult<Vec<crate::ReleaseArchive>> {
         Err(crate::CoreError::NotImplemented("Release"))
+    }
+    /// Merge selected WhiteScan trusted entries into one module's primary
+    /// ArkGuard rule file for the selected release mode. Comments and
+    /// unrelated directives remain untouched.
+    fn apply_whitescan_rules(
+        &self,
+        _root: &Path,
+        _module: &str,
+        _mode: &str,
+        _entries: &[crate::WhiteScanEntry],
+    ) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented("WhiteScan trust list"))
     }
     fn signing_provider(&self) -> Option<&dyn SigningProvider> {
         None

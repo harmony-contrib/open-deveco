@@ -41,6 +41,9 @@
 | [../crates/lsp/src/json5_validator/locate.rs](../crates/lsp/src/json5_validator/locate.rs) | JSON5 词法扫描器：生成 JSON Pointer → 源码字节区间的映射（支持注释、单引号、无引号键与尾逗号），将 Schema 路径定位为 UTF-16 行列范围，并解析光标所在对象路径用于补全 |
 | [../crates/lsp/src/json5_validator/permissions.rs](../crates/lsp/src/json5_validator/permissions.rs) | 从 SDK 声明提取的 OpenHarmony 系统权限清单（862 项），供 `module.json5` 权限枚举校验与补全使用 |
 | [../crates/lsp/src/jsonrpc.rs](../crates/lsp/src/jsonrpc.rs) | 第二层标准 LSP 3.17 `Content-Length` JSON-RPC 2.0 Stdio 客户端（`LspClient`），处理服务端配置请求、带版本的诊断与取消，封装 `references` / `rename` / `codeAction` / `signatureHelp` / `inlayHint` / `foldingRange` / `workspace/symbol` 请求与响应解析 |
+| [../crates/lsp/src/codescanner.rs](../crates/lsp/src/codescanner.rs) | 纯 Rust CodeScanner 静态引擎：按模块与排除路径扫描 ArkTS/TS/C++，输出隐私合规、安全漏洞与 API 合规三类发现项、风险等级、位置、建议修复和 JSON/SARIF/HTML/Markdown 便携报告；并提供 SDK 与外部工具可用性状态 |
+| [../crates/lsp/src/whitescan.rs](../crates/lsp/src/whitescan.rs) | ArkGuard WhiteScan 信任名单静态分析：扫描动态属性访问、反射、JSON/ASON 模型、Router 路由表、Worker 与动态导入路径、HAR/HSP 公开导出、命名空间、Record/ValuesBucket 属性以及 NAPI/C++ 导出符号 |
+| [../crates/lsp/src/scan_support.rs](../crates/lsp/src/scan_support.rs) | CodeScanner 与 WhiteScan 共用的模块发现、安全路径解析、源码行号定位与模块构建配置读取 |
 
 ---
 
@@ -266,6 +269,12 @@ JSON5 支持 `mock-config.json5` 和 `oh-package-lock.json5` 的结构校验。�
 ### 结构大纲
 
 [结构分析](../crates/lsp/src/selection/structure.rs)区分声明的完整范围和名称的选择范围。使用 UTF-16 行列定位同一行中的多个成员。ArkTS 声明保留装饰器和可见性修饰符，JSON5 键可跳转到引号中的名称。
+
+## 安全合规扫描与 WhiteScan
+
+- **CodeScanner**：`LspService::code_scanner_status` 报告内置静态引擎、HarmonyOS SDK 与可选外部工具可用性。`LspService::scan_code` 按 `CodeScannerConfig` 选择的模块、类别和排除路径分析工程；类别包括隐私合规（剪贴板、位置、通讯录、相机、麦克风、媒体、设备标识等敏感 API 与权限审计）、安全漏洞（硬编码密钥、明文 HTTP、不安全加密算法、WebView 桥接、调试与 TLS 校验绕过、动态执行）和 API 合规（废弃 API、权限声明与原因）。发现项包含风险等级、位置、代码片段、可选建议修复及参考编号；`LspService::export_code_scan` 仅输出工程相对路径的 JSON、SARIF 2.1.0、HTML 或 Markdown 报告。
+- **外部工具边界**：核心静态规则不依赖外部工具。可选的 SDK/专有扫描 CLI 通过 `open_deveco_core::ExternalCodeScanner` 与状态字段隔离，缺少 SDK 或外部工具时保持内置规则并返回明确状态，不执行未配置的外部进程。
+- **WhiteScan**：`LspService::scan_whitescan` 按模块发现 `build-profile.json5`、`module.json5`、`router_map.json`、`oh-package.json5` 与源码，生成带模块、位置、原因、指令（`-keep-property-name` / `-keep-file-name` / `-keep-global-name` / `-keep`）的分类信任条目和无法静态解析的人工确认项；`LspService::merge_whitescan_rules` 与核心 `merge_whitescan_rules` 在保留注释、已有指令和其他内容的基础上维护单一受管块，支持幂等更新和 CRLF。
 
 ## 3. 独立测试验证
 

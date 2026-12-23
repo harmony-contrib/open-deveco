@@ -90,6 +90,7 @@ fn panel(tool: Tool) -> AnyElement {
             B::MigrateAssistant => crate::panels::migration::migrate_panel().into_element(),
             B::Problems => problems_panel().into_element(),
             B::CodeLinter => crate::panels::problems::linter::panel().into_element(),
+            B::CodeScanner => crate::panels::codescanner::panel().into_element(),
             B::ScreenMirroring => crate::windows::device::mirror_panel().into_element(),
             B::HiLog => hilog_panel().into_element(),
             B::Inspector => inspector_body().into_element(),
