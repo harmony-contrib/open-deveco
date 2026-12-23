@@ -209,6 +209,9 @@ fn Panel() -> impl IntoElement {
                         store::read_debug(|s| s.selected_frame_id).flatten()
                     )
                 }))
+                .child(text(|| {
+                    format!("points {}", store::all_breakpoints().len())
+                }))
                 .child(text(|| match store::inspection().response {
                     Some(DebugResponse::Memory { address, bytes, .. }) => {
                         format!("{address} byte {}", bytes[0])
@@ -763,5 +766,74 @@ fn call_stack_menu_copies_stack_exports_threads_and_switches_views() -> Result<(
     ui.wait_for("Show Module Name")?;
     ui.press("Show Module Name")?;
     ui.wait_for("[Native] core!run(int)  active.ets:1")?;
+    Ok(())
+}
+
+#[test]
+fn inspect_context_menus_toggle_instruction_breakpoints_interleave_and_copy() -> Result<(), String>
+{
+    let (_restore, mut ui) = harness();
+    ui.wait_for("id:debugger.memory")?;
+    ui.press("id:debugger.memory")?;
+    ui.wait_for("id:debug.address")?;
+    ui.type_text("id:debug.address", "0x1000")?;
+    ui.press("id:debug.read")?;
+    ui.wait_for("id:debug.memory.row-0")?;
+    ui.right_click("id:debug.memory.row-0")?;
+    for label in [
+        "Copy Address",
+        "Copy Hex",
+        "Copy ASCII",
+        "Copy Bytes",
+        "Follow Pointer Address",
+        "Edit Memory…",
+        "Copy Visible Output",
+    ] {
+        ui.wait_for(label)?;
+    }
+    ui.press("Copy Address")?;
+    assert_eq!(ui.screen().clipboard(), Some("0x00001000"));
+    ui.right_click("id:debug.memory.row-0")?;
+    ui.press("Copy Hex")?;
+    assert!(
+        ui.screen()
+            .clipboard()
+            .unwrap_or_default()
+            .starts_with("01 01 01")
+    );
+    ui.right_click("id:debug.memory.row-0")?;
+    ui.press("Follow Pointer Address")?;
+    ui.wait_until(
+        "follow pointer address reaches memory pane",
+        Duration::from_secs(2),
+        |screen| {
+            screen.input_text("id:debug.address").ok().flatten() == Some("0x1010101")
+                && screen.enabled("id:debug.read").unwrap_or(false)
+        },
+    )?;
+
+    ui.press("id:debugger.disassembly")?;
+    ui.wait_for("id:debug.address")?;
+    ui.type_text("id:debug.address", "0x1234")?;
+    ui.press("id:debug.read")?;
+    ui.wait_for("id:debug.assembly.row-0")?;
+    ui.right_click("id:debug.assembly.row-0")?;
+    for label in [
+        "Copy Address",
+        "Copy Instruction",
+        "Toggle Instruction Breakpoint",
+        "Set Execution Point to Cursor",
+        "Interleave Source",
+    ] {
+        ui.wait_for(label)?;
+    }
+    ui.press("Copy Instruction")?;
+    assert_eq!(ui.screen().clipboard(), Some("ret"));
+    ui.right_click("id:debug.assembly.row-0")?;
+    ui.press("Toggle Instruction Breakpoint")?;
+    ui.wait_for("points 1")?;
+    ui.right_click("id:debug.assembly.row-0")?;
+    ui.press("Interleave Source")?;
+    ui.wait_for("id:debug.source.header")?;
     Ok(())
 }

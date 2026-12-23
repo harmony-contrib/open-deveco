@@ -30,15 +30,22 @@ fn hover_name(text: &str, line: u32, column: u32) -> Option<String> {
         .then_some(name)
 }
 
+/// Dotted identifier at a zero-based source position, allowing the caret to
+/// sit immediately after the last character.
+pub(crate) fn expression_in_source(text: &str, line: u32, column: u32) -> Option<String> {
+    hover_name(text, line, column).or_else(|| {
+        column
+            .checked_sub(1)
+            .and_then(|column| hover_name(text, line, column))
+    })
+}
+
 pub(crate) fn hover_name_at_cursor() -> Option<String> {
     let (_, text) = active_file_snapshot()?;
     let (line1, col1) = editor_cursor_pos();
     let line0 = line1.saturating_sub(1);
     let col0 = col1.saturating_sub(1);
-    hover_name(&text, line0, col0).or_else(|| {
-        col0.checked_sub(1)
-            .and_then(|c| hover_name(&text, line0, c))
-    })
+    expression_in_source(&text, line0, col0)
 }
 
 fn lsp_position(mut pos: TextPosition, source: &str) -> TextPosition {
@@ -357,5 +364,9 @@ mod tests {
         assert_eq!(hover_name(text, 0, 1), None);
         assert_eq!(hover_name("obj().value", 0, 6), None);
         assert_eq!(hover_name("foo.bar = 3", 0, 8), None);
+        assert_eq!(
+            expression_in_source("let x = obj.count + 1;", 0, 15).as_deref(),
+            Some("obj.count")
+        );
     }
 }

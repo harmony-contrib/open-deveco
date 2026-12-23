@@ -48,18 +48,20 @@ fn current() -> Option<Page> {
     })
 }
 
-type Edit = Signal<Option<Page>>;
+pub(super) type Edit = Signal<Option<(Page, usize)>>;
+
+pub(super) fn open_at(editor: Edit, offset: usize) {
+    if let Some(page) = current() {
+        editor.set(Some((page, offset)));
+    }
+}
 
 pub(super) fn button(editor: Edit) -> impl IntoElement {
     icon_button(
         Lucide::Pencil,
         tr("memory_editor.edit"),
         || false,
-        move || {
-            if let Some(page) = current() {
-                editor.set(Some(page))
-            }
-        },
+        move || open_at(editor, 0),
     )
     .disabled(move || current().is_none())
     .test_id("debug.memory.edit")
@@ -150,11 +152,25 @@ pub(super) fn window(editor: Edit) -> impl IntoElement {
         move || {
             let close = move || editor.set(None);
             crate::modals::dismiss_on_escape(close);
-            let offset = signal("0".to_owned());
+            let offset = signal(String::new());
             let raw = signal(String::new());
             let confirmed = signal(false);
+            let seen = signal(None::<(String, u64)>);
+            effect(move || {
+                if let Some((page, initial_offset)) = editor.get() {
+                    let key = (page.address.clone(), page.revision);
+                    if seen.get_untracked() != Some(key.clone()) {
+                        seen.set(Some(key));
+                        offset.set(initial_offset.to_string());
+                        raw.set(String::new());
+                        confirmed.set(false);
+                    }
+                } else {
+                    seen.set(None);
+                }
+            });
             let validate = move || {
-                let page = editor.get().ok_or("memory_editor.stale")?;
+                let (page, _) = editor.get().ok_or("memory_editor.stale")?;
                 if current().as_ref() != Some(&page) {
                     return Err("memory_editor.stale");
                 }
@@ -165,7 +181,7 @@ pub(super) fn window(editor: Edit) -> impl IntoElement {
                 // Only an explicit click on Write reaches dispatch. Recheck the
                 // selected session and pause on the persistent inspector owner.
                 owner.run(|| {
-                    let Some(page) = editor.get_untracked() else {
+                    let Some((page, _)) = editor.get_untracked() else {
                         return;
                     };
                     let Ok(change) = validate() else { return };
@@ -221,7 +237,7 @@ pub(super) fn window(editor: Edit) -> impl IntoElement {
                                 text(move || {
                                     editor.with(|p| {
                                         p.as_ref()
-                                            .map(|p| {
+                                            .map(|(p, _)| {
                                                 format!("{}  ·  {} B", p.address, p.bytes.len())
                                             })
                                             .unwrap_or_default()
@@ -235,7 +251,7 @@ pub(super) fn window(editor: Edit) -> impl IntoElement {
                             .child(
                                 text(move || match change.get() {
                                     Ok(c) => editor.with(|p| {
-                                        p.as_ref().map(|p| c.preview(p)).unwrap_or_default()
+                                        p.as_ref().map(|(p, _)| c.preview(p)).unwrap_or_default()
                                     }),
                                     Err(key) => tr_string(key)(),
                                 })

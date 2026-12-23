@@ -536,7 +536,8 @@ fn map_control(
     map: impl FnOnce(&Path) -> CoreResult<PathBuf>,
 ) -> CoreResult<()> {
     match control {
-        DebugExecutionControl::RestartFrame(_) => (),
+        DebugExecutionControl::RestartFrame(_)
+        | DebugExecutionControl::SetExecutionPointToAddress { .. } => (),
         DebugExecutionControl::SetExecutionPoint { file, .. }
         | DebugExecutionControl::RunToCursor { file, .. } => *file = map(file)?,
     }

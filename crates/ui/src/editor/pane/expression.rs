@@ -20,16 +20,13 @@ pub(super) fn field(
     value: Signal<String>,
     expanded: Expanded,
     condition: bool,
+    label: &'static str,
     submit: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let (id, label, action) = if condition {
-        (
-            "bp-popover-condition",
-            "debugger.condition",
-            "debugger.expand_condition",
-        )
+    let (id, action) = if condition {
+        ("bp-popover-condition", "debugger.expand_condition")
     } else {
-        ("bp-popover-log", "debugger.log", "debugger.expand_log")
+        ("bp-popover-log", "debugger.expand_log")
     };
     let anchor = element_ref();
     let expand = move || {
@@ -55,27 +52,38 @@ pub(super) fn field(
     });
     view()
         .w_full()
-        .flex_row()
-        .items_center()
+        .flex_col()
         .gap_1()
         .child(
-            text_field()
-                .element_ref(&anchor)
-                .test_id(id)
-                .label(tr(label))
-                .placeholder(tr_string(label))
-                .auto_focus(condition)
-                .flex_1()
-                .min_w(px(0.))
-                .value(move || value.get())
-                .on_focus(move || focused.set(true))
-                .on_blur(move || focused.set(false))
-                .on_change(move |v: &str| value.set(v.to_owned()))
-                .on_submit(move |_: &str| submit()),
+            text(tr(label))
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground),
         )
         .child(
-            icon_button(Lucide::Maximize, tr(action), || false, expand)
-                .test_id(&format!("{id}-expand")),
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(
+                    text_field()
+                        .element_ref(&anchor)
+                        .test_id(id)
+                        .label(tr(label))
+                        .placeholder(tr_string(label))
+                        .auto_focus(condition)
+                        .flex_1()
+                        .min_w(px(0.))
+                        .value(move || value.get())
+                        .on_focus(move || focused.set(true))
+                        .on_blur(move || focused.set(false))
+                        .on_change(move |v: &str| value.set(v.to_owned()))
+                        .on_submit(move |_: &str| submit()),
+                )
+                .child(
+                    icon_button(Lucide::Maximize, tr(action), || false, expand)
+                        .test_id(&format!("{id}-expand")),
+                ),
         )
 }
 

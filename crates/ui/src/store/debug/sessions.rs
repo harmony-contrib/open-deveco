@@ -90,6 +90,7 @@ impl Content {
         s.last_paused_location = self.paused;
         s.reload = self.reload;
         s.hover_tooltip = None;
+        s.debug_view.quick_eval = None;
     }
 }
 
@@ -156,6 +157,7 @@ fn park(s: &mut IdeState) {
     }
     s.debug_tabs.closing = None;
     s.hover_tooltip = None;
+    s.debug_view.quick_eval = None;
 }
 
 fn begin(s: &mut IdeState, tab: Tab) {
@@ -409,6 +411,7 @@ fn mark_ended(s: &mut IdeState, id: u64) {
             s.last_paused_location = None;
             s.reload = None;
             s.hover_tooltip = None;
+            s.debug_view.quick_eval = None;
             s.debug_console_logs.push(line.clone());
             s.status_message = StatusText::Key("status.debug_stopped");
         } else {

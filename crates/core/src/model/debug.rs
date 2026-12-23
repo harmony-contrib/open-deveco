@@ -211,6 +211,10 @@ pub enum DebugExecutionControl {
         file: PathBuf,
         line: u32,
     },
+    /// Jump execution to a decoded instruction address.
+    SetExecutionPointToAddress {
+        address: String,
+    },
     RunToCursor {
         file: PathBuf,
         line: u32,

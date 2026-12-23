@@ -2694,6 +2694,17 @@ pub trait DapService: Send + Sync {
                 variables_reference: 0,
             })
     }
+    /// Evaluate a multi-statement code fragment in the selected frame.
+    /// Adapters without a separate code-fragment evaluator use the REPL
+    /// expression path.
+    fn evaluate_code_fragment(
+        &self,
+        session_id: &str,
+        frame_id: Option<i64>,
+        code: &str,
+    ) -> CoreResult<crate::DebugVariable> {
+        self.evaluate_variable(session_id, frame_id, code.trim())
+    }
     fn snapshot(&self, _session_id: &str) -> Option<DebugSessionSnapshot> {
         None
     }

@@ -1413,7 +1413,7 @@ pub(crate) fn option_checkbox(
     key: &'static str,
     checked: impl Fn() -> bool + Copy + 'static,
     set: impl Fn(bool) + 'static,
-) -> impl IntoElement {
+) -> nsh_base::CheckboxElement {
     labeled_checkbox(crate::i18n::tr(key), checked, set)
 }
 
@@ -1421,7 +1421,7 @@ pub(crate) fn labeled_checkbox(
     label: impl Fn() -> SharedString + Clone + 'static,
     checked: impl Fn() -> bool + Clone + 'static,
     set: impl Fn(bool) + 'static,
-) -> impl IntoElement {
+) -> nsh_base::CheckboxElement {
     state_checkbox(
         label,
         move || {
@@ -1441,7 +1441,7 @@ pub(crate) fn state_checkbox(
     checked: impl Fn() -> nsh_core::Checked + 'static,
     disabled: impl Fn() -> bool + 'static,
     set: impl Fn(bool) + 'static,
-) -> impl IntoElement {
+) -> nsh_base::CheckboxElement {
     use nsh_core::Checked;
     let status = computed(checked);
     nsh_base::checkbox()

@@ -117,6 +117,12 @@ impl ProjectService for FallbackStub {
     fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
         Ok(())
     }
+    fn load_watches(&self, _: &Path) -> CoreResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+    fn save_watches(&self, _: &Path, _: &[String]) -> CoreResult<()> {
+        Ok(())
+    }
     fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
         Ok(Vec::new())
     }
@@ -282,6 +288,9 @@ impl DapService for FallbackStub {
         Err(CoreError::NotImplemented("arkts-dap"))
     }
     fn stop_session(&self, _: &DebugSessionHandle) -> CoreResult<()> {
+        Ok(())
+    }
+    fn set_watches(&self, _: &str, _: &[String]) -> CoreResult<()> {
         Ok(())
     }
 }
