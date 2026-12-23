@@ -632,6 +632,15 @@ editing:
   expand_level_5: "Развернуть до уровня 5"
 
 editor:
+  gutter_preview_entry: "Открыть предпросмотр @Entry"
+  gutter_preview: "Открыть предпросмотр"
+  gutter_override: "Переопределение"
+  gutter_implemented: "Реализовано"
+  gutter_subclass: "Подклассы"
+  gutter_supermethod: "Родительский тип"
+  gutter_declaration: "Перейти к объявлению"
+  gutter_definition: "Перейти к определению"
+  gutter_linter_fix: "Нажмите, чтобы открыть быстрые исправления"
   close_changed: "Файлы изменились. Нажмите «Отмена» и повторите закрытие."
   discard_changes: "Не сохранять"
   save_changes: "Сохранить изменения перед закрытием?"
@@ -3066,6 +3075,7 @@ emulator:
   confirm_image: "Удалить образ с диска? Его можно скачать снова."
 
 testing:
+  gutter_actions: "Запустить или отладить тест"
   create_ui: "Создать UI-тест"
   configure: "Изменить конфигурации тестов…"
   duration: "По длительности"

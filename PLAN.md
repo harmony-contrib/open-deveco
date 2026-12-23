@@ -261,3 +261,5 @@
 
 - [x] [ArkGuard 配置](docs/module-project.md#arkguard-规则)支持按模块编辑、验证规则文件并保留其他构建模式。
 - [x] [多产品发布](docs/module-build.md#多产品-release-归档)支持签名、包结构与权限校验、映射归档和 FaultLog 反解。
+
+- 编辑器 Gutter：支持未保存缓冲区的测试运行/调试/覆盖率图标与状态点、`@Preview`/`@Entry` 快速预览、Override/Implemented/Subclass/声明定义导航与多目标选择、Code Linter 缺陷图标，以及脏缓冲区 Git 块的可撤销回滚。

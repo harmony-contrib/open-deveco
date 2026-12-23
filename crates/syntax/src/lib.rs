@@ -2,6 +2,7 @@
 //! before opening a project, starting a server or installing any extensions.
 mod builtin;
 mod engine;
+mod gutter;
 mod interfaces;
 mod semantic;
 mod structure;
@@ -372,6 +373,22 @@ impl SyntaxService for SyntaxManager {
             }
         }
         Ok(tokens)
+    }
+
+    fn gutter_tests(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> CoreResult<Vec<open_deveco_core::GutterTestMarker>> {
+        gutter::tests(self, path, content)
+    }
+
+    fn gutter_previews(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> CoreResult<Vec<open_deveco_core::GutterPreviewMarker>> {
+        gutter::previews(self, path, content)
     }
 
     fn structure(&self, language: &str, path: &Path, text: &str) -> CoreResult<SyntaxStructure> {

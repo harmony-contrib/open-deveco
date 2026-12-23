@@ -457,6 +457,36 @@ impl LspService for LspManager {
             .unwrap_or_default())
     }
 
+    fn gutter_tests(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> CoreResult<Vec<open_deveco_core::GutterTestMarker>> {
+        crate::gutter::tests(self, path, content)
+    }
+
+    fn gutter_previews(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> CoreResult<Vec<open_deveco_core::GutterPreviewMarker>> {
+        crate::gutter::previews(self, path, content)
+    }
+
+    fn gutter_navigation(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> CoreResult<Vec<open_deveco_core::GutterNavigationMarker>> {
+        match LanguageId::builtin(path) {
+            Some(LanguageId::ArkTs | LanguageId::TypeScript) => {
+                crate::source::gutter::navigation(self, path, content)
+            }
+            Some(LanguageId::Cpp) => crate::cpp::gutter::navigation(self, path, content),
+            _ => Ok(Vec::new()),
+        }
+    }
+
     fn code_lenses(
         &self,
         path: &Path,

@@ -156,6 +156,11 @@ impl Engine {
         }
     }
 
+    /// Last parsed Tree-sitter tree for cached, incremental gutter queries.
+    pub(crate) fn tree(&self) -> Option<&Tree> {
+        self.tree.as_ref()
+    }
+
     pub fn parse(&mut self, text: &str) -> Result<Snapshot, String> {
         let deadline = Instant::now() + Duration::from_millis(750);
         if let Some(tree) = self.tree.as_mut() {

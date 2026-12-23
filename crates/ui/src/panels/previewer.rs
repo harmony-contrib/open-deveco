@@ -250,6 +250,7 @@ impl Panel {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn sync(
         self,
         root: PathBuf,
@@ -257,10 +258,11 @@ impl Panel {
         toolchain: ToolchainSettings,
         active: Option<(PathBuf, SharedString)>,
         variant: PreviewVariant,
-        requested: Option<(PathBuf, Option<SharedString>)>,
+        source_request: Option<(PathBuf, Option<SharedString>)>,
+        target_request: Option<store::preview::TargetRequest>,
     ) {
-        let forced = requested.is_some();
-        let active = requested.or_else(|| active.map(|(path, content)| (path, Some(content))));
+        let forced = source_request.is_some();
+        let active = source_request.or_else(|| active.map(|(path, content)| (path, Some(content))));
         let previous = self.source.get_untracked().filter(|s| s.root == root);
         // Stack navigation must not replace a paused Previewer with the selected source.
         if !forced
@@ -329,8 +331,21 @@ impl Panel {
             revision,
             content,
         };
-        if !forced && previous.as_ref() == Some(&source) {
-            return;
+        if previous.as_ref() == Some(&source) {
+            if let Some(request) = target_request
+                .as_ref()
+                .filter(|request| request.path == source.entry)
+                && let Some(snapshot) = self.snapshot.get_untracked()
+                && let Some(target) =
+                    store::preview::matching_target(&snapshot.targets, request).cloned()
+            {
+                store::preview::consume(request.nonce);
+                self.select_target(target);
+                return;
+            }
+            if !forced {
+                return;
+            }
         }
         let new_file = forced
             || previous
@@ -382,6 +397,25 @@ impl Panel {
                 return;
             }
         };
+        if let Some((nonce, target)) = target_request
+            .as_ref()
+            .filter(|request| request.path == source.entry)
+            .and_then(|request| {
+                store::preview::matching_target(&snapshot.targets, request)
+                    .cloned()
+                    .map(|target| (request.nonce, target))
+            })
+        {
+            store::preview::consume(nonce);
+            if new_file {
+                self.inspect.set(false);
+                self.tree.set(false);
+                self.zoom.set(0.);
+            }
+            self.snapshot.set(Some(snapshot));
+            self.select_target(target);
+            return;
+        }
         if new_file {
             self.inspect.set(false);
             self.tree.set(false);
@@ -533,6 +567,7 @@ impl Panel {
 
 pub fn previewer_body() -> impl IntoElement {
     let panel = Panel::new();
+    let target_request = store::preview::target_request();
     effect(move || {
         let root = store::current_project_root();
         let revision = store::preview_revision();
@@ -545,8 +580,19 @@ pub fn previewer_body() -> impl IntoElement {
                 .map(|(module, selected, _)| (module, selected))
                 .collect(),
         };
-        let requested = store::preview::take_request();
-        untracked(|| panel.sync(root, revision, toolchain, active, variant, requested));
+        let source_request = store::preview::take_request();
+        let target_request = target_request.get();
+        untracked(|| {
+            panel.sync(
+                root,
+                revision,
+                toolchain,
+                active,
+                variant,
+                source_request,
+                target_request,
+            )
+        });
     });
     let viewport = computed(store::emulator::controls::screen);
     effect(move || {

@@ -12,6 +12,7 @@ pub mod whitescan;
 
 mod cpp;
 mod dispatch;
+mod gutter;
 mod i18n;
 mod inspection;
 mod interfaces;

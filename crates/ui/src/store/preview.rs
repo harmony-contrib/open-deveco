@@ -4,8 +4,10 @@
 //! failure reason and retry target therefore live in the project scope so
 //! hiding the Previewer or switching right tools never discards them.
 use super::*;
+use open_deveco_core::PreviewTarget;
 use open_deveco_core::{PreviewEntryProblem, PreviewFailure, PreviewFailureKind};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_ROWS: usize = 2000;
 
@@ -231,4 +233,106 @@ pub(crate) fn retry() {
 pub(crate) fn reset() {
     log_state().set(LogState::default());
     pending().set(Pending(None));
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TargetRequest {
+    pub nonce: u64,
+    pub path: PathBuf,
+    pub component: Option<String>,
+    pub title: String,
+    pub card: bool,
+}
+
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn target_request() -> Signal<Option<TargetRequest>> {
+    crate::projects::local::<Option<TargetRequest>>()
+}
+
+pub(crate) fn request_target(path: PathBuf, component: String, title: String, card: bool) {
+    let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
+    target_request().set(Some(TargetRequest {
+        nonce,
+        path,
+        component: (!component.trim().is_empty()).then_some(component),
+        title,
+        card,
+    }));
+    super::dock::ensure_tool(super::RightPanelTab::Previewer);
+}
+
+pub(crate) fn consume(nonce: u64) {
+    let signal = target_request();
+    if signal.with_untracked(|current| {
+        current
+            .as_ref()
+            .is_some_and(|request| request.nonce == nonce)
+    }) {
+        signal.set(None);
+    }
+}
+
+pub(crate) fn matching_target<'a>(
+    targets: &'a [PreviewTarget],
+    request: &TargetRequest,
+) -> Option<&'a PreviewTarget> {
+    if let Some(component) = request.component.as_deref() {
+        if let Some(target) = targets.iter().find(|target| {
+            target.component.as_deref() == Some(component)
+                && (request.title.is_empty() || target.title == request.title)
+        }) {
+            return Some(target);
+        }
+        if let Some(target) = targets
+            .iter()
+            .find(|target| target.component.as_deref() == Some(component))
+        {
+            return Some(target);
+        }
+    }
+    targets
+        .iter()
+        .find(|target| !request.title.is_empty() && target.title == request.title)
+        .or_else(|| {
+            targets
+                .iter()
+                .find(|target| (request.card && target.card) || target.title == request.title)
+                .or_else(|| targets.first())
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use open_deveco_core::PreviewDeviceProfile;
+
+    #[test]
+    fn matching_target_prefers_component_and_title_over_default() {
+        let entry = PreviewTarget {
+            title: "Index".into(),
+            ..Default::default()
+        };
+        let preview = PreviewTarget {
+            title: "Dark".into(),
+            component: Some("Card".into()),
+            card: false,
+            profile: PreviewDeviceProfile::default(),
+        };
+        let request = TargetRequest {
+            nonce: 1,
+            path: "Page.ets".into(),
+            component: Some("Card".into()),
+            title: "Dark".into(),
+            card: false,
+        };
+        let targets = [entry, preview.clone()];
+        assert_eq!(matching_target(&targets, &request), Some(&preview));
+        let fallback = TargetRequest {
+            title: "Missing".into(),
+            component: None,
+            ..request
+        };
+        assert_eq!(matching_target(&targets, &fallback), Some(&targets[0]));
+    }
 }

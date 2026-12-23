@@ -372,3 +372,6 @@ Clang-Tidy 通过 `.clang-tidy` 配置启用。语言服务启动 clangd 时附�
 - `quick_definition(path, content, pos)` 返回主声明先于实现的 `QuickDefinition` 源码片段列表（含文件、标识符范围、语言、1-based 起始行与声明种类），供快速定义浮层的多实现选择器与语法高亮只读预览使用。SDK `.d.ets` 声明同样参与索引。
 - `type_info(path, content, pos)` 在本地 AST/语义作用域上推导字面量、标识符、成员、调用、二元/条件/断言与 `await` 表达式类型；导入的 SDK/工作区成员通过索引声明签名中的返回类型回退。
 - `signature_help` 在本地 `(` / `,` 触发之外支持光标位于任意实参位置的手动查询；本地开放文档未命中时使用索引中的声明与重载集合，并解析参数文档。
+## Gutter 语义标记
+
+`LspService::gutter_tests`、`gutter_previews` 与 `gutter_navigation` 返回当前内存缓冲区的行号栏标记，不依赖已保存文件或外部语言服务。`crates/lsp/src/source/gutter.rs` 使用 OXC 索引解析 ArkTS/TypeScript 的 Override、Implemented、Subclass 与 Supermethod 关系；`crates/lsp/src/cpp/gutter.rs` 使用 Tree-sitter C++ 解析头文件/源文件的声明与定义配对、类继承与方法重写。每个目标携带文件与 UTF-16 范围，UI 在单目标时直跳，多目标时弹出选择器。

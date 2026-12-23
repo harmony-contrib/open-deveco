@@ -1,5 +1,6 @@
 //! Native navigation and edits. Only workspace files supplied by the host
 //! may be opened, including paths returned by clangd or a compilation DB.
+pub(crate) mod gutter;
 mod includes;
 mod members;
 mod napi;

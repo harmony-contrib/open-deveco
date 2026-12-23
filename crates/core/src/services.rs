@@ -229,6 +229,30 @@ pub trait LspService: Send + Sync {
     fn code_lenses(&self, _path: &Path, _content: &str) -> CoreResult<Vec<crate::CodeLens>> {
         Ok(Vec::new())
     }
+    /// Runnable tests parsed from the supplied in-memory buffer.
+    fn gutter_tests(
+        &self,
+        _path: &Path,
+        _content: &str,
+    ) -> CoreResult<Vec<crate::GutterTestMarker>> {
+        Ok(Vec::new())
+    }
+    /// ArkUI preview decorators parsed from the supplied in-memory buffer.
+    fn gutter_previews(
+        &self,
+        _path: &Path,
+        _content: &str,
+    ) -> CoreResult<Vec<crate::GutterPreviewMarker>> {
+        Ok(Vec::new())
+    }
+    /// Override / implemented / subclass / C++ declaration-definition markers.
+    fn gutter_navigation(
+        &self,
+        _path: &Path,
+        _content: &str,
+    ) -> CoreResult<Vec<crate::GutterNavigationMarker>> {
+        Ok(Vec::new())
+    }
     fn linked_editing_ranges(
         &self,
         _path: &Path,

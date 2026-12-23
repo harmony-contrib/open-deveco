@@ -632,6 +632,15 @@ editing:
   expand_level_5: "展开到级别 5"
 
 editor:
+  gutter_preview_entry: "打开 @Entry 预览"
+  gutter_preview: "打开预览"
+  gutter_override: "重写"
+  gutter_implemented: "已实现"
+  gutter_subclass: "子类"
+  gutter_supermethod: "父类型"
+  gutter_declaration: "转到声明"
+  gutter_definition: "转到定义"
+  gutter_linter_fix: "点击查看快速修复"
   close_changed: "文件已更改，请取消后重新关闭。"
   discard_changes: "不保存"
   save_changes: "关闭前保存更改吗？"
@@ -3066,6 +3075,7 @@ emulator:
   confirm_image: "从磁盘永久删除此系统镜像？需要时可以重新下载。"
 
 testing:
+  gutter_actions: "运行或调试测试"
   create_ui: "创建 UI 测试"
   configure: "编辑测试配置…"
   duration: "按耗时排序"

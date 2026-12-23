@@ -23,7 +23,12 @@ mod creation;
 mod customization;
 pub mod developer_tools;
 mod event;
+mod gutter;
 mod lsp;
+pub use gutter::{
+    GutterNavigationKind, GutterNavigationMarker, GutterPreviewKind, GutterPreviewMarker,
+    GutterTarget, GutterTestKind, GutterTestMarker,
+};
 mod preferences;
 pub use customization::*;
 pub use developer_tools::*;

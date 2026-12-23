@@ -81,3 +81,7 @@ scripts/test-plugin.sh
 ## 插件 API 1.6
 
 `SyntaxService::syntax_tree` 从同一次解析提取最多 4096 个命名节点，保留父节点序号、字段、类型和 UTF-8 区间。`SyntaxStructure::has_syntax_errors` 反映根节点的错误状态，增量修复后重新计算。宿主在接受[节点编辑](module-plugin-sdk.md#api-16-的节点级重构)前重解析候选文本，语法层不提交编辑。
+
+## Gutter 测试与预览解析
+
+`SyntaxManager` 通过 `SyntaxService::gutter_tests` 和 `gutter_previews` 在现有增量 Tree-sitter 文档上提取行号栏标记，不读取磁盘快照。ArkTS/TypeScript 解析 `describe`/`it` 及 `@Entry`/`@Preview` 装饰器，Rust 解析 `#[test]` 等测试属性，C/C++ 解析 `TEST`/`TEST_F`/`TEST_CASE` 等宏。行号和列使用零基行列，未保存的编辑在同一解析快照上持续更新。

@@ -55,6 +55,10 @@
 
 [migration.rs](../crates/core/src/migration.rs)定义 `MigrationCategory`、`MigrationChange`、`MigrationPlanRequest`、`MigrationPlan`、`MigrationApplyReport`、`MigrationModelVersions` 与 `MigrationReportFormat`。`MigrationChange` 携带完整 `before`/`after` 预览及 `manual` 标记；`manual` 或前后相同的项不可自动应用。`MODEL_VERSIONS` 列出工具链支持的目标 `modelVersion`，`supported_model_version`、`compare_model_versions` 与 `model_version_targets` 统一校验版本并生成不早于当前清单的目标列表。`MigrationPlanRequest::to_model_version` 指定 Hvigor 与 OHPM 清单的目标版本，空值保留旧调用的默认目标。`ProjectService::migration_model_versions` 返回当前两个清单的版本与可选目标，`plan_migration` 与 `apply_migration` 默认返回未实现，由工程服务实现计划生成与原子提交；`MigrationPlan::render_report` 生成 Markdown 或 HTML 总结。`ApiMigrationReport.changes` 复用同一变更类型汇总 LSP 生成的代码修复预览。
 
+## Gutter 标记契约
+
+`crates/core/src/model/gutter.rs` 定义 `GutterTestMarker`、`GutterPreviewMarker`、`GutterNavigationMarker`、`GutterTarget` 及对应的种类枚举。`LspService` 暴露 `gutter_tests`、`gutter_previews` 与 `gutter_navigation`，`SyntaxService` 暴露 `gutter_tests` 与 `gutter_previews`，默认返回空列表；所有坐标为从零开始的行号和 UTF-16 列号，UI 只负责渲染与触发布局/服务调用。
+
 ## 编辑器查询与保存动作
 
 `LspService` 通过 `DocumentHighlight`、`LinkedEditingRanges` 和 `CodeLens` 返回当前文档的范围和提示。光标查询接收取消标记。`CodeLens::targets` 可携带本地目标范围，未提供时按提示类型调用 `references` 或 `implementations`。`IdePreferences::save_actions` 按工程根目录记录 `SaveActions`，没有覆盖配置时沿用全局 `format_on_save`。`ProjectService::git_format_changes` 负责选取 Git 变更范围内的格式化结果。

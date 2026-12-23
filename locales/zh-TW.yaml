@@ -632,6 +632,15 @@ editing:
   expand_level_5: "展開至層級 5"
 
 editor:
+  gutter_preview_entry: "開啟 @Entry 預覽"
+  gutter_preview: "開啟預覽"
+  gutter_override: "覆寫"
+  gutter_implemented: "已實作"
+  gutter_subclass: "子類別"
+  gutter_supermethod: "父類型"
+  gutter_declaration: "移至宣告"
+  gutter_definition: "移至定義"
+  gutter_linter_fix: "點擊查看快速修正"
   close_changed: "檔案已變更，請取消後重新關閉。"
   discard_changes: "不儲存"
   save_changes: "關閉前要儲存變更嗎？"
@@ -3066,6 +3075,7 @@ emulator:
   confirm_image: "從磁碟永久刪除此系統映像？可再重新下載。"
 
 testing:
+  gutter_actions: "執行或偵錯測試"
   create_ui: "建立 UI 測試"
   configure: "編輯測試設定…"
   duration: "按耗時排序"

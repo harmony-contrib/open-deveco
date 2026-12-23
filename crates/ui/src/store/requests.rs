@@ -21,6 +21,8 @@ pub(super) enum Query {
     LensesSplit,
     LightbulbPrimary,
     LightbulbSplit,
+    GutterPrimary,
+    GutterSplit,
     InlayPrimary,
     InlaySplit,
     SemanticPrimary,
@@ -81,6 +83,7 @@ impl Query {
             | Self::VisionPrimary
             | Self::VisionSplit => 120,
             Self::LensesPrimary | Self::LensesSplit => 250,
+            Self::GutterPrimary | Self::GutterSplit => 60,
             Self::LightbulbPrimary | Self::LightbulbSplit => 180,
             Self::Analysis | Self::CompanionAnalysis | Self::Annotations => 90,
             Self::Workspace

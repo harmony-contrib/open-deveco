@@ -4,6 +4,7 @@ mod chooser;
 mod rgb;
 pub(crate) use rgb::opaque_picker;
 mod git;
+mod markers;
 
 use std::{
     path::{Path, PathBuf},
@@ -40,6 +41,13 @@ pub(crate) const WIDTH: f32 = 18.;
 /// Width of the author/date strip shown before the native line numbers.
 pub(crate) const ANNOTATE_WIDTH: f32 = 136.;
 const ICON_COLUMN: f32 = 16.;
+pub(super) const SLOT_COLOR: usize = 0;
+pub(super) const SLOT_TEST: usize = 1;
+pub(super) const SLOT_PREVIEW: usize = 2;
+pub(super) const SLOT_NAV: usize = 3;
+pub(super) const SLOT_CPP: usize = 4;
+pub(super) const SLOT_LINT: usize = 5;
+const SLOTS: usize = 6;
 type Handle = ComponentRef<Editor>;
 
 pub(super) fn styles(annotated: bool) -> nsh_base::editor::EditorStyles {
@@ -47,10 +55,31 @@ pub(super) fn styles(annotated: bool) -> nsh_base::editor::EditorStyles {
     let left = if annotated { ANNOTATE_WIDTH } else { 0. };
     let gutter: Style = StyleRefinement::default()
         .pl(px(left))
-        .pr(px(4. + ICON_COLUMN))
+        .pr(px(4. + ICON_COLUMN * SLOTS as f32))
         .into();
     styles.gutter = Some(gutter.into());
     styles
+}
+
+/// Left edge of a dedicated marker column. Slot 0 sits beside the Git strip;
+/// higher slots move left without crossing line numbers or fold controls.
+fn slot_left(view: &Viewport, slot: usize) -> Points {
+    px(WIDTH) + view.gutter - px(ICON_COLUMN + 6. + ICON_COLUMN * slot as f32)
+}
+
+fn visible_row(api: &EditorApi, view: &Viewport, line: u32) -> Option<Points> {
+    if line < view.first || line > view.last {
+        return None;
+    }
+    if view
+        .folded
+        .iter()
+        .any(|f| f.start_line < line && line <= f.end_line)
+    {
+        return None;
+    }
+    let bounds = row(api, line)?;
+    Some(bounds.center().y - px(8.))
 }
 
 #[derive(Clone, PartialEq)]
@@ -730,6 +759,7 @@ pub(crate) fn overlay(
     markers: Memo<Vec<super::overview::RulerMarker>>,
     cursor: Signal<TextPosition>,
 ) -> impl IntoElement {
+    store::gutter::watch_markers(split);
     let viewport_state = signal(None::<Viewport>);
     // EditorApi reports scroll and visible rows via snapshot reads only.
     // Check geometry independently of the (debounced) document requests.
@@ -757,9 +787,8 @@ pub(crate) fn overlay(
     let bulb = store::gutter::lightbulb(split);
     let icon_left = computed(move || {
         viewport_state.with(|view| {
-            view.as_ref().map_or(px(0.), |view| {
-                px(WIDTH) + view.gutter - px(ICON_COLUMN + 6.)
-            })
+            view.as_ref()
+                .map_or(px(0.), |view| slot_left(view, SLOT_COLOR))
         })
     });
     let folds = computed(move || store::pane_folds(split));
@@ -805,6 +834,7 @@ pub(crate) fn overlay(
                     .child(dynamic(move || icon(mark.get(), split, handle)))
             },
         ))
+        .child(markers::layer(split, handle, focused, viewport_state, doc))
         .child(dynamic(move || {
             let Some(range) = bulb.get() else {
                 return view().into_element();
