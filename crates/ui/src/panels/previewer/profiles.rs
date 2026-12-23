@@ -129,8 +129,8 @@ pub(super) fn create_mocks(panel: Panel) {
     if let Some(source) = panel.source.get_untracked() {
         if store::has_dirty_path(|path| affects_mock_generation(&source.entry, path)) {
             let message = nsh_core::t!("scaffold.save_first");
-            panel.output.append(0, message.clone());
-            panel.output.visible.set(true);
+            store::preview::append(0, message.clone());
+            store::preview::open_tool();
             store::set_status_custom(message);
             return;
         }
@@ -146,8 +146,8 @@ pub(super) fn create_mocks(panel: Panel) {
                 }
             }
             Err(e) => {
-                panel.output.append(0, e.to_string());
-                panel.output.visible.set(true)
+                store::preview::append(0, e.to_string());
+                store::preview::open_tool();
             }
         }
     }
@@ -227,8 +227,8 @@ fn custom(panel: Panel, list: Vec<PreviewPreset>) -> bool {
             true
         }
         Err(e) => {
-            panel.output.append(0, e.to_string());
-            panel.output.visible.set(true);
+            store::preview::append(0, e.to_string());
+            store::preview::open_tool();
             false
         }
     }

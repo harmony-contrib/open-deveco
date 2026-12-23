@@ -317,6 +317,7 @@ fn view_menu() -> Item {
         BottomTab::Tests,
         BottomTab::ScreenMirroring,
         BottomTab::HiLog,
+        BottomTab::PreviewerLog,
         BottomTab::Inspector,
         BottomTab::Profiler,
         BottomTab::SimulatorProfiler,

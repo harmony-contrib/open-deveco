@@ -206,6 +206,7 @@ actions! {
         "tabs.run", "alt+4", "", always, ||store::select_bottom_stripe_tab(BottomTab::Run);
         "tabs.debug", "alt+5", "mod+shift+d", always, || store::select_bottom_stripe_tab(BottomTab::Debug);
         "tabs.hilog", "", "", always, || store::select_bottom_stripe_tab(BottomTab::HiLog);
+        "panels.preview_logs", "alt+8", "alt+8", always, || store::select_bottom_stripe_tab(BottomTab::PreviewerLog);
         "testing.title", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Tests);
         "tabs.references", "", "", always, || store::select_bottom_stripe_tab(BottomTab::References);
         "ai.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Assistant);

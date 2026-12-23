@@ -31,8 +31,9 @@ mod project;
 pub use creation::*;
 mod resource;
 pub use preview::{
-    PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewPreset,
-    PreviewRegion, PreviewReload, PreviewRequest, PreviewTarget, PreviewUpdate, PreviewVariant,
+    PreviewDevice, PreviewDeviceProfile, PreviewEntryProblem, PreviewFailure, PreviewFailureKind,
+    PreviewFrame, PreviewInputEvent, PreviewPreset, PreviewRegion, PreviewReload, PreviewRequest,
+    PreviewTarget, PreviewUpdate, PreviewVariant, preview_entry_problem,
 };
 pub use resource::*;
 

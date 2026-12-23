@@ -38,7 +38,7 @@ pub use build_logs::logs_panel;
 pub use debug::debug_panel;
 pub(crate) use faultlog::log_panel as hilog_panel;
 pub use inspector::inspector_body;
-pub use previewer::previewer_body;
+pub use previewer::{previewer_body, previewer_log_panel};
 pub use problems::problems_panel;
 pub(crate) use profiler::graphics::panel as graphics_profiler_panel;
 pub(crate) use profiler::profiler_body as profiler_panel;

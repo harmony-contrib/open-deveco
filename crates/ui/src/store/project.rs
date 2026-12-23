@@ -404,6 +404,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
     super::todo::reset();
     crate::panels::quality::reset();
     super::migration::reset();
+    super::preview::reset();
     crate::plugins::workspace_changed();
     services.lsp.configure_workspace(&project.root, &toolchain);
     let session = services
@@ -1200,6 +1201,7 @@ pub fn back_to_welcome() {
     super::todo::reset();
     crate::panels::quality::reset();
     super::migration::reset();
+    super::preview::reset();
     let services = app_services();
     release_workspace_documents(&services);
     if let Err(error) = services.lsp.shutdown() {

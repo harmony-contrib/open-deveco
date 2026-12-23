@@ -31,7 +31,7 @@ pub(super) struct Parsed {
 }
 
 impl Parsed {
-    pub(super) fn parse(lines: &[String]) -> Self {
+    pub(super) fn parse<S: AsRef<str>>(lines: &[S]) -> Self {
         let mut parsed = Self {
             stacks: Vec::new(),
             line_stack: vec![None; lines.len()],
@@ -42,7 +42,7 @@ impl Parsed {
         let mut current: std::collections::HashMap<Option<usize>, usize> =
             std::collections::HashMap::new();
         for (line_index, line) in lines.iter().enumerate() {
-            let (viewport, rest) = split_prefix(line);
+            let (viewport, rest) = split_prefix(line.as_ref());
             let trimmed = rest.trim();
             if trimmed.is_empty() {
                 continue;

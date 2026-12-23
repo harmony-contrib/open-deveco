@@ -3026,6 +3026,10 @@ pub trait PreviewService: Send + Sync {
     }
     fn name(&self) -> &'static str;
     fn state(&self) -> PreviewState;
+    /// Explain why a file cannot be previewed before a session is started.
+    fn preview_entry_problem(&self, entry_file: &Path) -> Option<crate::PreviewEntryProblem> {
+        crate::preview_entry_problem(entry_file)
+    }
     fn start_preview(&self, entry_file: &Path) -> CoreResult<()>;
     fn stop_preview(&self) -> CoreResult<()>;
     /// Queue an incremental build and replace the old session, even on a repeated path.
